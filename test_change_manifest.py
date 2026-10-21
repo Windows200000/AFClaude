@@ -706,12 +706,11 @@ class Compact(Repo):
         self.assertNotIn("# 4 ", out)
         self.assertNotIn("Intro line", out)             # docs/guide.md: not in the compact default
 
-    def test_prompts_get_a_full_diff_not_word_diff(self):
+    def test_prompts_get_a_word_diff(self):
         parts = {p[0]: p[2] for p in cm.compact_parts(self.man)}
         self.assertIn("=== prompts/sample.md", parts["prompts"])
-        self.assertIn("-Old prompt line.", parts["prompts"])
-        self.assertIn("+New prompt line.", parts["prompts"])
-        self.assertNotIn("[-", parts["prompts"])          # full diff, not a word diff
+        self.assertIn("[-Old-]{+New+} prompt line.", parts["prompts"])    # D-243: docs are a word diff
+        self.assertNotIn("Rule one.", parts["prompts"])                   # word diff: no context lines
 
     def test_docs_diff_flag_adds_remaining_docs_as_word_diff(self):
         off = {p[0] for p in cm.compact_parts(self.man)}
@@ -745,7 +744,8 @@ class Compact(Repo):
 
     def test_no_mapping_means_no_unmapped_tags(self):
         parts = {p[0]: p[2] for p in cm.compact_parts(self.man)}   # self.man: no --mapping
-        self.assertNotIn("unmapped", parts["hunks"])
+        self.assertNotIn("(unmapped)", parts["hunks"])
+        self.assertIn("no --mapping passed", parts["hunks"])        # the one-line note instead
         self.assertIn("not checked (no --mapping)", parts["5"])
 
 

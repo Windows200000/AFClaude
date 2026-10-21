@@ -8,12 +8,14 @@ never from the agent's own description.
                                [--full | --sections LIST] [--docs-diff]
 
 Default output (D-272, the owner: "dumping the whole diff might be too much"): the compact view --
-section 1 and section 5 in full, plus the full (not word) diff of changed prompts/*.md, plus the
-full hunks of changed symbols that either match a decision keyword (section 3b's matching) or are
+section 1 and section 5 in full, plus a word diff of changed prompts/*.md (D-243: docs, prompts
+included, are a word diff, never whole changed lines), plus the full hunks of changed symbols that
+either match a decision keyword (section 3b's matching) or -- only when --mapping is given -- are
 missing from the worker's mapping (section 5); typically ~1-3k tokens for a branch. --full prints
 every section below instead (today's pre-D-272 behaviour); --sections LIST still picks sections by
-id out of that full set. --docs-diff adds a word diff of the remaining docs/*.md (not prompts) to
-the compact view; with --full or --sections it changes nothing (section 2 already has them).
+id out of that full set. --docs-diff adds a word diff of the remaining docs/*.md (not prompts,
+already shown) to the compact view; with --full or --sections it changes nothing (section 2 already
+has them).
 
 Sections (plain text, each headed with its approximate token count; only shown with --full or
 --sections):
@@ -85,8 +87,8 @@ COUNTS_ONLY = ("quickview/*.html", "*.min.js", "*.lock", "*.svg", "*.png", "*.jp
 # Interfaces under .claude/ and the hook dirs.
 CLAUDE_DIRS = (".claude/*", "hooks/*", ".githooks/*")
 SECTIONS = ("1", "2", "3a", "3b", "4", "5")
-# Compact default (D-272): these get a full (not word) diff even without --full, the rest of
-# WORD_DIFF only with --docs-diff.
+# Compact default (D-272): these get a word diff even without --full (D-243: docs, prompts
+# included, are always a word diff); the rest of WORD_DIFF only with --docs-diff.
 PROMPT_FILES = ("prompts/*.md",)
 CHARS_PER_TOKEN = 3.5
 SIG_MAX = 110            # a longer signature is cut with "…"
@@ -1283,11 +1285,11 @@ def build(base: str, head: str, *, cwd: str | None = None, decisions: list[Decis
     s2 = [x for x in (file_diff(base, head, docs, cwd, words=True), file_diff(base, head, rest, cwd)) if x]
     man.sections["2"] = ("docs, prompts (word diff), settings, infra (line diff)", "\n".join(s2) or "none")
 
-    # compact default (D-272): prompts/*.md get a full diff instead of a word diff; the rest of
-    # `docs` is still available as a word diff, but only rendered with --docs-diff.
+    # compact default (D-272): prompts/*.md are shown (word diff, D-243) without needing --full;
+    # the rest of `docs` is the same word diff, but only rendered with --docs-diff.
     prompt_paths = [p for p in docs if matches(p, PROMPT_FILES)]
     other_docs = [p for p in docs if p not in prompt_paths]
-    man.prompt_diff = file_diff(base, head, prompt_paths, cwd) or "none changed"
+    man.prompt_diff = file_diff(base, head, prompt_paths, cwd, words=True) or "none changed"
     man.docs_word_diff = file_diff(base, head, other_docs, cwd, words=True) or "none changed"
 
     # -- 3a: live code hunks (only with live_hunks, D-243: off by default)
@@ -1360,7 +1362,9 @@ def build(base: str, head: str, *, cwd: str | None = None, decisions: list[Decis
     for c in missing:
         combined.setdefault(c.key, c)
         reasons[c.key] = reasons.get(c.key, "") + ("; " if c.key in reasons and reasons[c.key] else "") + "unmapped"
-    man.compact_hunks = "\n".join(render_hunks(combined.values(), reason=reasons)) or "none"
+    note = "" if mapping is not None else \
+        "(no --mapping passed: decision-matched hunks only, unmapped symbols not checked)\n"
+    man.compact_hunks = note + ("\n".join(render_hunks(combined.values(), reason=reasons)) or "none")
     return man
 
 
@@ -1386,13 +1390,14 @@ def budget(man: Manifest, only: Sequence[str] = SECTIONS) -> str:
 
 
 def compact_parts(man: Manifest, *, docs_diff: bool = False) -> list[Part]:
-    """The D-272 default: section 1 and 5 in full, the full diff of changed prompts/*.md, the full
-    hunks of symbols matching a decision or missing from the mapping, and -- only with
-    --docs-diff -- a word diff of the remaining docs."""
+    """The D-272 default: section 1 and 5 in full, a word diff of changed prompts/*.md (D-243:
+    docs, prompts included, are a word diff), the full hunks of symbols matching a decision or (only
+    with --mapping) missing from the mapping, and -- only with --docs-diff -- a word diff of the
+    remaining docs."""
     parts: list[Part] = [
         ("1", *man.sections["1"]),
-        ("prompts", "prompt files (prompts/*.md): full diff", man.prompt_diff),
-        ("hunks", "decision-matched or unmapped-in-mapping symbols: full hunks", man.compact_hunks),
+        ("prompts", "prompt files (prompts/*.md): word diff", man.prompt_diff),
+        ("hunks", "decision-matched (and, with --mapping, unmapped) symbols: full hunks", man.compact_hunks),
         ("5", *man.sections["5"]),
     ]
     if docs_diff:
@@ -1420,8 +1425,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     g2 = ap.add_mutually_exclusive_group()
     g2.add_argument("--full", action="store_true",
                     help="every section (today's pre-D-272 behaviour); default is the compact view: "
-                         "section 1 + 5, the full diff of changed prompts/*.md, and the full hunks of "
-                         "symbols matching a decision or missing from the mapping")
+                         "section 1 + 5, a word diff of changed prompts/*.md, and the full hunks of "
+                         "symbols matching a decision or (with --mapping) missing from it")
     g2.add_argument("--sections", help=f"comma list of {','.join(SECTIONS)}, full text, instead of the default")
     ap.add_argument("--docs-diff", action="store_true",
                     help="compact view only: also a word diff of the remaining docs/*.md (not prompts, "
