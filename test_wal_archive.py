@@ -61,7 +61,7 @@ class Config(Base):
         self.assertIn('path: "/d/wal-archive"', text)
         self.assertIn("interval: 84h", text)         # a snapshot per half window ...
         self.assertIn("retention: 252h", text)       # ... kept for the window and one more: the oldest is never younger than it
-        self.assertIn("levels:\n  - interval: 1m\n", text)  # one level: every level repeats the whole window's changes
+        self.assertIn("levels:\n  - interval: 5m\n", text)  # one level: every level repeats the whole window's changes
         self.assertIn(f"truncate-page-n: {wal_archive.TRUNCATE_PAGES}", text)
         self.assertIn("interval: 12h\n  retention: 36h", wal_archive.config_text("/d", "/a", 1))
         with self.assertRaises(ValueError):

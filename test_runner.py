@@ -1896,18 +1896,7 @@ class FakeSupervisor:
 
 
 class WalArchiveWiring(Base):
-    """Phase 5c B4 (D-175): Litestream is a supervised child of the runner in both layouts and `wal_check` is
-    an every-minute job that runs while paused (it is what keeps the WAL file and the archive bounded)."""
-
-    def test_litestream_is_supervised_in_both_layouts(self):
-        for layout, inbox in (("services", False), ("single", True)):
-            with self.subTest(layout):
-                out = subprocess.run([sys.executable, "-c", "import json, runner; print(json.dumps(runner.SUPERVISED))"],
-                                     env=dict(os.environ, AFCLAUDE_LAYOUT=layout), cwd=os.path.dirname(__file__) or ".",
-                                     capture_output=True, text=True, timeout=60, check=True).stdout
-                sup = json.loads(out)
-                self.assertEqual(sup["litestream"], ["backup.py", "wal-run"])
-                self.assertEqual("inbox_api" in sup, inbox)
+    """Phase 5c B4 (D-175): `wal_check` is an every-minute job that runs while paused (it is what keeps the WAL file and the archive bounded)."""
 
     def test_wal_check_job(self):
         job = runner.JOBS["wal_check"]

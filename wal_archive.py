@@ -5,7 +5,7 @@ wal_archive.py: the WAL archive of the database (design §11.1; phase 5c step B4
 Litestream (the pinned binary in the image, docker/Dockerfile) streams the database's WAL changes into a file
 replica, <data dir>/wal-archive, and takes a full snapshot of the database every half `db_wal_retention_days`; the
 archive keeps the retention plus that interval of snapshots and changes, so the database can be restored to any moment of at
-least `db_wal_retention_days`, to the minute (`litestream restore -timestamp`; the rollback itself is step B5). The runner
+least `db_wal_retention_days`, to 5 minutes (exact in the last 5; `litestream restore -timestamp`; the rollback itself is step B5). The runner
 supervises Litestream as its child `litestream` (runner.SUPERVISED: `backup.py wal-run`), and every connection
 of AFClaude sets `PRAGMA wal_autocheckpoint = 0` (store.connect): Litestream does the checkpoints, because it has to
 copy a WAL frame before a checkpoint can drop it.
@@ -57,7 +57,7 @@ CONFIG_NAME = ".litestream.yml"
 LOG_NAME = "litestream.log"
 LOG_ROTATE_BYTES = 5 * 1024 * 1024      # litestream.log is rotated (once, to .1) at the child's start past this
 BIN_ENV = "AFCLAUDE_LITESTREAM"          # the binary's path (default: `litestream` on PATH, where the image has it)
-LEVEL_INTERVAL = "1m"                    # the one compaction level: restorable to this precision (before the last 5 minutes, which are exact)
+LEVEL_INTERVAL = "5m"                    # the one compaction level: restorable to this precision (the last 5 minutes are exact)
 TRUNCATE_PAGES = 8192                    # Litestream's own truncating checkpoint: 32 MB of 4 KB pages (its default is 2 GB)
 WAL_HEADER = 32                          # bytes of a WAL file with no frame in it
 BOOT_GRACE = timedelta(minutes=5)        # an empty archive is no failure this long after the runner's start

@@ -235,7 +235,8 @@ class Serve(unittest.TestCase):
 
 
 class RunnerLayouts(unittest.TestCase):
-    """D-339: the single layout (the default until K7) keeps the supervised inbox API; the services layout has none."""
+    """D-339: the single layout (the default until K7) keeps the supervised inbox API; the services layout has none.
+    Both supervise Litestream (phase 5c B4, D-175)."""
 
     def supervised(self, env):
         code = "import sys, json; sys.path.insert(0, %r); import runner; print(json.dumps(runner.SUPERVISED))" % HERE
@@ -245,11 +246,12 @@ class RunnerLayouts(unittest.TestCase):
         return json.loads(r.stdout.strip().splitlines()[-1])
 
     def test_single_is_the_default_and_supervises_the_inbox_api(self):
-        self.assertEqual(self.supervised({}), {"inbox_api": ["web.py", "serve", "--supervised"]})
-        self.assertEqual(self.supervised({"AFCLAUDE_LAYOUT": "single"}), {"inbox_api": ["web.py", "serve", "--supervised"]})
+        both = {"inbox_api": ["web.py", "serve", "--supervised"], "litestream": ["backup.py", "wal-run"]}
+        self.assertEqual(self.supervised({}), both)
+        self.assertEqual(self.supervised({"AFCLAUDE_LAYOUT": "single"}), both)
 
-    def test_the_services_layout_supervises_nothing(self):
-        self.assertEqual(self.supervised({"AFCLAUDE_LAYOUT": "services"}), {})
+    def test_the_services_layout_supervises_only_litestream(self):
+        self.assertEqual(self.supervised({"AFCLAUDE_LAYOUT": "services"}), {"litestream": ["backup.py", "wal-run"]})
 
     def test_the_supervised_argv_is_a_real_command(self):
         import runner
