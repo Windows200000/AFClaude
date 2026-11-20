@@ -406,6 +406,33 @@ class Failures(StubKit):
         with self.assertRaises(FileNotFoundError):
             txsource.mirror(f"{PROJ}/{SID}.jsonl")
 
+    def test_read_meta(self):
+        """kit version 8: txsource.read_meta through the real kit; gone is FileNotFoundError, anything else TxError."""
+        rel = f"{PROJ}/{SID}/subagents/agent-a1.meta.json"
+        path = os.path.join(self.projects, rel)
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as fh:
+            fh.write('{"description": "job"}')
+        self.assertEqual(txsource.read_meta(rel), {"description": "job"})
+        self.assertEqual([c[:2] for c in self.calls if c[0] == "subagent-meta"], [["subagent-meta", "default"]])
+        with open(path, "w") as fh:
+            fh.write("[1]")
+        with self.assertRaises(txsource.TxError) as cm:
+            txsource.read_meta(rel)
+        self.assertNotIsInstance(cm.exception, FileNotFoundError)
+        os.unlink(path)
+        with self.assertRaises(FileNotFoundError):
+            txsource.read_meta(rel)
+        for rc, err in ((255, txsource.GONE_META), (1, "No such file or directory"),
+                        (126, "host_exec: denied (transcript-read: No such file or directory)")):
+            self.broken = self.bad(rc, "", err + "\n")
+            with self.assertRaises(txsource.TxError, msg=(rc, err)) as cm:
+                txsource.read_meta(rel)
+            self.assertNotIsInstance(cm.exception, FileNotFoundError)
+        self.broken = lambda remote: subprocess.CompletedProcess(remote, 0, json.dumps({"path": "other", "meta": {}}), "")
+        with self.assertRaisesRegex(txsource.TxError, "unusable shape"):
+            txsource.read_meta(rel)
+
     def test_a_wrong_answer_to_a_read_raises(self):
         txsource.drop_listing()
         self.broken = lambda remote: subprocess.CompletedProcess(remote, 0, json.dumps(
@@ -613,6 +640,16 @@ class Shapes(unittest.TestCase):
                     ["transcript-read", "default", "../a.jsonl", "0", "1"], ["transcript-read", "default", "/a.jsonl", "0", "1"],
                     ["transcript-read", "default", "a/b.txt", "0", "1"], ["transcript-read", "default", "a/b.jsonl", "-1", "1"],
                     ["transcript-read", "default", "a/./b.jsonl", "0", "1"]):
+            with self.assertRaises(ValueError):
+                host.bridge_argv(bad)
+
+    def test_bridge_argv_accepts_subagent_meta_and_nothing_wider(self):
+        ok = ["subagent-meta", "default", "-w-p/s/subagents/agent-1.meta.json"]
+        self.assertEqual(host.bridge_argv(ok), ok)
+        for bad in (ok[:-1], ok + ["x"], ["subagent-meta", "Default", ok[2]], ["subagent-meta", "default", "../s/subagents/agent-1.meta.json"],
+                    ["subagent-meta", "default", "-w-p/s/subagents/agent-1.jsonl"], ["subagent-meta", "default", "-w-p/s/agent-1.meta.json"],
+                    ["subagent-meta", "default", "-w-p/./subagents/agent-1.meta.json"], ["subagent-meta", "default", "/a/s/subagents/agent-1.meta.json"],
+                    ["subagent-meta", "default", "-w-p/s/subagents/other.meta.json"]):
             with self.assertRaises(ValueError):
                 host.bridge_argv(bad)
 

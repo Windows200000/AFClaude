@@ -115,11 +115,17 @@ def subagent_files(session_id):
 
 def load_meta(session_id, agent_id):
     if txsource.bridge_on():
-        # the host kit serves *.jsonl only (transcript-read's path pattern), not agent-<id>.meta.json: a missing
-        # label must not look like "no description" (D-235), so this raises until the kit can serve it
-        raise txsource.TxError(f"agent-{agent_id}.meta.json of session {session_id[:8]} cannot be read with "
-                               "AFCLAUDE_READERS=bridge: the host kit serves no .meta.json (needs a kit change); "
-                               "run usage_report on the host (mount mode)")
+        # the host kit's `subagent-meta` (kit version 8): a file that is not there is "no description" as in mount
+        # mode, an unreadable or malformed one raises (D-235)
+        for sid in session_ids(session_id):
+            for rel in txsource.session_subagent_rels(sid):
+                if os.path.basename(rel) != f"agent-{agent_id}.jsonl":
+                    continue
+                try:
+                    return txsource.read_meta(rel[:-len(".jsonl")] + ".meta.json")
+                except FileNotFoundError:
+                    continue
+        return {}
     for f in (f for sid in session_ids(session_id)
               for f in glob.glob(os.path.join(ka.PROJECTS_DIR, "*", sid, "subagents",
                                               f"agent-{agent_id}.meta.json"))):

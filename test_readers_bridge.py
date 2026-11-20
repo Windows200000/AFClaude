@@ -109,8 +109,19 @@ class UsageReport(Fixture):
             self.assertEqual(ur.load_meta(NEW, "aold")["description"], "old job")
             self.assertEqual(ur.load_meta(NEW, "anew"), {})
 
-    def test_meta_in_bridge_mode_raises_it_is_not_served(self):
-        with self.assertRaisesRegex(txsource.TxError, "meta.json"):
+    def test_meta_is_read_in_bridge_mode_like_mount_mode(self):
+        a, b = self.both(lambda: [ur.load_meta(NEW, "aold"), ur.load_meta(NEW, "anew"), ur.load_meta(NEW, "nobody")])
+        self.assertEqual(a[0]["description"], "old job")
+        self.assertEqual(a[1:], [{}, {}])               # no file / no such agent: no description, in both modes
+        self.assertEqual(a, b)
+
+    def test_a_malformed_meta_in_bridge_mode_raises(self):
+        with open(os.path.join(self.projects, "-w-p", OLD, "subagents", "agent-aold.meta.json"), "w") as fh:
+            fh.write("{broken")
+        with self.assertRaisesRegex(txsource.TxError, "not JSON"):
+            ur.load_meta(NEW, "aold")
+        self.broken = lambda remote: subprocess.CompletedProcess(remote, 255, "", "ssh: gone")
+        with self.assertRaises(txsource.TxError):
             ur.load_meta(NEW, "aold")
 
     def test_a_failing_bridge_raises_never_fewer_files(self):
