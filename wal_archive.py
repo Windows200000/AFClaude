@@ -10,15 +10,20 @@ supervises Litestream as its child `litestream` (runner.SUPERVISED: `backup.py w
 of AFClaude sets `PRAGMA wal_autocheckpoint = 0` (store.connect): Litestream does the checkpoints, because it has to
 copy a WAL frame before a checkpoint can drop it.
 
-  wal-run     the supervised child: writes the Litestream config from the settings and runs the binary with its
-              log in <data dir>/litestream.log (the runner reads a child's output into memory, so a
-              long-lived child writes a file); it ends with Litestream's exit code (the runner alerts, pauses
-              and starts it again, D-235)
+  wal-run     the supervised child: writes the Litestream config from the settings and becomes the binary
+              (os.execv: one process, so a restart can never leave a second Litestream on the same archive)
+              with its log in <data dir>/litestream.log (the runner reads a child's output into memory, so a
+              long-lived child writes a file); its exit code is Litestream's (the runner alerts with the log's
+              tail, pauses and starts it again, D-235)
   wal-check   the runner's `wal_check` job, every minute (D-235: a failure is failstop.fail("litestream", ...),
               alert + pause, and raised):
                 - lag: the newest change in the WAL file (its mtime, while the file holds frames) is not in the
                   archive after `db_wal_lag_alert_s` seconds (Litestream down or hung, or the archive unwritable);
-                  an archive with no file at all counts once the runner has been up for 5 minutes
+                  not checked, and an archive with no file at all not a failure, for 5 minutes after the runner's
+                  start (the new Litestream is starting and may take a snapshot first)
+                - archive size / disk: the archive (<data dir>/wal-archive) is past `db_wal_archive_max_mb`, or the
+                  data volume has under `db_wal_min_free_mb` free: the archive is the one thing here that grows
+                  with time, so it alerts and pauses before the disk is full, not after (D-234, D-235)
                 - size: the WAL file is past `db_wal_max_mb` (Litestream normally truncates it at 32 MB; with it
                   down nothing checkpoints): the check runs `PRAGMA wal_checkpoint(TRUNCATE)` itself, so the
                   WAL cannot fill the disk, records the gap (runner_state `wal.gap`) and reports it: Litestream
@@ -27,8 +32,16 @@ copy a WAL frame before a checkpoint can drop it.
   wal-status  the archive's size, number of files and snapshots, the oldest restorable moment, the newest
               replicated one, the WAL file, the retention setting and the last gap (JSON)
 
+Known limits: the lag check reads the WAL file's mtime, which also moves when a large transaction spills pages to
+the WAL and rolls back (nothing to archive): a quiet database after that alerts until its next commit (rare, needs
+hundreds of dirty pages). Litestream's own truncating checkpoint (at 32 MB, about every hour at today's write rate)
+blocks writers for a moment; the hooks' short lock waits can see a busy error then (they hand back and retry).
+
 Host-side processes (tasks.py, hooks) open the database with store.connect too, so they never checkpoint
-either (and a read-only connection never does). A connection of an older checkout still checkpoints at 1000 pages;
+either (and a read-only connection never does). Nor does a close: `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` (Python
+3.12+; the host's 3.9 lacks it) keeps the last connection to close from deleting the WAL while Litestream is down,
+which would make it write the whole database into the archive again at its next start; the runner stops Litestream
+last for the same reason (runner.LATE_STOP). A connection of an older checkout still checkpoints at 1000 pages;
 Litestream holds a read lock between its own syncs, which stops such a checkpoint from passing the frames it has
 not copied, and re-snapshots if one gets through (more disk, no loss).
 """
@@ -42,8 +55,7 @@ import signal
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
-from types import FrameType
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -60,8 +72,9 @@ BIN_ENV = "AFCLAUDE_LITESTREAM"          # the binary's path (default: `litestre
 LEVEL_INTERVAL = "5m"                    # the one compaction level: restorable to this precision (the last 5 minutes are exact)
 TRUNCATE_PAGES = 8192                    # Litestream's own truncating checkpoint: 32 MB of 4 KB pages (its default is 2 GB)
 WAL_HEADER = 32                          # bytes of a WAL file with no frame in it
-BOOT_GRACE = timedelta(minutes=5)        # an empty archive is no failure this long after the runner's start
+BOOT_GRACE = timedelta(minutes=5)        # an empty or lagging archive is no failure this long after the runner's start
 SYNC_SLACK = timedelta(seconds=2)        # an archive file is stamped to the second: a file this close to the WAL's mtime has it
+TRUNCATE_WAIT_MS = 1000                  # the runner's own truncating checkpoint waits this long for readers
 LTX_TIMEOUT = 30                         # seconds `litestream ltx` may take
 ACTOR = "runner:wal_check"
 COMPONENT = "litestream"
@@ -165,24 +178,22 @@ def _tail(path: str, lines: int = 8) -> str:
         return ""
 
 
-def run_child(args: Optional[list[str]] = None) -> int:
-    """`wal-run`: Litestream with the generated config, its output in the log file; returns its exit code (a
-    clean one too: the child has no end of its own, so any exit is unexpected to the runner). SIGTERM / SIGINT
-    go on to it (it syncs once more, then exits). `args` replaces `replicate` (tests)."""
+def run_child() -> NoReturn:
+    """`wal-run`: becomes Litestream (os.execv) with the generated config and its output in the log file. It
+    never returns: the process IS Litestream, so the runner's SIGTERM reaches it directly (a final sync, then exit)
+    and its exit code is the runner's; a restart can not leave an orphan replicating into the same archive."""
     binary, cfg, log = prepare()
-    with open(log, "ab") as out:
-        proc = subprocess.Popen([binary, *(args or ["replicate"]), "-config", cfg], stdin=subprocess.DEVNULL,
-                                stdout=out, stderr=out)
+    out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.dup2(out, 1)
+    os.dup2(out, 2)
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)       # Python ignores it; an ignored signal stays ignored over exec
+    os.execv(binary, [binary, "replicate", "-config", cfg])
 
-        def forward(signum: int, _frame: Optional[FrameType]) -> None:
-            proc.send_signal(signum)
 
-        signal.signal(signal.SIGTERM, forward)
-        signal.signal(signal.SIGINT, forward)
-        code = proc.wait()
-    if code != 0:
-        sys.stderr.write(_tail(log))
-    return code if code >= 0 else 128 - code
+def log_tail(lines: int = 8) -> str:
+    """The end of Litestream's log: what the runner's alert carries when the child exits (its stderr is the file)."""
+    return _tail(os.path.join(data_dir(), LOG_NAME), lines)
 
 
 def ltx_files(archive: str) -> list[dict[str, Any]]:
@@ -247,6 +258,12 @@ def status(conn: Any, db: Optional[str] = None, archive: Optional[str] = None) -
             "db_bytes": _file_size(db), "last_gap": gap}
 
 
+def _booting(conn: Any, now: datetime) -> bool:
+    """The runner started under BOOT_GRACE ago: after a deploy the new Litestream may first take a snapshot."""
+    started = _runner_started(conn)
+    return started is not None and now - started <= BOOT_GRACE
+
+
 def _runner_started(conn: Any) -> Optional[datetime]:
     boot = actions.runner_state_get(conn).get("boot")
     return store.parse_iso(boot["started_at"]) if isinstance(boot, dict) and isinstance(boot.get("started_at"), str) \
@@ -263,7 +280,14 @@ def check(conn: Any, now: Optional[datetime] = None, db: Optional[str] = None,
     wal_bytes = _file_size(wal)
     limit = int(actions.get_setting(conn, "db_wal_max_mb")) * MB
     if wal_bytes > limit:
-        busy, _log, _done = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        # the truncating checkpoint waits for readers and holds the writer lock meanwhile: not longer than a hook
+        # waits for the lock (1-2 s), or a normal write fails during it
+        old_wait = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        conn.execute(f"PRAGMA busy_timeout={min(old_wait, TRUNCATE_WAIT_MS)}")
+        try:
+            busy, _log, _done = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        finally:
+            conn.execute(f"PRAGMA busy_timeout={old_wait}")
         if busy:
             raise WalArchiveError("the database WAL is over its size limit and could not be checkpointed",
                                   f"{wal_bytes / MB:.0f} MB, limit {limit // MB} MB: a connection holds it open")
@@ -272,14 +296,26 @@ def check(conn: Any, now: Optional[datetime] = None, db: Optional[str] = None,
         raise WalArchiveError("the database WAL passed its size limit and the runner checkpointed it",
                               f"{wal_bytes / MB:.0f} MB, limit {limit // MB} MB: Litestream was not keeping it small. "
                               "The WAL archive has a gap until Litestream's next snapshot (wal-status shows it)")
+    archive_max = int(actions.get_setting(conn, "db_wal_archive_max_mb")) * MB
+    archive_bytes = _dir_size(archive)[0] if os.path.isdir(archive) else 0
+    if archive_bytes > archive_max:
+        raise WalArchiveError("the WAL archive is over its size limit",
+                              f"{archive_bytes / MB:.0f} MB, limit {archive_max // MB} MB (db_wal_archive_max_mb): "
+                              "lower db_wal_retention_days or raise the limit and the free space")
+    floor = int(actions.get_setting(conn, "db_wal_min_free_mb")) * MB
+    free = shutil.disk_usage(os.path.dirname(os.path.abspath(db))).free
+    if free < floor:
+        raise WalArchiveError("the data volume is nearly full",
+                              f"{free // MB} MB free, floor {floor // MB} MB (db_wal_min_free_mb); the WAL archive "
+                              f"holds {archive_bytes // MB} MB: free space or lower db_wal_retention_days")
     files = ltx_files(archive)
     newest = max((f["created"] for f in files), default=None)
     lag = 0.0
+    booting = _booting(conn, now)
     if newest is None:
-        started = _runner_started(conn)
-        if started is None or now - started > BOOT_GRACE:
+        if not booting:
             raise WalArchiveError("the WAL archive is empty", f"{archive} holds no file: Litestream has not written one")
-    elif wal_bytes > WAL_HEADER:
+    elif wal_bytes > WAL_HEADER and not booting:
         written = datetime.fromtimestamp(os.path.getmtime(wal), timezone.utc)
         if written - newest > SYNC_SLACK:       # the newest change in the WAL is not in the archive (yet)
             lag = max(0.0, (now - written).total_seconds())
@@ -317,7 +353,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     a = ap.parse_args(argv)
     try:
         if a.cmd == "wal-run":
-            return run_child()
+            run_child()
         if a.cmd == "wal-check":
             check_job()
             return 0

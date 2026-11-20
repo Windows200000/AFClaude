@@ -1434,6 +1434,16 @@ def connect(path: str | None = None, create: bool = False) -> sqlite3.Connection
     return _connect(path, create, enforce_writers=True)
 
 
+def keep_wal_on_close(conn: sqlite3.Connection) -> None:
+    """The pragma wal_autocheckpoint=0 does not cover a close: the last connection to close checkpoints and deletes
+    the WAL, and Litestream then finds frames it never copied and writes the whole database again into the archive
+    (~100 MB per restart; D-175). Every connection that can be the last one to close (a read-write open, even a
+    query_only one) sets SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE. Python 3.12+ (the container, the venv); the host's 3.9 has
+    no setconfig, so a host process still checkpoints on its close (rare: it is seldom the last one)."""
+    if hasattr(conn, "setconfig"):
+        conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+
+
 def _connect(path: str | None, create: bool, enforce_writers: bool) -> sqlite3.Connection:
     """connect(); enforce_writers=False is only for the explicit host rollback (`store.py writers host`)."""
     db = path or DB_PATH
@@ -1457,6 +1467,7 @@ def _connect(path: str | None, create: bool, enforce_writers: bool) -> sqlite3.C
             # phase 5c B4 (D-175): Litestream owns the checkpoints (it copies a WAL frame before one can drop
             # it); the runner's wal_check job bounds the WAL when it is down (backup.wal_check)
             conn.execute("PRAGMA wal_autocheckpoint=0")
+            keep_wal_on_close(conn)
             conn.execute("PRAGMA foreign_keys=ON")
             if enforce_writers and foreign_writer(conn):
                 _refuse_writes(conn, db)     # no init: the container owns the schema too
@@ -1817,6 +1828,7 @@ def migrate(path: str | None = None) -> dict[str, Any]:
     if not os.path.isfile(path):
         raise NotFound(f"no database at {path}")
     conn = sqlite3.connect(path, timeout=30)
+    keep_wal_on_close(conn)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA foreign_keys=ON")
@@ -5737,6 +5749,7 @@ def health(path: str | None = None) -> DBError | None:
 
     def check() -> DBError | None:
         conn = sqlite3.connect(f"file:{path}?mode=rw", uri=True, timeout=BUSY_TIMEOUT)
+        keep_wal_on_close(conn)
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only=ON")

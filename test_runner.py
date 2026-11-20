@@ -1969,6 +1969,64 @@ class Supervised(Base):
         self.assertEqual(r.sup_tasks, {})
 
 
+class LateStopSupervisor:
+    """Two supervised children, each exits when its pid is signalled (the test's patched _signal_group)."""
+    def __init__(self):
+        self.gates = {}
+        self.pids = {}
+
+    async def run(self, argv, timeout_s, on_pid):
+        name = "litestream" if "wal-run" in argv else "inbox_api"
+        pid = {"inbox_api": 2, "litestream": 3}[name]
+        self.gates[pid] = asyncio.Event()
+        on_pid(pid)
+        await self.gates[pid].wait()
+        return runner.ChildOutcome(0, "", "", False)
+
+
+class LitestreamStopsLast(Base):
+    """D-175: Litestream is ended after the runner's last write (clean_exit), the other supervised child at once:
+    a connection closing with frames Litestream never copied would make it write the whole database again."""
+
+    async def test_litestream_gets_sigterm_after_the_clean_exit_write(self):
+        sup = LateStopSupervisor()
+        r = self.runner(supervise={"inbox_api": ("inbox_api.py", "serve"), "litestream": ("backup.py", "wal-run")},
+                        spawner=sup)
+        r.boot()
+        order = []
+
+        def fake_signal(pid, sig):
+            self.assertEqual(sig, signal.SIGTERM)
+            order.append((pid, bool(actions.runner_state_get(self.conn).get("clean_exit"))))
+            sup.gates[pid].set()
+
+        with mock.patch.object(runner, "_signal_group", fake_signal):
+            serve = asyncio.ensure_future(r.serve(install_signals=False))
+            for _ in range(100):
+                if len(r.sup_pids) == 2:
+                    break
+                await asyncio.sleep(0.01)
+            r.request_stop()
+            self.assertEqual(await asyncio.wait_for(serve, 5), 0)
+        self.assertEqual(order, [(2, False), (3, True)])        # inbox_api first; Litestream after clean_exit
+        self.assertEqual(r.sup_tasks, {})
+
+    async def test_a_litestream_that_does_not_exit_is_cancelled_after_the_grace(self):
+        sup = LateStopSupervisor()
+        r = self.runner(supervise={"litestream": ("backup.py", "wal-run")}, spawner=sup)
+        r.boot()
+        with mock.patch.object(runner, "_signal_group", lambda pid, sig: None), \
+                mock.patch.object(runner, "LATE_STOP_GRACE", 0.1):
+            serve = asyncio.ensure_future(r.serve(install_signals=False))
+            for _ in range(100):
+                if r.sup_pids:
+                    break
+                await asyncio.sleep(0.01)
+            r.request_stop()
+            self.assertEqual(await asyncio.wait_for(serve, 5), 0)
+        self.assertEqual(r.sup_tasks, {})
+
+
 class PassChild(unittest.TestCase):
     """runner_jobs.py <pass>: keepalive.runner_pass in the child, its status and next_due in the
     result line, its output in the keep-alive's log."""

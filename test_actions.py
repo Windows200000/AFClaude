@@ -671,7 +671,7 @@ class SettingActions(Base):
                           "runner_runs_retention_days": 30.0, "restore_starts_paused": True,
                           "backup_time": "03:40", "backup_keep": 14, "backup_weekly_day": "sun",
                           "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0,
-                          "db_wal_retention_days": 7, "db_wal_max_mb": 128, "db_wal_lag_alert_s": 120,
+                          "db_wal_retention_days": 3, "db_wal_max_mb": 128, "db_wal_archive_max_mb": 1024, "db_wal_min_free_mb": 1024, "db_wal_lag_alert_s": 120,
                           "auth_idle_timeout_min": 30, "auth_absolute_lifetime_h": 12,
                           "auth_remember_device_days": 7, "auth_reauth_window_min": 10,
                           "auth_max_sessions_per_user": 10,

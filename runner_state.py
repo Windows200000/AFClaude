@@ -171,6 +171,7 @@ def _read_conn() -> Optional[sqlite3.Connection]:
     if not os.path.isfile(path):
         return None
     conn = sqlite3.connect(f"file:{os.path.abspath(path)}?mode=rw", uri=True, timeout=store.BUSY_TIMEOUT)
+    store.keep_wal_on_close(conn)
     conn.execute("PRAGMA query_only=ON")
     return conn
 

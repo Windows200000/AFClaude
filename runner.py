@@ -138,6 +138,7 @@ import runner_jobs  # noqa: E402
 import runner_state  # noqa: E402
 import schedule  # noqa: E402
 import store  # noqa: E402
+import wal_archive  # noqa: E402  (the Litestream child's log tail for its exit alert)
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -329,6 +330,12 @@ POLL_PENDING: dict[str, Callable[[Any, datetime], bool]] = {"inbox": _inbox_pend
 SUPERVISED: dict[str, tuple[str, ...]] = (
     {"litestream": ("backup.py", "wal-run")} if os.environ.get("AFCLAUDE_LAYOUT") == "services"
     else {"inbox_api": ("web.py", "serve", "--supervised"), "litestream": ("backup.py", "wal-run")})
+# Supervised children that outlive the rest of the stop: the runner's last write (runner_state.clean_exit) is
+# committed first, then they get SIGTERM. Litestream must see the last write (the stop's connection closing with
+# frames it has not copied would force a full re-copy of the database at the next start, D-175); it syncs once
+# more and exits within LATE_STOP_GRACE (then it is cancelled: SIGTERM again, and the group is gone with the runner).
+LATE_STOP: frozenset[str] = frozenset({"litestream"})
+LATE_STOP_GRACE = 15.0
 # What this image's runner runs: every job (§4: each cut-over step S2-S7 moved jobs here and removed
 # their cron lines in the same commit; S9 removed the crontabs).
 RUNNER_OWNS: frozenset[str] = frozenset({"stall_scan", "prune_runs", "status_snapshot", "sampler", "dispatcher",
@@ -1086,6 +1093,8 @@ class Runner:
             self.sup_pids.pop(name, None)
         if not self.stopping:
             tail = out.stderr[-actions.RUN_ERROR_MAX:]
+            if name == "litestream" and not tail:   # wal-run became Litestream: its stderr is the log file
+                tail = wal_archive.log_tail()
             self.log(f"{name} (supervised) exited ({out.returncode}){': ' + tail.splitlines()[0] if tail else ''}")
             self.fail(f"{name} was not running", f"it exited ({out.returncode}); the runner starts it again in "
                       f"{SUPERVISE_DELAY:g} s\n{tail}"[:1200])
@@ -1110,6 +1119,8 @@ class Runner:
             self.stop_deadline = time.monotonic() + self.stop_grace
             self.log(f"stop requested: no new runs; {len(self.tasks)} running get up to {self.stop_grace:g} s")
             for name, pid in list(self.sup_pids.items()):   # never finish on their own: end them now
+                if name in LATE_STOP:
+                    continue
                 self.log(f"stop: ending {name} (supervised, pid {pid})")
                 _signal_group(pid, signal.SIGTERM)
         self.wake_event.set()
@@ -1154,7 +1165,7 @@ class Runner:
                 now = self.clock()
                 self.heartbeat(now)
                 if self.stopping:
-                    if (not self.tasks and not self.sup_tasks) or time.monotonic() >= self.stop_deadline:
+                    if (not self.tasks and not self._early_sup()) or time.monotonic() >= self.stop_deadline:
                         break
                     delay = max(0.0, min(MAX_SLEEP, self.stop_deadline - time.monotonic()))
                 else:
@@ -1172,8 +1183,31 @@ class Runner:
                 os.unlink(self.sock or sock_path())
         actions.runner_state_put(self.conn, {"clean_exit": True, "exited_at": _iso(self.clock())},
                                  actor=actions.RUNNER_ACTOR, via=VIA)
+        await self._stop_late()
         self.log(f"boot {self.boot_id[:8]}: clean exit")
         return 0
+
+    def _early_sup(self) -> dict[str, asyncio.Task[None]]:
+        return {n: t for n, t in self.sup_tasks.items() if n not in LATE_STOP}
+
+    async def _stop_late(self) -> None:
+        """After the runner's last write: end the LATE_STOP children (SIGTERM; they sync once more and exit), wait
+        up to LATE_STOP_GRACE, cancel what is left (the spawner SIGTERMs its group again)."""
+        late = {n: t for n, t in self.sup_tasks.items() if n in LATE_STOP}
+        for name in late:
+            pid = self.sup_pids.get(name)
+            if pid is not None:
+                self.log(f"stop: ending {name} (supervised, pid {pid}) after the last write")
+                _signal_group(pid, signal.SIGTERM)
+        if not late:
+            return
+        _done, pending = await asyncio.wait(late.values(), timeout=LATE_STOP_GRACE)
+        if pending:
+            self.log(f"stop: {', '.join(sorted(n for n, t in late.items() if t in pending))} (supervised) did not exit "
+                     f"in {LATE_STOP_GRACE:g} s; ended")
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def _stop_children(self) -> None:
         """Runs still going at the end of the stop grace: their groups get SIGTERM, their rows stay
@@ -1183,9 +1217,10 @@ class Runner:
         if self.tasks:
             self.log(f"stop: {', '.join(sorted(self.tasks))} still running after {self.stop_grace:g} s; ended, "
                      "left for the next boot (interrupted)")
-        if self.sup_tasks:
-            self.log(f"stop: {', '.join(sorted(self.sup_tasks))} (supervised) still running; ended")
-        tasks = list(self.tasks.values()) + list(self.sup_tasks.values())
+        early = self._early_sup()
+        if early:
+            self.log(f"stop: {', '.join(sorted(early))} (supervised) still running; ended")
+        tasks = list(self.tasks.values()) + list(early.values())
         if not tasks:
             return
         for t in tasks:

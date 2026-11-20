@@ -1627,14 +1627,19 @@ SETTINGS: dict[str, Setting] = {
                                  section="storage", kind="enum", choices=BACKUP_WEEKDAYS),
     # --- the WAL archive (phase 5c B4, D-175; backup.py wal-run / wal-check, the runner's Litestream child and its
     # `wal_check` job): the retention takes effect at the next start of the runner (the Litestream config is
-    # generated once per start); the other two are read by every check.
-    "db_wal_retention_days": _int(7, 1, 30, "Days of database changes the WAL archive keeps: the database can be "
+    # generated once per start); the others are read by every check.
+    "db_wal_retention_days": _int(3, 1, 30, "Days of database changes the WAL archive keeps: the database can be "
                                   "rolled back to any moment of at least this long a window (the archive is the "
                                   "snapshots plus the compressed changes since; takes effect when the runner "
                                   "restarts) (D-175)", "storage"),
     "db_wal_max_mb": _int(128, 64, 4096, "Size in MB of the database's WAL file past which the runner's check "
                           "checkpoints it itself (Litestream normally does, at 32 MB), alerts and pauses: the "
                           "archive then has a gap until Litestream takes its next snapshot", "storage"),
+    "db_wal_archive_max_mb": _int(1024, 128, 1_048_576, "Size in MB of the WAL archive past which the runner's check "
+                                  "alerts and pauses (the archive grows with the retention; this is the budget)",
+                                  "storage"),
+    "db_wal_min_free_mb": _int(1024, 64, 1_048_576, "Free MB the data volume must keep: below it the runner's check "
+                               "alerts and pauses before the WAL archive and the database fill the disk", "storage"),
     "db_wal_lag_alert_s": _int(120, 30, 3600, "Seconds a committed change may wait for the WAL archive before the "
                                "check alerts and pauses (Litestream normally copies it within 1-2 s)", "storage"),
     # --- auth (design §9.5, D-162: secure defaults that stay out of the way; dashboard/sessions.py and the
