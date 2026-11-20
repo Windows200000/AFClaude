@@ -124,6 +124,15 @@ class UsageReport(Fixture):
         with self.assertRaises(txsource.TxError):
             ur.load_meta(NEW, "aold")
 
+    def test_an_agent_id_the_kit_cannot_name_raises_txerror_in_bridge_mode(self):
+        """`.`, `@`, `+`, `=` in an agent id have no whitelisted subagent-meta shape: TxError (D-235), never ValueError.
+        (Mount mode just reads the file.)"""
+        for agent in ("a.1", "a@1", "a+1", "a=1"):
+            self.sub(OLD, "-w-p", agent, [turn(self.t(44), "s9", 1)], meta={"description": "odd"})
+            txsource.drop_listing()
+            with self.assertRaises(txsource.TxError, msg=agent):
+                ur.load_meta(OLD, agent)
+
     def test_a_failing_bridge_raises_never_fewer_files(self):
         self.broken = lambda remote: subprocess.CompletedProcess(remote, 255, "", "ssh: gone")
         txsource.drop_listing()

@@ -35,7 +35,7 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                 "7": {"whitelist": "69a25c72326e80b0", "host_exec.py": "37d8e5d3feb1e95b60f203fb2bbd6e6e615874ae30ec882040c19067f8b8bd60",  # public-check: allow (sha256 pin)
                       "ka_resume.sh": "5e1d35b7abc508288e439ba97d6009549700a8da71af72c7eeddd2c4e49328af",  # public-check: allow (sha256 pin)
                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-                "8": {"whitelist": "e172cbbde6152b3c", "host_exec.py": "eca2ce208c33faa789bdf8e8e99f90eb682b522dd83d728b36374eece8331178",  # public-check: allow (sha256 pin)
+                "8": {"whitelist": "e172cbbde6152b3c", "host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a652a724e2943e4a39e9b",  # public-check: allow (sha256 pin)
                       "ka_resume.sh": "5e1d35b7abc508288e439ba97d6009549700a8da71af72c7eeddd2c4e49328af",  # public-check: allow (sha256 pin)
                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
@@ -1498,6 +1498,19 @@ class KitReads(TempDir):
         self.assertIn(b"subagent-meta: No such file or directory",
                       self.call("subagent-meta default -w-p/s1/subagents/agent-none.meta.json").stderr)
         self.assertIn(b"over 65536", self.call("subagent-meta default -w-p/s1/subagents/agent-over.meta.json").stderr)
+
+    def test_subagent_meta_a_recursion_error_is_a_denial_not_a_traceback(self):
+        """A ~995-level nest parses but re-encoding it raises RecursionError on the host's python (3.9; 3.12 has no such
+        limit, so the error is injected here): rc 126 like every other refusal, not a traceback (LOW-1)."""
+        he = load_he(self.hj, home=self.home)
+        st = os.stat(self.meta())
+        for where in ("dumps", "loads"):
+            with mock.patch.object(he, "read_below_projects", return_value=(st, b'{"a": 1}')), \
+                    mock.patch.object(he.json, where, side_effect=RecursionError), \
+                    mock.patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit) as cm:
+                he.subagent_meta_json(["default", "-w-p/s1/subagents/agent-a1.meta.json"])
+            self.assertEqual(cm.exception.code, 126, where)
+            self.assertIn("subagent-meta: not JSON", err.getvalue())
 
     def test_subagent_meta_is_the_only_way_to_a_meta_file(self):
         """transcript-read still serves *.jsonl only; subagent-meta serves nothing but agent-*.meta.json."""

@@ -116,7 +116,8 @@ def subagent_files(session_id):
 def load_meta(session_id, agent_id):
     if txsource.bridge_on():
         # the host kit's `subagent-meta` (kit version 8): a file that is not there is "no description" as in mount
-        # mode, an unreadable or malformed one raises (D-235)
+        # mode, an unreadable or malformed one raises (D-235). Known difference: a meta file whose agent-<id>.jsonl is
+        # not listed gives {} here, while mount mode globs the meta file alone; an id outside [A-Za-z0-9_-] raises TxError
         for sid in session_ids(session_id):
             for rel in txsource.session_subagent_rels(sid):
                 if os.path.basename(rel) != f"agent-{agent_id}.jsonl":

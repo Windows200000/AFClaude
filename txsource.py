@@ -210,7 +210,10 @@ def read_meta(rel: str) -> dict[str, Any]:
     """The parsed agent-<id>.meta.json at `rel` (relative to <claude dir>/projects: <project>/<session>/subagents/
     agent-<id>.meta.json) through the kit's `subagent-meta`. A missing file raises FileNotFoundError (the host's
     own answer); an unreadable, oversized or non-object one, or an answer of another shape, raises TxError."""
-    out = _call(["subagent-meta", config_id(), rel])
+    try:
+        out = _call(["subagent-meta", config_id(), rel])
+    except ValueError as e:     # host.bridge_argv's refusal: an agent id outside [A-Za-z0-9_-] has no whitelisted shape
+        raise TxError(f"`subagent-meta` has no host shape for {rel}: {e}") from None
     meta = out.get("meta") if isinstance(out, dict) else None
     if not isinstance(meta, dict) or out.get("path") != rel:
         raise TxError(f"`subagent-meta` answered an unusable shape for {rel}")

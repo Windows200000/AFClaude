@@ -756,11 +756,14 @@ def subagent_meta_json(args: List[str]) -> str:
         deny(f"subagent-meta: file over {META_MAX} bytes")
     try:
         meta = json.loads(data.decode("utf-8"))
-    except (ValueError, RecursionError):
+        if not isinstance(meta, dict):
+            deny("subagent-meta: not a JSON object")
+        # a ~1000-level nest parses but re-encoding it overflows the stack: a denial, not a traceback
+        return json.dumps({"path": rel, "size": st.st_size, "mtime": st.st_mtime, "meta": meta}) + "\n"
+    except RecursionError:
+        deny("subagent-meta: not JSON (nested too deep)")
+    except ValueError:
         deny("subagent-meta: not JSON")
-    if not isinstance(meta, dict):
-        deny("subagent-meta: not a JSON object")
-    return json.dumps({"path": rel, "size": st.st_size, "mtime": st.st_mtime, "meta": meta}) + "\n"
 
 
 def sessions_json(args: List[str]) -> str:

@@ -433,6 +433,11 @@ class Failures(StubKit):
         with self.assertRaisesRegex(txsource.TxError, "unusable shape"):
             txsource.read_meta(rel)
 
+    def test_read_meta_of_an_unnameable_agent_id_is_a_txerror(self):
+        for agent in ("a.1", "a@1", "a+1", "a=1"):
+            with self.assertRaises(txsource.TxError, msg=agent):
+                txsource.read_meta(f"{PROJ}/{SID}/subagents/agent-{agent}.meta.json")
+
     def test_a_wrong_answer_to_a_read_raises(self):
         txsource.drop_listing()
         self.broken = lambda remote: subprocess.CompletedProcess(remote, 0, json.dumps(
