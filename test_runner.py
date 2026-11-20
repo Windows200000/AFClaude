@@ -1018,7 +1018,7 @@ class SimpleTicks(Base):
     def test_s3_owns_the_simple_ticks(self):
         self.assertEqual(runner.RUNNER_OWNS, frozenset({"stall_scan", "prune_runs", "at", "window_start",
                                                          "inbox", "inbox_verify", "status_snapshot", "request",
-                                                         "proposal_alert", "host_check", "backup"}
+                                                         "proposal_alert", "host_check", "backup", "wal_check"}
                                                        | set(S3_TICKS) | runner.WATCHER_PASSES))   # + S4-S7, S9b, 3b S5
         self.assertEqual(set(runner.JOBS) - runner.RUNNER_OWNS, set())             # every job is the runner's
 
@@ -1893,6 +1893,29 @@ class FakeSupervisor:
         on_pid(1)                      # pid 1: never really signalled (as FakeSpawner's on_pid(1))
         await self.gate.wait()
         return self.outcome
+
+
+class WalArchiveWiring(Base):
+    """Phase 5c B4 (D-175): Litestream is a supervised child of the runner in both layouts and `wal_check` is
+    an every-minute job that runs while paused (it is what keeps the WAL file and the archive bounded)."""
+
+    def test_litestream_is_supervised_in_both_layouts(self):
+        for layout, inbox in (("services", False), ("single", True)):
+            with self.subTest(layout):
+                out = subprocess.run([sys.executable, "-c", "import json, runner; print(json.dumps(runner.SUPERVISED))"],
+                                     env=dict(os.environ, AFCLAUDE_LAYOUT=layout), cwd=os.path.dirname(__file__) or ".",
+                                     capture_output=True, text=True, timeout=60, check=True).stdout
+                sup = json.loads(out)
+                self.assertEqual(sup["litestream"], ["backup.py", "wal-run"])
+                self.assertEqual("inbox_api" in sup, inbox)
+
+    def test_wal_check_job(self):
+        job = runner.JOBS["wal_check"]
+        self.assertEqual((job.every, job.paused, job.pause_on_failure), (MIN, "runs", True))
+        self.assertEqual(job.timeout_min, actions.SETTINGS["runner_timeout_wal_check"].default())
+        self.assertIn("wal_check", runner.RUNNER_OWNS)
+        import runner_jobs
+        self.assertIn("wal_check", runner_jobs.FUNCTIONS)
 
 
 class Supervised(Base):

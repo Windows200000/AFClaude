@@ -1454,6 +1454,9 @@ def _connect(path: str | None, create: bool, enforce_writers: bool) -> sqlite3.C
             conn._enforce_writers = enforce_writers
         try:
             conn.execute("PRAGMA journal_mode=WAL")
+            # phase 5c B4 (D-175): Litestream owns the checkpoints (it copies a WAL frame before one can drop
+            # it); the runner's wal_check job bounds the WAL when it is down (backup.wal_check)
+            conn.execute("PRAGMA wal_autocheckpoint=0")
             conn.execute("PRAGMA foreign_keys=ON")
             if enforce_writers and foreign_writer(conn):
                 _refuse_writes(conn, db)     # no init: the container owns the schema too

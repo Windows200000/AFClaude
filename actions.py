@@ -1540,6 +1540,9 @@ SETTINGS: dict[str, Setting] = {
     # phase 5c B3: snapshot + vacuum + gzip + verify of the whole database, then the prune
     "runner_timeout_backup": _num(30, 0.5, 720, "Runner: minutes the daily database backup may take before it "
                                   "is killed and fails (D-234)", "automation"),
+    # phase 5c B4: stat the WAL, `litestream ltx`, at most one checkpoint
+    "runner_timeout_wal_check": _num(2, 0.5, 720, "Runner: minutes a WAL-archive check may take before it is "
+                                     "killed and fails (D-234)", "automation"),
     "runner_timeout_status_snapshot": _num(2, 0.5, 720, "Runner: minutes a status-snapshot run may take before it "
                                            "is killed and fails (D-234)", "automation"),
     # phase 5b K6: the lower bound is the sum of the scheduled checks' own timeouts + 1 min
@@ -1622,6 +1625,18 @@ SETTINGS: dict[str, Setting] = {
     "backup_weekly_day": Setting("sun", _choice(BACKUP_WEEKDAYS), "Weekday whose first backup of the week is also "
                                  "a weekly one (the 2 latest weekly backups are never deleted)",
                                  section="storage", kind="enum", choices=BACKUP_WEEKDAYS),
+    # --- the WAL archive (phase 5c B4, D-175; backup.py wal-run / wal-check, the runner's Litestream child and its
+    # `wal_check` job): the retention takes effect at the next start of the runner (the Litestream config is
+    # generated once per start); the other two are read by every check.
+    "db_wal_retention_days": _int(7, 1, 30, "Days of database changes the WAL archive keeps: the database can be "
+                                  "rolled back to any moment of at least this long a window (the archive is the "
+                                  "snapshots plus the compressed changes since; takes effect when the runner "
+                                  "restarts) (D-175)", "storage"),
+    "db_wal_max_mb": _int(128, 64, 4096, "Size in MB of the database's WAL file past which the runner's check "
+                          "checkpoints it itself (Litestream normally does, at 32 MB), alerts and pauses: the "
+                          "archive then has a gap until Litestream takes its next snapshot", "storage"),
+    "db_wal_lag_alert_s": _int(120, 30, 3600, "Seconds a committed change may wait for the WAL archive before the "
+                               "check alerts and pauses (Litestream normally copies it within 1-2 s)", "storage"),
     # --- auth (design §9.5, D-162: secure defaults that stay out of the way; dashboard/sessions.py and the
     # login of phase 6a W6 read them). Owner-only like every setting; changing one is a high-impact write
     # (step-up from 6b).

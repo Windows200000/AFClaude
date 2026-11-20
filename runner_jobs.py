@@ -189,6 +189,16 @@ def backup_tick() -> str:
 
 FUNCTIONS["backup"] = ("backup.log", backup_tick)
 
+
+def wal_check_tick() -> str:
+    """Phase 5c B4 (D-175): the WAL archive's lag and WAL-size checks (wal_archive.check_job); a failure is
+    reported there (failstop: alert + pause) and raised."""
+    import wal_archive
+    return wal_archive.check_job()
+
+
+FUNCTIONS["wal_check"] = ("wal_check.log", wal_check_tick)
+
 # phase 3a S7 (docs/phase3a_plan.md §5 S7): the inbox's own passes (inbox_worker.py), replacing the
 # legacy mode's worker thread (gone since S9).
 INBOX_LOG = "inbox_worker.log"
@@ -289,7 +299,7 @@ def window_start_job_min_timeout() -> timedelta:
 # call, calls), plus the module constants it waits for. test_runner checks each (module, function,
 # seconds) against a literal `timeout=` in that function's source, and each tick's default timeout
 # (runner.JOBS, actions.SETTINGS) against the sum. The jobs not listed (docs_import, prune_logs,
-# prune_runs, stall_scan) only read and write the DB; nor does `backup` (its own checks: backup.py).
+# prune_runs, stall_scan) only read and write the DB; nor do `backup` and `wal_check` (their own checks: backup.py, wal_archive.py).
 TICK_HOST_CALLS: dict[str, tuple[tuple[str, str, int, int], ...]] = {
     # the usage refresh with its one token-refresh retry (keepalive.refresh_usage_checked), the usage
     # cache, `claude agents`, the hourly Haiku judgements (budgeted for two active sessions)

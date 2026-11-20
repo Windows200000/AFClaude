@@ -152,6 +152,7 @@ JOBS = {
     "proposal_alert": "the reminder about agents' suggestions waiting for review",
     "host_check": "the hourly health check of the server",
     "backup": "the daily backup of AFClaude's database",
+    "wal_check": "the check that the database's change archive is up to date",
     "usage_review": "the regular review of how much Claude usage AFClaude may use",
     "window_start": "the planned start of a work session",
     "at": "a scheduled one-off job",

@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""Offline tests for the WAL archive (wal_archive.py, phase 5c step B4 of docs/phase5c_plan.md; D-175; temp DBs).
+
+Without the binary: the generated config, the settings, `wal_autocheckpoint = 0` in store.connect, the lag
+and size checks (a fake archive listing, a real WAL), the failed-check report (alert + pause, D-235), the
+child's exit code and its missing binary. With the real Litestream binary (AFCLAUDE_LITESTREAM or `litestream`
+on the PATH; skipped with that reason when absent): three writer processes and a restore to a moment between
+two writes; Litestream killed, the WAL grown, the size check checkpoints, Litestream re-snapshots and the gap is
+reported; `wal-status`. Everything runs in temp directories, and the only process signalled is a child this
+test started."""
+import testenv  # noqa: F401  (first: a temp DB, no live settings)
+
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+import actions
+import store
+import wal_archive
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BIN = os.environ.get(wal_archive.BIN_ENV) or shutil.which("litestream")
+NEED_BIN = unittest.skipUnless(BIN and os.access(BIN, os.X_OK),
+                               f"no Litestream binary: set {wal_archive.BIN_ENV} to one (the image has it)")
+UTC = timezone.utc
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="afclaude-wal-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.db = os.path.join(self.tmp, "afclaude.db")
+        self.archive = os.path.join(self.tmp, wal_archive.ARCHIVE_SUBDIR)
+        self.conn = store.connect(self.db, create=True)
+        self.addCleanup(self.conn.close)
+
+    def env(self, **extra):
+        return dict(os.environ, AFCLAUDE_DB=self.db, **({wal_archive.BIN_ENV: BIN} if BIN else {}), **extra)
+
+    def rows(self, db, table="tasks"):
+        c = sqlite3.connect(db)
+        try:
+            return sorted(r[0] for r in c.execute(f"SELECT title FROM {table}"))
+        finally:
+            c.close()
+
+
+class Config(Base):
+    def test_config_for_the_retention(self):
+        text = wal_archive.config_text("/d/afclaude.db", "/d/wal-archive", 7)
+        self.assertIn('- path: "/d/afclaude.db"', text)
+        self.assertIn('path: "/d/wal-archive"', text)
+        self.assertIn("interval: 84h", text)         # a snapshot per half window ...
+        self.assertIn("retention: 252h", text)       # ... kept for the window and one more: the oldest is never younger than it
+        self.assertIn("levels:\n  - interval: 1m\n", text)  # one level: every level repeats the whole window's changes
+        self.assertIn(f"truncate-page-n: {wal_archive.TRUNCATE_PAGES}", text)
+        self.assertIn("interval: 12h\n  retention: 36h", wal_archive.config_text("/d", "/a", 1))
+        with self.assertRaises(ValueError):
+            wal_archive.config_text("/d", "/a", 0)
+
+    def test_settings(self):
+        for key, default, lo, hi in (("db_wal_retention_days", 7, 1, 30), ("db_wal_max_mb", 128, 64, 4096),
+                                     ("db_wal_lag_alert_s", 120, 30, 3600)):
+            self.assertEqual(actions.get_setting(self.conn, key), default)
+            spec = actions.SETTINGS[key]
+            self.assertEqual(spec.section, "storage")
+            self.assertEqual(spec.bounds, (lo, hi))
+            spec.check(lo)
+            spec.check(hi)
+            for bad in (lo - 1, hi + 1):
+                with self.assertRaises(ValueError):
+                    spec.check(bad)
+        # Litestream truncates at 32 MB; the runner's limit is above it, always
+        self.assertGreater(actions.SETTINGS["db_wal_max_mb"].bounds[0] * wal_archive.MB,
+                           wal_archive.TRUNCATE_PAGES * 4096)
+
+    def test_every_connection_leaves_the_checkpoints_to_litestream(self):
+        self.assertEqual(self.conn.execute("PRAGMA wal_autocheckpoint").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+
+    def test_prepare_writes_a_private_config_and_archive_dir(self):
+        with mock.patch.dict(os.environ, {wal_archive.BIN_ENV: sys.executable}), \
+                mock.patch.object(store, "DB_PATH", self.db):
+            binary, cfg, log = wal_archive.prepare()
+        self.assertEqual(binary, sys.executable)
+        self.assertEqual(stat.S_IMODE(os.stat(cfg).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(self.archive).st_mode), 0o700)
+        with open(cfg, encoding="utf-8") as fh:
+            self.assertIn(f'path: "{self.archive}"', fh.read())
+        self.assertEqual(os.path.dirname(log), self.tmp)
+
+    def test_missing_binary_is_an_error(self):
+        with mock.patch.dict(os.environ, {wal_archive.BIN_ENV: os.path.join(self.tmp, "nope")}):
+            with self.assertRaises(wal_archive.WalArchiveError) as cm:
+                wal_archive.litestream_bin()
+        self.assertIn("missing", cm.exception.subject)
+
+    def test_child_exit_code_and_log_tail(self):
+        fake = os.path.join(self.tmp, "fake-litestream")
+        with open(fake, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\necho 'boom: cannot open' >&2\nexit 3\n")
+        os.chmod(fake, 0o700)
+        err = tempfile.TemporaryFile(mode="w+")
+        self.addCleanup(err.close)
+        with mock.patch.dict(os.environ, {wal_archive.BIN_ENV: fake}), mock.patch.object(store, "DB_PATH", self.db), \
+                mock.patch.object(sys, "stderr", err):
+            code = wal_archive.run_child()
+        err.seek(0)
+        self.assertEqual(code, 3)
+        self.assertIn("boom: cannot open", err.read())       # the runner's alert carries the log's tail
+        with open(os.path.join(self.tmp, wal_archive.LOG_NAME), encoding="utf-8") as fh:
+            self.assertIn("boom", fh.read())
+
+
+class Checks(Base):
+    """check(): the size and lag rules on a real WAL and a fake archive listing."""
+    def setUp(self):
+        super().setUp()
+        self.now = datetime.now(UTC)
+
+    pad = 0
+
+    def write_wal(self, n=30, size=4000):
+        for _ in range(n):
+            Checks.pad += 1
+            self.conn.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (f"pad{Checks.pad}", "x" * size))
+        self.conn.commit()
+
+    def files(self, *created):
+        return [{"level": 0, "min_txid": "1", "max_txid": "1", "size": 1, "created": c} for c in created]
+
+    def check(self, files, **kw):
+        with mock.patch.object(wal_archive, "ltx_files", return_value=files):
+            return wal_archive.check(self.conn, self.now, db=self.db, archive=self.archive, **kw)
+
+    def test_size_over_the_limit_checkpoints_and_reports_the_gap(self):
+        self.write_wal(40)
+        wal = self.db + "-wal"
+        self.assertGreater(os.path.getsize(wal), 128 * 1024)
+        with mock.patch.object(wal_archive, "MB", 1024):                  # the default 128 MB is now 128 KB
+            with self.assertRaises(wal_archive.WalArchiveError) as cm:
+                self.check([])
+        self.assertIn("checkpointed it", cm.exception.subject)
+        self.assertLess(os.path.getsize(wal), 64 * 1024)                   # TRUNCATE: back to a few frames (the gap's row)
+        gap = actions.runner_state_get(self.conn)["wal"]["gap"]
+        self.assertGreater(gap["wal_bytes"], 128 * 1024)
+        self.assertEqual(gap["limit_bytes"], 128 * 1024)
+        with mock.patch.object(wal_archive, "ltx_files", return_value=[]):
+            self.assertEqual(wal_archive.status(self.conn, self.db, self.archive)["last_gap"], gap)
+
+    def test_size_check_that_cannot_checkpoint_fails_too(self):
+        self.write_wal(40)
+        other = sqlite3.connect(self.db)
+        self.addCleanup(other.close)
+        other.execute("BEGIN")
+        other.execute("SELECT count(*) FROM meta").fetchone()               # a reader at this point of the WAL
+        self.write_wal(5)
+        self.conn.execute("PRAGMA busy_timeout=0")
+        with mock.patch.object(wal_archive, "MB", 1024):
+            with self.assertRaises(wal_archive.WalArchiveError) as cm:
+                self.check([])
+        self.assertIn("could not be checkpointed", cm.exception.subject)
+        self.assertNotIn("wal", actions.runner_state_get(self.conn))        # no gap: nothing was checkpointed
+
+    def test_in_step_archive_is_fine(self):
+        self.write_wal(3, 100)
+        written = datetime.fromtimestamp(os.path.getmtime(self.db + "-wal"), UTC)
+        res = self.check(self.files(written - timedelta(hours=3), written + timedelta(seconds=1)))
+        self.assertEqual(res["lag_s"], 0)
+        res = self.check(self.files(written.replace(microsecond=0)))        # stamped to the second, 0.x s "older"
+        self.assertEqual(res["lag_s"], 0)
+
+    def test_a_change_the_archive_lacks_is_lag_past_the_setting(self):
+        self.write_wal(3, 100)
+        written = datetime.fromtimestamp(os.path.getmtime(self.db + "-wal"), UTC)
+        old = self.files(written - timedelta(minutes=10))
+        self.now = written + timedelta(seconds=100)                         # waiting 100 s: under 120
+        self.assertAlmostEqual(self.check(old)["lag_s"], 100, delta=0.1)
+        self.now = written + timedelta(seconds=130)
+        with self.assertRaises(wal_archive.WalArchiveError) as cm:
+            self.check(old)
+        self.assertIn("lags behind", cm.exception.subject)
+        actions.perform(self.conn, "setting.set", {"key": "db_wal_lag_alert_s", "value": 300}, actor="cli", via="cli")
+        self.assertAlmostEqual(self.check(old)["lag_s"], 130, delta=0.1)                     # the limit is the setting
+
+    def test_an_idle_database_has_no_lag(self):
+        self.write_wal(3, 100)
+        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")                # no frame left in the WAL
+        self.now += timedelta(days=2)
+        self.assertEqual(self.check(self.files(self.now - timedelta(days=2)))["lag_s"], 0)
+
+    def test_an_empty_archive_after_the_boot_grace_fails(self):
+        actions.runner_state_put(self.conn, {"boot": {"started_at": (self.now - timedelta(minutes=1)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")}}, actor=actions.RUNNER_ACTOR, via="runner")
+        self.assertEqual(self.check([])["newest"], None)                     # just booted: Litestream is starting
+        self.now += timedelta(minutes=10)
+        with self.assertRaises(wal_archive.WalArchiveError) as cm:
+            self.check([])
+        self.assertIn("is empty", cm.exception.subject)
+
+    def test_a_failed_check_is_reported_and_raised(self):
+        self.write_wal(3, 100)
+        old = self.files(datetime.fromtimestamp(os.path.getmtime(self.db + "-wal"), UTC) - timedelta(hours=1))
+        with mock.patch.object(store, "DB_PATH", self.db), mock.patch.object(wal_archive, "ltx_files", return_value=old), \
+                mock.patch.object(wal_archive.failstop, "fail") as fail, \
+                mock.patch.object(wal_archive, "datetime") as dt:
+            dt.now.return_value = datetime.now(UTC) + timedelta(minutes=10)
+            dt.fromtimestamp = datetime.fromtimestamp
+            with self.assertRaises(wal_archive.WalArchiveError):
+                wal_archive.check_job()
+        fail.assert_called_once()
+        self.assertEqual(fail.call_args.args[0], "litestream")
+        self.assertIn("lags behind", fail.call_args.args[1])
+
+
+@NEED_BIN
+class Replication(Base):
+    """The real binary: a child run as the runner runs it, writers in their own processes."""
+    def setUp(self):
+        super().setUp()
+        self.child = None
+        self.addCleanup(self.stop)
+
+    def start(self):
+        self.child = subprocess.Popen([sys.executable, os.path.join(HERE, "wal_archive.py"), "wal-run"],
+                                      env=self.env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL)
+        self.wait_for(lambda: any(f["level"] == wal_archive.SNAPSHOT_LEVEL for f in self.ltx()),
+                      "the first snapshot")
+
+    def stop(self):
+        if self.child is not None and self.child.poll() is None:
+            self.child.terminate()                               # our own child (SIGTERM: a final sync, then exit)
+            try:
+                self.child.wait(30)
+            except subprocess.TimeoutExpired:
+                self.child.kill()
+                self.child.wait()
+        self.child = None
+
+    def ltx(self):
+        return wal_archive.ltx_files(self.archive)
+
+    def wait_for(self, cond, what, timeout=30):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if cond():
+                return
+            time.sleep(0.3)
+        log = ""
+        try:
+            log = open(os.path.join(self.tmp, wal_archive.LOG_NAME), encoding="utf-8").read()[-1500:]
+        except OSError:
+            pass
+        self.fail(f"timed out waiting for {what}\n{log}")
+
+    def writers(self, prefix, n=3):
+        """n writer processes at once, each inserting one task through the real store/actions path."""
+        code = ("import sys, actions, store\n"
+                "c = store.connect()\n"
+                "actions.perform(c, 'task.add', {'title': sys.argv[1], 'project': 'P'}, actor='cli', via='cli')\n"
+                "c.close()\n")
+        procs = [subprocess.Popen([sys.executable, "-c", code, f"{prefix}{i}"], cwd=HERE, env=self.env())
+                 for i in range(n)]
+        for p in procs:
+            self.assertEqual(p.wait(60), 0)
+
+    def restore(self, out, timestamp=None):
+        cmd = [BIN, "restore", "-o", out]
+        if timestamp:
+            cmd += ["-timestamp", timestamp]
+        subprocess.run(cmd + [f"file://{self.archive}"], check=True, capture_output=True, timeout=60)
+
+    def synced(self):
+        """Wait until the archive holds every change committed so far (the lag check's own rule)."""
+        def done():
+            written = datetime.fromtimestamp(os.path.getmtime(self.db + "-wal"), UTC)
+            return max(f["created"] for f in self.ltx()) + wal_archive.SYNC_SLACK >= written
+        self.wait_for(done, "the archive to catch up")
+
+    def test_restore_to_a_moment_between_two_writes(self):
+        self.start()
+        self.writers("early-")
+        self.synced()
+        time.sleep(2.2)
+        moment = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        time.sleep(2.2)
+        self.writers("late-")
+        self.synced()
+        self.restore(os.path.join(self.tmp, "at.db"), moment)
+        self.restore(os.path.join(self.tmp, "latest.db"))
+        early = [f"early-{i}" for i in range(3)]
+        late = [f"late-{i}" for i in range(3)]
+        at = self.rows(os.path.join(self.tmp, "at.db"))
+        self.assertEqual([t for t in at if t.startswith("early-")], early)          # exactly the earlier state
+        self.assertEqual([t for t in at if t.startswith("late-")], [])
+        self.assertEqual(self.rows(os.path.join(self.tmp, "latest.db")), self.rows(self.db))
+        self.assertTrue(set(early + late) <= set(self.rows(os.path.join(self.tmp, "latest.db"))))
+        c = sqlite3.connect(os.path.join(self.tmp, "at.db"))
+        try:
+            self.assertEqual(c.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        finally:
+            c.close()
+
+    def test_status_names_the_archive_and_its_oldest_moment(self):
+        self.start()
+        self.writers("s-")
+        self.synced()
+        with mock.patch.object(store, "DB_PATH", self.db):
+            st = wal_archive.status(self.conn, self.db, self.archive)
+        self.assertGreater(st["archive_bytes"], 0)
+        self.assertGreaterEqual(st["snapshots"], 1)
+        self.assertLessEqual(st["oldest_restorable"], st["newest_replicated"])
+        self.assertEqual(st["retention_days"], 7)
+        self.assertIsNone(st["last_gap"])
+        self.assertGreater(st["wal_bytes"], 0)
+        out = subprocess.run([sys.executable, os.path.join(HERE, "backup.py"), "wal-status"], env=self.env(),
+                             capture_output=True, text=True, timeout=60, check=True).stdout
+        self.assertEqual(json.loads(out)["snapshots"], st["snapshots"])
+
+    def test_litestream_down_the_wal_grows_the_check_checkpoints_and_the_gap_is_reported(self):
+        self.start()
+        self.writers("before-")
+        self.synced()
+        time.sleep(2.2)
+        before = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        time.sleep(1.2)
+        self.stop()                                                          # Litestream gone: nobody checkpoints
+        big = store.connect(self.db)
+        try:
+            for i in range(60):
+                big.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (f"pad{i}", "x" * 3000))
+                big.commit()
+            actions.perform(big, "task.add", {"title": "during-gap", "project": "P"}, actor="cli", via="cli")
+            wal = os.path.getsize(self.db + "-wal")
+            self.assertGreater(wal, 128 * 1024)                               # autocheckpoint 0: it only grows
+            with mock.patch.object(wal_archive, "MB", 1024), mock.patch.object(wal_archive, "ltx_files", return_value=[]):
+                with self.assertRaises(wal_archive.WalArchiveError) as cm:
+                    wal_archive.check(big, db=self.db, archive=self.archive)
+            self.assertIn("checkpointed it", cm.exception.subject)
+            self.assertLess(os.path.getsize(self.db + "-wal"), 64 * 1024)
+            self.assertIn("gap", actions.runner_state_get(big)["wal"])
+            actions.perform(big, "task.add", {"title": "after-gap", "project": "P"}, actor="cli", via="cli")
+        finally:
+            big.close()
+        self.start()                                                         # it finds the broken WAL: a new snapshot
+        self.synced()
+        self.restore(os.path.join(self.tmp, "latest.db"))
+        self.assertEqual(self.rows(os.path.join(self.tmp, "latest.db")), self.rows(self.db))   # incl. the gap's rows
+        self.restore(os.path.join(self.tmp, "old.db"), before)                # before the gap: still exact
+        old = self.rows(os.path.join(self.tmp, "old.db"))
+        self.assertIn("before-0", old)
+        self.assertNotIn("during-gap", old)
+        with mock.patch.object(store, "DB_PATH", self.db):
+            self.assertIsNotNone(wal_archive.status(self.conn, self.db, self.archive)["last_gap"])
+
+
+if __name__ == "__main__":
+    unittest.main()

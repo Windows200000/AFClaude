@@ -251,6 +251,11 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     # while paused: a pause is when the newest state is worth keeping most.
     Job("backup", 30, daily=(3, 40), daily_setting="backup_time",
         what="daily database backup (backup.py run): verified, recorded, then pruned to backup_keep"),
+    # phase 5c B4 (D-175): the WAL archive's checks (backup.wal_check): the archive follows the database within
+    # wal lag seconds, the WAL file stays under db_wal_max_mb. Every minute, also while paused (it is what keeps
+    # the archive and the WAL file bounded; Litestream itself is the supervised child `litestream`).
+    Job("wal_check", 2, every=MIN, offset=40 * SEC,
+        what="WAL archive check (wal_archive.py): archive lag and WAL size"),
     # S9(b): the status snapshot rows (usage, next run, pause, running runs), once a minute and also while
     # paused (the pause is part of it); 30 s off the minute, between the other ticks' offsets
     Job("status_snapshot", 2, every=MIN, offset=30 * SEC, what="status snapshot (status_snapshot.py): the DB rows "
@@ -318,13 +323,17 @@ POLL_PENDING: dict[str, Callable[[Any, datetime], bool]] = {"inbox": _inbox_pend
 # K4) it is the web service's, a container of its own, and nothing is supervised; in the single layout (the
 # default until K7, D-339) it is still this runner's child (`--supervised`: its own log file, no master key,
 # exit 1 without the inbox key: the alert below).
+# Phase 5c B4: `litestream` (backup.py wal-run: writes the config from the settings and becomes the pinned
+# Litestream binary) is this runner's child in both layouts: the database is on a volume every container shares,
+# the WAL archive is one process's job, and the runner's `wal_check` job watches it.
 SUPERVISED: dict[str, tuple[str, ...]] = (
-    {} if os.environ.get("AFCLAUDE_LAYOUT") == "services" else {"inbox_api": ("web.py", "serve", "--supervised")})
+    {"litestream": ("backup.py", "wal-run")} if os.environ.get("AFCLAUDE_LAYOUT") == "services"
+    else {"inbox_api": ("web.py", "serve", "--supervised"), "litestream": ("backup.py", "wal-run")})
 # What this image's runner runs: every job (§4: each cut-over step S2-S7 moved jobs here and removed
 # their cron lines in the same commit; S9 removed the crontabs).
 RUNNER_OWNS: frozenset[str] = frozenset({"stall_scan", "prune_runs", "status_snapshot", "sampler", "dispatcher",
                                          "quickview", "docs_import", "prune_logs", "usage_review", "at", "window_start",
-                                         "proposal_alert", "host_check", "backup",
+                                         "proposal_alert", "host_check", "backup", "wal_check",
                                          "inbox", "inbox_verify", "request"}
                                         | WATCHER_PASSES)
 

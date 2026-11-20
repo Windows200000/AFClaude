@@ -36,6 +36,8 @@ raises; the job's `daily_job` reports it (failstop: alert + pause) and every old
     python3 backup.py run [--manual]                   # one scheduled-style backup now (--manual: tier manual, no prune)
     python3 backup.py prune [--keep N]                 # delete the recorded bundles past retention (never the floor)
     python3 backup.py list                             # the recorded bundles, newest first, with `protected`
+    python3 backup.py wal-status                       # the WAL archive: size, oldest restorable moment, last gap
+    (wal-run, wal-check: the runner's Litestream child and its check; wal_archive.py, phase 5c B4, D-175)
 """
 from __future__ import annotations
 
@@ -547,7 +549,12 @@ def daily_job() -> str:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="The DB backup bundle and its restore (design §11; phase 5c B1).")
+    args = sys.argv[1:] if argv is None else argv
+    if args and args[0].startswith("wal-"):
+        import wal_archive
+        return wal_archive.main(args)
+    ap = argparse.ArgumentParser(description="The DB backup bundle and its restore (design §11; phase 5c B1). "
+                                             "Also wal-status / wal-run / wal-check: the WAL archive (wal_archive.py).")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create", help="write a bundle of the database into DIR")
     c.add_argument("--out", required=True, metavar="DIR")
