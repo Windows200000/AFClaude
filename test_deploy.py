@@ -429,12 +429,15 @@ class MainFlowTest(unittest.TestCase):
 
     layout = "services"
 
-    def _main(self, argv=(), compose_rc=0, healthy=True, profiles="", roles="on"):
+    def _main(self, argv=(), compose_rc=0, healthy=True, profiles="", roles="on", prune_rc=0):
         events = []
         runs = []
         self.stale = []
 
         def run(cmd, **kw):
+            if cmd[:3] in (["docker", "image", "prune"], ["docker", "builder", "prune"]):
+                events.append("prune " + cmd[1])           # the D-354 cleanup: never a real docker call here
+                return FakeCompleted("", prune_rc, "boom" if prune_rc else "")
             runs.append((cmd, kw.get("env", {}).get("AFCLAUDE_CODE_VERSION")))
             events.append("compose")
             return FakeCompleted("", compose_rc)
@@ -462,7 +465,8 @@ class MainFlowTest(unittest.TestCase):
         rc, events, runs = self._main()
         self.assertEqual(rc, 0)
         self.assertEqual(events, ["drain", "top afclaude-runner", "compose",
-                                  ("health", ("afclaude-runner", "afclaude-web"))])      # the mcp profile is not enabled
+                                  ("health", ("afclaude-runner", "afclaude-web")),      # the mcp profile is not enabled
+                                  "prune image", "prune builder"])                      # D-354: only after the health wait
         cmd, version = runs[0]
         self.assertEqual(cmd[:4], ["docker", "compose", "-f", deploy.COMPOSE_SERVICES])
         self.assertEqual(cmd[-3:], ["up", "-d", "--build"])
@@ -485,6 +489,25 @@ class MainFlowTest(unittest.TestCase):
         rc, events, _ = self._main(healthy=False)
         self.assertEqual(rc, 1)
         self.assertIn(("alert", "deploy: the services are not healthy"), events)
+
+    def test_unhealthy_services_are_not_followed_by_a_cleanup(self):
+        if self.layout != "services":
+            self.skipTest("the single layout has no health wait")
+        rc, events, _ = self._main(healthy=False)
+        self.assertNotIn("prune image", events)
+        self.assertNotIn("prune builder", events)
+
+    def test_a_failed_compose_is_not_followed_by_a_cleanup(self):
+        with mock.patch.object(deploy.runner, "undrain"):
+            rc, events, _ = self._main(compose_rc=17)
+        self.assertFalse([e for e in events if isinstance(e, str) and e.startswith("prune")])
+
+    def test_a_failed_cleanup_alerts_but_the_deploy_stays_exit_0(self):
+        rc, events, _ = self._main(prune_rc=1)
+        self.assertEqual(rc, 0)
+        self.assertIn(("alert", "deploy: the docker cleanup after the rebuild failed"), events)
+        self.assertIn("prune image", events)
+        self.assertIn("prune builder", events)           # the second one runs although the first failed
 
     def test_a_failed_compose_is_its_exit_code_alerts_lifts_the_drain_and_waits_for_nothing(self):
         with mock.patch.object(deploy.runner, "undrain") as undrain:
@@ -515,7 +538,7 @@ class SingleLayoutTest(MainFlowTest):
     def test_order_drain_quiet_recreate_health(self):
         rc, events, runs = self._main()
         self.assertEqual(rc, 0)
-        self.assertEqual(events, ["drain", "top afclaude", "compose"])      # no health wait, the one container
+        self.assertEqual(events, ["drain", "top afclaude", "compose", "prune image", "prune builder"])      # no health wait, the one container
         cmd, version = runs[0]
         self.assertEqual(cmd, ["docker", "compose", "-f", deploy.COMPOSE_FILE, "up", "-d", "--build"])
         self.assertTrue(deploy.COMPOSE_FILE.endswith(os.path.join("docker", "compose.yml")))
@@ -556,6 +579,8 @@ class DrainViaContainerTest(unittest.TestCase):
                 if hang and "drain" in cmd and "undrain" not in cmd:
                     raise deploy.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
                 return FakeCompleted("", docker_rc if "drain" in cmd else 0)      # only the drain fails
+            if cmd[1:3] in (["image", "prune"], ["builder", "prune"]):
+                return FakeCompleted("")                                          # the D-354 cleanup, stubbed
             events.append("compose")
             return FakeCompleted("", compose_rc)
         with mock.patch.object(deploy, "scheduler_mode", return_value="runner"), \
@@ -675,7 +700,8 @@ class LiveLikeEnvTest(unittest.TestCase):
         rc, events, runs = self._run()
         self.assertEqual(rc, 0)
         self.assertEqual(events, ["top afclaude"])
-        self.assertEqual(runs, [["docker", "compose", "-f", deploy.COMPOSE_FILE, "up", "-d", "--build"]])
+        self.assertEqual(runs, [["docker", "compose", "-f", deploy.COMPOSE_FILE, "up", "-d", "--build"],
+                                *[list(c) for c in deploy.PRUNE_COMMANDS]])      # D-354: after the rebuild
 
     def test_the_layout_key_in_the_env_file_chooses_the_services(self):
         """The same env plus AFCLAUDE_LAYOUT=services is the other path: refused for the missing AFCLAUDE_DATA."""
@@ -941,6 +967,51 @@ class StaleMcpTest(unittest.TestCase):
         alert.assert_called_once()
         self.assertIn("docker rm failed", alert.call_args.args[1])
         health.assert_not_called()
+
+
+class PruneLeftoversTest(unittest.TestCase):
+    """D-354: only unused leftovers (dangling images, old build cache), never a used image, volume or data."""
+
+    def test_the_commands_are_dangling_images_and_aged_build_cache_only(self):
+        self.assertEqual(deploy.PRUNE_COMMANDS[0], ("docker", "image", "prune", "-f"))
+        self.assertEqual(deploy.PRUNE_COMMANDS[1][:4], ("docker", "builder", "prune", "-f"))
+        self.assertIn("until=168h", deploy.PRUNE_COMMANDS[1])
+        for argv in deploy.PRUNE_COMMANDS:
+            for forbidden in ("-a", "--all", "volume", "system", "container", "network"):
+                self.assertNotIn(forbidden, argv)
+
+    def test_runs_both_and_reports_nothing_when_they_work(self):
+        seen = []
+        run = lambda cmd, **kw: seen.append((cmd, kw.get("timeout"))) or FakeCompleted("Total reclaimed space: 1MB\n")
+        out = []
+        self.assertEqual(deploy.prune_leftovers(run, out.append), [])
+        self.assertEqual([c for c, _ in seen], [list(c) for c in deploy.PRUNE_COMMANDS])
+        self.assertTrue(all(t == deploy.PRUNE_LIMIT for _, t in seen))
+        self.assertEqual(len(out), 2)
+
+    def test_a_failure_a_timeout_and_a_missing_docker_are_reported_and_do_not_stop_the_next(self):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            if len(calls) == 1:
+                raise deploy.subprocess.TimeoutExpired(cmd, 1)
+            return FakeCompleted("", 1, "daemon gone")
+        failures = deploy.prune_leftovers(run, lambda m: None)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(failures), 2)
+        self.assertIn("image prune", failures[0])
+        self.assertIn("daemon gone", failures[1])
+        failures = deploy.prune_leftovers(mock.Mock(side_effect=FileNotFoundError("docker")), lambda m: None)
+        self.assertEqual(len(failures), 2)
+
+    def test_cleanup_after_deploy_alerts_on_failure_and_is_quiet_otherwise(self):
+        with mock.patch.object(deploy, "alert") as al, mock.patch("builtins.print"):
+            deploy.cleanup_after_deploy(lambda cmd, **kw: FakeCompleted("ok"))
+            al.assert_not_called()
+            deploy.cleanup_after_deploy(lambda cmd, **kw: FakeCompleted("", 1, "no"))
+        self.assertEqual(al.call_count, 1)
+        self.assertIn("cleanup", al.call_args[0][0])
 
 
 class InjectedRunTest(unittest.TestCase):
