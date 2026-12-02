@@ -27,7 +27,17 @@ records it (action backup.record: create-only, actor runner:backup) and, for a s
 setting backup_keep (action backup.prune: a separate actor, runner:backup_prune, after the new bundle
 verified). The latest daily and the 2 latest weekly bundles are never deleted, whatever backup_keep says
 (store.BACKUPS_SCHEMA: the table is write-once). A failure (no install_id, a failed verify, a full disk)
-raises; the job's `daily_job` reports it (failstop: alert + pause) and every older bundle stays.
+raises; the job's `daily_job` reports it (an alert and the "a backup failed" state, below; NOT a pause, D-350)
+and every older bundle stays.
+
+The "a backup failed" state (D-350: "a failed db backup should create a big red banner on top, but shouldnt stop
+automation"): a failed `run` (scheduled or by hand), `prune` or `verify` of a bundle in the backup directory
+alerts (failstop.fail with pause=False: log + alert, the runners go on) and sets the row of source `backup` in
+backup_problems (problem_set: since, failures, cause disk|other). The next successful `run` clears it
+(problem_clear), nothing to dismiss. Readers: the quickview page's banner (export_quickview.backup_block) and,
+for release, the final dashboard (docs/dashboard_design/04_architecture.md); `problems()` is their one read. The
+Litestream WAL archive check (5c B4) reports into the same table as source `wal_archive` (set_problem /
+clear_problem with its own source and kind).
 
     python3 backup.py create --out DIR [--db PATH]     # -> the bundle path and its manifest (JSON)
     python3 backup.py verify BUNDLE                    # every check of a restore, nothing written
@@ -40,6 +50,7 @@ raises; the job's `daily_job` reports it (failstop: alert + pause) and every old
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import hashlib
 import io
@@ -52,7 +63,7 @@ import sys
 import tarfile
 import tempfile
 from datetime import datetime, timedelta, timezone
-from typing import IO, Any, Optional
+from typing import IO, Any, Callable, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -77,6 +88,10 @@ MANIFEST_KEYS = ("format", "format_version", "install_id", "install_epoch", "app
 
 class BackupError(RuntimeError):
     """A backup, verify or restore that failed; nothing partial was left behind."""
+
+
+class DiskSpaceError(BackupError):
+    """Not enough free space for a backup (the owner can fix it: free disk space)."""
 
 
 def _sha256(path: str) -> str:
@@ -355,7 +370,10 @@ FREE_FACTOR = 3             # the free space a run needs, in database (+ WAL) si
                             # journal on it and the bundle (about 2.2 x measured)
 LOCK_NAME = ".lock"         # flock for the whole of a run: one at a time, and leftovers are only cleaned under it
 WORK_PREFIX = ".backup-"    # create()'s work directory (a full copy of the database)
-FAIL_SUBJECT = "the daily database backup failed"       # stable: failstop alerts once per pause
+FAIL_SUBJECT = "the daily database backup failed"       # stable subject of the alert (owner_text.RULES)
+HAND_FAIL_SUBJECT = "a database backup step run by hand failed"
+NO_STATE_SUBJECT = "a failed database backup could not be recorded for the dashboard banner"
+PROBLEM_SOURCE = "backup"   # backup_problems.source of the bundles (the WAL archive check: "wal_archive")
 
 
 def backup_dir() -> str:
@@ -380,7 +398,7 @@ def _check_space(directory: str, db: str) -> None:
     size = os.path.getsize(db) + (os.path.getsize(db + "-wal") if os.path.exists(db + "-wal") else 0)
     free, need = shutil.disk_usage(directory).free, size * FREE_FACTOR
     if free < need:
-        raise BackupError(f"not enough free space in {directory} for a backup: {free} bytes free, "
+        raise DiskSpaceError(f"not enough free space in {directory} for a backup: {free} bytes free, "
                           f"{need} needed ({FREE_FACTOR} x the database)")
 
 
@@ -529,14 +547,81 @@ def listing() -> list[dict[str, Any]]:
     return rows + [{"file": n, "unrecorded": True} for n in unrecorded(backup_dir())]
 
 
+# ---------------------------------------------------------------- the "a backup failed" state (D-350)
+
+def problem_cause(e: BaseException) -> str:
+    """`disk` when the failure is a full disk (the owner can free space), else `other` (backup_problems.cause)."""
+    if isinstance(e, DiskSpaceError) or (isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT)) \
+            or (isinstance(e, sqlite3.OperationalError) and "disk is full" in str(e)):
+        return "disk"
+    return "other"
+
+
+def set_problem(source: str, kind: str, cause: str, subject: str, detail: str, *, actor: str, via: str) -> None:
+    """Record a failure of `source` for the banner (actions backup.problem_set). The one door the WAL archive check
+    uses too (source `wal_archive`)."""
+    conn = store.connect()
+    try:
+        actions.perform(conn, "backup.problem_set", {"source": source, "kind": kind, "cause": cause,
+                                                     "subject": subject, "detail": detail}, actor=actor, via=via)
+    finally:
+        conn.close()
+
+
+def clear_problem(source: str, *, actor: str, via: str) -> bool:
+    """`source`'s backup worked: its banner goes away (actions backup.problem_clear). -> there was one."""
+    conn = store.connect()
+    try:
+        out: dict[str, Any] = actions.perform(conn, "backup.problem_clear", {"source": source}, actor=actor, via=via)
+    finally:
+        conn.close()
+    return bool(out["cleared"])
+
+
+def problems() -> list[dict[str, Any]]:
+    """The backup problems that hold now, oldest first, each with `last_ok` (the created_at of the newest recorded
+    bundle, UTC, or None): the one read of both dashboards' banners."""
+    conn = store.connect()
+    try:
+        rows = store.backup_problem_rows(conn)
+        newest = conn.execute("SELECT created_at FROM backups ORDER BY id DESC LIMIT 1").fetchone()
+    finally:
+        conn.close()
+    return [{**r, "last_ok": newest["created_at"] if newest else None} for r in rows]
+
+
+def report_failure(kind: str, e: BaseException, *, actor: str, via: str) -> None:
+    """A backup failed (D-350): the banner's state first, then the loud part: an ERROR line and an alert
+    (failstop.fail with pause=False: automation goes on). Never raises, it is the error path; a state that can't
+    be written is alerted on its own (the alert still names the backup failure)."""
+    detail = f"{type(e).__name__}: {e}"
+    subject = FAIL_SUBJECT if kind == "scheduled" else HAND_FAIL_SUBJECT
+    try:
+        set_problem(PROBLEM_SOURCE, kind, problem_cause(e), subject, detail, actor=actor, via=via)
+    except Exception as e2:     # noqa: BLE001 - the error path: alert instead of raising over the real failure
+        failstop.fail("backup", NO_STATE_SUBJECT, f"{type(e2).__name__}: {e2}; the backup failure: {detail}",
+                      pause=False)
+    failstop.fail("backup", subject, detail, pause=False)
+
+
+def _reported(kind: str, fn: Callable[[], Any], *, actor: str, via: str, clears: bool = False) -> Any:
+    """fn(), a failure reported (report_failure) and raised again, a success that made a bundle (`clears`)
+    clearing the banner."""
+    try:
+        out = fn()
+    except Exception as e:      # noqa: BLE001 - every failure is reported the same way, then raised
+        report_failure(kind, e, actor=actor, via=via)
+        raise
+    if clears:
+        clear_problem(PROBLEM_SOURCE, actor=actor, via=via)
+    return out
+
+
 def daily_job() -> str:
     """The runner's `backup` job (runner_jobs.backup_tick): run_scheduled, its line for the log. A failure is
-    reported here, failstop.fail (alert + pause, D-235), and raised: the runner records it as reported."""
-    try:
-        res = run_scheduled()
-    except Exception as e:      # noqa: BLE001 - every failure of the job is reported the same way
-        failstop.fail("backup", FAIL_SUBJECT, f"{type(e).__name__}: {e}")
-        raise
+    reported here (alert + the banner's state, no pause: D-350) and raised: the runner records it as reported; the
+    next success clears the banner."""
+    res = _reported("scheduled", run_scheduled, actor=actions.BACKUP_RECORD_ACTOR, via="runner", clears=True)
     line = f"backup {res['file']} ({res['tier']}, {res['size']} bytes)"
     line += f", pruned {', '.join(res['deleted'])}" if res["deleted"] else ", nothing to prune"
     if res["unrecorded"]:
@@ -569,13 +654,19 @@ def main(argv: Optional[list[str]] = None) -> int:
         if a.cmd == "create":
             out: Any = create(a.out, a.db)
         elif a.cmd == "verify":
-            out = verify(a.bundle)
+            if os.path.dirname(os.path.abspath(a.bundle)) == backup_dir():     # a bundle of ours: a bad one counts
+                out = _reported("verify", lambda: verify(a.bundle), actor=identity.cli_actor(), via="cli")
+            else:
+                out = verify(a.bundle)
         elif a.cmd == "restore":
             out = restore(a.bundle, a.into)
         elif a.cmd == "run":
-            out = run_scheduled(manual=a.manual)
+            out = _reported("manual" if a.manual else "scheduled", lambda: run_scheduled(manual=a.manual),
+                            actor=identity.cli_actor(), via="cli", clears=True)
         elif a.cmd == "prune":
-            out = prune(a.keep)
+            if a.keep is not None and a.keep < 0:
+                raise ValueError(f"keep must be a non-negative integer, got {a.keep!r}")
+            out = _reported("prune", lambda: prune(a.keep), actor=identity.cli_actor(), via="cli")
         elif a.cmd == "list":
             out = listing()
         else:

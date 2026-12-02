@@ -516,7 +516,10 @@ class Scheduled(Base):
         finally:
             c.close()
 
-    def test_a_failed_verify_pauses_and_keeps_every_older_bundle(self):
+    def problems(self):
+        return backup.problems()
+
+    def test_a_failed_verify_alerts_sets_the_banner_state_and_keeps_every_older_bundle(self):
         testenv.set_setting("backup_keep", 0, db=self.src)                  # retention would take all but the floor
         first = [self.fake("weekly", 1), self.fake("daily", 2), self.fake("daily", 3), self.fake("daily", 4)]
         before = (self.files(), [r["id"] for r in self.rows()])
@@ -528,18 +531,121 @@ class Scheduled(Base):
                     with self.assertRaisesRegex(backup.BackupError, "boom"):
                         backup.daily_job()
                 self.assertEqual((self.files(), [r["id"] for r in self.rows()]), before)   # nothing pruned, no new
-                paused, why = self.paused()
-                self.assertTrue(paused)
-                self.assertIn(backup.FAIL_SUBJECT, why)
+                self.assertFalse(self.paused()[0])                      # D-350: a failed backup never pauses
         self.assertEqual(set(self.files()), set(first))
-        self.assertEqual(len([n for n in self.notes if backup.FAIL_SUBJECT in n]), 1)           # alerted once per pause
+        self.assertEqual(len([n for n in self.notes if backup.FAIL_SUBJECT in n]), 2)           # one alert per failed run
+        (p,) = self.problems()
+        self.assertEqual((p["source"], p["kind"], p["cause"], p["failures"]), ("backup", "scheduled", "other", 2))
+        self.assertIn("BackupError: boom", p["detail"])
 
     def boom(self):
         raise backup.BackupError("boom")
 
+    def test_d350_a_failed_scheduled_backup_never_pauses_and_a_good_one_clears_the_banner(self):
+        """D-350: alert + state, automation goes on; the state's `since` holds over repeated failures and the next
+        successful run deletes it (nothing to dismiss); the failure that came first stays in the audit log."""
+        with mock.patch.object(backup, "run_scheduled", side_effect=backup.DiskSpaceError("not enough free space")):
+            for _ in range(2):
+                with self.assertRaises(backup.DiskSpaceError):
+                    backup.daily_job()
+        self.assertFalse(self.paused()[0])
+        (p,) = self.problems()
+        self.assertEqual((p["cause"], p["failures"], p["subject"]), ("disk", 2, backup.FAIL_SUBJECT))
+        self.assertIsNone(p["last_ok"])
+        self.assertEqual(len([n for n in self.notes if backup.FAIL_SUBJECT in n]), 2)
+        self.assertEqual(self.notes.count(backup.FAIL_SUBJECT), 2)           # the push is not prefixed "STOPPED"
+        with mock.patch("sys.stdout", io.StringIO()):
+            backup.daily_job()
+        self.assertEqual(self.problems(), [])
+        with mock.patch("sys.stdout", io.StringIO()):
+            backup.daily_job()                                              # a good day with nothing to clear
+        c = self.conn()
+        try:
+            n = {r[0]: r[1] for r in c.execute("SELECT action, COUNT(*) FROM audit_log WHERE action LIKE "
+                                               "'backup.problem%' GROUP BY action")}
+        finally:
+            c.close()
+        self.assertEqual(n, {"backup.problem_set": 2, "backup.problem_clear": 1})
+
+    def test_d350_the_problem_knows_the_newest_good_bundle(self):
+        with mock.patch("sys.stdout", io.StringIO()):
+            res = backup.daily_job()
+        good = self.rows()[0]["created_at"]
+        with mock.patch.object(backup, "run_scheduled", side_effect=backup.BackupError("boom")):
+            with self.assertRaises(backup.BackupError):
+                backup.daily_job()
+        (p,) = self.problems()
+        self.assertEqual(p["last_ok"], good)
+        self.assertIn("backup", res)
+
+    def test_d350_a_full_disk_error_of_any_kind_is_the_disk_cause(self):
+        for e in (OSError(errno.ENOSPC, "No space left on device"), sqlite3.OperationalError("database or disk is full"),
+                  backup.DiskSpaceError("x")):
+            self.assertEqual(backup.problem_cause(e), "disk")
+        for e in (backup.BackupError("x"), OSError(errno.EACCES, "denied"), RuntimeError("disk")):
+            self.assertEqual(backup.problem_cause(e), "other")
+
+    def test_d350_a_manual_run_a_prune_and_a_bundle_of_ours_report_from_the_cli(self):
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err), mock.patch.object(backup, "run_scheduled",
+                                                              side_effect=backup.BackupError("boom")):
+            self.assertEqual(backup.main(["run", "--manual"]), 1)
+        (p,) = self.problems()
+        self.assertEqual((p["kind"], p["subject"]), ("manual", backup.HAND_FAIL_SUBJECT))
+        self.assertFalse(self.paused()[0])
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(backup.main(["run", "--manual"]), 0)           # a good manual run clears it too
+        self.assertEqual(self.problems(), [])
+        with mock.patch("sys.stderr", io.StringIO()), mock.patch.object(backup, "prune",
+                                                                        side_effect=backup.BackupError("left")):
+            self.assertEqual(backup.main(["prune"]), 1)
+        self.assertEqual([p["kind"] for p in self.problems()], ["prune"])
+        with mock.patch("sys.stderr", io.StringIO()), mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(backup.main(["prune", "--keep", "-1"]), 1)     # a bad argument is no backup failure
+        self.assertEqual(len(self.problems()), 1)
+        os.makedirs(self.dir, exist_ok=True)
+        bad = os.path.join(self.dir, "afclaude-backup-0123abcd-20261022T000000008Z.tar.gz")
+        with open(bad, "wb") as fh:
+            fh.write(b"not a bundle")
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(backup.main(["verify", bad]), 1)
+        self.assertEqual({p["kind"] for p in self.problems()}, {"verify"})  # same source: one row, the latest kind
+        self.assertEqual(self.problems()[0]["failures"], 2)
+        elsewhere = os.path.join(self.tmp, "elsewhere.tar.gz")
+        with open(elsewhere, "wb") as fh:
+            fh.write(b"not a bundle")
+        before = self.problems()
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(backup.main(["verify", elsewhere]), 1)         # not in our directory: not "the backup"
+        self.assertEqual(self.problems(), before)
+
+    def test_d350_a_state_that_cannot_be_written_is_alerted_and_the_failure_still_raised(self):
+        with mock.patch.object(backup, "set_problem", side_effect=RuntimeError("db gone")), \
+                mock.patch.object(backup, "run_scheduled", side_effect=backup.BackupError("boom")):
+            with self.assertRaisesRegex(backup.BackupError, "boom"):
+                backup.daily_job()
+        self.assertEqual(sorted(self.notes), sorted([backup.NO_STATE_SUBJECT, backup.FAIL_SUBJECT]))
+        self.assertFalse(self.paused()[0])
+
+    def test_d350_the_state_is_written_by_runners_and_the_host_only_and_per_source(self):
+        a = {"kind": "wal", "cause": "other", "subject": "the WAL archive is behind", "detail": "x"}
+        self.perform("backup.problem_set", "runner:wal_archive", source="wal_archive", **a)     # B4's hook
+        with mock.patch("sys.stdout", io.StringIO()):
+            backup.daily_job()                                              # a good bundle: only source `backup`
+        self.assertEqual([p["source"] for p in self.problems()], ["wal_archive"])
+        self.assertTrue(backup.clear_problem("wal_archive", actor="runner:wal_archive", via="runner"))
+        self.assertFalse(backup.clear_problem("wal_archive", actor="runner:wal_archive", via="runner"))
+        for actor in ("user:1", "agent:s1", "machine:1", "task-manager:s1"):
+            with self.subTest(actor=actor), self.assertRaises(actions.Forbidden):
+                self.perform("backup.problem_set", actor, source="backup", **a)
+        with self.assertRaises(ValueError):
+            self.perform("backup.problem_set", "runner:backup", source="Bad Source", **a)
+        with self.assertRaises(ValueError):
+            self.perform("backup.problem_set", "runner:backup", source="backup", **{**a, "cause": "meh"})
+
     def test_no_install_id_fails_loud(self):
-        """The deploy order: a database without install_id makes the job fail, alert and pause; the fix is
-        `backup.py stamp` (the plan's deploy step), after which the next run works."""
+        """The deploy order: a database without install_id makes the job fail and alert (banner state, no pause);
+        the fix is `backup.py stamp` (the plan's deploy step), after which the next run works and clears the banner."""
         c = sqlite3.connect(self.src)
         c.execute("DELETE FROM meta WHERE key='install_id'")
         c.commit()
@@ -547,9 +653,11 @@ class Scheduled(Base):
         with self.assertRaisesRegex(backup.BackupError, "backup.py stamp"):
             backup.daily_job()
         self.assertEqual((self.files(), self.rows()), ([], []))
-        self.assertTrue(self.paused()[0])
+        self.assertFalse(self.paused()[0])
+        self.assertEqual(len(self.problems()), 1)
         backup.stamp(self.src)
-        self.assertEqual(backup.run_scheduled(now=self.t0)["tier"], "weekly")
+        self.assertIn("(weekly,", backup.daily_job())
+        self.assertEqual(self.problems(), [])                                # the next success clears it
 
     def test_a_full_disk_leaves_no_partial_and_no_row(self):
         real = tarfile.TarFile.addfile
@@ -561,7 +669,8 @@ class Scheduled(Base):
             with self.assertRaisesRegex(OSError, "No space"):
                 backup.daily_job()
         self.assertEqual((self.files(), self.rows()), ([], []))
-        self.assertTrue(self.paused()[0])
+        self.assertFalse(self.paused()[0])
+        self.assertEqual([p["cause"] for p in self.problems()], ["disk"])
 
     def test_too_little_free_space_is_refused_before_anything_is_written(self):
         gone = shutil._ntuple_diskusage(100, 99, 1)

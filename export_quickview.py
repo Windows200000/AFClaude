@@ -491,6 +491,26 @@ def automation_block():
             "resume": failstop.RESUME_CMD, "projects": projects}
 
 
+def backup_block():
+    """D-350: the "a backup failed" state for the page's red banner at the very top (backup.problems: the table
+    backup_problems; a failed backup sets it, the next successful one clears it, nothing pauses). failing: any
+    problem holds; problems: each with owner (title + text in plain words, owner_text.backup_banner, D-345/D-347:
+    the technical detail stays with the task-manager), since_berlin, last_failed_berlin, last_ok_berlin (the newest
+    good bundle) and failures. A state that can't be read is `error` and shows its own banner, never "fine" (D-235)."""
+    import backup
+    import owner_text
+    try:
+        rows = backup.problems()
+    except Exception as e:  # noqa: BLE001 - shown on the page, never breaks the export
+        return {"failing": True, "problems": [], "error": f"{type(e).__name__}: {str(e)[:300]}",
+                "owner": {"title": owner_text.BACKUP_UNKNOWN_TITLE, "text": owner_text.BACKUP_UNKNOWN}}
+    out = [{"source": r["source"], "kind": r["kind"], "cause": r["cause"], "failures": r["failures"],
+            "owner": owner_text.backup_banner(r["kind"], r["cause"]),
+            "since_berlin": bstr(ka.parse_ts(r["since"])), "last_failed_berlin": bstr(ka.parse_ts(r["last_failed_at"])),
+            "last_ok_berlin": bstr(ka.parse_ts(r["last_ok"])) if r["last_ok"] else None} for r in rows]
+    return {"failing": bool(out), "problems": out, "error": None}
+
+
 def auth_block():
     """D-320: the Claude login state for the page: `expired` while a `claude -p` call of AFClaude failed to
     authenticate and no later call has succeeded (claude_auth; the usage sampler's next successful read
@@ -1127,6 +1147,7 @@ def main():
         "generated_berlin": bstr(now),
         "self_session_error": self_session()[1],  # D-239: shown, never crashes the export
         "automation": automation_block(),
+        "backup": backup_block(),   # D-350: a failed DB backup, a red banner at the very top (no pause)
         "auth": auth_block(),   # D-320: an expired Claude login, prominent on the page
         "host_checks": host_checks_block(),   # K6: one tile in the keep-alive section, failures expanded
         "manager_launch": manager_launch_block(),
