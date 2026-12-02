@@ -409,7 +409,10 @@ class Scheduled(Base):
         self.assertEqual(tier(18), "weekly")                                  # nothing recorded yet
         self.fake("weekly", 1)                                               # created_at 22.10.: an old one
         self.assertEqual(tier(18), "weekly")                                 # none since this week's Sunday
-        res = backup.run_scheduled(now=self.t0)                              # Wednesday 18.11.: the weekly
+        # create() stamps the bundle with store.now_iso(), not run_scheduled's `now`: on the real clock the
+        # recorded weekly would be newer than every date below and the test would depend on today's date
+        with mock.patch.object(store, "now_iso", return_value="2026-11-18T03:40:00.000Z"):
+            res = backup.run_scheduled(now=self.t0)                          # Wednesday 18.11.: the weekly
         self.assertEqual(res["tier"], "weekly")
         self.assertEqual((tier(18, 23), tier(21)), ("daily", "daily"))       # the rest of that week
         self.assertEqual(tier(22), "weekly")                                 # Sunday 22.11.: a new week
