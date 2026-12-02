@@ -5,9 +5,20 @@ never from the agent's own description.
 
     python3 change_manifest.py <base>..<head> [--since ISO [--until ISO]] [--snapshot FILE | --compare FILE]
                                [--mapping FILE] [--decisions PATH] [--db PATH] [--live-hunks] [--budget]
-                               [--sections LIST]
+                               [--full | --sections LIST] [--docs-diff]
 
-Sections (plain text, each headed with its approximate token count):
+Default output (D-272, the owner: "dumping the whole diff might be too much"): the compact view --
+section 1 and section 5 in full, plus a word diff of changed prompts/*.md (D-243: docs, prompts
+included, are a word diff, never whole changed lines), plus the full hunks of changed symbols that
+either match a decision keyword (section 3b's matching) or -- only when --mapping is given -- are
+missing from the worker's mapping (section 5); typically ~1-3k tokens for a branch. --full prints
+every section below instead (today's pre-D-272 behaviour); --sections LIST still picks sections by
+id out of that full set. --docs-diff adds a word diff of the remaining docs/*.md (not prompts,
+already shown) to the compact view; with --full or --sections it changes nothing (section 2 already
+has them).
+
+Sections (plain text, each headed with its approximate token count; only shown with --full or
+--sections):
   1  manifest: per file +/- lines; Python functions/classes/constants added, removed or changed
      (signature, body, docstring; compared on the base and head ASTs, with file:line); imports;
      the interfaces (DB schema and migrations, settings keys, CLI subcommands and options, MCP
@@ -76,6 +87,9 @@ COUNTS_ONLY = ("quickview/*.html", "*.min.js", "*.lock", "*.svg", "*.png", "*.jp
 # Interfaces under .claude/ and the hook dirs.
 CLAUDE_DIRS = (".claude/*", "hooks/*", ".githooks/*")
 SECTIONS = ("1", "2", "3a", "3b", "4", "5")
+# Compact default (D-272): these get a word diff even without --full (D-243: docs, prompts
+# included, are always a word diff); the rest of WORD_DIFF only with --docs-diff.
+PROMPT_FILES = ("prompts/*.md",)
 CHARS_PER_TOKEN = 3.5
 SIG_MAX = 110            # a longer signature is cut with "…"
 TARGETS_MAX = 8          # audit targets listed per action, then "+N more"
@@ -931,8 +945,12 @@ def load_mapping(path: str) -> dict[str, list[str]]:
     return out
 
 
-def mapping_section(changes: list[SymChange], mapping: dict[str, list[str]], decisions: list[Decision],
-                    matched: list[Match]) -> str:
+def resolve_mapping(changes: list[SymChange], mapping: dict[str, list[str]]
+                    ) -> tuple[dict[str, list[str]], list[SymChange], list[str]]:
+    """The worker's 'symbol: D-xxx|none' lines resolved against this diff's changed functions and
+    classes: (key -> D-ids, the changed symbols the mapping never names, mapping keys that name no
+    changed symbol). A bare name resolves only when it's unambiguous (one changed symbol of that
+    qualified name in the whole diff); otherwise it's left unknown."""
     required = [c for c in changes if c.kind in ("def", "class")]
     by_qual: dict[str, list[SymChange]] = {}
     for c in required:
@@ -946,9 +964,16 @@ def mapping_section(changes: list[SymChange], mapping: dict[str, list[str]], dec
             resolved[by_qual[k][0].key] = ids
         else:
             unknown.append(k)
+    missing = [c for c in required if c.key not in resolved]
+    return resolved, missing, unknown
+
+
+def mapping_section(changes: list[SymChange], mapping: dict[str, list[str]], decisions: list[Decision],
+                    matched: list[Match]) -> str:
+    required = [c for c in changes if c.kind in ("def", "class")]
+    resolved, missing, unknown = resolve_mapping(changes, mapping)
     dec = {d.id: d for d in decisions}
     lines = [f"{len(required)} changed functions/classes, {len(mapping)} mapping entries"]
-    missing = [c for c in required if c.key not in resolved]
     lines.append(f"missing from the mapping ({len(missing)}):" + ("" if missing else " none"))
     lines += [f"  {c.op} {c.key}" for c in missing]
     if unknown:
@@ -1104,6 +1129,12 @@ def compare_snapshots(old: dict[str, Any], new: dict[str, Any]) -> str:
 class Manifest:
     sections: dict[str, tuple[str, str]] = field(default_factory=dict)   # id -> (title, text)
     parse_errors: list[str] = field(default_factory=list)
+    # Compact-default extras (D-272), alongside sections 1 and 5: the full diff of changed
+    # prompts/*.md; the full hunks of symbols matching a decision or missing from the mapping;
+    # the word diff of the remaining docs (only rendered with --docs-diff).
+    prompt_diff: str = ""
+    compact_hunks: str = ""
+    docs_word_diff: str = ""
 
 
 def _fmt_sym(c: SymChange) -> str:
@@ -1124,6 +1155,28 @@ def _fmt_sym(c: SymChange) -> str:
         if "sig" in c.tags and c.base is not None:
             line += f" was {cut(c.base.sig, 80)}"
     return line
+
+
+def render_hunks(changes: Iterable[SymChange], *, live: Sequence[str] = (), live_hunks: bool = False,
+                 reason: dict[str, str] | None = None) -> list[str]:
+    """The full hunks of `changes` (section 3b, and the compact default's own hunk list), one
+    '--- op key [kind]' header per symbol, skipping a rename (its hunk is just the name) and,
+    with live_hunks, a symbol already shown whole in 3a. `reason`, if given, is appended to the
+    header (e.g. which D-id matched, or 'unmapped')."""
+    hunks: list[str] = []
+    for c in changes:
+        if (live_hunks and c.path in live) or c.op == ">":
+            continue
+        tag = f" ({reason[c.key]})" if reason and c.key in reason else ""
+        hunks.append(f"--- {c.op} {c.key} [{c.kind}]{tag}")
+        if c.op == "~":
+            assert c.base is not None and c.head is not None
+            hunks += symbol_diff(c.base, c.head)
+        else:
+            s = c.head or c.base
+            assert s is not None
+            hunks += [("+" if c.op == "+" else "-") + ln for ln in s.src]
+    return hunks
 
 
 def build(base: str, head: str, *, cwd: str | None = None, decisions: list[Decision] | None = None,
@@ -1232,6 +1285,13 @@ def build(base: str, head: str, *, cwd: str | None = None, decisions: list[Decis
     s2 = [x for x in (file_diff(base, head, docs, cwd, words=True), file_diff(base, head, rest, cwd)) if x]
     man.sections["2"] = ("docs, prompts (word diff), settings, infra (line diff)", "\n".join(s2) or "none")
 
+    # compact default (D-272): prompts/*.md are shown (word diff, D-243) without needing --full;
+    # the rest of `docs` is the same word diff, but only rendered with --docs-diff.
+    prompt_paths = [p for p in docs if matches(p, PROMPT_FILES)]
+    other_docs = [p for p in docs if p not in prompt_paths]
+    man.prompt_diff = file_diff(base, head, prompt_paths, cwd, words=True) or "none changed"
+    man.docs_word_diff = file_diff(base, head, other_docs, cwd, words=True) or "none changed"
+
     # -- 3a: live code hunks (only with live_hunks, D-243: off by default)
     live = [f.path for f in files if f.path in LIVE_FILES or f.old in LIVE_FILES]
     if live_hunks:
@@ -1243,6 +1303,7 @@ def build(base: str, head: str, *, cwd: str | None = None, decisions: list[Decis
 
     # -- 3b: decision matches
     code = all_changes
+    matched: list[Match] = []
     if decisions is None:
         man.sections["3b"] = ("decision matches", "skipped (no decisions source)")
     else:
@@ -1258,19 +1319,7 @@ def build(base: str, head: str, *, cwd: str | None = None, decisions: list[Decis
         for m in matched:
             ids = ", ".join(f"{d}({'/'.join(w)})" for d, w in sorted(m.hits.items()))
             s3.append(f"{m.change.op} {m.change.key}: {ids}")
-        hunks: list[str] = []
-        for m in matched:
-            c = m.change
-            if (live_hunks and c.path in live) or c.op == ">":
-                continue
-            hunks.append(f"--- {c.op} {c.key} [{c.kind}]")
-            if c.op == "~":
-                assert c.base is not None and c.head is not None
-                hunks += symbol_diff(c.base, c.head)
-            else:
-                s = c.head or c.base
-                assert s is not None
-                hunks += [("+" if c.op == "+" else "-") + ln for ln in s.src]
+        hunks = render_hunks([m.change for m in matched], live=live, live_hunks=live_hunks)
         if hunks:
             s3.append("")
             s3.append("## Hunks of the matched symbols" + (" outside the live files (those are in 3a)"
@@ -1295,28 +1344,65 @@ def build(base: str, head: str, *, cwd: str | None = None, decisions: list[Decis
     man.sections["4"] = ("non-file changes", "\n".join(s4))
 
     # -- 5: mapping
+    missing: list[SymChange] = []
     if mapping is None:
         man.sections["5"] = ("decision mapping", "not checked (no --mapping)")
     else:
-        matched5 = match_decisions(code, decisions).matches if decisions is not None else []
-        man.sections["5"] = ("decision mapping", mapping_section(code, mapping, decisions or [], matched5))
+        _, missing, _ = resolve_mapping(code, mapping)
+        man.sections["5"] = ("decision mapping", mapping_section(code, mapping, decisions or [], matched))
+
+    # compact default (D-272, b): full hunks of symbols that match a decision keyword (3b) or are
+    # missing from the worker's mapping (5) -- the two places a reviewer most needs the real code,
+    # even without --full. live_hunks never suppresses these: there is no 3a in the compact view.
+    combined: dict[str, SymChange] = {}
+    reasons: dict[str, str] = {}
+    for m in matched:
+        combined[m.change.key] = m.change
+        reasons[m.change.key] = ", ".join(f"{d}({'/'.join(w)})" for d, w in sorted(m.hits.items()))
+    for c in missing:
+        combined.setdefault(c.key, c)
+        reasons[c.key] = reasons.get(c.key, "") + ("; " if c.key in reasons and reasons[c.key] else "") + "unmapped"
+    note = "" if mapping is not None else \
+        "(no --mapping passed: decision-matched hunks only, unmapped symbols not checked)\n"
+    man.compact_hunks = note + ("\n".join(render_hunks(combined.values(), reason=reasons)) or "none")
     return man
 
 
+Part = tuple[str, str, str]      # id, title, text -- a rendered or budgeted piece of output
+
+
+def render_parts(parts: Sequence[Part]) -> str:
+    return "\n\n".join(f"# {sid} {title} (≈{tokens(text)} tok)\n{text}" for sid, title, text in parts) + "\n"
+
+
+def budget_parts(parts: Sequence[Part]) -> str:
+    lines = [f"{sid:>3} {title}: ≈{tokens(text)} tok" for sid, title, text in parts]
+    lines.append(f"total ≈{sum(tokens(text) for _, _, text in parts)} tok (≈ chars / {CHARS_PER_TOKEN})")
+    return "\n".join(lines) + "\n"
+
+
 def render(man: Manifest, only: Sequence[str] = SECTIONS) -> str:
-    out = []
-    for sid in only:
-        title, text = man.sections[sid]
-        out.append(f"# {sid} {title} (≈{tokens(text)} tok)\n{text}")
-    return "\n\n".join(out) + "\n"
+    return render_parts([(sid, *man.sections[sid]) for sid in only])
 
 
 def budget(man: Manifest, only: Sequence[str] = SECTIONS) -> str:
-    lines = [f"{sid:>3} {title}: ≈{tokens(man.sections[sid][1])} tok" for sid, (title, _) in
-             ((s, man.sections[s]) for s in only)]
-    total = sum(tokens(man.sections[s][1]) for s in only)
-    lines.append(f"total ≈{total} tok (≈ chars / {CHARS_PER_TOKEN})")
-    return "\n".join(lines) + "\n"
+    return budget_parts([(sid, *man.sections[sid]) for sid in only])
+
+
+def compact_parts(man: Manifest, *, docs_diff: bool = False) -> list[Part]:
+    """The D-272 default: section 1 and 5 in full, a word diff of changed prompts/*.md (D-243:
+    docs, prompts included, are a word diff), the full hunks of symbols matching a decision or (only
+    with --mapping) missing from the mapping, and -- only with --docs-diff -- a word diff of the
+    remaining docs."""
+    parts: list[Part] = [
+        ("1", *man.sections["1"]),
+        ("prompts", "prompt files (prompts/*.md): word diff", man.prompt_diff),
+        ("hunks", "decision-matched (and, with --mapping, unmapped) symbols: full hunks", man.compact_hunks),
+        ("5", *man.sections["5"]),
+    ]
+    if docs_diff:
+        parts.append(("docs", "remaining docs (--docs-diff): word diff", man.docs_word_diff))
+    return parts
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1335,8 +1421,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--live-hunks", action="store_true",
                     help=f"also the full hunks of the live-imported files ({', '.join(LIVE_FILES)}); off by "
                          "default (D-243): their decision-matched symbols are in 3b anyway")
-    ap.add_argument("--budget", action="store_true", help="print only the approximate tokens per section")
-    ap.add_argument("--sections", help=f"comma list of {','.join(SECTIONS)} (default all)")
+    ap.add_argument("--budget", action="store_true", help="print only the approximate tokens per section/part")
+    g2 = ap.add_mutually_exclusive_group()
+    g2.add_argument("--full", action="store_true",
+                    help="every section (today's pre-D-272 behaviour); default is the compact view: "
+                         "section 1 + 5, a word diff of changed prompts/*.md, and the full hunks of "
+                         "symbols matching a decision or (with --mapping) missing from it")
+    g2.add_argument("--sections", help=f"comma list of {','.join(SECTIONS)}, full text, instead of the default")
+    ap.add_argument("--docs-diff", action="store_true",
+                    help="compact view only: also a word diff of the remaining docs/*.md (not prompts, "
+                         "already full); no effect with --full or --sections (section 2 already has them)")
     a = ap.parse_args(argv)
     try:
         if a.snapshot:
@@ -1348,7 +1442,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if not a.range:
             ap.error("a <base>..<head> range is needed (or --snapshot FILE)")
-        only = SECTIONS if not a.sections else tuple(s.strip() for s in a.sections.split(","))
+        only = tuple(s.strip() for s in a.sections.split(",")) if a.sections else SECTIONS
         bad = [s for s in only if s not in SECTIONS]
         if bad:
             ap.error(f"unknown sections {bad} (known: {', '.join(SECTIONS)})")
@@ -1367,7 +1461,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ManifestError as e:
         print(f"change_manifest: ERROR: {e}", file=sys.stderr)
         return 2
-    sys.stdout.write(budget(man, only) if a.budget else render(man, only))
+    if a.full or a.sections:
+        parts: list[Part] = [(sid, *man.sections[sid]) for sid in only]
+    else:
+        parts = compact_parts(man, docs_diff=a.docs_diff)
+    sys.stdout.write(budget_parts(parts) if a.budget else render_parts(parts))
     if man.parse_errors:
         print("change_manifest: ERROR: Python files that don't parse: " + "; ".join(man.parse_errors),
               file=sys.stderr)
