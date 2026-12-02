@@ -36,6 +36,8 @@ Every failure (any exception; a Ctrl-C is re-raised after the clean-up) is an al
 fallback. Before the old container is stopped it only lifts the drain (a failed or timed-out drain attempt too: the mark
 is set first); after, it rolls back: remove the new containers, restore docker/.env, `docker compose -f docker/compose.single.yml
 up -d` (the kept old image, no build), wait healthy. A failed rollback is a second alert with the manual commands.
+After the host checks: the same docker clean-up as deploy.py (D-354, deploy.PRUNE_COMMANDS: dangling images, old build
+cache; the pre-k7 image is tagged and stays); a failed prune is an alert and a note at the end, never a rollback.
 All docker, compose and git calls go through ONE injectable runner (`Cutover.run`); tests stub it (test_cutover_5b.py).
 """
 from __future__ import annotations
@@ -194,6 +196,7 @@ class Cutover:
         self.drained = False
         self.old_stopped = False
         self.report_notes: List[str] = []      # non-blocking host check problems: shown again at the end
+        self.cleanup_notes: List[str] = []     # a failed docker clean-up (D-354): reported again at the end, never a rollback
         self.env_backup: Optional[str] = None
         self.prefix = deploy.NAME
 
@@ -515,9 +518,12 @@ class Cutover:
         self.out("  8. the host checks in the new runner: a failed BLOCKING check rolls back, the others are reported (a hang or fail of the full check never rolls back)")
         self.act(self.host_check_command(True), timeout=CHECK_LIMIT)
         self.act(self.host_check_command(False), timeout=CHECK_LIMIT)
-        self.out("  9. then (owner, once; with the mcp profile on and roles enforced): switch the MCP registration to the container"
+        self.out("  9. clean up the unused docker leftovers (D-354): dangling images and build cache not used for a week")
+        for argv in deploy.PRUNE_COMMANDS:
+            self.act(list(argv), timeout=deploy.PRUNE_LIMIT)
+        self.out("  10. then (owner, once; with the mcp profile on and roles enforced): switch the MCP registration to the container"
                  if deploy.mcp_enabled() else
-                 "  9. later (owner, once, after roles are on and COMPOSE_PROFILES=mcp is set): switch the MCP registration")
+                 "  10. later (owner, once, after roles are on and COMPOSE_PROFILES=mcp is set): switch the MCP registration")
         self.out(f"    $ {MCP_LINE}")
         self.out("  Rollback (automatic after a failure past step 4, unless --no-rollback; by hand:)")
         for line in self.rollback_commands():
@@ -557,6 +563,26 @@ class Cutover:
         self.out("  8. host checks")
         self.step(self.host_check_command(True), "a blocking host check in the new runner", timeout=CHECK_LIMIT)
         self.report_host_check()
+        self.out("  9. clean up the unused docker leftovers (D-354: dangling images and old build cache only; "
+                 f"{ROLLBACK_TAG} is tagged, so it stays)")
+        self.cleanup()
+
+    def cleanup(self) -> None:
+        """D-354: after the cut-over succeeded (health and the blocking host check passed), the same prune as
+        deploy.py's (deploy.PRUNE_COMMANDS). A failure is an alert and shown again at the end, never a rollback."""
+        for argv in deploy.PRUNE_COMMANDS:
+            try:
+                r = self.act(list(argv), timeout=deploy.PRUNE_LIMIT)
+            except CutoverError as e:
+                note = str(e)
+            else:
+                if r is None or r.returncode == 0:
+                    continue
+                note = f"`{render(list(argv))}` failed (rc {r.returncode}, output above)"
+            self.cleanup_notes.append(note)
+            self.out(f"     !! the docker clean-up failed: {note} (the cut-over stays)")
+            self.alert("cut-over: the docker cleanup after the cut-over failed",
+                       f"{note}. The cut-over itself succeeded and stays; only the cleanup of unused leftovers failed.")
 
     def report_host_check(self) -> None:
         """The full host check only REPORTS: a fail, a timeout or an OSError in a non-blocking check is shown to the
@@ -697,6 +723,8 @@ class Cutover:
                 self.out(f"  !! {note}")
         else:
             self.out("Cut-over done: three services on the same data directory, host checks passed.")
+        for note in self.cleanup_notes:
+            self.out(f"  !! the docker clean-up of unused leftovers failed: {note}")
         self.out("Owner steps:")
         self.out(f"  - KEEP and BACK UP {self.data_dir()}/master.key together with the database: the first services start created it "
                  "(0600) and recorded its check in the database; a database with that check and no key refuses the services' start")
