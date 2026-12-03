@@ -353,13 +353,14 @@ class Rules(Base):
             self.assertEqual(self.outcome(name, "agent"), "refused")
 
     def put_nightly_task(self, name, status="pending", due=None, report="review:2026-11-01", actor="runner:usage_review",
-                         prompts=("usage_review", "stage_eta_review"), night_start=True, run=True, run_agent="sub1"):
+                         prompts=("usage_review", "stage_eta_review"), night_start=True, run=True, run_agent="sub1",
+                         by="runner:usage_review", night_ago=1):
         """A nightly task row (due since long), the night start that took it along and the worker's open run."""
         due = due or "2026-11-01T00:00:00+00:00"
-        task = {"name": name, "status": status, "due_from": due, "report": report, "prompts": prompts}
+        task = {"name": name, "status": status, "due_from": due, "report": report, "prompts": prompts, "by": by}
         store.state_set(self.conn, "nightly_tasks", json.dumps(["tasks", name]), json.dumps(task), actor, "test")
         if night_start:
-            h = {"at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(), "result": "continued-in-place",
+            h = {"at": (datetime.now(timezone.utc) - timedelta(hours=night_ago)).isoformat(), "result": "continued-in-place",
                  "nightly_tasks": [name]}
             store.state_set(self.conn, "keepalive", json.dumps(["handled", f"ws-{name}"]), json.dumps(h), "test", "test")
         if run:
@@ -446,6 +447,24 @@ class Rules(Base):
         self.assertEqual(self.models(self.worker("early")), ["refused", "refused"])
         self.assertEqual(self.doc_set(self.worker("early")), "proposal")
 
+    def test_a_cli_task_stays_the_clis_after_a_runner_resave(self):                  # M-A
+        # add by the CLI (by=cli), then track() re-saves the row as the runner after a miss
+        self.put_nightly_task("forged", actor="runner:nightly_tasks", by="cli", report="review:2026-11-05")
+        self.assertEqual(self.models(self.worker()), ["refused", "refused"])
+        self.assertEqual(self.doc_set(self.worker(), "review:2026-11-05"), "proposal")
+
+    def test_the_window_ends_with_the_night_run(self):                               # M-B
+        span_h = permissions.NIGHT_RUN_SPAN.total_seconds() / 3600
+        self.put_nightly_task("over", night_ago=span_h + 1)                          # a daytime worker, long after
+        self.assertEqual(self.models(self.worker()), ["refused", "refused"])
+        self.assertEqual(self.doc_set(self.worker()), "proposal")
+        self.put_nightly_task("over", night_ago=span_h - 1)                          # inside the run
+        self.assertEqual(self.models(self.worker()), ["allowed", "allowed"])
+
+    def test_the_run_span_is_the_runners_one(self):
+        import nightly_tasks
+        self.assertEqual(permissions.NIGHT_RUN_SPAN, nightly_tasks.RUN_SPAN)
+
     def test_models_close_once_the_report_is_written(self):                          # M3
         self.put_nightly_task("monthly-usage-review-1")
         self.assertEqual(self.models(self.worker()), ["allowed", "allowed"])
@@ -462,6 +481,7 @@ class Rules(Base):
     def test_malformed_tasks_grant_nothing_and_raise_nothing(self):                  # L2, L3
         self.put_nightly_task("str-prompts", prompts="usage_review")
         self.put_nightly_task("bad-due", due="not a time")
+        self.put_nightly_task("naive-due", due="2026-11-01T00:00:00")                # L-a: no time zone
         store.state_set(self.conn, "nightly_tasks", json.dumps(["tasks", "junk"]), "{bad json", "runner:x", "test")
         store.state_set(self.conn, "nightly_tasks", json.dumps(["tasks", "list"]), "[1]", "runner:x", "test")
         self.conn.commit()

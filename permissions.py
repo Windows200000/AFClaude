@@ -30,9 +30,10 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
+import afclaude_config
 import host
 import roles
 import store
@@ -359,14 +360,16 @@ def _p_review_session(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
 
 USAGE_REVIEW_PROMPT = "usage_review"     # the prompt that marks a nightly task as the monthly usage review (usage_review.MONTHLY_PROMPTS)
 REVIEW_REPORT_RE = re.compile(r"^review:\d{4}-\d{2}-\d{2}$")      # the name usage_review.report_doc gives the report
+NIGHT_RUN_SPAN = afclaude_config.SESSION_LENGTH + timedelta(hours=1)   # nightly_tasks.RUN_SPAN: a night run's length
 NIGHT_RUN_RESULTS = ("continued-in-place", "no-reply-within-timeout")   # keepalive.RUN_RESULTS: fires that started a run
 
 
 def _ts(s: object) -> Optional[datetime]:
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00")) if isinstance(s, str) and s else None
+        t = datetime.fromisoformat(s.replace("Z", "+00:00")) if isinstance(s, str) and s else None
     except ValueError:
         return None
+    return t if t is not None and t.tzinfo is not None else None      # a naive time can't be compared: malformed
 
 
 def _worker_id(who: Who) -> Optional[str]:
@@ -393,10 +396,11 @@ def _night_start(conn: sqlite3.Connection, name: str, since: datetime) -> Option
 
 def _review_tasks(conn: sqlite3.Connection, who: Who) -> list[tuple[str, datetime]]:
     """The usage-review nightly tasks the worker `who` is working on right now -> (report doc, due_from).
-    The task is the one usage_review.py scheduled (its row was last written by a runner, never by the CLI an
-    agent can run: `nightly_tasks.py add` can't open this window), pending, due, with the date-named report
-    doc; a night start took it along; and the caller's own open agent_runs row (the SubagentStart hook's)
-    began after that start. A malformed row is skipped (no right), not an error."""
+    The task is the one usage_review.py scheduled (added by a runner, `by` is set once by add, and its row last
+    written by a runner: the CLI an agent can run can't open this window, and a later runner re-save of its row
+    doesn't make it a runner's), pending, due, with the date-named report doc; a night start took it along and
+    its run (RUN_SPAN) isn't over; and the caller's own open agent_runs row (the SubagentStart hook's) began
+    after that start. A malformed row is skipped (no right), not an error."""
     agent = _worker_id(who)
     if agent is None:
         return []
@@ -410,7 +414,8 @@ def _review_tasks(conn: sqlite3.Connection, who: Who) -> list[tuple[str, datetim
         except ValueError:
             continue
         if not (isinstance(keys, list) and len(keys) == 2 and keys[0] == "tasks" and isinstance(task, dict)
-                and isinstance(actor, str) and actor.startswith("runner:")):
+                and isinstance(actor, str) and actor.startswith("runner:")
+                and isinstance(task.get("by"), str) and task["by"].startswith("runner:")):
             continue
         due, report, prompts = _ts(task.get("due_from")), task.get("report"), task.get("prompts")
         if (task.get("status") != "pending" or due is None or due > now or not isinstance(prompts, list)
@@ -418,7 +423,7 @@ def _review_tasks(conn: sqlite3.Connection, who: Who) -> list[tuple[str, datetim
                 or not REVIEW_REPORT_RE.match(report) or not isinstance(task.get("name"), str)):
             continue
         start = _night_start(conn, task["name"], due)
-        if start is None:
+        if start is None or now > start + NIGHT_RUN_SPAN:           # the window ends with the night run
             continue
         run = conn.execute(_in("SELECT started_at FROM agent_runs WHERE session_id IN ({marks}) AND agent_id=? "
                                "AND ended_at IS NULL ORDER BY id DESC LIMIT 1", who.family),
