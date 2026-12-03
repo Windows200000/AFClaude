@@ -54,10 +54,14 @@ class Texts(unittest.TestCase):
         texts += [ot.matched(f"{job} {what}") for job in ot.JOBS for what in ot.JOB_WHAT]
         return texts
 
+    def banner_texts(self):       # the page's red backup banner (D-350): not pushes, so no push length
+        return [ot.BACKUP_UNKNOWN, ot.BACKUP_TITLE, ot.BACKUP_UNKNOWN_TITLE, *ot.BACKUP_TEXTS.values(),
+                *ot.BACKUP_TITLES.values()]
+
     def test_every_owner_text_is_plain_words(self):
         """D-345/D-347: the same check the owner's notices get (no ids, commands, file names, hashes, code
         names, no 'Nothing to do' line)."""
-        for t in self.all_texts():
+        for t in self.all_texts() + self.banner_texts():
             self.assertTrue(t)
             self.assertEqual(actions.notice_unreadable("", t), [], t)
 

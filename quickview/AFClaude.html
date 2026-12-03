@@ -94,6 +94,10 @@ details:first-of-type { border-top: none; }
 summary { cursor: pointer; font-weight: 500; }
 summary .mut { font-weight: 400; margin-left: 6px; }
 details > .md { padding: 8px 0 4px; }
+section.backup-failed { background: #b91c1c; border: 3px solid #fecaca; color: #fff; }
+section.backup-failed h2 { color: #fff; font-size: 24px; margin: 0 0 6px; }
+section.backup-failed p { color: #fff; font-size: 17px; font-weight: 600; margin: 6px 0; word-break: break-word; }
+section.backup-failed .mut { color: #fecaca; font-size: 14px; font-weight: 400; }
 section.paused { background: #3b0d0d; border: 2px solid #ef4444; }
 section.paused h2 { color: #fecaca; }
 section.paused #paused-reason, section.paused .paused-project { color: #fff; font-weight: 600; word-break: break-word; }
@@ -180,6 +184,7 @@ table.tbl th:first-child, table.tbl td:first-child { text-align: left; }
 </head>
 <body>
 <div class="wrap">
+  <section id="backup-failed" class="backup-failed" hidden role="alert" aria-live="assertive"></section>
   <header>
     <h1>AFClaude status</h1>
     <div><span id="updated" class="meta">loading…</span> <button id="reload" type="button">Refresh</button></div>
@@ -557,6 +562,21 @@ table.tbl th:first-child, table.tbl td:first-child { text-align: left; }
     Array.prototype.forEach.call(el.querySelectorAll("button.chip"), function (b) {
       b.addEventListener("click", function () { phaseSel = Number(b.getAttribute("data-n")); renderPhases(s); });
     });
+  }
+
+  // D-350: a failed database backup: a big red banner above everything, plain words (owner_text.backup_banner), what the
+  // owner can do, since when; it does not pause anything and goes away by itself after the next successful backup
+  function renderBackup(s) {
+    var b = s.backup || {}, el = $("backup-failed");
+    var list = b.error ? [{ owner: b.owner || {}, since_berlin: null, last_ok_berlin: null }] : (b.problems || []);
+    el.hidden = !list.length;
+    el.innerHTML = list.map(function (p) {
+      var o = p.owner || {};
+      return "<h2>" + esc(o.title || "") + "</h2><p>" + esc(o.text || "") + '</p><p class="mut">' +
+        (p.since_berlin ? "Failing since " + esc(p.since_berlin) : "") +
+        (p.failures > 1 ? " (" + p.failures + " failed tries)" : "") +
+        (p.last_ok_berlin ? " · last good backup " + esc(p.last_ok_berlin) : p.since_berlin ? " · no good backup yet" : "") + "</p>";
+    }).join("");
   }
 
   function renderPaused(s) {
@@ -1050,7 +1070,7 @@ table.tbl th:first-child, table.tbl td:first-child { text-align: left; }
       var ageMin = (Date.now() - new Date(s.generated_at).getTime()) / 60000;
       $("updated").textContent = "exported " + berlin(s.generated_at) + (ageMin > 10 ? " (" + Math.round(ageMin) + " min ago, export stale?)" : "");
       $("updated").className = "meta" + (ageMin > 10 ? " stale" : "");
-      renderPageVersion(s); renderPaused(s); renderUsage(s); renderContext(s); renderPhases(s); renderGoals(s); renderDecision(s); renderInput(s); renderRequests(s); renderCron(s);
+      renderPageVersion(s); renderBackup(s); renderPaused(s); renderUsage(s); renderContext(s); renderPhases(s); renderGoals(s); renderDecision(s); renderInput(s); renderRequests(s); renderCron(s);
       docList($("docs"), s.docs, "title");
       docList($("prompts"), s.prompts, "name");
     }).catch(function (e) {

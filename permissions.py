@@ -431,6 +431,8 @@ MATRIX: dict[str, Perm] = {
     "masterkey.check": INTERNAL,
     "backup.record": INTERNAL,            # 5c B3: the grants are the actions' own (actions.backup_grant, D-287)
     "backup.prune": INTERNAL,
+    "backup.problem_set": INTERNAL,       # D-350: the grant is the action's own (actions.backup_problem_grant)
+    "backup.problem_clear": INTERNAL,
     "prompt.set": OWNER,
     "prompt.reset": OWNER,
     "prompt.defaults_sync": DEPLOY,

@@ -535,7 +535,11 @@ class DeployPath(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(deploy.main([]), 0)
         self.assertIn("drained", out.getvalue())
-        self.assertEqual(calls[-1][:2], ["docker", "compose"])
+        compose = [i for i, c in enumerate(calls) if c[:2] == ["docker", "compose"]]
+        self.assertTrue(compose)                                    # the rebuild call went out ...
+        # ... and the unused-leftovers prunes (D-354, stubbed here like every call) come after the last of them
+        self.assertEqual([c[:3] for c in calls[compose[-1] + 1:]],
+                         [["docker", "image", "prune"], ["docker", "builder", "prune"]])
         conn = store.connect(self.path)
         self.addCleanup(conn.close)
         self.assertTrue(self.NEW["tasks"] <= self.cols(conn, "tasks"))

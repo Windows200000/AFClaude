@@ -1072,6 +1072,18 @@ class SimpleTicks(Base):
         self.now = START + 15 * MIN
         self.assertEqual([d.job.name for d in r2.plan(self.now)], ["quickview", "sampler"])
 
+    async def test_a_timed_out_backup_alerts_sets_the_banner_state_and_does_not_pause(self):
+        """D-350: the backup child died without reporting (a timeout): the runner alerts (no pause) and sets the
+        dashboards' banner state itself; a backup that reports its own failure is backup.py's to record."""
+        r = self.runner(owns={"backup"})
+        r.boot()
+        self.spawner.outcomes["backup"] = runner.ChildOutcome(-15, "", "", True)
+        await self.run_due(r, runner.Due(runner.JOBS["backup"]))
+        self.assertEqual([(f[1], f[3]) for f in self.fails], [("backup timed out", False)])
+        (p,) = store.backup_problem_rows(self.conn)
+        self.assertEqual((p["source"], p["kind"], p["cause"]), ("backup", "scheduled", "other"))
+        self.assertIn("timed out", p["detail"])
+
     async def test_a_sampler_slower_than_the_old_timeout_is_not_killed(self):
         r = self.runner(owns={"sampler"})
         await self.run_due(r, runner.Due(runner.JOBS["sampler"]))

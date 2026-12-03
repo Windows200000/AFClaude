@@ -68,7 +68,7 @@ Both Python packages are new direct dependencies, pinned with hashes next to 6a 
 ### 3.1 Endpoints
 | name | path | view | who (§0) | content |
 |---|---|---|---|---|
-| `topbar` | `/api/v1/topbar` | shell | any grant | automation state (install + visible project pauses), runner dot state + detail, tonight's window, predicted week end, inbox count, snapshot age |
+| `topbar` | `/api/v1/topbar` | shell | any grant | automation state (install + visible project pauses), runner dot state + detail, tonight's window, predicted week end, inbox count, snapshot age, the failed-DB-backup problems (D-350: `backup.problems()`; the big red banner above the top bar, design §3 / 03_main_flows, no pause, clears itself) |
 | `inbox` | `/api/v1/inbox` | F1 | per project | questions, forwarded blocked tasks, decision proposals: id, project, kind, title, text (`SanitizedHtml`, in full), asked at, `version`, `can_answer` |
 | `overview` | `/api/v1/overview` | F1 | any grant (D-298: the usage bars and Holding until are not owner-only) | session/week bars with reset times, Holding until, the current project's phase strip with ETAs, the lineup, each visible project's important tasks + the count of the rest |
 | `queue` | `/api/v1/queue` | F3 | per project | ranked projects with priority, stages by priority with ETA, important tasks + count, the flat execution order with each skip reason, members (5a) |
