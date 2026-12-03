@@ -61,8 +61,10 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                inbox_messages (D-178/D-241, additive the same way): the owner's messages to the
                task-manager from the dashboard, verbatim, with the Haiku triage and the delivery
                state (inbox.py, inbox_api.py; written only through actions.py's inbox.* actions);
-               its retry_after (COLUMNS, no version bump) holds a triage that hit the account's
-               usage limit until the limit's reset (D-244, inbox_worker.triage).
+               its retry_after (COLUMNS, no version bump) holds a triage that failed for a cause
+               that passes by itself (the account's usage limit until its reset, D-244; the login,
+               a timeout, an overloaded API after a backoff, D-355; triage_attempts counts them,
+               inbox_worker.triage).
                project_pauses (D-244, additive the same way): the automation pause of one project
                (an inbox error pauses the project its message was for); the install-wide pause
                stays the settings automation_paused / automation_paused_reason (failstop.py).
@@ -1244,8 +1246,11 @@ COLUMNS = {
     "driven_sessions": [("project_id", "INTEGER REFERENCES projects(id)")],
     "action_requests": [("run_id", "INTEGER"), ("updated_at", "TEXT")],
     # D-244: a message whose triage call hit the account's usage limit waits until this time (the
-    # limit's reset), then is triaged again once (inbox_worker.triage)
+    # limit's reset), then is triaged again; D-355: so does one whose triage failed for another cause that
+    # passes by itself (the login, a timeout, an overloaded API), after a backoff; triage_attempts counts the
+    # failed calls (the retry cap, inbox_worker.triage_retry)
     "inbox_messages": [("retry_after", "TEXT"),
+                       ("triage_attempts", "INTEGER NOT NULL DEFAULT 0"),
                        # D-304: the owner dismissed the answered thread on the dashboard (inbox.dismiss);
                        # until then it stays in the questions section; a later reply clears it again
                        ("dismissed_at", "TEXT"),
@@ -4699,7 +4704,7 @@ INBOX_STATUSES = ("pending", "delivered", "noted", "included", "answered", "erro
 INBOX_VERDICTS = ("now", "note")
 INBOX_TEXT_MAX = 4000          # characters (a "now" message is typed into tmux in one go)
 INBOX_FIELDS = ("status", "verdict", "verdict_reason", "triaged_at", "triage_cost_usd", "triage_usage",
-                "hold", "hold_since", "retry_after", "delivered_at", "delivered_via", "included_at", "included_by",
+                "hold", "hold_since", "retry_after", "triage_attempts", "delivered_at", "delivered_via", "included_at", "included_by",
                 "answer", "answered_at", "error", "error_at", "dismissed_at", "needs_input")
 
 
