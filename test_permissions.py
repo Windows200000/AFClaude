@@ -352,51 +352,123 @@ class Rules(Base):
             self.assertEqual(permissions.check(self.conn, name, {}, f"agent:{self.sess['REV']}").outcome, "allowed")
             self.assertEqual(self.outcome(name, "agent"), "refused")
 
-    def put_nightly_task(self, name, status="pending", due="2026-11-01T00:00:00+00:00", report="review:2026-11-01",
-                         prompts=("usage_review", "stage_eta_review")):
-        task = {"name": name, "status": status, "due_from": due, "report": report, "prompts": list(prompts)}
-        store.state_set(self.conn, "nightly_tasks", json.dumps(["tasks", name]), json.dumps(task), "test", "test")
+    def put_nightly_task(self, name, status="pending", due=None, report="review:2026-11-01", actor="runner:usage_review",
+                         prompts=("usage_review", "stage_eta_review"), night_start=True, run=True, run_agent="sub1"):
+        """A nightly task row (due since long), the night start that took it along and the worker's open run."""
+        due = due or "2026-11-01T00:00:00+00:00"
+        task = {"name": name, "status": status, "due_from": due, "report": report, "prompts": prompts}
+        store.state_set(self.conn, "nightly_tasks", json.dumps(["tasks", name]), json.dumps(task), actor, "test")
+        if night_start:
+            h = {"at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(), "result": "continued-in-place",
+                 "nightly_tasks": [name]}
+            store.state_set(self.conn, "keepalive", json.dumps(["handled", f"ws-{name}"]), json.dumps(h), "test", "test")
+        if run:
+            store.start_agent_run(self.conn, self.OWN, self.sess["OWN"], run_agent, "subagent")
         self.conn.commit()
 
-    def test_usage_review_prompt_name_is_the_monthly_one(self):
+    def worker(self, agent="sub1"):
+        return f"agent:{self.sess['OWN']}:{agent}"
+
+    def models(self, who):
+        return [permissions.check(self.conn, n, {}, who).outcome for n in ("user_model.set", "cost_model.set")]
+
+    def doc_set(self, who, name="review:2026-11-01", project="afclaude"):
+        return permissions.check(self.conn, "doc.set", {"project": project, "name": name}, who).outcome
+
+    def test_usage_review_constants_are_the_runners_ones(self):
+        import keepalive
         import usage_review
         self.assertEqual(permissions.USAGE_REVIEW_PROMPT, usage_review.MONTHLY_PROMPTS[0])
+        self.assertEqual(permissions.NIGHT_RUN_RESULTS, tuple(keepalive.RUN_RESULTS))
+        self.assertTrue(permissions.REVIEW_REPORT_RE.match(usage_review.report_doc(datetime.now(timezone.utc))))
 
     def test_monthly_review_worker_writes_the_review_directly(self):                 # D-291 under D-254
-        worker = f"agent:{self.sess['OWN']}:sub1"                  # a subagent of AFClaude's task-manager
-        report = {"project": "afclaude", "name": "review:2026-11-01"}
-        for name in ("user_model.set", "cost_model.set"):
-            self.assertEqual(permissions.check(self.conn, name, {}, worker).outcome, "refused")   # nothing due
-        self.assertEqual(permissions.check(self.conn, "doc.set", report, worker).outcome, "proposal")
+        worker = self.worker()                                       # a subagent of AFClaude's task-manager
+        self.assertEqual(self.models(worker), ["refused", "refused"])                # nothing due
+        self.assertEqual(self.doc_set(worker), "proposal")
         self.put_nightly_task("monthly-usage-review-1")
-        for name in ("user_model.set", "cost_model.set"):
-            self.assertEqual(permissions.check(self.conn, name, {}, worker).outcome, "allowed")
-            # not for the task-manager itself, a worker of another project's task-manager, or a bare agent
-            self.assertEqual(permissions.check(self.conn, name, {}, self.actor["tm_afclaude"]).outcome, "refused")
-            self.assertEqual(permissions.check(self.conn, name, {}, f"agent:{self.sess['A']}:sub1").outcome,
-                             "refused")
-            self.assertEqual(self.outcome(name, "agent"), "refused")
-        self.assertEqual(permissions.check(self.conn, "doc.set", report, worker).outcome, "allowed")
+        self.assertEqual(self.models(worker), ["allowed", "allowed"])
+        # not for the task-manager itself, a worker of another project's task-manager, or a bare agent
+        self.assertEqual(self.models(self.actor["tm_afclaude"]), ["refused", "refused"])
+        self.assertEqual(self.models(f"agent:{self.sess['A']}:sub1"), ["refused", "refused"])
+        self.assertEqual(self.models(self.actor["agent"]), ["refused", "refused"])
+        self.assertEqual(self.doc_set(worker), "allowed")
         # only the task's own report doc; any other doc stays a proposal
-        for other in ({"project": "afclaude", "name": "goals"}, {"project": "afclaude", "name": "review:2026-12-01"}):
-            self.assertEqual(permissions.check(self.conn, "doc.set", other, worker).outcome, "proposal")
-        self.assertEqual(permissions.check(self.conn, "doc.set", dict(report, project="alpha"), worker).outcome,
-                         "refused")                                # a worker of AFClaude's task-manager: not alpha
-        self.assertEqual(self.outcome("doc.set", "agent", name="review:2026-11-01"), "proposal")
+        for other in ("goals", "review:2026-12-01"):
+            self.assertEqual(self.doc_set(worker, other), "proposal")
+        self.assertEqual(self.doc_set(worker, project="alpha"), "refused")           # not alpha
+        self.assertEqual(permissions.check(self.conn, "doc.set", {"project": "alpha", "name": "review:2026-11-01"},
+                                           self.actor["agent"]).outcome, "proposal")
         self.assertEqual(permissions.check(self.conn, "task.edit", {"task_id": self.task}, worker).outcome,
                          "refused")                                # nothing else widened
 
     def test_monthly_review_worker_needs_a_pending_due_usage_review_task(self):
-        worker = f"agent:{self.sess['OWN']}:sub1"
         future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
         self.put_nightly_task("done-one", status="done")
         self.put_nightly_task("cancelled-one", status="cancelled")
         self.put_nightly_task("later-one", due=future)
-        self.put_nightly_task("eta-review", prompts=("stage_eta_review_once",), report="review:eta")
-        for name in ("user_model.set", "cost_model.set"):
-            self.assertEqual(permissions.check(self.conn, name, {}, worker).outcome, "refused")
-        self.assertEqual(permissions.check(self.conn, "doc.set", {"project": "afclaude", "name": "review:eta"},
-                                           worker).outcome, "proposal")
+        self.put_nightly_task("eta-review", prompts=("stage_eta_review_once",), report="review:2026-11-02")
+        self.assertEqual(self.models(self.worker()), ["refused", "refused"])
+        self.assertEqual(self.doc_set(self.worker(), "review:2026-11-02"), "proposal")
+
+    def test_a_worker_cannot_open_the_window_itself(self):                           # H1
+        # `nightly_tasks.py add` by the CLI an agent can run: the row's actor is cli, and the report is goals
+        self.put_nightly_task("self-made", actor="cli", report="goals")
+        self.assertEqual(self.models(self.worker()), ["refused", "refused"])
+        self.assertEqual(self.doc_set(self.worker(), "goals"), "proposal")
+        # the same with a review-named report, written by cli or by an agent actor
+        for actor in ("cli", f"agent:{self.sess['OWN']}:sub1"):
+            self.put_nightly_task("self-made-2", actor=actor)
+            self.assertEqual(self.models(self.worker()), ["refused", "refused"], actor)
+            self.assertEqual(self.doc_set(self.worker()), "proposal", actor)
+        # a runner-made task with a report that is not a date-named review doc
+        self.put_nightly_task("odd-report", report="review:anything")
+        self.assertEqual(self.models(self.worker()), ["refused", "refused"])
+
+    def test_the_window_is_one_night_run(self):                                      # M1, M2
+        self.put_nightly_task("no-start", night_start=False, run=False)
+        self.assertEqual(self.models(self.worker()), ["refused", "refused"])         # no night start took it along
+        self.put_nightly_task("miss", run=False)
+        self.assertEqual(self.models(self.worker()), ["refused", "refused"])         # no open run of the caller
+        store.start_agent_run(self.conn, self.OWN, self.sess["OWN"], "other", "subagent")
+        self.conn.commit()
+        self.assertEqual(self.models(self.worker()), ["refused", "refused"])         # another worker's run
+        self.assertEqual(self.models(self.worker("other")), ["allowed", "allowed"])
+        self.assertEqual(self.doc_set(self.worker("other")), "allowed")
+        run = store.open_run(self.conn, self.sess["OWN"], "other")
+        store.end_agent_run(self.conn, run, "ended", {}, store.now_iso())
+        self.conn.commit()
+        self.assertEqual(self.models(self.worker("other")), ["refused", "refused"])  # the run is over
+        # a run that began before the night start is a daytime worker's
+        store.start_agent_run(self.conn, self.OWN, self.sess["OWN"], "early", "subagent")
+        self.conn.execute("UPDATE agent_runs SET started_at='2026-11-01T00:00:00.000Z' WHERE agent_id='early'")
+        self.conn.commit()
+        self.assertEqual(self.models(self.worker("early")), ["refused", "refused"])
+        self.assertEqual(self.doc_set(self.worker("early")), "proposal")
+
+    def test_models_close_once_the_report_is_written(self):                          # M3
+        self.put_nightly_task("monthly-usage-review-1")
+        self.assertEqual(self.models(self.worker()), ["allowed", "allowed"])
+        self.cli("doc.set", project=self.OWN, name="review:2026-11-01", text="the report")
+        self.assertEqual(self.models(self.worker()), ["refused", "refused"])
+        self.assertEqual(self.doc_set(self.worker()), "allowed")                     # saving the report again is fine
+
+    def test_report_is_bound_to_afclaudes_project(self):                             # L1
+        self.cli("project.edit", project=self.A, manager_session=self.sess["OWN"])    # it manages alpha too
+        self.put_nightly_task("monthly-usage-review-1")
+        self.assertEqual(self.doc_set(self.worker(), project="alpha"), "proposal")
+        self.assertEqual(self.doc_set(self.worker()), "allowed")
+
+    def test_malformed_tasks_grant_nothing_and_raise_nothing(self):                  # L2, L3
+        self.put_nightly_task("str-prompts", prompts="usage_review")
+        self.put_nightly_task("bad-due", due="not a time")
+        store.state_set(self.conn, "nightly_tasks", json.dumps(["tasks", "junk"]), "{bad json", "runner:x", "test")
+        store.state_set(self.conn, "nightly_tasks", json.dumps(["tasks", "list"]), "[1]", "runner:x", "test")
+        self.conn.commit()
+        self.assertEqual(self.models(self.worker()), ["refused", "refused"])
+        self.assertEqual(self.doc_set(self.worker()), "proposal")
+        self.put_nightly_task("good")                                                # a good one still works
+        self.assertEqual(self.models(self.worker()), ["allowed", "allowed"])
 
     def test_login_flow_and_group_sync(self):
         own = self.users["editor"]

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -357,37 +358,88 @@ def _p_review_session(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
 
 
 USAGE_REVIEW_PROMPT = "usage_review"     # the prompt that marks a nightly task as the monthly usage review (usage_review.MONTHLY_PROMPTS)
+REVIEW_REPORT_RE = re.compile(r"^review:\d{4}-\d{2}-\d{2}$")      # the name usage_review.report_doc gives the report
+NIGHT_RUN_RESULTS = ("continued-in-place", "no-reply-within-timeout")   # keepalive.RUN_RESULTS: fires that started a run
 
 
-def _due_review_reports(conn: sqlite3.Connection) -> list[str]:
-    """The report docs of the usage-review nightly tasks that are pending and due now (D-254): read from the
-    nightly_tasks runner state, one row per task, through the caller's own connection."""
-    now = datetime.now(timezone.utc)
-    out: list[str] = []
-    for path, payload in store.state_rows(conn, "nightly_tasks").items():
+def _ts(s: object) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")) if isinstance(s, str) and s else None
+    except ValueError:
+        return None
+
+
+def _worker_id(who: Who) -> Optional[str]:
+    """The agent id of a subagent of AFClaude's own task-manager (the nightly tasks run in this checkout's night
+    starts): its actor is agent:<session>:<agent id>, the session the task-manager's. None for anyone else."""
+    return who.actor.split(":")[2] if who.self_tm and who.actor.count(":") == 2 else None
+
+
+def _night_start(conn: sqlite3.Connection, name: str, since: datetime) -> Optional[datetime]:
+    """The latest night start (a keep-alive handled entry that started a run) that took the task `name` along
+    since it was due: the same data nightly_tasks.carried reads."""
+    best: Optional[datetime] = None
+    for path, payload in store.state_rows(conn, "keepalive").items():
         keys = json.loads(path)
-        task = json.loads(payload)
-        if not (isinstance(keys, list) and len(keys) == 2 and keys[0] == "tasks" and isinstance(task, dict)):
+        if not (isinstance(keys, list) and len(keys) == 2 and keys[0] == "handled"):
             continue
-        due = task.get("due_from")
-        if (task.get("status") == "pending" and isinstance(task.get("report"), str)
-                and USAGE_REVIEW_PROMPT in (task.get("prompts") or []) and isinstance(due, str)
-                and datetime.fromisoformat(due.replace("Z", "+00:00")) <= now):
-            out.append(task["report"])
+        h = json.loads(payload)
+        at = _ts(h.get("at")) if isinstance(h, dict) else None
+        if (at is not None and at >= since and h.get("result") in NIGHT_RUN_RESULTS
+                and name in (h.get("nightly_tasks") or []) and (best is None or at > best)):
+            best = at
+    return best
+
+
+def _review_tasks(conn: sqlite3.Connection, who: Who) -> list[tuple[str, datetime]]:
+    """The usage-review nightly tasks the worker `who` is working on right now -> (report doc, due_from).
+    The task is the one usage_review.py scheduled (its row was last written by a runner, never by the CLI an
+    agent can run: `nightly_tasks.py add` can't open this window), pending, due, with the date-named report
+    doc; a night start took it along; and the caller's own open agent_runs row (the SubagentStart hook's)
+    began after that start. A malformed row is skipped (no right), not an error."""
+    agent = _worker_id(who)
+    if agent is None:
+        return []
+    now = datetime.now(timezone.utc)
+    out: list[tuple[str, datetime]] = []
+    rows = conn.execute("SELECT path, payload, actor FROM runner_state WHERE account_id=? AND component=?",
+                        (store.DEFAULT_ACCOUNT, "nightly_tasks")).fetchall()
+    for path, payload, actor in rows:
+        try:
+            keys, task = json.loads(path), json.loads(payload)
+        except ValueError:
+            continue
+        if not (isinstance(keys, list) and len(keys) == 2 and keys[0] == "tasks" and isinstance(task, dict)
+                and isinstance(actor, str) and actor.startswith("runner:")):
+            continue
+        due, report, prompts = _ts(task.get("due_from")), task.get("report"), task.get("prompts")
+        if (task.get("status") != "pending" or due is None or due > now or not isinstance(prompts, list)
+                or USAGE_REVIEW_PROMPT not in prompts or not isinstance(report, str)
+                or not REVIEW_REPORT_RE.match(report) or not isinstance(task.get("name"), str)):
+            continue
+        start = _night_start(conn, task["name"], due)
+        if start is None:
+            continue
+        run = conn.execute(_in("SELECT started_at FROM agent_runs WHERE session_id IN ({marks}) AND agent_id=? "
+                               "AND ended_at IS NULL ORDER BY id DESC LIMIT 1", who.family),
+                           (*who.family, agent)).fetchone()
+        began = _ts(run["started_at"]) if run is not None else None
+        if began is not None and began >= start:
+            out.append((report, due))
     return out
-
-
-def _is_afclaude_worker(who: Who) -> bool:
-    """A subagent of AFClaude's own task-manager (the nightly tasks run in this checkout's night starts):
-    its actor is agent:<session>:<agent id>, the session the task-manager's."""
-    return who.self_tm and who.actor.count(":") == 2
 
 
 def _p_review_task_worker(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
     """D-291 under D-254: the monthly usage review is a nightly task done by a worker subagent of AFClaude's
-    task-manager, not a session of its own: while such a task is pending and due, that task-manager's workers
-    write the review's own prediction numbers directly."""
-    return _is_afclaude_worker(who) and bool(_due_review_reports(conn))
+    task-manager, not a session of its own: in a night run that took the task along, its workers write the
+    review's own prediction numbers directly, until the report doc is written (the report is the last step)."""
+    own = afclaude_project_id(conn)
+    for report, due in _review_tasks(conn, who):
+        doc = store.get_doc(conn, own, report) if own is not None else None
+        written = _ts(doc["updated_at"]) if doc else None
+        if written is None or written < due:
+            return True
+    return False
 
 
 def _p_review_writer(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
@@ -396,9 +448,17 @@ def _p_review_writer(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
 
 
 def _p_review_report(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
-    """D-291: the review writes its report doc directly: the doc the due usage-review task names as its report."""
-    name = p.get("name")
-    return _is_afclaude_worker(who) and isinstance(name, str) and name.strip() in _due_review_reports(conn)
+    """D-291: the review writes its report doc directly: the doc the running usage-review task names as its
+    report, in AFClaude's own project."""
+    name, own = p.get("name"), afclaude_project_id(conn)
+    if not isinstance(name, str) or own is None:
+        return False
+    try:
+        if _project_ref(conn, p.get("project")) != own:
+            return False
+    except Unresolved:
+        return False
+    return name.strip() in [r for r, _ in _review_tasks(conn, who)]
 
 
 def _p_self_user(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
