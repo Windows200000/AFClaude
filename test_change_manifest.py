@@ -118,6 +118,7 @@ BASE_FILES = {
                 pass
         ''',
     "keepalive.py": "def tick():\n    return 1\n",
+    "prompts/sample.md": "Rule one.\nOld prompt line.\nRule three.\n",
 }
 
 HEAD_FILES = {
@@ -243,6 +244,7 @@ HEAD_FILES = {
                 pass
         ''',
     "keepalive.py": "def tick():\n    return 2\n",
+    "prompts/sample.md": "Rule one.\nNew prompt line.\nRule three.\n",
 }
 
 DECISIONS = textwrap.dedent('''
@@ -688,6 +690,65 @@ class Snapshot(unittest.TestCase):
                 cm.take_snapshot(db)
 
 
+class Compact(Repo):
+    """The D-272 default view: section 1 + 5, prompts/*.md in full, decision/unmapped hunks, and
+    docs only with --docs-diff."""
+
+    def test_default_parts_and_no_full_sections(self):
+        parts = cm.compact_parts(self.man)
+        self.assertEqual([p[0] for p in parts], ["1", "prompts", "hunks", "5"])
+        out = cm.render_parts(parts)
+        self.assertIn("# 1 manifest", out)
+        self.assertIn("# 5 decision mapping", out)
+        self.assertNotIn("# 2 ", out)
+        self.assertNotIn("# 3a ", out)
+        self.assertNotIn("# 3b ", out)
+        self.assertNotIn("# 4 ", out)
+        self.assertNotIn("Intro line", out)             # docs/guide.md: not in the compact default
+
+    def test_prompts_get_a_word_diff(self):
+        parts = {p[0]: p[2] for p in cm.compact_parts(self.man)}
+        self.assertIn("=== prompts/sample.md", parts["prompts"])
+        self.assertIn("[-Old-]{+New+} prompt line.", parts["prompts"])    # D-243: docs are a word diff
+        self.assertNotIn("Rule one.", parts["prompts"])                   # word diff: no context lines
+
+    def test_docs_diff_flag_adds_remaining_docs_as_word_diff(self):
+        off = {p[0] for p in cm.compact_parts(self.man)}
+        self.assertNotIn("docs", off)
+        parts = {p[0]: p[2] for p in cm.compact_parts(self.man, docs_diff=True)}
+        self.assertIn("=== docs/guide.md", parts["docs"])
+        self.assertIn("[-start,-]{+run end,+}", parts["docs"])
+        self.assertNotIn("prompts/sample.md", parts["docs"])   # prompts: already full, not repeated
+
+    def test_hunks_part_has_the_decision_matched_symbol(self):
+        parts = {p[0]: p[2] for p in cm.compact_parts(self.man)}
+        self.assertIn("--- + mod.py:added [def] (D-900(cites))", parts["hunks"])
+        self.assertIn('+    """D-900 says so."""', parts["hunks"])
+
+    def test_hunks_part_flags_symbols_missing_from_the_mapping(self):
+        path = os.path.join(self.tmp, "mapping-compact.txt")
+        with open(path, "w") as fh:
+            fh.write(textwrap.dedent("""
+                mod.py:added: none
+                body_changes: D-900
+                mod.py:Box.open: D-905
+                sig_changes: D-999
+                """))
+        man = cm.build(self.base, self.head, cwd=self.root, decisions=self.decisions,
+                       mapping=cm.load_mapping(path))
+        parts = {p[0]: p[2] for p in cm.compact_parts(man)}
+        self.assertIn("--- + mod.py:Box.lock [def] (unmapped)", parts["hunks"])
+        self.assertIn('+        return "locked"', parts["hunks"])
+        # still matched by D-900 even with a mapping present
+        self.assertIn("mod.py:added", parts["hunks"].split("--- + mod.py:Box.lock")[0])
+
+    def test_no_mapping_means_no_unmapped_tags(self):
+        parts = {p[0]: p[2] for p in cm.compact_parts(self.man)}   # self.man: no --mapping
+        self.assertNotIn("(unmapped)", parts["hunks"])
+        self.assertIn("no --mapping passed", parts["hunks"])        # the one-line note instead
+        self.assertIn("not checked (no --mapping)", parts["5"])
+
+
 class Cli(Repo):
     def run_main(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -695,13 +756,16 @@ class Cli(Repo):
         os.chdir(self.root)
         try:
             with redirect_stdout(out), redirect_stderr(err):
-                code = cm.main(list(args))
+                try:
+                    code = cm.main(list(args))
+                except SystemExit as e:     # argparse errors (e.g. conflicting flags) exit directly
+                    code = e.code if isinstance(e.code, int) else 2
         finally:
             os.chdir(cwd)
         return code, out.getvalue(), err.getvalue()
 
     def test_budget(self):
-        code, out, _ = self.run_main("HEAD~1..HEAD", "--budget", "--decisions", self.decisions_path)
+        code, out, _ = self.run_main("HEAD~1..HEAD", "--budget", "--full", "--decisions", self.decisions_path)
         self.assertEqual(code, 0)
         self.assertRegex(out, r"  1 manifest: ≈\d+ tok")
         self.assertRegex(out, r"total ≈\d+ tok")
@@ -712,6 +776,39 @@ class Cli(Repo):
         self.assertIn("# 1 manifest", out)
         self.assertIn("# 5 decision mapping", out)
         self.assertNotIn("# 2 ", out)
+
+    def test_default_is_compact(self):
+        code, out, _ = self.run_main("HEAD~1..HEAD", "--decisions", self.decisions_path)
+        self.assertEqual(code, 0)
+        self.assertIn("# 1 manifest", out)
+        self.assertIn("# prompts ", out)
+        self.assertIn("# hunks ", out)
+        self.assertIn("# 5 decision mapping", out)
+        self.assertNotIn("# 2 ", out)
+        self.assertNotIn("# 3a ", out)
+        self.assertNotIn("# 3b ", out)
+        self.assertNotIn("# 4 ", out)
+        self.assertNotIn("# docs ", out)                  # only with --docs-diff
+
+    def test_full_is_the_old_default(self):
+        code, compact_out, _ = self.run_main("HEAD~1..HEAD", "--decisions", self.decisions_path)
+        code2, full_out, _ = self.run_main("HEAD~1..HEAD", "--full", "--decisions", self.decisions_path)
+        self.assertEqual((code, code2), (0, 0))
+        for sid in ("1", "2", "3a", "3b", "4", "5"):
+            self.assertIn(f"# {sid} ", full_out)
+        self.assertLess(len(compact_out), len(full_out))   # the whole point of D-272
+
+    def test_full_and_sections_are_mutually_exclusive(self):
+        code, _, err = self.run_main("HEAD~1..HEAD", "--full", "--sections", "1",
+                                     "--decisions", self.decisions_path)
+        self.assertEqual(code, 2)
+        self.assertIn("not allowed", err)
+
+    def test_docs_diff_flag(self):
+        code, out, _ = self.run_main("HEAD~1..HEAD", "--docs-diff", "--decisions", self.decisions_path)
+        self.assertEqual(code, 0)
+        self.assertIn("# docs ", out)
+        self.assertIn("=== docs/guide.md", out)
 
     def test_errors_exit_2(self):
         code, _, err = self.run_main("nope..HEAD", "--decisions", self.decisions_path)

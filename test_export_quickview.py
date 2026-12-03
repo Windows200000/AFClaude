@@ -372,6 +372,75 @@ class AutomationPaused(unittest.TestCase):
         self.assertLess(page.index('id="paused"'), page.index('id="s-input"'))
 
 
+class BackupBanner(unittest.TestCase):
+    """D-350: a failed DB backup is a big red banner at the very top of the page, from one DB state (backup_problems),
+    not a pause."""
+
+    def setUp(self):
+        self.addCleanup(testenv.unpause)
+        testenv.unpause()
+        conn = store.connect()
+        try:
+            conn.execute("DELETE FROM backup_problems")
+            conn.commit()
+        finally:
+            conn.close()
+
+    def set_problem(self, **kw):
+        import backup
+        a = dict(source="backup", kind="scheduled", cause="disk", subject=backup.FAIL_SUBJECT, detail="ENOSPC raw detail")
+        a.update(kw)
+        backup.set_problem(a.pop("source"), a.pop("kind"), a.pop("cause"), a.pop("subject"), a.pop("detail"),
+                           actor="runner:backup", via="runner")
+
+    def test_no_banner_without_a_problem(self):
+        b = qv.backup_block()
+        self.assertEqual((b["failing"], b["problems"], b["error"]), (False, [], None))
+
+    def test_the_block_has_plain_words_what_to_do_since_when_and_no_technical_detail(self):
+        self.set_problem()
+        b = qv.backup_block()
+        self.assertTrue(b["failing"])
+        (p,) = b["problems"]
+        self.assertEqual((p["source"], p["cause"], p["failures"]), ("backup", "disk", 1))
+        self.assertIn("free some disk space", p["owner"]["text"])
+        self.assertIn("goes away by itself", p["owner"]["text"])
+        self.assertTrue(p["since_berlin"])
+        self.assertIsNone(p["last_ok_berlin"])
+        self.assertNotIn("ENOSPC", json.dumps(b))                        # D-345: the raw error stays with the task-manager
+        self.assertFalse(qv.automation_block()["paused"])                # no pause
+        self.set_problem(cause="other", kind="prune")
+        (p,) = qv.backup_block()["problems"]
+        self.assertEqual((p["owner"]["title"], p["failures"]), ("Cleaning up old database backups failed", 2))
+        self.assertNotIn("disk space", p["owner"]["text"])
+
+    def test_a_success_removes_the_banner(self):
+        import backup
+        self.set_problem()
+        self.assertTrue(backup.clear_problem("backup", actor="runner:backup", via="runner"))
+        self.assertFalse(qv.backup_block()["failing"])
+
+    def test_an_unreadable_state_is_its_own_banner_never_fine(self):
+        import backup
+        with mock.patch.object(backup, "problems", side_effect=RuntimeError("db locked")):
+            b = qv.backup_block()
+        self.assertTrue(b["failing"])
+        self.assertIn("RuntimeError", b["error"])
+        self.assertIn("can't tell", b["owner"]["title"])
+
+    def test_the_export_carries_it_and_the_page_renders_it_above_everything(self):
+        import inspect
+        self.assertIn('"backup": backup_block()', inspect.getsource(qv.main))
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "quickview", "AFClaude.html")) as fh:
+            page = fh.read()
+        for part in ('id="backup-failed"', "function renderBackup(s)", "s.backup", "renderBackup(s); renderPaused(s)",
+                     "section.backup-failed", "#b91c1c"):
+            self.assertIn(part, page)
+        self.assertLess(page.index('id="backup-failed"'), page.index("<header>"))    # the very top
+        self.assertLess(page.index('id="backup-failed"'), page.index('id="paused"'))
+        self.assertNotIn("detail", page[page.index("function renderBackup"):page.index("function renderPaused")])
+
+
 class ScheduleSection(unittest.TestCase):
     """The page's schedule ("cron") section: the resident runner's jobs from runner_jobs while it
     runs (AFCLAUDE_SCHEDULER=runner; phase 3a S9 removed the crontabs and the `on` alias)."""

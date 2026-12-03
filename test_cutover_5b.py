@@ -405,7 +405,9 @@ class ApplyTest(Base):
                                  "docker stop afclaude",
                                  "compose up -d",
                                  "docker exec afclaude-runner afclaude host check --blocking",
-                                 "docker exec afclaude-runner afclaude host check"])
+                                 "docker exec afclaude-runner afclaude host check",
+                                 "docker image prune -f",                                   # D-354, last
+                                 "docker builder prune -f --filter until=168h"])
         up = [(a, kw) for a, kw in self.docker.calls if a[:2] == ["docker", "compose"] and "up" in a][0]
         self.assertNotIn("--build", up[0])
         self.assertEqual(up[1]["env"]["AFCLAUDE_CODE_VERSION"], "abc1234")
@@ -421,6 +423,23 @@ class ApplyTest(Base):
         self.assertIn("claude mcp add --scope user afclaude -- afclaude mcp stdio", t)
         self.assertIn("docker rmi afclaude-manager:pre-k7", t)
         self.assertIn("2026-11-27", t)               # the rollback week
+
+    def test_a_failed_cleanup_alerts_and_notes_but_never_rolls_back(self):
+        self.docker.fail = lambda cmd: 1 if " prune " in cmd else 0
+        rc = self.apply()
+        self.assertEqual(rc, 0, self.text())
+        self.assertEqual(len([c for c in self.docker.commands() if " prune " in c]), 2)      # the second runs too
+        self.assertEqual(len(self.alerts), 2)
+        self.assertTrue(all("cleanup" in a[0] for a in self.alerts))
+        self.assertNotIn("down", " ".join(self.docker.commands()))
+        self.assertNotIn("rm afclaude-runner", " ".join(self.docker.commands()))
+        self.assertIn("the docker clean-up of unused leftovers failed", self.text())
+
+    def test_a_failed_health_check_is_not_followed_by_a_cleanup(self):
+        self.docker.health = json.dumps([{"State": {"Status": "running", "Health": {"Status": "unhealthy", "Log": []}}}])
+        self.assertEqual(self.apply(), 1)
+        self.assertIn("not healthy", self.text())
+        self.assertFalse([c for c in self.docker.commands() if " prune " in c])
 
     def test_the_health_wait_names_runner_and_web(self):
         self.apply()

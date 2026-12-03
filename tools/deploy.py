@@ -47,6 +47,11 @@ else docker/.env, else compose's default off) is neither runner nor off: phase 3
 rebuild) or if draining or clearing timed out; an aborted deploy lifts its drain again. 4) wait for the three
 health checks (exit 1 if one is unhealthy or the wait ran out; the new runner's boot lifts the drain).
 --force rebuilds anyway, printing what was still running.
+5) clean up (D-354), only after a successful rebuild (the single layout: the compose up; services: all health
+checks passed): `docker image prune -f` (dangling images only, no -a: an image any container uses or that carries a tag is
+never touched) and `docker builder prune -f --filter until=168h` (build cache not used for a week; recent cache
+stays so the next rebuild is fast). No volumes, no containers, no data: the docker host also serves other projects.
+A prune that fails is an alert and printed, but the deploy that already succeeded keeps its exit status.
 """
 from __future__ import annotations
 
@@ -82,6 +87,11 @@ DEFAULT_CLEAR_WAIT = timedelta(minutes=10)
 START_GUARD = timedelta(minutes=30)           # no rebuild this close to a session-window start
 DEFAULT_HEALTHY_WAIT = timedelta(minutes=6)   # runner start_period 120 s + a check every 60 s, with slack
 HEALTH_POLL = 5.0
+PRUNE_LIMIT = 300                             # seconds for one prune command
+BUILD_CACHE_KEEP = "168h"                     # build cache last used longer ago than this is removed (D-354)
+# The cleanup after a successful rebuild (D-354): never -a / --all, never volumes, containers or networks.
+PRUNE_COMMANDS = (("docker", "image", "prune", "-f"),
+                  ("docker", "builder", "prune", "-f", "--filter", f"until={BUILD_CACHE_KEEP}"))
 DB_NAME = "afclaude.db"
 
 # Any of these in one of the container's own process lines means a bridge call (or a plain
@@ -567,6 +577,38 @@ def wait_healthy(containers: List[str], max_wait: timedelta, *, poll: float = HE
         sleep(poll)
 
 
+def prune_leftovers(run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None,
+                    out: Optional[Callable[[str], None]] = None) -> List[str]:
+    """D-354: remove the unused docker leftovers of the rebuild just done (PRUNE_COMMANDS: dangling images, old build
+    cache). Runs every command even if an earlier one failed. -> the failures, one line each (empty when all went
+    well); the caller alerts (D-235): a failed cleanup never changes the deploy's own result."""
+    run = run or subprocess.run
+    out = out or print
+    failures: List[str] = []
+    for argv in PRUNE_COMMANDS:
+        shown = " ".join(argv)
+        try:
+            r = run(list(argv), capture_output=True, text=True, timeout=PRUNE_LIMIT)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            failures.append(f"{shown}: {e}")
+            continue
+        if r.returncode != 0:
+            failures.append(f"{shown} failed (rc {r.returncode}): {(r.stderr or r.stdout or '').strip()[:300]}")
+            continue
+        last = (r.stdout or "").strip().splitlines()[-1:] or ["done"]
+        out(f"cleanup: {shown}: {last[0]}")
+    return failures
+
+
+def cleanup_after_deploy(run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None) -> None:
+    """The deploy succeeded: prune, and report a failure loudly (alert + stdout) without failing the deploy."""
+    failures = prune_leftovers(run)
+    if failures:
+        print("cleanup FAILED (the deploy itself succeeded): " + "; ".join(failures))
+        alert("deploy: the docker cleanup after the rebuild failed",
+              "the deploy succeeded and stays; only the cleanup of unused leftovers failed: " + "; ".join(failures)[:1200])
+
+
 def code_version(run: Callable[..., "subprocess.CompletedProcess[str]"] = subprocess.run) -> str:
     return run(["git", "-C", HERE, "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
               check=True).stdout.strip()
@@ -630,6 +672,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             conn.close()
         return r.returncode
     if lay == "single":
+        cleanup_after_deploy()
         return 0
     try:
         if drop_stale_mcp(lay):
@@ -643,6 +686,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ok = wait_healthy(container_names(), timedelta(minutes=args.max_wait_healthy), out=lambda m: (healthy.append(m), print(m)))
     if not ok:
         alert("deploy: the services are not healthy", "; ".join(healthy)[:1200])
+    else:
+        cleanup_after_deploy()
     return 0 if ok else 1
 
 
