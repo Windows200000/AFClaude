@@ -4339,12 +4339,13 @@ def backup_problem_rows(conn: sqlite3.Connection) -> list[Row]:
 
 
 def put_backup_problem(conn: sqlite3.Connection, *, source: str, kind: str, cause: str, subject: str, detail: str,
-                       at: str) -> dict[str, Any]:
+                       at: str, since: str | None = None, failures: int | None = None) -> dict[str, Any]:
     """Record a failure of `source`: a new row, or the existing one's latest failure (since stays, failures + 1).
-    -> {"since", "failures", "new": the run of failures began now}."""
+    `since` / `failures` (a checker that counts its own streak) override both. -> {"since", "failures", "new": the
+    run of failures began now}."""
     old = conn.execute("SELECT since, failures FROM backup_problems WHERE source=?", (source,)).fetchone()
-    since = old["since"] if old else at
-    failures = int(old["failures"]) + 1 if old else 1
+    since = since or (old["since"] if old else at)
+    failures = failures or (int(old["failures"]) + 1 if old else 1)
     conn.execute("INSERT OR REPLACE INTO backup_problems(source, kind, cause, subject, detail, since, last_failed_at, "
                  "failures) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (source, kind, cause, subject, detail, since, at, failures))
     return {"since": since, "failures": failures, "new": old is None}

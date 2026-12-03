@@ -338,7 +338,7 @@ SUPERVISED: dict[str, tuple[str, ...]] = (
 # frames it has not copied would force a full re-copy of the database at the next start, D-175); it syncs once
 # more and exits within LATE_STOP_GRACE (then it is cancelled: SIGTERM again, and the group is gone with the runner).
 LATE_STOP: frozenset[str] = frozenset({"litestream"})
-LATE_STOP_GRACE = 15.0
+LATE_STOP_GRACE = 8.0
 # What this image's runner runs: every job (§4: each cut-over step S2-S7 moved jobs here and removed
 # their cron lines in the same commit; S9 removed the crontabs).
 RUNNER_OWNS: frozenset[str] = frozenset({"stall_scan", "prune_runs", "status_snapshot", "sampler", "dispatcher",

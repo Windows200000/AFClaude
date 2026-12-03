@@ -1629,15 +1629,17 @@ SETTINGS: dict[str, Setting] = {
     # `wal_check` job): the retention takes effect at the next start of the runner (the Litestream config is
     # generated once per start); the others are read by every check. A failed check is only logged; the owner
     # hears of it (one alert and the red banner, never a pause) after db_wal_alert_after_checks in a row (D-366).
-    "db_wal_retention_days": _int(3, 1, 30, "Days of database changes the WAL archive keeps: the database can be "
+    "db_wal_retention_days": _int(7, 1, 30, "Days of database changes the WAL archive keeps: the database can be "
                                   "rolled back to any moment of at least this long a window (the archive is the "
                                   "snapshots plus the compressed changes since; takes effect when the runner "
-                                  "restarts) (D-175)", "storage"),
+                                  "restarts); 7 days need about 1.3-1.6 GB of disk at today's database size "
+                                  "(D-175, D-349)", "storage"),
     "db_wal_max_mb": _int(128, 64, 4096, "Size in MB of the database's WAL file past which the runner's check "
                           "checkpoints it itself (Litestream normally does, at 32 MB) and counts a failed check: "
                           "the archive then has a gap until Litestream takes its next snapshot", "storage"),
-    "db_wal_archive_max_mb": _int(1024, 128, 1_048_576, "Size in MB of the WAL archive past which the runner's check "
-                                  "counts a failed check (the archive grows with the retention; this is the budget)",
+    "db_wal_archive_max_mb": _int(2048, 128, 1_048_576, "Size in MB of the WAL archive past which the runner's check "
+                                  "counts a failed check (the archive grows with the retention; this is the budget: "
+                                  "7 days at today's database size need about 1.3-1.6 GB)",
                                   "storage"),
     "db_wal_min_free_mb": _int(1024, 64, 1_048_576, "Free MB the data volume must keep: below it the runner's check "
                                "counts a failed check before the WAL archive and the database fill the disk", "storage"),
@@ -2055,16 +2057,23 @@ def _backup_problem_source(source: Any) -> str:
 
 @action("backup.problem_set", "backup")
 def backup_problem_set(conn: sqlite3.Connection, ctx: Ctx, source: Any, kind: Any, cause: Any, subject: Any,
-                       detail: Any = "") -> Result:
+                       detail: Any = "", since: Any = None, failures: Any = None) -> Result:
     """A backup of `source` failed (D-350): record it, or add this failure to the run of failures that holds
-    (since stays). cause: disk | other (the owner's words). -> {source, since, failures, new}."""
+    (since stays). cause: disk | other (the owner's words). since / failures: a checker that counts its own
+    failures in a row (the WAL archive check, D-366: the banner starts at its Nth) gives the streak's first moment
+    (ISO UTC) and count. -> {source, since, failures, new}."""
     backup_problem_grant(ctx, "backup.problem_set")
     src = _backup_problem_source(source)
     if cause not in store.BACKUP_PROBLEM_CAUSES:
         raise ValueError(f"cause must be one of {'|'.join(store.BACKUP_PROBLEM_CAUSES)}, got {cause!r}")
+    if since is not None and (not isinstance(since, str) or store.parse_iso(since) is None):
+        raise ValueError(f"since must be an ISO UTC time, got {since!r}")
+    if failures is not None and (not isinstance(failures, int) or isinstance(failures, bool) or failures < 1):
+        raise ValueError(f"failures must be a whole number from 1, got {failures!r}")
     put = store.put_backup_problem(
         conn, source=src, kind=str(_short(kind, "kind", 40)), cause=cause, subject=str(_short(subject, "subject", 200)),
-        detail=str(_short(detail or "", "detail", BACKUP_PROBLEM_TEXT_MAX, required=False) or ""), at=store.now_iso())
+        detail=str(_short(detail or "", "detail", BACKUP_PROBLEM_TEXT_MAX, required=False) or ""), at=store.now_iso(),
+        since=since, failures=failures)
     after = {"source": src, "kind": kind, "cause": cause, "failures": put["failures"]}
     return Result({"source": src, **put}, src, None if put["new"] else {"failures": put["failures"] - 1}, after,
                   changed=True)

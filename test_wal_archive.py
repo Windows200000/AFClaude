@@ -25,6 +25,7 @@ from unittest import mock
 
 import actions
 import owner_text
+import runner_jobs
 import store
 import wal_archive
 
@@ -69,8 +70,8 @@ class Config(Base):
             wal_archive.config_text("/d", "/a", 0)
 
     def test_settings(self):
-        for key, default, lo, hi in (("db_wal_retention_days", 3, 1, 30), ("db_wal_max_mb", 128, 64, 4096),
-                                     ("db_wal_archive_max_mb", 1024, 128, 1_048_576),
+        for key, default, lo, hi in (("db_wal_retention_days", 7, 1, 30), ("db_wal_max_mb", 128, 64, 4096),
+                                     ("db_wal_archive_max_mb", 2048, 128, 1_048_576),
                                      ("db_wal_min_free_mb", 1024, 64, 1_048_576),
                                      ("db_wal_lag_alert_s", 120, 30, 3600)):
             self.assertEqual(actions.get_setting(self.conn, key), default)
@@ -258,6 +259,20 @@ class Checks(Base):
         self.now += timedelta(days=2)
         self.assertEqual(self.check(self.files(self.now - timedelta(days=2)))["lag_s"], 0)
 
+    def test_a_file_litestream_deletes_during_the_walk_is_skipped(self):
+        os.makedirs(self.archive)
+        for n in ("a", "b", "c"):
+            with open(os.path.join(self.archive, n), "wb") as fh:
+                fh.write(b"x" * 10)
+        real = os.path.getsize
+
+        def gone_b(path):
+            if path.endswith("b"):
+                raise FileNotFoundError(path)
+            return real(path)
+        with mock.patch.object(wal_archive.os.path, "getsize", gone_b):
+            self.assertEqual(wal_archive._dir_size(self.archive), (20, 2))
+
     def test_an_empty_archive_after_the_boot_grace_fails(self):
         actions.runner_state_put(self.conn, {"boot": {"started_at": (self.now - timedelta(minutes=1)).strftime(
             "%Y-%m-%dT%H:%M:%S.%fZ")}}, actor=actions.RUNNER_ACTOR, via="runner")
@@ -282,7 +297,7 @@ class FailedChecks(Base):
         p.start()
         self.addCleanup(p.stop)
         self.bad = wal_archive.WalArchiveError("the WAL archive lags behind the database", "waited 300 s")
-        self.ok = {"wal_bytes": 0, "lag_s": 0.0, "newest": None}
+        self.ok = {"wal_bytes": 0, "lag_s": 0.0, "newest": None, "judged": True}
 
     def run_check(self, result):
         """check_job() with check() giving `result` (an exception to raise, or the result dict)."""
@@ -290,7 +305,7 @@ class FailedChecks(Base):
         with mock.patch.object(wal_archive, "check", side_effect=result if err else None, return_value=result), \
                 mock.patch("sys.stderr"), mock.patch("sys.stdout"):
             if err:
-                with self.assertRaises(wal_archive.WalArchiveError):
+                with self.assertRaises(runner_jobs.Reported):       # dealt with here: the runner adds no alert
                     wal_archive.check_job()
                 return None
             return wal_archive.check_job()
@@ -321,12 +336,13 @@ class FailedChecks(Base):
         self.run_check(self.bad)                                              # the third
         self.assertEqual([a[0] for a in self.alerts], [wal_archive.FAIL_SUBJECT])    # no "STOPPED": not a pause
         (row,) = self.problems()
-        self.assertEqual((row["source"], row["kind"], row["cause"], row["failures"]), ("wal_archive", "wal", "other", 1))
+        self.assertEqual((row["source"], row["kind"], row["cause"], row["failures"]), ("wal_archive", "wal", "other", 3))
+        self.assertEqual(row["since"], wal_archive._fail_state(self.conn)["since"])    # the streak's first failure
         self.assertIn("lags behind", row["detail"])
         for _ in range(3):
             self.run_check(self.bad)                                          # more failures: no second alert
         self.assertEqual(len(self.alerts), 1)
-        self.assertEqual(self.problems()[0]["failures"], 4)
+        self.assertEqual(self.problems()[0]["failures"], 6)
         self.assertEqual(self.count(), 6)
         self.assertFalse(failstop_paused())
 
@@ -383,16 +399,41 @@ class FailedChecks(Base):
 
     def test_a_banner_that_cannot_be_set_is_alerted_not_swallowed(self):
         with mock.patch.object(wal_archive.backup, "set_problem", side_effect=OSError("no")):
-            for _ in range(3):
+            for _ in range(6):
                 self.run_check(self.bad)
-        self.assertIn(wal_archive.backup.NO_STATE_SUBJECT, [a[0] for a in self.alerts])
+        subjects = [a[0] for a in self.alerts]
+        self.assertEqual(subjects.count(wal_archive.backup.NO_STATE_SUBJECT), 1)     # once per streak, not per minute
+        self.assertEqual(subjects.count(wal_archive.FAIL_SUBJECT), 1)
         self.assertFalse(failstop_paused())
+
+    def boot(self, minutes_ago):
+        actions.runner_state_put(self.conn, {"boot": {"started_at": (datetime.now(UTC) - timedelta(minutes=minutes_ago)
+                                                                      ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}},
+                                 actor=actions.RUNNER_ACTOR, via="runner")
+
+    def test_a_check_the_boot_grace_skipped_is_not_a_good_check(self):
+        """A runner restart during an outage must not clear the banner, the count or the one alert."""
+        for _ in range(3):
+            self.run_check(self.bad)
+        before = (self.problems(), wal_archive._fail_state(self.conn))
+        self.boot(1)
+        with mock.patch.object(wal_archive, "ltx_files", return_value=[]), mock.patch("sys.stdout"):
+            line = wal_archive.check_job()                      # inside the grace: an empty archive is not judged
+        self.assertIn("not judged", line)
+        self.assertEqual((self.problems(), wal_archive._fail_state(self.conn)), before)
+        self.assertEqual(len(self.alerts), 1)
+        self.boot(10)                                           # after the grace the same state is judged: a failure
+        with mock.patch.object(wal_archive, "ltx_files", return_value=[]), mock.patch("sys.stderr"):
+            with self.assertRaises(runner_jobs.Reported):
+                wal_archive.check_job()
+        self.assertEqual((self.count(), len(self.alerts)), (4, 1))
+        self.assertEqual(self.problems()[0]["since"], before[0][0]["since"])
 
     def test_a_real_failed_check_counts_through_the_job(self):
         with mock.patch.object(wal_archive, "ltx_files", return_value=[]), \
                 mock.patch.object(wal_archive, "datetime") as dt, mock.patch("sys.stderr"):
             dt.now.return_value = datetime.now(UTC) + timedelta(hours=1)
-            with self.assertRaises(wal_archive.WalArchiveError):
+            with self.assertRaises(runner_jobs.Reported):
                 wal_archive.check_job()                                        # an empty archive, long after the boot
         self.assertEqual(self.count(), 1)
         self.assertEqual(self.alerts, [])
@@ -525,12 +566,23 @@ class Replication(Base):
         self.assertGreater(st["archive_bytes"], 0)
         self.assertGreaterEqual(st["snapshots"], 1)
         self.assertLessEqual(st["oldest_restorable"], st["newest_replicated"])
-        self.assertEqual(st["retention_days"], 3)
+        self.assertEqual(st["retention_days"], 7)
         self.assertIsNone(st["last_gap"])
         self.assertGreater(st["wal_bytes"], 0)
         out = subprocess.run([sys.executable, os.path.join(HERE, "backup.py"), "wal-status"], env=self.env(),
                              capture_output=True, text=True, timeout=60, check=True).stdout
         self.assertEqual(json.loads(out)["snapshots"], st["snapshots"])
+
+    def test_the_check_passes_on_a_real_archive_in_step(self):
+        """The `litestream ltx` output format the parser reads, and the lag rule, against the real binary."""
+        self.start()
+        self.writers("c-")
+        self.synced()
+        with mock.patch.object(store, "DB_PATH", self.db):
+            res = wal_archive.check(self.conn, db=self.db, archive=self.archive)
+        self.assertTrue(res["judged"])
+        self.assertIsNotNone(res["newest"])
+        self.assertEqual(res["lag_s"], 0)
 
     def test_litestream_down_the_wal_grows_the_check_checkpoints_and_the_gap_is_reported(self):
         self.start()

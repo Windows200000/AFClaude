@@ -57,6 +57,12 @@ EXIT_REPORTED = 3
 EXIT_USAGE = 2
 
 
+class Reported(Exception):
+    """A job function's failure the job has already dealt with (logged, counted, told the owner as far as it is
+    meant to be): the run is recorded as failed and exits EXIT_REPORTED, so the runner adds no alert of its own
+    (a check that alerts only after several failures in a row, D-366, raises this for every failed check)."""
+
+
 @dataclass(frozen=True)
 class Handler:
     """A job's existing code: `script` (in the repo) run with `args` as its cron line runs it.
@@ -575,6 +581,7 @@ def run(job: str, key: Optional[str] = None) -> int:
     reports = _Reports()
     reports.install()
     note, status, next_due = "", "ok", None
+    handled = False
     try:
         if job == REQUEST_JOB:
             note = str(importlib.import_module("run_now").run(str(key)))
@@ -597,11 +604,16 @@ def run(job: str, key: Optional[str] = None) -> int:
             code = 0
     except SystemExit as e:
         code = _exit_code(e)
+    except Reported as e:
+        print(f"runner_jobs: {job} failed, handled by the job itself: {e}", file=sys.stderr)
+        code, handled = 1, True
     except BaseException:   # noqa: BLE001 - a crash: its traceback is the runner's error text
         traceback.print_exc()
         code = 1
     sys.stdout.flush()
     sys.stderr.flush()
+    if handled:
+        return EXIT_REPORTED
     if reports.subjects:
         print(f"runner_jobs: {job} reported its failure itself: {'; '.join(reports.subjects)[:500]}",
               file=sys.stderr)

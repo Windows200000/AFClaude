@@ -1918,6 +1918,40 @@ class WalArchiveWiring(Base):
         import runner_jobs
         self.assertIn("wal_check", runner_jobs.FUNCTIONS)
 
+    def failing_check_child(self, alerts_file):
+        """One run of the `wal_check` job in a child process (runner_jobs.main) whose check() fails; the owner's
+        alerts (failstop's notify) go to `alerts_file`. -> its exit code."""
+        code = PRELUDE + (
+            "import failstop, wal_archive, runner_jobs; "
+            f"failstop._notify = lambda s, b='': open({alerts_file!r}, 'a').write(s + '\\n'); "
+            "wal_archive.check = lambda *a, **k: (_ for _ in ()).throw("
+            "wal_archive.WalArchiveError('the WAL archive lags behind the database', 'waited 300 s')); "
+            "sys.exit(runner_jobs.main(['wal_check']))")
+        env = dict(os.environ, AFCLAUDE_DB=os.path.join(self.tmp, "t.db"), AFCLAUDE_DATA_DIR=self.tmp)
+        return subprocess.run([sys.executable, "-c", code], cwd=HERE, env=env, capture_output=True, text=True,
+                              timeout=120).returncode
+
+    def test_a_failed_check_alerts_only_from_the_nth_in_a_row_through_the_runner(self):
+        """D-366 on the live path: runner_jobs.run -> exit code -> Runner.finish. Below N nothing is alerted
+        (not by the check, not by the runner), at N exactly one alert (the check's own), after N none, and
+        nothing is ever paused."""
+        r = self.runner(owns={"wal_check"})
+        r.boot()
+        job = runner.JOBS["wal_check"]
+        alerts = os.path.join(self.tmp, "alerts.txt")
+        seen = []
+        for i in range(1, 6):
+            rc = self.failing_check_child(alerts)
+            self.assertEqual(rc, runner_jobs.EXIT_REPORTED, f"check {i}")
+            run_id = actions.run_begin(self.conn, boot_id=r.boot_id, job="wal_check", key=None, timeout_s=120,
+                                       actor="runner:wal_check", via="runner")[0]
+            self.assertEqual(r.finish(job, None, run_id, runner.ChildOutcome(rc, "", "", False), 120, 1.0), "failed")
+            seen.append(len(open(alerts).read().splitlines()) if os.path.exists(alerts) else 0)
+        self.assertEqual(seen, [0, 0, 1, 1, 1])             # the third check's alert, no other
+        self.assertEqual(self.fails, [])                    # the runner added none, with or without a pause
+        self.assertFalse(actions.get_setting(self.conn, "automation_paused"))
+        self.assertEqual([r_["source"] for r_ in store.backup_problem_rows(self.conn)], ["wal_archive"])
+
 
 class Supervised(Base):
     """S7: the runner keeps `inbox_api.py serve` running as a long-lived child

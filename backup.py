@@ -559,13 +559,19 @@ def problem_cause(e: BaseException) -> str:
     return "other"
 
 
-def set_problem(source: str, kind: str, cause: str, subject: str, detail: str, *, actor: str, via: str) -> None:
+def set_problem(source: str, kind: str, cause: str, subject: str, detail: str, *, actor: str, via: str,
+                since: Optional[str] = None, failures: Optional[int] = None) -> None:
     """Record a failure of `source` for the banner (actions backup.problem_set). The one door the WAL archive check
-    uses too (source `wal_archive`)."""
+    uses too (source `wal_archive`, which passes the streak's own first moment and count: it sets the banner only
+    from its Nth failure on)."""
     conn = store.connect()
     try:
-        actions.perform(conn, "backup.problem_set", {"source": source, "kind": kind, "cause": cause,
-                                                     "subject": subject, "detail": detail}, actor=actor, via=via)
+        args: dict[str, Any] = {"source": source, "kind": kind, "cause": cause, "subject": subject, "detail": detail}
+        if since is not None:
+            args["since"] = since
+        if failures is not None:
+            args["failures"] = failures
+        actions.perform(conn, "backup.problem_set", args, actor=actor, via=via)
     finally:
         conn.close()
 

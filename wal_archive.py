@@ -66,6 +66,7 @@ sys.path.insert(0, HERE)
 import actions  # noqa: E402
 import backup  # noqa: E402
 import failstop  # noqa: E402
+import runner_jobs  # noqa: E402
 import store  # noqa: E402
 
 ARCHIVE_SUBDIR = "wal-archive"
@@ -90,7 +91,7 @@ DISK_SUBJECT = "the data volume is nearly full"
 FAIL_SUBJECT = "the continuous database backup keeps failing"      # stable subject of the one alert (owner_text.RULES)
 SNAPSHOT_LEVEL = 9                       # Litestream's level of a full snapshot
 MB = 1024 * 1024
-EXIT_REPORTED = 3                        # runner_jobs.EXIT_REPORTED: a failure this process reported itself
+EXIT_REPORTED = runner_jobs.EXIT_REPORTED  # a failure this process dealt with itself
 
 
 class WalArchiveError(RuntimeError):
@@ -234,8 +235,11 @@ def _dir_size(path: str) -> tuple[int, int]:
     total = n = 0
     for root, _dirs, files in os.walk(path):
         for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except FileNotFoundError:       # Litestream deletes a file after a compaction or at its retention
+                continue
             n += 1
-            total += os.path.getsize(os.path.join(root, f))
     return total, n
 
 
@@ -283,7 +287,9 @@ def _runner_started(conn: Any) -> Optional[datetime]:
 
 def check(conn: Any, now: Optional[datetime] = None, db: Optional[str] = None,
           archive: Optional[str] = None) -> dict[str, Any]:
-    """The lag and size checks (module doc). -> {wal_bytes, lag_s, newest}; raises WalArchiveError."""
+    """The lag and size checks (module doc). -> {wal_bytes, lag_s, newest, judged}; raises WalArchiveError.
+    judged False: the boot grace skipped the lag / empty-archive check, so this result says nothing about it
+    (it is neither a good nor a failed check: check_job leaves the count alone)."""
     now = now or datetime.now(timezone.utc)
     db = db or store.DB_PATH
     archive = archive or archive_dir()
@@ -323,6 +329,7 @@ def check(conn: Any, now: Optional[datetime] = None, db: Optional[str] = None,
     newest = max((f["created"] for f in files), default=None)
     lag = 0.0
     booting = _booting(conn, now)
+    judged = not (booting and (newest is None or wal_bytes > WAL_HEADER))
     if newest is None:
         if not booting:
             raise WalArchiveError("the WAL archive is empty", f"{archive} holds no file: Litestream has not written one")
@@ -335,7 +342,7 @@ def check(conn: Any, now: Optional[datetime] = None, db: Optional[str] = None,
         raise WalArchiveError("the WAL archive lags behind the database",
                               f"the newest change has waited {lag:.0f} s (limit {allowed} s); the archive's newest "
                               f"file is from {_iso(newest)}")
-    return {"wal_bytes": wal_bytes, "lag_s": lag, "newest": _iso(newest)}
+    return {"wal_bytes": wal_bytes, "lag_s": lag, "newest": _iso(newest), "judged": judged}
 
 
 def _fail_state(conn: Any) -> dict[str, Any]:
@@ -351,27 +358,31 @@ def problem_cause(e: WalArchiveError) -> str:
 def note_failure(conn: Any, e: WalArchiveError, now: Optional[datetime] = None) -> int:
     """A check failed (D-366): count it. Below `db_wal_alert_after_checks` failures in a row it is only logged
     (stderr: the job's log), the owner sees nothing. From that many on the red banner is set (backup.set_problem,
-    source `wal_archive`, kept up to date by every further failure) and ONE alert goes out (failstop.fail with
-    pause=False: automation is never paused for this, D-350). -> the failures in a row now."""
+    source `wal_archive`; its "since" and count are the streak's, from its first failure, and every further
+    failure updates it) and ONE alert goes out (failstop.fail with pause=False: automation is never paused for
+    this, D-350). A banner that can't be set is alerted once per streak too. -> the failures in a row now."""
     now = now or datetime.now(timezone.utc)
     st = _fail_state(conn)
     n = int(st.get("failures") or 0) + 1
-    since = st.get("since") if isinstance(st.get("since"), str) else _iso(now)
-    alerted = bool(st.get("alerted"))
+    since = st["since"] if isinstance(st.get("since"), str) else _iso(now)
+    alerted, banner_alerted = bool(st.get("alerted")), bool(st.get("banner_alerted"))
     limit = int(actions.get_setting(conn, "db_wal_alert_after_checks"))
     detail = f"{e.subject}: {e.detail}" if e.detail else e.subject
     print(f"{COMPONENT}: check failed ({n} in a row, reported to the owner from {limit}): {detail}", file=sys.stderr)
     if n >= limit:
         try:
-            backup.set_problem(FAIL_SOURCE, FAIL_KIND, problem_cause(e), FAIL_SUBJECT, detail, actor=ACTOR, via="runner")
-        except Exception as e2:     # noqa: BLE001 - alerted, not swallowed: the banner is how the owner sees it
-            failstop.fail(COMPONENT, backup.NO_STATE_SUBJECT, f"{type(e2).__name__}: {e2}; the failure: {detail}",
-                          pause=False)
+            backup.set_problem(FAIL_SOURCE, FAIL_KIND, problem_cause(e), FAIL_SUBJECT, detail, actor=ACTOR, via="runner",
+                               since=since, failures=n)
+        except Exception as e2:     # noqa: BLE001 - alerted (once per streak), not swallowed: the banner is how the owner sees it
+            if not banner_alerted:
+                failstop.fail(COMPONENT, backup.NO_STATE_SUBJECT, f"{type(e2).__name__}: {e2}; the failure: {detail}",
+                              pause=False)
+                banner_alerted = True
         if not alerted:
             failstop.fail(COMPONENT, FAIL_SUBJECT, f"{n} checks in a row failed, the last: {detail}", pause=False)
             alerted = True
-    actions.runner_state_put(conn, {FAIL_STATE: {"failures": n, "since": since, "alerted": alerted}},
-                             actor=ACTOR, via="runner")
+    actions.runner_state_put(conn, {FAIL_STATE: {"failures": n, "since": since, "alerted": alerted,
+                                                 "banner_alerted": banner_alerted}}, actor=ACTOR, via="runner")
     return n
 
 
@@ -389,18 +400,21 @@ def note_ok(conn: Any) -> int:
 def check_job() -> str:
     """The runner's `wal_check` job (runner_jobs.wal_check_tick): check(), its line for the log. A failed check is
     counted (note_failure: reported to the owner only after several in a row, D-366) and raised, so the run is
-    recorded as failed; it is reported here, so the runner does not alert on its own (main: EXIT_REPORTED)."""
+    recorded as failed; runner_jobs.Reported tells the runner it was dealt with here, so it adds no alert of its
+    own (exit EXIT_REPORTED). A result the boot grace did not judge changes no count and no banner."""
     conn = store.connect()
     try:
         try:
             res = check(conn)
         except WalArchiveError as e:
             note_failure(conn, e)
-            raise
-        back = note_ok(conn)
+            raise runner_jobs.Reported(str(e)) from e
+        back = note_ok(conn) if res["judged"] else 0
     finally:
         conn.close()
     line = f"wal {res['wal_bytes'] / MB:.1f} MB, archive lag {res['lag_s']:.0f} s, newest change {res['newest']}"
+    if not res["judged"]:
+        line += "; the lag check is not judged yet (the runner has just started)"
     if back:
         line += f"; ok again after {back} failed check(s) in a row"
     print(line)
@@ -425,9 +439,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(json.dumps(status(conn), indent=2, sort_keys=True))
         finally:
             conn.close()
+    except runner_jobs.Reported as e:       # wal-check: counted and reported as it should be (check_job)
+        print(f"error: {e}", file=sys.stderr)
+        return EXIT_REPORTED
     except WalArchiveError as e:
         print(f"error: {e}", file=sys.stderr)
-        return EXIT_REPORTED if a.cmd == "wal-check" else 1     # wal-check reported it itself (check_job)
+        return 1
     except (store.DBError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
