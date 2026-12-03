@@ -23,6 +23,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -350,6 +351,52 @@ class Rules(Base):
         for name in ("user_model.set", "cost_model.set"):
             self.assertEqual(permissions.check(self.conn, name, {}, f"agent:{self.sess['REV']}").outcome, "allowed")
             self.assertEqual(self.outcome(name, "agent"), "refused")
+
+    def put_nightly_task(self, name, status="pending", due="2026-11-01T00:00:00+00:00", report="review:2026-11-01",
+                         prompts=("usage_review", "stage_eta_review")):
+        task = {"name": name, "status": status, "due_from": due, "report": report, "prompts": list(prompts)}
+        store.state_set(self.conn, "nightly_tasks", json.dumps(["tasks", name]), json.dumps(task), "test", "test")
+        self.conn.commit()
+
+    def test_usage_review_prompt_name_is_the_monthly_one(self):
+        import usage_review
+        self.assertEqual(permissions.USAGE_REVIEW_PROMPT, usage_review.MONTHLY_PROMPTS[0])
+
+    def test_monthly_review_worker_writes_the_review_directly(self):                 # D-291 under D-254
+        worker = f"agent:{self.sess['OWN']}:sub1"                  # a subagent of AFClaude's task-manager
+        report = {"project": "afclaude", "name": "review:2026-11-01"}
+        for name in ("user_model.set", "cost_model.set"):
+            self.assertEqual(permissions.check(self.conn, name, {}, worker).outcome, "refused")   # nothing due
+        self.assertEqual(permissions.check(self.conn, "doc.set", report, worker).outcome, "proposal")
+        self.put_nightly_task("monthly-usage-review-1")
+        for name in ("user_model.set", "cost_model.set"):
+            self.assertEqual(permissions.check(self.conn, name, {}, worker).outcome, "allowed")
+            # not for the task-manager itself, a worker of another project's task-manager, or a bare agent
+            self.assertEqual(permissions.check(self.conn, name, {}, self.actor["tm_afclaude"]).outcome, "refused")
+            self.assertEqual(permissions.check(self.conn, name, {}, f"agent:{self.sess['A']}:sub1").outcome,
+                             "refused")
+            self.assertEqual(self.outcome(name, "agent"), "refused")
+        self.assertEqual(permissions.check(self.conn, "doc.set", report, worker).outcome, "allowed")
+        # only the task's own report doc; any other doc stays a proposal
+        for other in ({"project": "afclaude", "name": "goals"}, {"project": "afclaude", "name": "review:2026-12-01"}):
+            self.assertEqual(permissions.check(self.conn, "doc.set", other, worker).outcome, "proposal")
+        self.assertEqual(permissions.check(self.conn, "doc.set", dict(report, project="alpha"), worker).outcome,
+                         "refused")                                # a worker of AFClaude's task-manager: not alpha
+        self.assertEqual(self.outcome("doc.set", "agent", name="review:2026-11-01"), "proposal")
+        self.assertEqual(permissions.check(self.conn, "task.edit", {"task_id": self.task}, worker).outcome,
+                         "refused")                                # nothing else widened
+
+    def test_monthly_review_worker_needs_a_pending_due_usage_review_task(self):
+        worker = f"agent:{self.sess['OWN']}:sub1"
+        future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+        self.put_nightly_task("done-one", status="done")
+        self.put_nightly_task("cancelled-one", status="cancelled")
+        self.put_nightly_task("later-one", due=future)
+        self.put_nightly_task("eta-review", prompts=("stage_eta_review_once",), report="review:eta")
+        for name in ("user_model.set", "cost_model.set"):
+            self.assertEqual(permissions.check(self.conn, name, {}, worker).outcome, "refused")
+        self.assertEqual(permissions.check(self.conn, "doc.set", {"project": "afclaude", "name": "review:eta"},
+                                           worker).outcome, "proposal")
 
     def test_login_flow_and_group_sync(self):
         own = self.users["editor"]

@@ -24,10 +24,12 @@ store.py. mypy --strict.
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
 import host
@@ -354,6 +356,51 @@ def _p_review_session(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
                             who.family), who.family).fetchone() is not None
 
 
+USAGE_REVIEW_PROMPT = "usage_review"     # the prompt that marks a nightly task as the monthly usage review (usage_review.MONTHLY_PROMPTS)
+
+
+def _due_review_reports(conn: sqlite3.Connection) -> list[str]:
+    """The report docs of the usage-review nightly tasks that are pending and due now (D-254): read from the
+    nightly_tasks runner state, one row per task, through the caller's own connection."""
+    now = datetime.now(timezone.utc)
+    out: list[str] = []
+    for path, payload in store.state_rows(conn, "nightly_tasks").items():
+        keys = json.loads(path)
+        task = json.loads(payload)
+        if not (isinstance(keys, list) and len(keys) == 2 and keys[0] == "tasks" and isinstance(task, dict)):
+            continue
+        due = task.get("due_from")
+        if (task.get("status") == "pending" and isinstance(task.get("report"), str)
+                and USAGE_REVIEW_PROMPT in (task.get("prompts") or []) and isinstance(due, str)
+                and datetime.fromisoformat(due.replace("Z", "+00:00")) <= now):
+            out.append(task["report"])
+    return out
+
+
+def _is_afclaude_worker(who: Who) -> bool:
+    """A subagent of AFClaude's own task-manager (the nightly tasks run in this checkout's night starts):
+    its actor is agent:<session>:<agent id>, the session the task-manager's."""
+    return who.self_tm and who.actor.count(":") == 2
+
+
+def _p_review_task_worker(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """D-291 under D-254: the monthly usage review is a nightly task done by a worker subagent of AFClaude's
+    task-manager, not a session of its own: while such a task is pending and due, that task-manager's workers
+    write the review's own prediction numbers directly."""
+    return _is_afclaude_worker(who) and bool(_due_review_reports(conn))
+
+
+def _p_review_writer(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """The usage models' writer: a one-off review session (D-291) or the monthly review's worker."""
+    return _p_review_session(conn, who, p) or _p_review_task_worker(conn, who, p)
+
+
+def _p_review_report(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """D-291: the review writes its report doc directly: the doc the due usage-review task names as its report."""
+    name = p.get("name")
+    return _is_afclaude_worker(who) and isinstance(name, str) and name.strip() in _due_review_reports(conn)
+
+
 def _p_self_user(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
     """A user acts on their own account (the login's group sync, 6b)."""
     return who.user_id is not None and p.get("user_id") == who.user_id
@@ -362,10 +409,10 @@ def _p_self_user(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
 PREDICATES: dict[str, Predicate] = {
     "pause_clear": _p_pause_clear, "own_session": _p_own_session, "assigned_task": _p_assigned_task,
     "start_pending": _p_start_pending, "alerts_doc": _p_alerts_doc, "review_session": _p_review_session,
-    "self_user": _p_self_user,
+    "review_writer": _p_review_writer, "review_report": _p_review_report, "self_user": _p_self_user,
 }
 # Predicates that make a direct write only inside the agent's own project (the scope check follows them).
-PROJECT_BOUND = ("alerts_doc", "start_pending", "assigned_task")
+PROJECT_BOUND = ("alerts_doc", "start_pending", "assigned_task", "review_report")
 
 
 # ---------------------------------------------------------------- the table
@@ -476,7 +523,7 @@ MATRIX: dict[str, Perm] = {
     "proposal.review": Perm(scope="proposal", human="editor", task_manager="own_project"),
     # --- docs
     "doc.append": _proj("doc", agent="direct_if", agent_if="alerts_doc", runner=True),
-    "doc.set": _proj("doc"),
+    "doc.set": _proj("doc", agent="direct_if", agent_if="review_report"),   # D-291: the usage review's own report
     "doc.sync": Perm(scope="doc", human="editor", task_manager="own_project", runner=True),
     # --- decisions (editors and managers make project decisions, D-192; the owner confirms changes to its own)
     "decision.add": _proj("decision"),
@@ -491,8 +538,8 @@ MATRIX: dict[str, Perm] = {
     "decision.seed": DEPLOY,
     "decision.activate_own": DEPLOY,
     # --- the usage models (D-291: the usage review writes its numbers directly)
-    "user_model.set": Perm(runner=True, agent="direct_if", agent_if="review_session", agent_miss="refuse"),
-    "cost_model.set": Perm(runner=True, agent="direct_if", agent_if="review_session", agent_miss="refuse"),
+    "user_model.set": Perm(runner=True, agent="direct_if", agent_if="review_writer", agent_miss="refuse"),
+    "cost_model.set": Perm(runner=True, agent="direct_if", agent_if="review_writer", agent_miss="refuse"),
     # --- users, grants, machines (A1; managers grant editor and viewer, enforced in the action too)
     "grant.set": Perm(scope="grant", human="manager"),
     "grant.remove": Perm(scope="grant", human="manager"),
