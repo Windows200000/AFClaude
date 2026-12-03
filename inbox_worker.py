@@ -15,14 +15,19 @@ shape docker/host_exec.py whitelists, so inside the container it runs on the hos
 bridge, where the Claude CLI's login is), prompts/inbox_triage.md. Its cost and usage are kept on
 the message.
 
-A triage call refused at the account's usage limit (D-244; the notice `claude -p` prints as its
-result or on stderr, matched like keepalive.stall_info does a session's: "You've hit your session
-limit · resets 2pm (Europe/Berlin)"; session, weekly or a plain "hit your limit") is held, not an
-error: the message stays pending and untriaged, shown as held, with retry_after = the limit's reset
-(the notice's reset time, else for a session or weekly limit the usage cache's resets_at; none: an
-error). No call is made before retry_after + TRIAGE_RETRY_MARGIN; then the triage runs once more
-(the activity check first, as for every triage), and any failure then, the limit again included, is
-an error. Every other triage failure is an error at once.
+A triage call that fails for a cause that passes by itself is retried, not an error (D-244, D-355): the
+account's usage limit (D-244; the notice `claude -p` prints as its result or on stderr, matched like
+keepalive.stall_info does a session's: "You've hit your session limit · resets 2pm (Europe/Berlin)"; session,
+weekly or a plain "hit your limit"), an expired login (D-320), a timeout, an overloaded API or a dropped
+connection (inbox.TRANSIENT_RE). The message stays pending and untriaged, shown as held ("retrying") with its
+reason, retry_after and the count of failed calls (triage_attempts): after the limit's reset (the notice's,
+else for a session or weekly limit the usage cache's resets_at; none known: the backoff) + TRIAGE_RETRY_MARGIN,
+at once when a Claude call authenticated again (a login wait; else the backoff probes), otherwise after
+TRIAGE_BACKOFF. No call is made before then; the triage then runs as for every message (the activity check
+first) and is delivered as usual when "now". No error, alert or pause while it retries; after
+TRIAGE_ATTEMPTS_MAX failed calls it is an error as below (the pause too). Every other triage failure (a call
+that exited with an unknown error, no or an unusable verdict, a limit with an unreadable usage cache, ...) is an
+error at once.
 
 No triage while the task-manager is active (D-252): a message whose session has a keep-alive run
 going (keepalive.run_active, D-224), a turn or a subagent running (keepalive.compaction_busy_reason)
@@ -96,6 +101,13 @@ UTC = timezone.utc
 ACTOR = "runner:inbox"
 TRIAGE_TIMEOUT = 120                      # seconds for the Haiku call
 TRIAGE_RETRY_MARGIN = timedelta(minutes=2)  # a triage held at a usage limit is tried again this long after its reset
+# D-355: a triage that failed for a cause that passes by itself (a timeout, an overloaded API, the login) is tried
+# again after these waits (minutes; the last one repeats), at most TRIAGE_ATTEMPTS_MAX failed calls (about 15 h with
+# the backoff below), then it is an error as before (D-244). The usage limit waits for its reset and a login for the
+# owner's re-login; those waits are no calls, but each call that fails again counts.
+TRIAGE_BACKOFF = (1, 3, 10, 30, 60)
+TRIAGE_ATTEMPTS_MAX = 20
+HOLD_LOGIN = "triage failed: the Claude login has expired"   # prefix of the hold of a triage waiting for a login
 LIMIT_KINDS = ("session", "weekly", "")     # the usage limits a triage waits for ("": a plain "hit your limit")
 ACTIVE_WINDOW = timedelta(minutes=10)     # D-252: a request this recent: the task-manager is active, no triage
 # a held "now" message is an error this long after its deadline (the next session-window start) if
@@ -174,12 +186,13 @@ def limit_notice(returncode: int, stdout: str, stderr: str) -> tuple[str, str] |
 
 def triage_call(text: str) -> dict[str, Any]:
     """One Haiku call -> inbox.parse_triage's dict; a failed call raises inbox.TriageError, one
-    refused at a usage limit inbox.TriageLimit (limit_notice)."""
+    refused at a usage limit inbox.TriageLimit (limit_notice), one whose cause passes by itself (a timeout, an
+    overloaded API, a dropped connection, an expired login) inbox.TriageTransient (D-355)."""
     try:
         r = host.run_on_host(ka.POKE_ARGV, input=inbox.triage_prompt(text), cwd=host.headless_cwd(), env=ka.SCRUBBED_ENV,
                              timeout=TRIAGE_TIMEOUT)
     except subprocess.TimeoutExpired:
-        raise inbox.TriageError(f"claude -p timed out after {TRIAGE_TIMEOUT} s") from None
+        raise inbox.TriageTransient(f"claude -p timed out after {TRIAGE_TIMEOUT} s", "timeout") from None
     except (OSError, ValueError) as e:
         raise inbox.TriageError(f"claude -p could not run: {type(e).__name__}: {e}") from None
     hit = limit_notice(r.returncode, r.stdout or "", r.stderr or "")
@@ -189,6 +202,12 @@ def triage_call(text: str) -> dict[str, Any]:
         t = inbox.parse_triage(r.returncode, r.stdout or "", r.stderr or "")
     except inbox.TriageLoginExpired as e:
         ka.auth_expired("inbox triage", e.found)   # D-320: the dashboard shows it
+        raise
+    except inbox.TriageError as e:
+        cause = inbox.transient_cause(r.returncode, r.stdout or "", r.stderr or "")   # D-355: an overloaded API, ...
+        if cause:
+            said = " ".join((inbox.failed_text(r.returncode, r.stdout or "", r.stderr or "") or "").split())[:200]
+            raise inbox.TriageTransient(f"claude -p failed: {said or cause}", "API overload or network error") from None
         raise
     ka.auth_ok("inbox triage")   # parse_triage took the answer: the call worked, so the login state is cleared
     return t
@@ -207,27 +226,65 @@ def limit_reset(e: inbox.TriageLimit, now: datetime) -> datetime | None:
     return reset if reset is not None and reset > now else None
 
 
-def triage_hold(conn: Any, m: dict[str, Any], e: inbox.TriageLimit, now: datetime) -> str | None:
-    """The triage call hit the account's usage limit (D-244): hold the message until the limit's
-    reset (inbox.triage_hold). No reset to wait for (none in the notice nor the usage cache, or
-    the cache unreadable) is an error. -> "held", or None (failed: the message shows the error)."""
+def backoff(attempts: int) -> timedelta:
+    """D-355: the wait before the next triage call after `attempts` failed ones (TRIAGE_BACKOFF)."""
+    return timedelta(minutes=TRIAGE_BACKOFF[min(max(attempts, 1), len(TRIAGE_BACKOFF)) - 1])
+
+
+def triage_wait(conn: Any, m: dict[str, Any], until: datetime, attempts: int, why: str) -> str | None:
+    """Store the hold of a triage waiting for `until` (inbox.triage_hold). -> "held", or None (answered or
+    changed meanwhile: nothing to hold)."""
+    text = f"{why}: sorted again after {until.astimezone(inbox.BERLIN).strftime('%d.%m. %H:%M')} (try {attempts}/{TRIAGE_ATTEMPTS_MAX})"
     try:
-        reset = limit_reset(e, now)
-    except Exception as x:   # noqa: BLE001 - an error on the message (D-235), never a guessed wait
-        failed(conn, m, "inbox message triage failed", f"{e}; and its reset could not be read: {type(x).__name__}: {x}")
-        return None
-    if reset is None:
-        failed(conn, m, "inbox message triage failed", f"{e}; no reset time to wait for (the notice nor the usage cache)")
-        return None
-    why = (f"the account is at its {e.kind + ' ' if e.kind else ''}usage limit: sorted after its reset "
-           f"{reset.astimezone(inbox.BERLIN).strftime('%d.%m. %H:%M')}")
-    try:
-        _act(conn, "inbox.triage_hold", message_id=m["id"], reason=why, retry_after=store.iso(reset))
+        _act(conn, "inbox.triage_hold", message_id=m["id"], reason=text, retry_after=store.iso(until), attempts=attempts)
     except store.InvalidTransition as x:      # answered or changed meanwhile: nothing to hold
         log(f"inbox #{m['id']}: triage hold not stored ({x})")
         return None
-    log(f"inbox #{m['id']}: triage held: {why}")
+    log(f"inbox #{m['id']}: triage held: {text}")
     return "held"
+
+
+def triage_retry(conn: Any, m: dict[str, Any], e: inbox.TriageTransient, now: datetime) -> str | None:
+    """D-355: the triage call failed for a cause that passes by itself (e: the usage limit, the login, a timeout,
+    an overloaded API): the message stays pending and untriaged, shown as held, and is sorted again once the cause
+    is gone: after the limit's reset (D-244; the notice's, else the usage cache's; none known: the backoff), when
+    the login works again (any Claude call that authenticated clears the "login expired" state; else the backoff
+    as a probe), after the backoff otherwise. No error and no pause while it retries (D-244's pause is for an
+    error); TRIAGE_ATTEMPTS_MAX failed calls make it one (the pause then as before: the login's for everything).
+    A usage cache that can't be read is an error at once (D-235). -> "held", or None (failed: the message shows
+    the error)."""
+    attempts = int(m.get("triage_attempts") or 0) + 1
+    login = isinstance(e, inbox.TriageLoginExpired)
+    if attempts > TRIAGE_ATTEMPTS_MAX:
+        subject = claude_auth.SUBJECT if login else f"inbox message triage failed {TRIAGE_ATTEMPTS_MAX} times"
+        detail = claude_auth.failure_detail(e.found) if isinstance(e, inbox.TriageLoginExpired) else str(e)
+        failed(conn, m, subject, f"{TRIAGE_ATTEMPTS_MAX} tries since {ka.berlin(store.parse_iso(m.get('hold_since')) or now)} "
+                                 f"did not get past it: {detail}")
+        return None
+    wait = backoff(attempts)
+    if isinstance(e, inbox.TriageLimit):
+        try:
+            reset = limit_reset(e, now)
+        except Exception as x:   # noqa: BLE001 - an error on the message (D-235), never a guessed wait
+            failed(conn, m, "inbox message triage failed", f"{e}; and its reset could not be read: {type(x).__name__}: {x}")
+            return None
+        word = f"{e.kind} " if e.kind else ""
+        if reset is not None:
+            return triage_wait(conn, m, reset + TRIAGE_RETRY_MARGIN, attempts,
+                               f"the account is at its {word}usage limit, resets {reset.astimezone(inbox.BERLIN).strftime('%d.%m. %H:%M')}")
+        return triage_wait(conn, m, now + wait, attempts, f"the account is at its {word}usage limit (no reset time known)")
+    if login:
+        return triage_wait(conn, m, now + wait, attempts, f"{HOLD_LOGIN}: log in again on the host")
+    return triage_wait(conn, m, now + wait, attempts, f"triage failed ({e.label}: {str(e)[:120]})")
+
+
+def triage_due(m: dict[str, Any], now: datetime) -> bool:
+    """False while the triage of `m` waits (D-244, D-355): before its retry_after, unless it waits for the login and
+    the login works again (the "login expired" state, cleared by any Claude call that authenticated)."""
+    retry = store.parse_iso(m.get("retry_after"))
+    if retry is None or now >= retry:
+        return True
+    return str(m.get("hold") or "").startswith(HOLD_LOGIN) and not claude_auth.is_expired(ka.USAGE_STATE_FILE)
 
 
 def load_state() -> Any:
@@ -328,13 +385,12 @@ def triage_text(conn: Any, m: dict[str, Any]) -> str:
 
 def triage(conn: Any, m: dict[str, Any], now: datetime | None = None) -> str | None:
     """Sort one message: "now" without a Haiku call while its task-manager is active (D-252),
-    else the Haiku verdict. A call refused at the account's usage limit holds the message until
-    the limit's reset (triage_hold, D-244); after that reset it is sorted once more, and a failure
-    then (the limit again too) is an error. -> its verdict, "held" (waiting for the reset), or None
+    else the Haiku verdict. A call that failed for a cause that passes by itself (the account's usage limit,
+    the login, a timeout, an overloaded API) holds the message until it is sorted again (triage_retry, D-244,
+    D-355); any other failure is an error. -> its verdict, "held" (waiting to be sorted again), or None
     (failed: the message shows the error)."""
     now = now or datetime.now(UTC)
-    retry = store.parse_iso(m.get("retry_after"))
-    if retry is not None and now < retry + TRIAGE_RETRY_MARGIN:
+    if not triage_due(m, now):
         return "held"
     try:
         active = manager_active(ka.current_session(m["session_id"]), now)   # D-328: never a pre-/clear id
@@ -347,16 +403,9 @@ def triage(conn: Any, m: dict[str, Any], now: datetime | None = None) -> str | N
     else:
         try:
             t = triage_call(triage_text(conn, m))
+        except inbox.TriageTransient as e:   # D-355: retried, not an error (and no pause) until the cap
+            return triage_retry(conn, m, e, now)
         except inbox.TriageError as e:
-            if isinstance(e, inbox.TriageLoginExpired):   # D-320: plain message, and everything is paused
-                failed(conn, m, claude_auth.SUBJECT, claude_auth.failure_detail(e.found))
-                return None
-            if retry is not None:
-                failed(conn, m, "inbox message triage failed after the usage limit's reset",
-                       f"held until {ka.berlin(retry)}, sorted again: {e}")
-                return None
-            if isinstance(e, inbox.TriageLimit):
-                return triage_hold(conn, m, e, now)
             failed(conn, m, "inbox message triage failed", str(e))
             return None
     try:

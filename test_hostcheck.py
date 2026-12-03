@@ -1,6 +1,6 @@
 """Phase 5b K6: the host checks (hostcheck.py), against a stub host kit: nothing here reaches a bridge, a tmux or a
 Claude. Every check ok / warn / fail, a timeout is a fail, a blocking fail pauses and alerts once per episode, a
-warn does not alert, the transitional no-kit mode, the e2e check against a stub tmux, the runner job, the
+warn does not alert, a missing kit as a fail, the e2e check against a stub tmux, the runner job, the
 pre-start hook, the CLI and the quickview block."""
 import json
 import os
@@ -490,9 +490,8 @@ class Episodes(Base):
         self.assertIn("host check kit failed", self.paused()["reason"])
 
 
-class NoKitYet(Base):
-    """TRANSITIONAL (until K7): the legacy bridge answers, host.kit_info() is None: one warn, no pause, no alert,
-    no blocked start."""
+class NoKit(Base):
+    """D-341: the legacy bridge answers, host.check_host() is None: a failed kit check like any other."""
 
     def stub_legacy(self):
         s = self.stub()
@@ -501,50 +500,47 @@ class NoKitYet(Base):
         self.addCleanup(p.stop)
         return s
 
-    def test_the_job_records_one_kit_not_installed_warn_and_skips_the_rest(self):
+    def test_the_job_fails_the_kit_check_pauses_and_skips_the_rest(self):
         s = self.stub_legacy()
-        note = hostcheck.run_job(self.conn)
+        hostcheck.run_job(self.conn)
         rows = self.rows()
-        self.assertEqual(rows["kit"]["status"], "warn")
-        self.assertTrue(rows["kit"]["detail"].startswith(hostcheck.NO_KIT))
+        self.assertEqual(rows["kit"]["status"], "fail")
+        self.assertTrue(rows["kit"]["detail"].startswith("kit not installed"))
         self.assertEqual({n for n, r in rows.items() if r["status"] != "skip"}, {"bridge", "kit"})
-        self.assertIn("1 warn (kit)", note)
-        self.assertEqual((self.alerts, self.paused()["paused"]), ([], False))
+        self.assertIn("host check kit failed", self.paused()["reason"])
         self.assertEqual([c[0][0] for c in s.calls], ["tmux"])          # only the bridge handshake touched the host
         b = qv.host_checks_block()
-        self.assertTrue(b["no_kit"])
-        self.assertEqual([c["name"] for c in b["checks"]], ["kit"])      # the warn expanded, the skips folded
-        self.assertEqual([(g["reason"], g["count"]) for g in b["skipped"]], [(hostcheck.NO_KIT, len(rows) - 2)])
+        self.assertEqual([c["name"] for c in b["checks"]], ["kit"])      # the fail expanded, the skips folded
+        self.assertEqual([(g["reason"], g["count"]) for g in b["skipped"]],
+                         [("the kit check failed", len(rows) - 2)])
 
     def test_a_named_check_passes_the_gate_and_is_skipped_not_failed(self):
         s = self.stub_legacy()
         s.answers["tmux-check"] = done(126, "", "host_exec: denied (not whitelisted)")
         with redirect_stdout(StringIO()):
             rc = hostcheck.main(["check", "tmux"])
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 1)
         rows = self.rows()
-        self.assertEqual({n: r["status"] for n, r in rows.items()}, {"bridge": "ok", "kit": "warn", "tmux": "skip"})
-        self.assertEqual(qv.host_checks_block()["counts"]["fail"], 0)
+        self.assertEqual({n: r["status"] for n, r in rows.items()}, {"bridge": "ok", "kit": "fail", "tmux": "skip"})
 
-    def test_the_pre_start_hook_does_not_block(self):
+    def test_the_pre_start_hook_blocks(self):
         self.stub_legacy()
-        self.assertIsNone(hostcheck.run_pre_start(self.conn))
-        self.assertEqual((self.alerts, self.paused()["paused"]), ([], False))
-        self.assertEqual(self.rows()["kit"]["status"], "warn")
+        reason = hostcheck.run_pre_start(self.conn)
+        self.assertIn("kit: kit not installed", str(reason))
+        self.assertIn("host check kit failed", self.paused()["reason"])
 
     def test_check_host_maps_the_legacy_bridge_to_none(self):
         """host.check_host() itself (not patched): kit_info() None -> None."""
         with mock.patch.object(host, "kit_info", lambda timeout=30: None):
             self.assertIsNone(host.check_host())
 
-    def test_the_kit_appearing_ends_the_warn(self):
+    def test_the_kit_appearing_ends_the_fail(self):
         self.stub_legacy()
         hostcheck.run_job(self.conn)
         self.stub()
         with mock.patch.object(hostcheck, "mcp_tools", lambda argv, timeout: ["a"]):
             hostcheck.run_job(self.conn)
         self.assertEqual(self.rows()["kit"]["status"], "ok")
-        self.assertFalse(qv.host_checks_block()["no_kit"])
 
 
 class PreStart(Base):
@@ -889,7 +885,6 @@ class Surfaces(Base):
         self.assertEqual(b["counts"], {"ok": 1, "warn": 1, "fail": 1, "skip": 1})
         self.assertEqual(sorted(c["name"] for c in b["checks"]), ["clock", "tmux"])     # ok is only counted
         self.assertEqual(b["skipped"], [{"reason": "not run", "count": 1, "names": ["mcp"]}])  # skip: one line per reason
-        self.assertFalse(b["no_kit"])
         with open(os.path.join(HERE, "quickview", "AFClaude.html")) as fh:
             page = fh.read()
         self.assertIn("s.host_checks", page)

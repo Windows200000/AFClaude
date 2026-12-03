@@ -31,9 +31,10 @@ start (D-244, hold_deadline): that start's message takes it along (held_insert, 
 _fire_start), marked as needing an answer; still not out by then is an error. A start whose gate
 passed fires late in its session window (D-274): the hold then lasts until that planned start.
 
-A triage call refused at the account's usage limit (session or weekly) is no error yet (D-244): the
-message waits, untriaged and shown as held, until the limit's reset (retry_after), then it is
-triaged again once; failing again then is an error.
+A triage call that fails for a cause that passes by itself (the account's usage limit, an expired login, a
+timeout, an overloaded API; D-244, D-355) is no error yet: the message waits, untriaged and shown as held
+(retrying), until the limit's reset, the login working again or a backoff, then it is triaged again (a cap of
+failed calls makes it an error). Any other triage failure is an error at once.
 
 A failed triage or delivery is an error on the message (D-235/D-244: shown on the dashboard,
 logged, alerted, and automation paused until the owner clears it; never delivered silently, never
@@ -81,21 +82,63 @@ class TriageError(Exception):
     """The triage call failed or gave no usable verdict."""
 
 
-class TriageLoginExpired(TriageError):
+class TriageTransient(TriageError):
+    """A triage failure whose cause passes by itself (D-355): a timeout, an overloaded API, a network blip, and the
+    two subclasses below. The message waits and is triaged again (inbox_worker.triage_retry); `label` names the
+    cause for the owner. Any other TriageError stays an error."""
+    def __init__(self, msg: str, label: str = "temporary failure") -> None:
+        super().__init__(msg)
+        self.label = label
+
+
+class TriageLoginExpired(TriageTransient):
     """The triage call failed to authenticate: the Claude login is expired or invalid (D-320). `found` is
-    the CLI's own message (claude_auth.detect)."""
+    the CLI's own message (claude_auth.detect). Transient (D-355): it passes once the owner logs in again."""
     def __init__(self, found: str) -> None:
-        super().__init__(f"{claude_auth.SHORT}: {found}")
+        super().__init__(f"{claude_auth.SHORT}: {found}", "login expired")
         self.found = found
 
 
-class TriageLimit(TriageError):
+class TriageLimit(TriageTransient):
     """The triage call was refused at the account's usage limit (D-244): `kind` (session, weekly,
     or "" for a plain "hit your limit") and the limit notice it printed (with its reset time, if any)."""
     def __init__(self, kind: str, notice: str) -> None:
-        super().__init__(f"the account is at its {kind + ' ' if kind else ''}usage limit: {notice.strip()[:200]}")
+        super().__init__(f"the account is at its {kind + ' ' if kind else ''}usage limit: {notice.strip()[:200]}",
+                         "usage limit")
         self.kind = kind
         self.notice = notice
+
+
+# D-355: what a failed `claude -p` call prints for a cause that passes by itself, besides the limit and the login
+# (told apart first): an overloaded API (HTTP 529, "overloaded_error"), a server-side error (5xx, "api_error"), a
+# rate limit (429), a dropped connection. Matched only on a call that failed (failed_text).
+TRANSIENT_RE = re.compile(
+    r"overloaded|\b529\b|\bAPI Error:?\s*5\d\d\b|\b(?:500|502|503|504)\b.{0,40}(?:error|unavailable|gateway)|"
+    r"internal server error|service unavailable|bad gateway|gateway time-?out|\b429\b|rate[ _-]?limit(?:ed)?|"
+    r"too many requests|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|unable to connect|"
+    r"connection (?:error|reset|refused|closed|timed out)|network (?:error|is unreachable)|fetch failed", re.I)
+
+
+def failed_text(returncode: int, stdout: str, stderr: str = "") -> str | None:
+    """The text of a failed `claude -p --output-format json` call (exit code != 0 or an error result): its result
+    and stderr, else None (the call succeeded)."""
+    try:
+        out = json.loads(stdout)
+    except ValueError:
+        out = None
+    res = out.get("result") if isinstance(out, dict) else None
+    failed = returncode != 0 or (isinstance(out, dict) and bool(out.get("is_error")))
+    if not failed:
+        return None
+    return "\n".join(t for t in (res if isinstance(res, str) else "", stderr, "" if isinstance(out, dict) else stdout) if t)
+
+
+def transient_cause(returncode: int, stdout: str, stderr: str = "") -> str | None:
+    """D-355: the cause of a failed call that passes by itself (TRANSIENT_RE: overload, a server error, a rate limit,
+    a dropped connection), as the matched text, else None. A successful call has none, whatever it quotes."""
+    text = failed_text(returncode, stdout, stderr)
+    m = TRANSIENT_RE.search(text or "")
+    return m.group(0) if m else None
 
 
 def prompt(name: str) -> str:
@@ -531,6 +574,61 @@ def view(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, Any
             "chat": any(not t["needs_input"] for t in shown),
             "busy": any(m["state"] in BUSY_STATES for m in out + [r for t in shown for r in t["rows"]]),
             "reset_hours": float(actions.get_setting(conn, "ui_chat_reset_hours")), "max_chars": store.INBOX_TEXT_MAX}
+
+
+PAST_MAX = 100              # past items the page can fetch
+PAST_SHOWN = 30             # the page lists this many; "Show more" the rest
+DECISION_DATE_RE = re.compile(r"^(\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?")
+NEVER = datetime.min.replace(tzinfo=UTC)
+
+
+def _decision_at(date: str | None) -> tuple[datetime, str]:
+    """When an owner decision was made: its `date` (Berlin time, free-form: "2026-10-02 10:46, 10:50", a date alone)
+    read up to the first time. A date that does not start with one sorts last and is shown as written."""
+    m = DECISION_DATE_RE.match(date or "")
+    if m is None:
+        return NEVER, date or "?"
+    local = datetime.strptime(m.group(1) + " " + (m.group(2) or "00:00"), "%Y-%m-%d %H:%M").replace(tzinfo=BERLIN)
+    return local.astimezone(UTC), local.strftime("%d.%m.%Y" + (" %H:%M" if m.group(2) else ""))
+
+
+def _past_item(kind: str, ref: str, iso: str | None, title: str, parts: list[tuple[str, str]],
+               when: tuple[datetime, str] | None = None) -> tuple[datetime, dict[str, Any]]:
+    """One past item with its sort time; `when`: (time, shown) of its own, else `iso` (a stored UTC stamp)."""
+    at, shown = when or (_ts(iso) or NEVER, berlin(iso, VIEW_FMT) or "?")
+    return at, {"kind": kind, "ref": ref, "at_berlin": shown, "title": title,
+                "parts": [{"who": who, "text": text} for who, text in parts]}
+
+
+def past(conn: sqlite3.Connection) -> dict[str, Any]:
+    """The past items on the page (D-365: what the owner already reviewed, low and collapsed at the bottom),
+    newest first, at most PAST_MAX: `items`, each `kind` (question: an answered one, thread: a dismissed
+    message thread, decision: one the owner made), `ref`, `at_berlin` (answered, dismissed, decided), `title`
+    and `parts` (who: question, you, task-manager, decision; the text as stored: the page shows it as plain
+    text); `shown`: how many the page lists before "Show more"."""
+    found: list[tuple[datetime, dict[str, Any]]] = []
+    for q in store.past_questions(conn, PAST_MAX):
+        found.append(_past_item("question", f"question #{q['id']}", q["answered_at"], q["title"],
+                                [("question", q["blocked_question"] or ""), ("you", q["answer"])]))
+    for rows in store.inbox_past_threads(conn, PAST_MAX):
+        rows = [m for m in rows if owner_facing(m)]
+        if not rows:
+            continue
+        root = rows[0]
+        asked = store.get_task(conn, root["question_id"]) if root.get("question_id") is not None else None
+        parts = [("question", asked["blocked_question"] or "")] if asked is not None else []
+        for m in rows:
+            parts.append(("you", m["text"]))
+            if m["answer"]:
+                parts.append(("task-manager", m["answer"]))
+        found.append(_past_item("thread", f"inbox #{root['id']}", root["dismissed_at"],
+                                asked["title"] if asked is not None else one_line(root["text"]), parts))
+    for d in store.past_owner_decisions(conn, PAST_MAX):
+        text = d["words"] or d["summary"]
+        found.append(_past_item("decision", d["id"], None, d["title"], [("decision", text)] if text else [],
+                                _decision_at(d["date"])))     # its own date: Berlin time already, a date alone has no hour
+    found.sort(key=lambda x: (x[0], x[1]["ref"]), reverse=True)
+    return {"items": [i for _, i in found[:PAST_MAX]], "shown": PAST_SHOWN}
 
 
 def summary(conn: sqlite3.Connection) -> dict[str, Any]:

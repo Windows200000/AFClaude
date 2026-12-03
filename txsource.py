@@ -57,6 +57,7 @@ MIRROR_KEEP_DAYS = 14        # a mirrored file not brought up to date for this l
 MIRROR_GRACE = 3600          # ... but never one touched within this many seconds (a reader may be using it)
 PRUNE_EVERY = 3600           # seconds between two prunes of the mirror
 GONE = "host_exec: denied (transcript-read: No such file or directory)"   # the kit's own answer for a missing file
+GONE_META = "host_exec: denied (subagent-meta: No such file or directory)"
 
 _listing: tuple[float, dict[str, tuple[int, float]]] | None = None
 _sessions_at: float | None = None
@@ -128,12 +129,13 @@ def _private_dirs(path: str) -> None:
 def _call(argv: list[str]) -> Any:
     """One kit command that answers JSON. -> the parsed answer; rc != 0 or bad JSON raises TxError, a
     timeout raises subprocess.TimeoutExpired. A missing transcript is FileNotFoundError only by the kit's own
-    answer (GONE, rc 126); any other failure, an ssh one included, is a TxError."""
+    answer (GONE / GONE_META, rc 126); any other failure, an ssh one included, is a TxError."""
     run: Callable[..., Any] = getattr(host, "run_on_host")      # host.py is untyped; looked up per call (tests patch it)
     r = run(argv, timeout=CALL_TIMEOUT)
     if r.returncode != 0:
         err = (r.stderr or r.stdout or "").strip()[:300]
-        if argv[0] == "transcript-read" and r.returncode == 126 and GONE in (r.stderr or "").splitlines():
+        gone = {"transcript-read": GONE, "subagent-meta": GONE_META}.get(argv[0])
+        if gone and r.returncode == 126 and gone in (r.stderr or "").splitlines():
             raise FileNotFoundError(f"{argv[2]}: gone on the host ({err})")
         raise TxError(f"`{' '.join(argv[:2])}` failed on the host, rc {r.returncode}: {err}")
     try:
@@ -202,6 +204,20 @@ def _read_chunk(rel: str, offset: int, length: int) -> tuple[bytes, int, float]:
     except (KeyError, TypeError, ValueError) as e:
         raise TxError(f"`transcript-read` answered an unusable shape for {rel}: {e}") from None
     return data, size, mtime
+
+
+def read_meta(rel: str) -> dict[str, Any]:
+    """The parsed agent-<id>.meta.json at `rel` (relative to <claude dir>/projects: <project>/<session>/subagents/
+    agent-<id>.meta.json) through the kit's `subagent-meta`. A missing file raises FileNotFoundError (the host's
+    own answer); an unreadable, oversized or non-object one, or an answer of another shape, raises TxError."""
+    try:
+        out = _call(["subagent-meta", config_id(), rel])
+    except ValueError as e:     # host.bridge_argv's refusal: an agent id outside [A-Za-z0-9_-] has no whitelisted shape
+        raise TxError(f"`subagent-meta` has no host shape for {rel}: {e}") from None
+    meta = out.get("meta") if isinstance(out, dict) else None
+    if not isinstance(meta, dict) or out.get("path") != rel:
+        raise TxError(f"`subagent-meta` answered an unusable shape for {rel}")
+    return meta
 
 
 def read_range(rel: str, offset: int, length: int) -> tuple[bytes, int, float]:

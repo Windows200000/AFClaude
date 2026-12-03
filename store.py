@@ -61,8 +61,10 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                inbox_messages (D-178/D-241, additive the same way): the owner's messages to the
                task-manager from the dashboard, verbatim, with the Haiku triage and the delivery
                state (inbox.py, inbox_api.py; written only through actions.py's inbox.* actions);
-               its retry_after (COLUMNS, no version bump) holds a triage that hit the account's
-               usage limit until the limit's reset (D-244, inbox_worker.triage).
+               its retry_after (COLUMNS, no version bump) holds a triage that failed for a cause
+               that passes by itself (the account's usage limit until its reset, D-244; the login,
+               a timeout, an overloaded API after a backoff, D-355; triage_attempts counts them,
+               inbox_worker.triage).
                project_pauses (D-244, additive the same way): the automation pause of one project
                (an inbox error pauses the project its message was for); the install-wide pause
                stays the settings automation_paused / automation_paused_reason (failstop.py).
@@ -1244,8 +1246,11 @@ COLUMNS = {
     "driven_sessions": [("project_id", "INTEGER REFERENCES projects(id)")],
     "action_requests": [("run_id", "INTEGER"), ("updated_at", "TEXT")],
     # D-244: a message whose triage call hit the account's usage limit waits until this time (the
-    # limit's reset), then is triaged again once (inbox_worker.triage)
+    # limit's reset), then is triaged again; D-355: so does one whose triage failed for another cause that
+    # passes by itself (the login, a timeout, an overloaded API), after a backoff; triage_attempts counts the
+    # failed calls (the retry cap, inbox_worker.triage_retry)
     "inbox_messages": [("retry_after", "TEXT"),
+                       ("triage_attempts", "INTEGER NOT NULL DEFAULT 0"),
                        # D-304: the owner dismissed the answered thread on the dashboard (inbox.dismiss);
                        # until then it stays in the questions section; a later reply clears it again
                        ("dismissed_at", "TEXT"),
@@ -4715,7 +4720,7 @@ INBOX_STATUSES = ("pending", "delivered", "noted", "included", "answered", "erro
 INBOX_VERDICTS = ("now", "note")
 INBOX_TEXT_MAX = 4000          # characters (a "now" message is typed into tmux in one go)
 INBOX_FIELDS = ("status", "verdict", "verdict_reason", "triaged_at", "triage_cost_usd", "triage_usage",
-                "hold", "hold_since", "retry_after", "delivered_at", "delivered_via", "included_at", "included_by",
+                "hold", "hold_since", "retry_after", "triage_attempts", "delivered_at", "delivered_via", "included_at", "included_by",
                 "answer", "answered_at", "error", "error_at", "dismissed_at", "needs_input")
 
 
@@ -4838,6 +4843,33 @@ def inbox_threads(conn: sqlite3.Connection, limit: int = 200) -> list[list[Row]]
                               ids):
             kids.setdefault(c["parent_id"], []).append(_inbox_dict(c))
     return [[_inbox_dict(r), *kids.get(r["id"], [])] for r in reversed(roots)]
+
+
+def inbox_past_threads(conn: sqlite3.Connection, limit: int = 100) -> list[list[Row]]:
+    """The threads the owner dismissed (D-365: the past items), newest dismissal first: each is its first message
+    followed by its follow-ups in id order. The complement of inbox_threads: a thread that came back (a
+    follow-up, or a reply to one, after the dismissal) is a live card again, not a past item."""
+    roots = conn.execute(
+        "SELECT * FROM inbox_messages r WHERE r.status='answered' AND r.parent_id IS NULL AND r.dismissed_at IS NOT NULL "
+        "AND NOT EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
+        "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)) "
+        f"ORDER BY r.dismissed_at DESC, r.id DESC LIMIT {int(limit)}").fetchall()
+    kids: dict[int, list[Row]] = {}
+    if roots:
+        ids = [r["id"] for r in roots]
+        for c in conn.execute(f"SELECT * FROM inbox_messages WHERE parent_id IN ({','.join('?' * len(ids))}) ORDER BY id",
+                              ids):
+            kids.setdefault(c["parent_id"], []).append(_inbox_dict(c))
+    return [[_inbox_dict(r), *kids.get(r["id"], [])] for r in roots]
+
+
+def past_questions(conn: sqlite3.Connection, limit: int = 100) -> list[Row]:
+    """The questions the owner answered (D-365), newest answer first. A question whose answer went into the
+    message box as a thread (inbox_messages.question_id) is not listed: its thread carries it, live or dismissed."""
+    return [_task_dict(r) for r in conn.execute(
+        TASK_SELECT + " WHERE t.kind = ? AND t.status = 'done' AND t.answer IS NOT NULL AND t.id NOT IN "
+        "(SELECT question_id FROM inbox_messages WHERE question_id IS NOT NULL) "
+        f"ORDER BY t.answered_at DESC, t.id DESC LIMIT {int(limit)}", (QUESTION_KIND,))]
 
 
 def inbox_revived(conn: sqlite3.Connection, root: Mapping[str, Any]) -> bool:
@@ -5262,6 +5294,14 @@ def list_decision_entries(conn: sqlite3.Connection, states: Iterable[str] | None
         return rows
     want = set(states)
     return [r for r in rows if r["state"] in want]
+
+
+def past_owner_decisions(conn: sqlite3.Connection, limit: int = 100) -> list[Row]:
+    """The decisions the owner made (D-365: type owner, active), newest first: id, title, date, the owner's
+    words and the summary. Only the columns every schema version has."""
+    return [dict(r) for r in conn.execute(
+        "SELECT id, title, date, words, summary FROM decisions WHERE type = 'owner' AND state = 'active' "
+        f"ORDER BY date DESC, rowid DESC LIMIT {int(limit)}")]
 
 
 def decision_titles(conn: sqlite3.Connection, states: Iterable[str]) -> list[Row]:

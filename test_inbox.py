@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402  (hermetic: a temp DB, config and data dir; before the AFClaude imports)
 import actions  # noqa: E402
+import claude_auth  # noqa: E402
 import export_quickview  # noqa: E402
 import failstop  # noqa: E402
 import host  # noqa: E402
@@ -356,15 +357,13 @@ class Triage(FakeHaiku):
         self.assertNotIn("asked the owner", tb)
         self.assertEqual((self.row(a["id"])["verdict"], self.row(b["id"])["verdict"]), ("note", "note"))   # the fake's verdict
 
-    def test_haiku_timeout_is_an_error_and_nothing_is_delivered(self):
-        def boom(argv, **kw):
-            raise subprocess.TimeoutExpired(argv, 120)
-        self.answer = boom
+    def test_a_failed_triage_without_a_passing_cause_is_an_error_and_nothing_is_delivered(self):
+        self.answer = lambda argv, **kw: types.SimpleNamespace(returncode=2, stdout="", stderr="error: unknown option '--x'")
         m = self.post("Stop the run now!")
         out = iw.process(self.conn, verify=lambda *a: None)
         r = self.row(m["id"])
         self.assertEqual((out, r["status"], r["verdict"]), ({"failed": 1}, "error", None))
-        self.assertIn("timed out", r["error"])
+        self.assertIn("unknown option", r["error"])
         self.assertEqual(self.fired, [])                                      # never delivered silently
         self.assertEqual(len(self.alerts), 1)
         self.assertIn("inbox message triage failed", self.alerts[0][0])
@@ -379,9 +378,7 @@ class Triage(FakeHaiku):
         other = "bbbbbbbb-1111-4222-8333-444444444444"
         self.addCleanup(testenv.managed_project("PA", SID))
         self.addCleanup(testenv.managed_project("PB", other))
-        def boom(argv, **kw):
-            raise subprocess.TimeoutExpired(argv, 120)
-        self.answer = boom
+        self.answer = lambda argv, **kw: types.SimpleNamespace(returncode=2, stdout="", stderr="error: unknown option '--x'")
         m = self.post("Stop the run now!")
         iw.process(self.conn, verify=lambda *a: None)
         self.assertEqual(self.row(m["id"])["status"], "error")
@@ -429,7 +426,7 @@ class TriageAtLimit(FakeHaiku):
         out = iw.process(self.conn, now=self.NOW, verify=lambda *a: None)
         r = self.row(m["id"])
         self.assertEqual((out, r["status"], r["verdict"]), ({"held": 1}, "pending", None))
-        self.assertEqual(r["retry_after"], store.iso(reset or self.RESET))
+        self.assertEqual(r["retry_after"], store.iso((reset or self.RESET) + iw.TRIAGE_RETRY_MARGIN))
         self.assertIn("usage limit", r["hold"])
         self.assertEqual((self.alerts, failstop.paused()["paused"]), ([], False))   # no error, no pause
         return r
@@ -444,7 +441,7 @@ class TriageAtLimit(FakeHaiku):
             self.assertEqual(iw.process(self.conn, now=t, verify=lambda *a: None), {"held": 1})
         self.assertEqual(len(self.calls), 1)                                  # no call before the reset
         v = [x for x in inbox.view(self.conn, self.NOW)["messages"] if x["id"] == m["id"]][0]
-        until = self.RESET.astimezone(inbox.BERLIN).strftime(inbox.VIEW_FMT)
+        until = (self.RESET + iw.TRIAGE_RETRY_MARGIN).astimezone(inbox.BERLIN).strftime(inbox.VIEW_FMT)
         self.assertEqual((v["state"], v["hold_until_berlin"]), ("held", until))
         self.assertTrue(v["tip"].startswith("Held: ") and v["tip"].endswith(f"sorted after {until}"), v["tip"])
         self.assertEqual(self.fired, [])
@@ -459,23 +456,23 @@ class TriageAtLimit(FakeHaiku):
         self.assertEqual((out, r["status"], r["verdict"], r["hold"], r["retry_after"]), ({"note": 1}, "noted", "note", None, None))
         self.assertEqual((len(self.calls), self.alerts, failstop.paused()["paused"]), (2, [], False))
 
-    def test_still_failing_after_the_reset_is_an_error_and_pauses(self):
-        for again in (self.limit, lambda: setattr(self, "answer", lambda argv, **kw: types.SimpleNamespace(
-                returncode=0, stdout=haiku_out(raw="hmm"), stderr=""))):
-            testenv.unpause()
-            self.alerts.clear()
-            self.limit()
-            m = self.post()
-            self.held(m)
-            again()
-            out = iw.process(self.conn, now=self.RESET + timedelta(minutes=5), verify=lambda *a: None)
-            r = self.row(m["id"])
-            self.assertEqual((out, r["status"]), ({"failed": 1}, "error"))
-            self.assertIn("after the usage limit's reset", r["error"])
-            self.assertEqual([a[0] for a in self.alerts],
-                             ["AFClaude STOPPED: inbox message triage failed after the usage limit's reset"])
-            self.assertTrue(failstop.paused()["paused"])
-            self.assertEqual(self.fired, [])
+    def test_the_limit_again_after_the_reset_is_held_again_but_another_failure_is_an_error(self):
+        """D-355 (D-244 had: any failure after the reset is an error): the limit still there is waited for
+        again; a failure that is none of the passing causes is an error and pauses as before."""
+        self.limit()
+        m = self.post()
+        self.held(m)
+        out = iw.process(self.conn, now=self.RESET + timedelta(minutes=5), verify=lambda *a: None)
+        r = self.row(m["id"])
+        self.assertEqual((out, r["status"], r["triage_attempts"]), ({"held": 1}, "pending", 2))
+        self.assertEqual((self.alerts, failstop.paused()["paused"]), ([], False))
+        self.answer = lambda argv, **kw: types.SimpleNamespace(returncode=0, stdout=haiku_out(raw="hmm"), stderr="")
+        out = iw.process(self.conn, now=self.RESET + timedelta(days=2), verify=lambda *a: None)
+        r = self.row(m["id"])
+        self.assertEqual((out, r["status"]), ({"failed": 1}, "error"))
+        self.assertEqual([a[0] for a in self.alerts], ["AFClaude STOPPED: inbox message triage failed"])
+        self.assertTrue(failstop.paused()["paused"])
+        self.assertEqual(self.fired, [])
 
     def test_weekly_limit_without_a_reset_in_the_notice_waits_for_the_usage_cache_reset(self):
         reset = self.NOW + timedelta(days=2)
@@ -486,10 +483,10 @@ class TriageAtLimit(FakeHaiku):
         m = self.post()
         self.assertIn("weekly usage limit", self.held(m, reset)["hold"])
 
-    def test_no_reset_to_wait_for_is_an_error(self):
-        for cache in (lambda: None, lambda: {"session": {"percent": 100.0, "resets_at": self.NOW - timedelta(minutes=1)}},
-                      lambda: (_ for _ in ()).throw(OSError("bridge down"))):
-            testenv.unpause()
+    def test_no_known_reset_waits_the_backoff_and_an_unreadable_cache_is_an_error(self):
+        """D-355: a limit whose reset is in neither the notice nor the usage cache (or only a past one) is waited
+        for with the backoff; a usage cache that can't be read is an error (D-235)."""
+        for cache in (lambda: None, lambda: {"session": {"percent": 100.0, "resets_at": self.NOW - timedelta(minutes=1)}}):
             old = ka.usage_cache_checked
             ka.usage_cache_checked = cache
             try:
@@ -498,8 +495,21 @@ class TriageAtLimit(FakeHaiku):
                 out = iw.process(self.conn, now=self.NOW, verify=lambda *a: None)
             finally:
                 ka.usage_cache_checked = old
-            self.assertEqual((out, self.row(m["id"])["status"]), ({"failed": 1}, "error"))
-            self.assertTrue(failstop.paused()["paused"])
+            r = self.row(m["id"])
+            self.assertEqual((out, r["status"], r["retry_after"]),
+                             ({"held": 1}, "pending", store.iso(self.NOW + iw.backoff(1))))
+            self.assertFalse(failstop.paused()["paused"])
+            with store.transaction(self.conn):
+                self.conn.execute("DELETE FROM inbox_messages")
+        old = ka.usage_cache_checked
+        ka.usage_cache_checked = lambda: (_ for _ in ()).throw(OSError("bridge down"))
+        try:
+            m = self.post()
+            out = iw.process(self.conn, now=self.NOW, verify=lambda *a: None)
+        finally:
+            ka.usage_cache_checked = old
+        self.assertEqual((out, self.row(m["id"])["status"]), ({"failed": 1}, "error"))
+        self.assertTrue(failstop.paused()["paused"])
 
     def test_the_notice_on_stderr_counts_too(self):
         self.limit(out="", stderr=LIMIT_NOTICE)
@@ -518,6 +528,182 @@ class TriageAtLimit(FakeHaiku):
         self.assertEqual(iw.process(self.conn, now=self.NOW, verify=lambda *a: None), {"failed": 1})
         self.assertEqual(self.row(m["id"])["status"], "error")
         self.assertTrue(failstop.paused()["paused"])
+
+
+# ---------------------------------------------------------------- the worker: a failed triage is retried (D-355)
+
+LOGIN_OUT = json.dumps({"type": "result", "is_error": True,
+                        "result": "Failed to authenticate: OAuth session expired and could not be refreshed"})
+
+
+class TriageRetry(FakeHaiku):
+    """D-355: a triage that failed for a cause that passes by itself (a timeout, an overloaded API, the login, the
+    usage limit) is retried once the cause is gone, with a backoff and a cap; it is delivered then as usual. While it
+    retries it is held (shown as pending), no error, no alert, no pause."""
+    NOW = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(ka.auth_ok, "test")
+        ka.auth_ok("test")
+        self._deliver = iw.deliver               # the delivery's own gates are tested under Delivery: here it goes out
+        iw.deliver = self.send
+        self.addCleanup(setattr, iw, "deliver", self._deliver)
+
+    def send(self, conn, m, now, verify=None):
+        self.fired.append(m["id"])
+        self.run_("inbox.deliver", message_id=m["id"], plan="send-keys")
+        return "delivered"
+
+    def fail_with(self, rc=1, out="", err=""):
+        self.answer = lambda argv, **kw: types.SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+
+    def timeout(self):
+        def boom(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, 120)
+        self.answer = boom
+
+    def works(self, verdict="now"):
+        self.answer = lambda argv, **kw: types.SimpleNamespace(returncode=0, stdout=haiku_out(verdict, "q"), stderr="")
+
+    def run_pass(self, now):
+        return iw.process(self.conn, now=now, verify=lambda *a: None)
+
+    def assert_retrying(self, m, attempts, retry_at):
+        r = self.row(m["id"])
+        self.assertEqual((r["status"], r["verdict"], r["triage_attempts"], r["error"]), ("pending", None, attempts, None))
+        self.assertEqual(r["retry_after"], store.iso(retry_at))
+        self.assertTrue(r["hold"])
+        self.assertEqual((self.alerts, failstop.paused()["paused"]), ([], False))   # no error, no alert, no pause
+        return r
+
+    def test_timeout_is_retried_after_the_backoff_and_then_delivered_once(self):
+        self.timeout()
+        m = self.post("Is the build green?")
+        self.assertEqual(self.run_pass(self.NOW), {"held": 1})
+        r = self.assert_retrying(m, 1, self.NOW + iw.backoff(1))
+        self.assertIn("timeout", r["hold"])
+        v = [x for x in inbox.view(self.conn, self.NOW)["messages"] if x["id"] == m["id"]][0]
+        self.assertEqual((v["state"], v["status"]), ("held", "pending"))      # shown as waiting, not failed
+        self.assertTrue(v["tip"].startswith("Held: "), v["tip"])
+        self.assertEqual(self.run_pass(self.NOW + iw.backoff(1) - timedelta(seconds=1)), {"held": 1})
+        self.assertEqual(len(self.calls), 1)                                  # no call before the backoff is over
+        self.works("now")
+        t = self.NOW + iw.backoff(1)
+        self.assertEqual(self.run_pass(t), {"now": 1, "delivered": 1})
+        r = self.row(m["id"])
+        self.assertEqual((r["status"], r["verdict"], r["hold"], r["retry_after"]), ("delivered", "now", None, None))
+        self.assertEqual(len(self.fired), 1)
+        self.assertEqual(self.run_pass(t + timedelta(minutes=1)), {})         # no second triage, no second delivery
+        self.assertEqual((len(self.fired), len(self.calls), self.alerts), (1, 2, []))
+
+    def test_an_overloaded_api_and_a_rate_limit_are_retried(self):
+        for out, rc in ((json.dumps({"type": "result", "is_error": True,
+                                     "result": 'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}'}), 1),
+                        ("", 1), (json.dumps({"type": "result", "is_error": True, "result": "API Error: 429 rate limited"}), 0)):
+            with store.transaction(self.conn):
+                self.conn.execute("DELETE FROM inbox_messages")
+            self.fail_with(rc, out, err="Overloaded" if not out else "")
+            m = self.post()
+            self.assertEqual(self.run_pass(self.NOW), {"held": 1}, out)
+            self.assert_retrying(m, 1, self.NOW + iw.backoff(1))
+            self.works("note")
+            self.assertEqual(self.run_pass(self.NOW + iw.backoff(1)), {"note": 1})
+            self.assertEqual(self.row(m["id"])["status"], "noted")
+
+    def test_what_looks_transient_only_counts_on_a_failed_call(self):
+        """A successful call whose answer quotes "overloaded", a bad answer, an unknown error: no retry."""
+        self.assertIsNone(inbox.transient_cause(0, haiku_out(raw='{"verdict": "now", "reason": "overloaded?"}')))
+        self.assertIsNone(inbox.transient_cause(1, "", "error: unknown option"))
+        self.assertEqual(inbox.transient_cause(1, "", "Error: socket hang up"), "socket hang up")
+        self.answer = lambda argv, **kw: types.SimpleNamespace(
+            returncode=0, stdout=haiku_out(raw="the servers are overloaded, hmm"), stderr="")
+        m = self.post()
+        self.assertEqual(self.run_pass(self.NOW), {"failed": 1})
+        self.assertEqual(self.row(m["id"])["status"], "error")
+
+    def test_backoff_grows_and_the_cap_makes_it_an_error(self):
+        self.timeout()
+        m = self.post()
+        t = self.NOW
+        waits = []
+        for n in range(1, iw.TRIAGE_ATTEMPTS_MAX + 1):
+            self.assertEqual(self.run_pass(t), {"held": 1})
+            self.assert_retrying(m, n, t + iw.backoff(n))
+            waits.append(iw.backoff(n))
+            t += iw.backoff(n)
+        self.assertEqual(waits[:6], [timedelta(minutes=x) for x in (1, 3, 10, 30, 60, 60)])
+        self.assertEqual(max(waits), timedelta(minutes=iw.TRIAGE_BACKOFF[-1]))
+        out = self.run_pass(t)                                                # one more failed call: the cap
+        r = self.row(m["id"])
+        self.assertEqual((out, r["status"], r["retry_after"]), ({"failed": 1}, "error", None))
+        self.assertIn(f"{iw.TRIAGE_ATTEMPTS_MAX} times", r["error"])
+        self.assertEqual(len(self.alerts), 1)
+        self.assertTrue(failstop.paused()["paused"])                          # D-244 as before
+        self.assertEqual(self.run_pass(t + timedelta(days=1)), {})            # an error is not retried on its own
+        self.assertEqual(self.fired, [])
+        r = actions.perform(self.conn, "inbox.retry", {"message_id": m["id"]}, actor="owner", via="dashboard")
+        self.assertEqual((r["status"], r["triage_attempts"]), ("pending", 0))  # the owner's retry: a fresh budget
+
+    def test_login_expired_waits_for_the_login_and_goes_at_once_when_it_works(self):
+        self.fail_with(1, LOGIN_OUT)
+        m = self.post("Pause the run")
+        self.assertEqual(self.run_pass(self.NOW), {"held": 1})
+        r = self.assert_retrying(m, 1, self.NOW + iw.backoff(1))
+        self.assertTrue(r["hold"].startswith(iw.HOLD_LOGIN), r["hold"])
+        self.assertTrue(claude_auth.is_expired(ka.USAGE_STATE_FILE))          # the dashboard shows it (D-320)
+        self.assertEqual(self.run_pass(self.NOW + timedelta(seconds=30)), {"held": 1})
+        self.assertEqual(len(self.calls), 1)                                  # login still expired: no call
+        ka.auth_ok("another claude call")                                      # the owner logged in again
+        self.works("now")
+        self.assertEqual(self.run_pass(self.NOW + timedelta(seconds=40)), {"now": 1, "delivered": 1})
+        self.assertEqual((self.row(m["id"])["status"], len(self.fired)), ("delivered", 1))
+        self.assertEqual((self.alerts, failstop.paused()["paused"]), ([], False))
+
+    def test_login_still_expired_at_the_backoff_is_probed_and_at_the_cap_pauses_everything(self):
+        self.addCleanup(testenv.managed_project("PA", SID))
+        self.fail_with(1, LOGIN_OUT)
+        m = self.post()
+        t = self.NOW
+        for n in range(1, iw.TRIAGE_ATTEMPTS_MAX + 1):
+            self.assertEqual(self.run_pass(t), {"held": 1})
+            t += iw.backoff(n)
+        self.assertEqual(self.run_pass(t), {"failed": 1})
+        r = self.row(m["id"])
+        self.assertEqual(r["status"], "error")
+        self.assertEqual([a[0] for a in self.alerts], [f"AFClaude STOPPED: {claude_auth.SUBJECT}"])
+        self.assertTrue(failstop.paused()["paused"])                          # install-wide, as for any login failure
+
+    def test_the_limit_waits_for_its_reset_without_counting_calls(self):
+        self.fail_with(1, limit_out())
+        m = self.post()
+        self.assertEqual(self.run_pass(self.NOW), {"held": 1})
+        reset = datetime(2026, 12, 3, 14, 0, tzinfo=UTC)
+        self.assert_retrying(m, 1, reset + iw.TRIAGE_RETRY_MARGIN)
+        for k in range(1, 6):
+            self.assertEqual(self.run_pass(self.NOW + timedelta(hours=k)), {"held": 1})
+        self.assertEqual((len(self.calls), self.row(m["id"])["triage_attempts"]), (1, 1))
+        self.works("now")
+        self.assertEqual(self.run_pass(reset + iw.TRIAGE_RETRY_MARGIN), {"now": 1, "delivered": 1})
+
+    def test_a_message_answered_while_it_waits_is_left_alone(self):
+        self.timeout()
+        m = self.post()
+        self.run_pass(self.NOW)
+        self.run_("inbox.reply", message_id=m["id"], answer="seen it elsewhere")
+        self.works("now")
+        self.assertEqual(self.run_pass(self.NOW + timedelta(hours=1)), {})
+        self.assertEqual((self.row(m["id"])["status"], self.fired, self.alerts), ("answered", [], []))
+
+    def test_the_action_keeps_or_sets_the_attempts(self):
+        a = self.post()
+        h = self.run_("inbox.triage_hold", message_id=a["id"], reason="x", retry_after="2026-12-03T14:00:00Z", attempts=3)
+        self.assertEqual(h["triage_attempts"], 3)
+        h = self.run_("inbox.triage_hold", message_id=a["id"], reason="y", retry_after="2026-12-03T15:00:00Z")
+        self.assertEqual(h["triage_attempts"], 3)
+        for bad in (-1, "2", True, 1.5):
+            with self.assertRaises(ValueError, msg=bad):
+                self.run_("inbox.triage_hold", message_id=a["id"], reason="y", retry_after="2026-12-03T15:00:00Z", attempts=bad)
 
 
 # ---------------------------------------------------------------- the worker: delivery

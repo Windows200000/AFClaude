@@ -6,6 +6,8 @@ app on a unix socket (no port); the quickview's nginx proxies /afclaude/api/ to 
 nothing new is published and the request has passed nginx's X-AFClaude-Key check (D-150) first.
 
   GET  /afclaude/api/inbox               the box: the messages on their way, the thread cards (inbox.view)
+  GET  /afclaude/api/inbox/past          the past items: answered questions, dismissed threads, the owner's
+                                         decisions, newest first (inbox.past, D-365)
   POST /afclaude/api/inbox               {"text": "...", "parent"?: id} -> 201, the new message (pending); the
                                          worker triages it (and delivers a "now" one) right away; `parent`: a
                                          message of an answered thread, the text is a follow-up in it (D-324)
@@ -152,6 +154,10 @@ def route(conn: Any, method: str, path: str, headers: Mapping[str, str], raw: by
           wake: Waker) -> tuple[int, object]:
     def body_of() -> dict[str, Any]:
         return json_body(headers, raw)
+    if path == PREFIX + "/past":
+        if method != "GET":
+            raise HTTPError(405, "method not allowed")
+        return 200, inbox.past(conn)
     if path == PREFIX:
         if method == "GET":
             return 200, inbox.view(conn)
