@@ -168,5 +168,122 @@ class Callers(Env):
         self.assertFalse(self.stalls[-1]["owner_check"])
 
 
+class Refire(Env):
+    """D-368: a last-stretch slot whose run stopped below the week target gets up to
+    LAST_STRETCH_REFIRES top-up starts (<slot key>-r<n>), never after a limit hit (D-204)."""
+    NAMES = Env.NAMES + ("handle_fire", "stall_status", "run_active", "transcript_path", "last_turn_message",
+                         "stall_info")
+
+    def setUp(self):
+        super().setUp()
+        self.case()
+
+    def case(self):
+        """A fresh case: slot 1 started a run an hour ago, which is over (Env restores the patches)."""
+        testenv.clear_settings()
+        now = self.now
+        self.reset = ka._round_reset(now + timedelta(hours=3))     # 90%, ratio 0.2: a 5-h stretch, slot 1
+        self.usage["weekly"] = {"percent": 90.0, "resets_at": self.reset}
+        self.key = ka.last_mile_key(self.reset, 1)
+        self.st = {"handled": {self.key: self.rec(now - timedelta(hours=1))}, "fires": {}}
+        self.stalls = []
+
+        def hf(sid, stall, reason, st, args):
+            self.stalls.append(stall)
+            st["handled"][stall["uuid"]] = self.rec(now)
+        ka.handle_fire = hf
+        ka.fresh_usage = lambda n, force=False: self.usage
+        ka.stall_status = lambda sid, n: ("NO_STALL", "x", None)
+        ka.run_active = lambda sid, n, st=None: None
+        ka.transcript_path = lambda sid: None
+        ka.budget_eval = lambda u, n: {"go": True, "reason": "CONTINUE: last stretch", "text": "b",
+                                       "headroom": 9.0, "last_mile": True}
+
+    def rec(self, at, result="continued-in-place"):
+        return {"at": at.isoformat(), "result": result, "session": SID}
+
+    def plan(self, now=None):
+        return ka.last_stretch_plan(SID, now or self.now, self.st)
+
+    def test_tops_up_a_stopped_slot_three_times(self):
+        now = self.now
+        for n in (1, 2, 3):
+            p = self.plan(now)
+            self.assertEqual((p["key"], p["refire"], p["slot"]), (f"{self.key}-r{n}", n, 1))
+            self.assertIsNone(ka.last_mile_pass(SID, now, self.st, Armed()))
+            self.assertEqual((self.stalls[-1]["uuid"], self.stalls[-1]["refire"]), (p["key"], n))
+            self.assertEqual(self.stalls[-1]["prompt"], "last_mile")
+            self.st["handled"][p["key"]] = self.rec(now)
+            self.assertIsNone(self.plan(now + ka.LAST_STRETCH_REFIRE_GAP - timedelta(minutes=1)))   # the gap
+            now += ka.LAST_STRETCH_REFIRE_GAP
+        self.assertIsNone(self.plan(now))                     # the cap
+        self.assertEqual(len(self.stalls), 3)
+
+    def test_no_top_up(self):
+        cases = {
+            "the run is going": lambda: setattr(ka, "run_active", lambda sid, n, st=None: n),
+            "the slot start was no run": lambda: self.st["handled"].update(
+                {self.key: self.rec(self.now - timedelta(hours=1), "preflight-failed")}),
+            "a limit hit in the slot": lambda: self.st.update(limit_hits={"k": self.now.isoformat()}),
+            "the run ended on a limit notice": lambda: (
+                setattr(ka, "transcript_path", lambda sid: "/t.jsonl"),
+                setattr(ka, "last_turn_message", lambda path: {"x": 1}),
+                setattr(ka, "stall_info", lambda e: {"timestamp": self.now})),
+            "the week is at the target - 1 (cached)": lambda: self.usage["weekly"].update(percent=98.0),
+        }
+        for what, setup in cases.items():
+            with self.subTest(what):
+                self.case()
+                setup()
+                self.assertIsNone(self.plan(), what)
+        self.case()
+        self.assertIsNone(self.plan(self.reset - ka.LAST_STRETCH_REFIRE_TAIL))    # the slot's tail
+        self.assertIsNotNone(self.plan(self.reset - ka.LAST_STRETCH_REFIRE_TAIL - timedelta(minutes=1)))
+        self.st["limit_hits"] = {"k": (self.now - timedelta(hours=2)).isoformat()}  # before the slot: no matter
+        self.assertIsNotNone(self.plan())
+
+    def test_the_act_checks_the_fresh_usage(self):
+        now = self.now
+        for weekly, session in ((98.0, 50.0), (90.0, 100.0)):
+            fresh = {"weekly": {"percent": weekly, "resets_at": self.reset},
+                     "session": {"percent": session, "resets_at": now + timedelta(hours=1)}}
+            ka.fresh_usage = lambda n, force=False: fresh
+            self.assertEqual(ka.last_mile_pass(SID, now, self.st, Armed()), now + ka.LAST_MILE_RECHECK)
+        ka.fresh_usage = lambda n, force=False: self.usage
+        ka.stall_status = lambda sid, n: ("WAIT_RESET", "session limit 100%", {"reset": now + timedelta(hours=1)})
+        self.assertEqual(ka.last_mile_pass(SID, now, self.st, Armed()), now + ka.LAST_MILE_RECHECK)  # D-204
+        self.assertEqual(self.stalls, [])
+        self.assertNotIn(f"{self.key}-r1", self.st["handled"])
+        testenv.set_setting("last_stretch_target_pct", 100)   # a higher target: 98% is below it - 1
+        try:
+            ka.stall_status = lambda sid, n: ("NO_STALL", "x", None)
+            self.usage["weekly"]["percent"] = 98.0
+            self.assertIsNone(ka.last_mile_pass(SID, now, self.st, Armed()))
+            self.assertEqual(len(self.stalls), 1)
+        finally:
+            testenv.clear_settings()
+
+
+class RefireFireCap(Env):
+    """A top-up is not one of the night's capped starts (its own cap is LAST_STRETCH_REFIRES)."""
+    KEY = OwnerCheck.KEY
+    start = OwnerCheck.start
+
+    def test_refire_ignores_the_night_cap(self):
+        st = ka.load_state()
+        st["fires"][ka.schedule.night(ka.datetime.now(ka.UTC))] = ka.MAX_FIRES_PER_WINDOW
+        ka.save_state(st)
+        r, rec = self.start()
+        self.assertEqual((r, rec), (None, None))                # a slot start: the cap holds
+        at = NIGHT + timedelta(days=1)
+        r = ka.handle_fire(SID, {"uuid": self.KEY + "-r1", "timestamp": at, "prompt": "last_mile", "budget": "b",
+                             "headroom": 4.0, "start_at": at, "owner_check": True, "refire": 1},
+                       "last stretch top-up", ka.load_state(), Armed())
+        st = ka.load_state()
+        self.assertIsNone(r)
+        self.assertEqual(st["handled"][self.KEY + "-r1"]["result"], "continued-in-place")
+        self.assertEqual(st["fires"][ka.schedule.night(ka.datetime.now(ka.UTC))], ka.MAX_FIRES_PER_WINDOW)
+
+
 if __name__ == "__main__":
     unittest.main()

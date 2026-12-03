@@ -163,9 +163,12 @@ def decide(*, now: datetime, session_pct: Optional[float], session_reset: Option
            enabled: bool, factor: float, paused: bool, run_active: bool, limit_hit: bool,
            in_night: bool, in_last_stretch: bool, next_start: Optional[datetime],
            user_active: bool, user_recheck: Optional[datetime],
-           budget_fallback: Callable[[], Optional[float]]) -> dict[str, Any]:
-    """The fill-up decision for the current session window (pure). -> dict status (off | none |
-    skip | wait | hold | done | fire), reason, key, recheck_at and the plan numbers (plan())."""
+           budget_fallback: Callable[[], Optional[float]],
+           week_target: Optional[float] = None) -> dict[str, Any]:
+    """The fill-up decision for the current session window (pure). week_target: in the last
+    stretch, the weekly % it fills to (D-368, last_stretch_target_pct): the fill-up's weekly cost
+    must also fit below it. -> dict status (off | none | skip | wait | hold | done | fire), reason,
+    key, recheck_at and the plan numbers (plan())."""
     if not enabled:
         return {"status": "off", "reason": "fillup_enabled is off"}
     if session_reset is None or session_reset <= now or session_pct is None:
@@ -202,6 +205,10 @@ def decide(*, now: datetime, session_pct: Optional[float], session_reset: Option
     if budget is None or out["cost"] > budget - spent + BUDGET_SLACK:
         return res("skip", f"weekly cost {out['cost']:.1f}% exceeds what is left of the run's budget "
                            f"({'unknown' if budget is None else f'{budget - spent:.1f}%'})")
+    if in_last_stretch and week_target is not None and weekly_pct is not None \
+            and out["cost"] > week_target - weekly_pct + BUDGET_SLACK:
+        return res("skip", f"weekly cost {out['cost']:.1f}% exceeds what is left to the week target "
+                           f"{week_target:g}% ({week_target - weekly_pct:.1f}%, D-368)")
     if run_active:
         return res("wait", "the run is still going", now + timedelta(minutes=1))
     if now < out["start"]:

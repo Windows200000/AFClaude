@@ -1671,7 +1671,8 @@ def last_mile_pass(sid, now, st, args):
     outside the night window, so the remaining quota gets used (D-020). A slot start is a
     start like a session-window start (D-204): it decides by its own check whether or not the
     previous slot's run ended at a limit, and nothing continues at a limit reset in between
-    (a slot already handled waits for the next slot). A limit that has not reset yet makes the
+    (a slot already handled waits for the next slot; only a slot whose run stopped below the week
+    target gets a top-up start, refire_plan, D-368). A limit that has not reset yet makes the
     slot's start wait for that reset. Paused automation (D-234/D-235) holds it like a HOLD.
     Returns the next re-check time after a HOLD, else None. The plan step (last_stretch_plan:
     which slot is due) and the act step (last_stretch_act: the check and the start), as the
@@ -1682,7 +1683,8 @@ def last_mile_pass(sid, now, st, args):
 
 def last_stretch_plan(sid, now, st):
     """The plan step of the last stretch: the slot whose start is due now (in the last stretch,
-    not handled yet) -> {key, slot, resets_at}, else None. Reads only (the usage cache)."""
+    not handled yet) -> {key, slot, resets_at}, or a top-up of a handled slot (refire_plan,
+    D-368), else None. Reads only (the usage cache)."""
     w = (usage_cache_checked() or {}).get("weekly") or {}
     left = last_mile_left(w.get("resets_at"), now, w.get("percent"))
     if left is None:
@@ -1690,8 +1692,66 @@ def last_stretch_plan(sid, now, st):
     slot = last_mile_slot(left)
     key = last_mile_key(w["resets_at"], slot)
     if last_mile_handled(key, st["handled"]):
-        return None
+        return refire_plan(now, st, key, slot, w)
     return {"key": key, "slot": slot, "resets_at": w["resets_at"]}
+
+
+# D-368 (owner: "go to 99%, but like really try to hit that and not stop early"): a slot whose run
+# stopped while the week is still below the target gets a top-up start in the same slot (key
+# <slot key>-r<n>), at most LAST_STRETCH_REFIRES per slot, LAST_STRETCH_REFIRE_GAP after the slot's
+# previous start and not in its last LAST_STRETCH_REFIRE_TAIL. Never after a limit hit in the slot
+# (D-204: a full session ends the run; only the next slot start decides). The plan step checks the
+# state and the cached usage; the act step checks the fresh usage (week < T - 1%, session < 100%).
+LAST_STRETCH_REFIRES = 3
+LAST_STRETCH_REFIRE_GAP = timedelta(minutes=30)
+LAST_STRETCH_REFIRE_TAIL = timedelta(minutes=15)
+
+
+def refire_plan(now, st, key, slot, w):
+    """The plan step of a last-stretch top-up (D-368) for the slot `key` whose start was handled:
+    -> {key: <key>-r<n>, slot, resets_at, refire: n, session} when one is due now, else None. Due:
+    the slot's latest start (its own or the last top-up) started a run (RUN_RESULTS) at least
+    LAST_STRETCH_REFIRE_GAP ago and that run is over (run_active: stopped, idle), no limit hit
+    since the slot's first start (none noted, the run's transcript doesn't end on a limit notice),
+    the slot ends more than LAST_STRETCH_REFIRE_TAIL from now, fewer than LAST_STRETCH_REFIRES
+    top-ups so far, and the cached weekly % is below the target - 1. Reads only."""
+    handled = st.get("handled") or {}
+    n = 1
+    while f"{key}-r{n}" in handled:
+        n += 1
+    if n > LAST_STRETCH_REFIRES:
+        return None
+    first, prev = handled.get(key), handled.get(key if n == 1 else f"{key}-r{n - 1}")
+    if not (isinstance(first, dict) and isinstance(prev, dict)) or prev.get("result") not in RUN_RESULTS:
+        return None
+    t0, at = parse_ts(first.get("at")), parse_ts(prev.get("at"))
+    end = _round_reset(w["resets_at"]) - (slot - 1) * afclaude_config.SESSION_LENGTH
+    if t0 is None or at is None or now - at < LAST_STRETCH_REFIRE_GAP or end - now <= LAST_STRETCH_REFIRE_TAIL:
+        return None
+    if w.get("percent") is None or float(w["percent"]) >= afclaude_config.last_stretch_target() - 1:
+        return None
+    if any(t and t >= t0 for t in (usage_stale.ts(x) for x in (st.get("limit_hits") or {}).values())):
+        return None
+    sess = prev.get("session")
+    if not sess or run_active(sess, now, st) is not None:
+        return None
+    path = transcript_path(sess)
+    if path and stall_info(last_turn_message(path)):      # the run ended on a limit notice (D-204)
+        return None
+    return {"key": f"{key}-r{n}", "slot": slot, "resets_at": w["resets_at"], "refire": n, "session": sess}
+
+
+def refire_blocked(u):
+    """The act step's check of a top-up (D-368) on the fresh usage: -> why it doesn't start, or None."""
+    w, s = (u or {}).get("weekly") or {}, (u or {}).get("session") or {}
+    if w.get("percent") is None:
+        return "weekly usage unknown"
+    t = afclaude_config.last_stretch_target()
+    if float(w["percent"]) >= t - 1:
+        return f"week {float(w['percent']):.0f}% is at the target {t:g}% - 1"
+    if s.get("percent") is not None and float(s["percent"]) >= 100:
+        return "the session window is at its limit (D-204)"
+    return None
 
 
 def last_stretch_act(sid, now, st, args, p):
@@ -1703,11 +1763,21 @@ def last_stretch_act(sid, now, st, args, p):
     arm = getattr(args, "arm", False)
     head = f"last-stretch slot {key}: "
     action, detail, stall = stall_status(sid, now)
+    if action == "WAIT_RESET" and p.get("refire"):     # D-204: a top-up never continues after a limit
+        log(f"last-mile: top-up {key} not started: {detail}")
+        decided(arm, "HOLD", f"{head}top-up not started, {detail}", sid, head + "top-up not started")
+        return now + LAST_MILE_RECHECK
     if action == "WAIT_RESET":
         log(f"last-mile: slot start waits for the limit reset, {detail}")
         decided(arm, "HOLD", f"{head}waits for the limit reset, {detail}", sid, head + "waits for the limit reset")
         return stall["reset"] + RESET_GRACE
-    d = budget_eval(fresh_usage(now, force=True), now)
+    u = fresh_usage(now, force=True)
+    why = refire_blocked(u) if p.get("refire") else None
+    if why:
+        log(f"last-mile: top-up {key} not started: {why}")
+        decided(arm, "HOLD", f"{head}top-up not started, {why}", sid, head + "top-up not started")
+        return now + LAST_MILE_RECHECK
+    d = budget_eval(u, now)
     log(f"last-mile: {d['reason']}")
     # one row per slot and decision: the slot is re-decided at each recheck until it has started
     dec = "GO" if d["go"] else "POSTPONE" if d.get("postpone") else "HOLD"
@@ -1718,6 +1788,7 @@ def last_stretch_act(sid, now, st, args, p):
             if d.get("postpone") else now + LAST_MILE_RECHECK
     fired = handle_fire(sid, {"uuid": key, "timestamp": now, "prompt": "last_mile", "budget": d["text"],
                               "headroom": d.get("headroom"), "owner_check": True,
+                              "refire": p.get("refire"),   # D-368: a top-up (its own cap, not the night's)
                               "pick": True,       # the project: pick_start (3b S4)
                               "start_at": _round_reset(w["resets_at"]) - slot * afclaude_config.SESSION_LENGTH,
                               "run_end": _round_reset(w["resets_at"]) - (slot - 1) * afclaude_config.SESSION_LENGTH},
@@ -2523,7 +2594,7 @@ def handle_fire(sid, stall, reason, st, args):
     if automation_paused(f"{sid[:8]} ({reason})", sid):
         return "paused"
     night = schedule.night(datetime.now(UTC))
-    if st["fires"].get(night, 0) >= MAX_FIRES_PER_WINDOW:
+    if not stall.get("refire") and st["fires"].get(night, 0) >= MAX_FIRES_PER_WINDOW:   # top-ups: LAST_STRETCH_REFIRES
         log(f"fire cap reached for window ending {night}; not firing")
         return None
     if db_paused(f"{sid[:8]} ({reason})"):
@@ -2911,8 +2982,8 @@ def _first_start(pick, stall, reason, st, args, key, night):
         abort_start(pick.get("session") or "-", key, st, reason, "new", "task-manager creation failed",
                     f"{type(e).__name__}: {e}", stall=stall)
         return "failed"
-    if not stall.get("run_now"):     # a run-now (3b S5, D-153) is not one of the night's capped starts
-        st["fires"][night] = st["fires"].get(night, 0) + 1
+    if not stall.get("run_now") and not stall.get("refire"):   # a run-now (3b S5, D-153) and a last-stretch
+        st["fires"][night] = st["fires"].get(night, 0) + 1     # top-up (D-368) are not the night's capped starts
     result = {"at": c["sent_at"].isoformat(), "plan": "new", "rc": c["rc"], "stdout": c["out"], "stderr": c["err"],
               "reason": reason, "session": c["session"], "usage": at_fire, "budget_pct": stall.get("headroom"),
               "prompt": "manager_first_start", "created": True, **_picked(stall),
@@ -2975,8 +3046,8 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
     rc, out, err = fire(sid, cwd, msg, plan, driver="auto", prompt=stall.get("prompt", "continue"))
     errors = []                      # failures after the continue went out: recorded, then raised;
                                      # (subject, detail[, session]): an inbox one pauses only sid's project (D-244)
-    if not stall.get("run_now"):     # a run-now (3b S5, D-153) is not one of the night's capped starts
-        st["fires"][night] = st["fires"].get(night, 0) + 1
+    if not stall.get("run_now") and not stall.get("refire"):   # a run-now (3b S5, D-153) and a last-stretch
+        st["fires"][night] = st["fires"].get(night, 0) + 1     # top-up (D-368) are not the night's capped starts
     log(f"FIRED plan={plan} rc={rc} stdout={out.strip()!r} stderr={err.strip()!r}")
     result = {"at": sent_at.isoformat(), "plan": plan, "rc": rc, "stdout": out, "stderr": err, "reason": reason,
               "session": sid, "usage": at_fire, "budget_pct": stall.get("headroom"),
@@ -3113,6 +3184,7 @@ def fillup_decision(sid, now, usage=None):
         enabled=bool(s["fillup_enabled"]), factor=float(s["fillup_factor"]), paused=bool(s["automation_paused"]),
         run_active=run_active(sid, now, st) is not None, limit_hit=bool(reset) and _limit_hit_in(sid, reset),
         in_night=bool(reset) and schedule.in_window(probe), in_last_stretch=last_stretch,
+        week_target=afclaude_config.last_stretch_target() if last_stretch else None,     # D-368
         next_start=planned_next_start(sid, now, u, rows, ratio), user_active=active, user_recheck=recheck,
         budget_fallback=lambda: budget_eval(u, now).get("headroom")), "in_last_stretch": last_stretch}
 
