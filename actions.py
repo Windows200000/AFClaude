@@ -1627,21 +1627,27 @@ SETTINGS: dict[str, Setting] = {
                                  section="storage", kind="enum", choices=BACKUP_WEEKDAYS),
     # --- the WAL archive (phase 5c B4, D-175; backup.py wal-run / wal-check, the runner's Litestream child and its
     # `wal_check` job): the retention takes effect at the next start of the runner (the Litestream config is
-    # generated once per start); the others are read by every check.
+    # generated once per start); the others are read by every check. A failed check is only logged; the owner
+    # hears of it (one alert and the red banner, never a pause) after db_wal_alert_after_checks in a row (D-366).
     "db_wal_retention_days": _int(3, 1, 30, "Days of database changes the WAL archive keeps: the database can be "
                                   "rolled back to any moment of at least this long a window (the archive is the "
                                   "snapshots plus the compressed changes since; takes effect when the runner "
                                   "restarts) (D-175)", "storage"),
     "db_wal_max_mb": _int(128, 64, 4096, "Size in MB of the database's WAL file past which the runner's check "
-                          "checkpoints it itself (Litestream normally does, at 32 MB), alerts and pauses: the "
-                          "archive then has a gap until Litestream takes its next snapshot", "storage"),
+                          "checkpoints it itself (Litestream normally does, at 32 MB) and counts a failed check: "
+                          "the archive then has a gap until Litestream takes its next snapshot", "storage"),
     "db_wal_archive_max_mb": _int(1024, 128, 1_048_576, "Size in MB of the WAL archive past which the runner's check "
-                                  "alerts and pauses (the archive grows with the retention; this is the budget)",
+                                  "counts a failed check (the archive grows with the retention; this is the budget)",
                                   "storage"),
     "db_wal_min_free_mb": _int(1024, 64, 1_048_576, "Free MB the data volume must keep: below it the runner's check "
-                               "alerts and pauses before the WAL archive and the database fill the disk", "storage"),
+                               "counts a failed check before the WAL archive and the database fill the disk", "storage"),
     "db_wal_lag_alert_s": _int(120, 30, 3600, "Seconds a committed change may wait for the WAL archive before the "
-                               "check alerts and pauses (Litestream normally copies it within 1-2 s)", "storage"),
+                               "check counts a failed check (Litestream normally copies it within 1-2 s)", "storage"),
+    "db_wal_alert_after_checks": _int(3, 1, 60, "How many checks of the continuous database backup (the WAL "
+                                      "archive, one per minute) must fail in a row before the owner is told: one "
+                                      "alert and the red banner on the dashboards, which goes away by itself at the "
+                                      "next good check. Fewer failures are only logged. Automation is never paused "
+                                      "for it (D-366, D-350)", "storage"),
     # --- auth (design §9.5, D-162: secure defaults that stay out of the way; dashboard/sessions.py and the
     # login of phase 6a W6 read them). Owner-only like every setting; changing one is a high-impact write
     # (step-up from 6b).

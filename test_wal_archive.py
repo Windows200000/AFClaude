@@ -2,7 +2,7 @@
 """Offline tests for the WAL archive (wal_archive.py, phase 5c step B4 of docs/phase5c_plan.md; D-175; temp DBs).
 
 Without the binary: the generated config, the settings, `wal_autocheckpoint = 0` in store.connect, the lag
-and size checks (a fake archive listing, a real WAL), the failed-check report (alert + pause, D-235), the
+and size checks (a fake archive listing, a real WAL), the failed-check counting (D-366: silent, then one alert + banner, never a pause), the
 child's exit code and its missing binary. With the real Litestream binary (AFCLAUDE_LITESTREAM or `litestream`
 on the PATH; skipped with that reason when absent): three writer processes and a restore to a moment between
 two writes; Litestream killed, the WAL grown, the size check checkpoints, Litestream re-snapshots and the gap is
@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import actions
+import owner_text
 import store
 import wal_archive
 
@@ -266,19 +267,140 @@ class Checks(Base):
             self.check([])
         self.assertIn("is empty", cm.exception.subject)
 
-    def test_a_failed_check_is_reported_and_raised(self):
-        self.write_wal(3, 100)
-        old = self.files(datetime.fromtimestamp(os.path.getmtime(self.db + "-wal"), UTC) - timedelta(hours=1))
-        with mock.patch.object(store, "DB_PATH", self.db), mock.patch.object(wal_archive, "ltx_files", return_value=old), \
-                mock.patch.object(wal_archive.failstop, "fail") as fail, \
-                mock.patch.object(wal_archive, "datetime") as dt:
-            dt.now.return_value = datetime.now(UTC) + timedelta(minutes=10)
-            dt.fromtimestamp = datetime.fromtimestamp
+
+class FailedChecks(Base):
+    """D-366: a failed check of the continuous backup is logged and counted; the owner hears of it (one alert and
+    the red banner, source `wal_archive`) only after db_wal_alert_after_checks in a row, and automation is never
+    paused; the next good check clears the banner and the count."""
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(store, "DB_PATH", self.db)
+        p.start()
+        self.addCleanup(p.stop)
+        self.alerts = []
+        p = mock.patch.object(wal_archive.failstop, "_notify", lambda subj, body: self.alerts.append((subj, body)))
+        p.start()
+        self.addCleanup(p.stop)
+        self.bad = wal_archive.WalArchiveError("the WAL archive lags behind the database", "waited 300 s")
+        self.ok = {"wal_bytes": 0, "lag_s": 0.0, "newest": None}
+
+    def run_check(self, result):
+        """check_job() with check() giving `result` (an exception to raise, or the result dict)."""
+        err = isinstance(result, Exception)
+        with mock.patch.object(wal_archive, "check", side_effect=result if err else None, return_value=result), \
+                mock.patch("sys.stderr"), mock.patch("sys.stdout"):
+            if err:
+                with self.assertRaises(wal_archive.WalArchiveError):
+                    wal_archive.check_job()
+                return None
+            return wal_archive.check_job()
+
+    def problems(self):
+        return store.backup_problem_rows(self.conn)
+
+    def count(self):
+        return int(wal_archive._fail_state(self.conn).get("failures") or 0)
+
+    def test_setting_default_and_bounds(self):
+        spec = actions.SETTINGS["db_wal_alert_after_checks"]
+        self.assertEqual((actions.get_setting(self.conn, "db_wal_alert_after_checks"), spec.bounds, spec.section),
+                         (3, (1, 60), "storage"))
+        self.assertIn("D-366", spec.doc)
+
+    def test_a_single_failed_check_shows_nothing_to_the_owner(self):
+        self.run_check(self.bad)
+        self.assertEqual(self.alerts, [])
+        self.assertEqual(self.problems(), [])
+        self.assertFalse(failstop_paused())
+        self.assertEqual(self.count(), 1)
+
+    def test_several_in_a_row_alert_once_set_the_banner_and_never_pause(self):
+        for _ in range(2):
+            self.run_check(self.bad)
+        self.assertEqual((self.alerts, self.problems()), ([], []))
+        self.run_check(self.bad)                                              # the third
+        self.assertEqual([a[0] for a in self.alerts], [wal_archive.FAIL_SUBJECT])    # no "STOPPED": not a pause
+        (row,) = self.problems()
+        self.assertEqual((row["source"], row["kind"], row["cause"], row["failures"]), ("wal_archive", "wal", "other", 1))
+        self.assertIn("lags behind", row["detail"])
+        for _ in range(3):
+            self.run_check(self.bad)                                          # more failures: no second alert
+        self.assertEqual(len(self.alerts), 1)
+        self.assertEqual(self.problems()[0]["failures"], 4)
+        self.assertEqual(self.count(), 6)
+        self.assertFalse(failstop_paused())
+
+    def test_a_good_check_clears_the_banner_and_the_count(self):
+        for _ in range(3):
+            self.run_check(self.bad)
+        self.assertEqual(len(self.problems()), 1)
+        line = self.run_check(self.ok)
+        self.assertEqual(self.problems(), [])
+        self.assertEqual(self.count(), 0)
+        self.assertIn("ok again after 3", line)
+        for _ in range(2):                                                     # the count started over
+            self.run_check(self.bad)
+        self.assertEqual((len(self.alerts), self.problems()), (1, []))
+        self.run_check(self.bad)
+        self.assertEqual(len(self.alerts), 2)                                  # a new run of failures: a new alert
+        self.assertEqual(len(self.problems()), 1)
+
+    def test_a_good_check_in_between_resets_the_count(self):
+        for _ in range(2):
+            self.run_check(self.bad)
+        self.run_check(self.ok)
+        for _ in range(2):
+            self.run_check(self.bad)
+        self.assertEqual((self.alerts, self.problems()), ([], []))
+
+    def test_the_setting_is_respected(self):
+        actions.perform(self.conn, "setting.set", {"key": "db_wal_alert_after_checks", "value": 5}, actor="cli", via="cli")
+        for _ in range(4):
+            self.run_check(self.bad)
+        self.assertEqual((self.alerts, self.problems()), ([], []))
+        self.run_check(self.bad)
+        self.assertEqual((len(self.alerts), len(self.problems())), (1, 1))
+        self.run_check(self.ok)
+        actions.perform(self.conn, "setting.set", {"key": "db_wal_alert_after_checks", "value": 1}, actor="cli", via="cli")
+        self.run_check(self.bad)                                              # 1: told at once
+        self.assertEqual((len(self.alerts), len(self.problems())), (2, 1))
+
+    def test_a_full_disk_is_worded_for_freeing_space(self):
+        disk = wal_archive.WalArchiveError(wal_archive.DISK_SUBJECT, "10 MB free")
+        for _ in range(3):
+            self.run_check(disk)
+        self.assertEqual(self.problems()[0]["cause"], "disk")
+        self.assertIn("free some disk space", owner_text.backup_banner("wal", "disk")["text"])
+        self.assertEqual(wal_archive.problem_cause(wal_archive.WalArchiveError(wal_archive.ARCHIVE_SIZE_SUBJECT)), "disk")
+
+    def test_the_banner_and_the_alert_are_plain_words(self):
+        b = owner_text.backup_banner("wal", "other")
+        self.assertIn("continuous backup", b["title"])
+        for text in (b["title"], b["text"], owner_text.backup_banner("wal", "disk")["text"],
+                     owner_text.for_subject(wal_archive.FAIL_SUBJECT)):
+            self.assertNotRegex(text, r"WAL|Litestream|python3|D-\d|`")
+        self.assertIsNotNone(owner_text.matched(wal_archive.FAIL_SUBJECT))
+
+    def test_a_banner_that_cannot_be_set_is_alerted_not_swallowed(self):
+        with mock.patch.object(wal_archive.backup, "set_problem", side_effect=OSError("no")):
+            for _ in range(3):
+                self.run_check(self.bad)
+        self.assertIn(wal_archive.backup.NO_STATE_SUBJECT, [a[0] for a in self.alerts])
+        self.assertFalse(failstop_paused())
+
+    def test_a_real_failed_check_counts_through_the_job(self):
+        with mock.patch.object(wal_archive, "ltx_files", return_value=[]), \
+                mock.patch.object(wal_archive, "datetime") as dt, mock.patch("sys.stderr"):
+            dt.now.return_value = datetime.now(UTC) + timedelta(hours=1)
             with self.assertRaises(wal_archive.WalArchiveError):
-                wal_archive.check_job()
-        fail.assert_called_once()
-        self.assertEqual(fail.call_args.args[0], "litestream")
-        self.assertIn("lags behind", fail.call_args.args[1])
+                wal_archive.check_job()                                        # an empty archive, long after the boot
+        self.assertEqual(self.count(), 1)
+        self.assertEqual(self.alerts, [])
+        self.assertEqual(wal_archive.status(self.conn, self.db, self.archive)["failed_checks_in_a_row"], 1)
+
+
+def failstop_paused():
+    return bool(wal_archive.failstop.paused().get("paused"))
 
 
 @NEED_BIN

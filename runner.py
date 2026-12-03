@@ -255,8 +255,10 @@ JOBS: dict[str, Job] = {j.name: j for j in (
         what="daily database backup (backup.py run): verified, recorded, then pruned to backup_keep"),
     # phase 5c B4 (D-175): the WAL archive's checks (backup.wal_check): the archive follows the database within
     # wal lag seconds, the WAL file stays under db_wal_max_mb. Every minute, also while paused (it is what keeps
-    # the archive and the WAL file bounded; Litestream itself is the supervised child `litestream`).
-    Job("wal_check", 2, every=MIN, offset=40 * SEC,
+    # the archive and the WAL file bounded; Litestream itself is the supervised child `litestream`). A failed check
+    # is only logged; after db_wal_alert_after_checks in a row it alerts once and sets the red banner, and it never
+    # pauses automation, also not when the check itself crashes or times out (D-366, D-350).
+    Job("wal_check", 2, every=MIN, offset=40 * SEC, pause_on_failure=False,
         what="WAL archive check (wal_archive.py): archive lag and WAL size"),
     # S9(b): the status snapshot rows (usage, next run, pause, running runs), once a minute and also while
     # paused (the pause is part of it); 30 s off the minute, between the other ticks' offsets
@@ -1090,8 +1092,8 @@ class Runner:
         self.sup_tasks[name] = asyncio.get_running_loop().create_task(self._supervise(name, argv))
 
     async def _supervise(self, name: str, argv: list[str]) -> None:
-        """Run one supervised child until it exits (no timeout); then alert + pause (every time) and
-        restart it after SUPERVISE_DELAY (no tight loop for a child that dies at once, e.g. a missing
+        """Run one supervised child until it exits (no timeout); then alert + pause (every time; for the
+        WAL archive's `litestream` only a log line, D-366) and restart it after SUPERVISE_DELAY (no tight loop for a child that dies at once, e.g. a missing
         key), unless a stop was requested meanwhile (then its exit is expected: request_stop already
         signalled it)."""
         def on_pid(pid: int) -> None:
@@ -1111,8 +1113,15 @@ class Runner:
             if name == "litestream" and not tail:   # wal-run became Litestream: its stderr is the log file
                 tail = wal_archive.log_tail()
             self.log(f"{name} (supervised) exited ({out.returncode}){': ' + tail.splitlines()[0] if tail else ''}")
-            self.fail(f"{name} was not running", f"it exited ({out.returncode}); the runner starts it again in "
-                      f"{SUPERVISE_DELAY:g} s\n{tail}"[:1200])
+            if name == "litestream":
+                # D-366: one Litestream exit tells the owner nothing (logged above, started again below); a
+                # Litestream that keeps failing shows up in the wal_check job's failed checks (the archive lags
+                # behind), which alert and set the banner after several in a row, never pausing
+                self.log(f"{name}: restart in {SUPERVISE_DELAY:g} s; no alert for one exit (wal_check reports a "
+                         "run of failures)")
+            else:
+                self.fail(f"{name} was not running", f"it exited ({out.returncode}); the runner starts it again in "
+                          f"{SUPERVISE_DELAY:g} s\n{tail}"[:1200])
             await asyncio.sleep(SUPERVISE_DELAY)
             self.start_supervised(name)
         self.wake_event.set()

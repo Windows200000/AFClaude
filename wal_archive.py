@@ -13,17 +13,20 @@ copy a WAL frame before a checkpoint can drop it.
   wal-run     the supervised child: writes the Litestream config from the settings and becomes the binary
               (os.execv: one process, so a restart can never leave a second Litestream on the same archive)
               with its log in <data dir>/litestream.log (the runner reads a child's output into memory, so a
-              long-lived child writes a file); its exit code is Litestream's (the runner alerts with the log's
-              tail, pauses and starts it again, D-235)
-  wal-check   the runner's `wal_check` job, every minute (D-235: a failure is failstop.fail("litestream", ...),
-              alert + pause, and raised):
+              long-lived child writes a file); its exit code is Litestream's (the runner logs it with the log's
+              tail and starts it again; it tells the owner nothing by itself, D-366: the checks below do)
+  wal-check   the runner's `wal_check` job, every minute. A failed check is raised (the run is recorded as
+              failed, no alert, nothing paused) and counted; only `db_wal_alert_after_checks` failed checks in a
+              row (default 3) are reported to the owner (D-366): one alert and the red banner of the dashboards
+              (backup_problems, source `wal_archive`), never a pause of automation (D-350). The next good check
+              clears the banner and the count:
                 - lag: the newest change in the WAL file (its mtime, while the file holds frames) is not in the
                   archive after `db_wal_lag_alert_s` seconds (Litestream down or hung, or the archive unwritable);
                   not checked, and an archive with no file at all not a failure, for 5 minutes after the runner's
                   start (the new Litestream is starting and may take a snapshot first)
                 - archive size / disk: the archive (<data dir>/wal-archive) is past `db_wal_archive_max_mb`, or the
                   data volume has under `db_wal_min_free_mb` free: the archive is the one thing here that grows
-                  with time, so it alerts and pauses before the disk is full, not after (D-234, D-235)
+                  with time, so it is reported before the disk is full, not after (D-234, D-235, D-366)
                 - size: the WAL file is past `db_wal_max_mb` (Litestream normally truncates it at 32 MB; with it
                   down nothing checkpoints): the check runs `PRAGMA wal_checkpoint(TRUNCATE)` itself, so the
                   WAL cannot fill the disk, records the gap (runner_state `wal.gap`) and reports it: Litestream
@@ -61,6 +64,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import actions  # noqa: E402
+import backup  # noqa: E402
 import failstop  # noqa: E402
 import store  # noqa: E402
 
@@ -78,6 +82,12 @@ TRUNCATE_WAIT_MS = 1000                  # the runner's own truncating checkpoin
 LTX_TIMEOUT = 30                         # seconds `litestream ltx` may take
 ACTOR = "runner:wal_check"
 COMPONENT = "litestream"
+FAIL_SOURCE = "wal_archive"              # backup_problems.source of this check (actions backup.problem_set, D-350)
+FAIL_KIND = "wal"                        # backup_problems.kind: owner_text.backup_banner words it
+FAIL_STATE = "wal_check"                 # runner_state entry: {failures, since, alerted} of the checks in a row (D-366)
+ARCHIVE_SIZE_SUBJECT = "the WAL archive is over its size limit"
+DISK_SUBJECT = "the data volume is nearly full"
+FAIL_SUBJECT = "the continuous database backup keeps failing"      # stable subject of the one alert (owner_text.RULES)
 SNAPSHOT_LEVEL = 9                       # Litestream's level of a full snapshot
 MB = 1024 * 1024
 EXIT_REPORTED = 3                        # runner_jobs.EXIT_REPORTED: a failure this process reported itself
@@ -255,7 +265,8 @@ def status(conn: Any, db: Optional[str] = None, archive: Optional[str] = None) -
             "oldest_restorable": _iso(min(snaps, default=None)), "newest_replicated": _iso(newest),
             "retention_days": actions.get_setting(conn, "db_wal_retention_days"),
             "wal_bytes": _file_size(db + "-wal"), "wal_max_bytes": int(actions.get_setting(conn, "db_wal_max_mb")) * MB,
-            "db_bytes": _file_size(db), "last_gap": gap}
+            "db_bytes": _file_size(db), "last_gap": gap,
+            "failed_checks_in_a_row": int(_fail_state(conn).get("failures") or 0)}
 
 
 def _booting(conn: Any, now: datetime) -> bool:
@@ -299,13 +310,13 @@ def check(conn: Any, now: Optional[datetime] = None, db: Optional[str] = None,
     archive_max = int(actions.get_setting(conn, "db_wal_archive_max_mb")) * MB
     archive_bytes = _dir_size(archive)[0] if os.path.isdir(archive) else 0
     if archive_bytes > archive_max:
-        raise WalArchiveError("the WAL archive is over its size limit",
+        raise WalArchiveError(ARCHIVE_SIZE_SUBJECT,
                               f"{archive_bytes / MB:.0f} MB, limit {archive_max // MB} MB (db_wal_archive_max_mb): "
                               "lower db_wal_retention_days or raise the limit and the free space")
     floor = int(actions.get_setting(conn, "db_wal_min_free_mb")) * MB
     free = shutil.disk_usage(os.path.dirname(os.path.abspath(db))).free
     if free < floor:
-        raise WalArchiveError("the data volume is nearly full",
+        raise WalArchiveError(DISK_SUBJECT,
                               f"{free // MB} MB free, floor {floor // MB} MB (db_wal_min_free_mb); the WAL archive "
                               f"holds {archive_bytes // MB} MB: free space or lower db_wal_retention_days")
     files = ltx_files(archive)
@@ -327,19 +338,71 @@ def check(conn: Any, now: Optional[datetime] = None, db: Optional[str] = None,
     return {"wal_bytes": wal_bytes, "lag_s": lag, "newest": _iso(newest)}
 
 
+def _fail_state(conn: Any) -> dict[str, Any]:
+    st = actions.runner_state_get(conn).get(FAIL_STATE)
+    return st if isinstance(st, dict) else {}
+
+
+def problem_cause(e: WalArchiveError) -> str:
+    """`disk` when the owner can fix it by freeing space (the volume or the archive's budget), else `other`."""
+    return "disk" if e.subject in (DISK_SUBJECT, ARCHIVE_SIZE_SUBJECT) else "other"
+
+
+def note_failure(conn: Any, e: WalArchiveError, now: Optional[datetime] = None) -> int:
+    """A check failed (D-366): count it. Below `db_wal_alert_after_checks` failures in a row it is only logged
+    (stderr: the job's log), the owner sees nothing. From that many on the red banner is set (backup.set_problem,
+    source `wal_archive`, kept up to date by every further failure) and ONE alert goes out (failstop.fail with
+    pause=False: automation is never paused for this, D-350). -> the failures in a row now."""
+    now = now or datetime.now(timezone.utc)
+    st = _fail_state(conn)
+    n = int(st.get("failures") or 0) + 1
+    since = st.get("since") if isinstance(st.get("since"), str) else _iso(now)
+    alerted = bool(st.get("alerted"))
+    limit = int(actions.get_setting(conn, "db_wal_alert_after_checks"))
+    detail = f"{e.subject}: {e.detail}" if e.detail else e.subject
+    print(f"{COMPONENT}: check failed ({n} in a row, reported to the owner from {limit}): {detail}", file=sys.stderr)
+    if n >= limit:
+        try:
+            backup.set_problem(FAIL_SOURCE, FAIL_KIND, problem_cause(e), FAIL_SUBJECT, detail, actor=ACTOR, via="runner")
+        except Exception as e2:     # noqa: BLE001 - alerted, not swallowed: the banner is how the owner sees it
+            failstop.fail(COMPONENT, backup.NO_STATE_SUBJECT, f"{type(e2).__name__}: {e2}; the failure: {detail}",
+                          pause=False)
+        if not alerted:
+            failstop.fail(COMPONENT, FAIL_SUBJECT, f"{n} checks in a row failed, the last: {detail}", pause=False)
+            alerted = True
+    actions.runner_state_put(conn, {FAIL_STATE: {"failures": n, "since": since, "alerted": alerted}},
+                             actor=ACTOR, via="runner")
+    return n
+
+
+def note_ok(conn: Any) -> int:
+    """A check passed: the count of failures in a row goes back to zero and the banner (if it was set) goes away
+    by itself (backup.clear_problem). -> the failures that were in a row."""
+    st = _fail_state(conn)
+    n = int(st.get("failures") or 0)
+    if n:
+        backup.clear_problem(FAIL_SOURCE, actor=ACTOR, via="runner")
+        actions.runner_state_put(conn, {FAIL_STATE: None}, actor=ACTOR, via="runner")
+    return n
+
+
 def check_job() -> str:
-    """The runner's `wal_check` job (runner_jobs.wal_check_tick): check(), its line for the log. A failure is
-    reported here, failstop.fail (alert + pause, D-235), and raised: the runner records it as reported."""
+    """The runner's `wal_check` job (runner_jobs.wal_check_tick): check(), its line for the log. A failed check is
+    counted (note_failure: reported to the owner only after several in a row, D-366) and raised, so the run is
+    recorded as failed; it is reported here, so the runner does not alert on its own (main: EXIT_REPORTED)."""
     conn = store.connect()
     try:
         try:
             res = check(conn)
         except WalArchiveError as e:
-            failstop.fail(COMPONENT, e.subject, e.detail)
+            note_failure(conn, e)
             raise
+        back = note_ok(conn)
     finally:
         conn.close()
     line = f"wal {res['wal_bytes'] / MB:.1f} MB, archive lag {res['lag_s']:.0f} s, newest change {res['newest']}"
+    if back:
+        line += f"; ok again after {back} failed check(s) in a row"
     print(line)
     return line
 
@@ -348,7 +411,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="The WAL archive (design §11.1; phase 5c B4).")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("wal-run", help="the runner's supervised child: Litestream with the generated config")
-    sub.add_parser("wal-check", help="the lag and size checks once (alert + pause on a failure)")
+    sub.add_parser("wal-check", help="the lag and size checks once (a failure is counted; alert + banner after several in a row)")
     sub.add_parser("wal-status", help="archive size, oldest restorable moment, WAL size, last gap (JSON)")
     a = ap.parse_args(argv)
     try:

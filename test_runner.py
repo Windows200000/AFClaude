@@ -1912,7 +1912,7 @@ class WalArchiveWiring(Base):
 
     def test_wal_check_job(self):
         job = runner.JOBS["wal_check"]
-        self.assertEqual((job.every, job.paused, job.pause_on_failure), (MIN, "runs", True))
+        self.assertEqual((job.every, job.paused, job.pause_on_failure), (MIN, "runs", False))   # D-366: never a pause
         self.assertEqual(job.timeout_min, actions.SETTINGS["runner_timeout_wal_check"].default())
         self.assertIn("wal_check", runner.RUNNER_OWNS)
         import runner_jobs
@@ -2037,6 +2037,28 @@ class LitestreamStopsLast(Base):
             r.request_stop()
             self.assertEqual(await asyncio.wait_for(serve, 5), 0)
         self.assertEqual(r.sup_tasks, {})
+
+
+class LitestreamExitIsQuiet(Base):
+    """D-366: one exit of the supervised Litestream is logged and restarted, no alert and no pause (the wal_check
+    job's run of failed checks is what tells the owner)."""
+
+    async def test_an_exit_is_restarted_without_an_alert_or_a_pause(self):
+        sup = LateStopSupervisor()
+        r = self.runner(supervise={"litestream": ("backup.py", "wal-run")}, spawner=sup)
+        r.boot()
+        with mock.patch.object(runner, "SUPERVISE_DELAY", 0.05):
+            r.start_supervised("litestream")
+            await asyncio.sleep(0)
+            first = sup.gates[3]
+            first.set()                                # Litestream exits (code 0, no stderr)
+            await asyncio.sleep(0.3)
+        self.assertEqual(self.fails, [])               # no alert, no pause
+        self.assertIsNot(sup.gates[3], first)          # started again
+        self.assertIn("litestream", r.sup_tasks)
+        self.assertTrue(any("no alert for one exit" in m for m in self.logs))
+        r.stopping = True
+        r.sup_tasks["litestream"].cancel()
 
 
 class PassChild(unittest.TestCase):
