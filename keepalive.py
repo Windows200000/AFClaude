@@ -1729,8 +1729,7 @@ HOST_CHECKS_DB = "db_paused"              # host_checks_before_start: the databa
 def host_checks_before_start(now, sid):
     """Phase 5b K6 (docs/phase5b_plan.md §3.6): the blocking host checks (hostcheck.pre_start) right before a
     session-window start's decision. A failing one has paused automation and alerted (failstop) and holds the
-    start: -> the HOLD reason. None = go on (all passed, or no host kit installed yet: the transitional mode,
-    hostcheck.NO_KIT, K7 removes it). A crash of the check itself is an error too (D-235): fail_stop and hold.
+    start: -> the HOLD reason. None = go on (all passed). A crash of the check itself is an error too (D-235): fail_stop and hold.
     A database failure (recording the results; the DB error path has retried, reported and alerted it, §7.8) is
     a DB pause like handle_fire's: -> HOST_CHECKS_DB, the caller postpones the start and rechecks (D-202)."""
     import sqlite3

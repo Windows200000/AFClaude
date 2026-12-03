@@ -20,7 +20,7 @@ Preflight (both modes; a failed one is exit 1 and in --apply nothing is touched)
     kept as docker/.env.pre-k7-<time>);
   - the data directory holds the database and the host kit's bridge key (<data>/bridge/host_bridge_ed25519);
   - the host kit is installed and is the one this code needs (deploy.check_host_kit: D-121/D-338, the OWNER installs
-    it: this script does not, and the no-kit transitional mode of K6 stays until a later commit);
+    it: this script does not; hostcheck treats a missing kit as a failed check, D-341);
   - the old container is running and its baked code version (/app/CODE_VERSION) is this checkout's HEAD (else run
     `python3 tools/deploy.py` first: a rollback must start the same code, schema and host kit), `docker/compose.single.yml`
     (the rollback file) exists, no `afclaude-runner|mcp|web` container exists yet, and the target compose config validates;
