@@ -550,6 +550,11 @@ class Predictor(unittest.TestCase):
         # the 72-h minimum counts real hours, not weighted ones
         short, _ = pm.fit_profile(older[-300:] + newer[:1] + cur, [], now, params=dict(base, halflife_weeks=0.1))
         self.assertIsNotNone(short)
+        # weights follow real age: with a week missing in between, the older cycle weighs 0.5 ** 2
+        gap = cycle(self.OLD - 2 * pm.WEEK, 0.1) + newer + cur
+        g, _ = pm.fit_profile(gap, [], now, params=dict(base, halflife_weeks=1.0))
+        self.assertAlmostEqual(sum(g), 168 * (0.25 * 0.1 + 0.4) / 1.25, places=1)
+        self.assertIn("weighted mean", why)
 
     def test_design_chats_are_split_from_the_user_forecast(self):
         """D-266: the rise outside runs is split by the own (AFClaude) vs other sessions' weighted
@@ -745,6 +750,11 @@ class Predictor(unittest.TestCase):
         for bad in (-0.1, 1.5, "x", True, None):
             with self.assertRaises(ValueError):
                 pm.predictor_params({"predictor": {"budget_weight": bad}})
+        # halflife_weeks needs a lower bound: tiny values underflow the weights to 0 (ZeroDivisionError)
+        for bad in (0.0, 0.05, 0.003, -1, 53):
+            with self.assertRaises(ValueError):
+                pm.predictor_params({"predictor": {"halflife_weeks": bad}})
+        self.assertEqual(pm.predictor_params({"predictor": {"halflife_weeks": 0.1}})[0]["halflife_weeks"], 0.1)
 
     def test_autonomous_span_ends_when_the_run_goes_idle_not_at_its_own_prompt(self):
         f = Z("2026-10-01T12:00:32Z")
