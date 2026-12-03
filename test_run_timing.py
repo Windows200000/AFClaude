@@ -265,6 +265,26 @@ class PaceText(unittest.TestCase):
                              {"session": {"percent": 95, "resets_at": reset}})
         self.assertIn("next start at 06:30 CEST", t)
 
+    def test_last_stretch_sentence(self):
+        """D-368: a start inside the last stretch is told to fill the week to the target, that the
+        session stop doesn't apply there, and to stop new worker load at the target - 1%; outside
+        the last stretch nothing of it."""
+        reset = NIGHT + timedelta(hours=3)                             # inside the 5-h last stretch
+        u = {"session": {"percent": 0, "resets_at": None}, "weekly": {"percent": 90.0, "resets_at": reset}}
+        t = ka.run_pace_text(SID, {"run_end": S2}, NIGHT, u)
+        self.assertIn("fill the week to 99% weekly usage", t)
+        self.assertIn("(session_stop_pct) doesn't apply in the last stretch", t)
+        self.assertIn("once the weekly usage shows 98%", t)
+        self.assertIn("take the next backlog or review work", t)
+        testenv.set_setting("last_stretch_target_pct", 100)
+        try:
+            self.assertIn("once the weekly usage shows 99%", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, u))
+        finally:
+            testenv.clear_settings()
+        far = dict(u, weekly={"percent": 90.0, "resets_at": reset + timedelta(days=3)})
+        self.assertNotIn("Last stretch (D-368)", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, far))
+        self.assertNotIn("Last stretch (D-368)", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, {"session": {}}))
+
     def test_continue_messages_carry_it(self):
         pace = ka.run_pace_text(SID, {"run_end": S2}, NIGHT, {"session": {}})
         for name, extra in (("continue", {}), ("last_mile", {}), ("fillup", {"remaining": "5", "reset": "04:00"})):

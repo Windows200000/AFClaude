@@ -42,7 +42,7 @@ Budget rule: by default pacing.py (the original linear rule evolved into a night
 night runs a FULL session window only if the week is then predicted to end at or below the
 reserve threshold (default: one session window left), w + session cost + the user's forecast
 use until the weekly reset; re-checked per session window; the final <= 2 session windows
-before the weekly reset fill to 100%; AFClaude yields to an active user by POSTPONING to last
+before the weekly reset fill the week to its target (last_stretch_target_pct, D-368); AFClaude yields to an active user by POSTPONING to last
 activity + 60 min, except in the last stretch, D-259: there a start only waits while the owner
 is typing into the session or holds it, handle_fire's owner check).
 The setting usage_model = "linear" (DB settings, afclaude_config.setting) selects the original
@@ -191,6 +191,8 @@ def session_message(name, repo=None, manager=True, insert=None, hooked=False, **
     user's own sessions get a neutral message). One line because tmux send-keys would submit at
     the first newline (every bundle `name` names here is `flat`)."""
     values = project_prompt_values(repo) if manager and not hooked else None
+    if name == "last_mile":      # D-368: the week target the slot fills to (a DB failure raises: no thinner text)
+        fields.setdefault("last_stretch_target_pct", f"{afclaude_config.last_stretch_target():g}")
     return prompts.bundle(name, values, insert=insert, hooked=hooked, manager=manager,
                           session_stop_pct=session_stop_pct(), **prompts.tool_vars(repo), **fields)
 
@@ -792,13 +794,14 @@ def linear_settings():
 
 def linear_budget_headroom(usage, now):
     """Linear rule: how much more weekly % can be used before the projection reaches the
-    projection_threshold setting (in the last mile: up to 100%). -> (extra | None, text)."""
+    projection_threshold setting (in the last mile: up to the week target, D-368). -> (extra | None, text)."""
     w = (usage or {}).get("weekly") or {}
     if w.get("percent") is None or not w.get("resets_at"):
         return None, "budget unknown"
     pct, reset = float(w["percent"]), w["resets_at"]
     if last_mile_left(reset, now, pct) is not None:
-        extra, target = max(100.0 - pct, 0.0), "100% (last mile)"
+        T = afclaude_config.last_stretch_target()
+        extra, target = max(T - pct, 0.0), f"{T:g}% (last mile, the week target)"
     else:
         elapsed = max(now - (reset - WEEK), MIN_ELAPSED)
         remaining = max(reset - now, timedelta(0))
@@ -818,6 +821,9 @@ def linear_budget_decision(usage, now):
         return False, f"HOLD: weekly limit exhausted until {berlin(w['resets_at'])}"
     left = last_mile_left(w["resets_at"], now, w["percent"])
     if left is not None:
+        T = afclaude_config.last_stretch_target()
+        if w["percent"] >= T:       # D-368: the week is filled to its target
+            return False, f"HOLD: last mile, week target reached ({w['percent']:.0f}% >= {T:g}%)"
         # last-mile rule (owner, 30.09.): the remaining quota would expire unused
         return True, (f"CONTINUE: last mile, weekly reset in {int(left.total_seconds() // 3600)}h"
                       f"{int(left.total_seconds() % 3600 // 60):02d}m ({w['percent']:.0f}% used): using the remaining quota")
@@ -2038,7 +2044,10 @@ def run_pace_text(sid, stall, now, u):
     """D-274/D-275: the pacing lines of a start's continue: fill the session window and finish
     only in its last hour (run_pace.md; the window's end: stall["run_end"], else the end of the
     live session window or now + one session length), and when the next start follows this run
-    right away (fillup.chained), keep going about an hour into it (run_chain.md)."""
+    right away (fillup.chained), keep going about an hour into it (run_chain.md). In the last
+    stretch (any start in it: a slot, its top-up, a window start, a fill-up, the message after a
+    mid-run compaction) run_last_stretch.md follows (D-368): fill the week to the target T, the
+    session stop doesn't apply, no new worker load from T - 1%."""
     import fillup
     reset = ((u or {}).get("session") or {}).get("resets_at")
     claude_reset = reset if reset and reset > now else now + afclaude_config.SESSION_LENGTH
@@ -2047,6 +2056,9 @@ def run_pace_text(sid, stall, now, u):
     nxt = next_start_after(sid, now, u)
     if fillup.chained(run_end=end, claude_reset=claude_reset, next_start=nxt):
         text += " " + load_prompt("run_chain").format(next=_hm(nxt), until=_hm(nxt + fillup.CACHE_HOUR))
+    if in_last_mile(now, u or {"weekly": {}}):
+        t = afclaude_config.last_stretch_target()
+        text += " " + load_prompt("run_last_stretch").format(target=f"{t:g}", stop_new=f"{t - 1:g}")
     return text
 
 

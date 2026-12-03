@@ -640,7 +640,8 @@ class SettingActions(Base):
                          {d: {"start": "23:00", "n": 2, "group": "weekly"} for d in actions.DAYS})
         self.assertEqual({k: v["value"] for k, v in s.items() if k != "window_days"},
                          {"window_tz": "Europe/Berlin", "session_hours": 5.0, "usage_model": "pacing",
-                          "reserve_threshold": "auto", "last_mile_hours": "auto", "stage_share": 45.0,
+                          "reserve_threshold": "auto", "last_mile_hours": "auto", "last_stretch_target_pct": 99.0,
+                          "stage_share": 45.0,
                           "pacing_idle_min": 60.0,
                           "pacing_min_gap": 1.0, "pacing_session_cap": 85.0, "pacing_last_mile_yield": False,
                           "projection_threshold": 90.0, "cutoff_after_window_hours": 2.0,

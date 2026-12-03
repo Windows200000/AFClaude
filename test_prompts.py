@@ -412,6 +412,10 @@ class SameTextTest(unittest.TestCase):
             with mock.patch.object(ka, "next_start_after", return_value=chained):
                 out[f"run_pace {chained}"] = ka.run_pace_text(SID, {"run_end": end}, end - timedelta(hours=3),
                                                               {"session": {"resets_at": end}})
+        with mock.patch.object(ka, "next_start_after", return_value=end + timedelta(hours=5)), \
+                mock.patch.object(ka, "in_last_mile", return_value=True):          # D-368: a last-stretch start
+            out["run_pace last stretch"] = ka.run_pace_text(SID, {"run_end": end}, end - timedelta(hours=3),
+                                                            {"session": {"resets_at": end}})
         conn = store.connect(self.db)
         try:
             out["inbox notes"] = inbox.notes_insert(conn, SID)[0]

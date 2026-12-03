@@ -211,6 +211,12 @@ def last_mile_setting() -> str | float:
     return "auto" if v == "auto" else float(v)
 
 
+def last_stretch_target() -> float:
+    """The weekly % the last stretch fills the week to (D-368: last_stretch_target_pct, 90..100,
+    default 99); the night's session_stop_pct doesn't apply there."""
+    return float(setting("last_stretch_target_pct"))
+
+
 def usage_model() -> str:
     """Which weekly budget model keepalive.budget_eval() uses: "pacing" (pacing.py, default)
     or "linear" (the original rule, also pacing's error fallback)."""
