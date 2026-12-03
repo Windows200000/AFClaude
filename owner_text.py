@@ -176,8 +176,8 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
      "A database backup step started by hand failed. Older backups are kept and AFClaude keeps working; a red "
      "notice on your dashboard stays until a backup works."),
     (r"^the continuous database backup keeps failing",
-     "AFClaude's continuous database backup failed several checks in a row. Daily backups are fine and AFClaude "
-     "keeps working; a red notice stays on your dashboard until it works again."),
+     "The continuous database backup failed several checks in a row. Daily backups are fine; a red notice stays "
+     "on your dashboard until it works again."),
     (r"^a failed database backup could not be recorded for the dashboard banner",
      "A database backup failed, and AFClaude couldn't even save that for the red notice on your dashboard. "
      "The older backups are kept."),
