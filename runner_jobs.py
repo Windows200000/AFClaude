@@ -166,7 +166,7 @@ FUNCTIONS["proposal_alert"] = ("proposal_alert.log", proposal_alert_tick)
 def host_check_tick() -> str:
     """Phase 5b K6 (§3.6): every scheduled host check (hostcheck.run_job), recorded in host_checks. A failing
     blocking check pauses and alerts through failstop inside it (the runner then records the failure as
-    reported); no host kit installed yet is one warn and nothing else (the transitional mode, hostcheck.NO_KIT)."""
+    reported); no host kit installed is a fail of the kit check."""
     hostcheck: Any = importlib.import_module("hostcheck")
     import store
     conn = store.connect()

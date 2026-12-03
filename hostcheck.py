@@ -25,13 +25,9 @@ alerted. A check that does not answer within its budget is a FAIL (D-234); an ex
 FAIL naming it (D-235): a flaky check is fixed here, not muted.
 
 A check whose precondition failed is `skip`ped with the reason: if the bridge or the kit check fails (or no kit
-is installed, below), the rest of the run is skipped, not failed one by one.
-
-TRANSITIONAL (until K7, like D-339's single layout): the owner has not installed the host kit yet, the live
-bridge is still the legacy docker/host_exec.py, so `host.kit_info()` returns None. While it does, a run records
-ONE warn, "kit not installed", on the `kit` check (no pause, no alert, the remaining checks are skipped) and
-the pre-start hook lets the start go. That branch is `NO_KIT` below and is the only place that treats a missing
-kit as anything but an error; K7 removes it (kit_info() None becomes a fail then).
+is installed, below), the rest of the run is skipped, not failed one by one. No host kit installed (the legacy
+bridge answers, `host.check_host()` returns None) is a fail of the `kit` check like any other (D-341: the
+transitional no-kit mode ended with the K7 cut-over).
 
 e2e (on demand only, never on a schedule): a Haiku session in the tmux session `afc-check-e2e`: start it with
 ka_resume.sh, wait for its reply, kill it.
@@ -73,11 +69,6 @@ STATUSES = ("ok", "warn", "fail", "skip")
 KIT_FIX = "re-run the host kit install on the host (docker/install_host_bridge.sh, D-121)"
 KIT_FIX_NEWER = ("the installed kit is newer than this code: deploy the matching code (tools/deploy.py from the checkout "
                  "with that kit version); re-running the install from this checkout would downgrade the kit")
-# TRANSITIONAL (module doc, K7 removes it): what the `kit` check records while no kit is installed.
-NO_KIT = "kit not installed"
-NO_KIT_DETAIL = (f"{NO_KIT}: the host bridge is still the legacy docker/host_exec.py; the other checks need the "
-                 "host kit and are skipped, and nothing is paused or blocked (transitional until K7)")
-NO_KIT_FIX = "run docker/install_host_bridge.sh on the host (D-121); K7 turns this warning into a failure"
 E2E_TMUX = "afc-check-e2e"
 E2E_WAIT = 150.0                    # seconds the e2e check waits for the reply
 E2E_POLL = 5.0
@@ -130,7 +121,7 @@ class Ctx:
     doctor: Optional[tuple[int, str]] = None
     deadline: float = 0.0
     budget: float = 0.0
-    gate: Optional[str] = None      # why the rest of the run is skipped (a failed bridge or kit; no kit)
+    gate: Optional[str] = None      # why the rest of the run is skipped (a failed bridge or kit)
 
     def remaining(self) -> float:
         left = self.deadline - time.monotonic()
@@ -195,9 +186,9 @@ def check_kit(ctx: Ctx) -> Result:
     """The installed kit against this code (host.check_host: version, file hashes, host.json's repo)."""
     check_host: Callable[..., Any] = getattr(host, "check_host")
     info = check_host(timeout=30)
-    if info is None:        # TRANSITIONAL (module doc): no kit installed yet
-        ctx.gate = NO_KIT
-        return Result("warn", NO_KIT_DETAIL, NO_KIT_FIX)
+    if info is None:
+        return Result("fail", "kit not installed: the host bridge is still the legacy docker/host_exec.py, the other "
+                      "checks need the host kit", KIT_FIX)
     ctx.kit = info
     n = len(info.get("commands") or [])
     return Result("ok", f"host kit {info['kit_version']} ({n} commands), files and repo path match this code",
@@ -531,9 +522,9 @@ def execute(check: Check, ctx: Ctx) -> Outcome:
 
 def run_checks(conn: Any, names: Optional[list[str]] = None, *, blocking_only: bool = False) -> list[Outcome]:
     """The checks in order (all scheduled ones; `names`: those, in the table's order, e2e only when named;
-    blocking_only: the pre-start subset). A failed bridge or kit, or no kit installed, skips the rest. Named checks
+    blocking_only: the pre-start subset). A failed bridge or kit (also: no kit installed) skips the rest. Named checks
     pass the same gates: the bridge check runs before any of them, the kit check before any but the bridge (so
-    `host check tmux` without a kit installed is a skip, not a fail)."""
+    `host check tmux` with a failed kit check is a skip, not a fail)."""
     chosen = [c for c in CHECKS if (c.name in names if names else c.scheduled) and (c.blocking or not blocking_only)]
     if chosen:
         gates = ["bridge"] + (["kit"] if any(c.name != "bridge" for c in chosen) else [])
@@ -618,8 +609,8 @@ UNRECORDED = "the results could not be recorded"   # in run_pre_start's reason: 
 
 def run_pre_start(conn: Any) -> Optional[str]:
     """Right before a session-window start (keepalive.window_start_pass): the blocking checks, recorded. A fail of
-    one is reported (failstop: alert + pause) and the start must not go on: -> its reason. None = go on. While no
-    host kit is installed (NO_KIT, transitional) nothing blocks.
+    one is reported (failstop: alert + pause) and the start must not go on: -> its reason. None = go on. No host kit
+    installed is a fail of the kit check.
 
     A database error recording the results (store.DBError / sqlite3.Error; the DB error path has retried, reported
     and alerted it) is raised when every check passed: only the DB failed, the caller postpones like a DB pause
