@@ -127,7 +127,7 @@ Owner decision D-369: what an install optimizes for itself (usage-review results
 | B5 | submit: GitHub connect (device flow, token in the DB), `selfimprove.submit`, the PR body generator, the hook that blocks direct pushes, Send in the dashboard, patch download without GitHub | a PR from a test contributor account to the upstream with a correct decisions section; a direct `git push` from the chat is refused | 2 |
 | B6 | upstream side: PR Action (check_public, format, decisions section), PR template, LICENSE and CONTRIBUTING, triage of external PRs in the maintainer chat | a PR with a wrong decisions section fails the check; an external PR becomes a triage task, not a merge | 1 |
 
-B1 is the first small step and needs only question 3 answered (questions 1, 2 before B2; 4, 5, 6 before B5). P1 needs question 8 answered; its format and matching can be built after B1, its contribution path needs B5.
+B1 is the first small step and needs only question 3 answered (questions 1, 2 before B2; 4, 5, 6 before B5). P1's question 8 is answered (D-371); its format and matching can be built after B1, its contribution path needs B5.
 
 ## 8. Questions for the owner
 
@@ -138,7 +138,7 @@ B1 is the first small step and needs only question 3 answered (questions 1, 2 be
 5. The repo has no licence; people sending PRs need one. Recommended: MIT.
 6. Without a GitHub account, should the chat just keep a ready patch for download, with nothing sent? Recommended: yes; no relay through your account.
 7. The upstream address (with your GitHub user name, already public as the repo's address) goes into the code as a fixed constant. Recommended: yes.
-8. (D-369, open) May an install's anonymised usage curve go into the shared profile library? My suggestion: share only anonymised curves (the shape features and fitted parameters, no dates, names or projects), and only from installs whose owner opts in, each contribution shown in full and sent with Send (D-360). Does your own install contribute too, so the first profiles are seeded from your past reviews?
+8. (D-369, answered: D-371) May an install's anonymised usage curve go into the shared profile library? Yes: only anonymised curves (the shape features and fitted parameters, no dates, names or projects), only from installs whose owner opts in, each contribution shown in full and sent with Send (D-360); the owner's own install contributes, so the first profiles are seeded from its past reviews.
 
 ## 9. Open points (not owner questions)
 
