@@ -34,6 +34,9 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                         "ka_resume.sh": "5e1d35b7abc508288e439ba97d6009549700a8da71af72c7eeddd2c4e49328af"},  # public-check: allow (sha256 pin)
                 "7": {"whitelist": "69a25c72326e80b0", "host_exec.py": "37d8e5d3feb1e95b60f203fb2bbd6e6e615874ae30ec882040c19067f8b8bd60",  # public-check: allow (sha256 pin)
                       "ka_resume.sh": "5e1d35b7abc508288e439ba97d6009549700a8da71af72c7eeddd2c4e49328af",  # public-check: allow (sha256 pin)
+                      "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                "8": {"whitelist": "e172cbbde6152b3c", "host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a652a724e2943e4a39e9b",  # public-check: allow (sha256 pin)
+                      "ka_resume.sh": "5e1d35b7abc508288e439ba97d6009549700a8da71af72c7eeddd2c4e49328af",  # public-check: allow (sha256 pin)
                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
@@ -731,7 +734,7 @@ class InstallScript(unittest.TestCase):
         # a newer kit is installed first; the next install's final check fails -> link and file as before
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "7"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "8"', 'HOST_KIT_VERSION = "99"')
         # the stub ssh-keygen cannot read the key from authorized_keys: the line check fails
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
@@ -749,7 +752,7 @@ class InstallScript(unittest.TestCase):
         the link are back, nothing is left over."""
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "7"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "8"', 'HOST_KIT_VERSION = "99"')
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
         real, once = shutil.which("mv"), os.path.join(self.tmp, "mv-failed")
@@ -808,11 +811,11 @@ class InstallScript(unittest.TestCase):
         with open(link) as fh:
             self.assertEqual(fh.read(), "#!/bin/sh\necho mine\n")
 
-    def test_upgrading_an_installed_kit_6_to_7(self):
-        """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 7 beside it:
+    def test_upgrading_an_installed_kit_6_to_8(self):
+        """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 8 beside it:
         host.json and the key line stay, version 6 stays as it was, `current` moves, the wrapper is installed and linked."""
         kits = os.path.join(self.share, "host-kit")
-        self.patch_kit('HOST_KIT_VERSION = "7"', 'HOST_KIT_VERSION = "6"')
+        self.patch_kit('HOST_KIT_VERSION = "8"', 'HOST_KIT_VERSION = "6"')
         self.assertEqual(self.run_install().returncode, 0)
         six = os.path.join(kits, "6")
         os.unlink(os.path.join(six, "afclaude"))                           # kit 6 had no wrapper
@@ -822,10 +825,10 @@ class InstallScript(unittest.TestCase):
             conf, lines = fh.read(), self.lines()
         before6 = {n: open(os.path.join(six, n), "rb").read() for n in os.listdir(six)}
         shutil.copy(os.path.join(HERE, "docker", "host-kit", "host_exec.py"), os.path.join(self.src, "docker", "host-kit"))
-        r = self.run_install(args=["--data", self.data])                   # the install of the checkout with kit 7
+        r = self.run_install(args=["--data", self.data])                   # the install of the checkout with kit 8
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(os.readlink(os.path.join(kits, "current")), "7")
-        self.assertEqual(sorted(os.listdir(os.path.join(kits, "7"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
+        self.assertEqual(os.readlink(os.path.join(kits, "current")), "8")
+        self.assertEqual(sorted(os.listdir(os.path.join(kits, "8"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
         self.assertEqual({n: open(os.path.join(six, n), "rb").read() for n in os.listdir(six)}, before6)
         with open(os.path.join(self.share, "host.json"), "rb") as fh:
             self.assertEqual(fh.read(), conf)
@@ -834,7 +837,7 @@ class InstallScript(unittest.TestCase):
         cur = os.path.join(kits, "current", "host_exec.py")
         env = {"SSH_ORIGINAL_COMMAND": "kit-version", "PATH": os.environ["PATH"], "HOME": self.home}
         info = json.loads(subprocess.run([cur], env=env, capture_output=True, text=True, timeout=60).stdout)
-        self.assertEqual((info["kit_version"], sorted(info["files"])), ("7", ["afclaude", "host_exec.py", "ka_resume.sh"]))
+        self.assertEqual((info["kit_version"], sorted(info["files"])), ("8", ["afclaude", "host_exec.py", "ka_resume.sh"]))
 
     def test_a_failure_after_the_wrapper_link_is_made_puts_the_old_link_back(self):
         """K5: the final check fails after the bin link was switched: it points where it did before (or is gone)."""
@@ -1135,7 +1138,7 @@ class LegacyBridge(unittest.TestCase):
     def test_a_new_kit_command_is_known_to_the_legacy_list(self):
         he = load_he(os.devnull)
         self.assertEqual(set(he.COMMANDS) - host.LEGACY_HEADS,
-                         {"kit-version", "host-config", "transcripts", "transcript-read", "sessions", "doc-files", "tmux-check",
+                         {"kit-version", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check",
                           "df", "clock"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
 
     def test_the_runner_shapes_are_accepted_by_the_legacy_bridge(self):
@@ -1441,6 +1444,80 @@ class KitReads(TempDir):
             fh.write("x\n")
         self.assertEqual(base64.b64decode(self.ok_json("transcript-read default -w-p/subagents/agent-1.jsonl 0 9")["data"]), b"x\n")
         self.assertEqual(path, os.path.join(self.cdir, "projects", "-w-p", "a.jsonl"))
+
+    def meta(self, name="agent-a1.meta.json", text='{"description": "job", "agentType": "w"}', session="s1"):
+        d = os.path.join(self.cdir, "projects", "-w-p", session, "subagents")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name), "w") as fh:
+            fh.write(text)
+        return os.path.join(d, name)
+
+    def test_subagent_meta_serves_the_parsed_file(self):
+        """kit version 8: one agent-<id>.meta.json below projects/, parsed, with size and mtime."""
+        path = self.meta()
+        os.utime(path, (5000, 5000))
+        r = self.ok_json("subagent-meta default -w-p/s1/subagents/agent-a1.meta.json")
+        self.assertEqual(r, {"path": "-w-p/s1/subagents/agent-a1.meta.json", "size": os.path.getsize(path), "mtime": 5000.0,
+                             "meta": {"description": "job", "agentType": "w"}})
+        self.meta("agent-big.meta.json", json.dumps({"d": "x" * (64 * 1024 - 20)}))          # at the cap: served
+        self.assertEqual(len(self.ok_json("subagent-meta default -w-p/s1/subagents/agent-big.meta.json")["meta"]["d"]), 64 * 1024 - 20)
+
+    def test_subagent_meta_refusals(self):
+        proj = os.path.join(self.cdir, "projects", "-w-p")
+        self.meta("agent-over.meta.json", json.dumps({"d": "x" * (64 * 1024)}))
+        self.meta("agent-bad.meta.json", "{not json")
+        self.meta("agent-list.meta.json", "[1]")
+        self.meta("agent-deep.meta.json", "[" * 60000)
+        self.meta("agent-bin.meta.json", "\xff\xfe")
+        open(os.path.join(self.root, "secret.json"), "w").write('{"secret": 1}')
+        sub = os.path.join(proj, "s1", "subagents")
+        os.symlink(os.path.join(self.root, "secret.json"), os.path.join(sub, "agent-link.meta.json"))
+        os.link(os.path.join(self.root, "secret.json"), os.path.join(sub, "agent-hard.meta.json"))
+        os.mkfifo(os.path.join(sub, "agent-fifo.meta.json"))
+        os.makedirs(os.path.join(proj, "s2"))
+        os.symlink(self.root, os.path.join(proj, "s2", "subagents"))                        # a linked directory in the way
+        os.makedirs(os.path.join(sub, "agent-dir.meta.json"))
+        ok = "-w-p/s1/subagents/agent-a1.meta.json"
+        self.meta()
+        for cmd in ("subagent-meta", "subagent-meta default", f"subagent-meta default {ok} extra", "subagent-meta nope " + ok,
+                    "subagent-meta default -w-p/s1/subagents/agent-a1.jsonl", "subagent-meta default -w-p/s1/subagents/a1.meta.json",
+                    "subagent-meta default -w-p/s1/agent-a1.meta.json", "subagent-meta default -w-p/s1/subagents/agent-a1.meta.json/",
+                    "subagent-meta default ../s1/subagents/agent-a1.meta.json", "subagent-meta default -w-p/../-w-p/subagents/agent-a1.meta.json",
+                    "subagent-meta default /etc/passwd", "subagent-meta default -w-p/s1/subagents/agent-.meta.json",
+                    "subagent-meta default -w-p//s1/subagents/agent-a1.meta.json", "subagent-meta default -w-p/s1/subagents/agent-a.1.meta.json",
+                    "subagent-meta default -w-p/s1/subagents/agent-over.meta.json", "subagent-meta default -w-p/s1/subagents/agent-bad.meta.json",
+                    "subagent-meta default -w-p/s1/subagents/agent-list.meta.json", "subagent-meta default -w-p/s1/subagents/agent-deep.meta.json",
+                    "subagent-meta default -w-p/s1/subagents/agent-bin.meta.json", "subagent-meta default -w-p/s1/subagents/agent-link.meta.json",
+                    "subagent-meta default -w-p/s1/subagents/agent-hard.meta.json", "subagent-meta default -w-p/s1/subagents/agent-fifo.meta.json",
+                    "subagent-meta default -w-p/s1/subagents/agent-dir.meta.json", "subagent-meta default -w-p/s2/subagents/agent-a1.meta.json",
+                    "subagent-meta default -w-q/s1/subagents/agent-a1.meta.json", "subagent-meta default -w-p/s1/subagents/agent-none.meta.json"):
+            r = self.call(cmd)
+            self.assertEqual(r.returncode, 126, cmd)
+            self.assertNotIn(b"Traceback", r.stderr)
+            self.assertNotIn(b"secret", r.stdout)
+        self.assertIn(b"subagent-meta: No such file or directory",
+                      self.call("subagent-meta default -w-p/s1/subagents/agent-none.meta.json").stderr)
+        self.assertIn(b"over 65536", self.call("subagent-meta default -w-p/s1/subagents/agent-over.meta.json").stderr)
+
+    def test_subagent_meta_a_recursion_error_is_a_denial_not_a_traceback(self):
+        """A ~995-level nest parses but re-encoding it raises RecursionError on the host's python (3.9; 3.12 has no such
+        limit, so the error is injected here): rc 126 like every other refusal, not a traceback (LOW-1)."""
+        he = load_he(self.hj, home=self.home)
+        st = os.stat(self.meta())
+        for where in ("dumps", "loads"):
+            with mock.patch.object(he, "read_below_projects", return_value=(st, b'{"a": 1}')), \
+                    mock.patch.object(he.json, where, side_effect=RecursionError), \
+                    mock.patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit) as cm:
+                he.subagent_meta_json(["default", "-w-p/s1/subagents/agent-a1.meta.json"])
+            self.assertEqual(cm.exception.code, 126, where)
+            self.assertIn("subagent-meta: not JSON", err.getvalue())
+
+    def test_subagent_meta_is_the_only_way_to_a_meta_file(self):
+        """transcript-read still serves *.jsonl only; subagent-meta serves nothing but agent-*.meta.json."""
+        self.meta()
+        self.assertEqual(self.call("transcript-read default -w-p/s1/subagents/agent-a1.meta.json 0 10").returncode, 126)
+        self.tx("a.jsonl", [self.user("one")])
+        self.assertEqual(self.call("subagent-meta default -w-p/a.jsonl").returncode, 126)
 
     def test_transcript_read_refusals(self):
         self.tx("a.jsonl", [self.user("one")])

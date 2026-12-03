@@ -56,6 +56,12 @@ Allowed (exact shapes):
                            transcript from <offset> on, <path> as `transcripts` lists it (relative to the config
                            dir's projects/, *.jsonl, no symlink in the way); `size` is the file's size now, so a
                            caller that mirrors the file appends until its copy is that long (K4's reader switch)
+  subagent-meta <config-dir-id> <path>
+                           JSON {path, size, mtime, meta}: the parsed content of one subagent's label file,
+                           <path> relative to the config dir's projects/ as <project>/<session>/subagents/
+                           agent-<id>.meta.json (same no-symlink walk as transcript-read; a regular single-link
+                           file <= META_MAX bytes holding one JSON object, else a denial; a missing file is the
+                           denial `subagent-meta: No such file or directory`, which txsource.py reads as "gone")
   sessions <config-dir-id> JSON of the <config dir>/sessions/*.json files (the running-session registry)
   doc-files read <dir> <name>...
                            JSON {name: text|null} of PROGRESS.md / GOALS.md / EXCEPTIONS.md / DECISIONS.md in
@@ -94,13 +100,13 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Tuple
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
 # host.json format. host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
-HOST_KIT_VERSION = "7"
+HOST_KIT_VERSION = "8"
 CONFIG_FORMAT = 2
 # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
 COMMANDS = ("append-note", "claude", "claude-env", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
             "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
-            "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-rename", "transcript-read", "transcripts",
-            "usage-cache")
+            "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-rename", "transcript-read",
+            "transcripts", "usage-cache")
 OUT_MAX = 2 * 1024 * 1024    # bytes of output this file produces itself (the commands it only runs write straight through)
 KIT_DIR = os.path.dirname(os.path.abspath(__file__))   # <share>/afclaude/host-kit/current when run by sshd
 KIT_FILES = ("host_exec.py", "ka_resume.sh", "afclaude")   # what `kit-version` hashes (the install copies exactly these;
@@ -158,6 +164,8 @@ TX_TAIL_READ = 16 * 1024 * 1024                             # most bytes read ba
 SESSIONS_MAX = 500
 TX_READ_MAX = 1024 * 1024                                   # bytes of one transcript-read answer (base64 stays under OUT_MAX)
 TX_PATH = re.compile(r"^[A-Za-z0-9_.@+=-]+(/[A-Za-z0-9_.@+=-]+)*\.jsonl\Z")
+META_MAX = 64 * 1024                                        # bytes of one subagent .meta.json (subagent-meta)
+META_PATH = re.compile(r"^[A-Za-z0-9_.@+=-]+/[A-Za-z0-9_.@+=-]+/subagents/agent-[A-Za-z0-9_-]+\.meta\.json\Z")
 UINT = re.compile(r"[0-9]{1,16}\Z")                         # a number argument (str.isdigit() takes Unicode digits)
 CHECK_SESSION = "afc-check"                                 # tmux-check's session; names.py never generates it (reserved there)
 CHECK_TIMEOUT = 60                                          # seconds the check commands may run (exit 124)
@@ -691,21 +699,15 @@ def transcripts_json(args: List[str]) -> str:
     return json.dumps({"config_dir": args[0], "truncated": truncated, "errors": errors, "files": files}) + "\n"
 
 
-def transcript_read_json(args: List[str]) -> str:
-    """transcript-read <config-dir-id> <path> <offset> <length> -> JSON, or deny. Every directory of <path> and
-    the file itself are opened with O_NOFOLLOW from the projects dir down (a link in the way is a denial), the
-    file must be regular with one link (a FIFO or device cannot block it: the open does not wait); an offset
-    beyond the end answers no data (the caller sees `size`). A missing file is the denial
-    `transcript-read: No such file or directory` (rc 126), which txsource.py reads as "gone"."""
-    if len(args) != 4 or not UINT.match(args[2]) or not UINT.match(args[3]):
-        deny("transcript-read needs <config-dir-id> <path> <offset> <length>")
-    rel, offset, length = args[1], int(args[2]), int(args[3])
+def read_below_projects(cmd: str, config_id: str, rel: str, offset: int, length: int) -> Tuple[os.stat_result, bytes]:
+    """The bytes [offset, offset + length) of the regular file `rel` below <config dir>/projects, and its stat. Every
+    directory of `rel` and the file itself are opened with O_NOFOLLOW from the projects dir down (a link in the
+    way is a denial), the file must be regular with one link (a FIFO or device cannot block it: the open does not
+    wait); an offset beyond the end answers no data. A failure is a denial naming `cmd`."""
     parts = rel.split("/")
-    if not TX_PATH.match(rel) or any(p in (".", "..") for p in parts) or offset >= 1 << 50 or not 1 <= length <= TX_READ_MAX:
-        deny("transcript-read: path, offset or length out of range")
     fds: List[int] = []
     try:
-        cur = os.open(os.path.join(config_dir(args[0]), "projects"), os.O_RDONLY | os.O_DIRECTORY)
+        cur = os.open(os.path.join(config_dir(config_id), "projects"), os.O_RDONLY | os.O_DIRECTORY)
         fds.append(cur)
         for part in parts[:-1]:
             cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
@@ -714,16 +716,54 @@ def transcript_read_json(args: List[str]) -> str:
         fds.append(fd)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-            deny("transcript-read: not a plain regular file")
+            deny(f"{cmd}: not a plain regular file")
         os.lseek(fd, offset, os.SEEK_SET)
         data = os.read(fd, length)
     except OSError as e:
-        deny(f"transcript-read: {e.strerror}")
+        deny(f"{cmd}: {e.strerror}")
     finally:
         for f in fds:
             os.close(f)
+    return st, data
+
+
+def transcript_read_json(args: List[str]) -> str:
+    """transcript-read <config-dir-id> <path> <offset> <length> -> JSON, or deny (read_below_projects). A missing
+    file is the denial `transcript-read: No such file or directory` (rc 126), which txsource.py reads as "gone"."""
+    if len(args) != 4 or not UINT.match(args[2]) or not UINT.match(args[3]):
+        deny("transcript-read needs <config-dir-id> <path> <offset> <length>")
+    rel, offset, length = args[1], int(args[2]), int(args[3])
+    parts = rel.split("/")
+    if not TX_PATH.match(rel) or any(p in (".", "..") for p in parts) or offset >= 1 << 50 or not 1 <= length <= TX_READ_MAX:
+        deny("transcript-read: path, offset or length out of range")
+    st, data = read_below_projects("transcript-read", args[0], rel, offset, length)
     return json.dumps({"path": rel, "size": st.st_size, "mtime": st.st_mtime, "offset": offset,
                        "data": base64.b64encode(data).decode("ascii")}) + "\n"
+
+
+def subagent_meta_json(args: List[str]) -> str:
+    """subagent-meta <config-dir-id> <path> -> JSON {path, size, mtime, meta}, or deny: <path> is
+    <project>/<session>/subagents/agent-<id>.meta.json below <config dir>/projects (the same walk as
+    transcript-read). The file must be at most META_MAX bytes and hold one JSON object: anything else is a denial
+    (never a partial or empty answer). A missing file is `subagent-meta: No such file or directory` (rc 126)."""
+    if len(args) != 2:
+        deny("subagent-meta needs <config-dir-id> <path>")
+    rel = args[1]
+    if not META_PATH.match(rel) or any(p in (".", "..") for p in rel.split("/")):
+        deny("subagent-meta: path out of range")
+    st, data = read_below_projects("subagent-meta", args[0], rel, 0, META_MAX + 1)
+    if len(data) > META_MAX:
+        deny(f"subagent-meta: file over {META_MAX} bytes")
+    try:
+        meta = json.loads(data.decode("utf-8"))
+        if not isinstance(meta, dict):
+            deny("subagent-meta: not a JSON object")
+        # a ~1000-level nest parses but re-encoding it overflows the stack: a denial, not a traceback
+        return json.dumps({"path": rel, "size": st.st_size, "mtime": st.st_mtime, "meta": meta}) + "\n"
+    except RecursionError:
+        deny("subagent-meta: not JSON (nested too deep)")
+    except ValueError:
+        deny("subagent-meta: not JSON")
 
 
 def sessions_json(args: List[str]) -> str:
@@ -940,6 +980,10 @@ def main() -> int:
     elif head == "transcript-read":
         emit(transcript_read_json(args))
         log(f"OK transcript-read {args[0]} {args[1] if len(args) > 1 else ''} {args[2:3]}")
+        return 0
+    elif head == "subagent-meta":
+        emit(subagent_meta_json(args))
+        log(f"OK subagent-meta {args[0]} {args[1] if len(args) > 1 else ''}")
         return 0
     elif head == "sessions":
         emit(sessions_json(args))
