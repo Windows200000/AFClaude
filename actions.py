@@ -2742,10 +2742,15 @@ def inbox_triage(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, verdict: A
 
 
 @action("inbox.triage_hold", "inbox")
-def inbox_triage_hold(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, reason: Any, retry_after: Any) -> Result:
-    """The triage call hit the account's usage limit (D-244): the message stays pending and
-    untriaged, held until `retry_after` (the limit's reset, an ISO time), then triaged again once."""
+def inbox_triage_hold(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, reason: Any, retry_after: Any,
+                      attempts: Any = None) -> Result:
+    """The triage call failed for a cause that passes by itself (the account's usage limit, D-244; the login, a
+    timeout, an overloaded API, D-355): the message stays pending and untriaged, held until `retry_after` (an ISO
+    time: the limit's reset, or a backoff), then triaged again. `attempts` (D-355): the failed calls so far, kept on
+    the message (the worker's retry cap); not given: unchanged."""
     _runner_only(ctx, "a triage hold")
+    if attempts is not None and (isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 0):
+        raise ValueError(f"attempts must be a non-negative integer, got {attempts!r}")
     text = store._text(retry_after, "retry_after", required=True)
     try:
         at = store.parse_iso(text)
@@ -2758,7 +2763,8 @@ def inbox_triage_hold(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, reaso
         raise store.InvalidTransition(f"inbox message #{before['id']} is not waiting for its triage "
                                       f"(status {before['status']}, verdict {before['verdict']})")
     after = store.update_inbox(conn, before["id"], ("pending",), hold=_short(reason, "reason", INBOX_REASON_MAX),
-                               hold_since=before["hold_since"] or store.now_iso(), retry_after=store.iso(at))
+                               hold_since=before["hold_since"] or store.now_iso(), retry_after=store.iso(at),
+                               triage_attempts=before["triage_attempts"] if attempts is None else attempts)
     return _inbox_change(before, after)
 
 
@@ -2837,7 +2843,7 @@ def inbox_retry(conn: sqlite3.Connection, ctx: Ctx, message_id: Any) -> Result:
     if cur != before["session_id"] and before["status"] == "error":
         conn.execute("UPDATE inbox_messages SET session_id=? WHERE id=?", (cur, before["id"]))
     after = store.update_inbox(conn, before["id"], ("error",), status=status, error=None, error_at=None,
-                               hold=None, hold_since=None, retry_after=None)
+                               hold=None, hold_since=None, retry_after=None, triage_attempts=0)   # D-355: a fresh retry budget
     return _inbox_change(before, after)
 
 
