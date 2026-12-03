@@ -512,8 +512,44 @@ class Predictor(unittest.TestCase):
         # the user already above the typical week: the budget part is 0, the rates still count
         hi = [dict(x, usage={"weekly": {"percent": x["usage"]["weekly"]["percent"] + 60, "resets_at": R.isoformat()}})
               for x in cur]
-        r5, _ = pm.fit_profile(old + hi, [], now, params=P)
+        r5, _ = pm.fit_profile(old + hi, [], now, params=dict(P, budget_lowers=1.0))
         self.assertAlmostEqual(pm.forecast_user(r5, now, R), 0.5 * rate_only, places=2)
+        # budget_lowers 0 (the default): a budget below the rate forecast no longer pulls it down
+        r6, _ = pm.fit_profile(old + hi, [], now, params=dict(P, budget_lowers=0.0))
+        self.assertAlmostEqual(pm.forecast_user(r6, now, R), rate_only, places=2)
+        r7, _ = pm.fit_profile(old + hi, [], now, params=dict(P, budget_lowers=0.5))
+        self.assertAlmostEqual(pm.forecast_user(r7, now, R), 0.75 * rate_only, places=2)
+        self.assertEqual(pm.PREDICTOR_DEFAULTS["budget_lowers"], 0.0)
+
+    def test_recency_weighting(self):
+        """halflife_weeks: the newer closed cycle weighs more, in the rates and the weekly budget
+        (review:2026-12-02); 0 = all closed cycles the same."""
+        def cycle(end, rate):
+            rows, w, t = [], 0.0, end - pm.WEEK
+            while t < end:
+                w += rate / 4
+                rows.append(row(t + timedelta(minutes=15), round(w, 4), reset=end))
+                t += timedelta(minutes=15)
+            return rows
+        older, newer = cycle(self.OLD - pm.WEEK, 0.1), cycle(self.OLD, 0.4)    # 16.8% then 67.2% a week
+        now = self.OLD + timedelta(hours=2)
+        cur = [row(self.OLD + timedelta(minutes=15 * i), 0.0, reset=R) for i in range(1, 9)]
+        rows = older + newer + cur
+        base = {"shrink_hours": 0.0, "budget_weight": 0.5, "budget_lowers": 1.0}
+        flat, why0 = pm.fit_profile(rows, [], now, params=dict(base, halflife_weeks=0.0))
+        self.assertAlmostEqual(sum(flat), 168 * 0.25, places=1)
+        self.assertAlmostEqual(flat.week_total, (16.8 + 67.2) / 2, places=1)
+        self.assertNotIn("half-life", why0)
+        rec, why = pm.fit_profile(rows, [], now, params=dict(base, halflife_weeks=1.0))
+        self.assertIn("half-life 1 week", why)
+        self.assertAlmostEqual(sum(rec), 168 * (0.5 * 0.1 + 0.4) / 1.5, places=1)
+        self.assertAlmostEqual(rec.week_total, (0.5 * 16.8 + 67.2) / 1.5, places=1)
+        fast, _ = pm.fit_profile(rows, [], now, params=dict(base, halflife_weeks=0.25))
+        self.assertGreater(sum(fast), sum(rec))
+        self.assertGreater(pm.forecast_user(rec, now, R), pm.forecast_user(flat, now, R))
+        # the 72-h minimum counts real hours, not weighted ones
+        short, _ = pm.fit_profile(older[-300:] + newer[:1] + cur, [], now, params=dict(base, halflife_weeks=0.1))
+        self.assertIsNotNone(short)
 
     def test_design_chats_are_split_from_the_user_forecast(self):
         """D-266: the rise outside runs is split by the own (AFClaude) vs other sessions' weighted

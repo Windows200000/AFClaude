@@ -650,8 +650,17 @@ def clean_design_intervals(rows, fires, runs=None):
 #   budget_weight: the forecast blends the rate forecast with the weekly budget: the user's
 #       typical weekly total (final weekly % of a closed cycle - AFClaude's own rise in it) minus
 #       what the user used so far this cycle. 0 = the rate forecast alone.
-PREDICTOR_DEFAULTS = {"shrink_hours": 24.0, "budget_weight": 0.5}
-PREDICTOR_RANGES = {"shrink_hours": (0.0, 1000.0), "budget_weight": (0.0, 1.0)}
+#   halflife_weeks: the closed cycles' weight halves with each week of age (the newest closed
+#       cycle weighs 1, the one before 0.5 ** (1 / halflife_weeks), ...), in the rate profile and
+#       the weekly budget. 0 = all FIT_CYCLES weigh the same. A user's level shifts between
+#       project phases; an equal 4-week mean lagged a shift from ~10 to 50-80 %/week by weeks
+#       (review:2026-12-02).
+#   budget_lowers: how far the weekly budget may pull the forecast BELOW the rate forecast
+#       (1 = fully, the blend as is; 0 = never: the budget only raises it). A user who already
+#       used more than their typical week is in a heavy week, not about to stop (review:2026-12-02).
+PREDICTOR_DEFAULTS = {"shrink_hours": 24.0, "budget_weight": 0.5, "halflife_weeks": 1.0, "budget_lowers": 0.0}
+PREDICTOR_RANGES = {"shrink_hours": (0.0, 1000.0), "budget_weight": (0.0, 1.0), "halflife_weeks": (0.0, 52.0),
+                    "budget_lowers": (0.0, 1.0)}
 FINAL_MAX_GAP = timedelta(hours=1)     # a closed cycle's last reading this close to its reset = its final %
 BUDGET_MIN_COVERAGE = 0.8              # a closed cycle's weekly total counts if samples cover this share of it:
                                        # the unsampled rest can't be split into other use / design chats (D-266)
@@ -687,6 +696,7 @@ class Profile(list):
     as_of = None
     used = 0.0
     budget_weight = 0.0
+    budget_lowers = 1.0
     design_week = 0.0
     design_booked_week = 0.0
     design_weeks = 0
@@ -707,20 +717,21 @@ def fit_profile(rows, fires, now, runs=None, params=None):
     iv = _intervals(rows, fires, runs)
     ends = design_run_ends(runs)
     closed = sorted({x[4] for x in iv if x[4] is not None and x[4] <= now})[-FIT_CYCLES:]
-    keep = set(closed)
-    hours, rise, design, booked = [0.0] * 168, [0.0] * 168, 0.0, 0.0
+    hl = P.get("halflife_weeks", 0.0)
+    weight = {c: 0.5 ** ((len(closed) - 1 - i) / hl) if hl > 0 else 1.0 for i, c in enumerate(closed)}
+    hours, rise, design, booked, covered = [0.0] * 168, [0.0] * 168, 0.0, 0.0, 0.0
     for t0, t1, dw, auto, cyc, des, tail in iv:
-        if cyc in keep:
-            k = _how(t1 - timedelta(seconds=1))
-            hours[k] += (t1 - t0).total_seconds() / 3600
-            rise[k] += 0.0 if auto and not tail else dw - des
+        if cyc in weight:
+            k, w, h = _how(t1 - timedelta(seconds=1)), weight[cyc], (t1 - t0).total_seconds() / 3600
+            hours[k] += w * h
+            rise[k] += w * (0.0 if auto and not tail else dw - des)
+            covered += h      # the design chats stay a flat mean of the closed weeks (D-264): unweighted
             booked += 0.0 if tail else des
             design += 0.0 if tail else owner_design(t0, t1, des, ends)
-    covered = sum(hours)
     if covered < MIN_FORECAST_HOURS:
         return None, (f"too little user data for a forecast ({covered:.0f} h of closed weeks < "
                       f"{MIN_FORECAST_HOURS:g} h): the straight line")
-    mean, m = sum(rise) / covered, P["shrink_hours"]
+    mean, m = sum(rise) / sum(hours), P["shrink_hours"]
     rates = Profile((rise[k] + m * mean) / (hours[k] + m) if hours[k] + m > 0 else mean for k in range(168))
     rates.design_week, rates.design_weeks = 168.0 * design / covered, len(closed)
     rates.design_booked_week = 168.0 * booked / covered
@@ -733,9 +744,10 @@ def fit_profile(rows, fires, now, runs=None, params=None):
         cov[cyc] = cov.get(cyc, 0.0) + (t1 - t0) / WEEK
         if a or des:
             auto[cyc] = auto.get(cyc, 0.0) + (dw if a and not tail else des)
-    totals = [max(ctot[c][0] - auto.get(c, 0.0), 0.0) for c in closed
+    totals = [(max(ctot[c][0] - auto.get(c, 0.0), 0.0), weight[c]) for c in closed
               if c in last and c - _ts(last[c]["at"]) <= FINAL_MAX_GAP and cov.get(c, 0.0) >= BUDGET_MIN_COVERAGE]
-    info = (f"forecast from {len(closed)} closed week(s), {covered:.0f} h, {sum(rise):.0f}% other user usage; "
+    info = (f"forecast from {len(closed)} closed week(s)" + (f" (half-life {hl:g} week(s))" if hl > 0 else "")
+            + f", {covered:.0f} h, {sum(rise):.0f}% other user usage (weighted); "
             f"design chats {rates.design_week:.1f}%/week (cleaned, D-325; booked {rates.design_booked_week:.1f}%; "
             f"flat mean of {len(closed)} week(s), D-264)")
     open_c = [c for c in last if c > now]
@@ -746,10 +758,10 @@ def fit_profile(rows, fires, now, runs=None, params=None):
     if totals and open_c and P["budget_weight"] > 0:
         c = min(open_c)
         r = last[c]
-        rates.week_total = sum(totals) / len(totals)
+        rates.week_total = sum(t * w for t, w in totals) / sum(w for _, w in totals)
         rates.cycle_end, rates.as_of = c, _ts(r["at"])
         rates.used = max(ctot[c][0] - auto.get(c, 0.0), 0.0)
-        rates.budget_weight = P["budget_weight"]
+        rates.budget_weight, rates.budget_lowers = P["budget_weight"], P.get("budget_lowers", 1.0)
         info += (f"; weekly budget {rates.week_total:.0f}% (mean of {len(totals)}), used {rates.used:.0f}%, "
                  f"weight {rates.budget_weight:g}")
     return rates, info
@@ -769,7 +781,8 @@ def forecast_user(rates, a, b):
     forecast_design) (no margin: the threshold is the spare):
     the rate forecast, blended inside the open cycle with the weekly budget left
     (budget_weight x max(week_total - used, 0), spread over [as_of, cycle_end) in the shape of
-    the rate forecast)."""
+    the rate forecast). Where the budget left is below the rate forecast, it pulls the forecast
+    down only by budget_lowers x the difference (0: the budget only raises it)."""
     if rates is None or b <= a:
         return 0.0
     base = _rate_forecast(rates, a, b)
@@ -783,7 +796,8 @@ def forecast_user(rates, a, b):
     inside = _rate_forecast(rates, lo, hi)
     whole = _rate_forecast(rates, as_of, end)
     share = inside / whole if whole > 0 else (hi - lo) / (end - as_of)
-    return base - alpha * inside + alpha * max(wt - rates.used, 0.0) * share
+    diff = max(wt - rates.used, 0.0) * share - inside
+    return base + alpha * (diff if diff >= 0 else getattr(rates, "budget_lowers", 1.0) * diff)
 
 
 def forecast_design(rates, a, b):
