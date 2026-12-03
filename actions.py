@@ -2009,6 +2009,53 @@ def backup_prune(conn: sqlite3.Connection, ctx: Ctx, keep: Any = None) -> Result
     return Result(after, "backups", before, after, changed=bool(rows))
 
 
+# ---- the "a backup failed" state (D-350): set by a failed backup, cleared by the next good one. Not a pause: the
+# runners keep going. Any runner actor and the host owner's hand run write it (the Litestream WAL archive check
+# reports as source `wal_archive`); there is no manual dismiss, the next successful backup clears it.
+BACKUP_PROBLEM_SOURCE_RE = re.compile(r"^[a-z][a-z0-9_]{1,30}$")
+BACKUP_PROBLEM_TEXT_MAX = 1500
+
+
+def backup_problem_grant(ctx: Ctx, name: str) -> None:
+    if roles.parse_actor(ctx.actor).kind not in ("runner", "host"):
+        raise Forbidden(f"{name} is written by runner actors and the host owner's hand run, not by {ctx.actor}")
+
+
+def _backup_problem_source(source: Any) -> str:
+    if not isinstance(source, str) or not BACKUP_PROBLEM_SOURCE_RE.match(source):
+        raise ValueError(f"source must be lower-case letters, digits and _ (2-31 characters), got {source!r}")
+    return source
+
+
+@action("backup.problem_set", "backup")
+def backup_problem_set(conn: sqlite3.Connection, ctx: Ctx, source: Any, kind: Any, cause: Any, subject: Any,
+                       detail: Any = "") -> Result:
+    """A backup of `source` failed (D-350): record it, or add this failure to the run of failures that holds
+    (since stays). cause: disk | other (the owner's words). -> {source, since, failures, new}."""
+    backup_problem_grant(ctx, "backup.problem_set")
+    src = _backup_problem_source(source)
+    if cause not in store.BACKUP_PROBLEM_CAUSES:
+        raise ValueError(f"cause must be one of {'|'.join(store.BACKUP_PROBLEM_CAUSES)}, got {cause!r}")
+    put = store.put_backup_problem(
+        conn, source=src, kind=str(_short(kind, "kind", 40)), cause=cause, subject=str(_short(subject, "subject", 200)),
+        detail=str(_short(detail or "", "detail", BACKUP_PROBLEM_TEXT_MAX, required=False) or ""), at=store.now_iso())
+    after = {"source": src, "kind": kind, "cause": cause, "failures": put["failures"]}
+    return Result({"source": src, **put}, src, None if put["new"] else {"failures": put["failures"] - 1}, after,
+                  changed=True)
+
+
+@action("backup.problem_clear", "backup")
+def backup_problem_clear(conn: sqlite3.Connection, ctx: Ctx, source: Any) -> Result:
+    """A backup of `source` worked (D-350): the problem goes away by itself. -> {source, cleared}; no audit row
+    when there was none (a good backup every day is not an event)."""
+    backup_problem_grant(ctx, "backup.problem_clear")
+    src = _backup_problem_source(source)
+    old = next((r for r in store.backup_problem_rows(conn) if r["source"] == src), None)
+    cleared = store.clear_backup_problem(conn, src)
+    before = {"source": src, "kind": old["kind"], "since": old["since"], "failures": old["failures"]} if old else None
+    return Result({"source": src, "cleared": cleared}, src, before, None, changed=cleared)
+
+
 def _fresh_group(days: Mapping[str, Any]) -> str:
     used = {w["group"] for w in days.values() if w}
     i = 1

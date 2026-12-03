@@ -46,6 +46,31 @@ INBOX_MSG = ("A message you sent could not be passed on to the task-manager. It 
 DB = "AFClaude can't use its database right now, so nothing new starts. It goes on by itself once the database works again."
 REVIEW = "A scheduled review of how much Claude usage AFClaude may use did not finish."
 
+# The red banner of a failed database backup (D-350; backup_problems, export_quickview.backup_block): a title and
+# the facts, what the owner can do, and that it goes away by itself. Keyed by the failure's cause (disk | other);
+# the title by what failed (backup_problems.kind). No command, no file name, no raw error (D-345/D-347).
+BACKUP_AUTO = "AFClaude keeps working meanwhile. This notice goes away by itself after the next successful backup."
+BACKUP_TITLES = {"prune": "Cleaning up old database backups failed",
+                 "verify": "A saved database backup did not pass its check"}
+BACKUP_TITLE = "The backup of AFClaude's database failed"
+BACKUP_TEXTS = {
+    "disk": ("The server's disk is too full to make a backup of AFClaude's database. To fix it, free some disk space "
+             "on the server, for example by deleting files you no longer need. The older backups are kept. "
+             + BACKUP_AUTO),
+    "other": ("A backup of AFClaude's database could not be made or did not check out. The older backups are kept, "
+              "but your newest data is not safe in a backup until a new one works. The task-manager has the "
+              "technical details: open a chat with it to have it looked at. " + BACKUP_AUTO),
+}
+BACKUP_UNKNOWN_TITLE = "AFClaude can't tell whether its last database backup worked"
+BACKUP_UNKNOWN = ("The saved state of the backups could not be read. If this stays, ask the task-manager to look at "
+                  "the database. AFClaude keeps working meanwhile.")
+
+
+def backup_banner(kind: str, cause: str) -> dict[str, str]:
+    """The banner's {title, text} for a backup failure of this kind and cause (backup_problems)."""
+    return {"title": BACKUP_TITLES.get(kind, BACKUP_TITLE), "text": BACKUP_TEXTS.get(cause, BACKUP_TEXTS["other"])}
+
+
 # (pattern on the subject, the owner's sentence); the first match wins, so the specific ones come first.
 RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) for p, t in (
     # the Claude login (claude_auth.SUBJECT, host check logged_in)
@@ -129,7 +154,14 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
      "AFClaude's permission check for its agents failed, so it holds work to stay on the safe side."),
     # scheduled backups (backup.py, phase 5c B3)
     (r"^the daily database backup failed",
-     "The daily backup of AFClaude's database failed, so no new backup was made. The older backups are kept."),
+     "The daily database backup failed. Older backups are kept and AFClaude keeps working; a red notice on your "
+     "dashboard stays until a backup works."),
+    (r"^a database backup step run by hand failed",
+     "A database backup step started by hand failed. Older backups are kept and AFClaude keeps working; a red "
+     "notice on your dashboard stays until a backup works."),
+    (r"^a failed database backup could not be recorded for the dashboard banner",
+     "A database backup failed, and AFClaude couldn't even save that for the red notice on your dashboard. "
+     "The older backups are kept."),
     # proposals, deploys
     (r"agent proposal\(s\) waiting for review",
      "Suggestions from AFClaude's agents have been waiting a long time for the task-manager's review."),

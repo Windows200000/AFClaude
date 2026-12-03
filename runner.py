@@ -248,8 +248,9 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("prune_runs", 10, daily=(3, 27), what="runner run-record retention (runner_runs)"),
     # phase 5c B3 (D-287): the daily database backup, write-once with retention (backup.py, backup_keep); its time
     # is the setting backup_time (the daily time here is only the default, a test keeps both equal). It runs
-    # while paused: a pause is when the newest state is worth keeping most.
-    Job("backup", 30, daily=(3, 40), daily_setting="backup_time",
+    # while paused: a pause is when the newest state is worth keeping most. A failure alerts and sets the dashboards'
+    # "a backup failed" banner but does not pause automation (D-350, the owner's exception to D-235/D-282).
+    Job("backup", 30, daily=(3, 40), daily_setting="backup_time", pause_on_failure=False,
         what="daily database backup (backup.py run): verified, recorded, then pruned to backup_keep"),
     # S9(b): the status snapshot rows (usage, next run, pause, running runs), once a minute and also while
     # paused (the pause is part of it); 30 s off the minute, between the other ticks' offsets
@@ -1034,7 +1035,21 @@ class Runner:
         if report:
             what = "timed out" if status == "timeout" else "failed"
             self.fail(f"{job.name} {what}", f"run {run_id} ({label}): {error or ''}"[:1200], pause=job.pause_on_failure)
+            if job.name == "backup":
+                self._backup_banner(what, f"run {run_id}: {error or ''}"[:1200])
         return status
+
+    def _backup_banner(self, what: str, detail: str) -> None:
+        """The `backup` job's child died without reporting (a timeout, a signal, a crash): the dashboards' banner
+        is set here (backup.py sets it itself when the backup code ran and failed, D-350)."""
+        import backup
+        try:
+            actions.perform(self.conn, "backup.problem_set",
+                            {"source": backup.PROBLEM_SOURCE, "kind": "scheduled", "cause": "other",
+                             "subject": f"the daily database backup {what}", "detail": detail},
+                            actor=actions.BACKUP_RECORD_ACTOR, via=VIA)
+        except Exception as e:      # noqa: BLE001 - alerted, not swallowed: the banner is how the owner sees it
+            self.fail("the backup banner could not be set", f"{type(e).__name__}: {e}", pause=False)
 
     def _append_log(self, job: Job, text: str) -> None:
         """The child's stderr into the job's log file, as the cron line's 2>&1 did."""

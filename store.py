@@ -74,6 +74,8 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                of each host check (hostcheck.py; actions.py writes).
                backups (phase 5c B3, additive the same way, BACKUPS_SCHEMA): the scheduled DB bundles,
                write-once, with the protected floor (backup.py; actions.py's backup.* write).
+               backup_problems (D-350, additive the same way, BACKUP_PROBLEMS_SCHEMA): the "a backup
+               failed" state the dashboard banners read (backup.problem_set / problem_clear write).
                Phase 3b (COLUMNS, no version bump): driven_sessions.project_id (a task-manager
                row's project) and action_requests.run_id / updated_at (run-now, D-153); S1's
                driven_sessions backfill (`import-driven`) is retired since 3b S6.
@@ -695,6 +697,26 @@ WHEN OLD.id IN (SELECT id FROM backups_protected)
 BEGIN SELECT RAISE(ABORT, 'the latest daily and the 2 latest weekly backups are protected'); END;
 """
 BACKUP_TIERS = ("daily", "weekly", "manual")
+
+# ---- the "a backup failed" state (D-350; backup.py writes it through actions.py's backup.problem_set /
+# backup.problem_clear, the quickview banner and the final dashboard read it). Additive, no version bump. One row
+# per source of a backup failure while it holds ('backup' = the DB bundles; the Litestream WAL archive check
+# reports as 'wal_archive'); a successful backup of that source deletes it, so the banner goes away by itself.
+# `cause` 'disk' (no space left) or 'other' picks the owner's words (owner_text.backup_banner); `detail` is the
+# technical text for the task-manager and never reaches the page. since = when this run of failures began.
+BACKUP_PROBLEMS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS backup_problems (
+    source         TEXT PRIMARY KEY,
+    kind           TEXT NOT NULL,         -- what failed: scheduled | manual | prune | verify (the WAL check: its own)
+    cause          TEXT NOT NULL CHECK (cause IN ('disk', 'other')),
+    subject        TEXT NOT NULL,         -- the alert's stable subject line
+    detail         TEXT NOT NULL,
+    since          TEXT NOT NULL,         -- UTC, the first failure of this run of failures
+    last_failed_at TEXT NOT NULL,         -- UTC
+    failures       INTEGER NOT NULL DEFAULT 1
+);
+"""
+BACKUP_PROBLEM_CAUSES = ("disk", "other")
 
 
 # ---- the status snapshot (phase 3a S9(b), design 04_architecture.md: the web container reads usage and
@@ -1499,6 +1521,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(STATUS_SNAPSHOT_SCHEMA)
     conn.executescript(HOST_CHECKS_SCHEMA)
     conn.executescript(BACKUPS_SCHEMA)
+    conn.executescript(BACKUP_PROBLEMS_SCHEMA)
     conn.executescript(DOCS_SCHEMA)
     conn.executescript(PROMPT_DEFAULTS_SCHEMA)
     conn.executescript(PROMPT_VARS_SCHEMA)
@@ -4293,6 +4316,28 @@ def add_backup(conn: sqlite3.Connection, *, file: str, created_at: str, tier: st
         "schema_version, manifest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (file, created_at, tier, size, sha256, verified_at, install_id, install_epoch, schema_version,
          manifest)).lastrowid or 0)
+
+
+def backup_problem_rows(conn: sqlite3.Connection) -> list[Row]:
+    """The backup problems that hold now (D-350), oldest first."""
+    return [dict(r) for r in conn.execute("SELECT * FROM backup_problems ORDER BY since, source")]
+
+
+def put_backup_problem(conn: sqlite3.Connection, *, source: str, kind: str, cause: str, subject: str, detail: str,
+                       at: str) -> dict[str, Any]:
+    """Record a failure of `source`: a new row, or the existing one's latest failure (since stays, failures + 1).
+    -> {"since", "failures", "new": the run of failures began now}."""
+    old = conn.execute("SELECT since, failures FROM backup_problems WHERE source=?", (source,)).fetchone()
+    since = old["since"] if old else at
+    failures = int(old["failures"]) + 1 if old else 1
+    conn.execute("INSERT OR REPLACE INTO backup_problems(source, kind, cause, subject, detail, since, last_failed_at, "
+                 "failures) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (source, kind, cause, subject, detail, since, at, failures))
+    return {"since": since, "failures": failures, "new": old is None}
+
+
+def clear_backup_problem(conn: sqlite3.Connection, source: str) -> bool:
+    """Delete `source`'s row (a backup of it worked). -> there was one."""
+    return conn.execute("DELETE FROM backup_problems WHERE source=?", (source,)).rowcount > 0
 
 
 def prune_backups(conn: sqlite3.Connection, keep: int) -> list[Row]:
