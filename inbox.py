@@ -576,6 +576,61 @@ def view(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, Any
             "reset_hours": float(actions.get_setting(conn, "ui_chat_reset_hours")), "max_chars": store.INBOX_TEXT_MAX}
 
 
+PAST_MAX = 100              # past items the page can fetch
+PAST_SHOWN = 30             # the page lists this many; "Show more" the rest
+DECISION_DATE_RE = re.compile(r"^(\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?")
+NEVER = datetime.min.replace(tzinfo=UTC)
+
+
+def _decision_at(date: str | None) -> tuple[datetime, str]:
+    """When an owner decision was made: its `date` (Berlin time, free-form: "2026-10-02 10:46, 10:50", a date alone)
+    read up to the first time. A date that does not start with one sorts last and is shown as written."""
+    m = DECISION_DATE_RE.match(date or "")
+    if m is None:
+        return NEVER, date or "?"
+    local = datetime.strptime(m.group(1) + " " + (m.group(2) or "00:00"), "%Y-%m-%d %H:%M").replace(tzinfo=BERLIN)
+    return local.astimezone(UTC), local.strftime("%d.%m.%Y" + (" %H:%M" if m.group(2) else ""))
+
+
+def _past_item(kind: str, ref: str, iso: str | None, title: str, parts: list[tuple[str, str]],
+               when: tuple[datetime, str] | None = None) -> tuple[datetime, dict[str, Any]]:
+    """One past item with its sort time; `when`: (time, shown) of its own, else `iso` (a stored UTC stamp)."""
+    at, shown = when or (_ts(iso) or NEVER, berlin(iso, VIEW_FMT) or "?")
+    return at, {"kind": kind, "ref": ref, "at_berlin": shown, "title": title,
+                "parts": [{"who": who, "text": text} for who, text in parts]}
+
+
+def past(conn: sqlite3.Connection) -> dict[str, Any]:
+    """The past items on the page (D-365: what the owner already reviewed, low and collapsed at the bottom),
+    newest first, at most PAST_MAX: `items`, each `kind` (question: an answered one, thread: a dismissed
+    message thread, decision: one the owner made), `ref`, `at_berlin` (answered, dismissed, decided), `title`
+    and `parts` (who: question, you, task-manager, decision; the text as stored: the page shows it as plain
+    text); `shown`: how many the page lists before "Show more"."""
+    found: list[tuple[datetime, dict[str, Any]]] = []
+    for q in store.past_questions(conn, PAST_MAX):
+        found.append(_past_item("question", f"question #{q['id']}", q["answered_at"], q["title"],
+                                [("question", q["blocked_question"] or ""), ("you", q["answer"])]))
+    for rows in store.inbox_past_threads(conn, PAST_MAX):
+        rows = [m for m in rows if owner_facing(m)]
+        if not rows:
+            continue
+        root = rows[0]
+        asked = store.get_task(conn, root["question_id"]) if root.get("question_id") is not None else None
+        parts = [("question", asked["blocked_question"] or "")] if asked is not None else []
+        for m in rows:
+            parts.append(("you", m["text"]))
+            if m["answer"]:
+                parts.append(("task-manager", m["answer"]))
+        found.append(_past_item("thread", f"inbox #{root['id']}", root["dismissed_at"],
+                                asked["title"] if asked is not None else one_line(root["text"]), parts))
+    for d in store.past_owner_decisions(conn, PAST_MAX):
+        text = d["words"] or d["summary"]
+        found.append(_past_item("decision", d["id"], None, d["title"], [("decision", text)] if text else [],
+                                _decision_at(d["date"])))     # its own date: Berlin time already, a date alone has no hour
+    found.sort(key=lambda x: (x[0], x[1]["ref"]), reverse=True)
+    return {"items": [i for _, i in found[:PAST_MAX]], "shown": PAST_SHOWN}
+
+
 def summary(conn: sqlite3.Connection) -> dict[str, Any]:
     """The counts for status.json (export_quickview.py; no texts: they stay in the DB, D-241)."""
     counts = {s: 0 for s in store.INBOX_STATUSES}

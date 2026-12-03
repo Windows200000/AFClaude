@@ -4829,6 +4829,33 @@ def inbox_threads(conn: sqlite3.Connection, limit: int = 200) -> list[list[Row]]
     return [[_inbox_dict(r), *kids.get(r["id"], [])] for r in reversed(roots)]
 
 
+def inbox_past_threads(conn: sqlite3.Connection, limit: int = 100) -> list[list[Row]]:
+    """The threads the owner dismissed (D-365: the past items), newest dismissal first: each is its first message
+    followed by its follow-ups in id order. The complement of inbox_threads: a thread that came back (a
+    follow-up, or a reply to one, after the dismissal) is a live card again, not a past item."""
+    roots = conn.execute(
+        "SELECT * FROM inbox_messages r WHERE r.status='answered' AND r.parent_id IS NULL AND r.dismissed_at IS NOT NULL "
+        "AND NOT EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
+        "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)) "
+        f"ORDER BY r.dismissed_at DESC, r.id DESC LIMIT {int(limit)}").fetchall()
+    kids: dict[int, list[Row]] = {}
+    if roots:
+        ids = [r["id"] for r in roots]
+        for c in conn.execute(f"SELECT * FROM inbox_messages WHERE parent_id IN ({','.join('?' * len(ids))}) ORDER BY id",
+                              ids):
+            kids.setdefault(c["parent_id"], []).append(_inbox_dict(c))
+    return [[_inbox_dict(r), *kids.get(r["id"], [])] for r in roots]
+
+
+def past_questions(conn: sqlite3.Connection, limit: int = 100) -> list[Row]:
+    """The questions the owner answered (D-365), newest answer first. A question whose answer went into the
+    message box as a thread (inbox_messages.question_id) is not listed: its thread carries it, live or dismissed."""
+    return [_task_dict(r) for r in conn.execute(
+        TASK_SELECT + " WHERE t.kind = ? AND t.status = 'done' AND t.answer IS NOT NULL AND t.id NOT IN "
+        "(SELECT question_id FROM inbox_messages WHERE question_id IS NOT NULL) "
+        f"ORDER BY t.answered_at DESC, t.id DESC LIMIT {int(limit)}", (QUESTION_KIND,))]
+
+
 def inbox_revived(conn: sqlite3.Connection, root: Mapping[str, Any]) -> bool:
     """A dismissed thread had a follow-up, or a reply to one, after the dismissal (so it shows again)."""
     r = conn.execute("SELECT COUNT(*) FROM inbox_messages WHERE parent_id=? AND (created_at > ? OR answered_at > ?)",
@@ -5251,6 +5278,14 @@ def list_decision_entries(conn: sqlite3.Connection, states: Iterable[str] | None
         return rows
     want = set(states)
     return [r for r in rows if r["state"] in want]
+
+
+def past_owner_decisions(conn: sqlite3.Connection, limit: int = 100) -> list[Row]:
+    """The decisions the owner made (D-365: type owner, active), newest first: id, title, date, the owner's
+    words and the summary. Only the columns every schema version has."""
+    return [dict(r) for r in conn.execute(
+        "SELECT id, title, date, words, summary FROM decisions WHERE type = 'owner' AND state = 'active' "
+        f"ORDER BY date DESC, rowid DESC LIMIT {int(limit)}")]
 
 
 def decision_titles(conn: sqlite3.Connection, states: Iterable[str]) -> list[Row]:
