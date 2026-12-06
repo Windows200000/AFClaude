@@ -1954,7 +1954,8 @@ def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any) -> Result:
     paused = _bool(get_setting(conn, "automation_paused"))
     reason: str | None = get_setting(conn, "automation_paused_reason") or None
     if _bool(get_setting(conn, "restore_starts_paused")):
-        why = f"restored from a backup of {src['created_at']}: check and resume (D-173)"
+        why = (f"rolled back to {src['created_at']}: check and resume (D-173)" if src["kind"] == "rollback"
+               else f"restored from a backup of {src['created_at']}: check and resume (D-173)")
         if paused and reason:
             why = f"{why}; paused at backup time: {reason}"
         reason = automation_set(conn, ctx, True, why[:REASON_MAX]).result["reason"]
