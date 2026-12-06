@@ -690,6 +690,7 @@ class Runners(Base):
         self.assertEqual(sum("pass skipped" in m for m in self.logs), 3)   # every paused pass (no state saved
         self.assertFalse(os.path.exists(os.path.join(self.dir, "dispatcher_state.json")))   # on a broken DB)
         c = store.connect(os.path.join(self.dir, "fresh.db"), create=True)
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")     # a connection leaves the WAL at close (D-175): the file alone must hold it
         c.close()
         os.replace(os.path.join(self.dir, "fresh.db"), self.db)
         with mock.patch.object(self.dp, "run_pass", return_value={"continue": [], "cleanup": [], "skip": []}) as rp:

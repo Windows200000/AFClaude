@@ -57,6 +57,12 @@ EXIT_REPORTED = 3
 EXIT_USAGE = 2
 
 
+class Reported(Exception):
+    """A job function's failure the job has already dealt with (logged, counted, told the owner as far as it is
+    meant to be): the run is recorded as failed and exits EXIT_REPORTED, so the runner adds no alert of its own
+    (a check that alerts only after several failures in a row, D-366, raises this for every failed check)."""
+
+
 @dataclass(frozen=True)
 class Handler:
     """A job's existing code: `script` (in the repo) run with `args` as its cron line runs it.
@@ -189,6 +195,16 @@ def backup_tick() -> str:
 
 FUNCTIONS["backup"] = ("backup.log", backup_tick)
 
+
+def wal_check_tick() -> str:
+    """Phase 5c B4 (D-175): the WAL archive's lag and WAL-size checks (wal_archive.check_job); a failure is
+    reported there (failstop: alert + pause) and raised."""
+    import wal_archive
+    return wal_archive.check_job()
+
+
+FUNCTIONS["wal_check"] = ("wal_check.log", wal_check_tick)
+
 # phase 3a S7 (docs/phase3a_plan.md §5 S7): the inbox's own passes (inbox_worker.py), replacing the
 # legacy mode's worker thread (gone since S9).
 INBOX_LOG = "inbox_worker.log"
@@ -289,7 +305,7 @@ def window_start_job_min_timeout() -> timedelta:
 # call, calls), plus the module constants it waits for. test_runner checks each (module, function,
 # seconds) against a literal `timeout=` in that function's source, and each tick's default timeout
 # (runner.JOBS, actions.SETTINGS) against the sum. The jobs not listed (docs_import, prune_logs,
-# prune_runs, stall_scan) only read and write the DB; nor does `backup` (its own checks: backup.py).
+# prune_runs, stall_scan) only read and write the DB; nor do `backup` and `wal_check` (their own checks: backup.py, wal_archive.py).
 TICK_HOST_CALLS: dict[str, tuple[tuple[str, str, int, int], ...]] = {
     # the usage refresh with its one token-refresh retry (keepalive.refresh_usage_checked), the usage
     # cache, `claude agents`, the hourly Haiku judgements (budgeted for two active sessions)
@@ -565,6 +581,7 @@ def run(job: str, key: Optional[str] = None) -> int:
     reports = _Reports()
     reports.install()
     note, status, next_due = "", "ok", None
+    handled = False
     try:
         if job == REQUEST_JOB:
             note = str(importlib.import_module("run_now").run(str(key)))
@@ -587,11 +604,16 @@ def run(job: str, key: Optional[str] = None) -> int:
             code = 0
     except SystemExit as e:
         code = _exit_code(e)
+    except Reported as e:
+        print(f"runner_jobs: {job} failed, handled by the job itself: {e}", file=sys.stderr)
+        code, handled = 1, True
     except BaseException:   # noqa: BLE001 - a crash: its traceback is the runner's error text
         traceback.print_exc()
         code = 1
     sys.stdout.flush()
     sys.stderr.flush()
+    if handled:
+        return EXIT_REPORTED
     if reports.subjects:
         print(f"runner_jobs: {job} reported its failure itself: {'; '.join(reports.subjects)[:500]}",
               file=sys.stderr)

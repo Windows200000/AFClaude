@@ -1544,6 +1544,9 @@ SETTINGS: dict[str, Setting] = {
     # phase 5c B3: snapshot + vacuum + gzip + verify of the whole database, then the prune
     "runner_timeout_backup": _num(30, 0.5, 720, "Runner: minutes the daily database backup may take before it "
                                   "is killed and fails (D-234)", "automation"),
+    # phase 5c B4: stat the WAL, `litestream ltx`, at most one checkpoint
+    "runner_timeout_wal_check": _num(2, 0.5, 720, "Runner: minutes a WAL-archive check may take before it is "
+                                     "killed and fails (D-234)", "automation"),
     "runner_timeout_status_snapshot": _num(2, 0.5, 720, "Runner: minutes a status-snapshot run may take before it "
                                            "is killed and fails (D-234)", "automation"),
     # phase 5b K6: the lower bound is the sum of the scheduled checks' own timeouts + 1 min
@@ -1626,6 +1629,31 @@ SETTINGS: dict[str, Setting] = {
     "backup_weekly_day": Setting("sun", _choice(BACKUP_WEEKDAYS), "Weekday whose first backup of the week is also "
                                  "a weekly one (the 2 latest weekly backups are never deleted)",
                                  section="storage", kind="enum", choices=BACKUP_WEEKDAYS),
+    # --- the WAL archive (phase 5c B4, D-175; backup.py wal-run / wal-check, the runner's Litestream child and its
+    # `wal_check` job): the retention takes effect at the next start of the runner (the Litestream config is
+    # generated once per start); the others are read by every check. A failed check is only logged; the owner
+    # hears of it (one alert and the red banner, never a pause) after db_wal_alert_after_checks in a row (D-366).
+    "db_wal_retention_days": _int(7, 1, 30, "Days of database changes the WAL archive keeps: the database can be "
+                                  "rolled back to any moment of at least this long a window (the archive is the "
+                                  "snapshots plus the compressed changes since; takes effect when the runner "
+                                  "restarts); 7 days need about 1.3-1.6 GB of disk at today's database size "
+                                  "(D-175, D-349)", "storage"),
+    "db_wal_max_mb": _int(128, 64, 4096, "Size in MB of the database's WAL file past which the runner's check "
+                          "checkpoints it itself (Litestream normally does, at 32 MB) and counts a failed check: "
+                          "the archive then has a gap until Litestream takes its next snapshot", "storage"),
+    "db_wal_archive_max_mb": _int(2048, 128, 1_048_576, "Size in MB of the WAL archive past which the runner's check "
+                                  "counts a failed check (the archive grows with the retention; this is the budget: "
+                                  "7 days at today's database size need about 1.3-1.6 GB)",
+                                  "storage"),
+    "db_wal_min_free_mb": _int(1024, 64, 1_048_576, "Free MB the data volume must keep: below it the runner's check "
+                               "counts a failed check before the WAL archive and the database fill the disk", "storage"),
+    "db_wal_lag_alert_s": _int(120, 30, 3600, "Seconds a committed change may wait for the WAL archive before the "
+                               "check counts a failed check (Litestream normally copies it within 1-2 s)", "storage"),
+    "db_wal_alert_after_checks": _int(3, 1, 60, "How many checks of the continuous database backup (the WAL "
+                                      "archive, one per minute) must fail in a row before the owner is told: one "
+                                      "alert and the red banner on the dashboards, which goes away by itself at the "
+                                      "next good check. Fewer failures are only logged. Automation is never paused "
+                                      "for it (D-366, D-350)", "storage"),
     # --- auth (design §9.5, D-162: secure defaults that stay out of the way; dashboard/sessions.py and the
     # login of phase 6a W6 read them). Owner-only like every setting; changing one is a high-impact write
     # (step-up from 6b).
@@ -2033,16 +2061,23 @@ def _backup_problem_source(source: Any) -> str:
 
 @action("backup.problem_set", "backup")
 def backup_problem_set(conn: sqlite3.Connection, ctx: Ctx, source: Any, kind: Any, cause: Any, subject: Any,
-                       detail: Any = "") -> Result:
+                       detail: Any = "", since: Any = None, failures: Any = None) -> Result:
     """A backup of `source` failed (D-350): record it, or add this failure to the run of failures that holds
-    (since stays). cause: disk | other (the owner's words). -> {source, since, failures, new}."""
+    (since stays). cause: disk | other (the owner's words). since / failures: a checker that counts its own
+    failures in a row (the WAL archive check, D-366: the banner starts at its Nth) gives the streak's first moment
+    (ISO UTC) and count. -> {source, since, failures, new}."""
     backup_problem_grant(ctx, "backup.problem_set")
     src = _backup_problem_source(source)
     if cause not in store.BACKUP_PROBLEM_CAUSES:
         raise ValueError(f"cause must be one of {'|'.join(store.BACKUP_PROBLEM_CAUSES)}, got {cause!r}")
+    if since is not None and (not isinstance(since, str) or store.parse_iso(since) is None):
+        raise ValueError(f"since must be an ISO UTC time, got {since!r}")
+    if failures is not None and (not isinstance(failures, int) or isinstance(failures, bool) or failures < 1):
+        raise ValueError(f"failures must be a whole number from 1, got {failures!r}")
     put = store.put_backup_problem(
         conn, source=src, kind=str(_short(kind, "kind", 40)), cause=cause, subject=str(_short(subject, "subject", 200)),
-        detail=str(_short(detail or "", "detail", BACKUP_PROBLEM_TEXT_MAX, required=False) or ""), at=store.now_iso())
+        detail=str(_short(detail or "", "detail", BACKUP_PROBLEM_TEXT_MAX, required=False) or ""), at=store.now_iso(),
+        since=since, failures=failures)
     after = {"source": src, "kind": kind, "cause": cause, "failures": put["failures"]}
     return Result({"source": src, **put}, src, None if put["new"] else {"failures": put["failures"] - 1}, after,
                   changed=True)

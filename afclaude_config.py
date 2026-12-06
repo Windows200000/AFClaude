@@ -76,6 +76,8 @@ def _read_conn() -> sqlite3.Connection | None:
     if not os.path.isfile(path):
         return None
     conn = sqlite3.connect(f"file:{os.path.abspath(path)}?mode=rw", uri=True, timeout=10)
+    if hasattr(conn, "setconfig"):        # not the last close that deletes the WAL under Litestream (store.keep_wal_on_close)
+        conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only=ON")
     return conn

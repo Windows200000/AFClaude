@@ -1018,7 +1018,7 @@ class SimpleTicks(Base):
     def test_s3_owns_the_simple_ticks(self):
         self.assertEqual(runner.RUNNER_OWNS, frozenset({"stall_scan", "prune_runs", "at", "window_start",
                                                          "inbox", "inbox_verify", "status_snapshot", "request",
-                                                         "proposal_alert", "host_check", "backup"}
+                                                         "proposal_alert", "host_check", "backup", "wal_check"}
                                                        | set(S3_TICKS) | runner.WATCHER_PASSES))   # + S4-S7, S9b, 3b S5
         self.assertEqual(set(runner.JOBS) - runner.RUNNER_OWNS, set())             # every job is the runner's
 
@@ -1907,6 +1907,52 @@ class FakeSupervisor:
         return self.outcome
 
 
+class WalArchiveWiring(Base):
+    """Phase 5c B4 (D-175): `wal_check` is an every-minute job that runs while paused (it is what keeps the WAL file and the archive bounded)."""
+
+    def test_wal_check_job(self):
+        job = runner.JOBS["wal_check"]
+        self.assertEqual((job.every, job.paused, job.pause_on_failure), (MIN, "runs", False))   # D-366: never a pause
+        self.assertEqual(job.timeout_min, actions.SETTINGS["runner_timeout_wal_check"].default())
+        self.assertIn("wal_check", runner.RUNNER_OWNS)
+        import runner_jobs
+        self.assertIn("wal_check", runner_jobs.FUNCTIONS)
+
+    def failing_check_child(self, alerts_file):
+        """One run of the `wal_check` job in a child process (runner_jobs.main) whose check() fails; the owner's
+        alerts (failstop's notify) go to `alerts_file`. -> its exit code."""
+        code = PRELUDE + (
+            "import failstop, wal_archive, runner_jobs; "
+            f"failstop._notify = lambda s, b='': open({alerts_file!r}, 'a').write(s + '\\n'); "
+            "wal_archive.check = lambda *a, **k: (_ for _ in ()).throw("
+            "wal_archive.WalArchiveError('the WAL archive lags behind the database', 'waited 300 s')); "
+            "sys.exit(runner_jobs.main(['wal_check']))")
+        env = dict(os.environ, AFCLAUDE_DB=os.path.join(self.tmp, "t.db"), AFCLAUDE_DATA_DIR=self.tmp)
+        return subprocess.run([sys.executable, "-c", code], cwd=HERE, env=env, capture_output=True, text=True,
+                              timeout=120).returncode
+
+    def test_a_failed_check_alerts_only_from_the_nth_in_a_row_through_the_runner(self):
+        """D-366 on the live path: runner_jobs.run -> exit code -> Runner.finish. Below N nothing is alerted
+        (not by the check, not by the runner), at N exactly one alert (the check's own), after N none, and
+        nothing is ever paused."""
+        r = self.runner(owns={"wal_check"})
+        r.boot()
+        job = runner.JOBS["wal_check"]
+        alerts = os.path.join(self.tmp, "alerts.txt")
+        seen = []
+        for i in range(1, 6):
+            rc = self.failing_check_child(alerts)
+            self.assertEqual(rc, runner_jobs.EXIT_REPORTED, f"check {i}")
+            run_id = actions.run_begin(self.conn, boot_id=r.boot_id, job="wal_check", key=None, timeout_s=120,
+                                       actor="runner:wal_check", via="runner")[0]
+            self.assertEqual(r.finish(job, None, run_id, runner.ChildOutcome(rc, "", "", False), 120, 1.0), "failed")
+            seen.append(len(open(alerts).read().splitlines()) if os.path.exists(alerts) else 0)
+        self.assertEqual(seen, [0, 0, 1, 1, 1])             # the third check's alert, no other
+        self.assertEqual(self.fails, [])                    # the runner added none, with or without a pause
+        self.assertFalse(actions.get_setting(self.conn, "automation_paused"))
+        self.assertEqual([r_["source"] for r_ in store.backup_problem_rows(self.conn)], ["wal_archive"])
+
+
 class Supervised(Base):
     """S7: the runner keeps `inbox_api.py serve` running as a long-lived child
     (SUPERVISED): started at boot without an alert, restarted with one on an unexpected exit, ended
@@ -1967,6 +2013,86 @@ class Supervised(Base):
         self.assertEqual(len(self.sup.calls), 1)
         self.assertEqual(self.fails, [])
         self.assertEqual(r.sup_tasks, {})
+
+
+class LateStopSupervisor:
+    """Two supervised children, each exits when its pid is signalled (the test's patched _signal_group)."""
+    def __init__(self):
+        self.gates = {}
+        self.pids = {}
+
+    async def run(self, argv, timeout_s, on_pid):
+        name = "litestream" if "wal-run" in argv else "inbox_api"
+        pid = {"inbox_api": 2, "litestream": 3}[name]
+        self.gates[pid] = asyncio.Event()
+        on_pid(pid)
+        await self.gates[pid].wait()
+        return runner.ChildOutcome(0, "", "", False)
+
+
+class LitestreamStopsLast(Base):
+    """D-175: Litestream is ended after the runner's last write (clean_exit), the other supervised child at once:
+    a connection closing with frames Litestream never copied would make it write the whole database again."""
+
+    async def test_litestream_gets_sigterm_after_the_clean_exit_write(self):
+        sup = LateStopSupervisor()
+        r = self.runner(supervise={"inbox_api": ("inbox_api.py", "serve"), "litestream": ("backup.py", "wal-run")},
+                        spawner=sup)
+        r.boot()
+        order = []
+
+        def fake_signal(pid, sig):
+            self.assertEqual(sig, signal.SIGTERM)
+            order.append((pid, bool(actions.runner_state_get(self.conn).get("clean_exit"))))
+            sup.gates[pid].set()
+
+        with mock.patch.object(runner, "_signal_group", fake_signal):
+            serve = asyncio.ensure_future(r.serve(install_signals=False))
+            for _ in range(100):
+                if len(r.sup_pids) == 2:
+                    break
+                await asyncio.sleep(0.01)
+            r.request_stop()
+            self.assertEqual(await asyncio.wait_for(serve, 5), 0)
+        self.assertEqual(order, [(2, False), (3, True)])        # inbox_api first; Litestream after clean_exit
+        self.assertEqual(r.sup_tasks, {})
+
+    async def test_a_litestream_that_does_not_exit_is_cancelled_after_the_grace(self):
+        sup = LateStopSupervisor()
+        r = self.runner(supervise={"litestream": ("backup.py", "wal-run")}, spawner=sup)
+        r.boot()
+        with mock.patch.object(runner, "_signal_group", lambda pid, sig: None), \
+                mock.patch.object(runner, "LATE_STOP_GRACE", 0.1):
+            serve = asyncio.ensure_future(r.serve(install_signals=False))
+            for _ in range(100):
+                if r.sup_pids:
+                    break
+                await asyncio.sleep(0.01)
+            r.request_stop()
+            self.assertEqual(await asyncio.wait_for(serve, 5), 0)
+        self.assertEqual(r.sup_tasks, {})
+
+
+class LitestreamExitIsQuiet(Base):
+    """D-366: one exit of the supervised Litestream is logged and restarted, no alert and no pause (the wal_check
+    job's run of failed checks is what tells the owner)."""
+
+    async def test_an_exit_is_restarted_without_an_alert_or_a_pause(self):
+        sup = LateStopSupervisor()
+        r = self.runner(supervise={"litestream": ("backup.py", "wal-run")}, spawner=sup)
+        r.boot()
+        with mock.patch.object(runner, "SUPERVISE_DELAY", 0.05):
+            r.start_supervised("litestream")
+            await asyncio.sleep(0)
+            first = sup.gates[3]
+            first.set()                                # Litestream exits (code 0, no stderr)
+            await asyncio.sleep(0.3)
+        self.assertEqual(self.fails, [])               # no alert, no pause
+        self.assertIsNot(sup.gates[3], first)          # started again
+        self.assertIn("litestream", r.sup_tasks)
+        self.assertTrue(any("no alert for one exit" in m for m in self.logs))
+        r.stopping = True
+        r.sup_tasks["litestream"].cancel()
 
 
 class PassChild(unittest.TestCase):

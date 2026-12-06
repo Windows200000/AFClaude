@@ -61,6 +61,20 @@ BACKUP_TEXTS = {
               "but your newest data is not safe in a backup until a new one works. The task-manager has the "
               "technical details: open a chat with it to have it looked at. " + BACKUP_AUTO),
 }
+# The continuous backup (the WAL archive check, source `wal_archive`, kind `wal`; D-366): reported only after
+# several failed checks in a row; the daily backups are not affected.
+WAL_TITLE = "The continuous backup of AFClaude's database is not working"
+WAL_AUTO = "AFClaude keeps working meanwhile. This notice goes away by itself once the continuous backup works again."
+WAL_TEXTS = {
+    "disk": ("AFClaude copies every change to its database to a second place as it happens, so the database can be "
+             "rolled back to any moment of the last few days. That copying keeps failing because the server's disk "
+             "is nearly full. To fix it, free some disk space on the server, for example by deleting files you no "
+             "longer need. The daily backups are not affected. " + WAL_AUTO),
+    "other": ("AFClaude copies every change to its database to a second place as it happens, so the database can be "
+              "rolled back to any moment of the last few days. That copying has failed several checks in a row, so "
+              "the newest changes may not be safe there yet. The daily backups are not affected. The task-manager "
+              "has the technical details: open a chat with it to have it looked at. " + WAL_AUTO),
+}
 BACKUP_UNKNOWN_TITLE = "AFClaude can't tell whether its last database backup worked"
 BACKUP_UNKNOWN = ("The saved state of the backups could not be read. If this stays, ask the task-manager to look at "
                   "the database. AFClaude keeps working meanwhile.")
@@ -68,6 +82,8 @@ BACKUP_UNKNOWN = ("The saved state of the backups could not be read. If this sta
 
 def backup_banner(kind: str, cause: str) -> dict[str, str]:
     """The banner's {title, text} for a backup failure of this kind and cause (backup_problems)."""
+    if kind == "wal":
+        return {"title": WAL_TITLE, "text": WAL_TEXTS.get(cause, WAL_TEXTS["other"])}
     return {"title": BACKUP_TITLES.get(kind, BACKUP_TITLE), "text": BACKUP_TEXTS.get(cause, BACKUP_TEXTS["other"])}
 
 
@@ -159,6 +175,9 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
     (r"^a database backup step run by hand failed",
      "A database backup step started by hand failed. Older backups are kept and AFClaude keeps working; a red "
      "notice on your dashboard stays until a backup works."),
+    (r"^the continuous database backup keeps failing",
+     "The continuous database backup failed several checks in a row. Daily backups are fine; a red notice stays "
+     "on your dashboard until it works again."),
     (r"^a failed database backup could not be recorded for the dashboard banner",
      "A database backup failed, and AFClaude couldn't even save that for the red notice on your dashboard. "
      "The older backups are kept."),
@@ -184,6 +203,7 @@ JOBS = {
     "proposal_alert": "the reminder about agents' suggestions waiting for review",
     "host_check": "the hourly health check of the server",
     "backup": "the daily backup of AFClaude's database",
+    "wal_check": "the check that the database's change archive is up to date",
     "usage_review": "the regular review of how much Claude usage AFClaude may use",
     "window_start": "the planned start of a work session",
     "at": "a scheduled one-off job",

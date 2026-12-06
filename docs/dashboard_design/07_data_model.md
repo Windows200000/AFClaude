@@ -1,7 +1,7 @@
 ## 7. Data model: everything in the DB (D-161)
 
 ### 7.1 Conventions
-- SQLite in WAL mode at `/data/afclaude.db`; `CREATE TABLE IF NOT EXISTS` plus the `COLUMNS` dict; validation in Python. The WAL is archived for `db_wal_retention_days` (default 7) instead of being discarded at checkpoint, so the DB can be rolled back to any moment in that window (D-175, §11.1).
+- SQLite in WAL mode at `/data/afclaude.db`; `CREATE TABLE IF NOT EXISTS` plus the `COLUMNS` dict; validation in Python. The WAL is archived for `db_wal_retention_days` (default 3, D-349) instead of being discarded at checkpoint, so the DB can be rolled back to any moment in that window (D-175, §11.1).
 - **Schema guard (review A1):** code refuses to write when the DB's `schema_version` is newer than its own; non-additive changes go through an explicit migrate step after a backup. Built (2a): `store.connect()` opens a newer DB read-only (reads go on, a write raises `SchemaTooNew` naming both versions); non-additive steps (`store.MIGRATIONS`) never run on connect, a DB that needs one stays read-only (`MigrationNeeded`) until `python3 store.py migrate`, which copies it to `<db>.v<old>-<utc>.bak` first.
 - `version` column (trigger-bumped) on every owner-editable table; writes carry the version they saw, a mismatch is a 409. Idempotency keys for 7 days. Both built.
 - Telemetry and runner tables carry `account_id` (one row in `accounts` now, D-156), so the future pool needs no migration.
@@ -53,7 +53,7 @@ What moves from files (each with a one-time importer that checks row counts, the
   - **Sessions:** model/effort/permission mode per session kind (overridable per project).
   - **Auth & sessions:** §9.5, OIDC config and the group map (§9.4).
   - **Host:** working root, config dir mode (separate / shared, §10.4), bridge user, host-check interval, tested Claude Code version, owner-session continuation on/off.
-  - **Backup:** schedule, retention, target, include credentials in exports (on, shown in red, D-174), `db_wal_retention_days` (default 7, range 1–30, D-175) (§11).
+  - **Backup:** schedule, retention, target, include credentials in exports (on, shown in red, D-174), `db_wal_retention_days` (default 3, range 1–30, D-175, D-349) (§11).
   - **Data:** telemetry and log retention.
   - **Display:** per-user time zone, theme, `ui_chat_reset_hours` (default 5, range 1–168: idle time after which the task-manager message box starts empty again, D-178).
 

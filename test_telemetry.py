@@ -330,6 +330,7 @@ class Readers(Base):
         p = self.path("samples.jsonl")
         telemetry.import_all(kinds=["usage.sample"])
         self.assertEqual(len(pacing.tail_rows(p, 10 ** 7)), 300)
+        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")            # a close leaves the WAL (D-175); a broken file has none
         self.conn.close()
         with open(store.DB_PATH, "r+b") as fh:                          # a broken DB file
             fh.write(b"garbage" * 100)
