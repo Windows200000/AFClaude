@@ -46,6 +46,8 @@ clear_problem with its own source and kind).
     python3 backup.py run [--manual]                   # one scheduled-style backup now (--manual: tier manual, no prune)
     python3 backup.py prune [--keep N]                 # delete the recorded bundles past retention (never the floor)
     python3 backup.py list                             # the recorded bundles, newest first, with `protected`
+    python3 backup.py wal-status                       # the WAL archive: size, oldest restorable moment, last gap
+    (wal-run, wal-check: the runner's Litestream child and its check; wal_archive.py, phase 5c B4, D-175)
 """
 from __future__ import annotations
 
@@ -557,13 +559,19 @@ def problem_cause(e: BaseException) -> str:
     return "other"
 
 
-def set_problem(source: str, kind: str, cause: str, subject: str, detail: str, *, actor: str, via: str) -> None:
+def set_problem(source: str, kind: str, cause: str, subject: str, detail: str, *, actor: str, via: str,
+                since: Optional[str] = None, failures: Optional[int] = None) -> None:
     """Record a failure of `source` for the banner (actions backup.problem_set). The one door the WAL archive check
-    uses too (source `wal_archive`)."""
+    uses too (source `wal_archive`, which passes the streak's own first moment and count: it sets the banner only
+    from its Nth failure on)."""
     conn = store.connect()
     try:
-        actions.perform(conn, "backup.problem_set", {"source": source, "kind": kind, "cause": cause,
-                                                     "subject": subject, "detail": detail}, actor=actor, via=via)
+        args: dict[str, Any] = {"source": source, "kind": kind, "cause": cause, "subject": subject, "detail": detail}
+        if since is not None:
+            args["since"] = since
+        if failures is not None:
+            args["failures"] = failures
+        actions.perform(conn, "backup.problem_set", args, actor=actor, via=via)
     finally:
         conn.close()
 
@@ -632,7 +640,12 @@ def daily_job() -> str:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="The DB backup bundle and its restore (design §11; phase 5c B1).")
+    args = sys.argv[1:] if argv is None else argv
+    if args and args[0].startswith("wal-"):
+        import wal_archive
+        return wal_archive.main(args)
+    ap = argparse.ArgumentParser(description="The DB backup bundle and its restore (design §11; phase 5c B1). "
+                                             "Also wal-status / wal-run / wal-check: the WAL archive (wal_archive.py).")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create", help="write a bundle of the database into DIR")
     c.add_argument("--out", required=True, metavar="DIR")

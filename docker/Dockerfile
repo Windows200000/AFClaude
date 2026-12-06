@@ -28,6 +28,27 @@ RUN set -eux; \
 COPY docker/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt && rm /tmp/requirements.txt
 
+# Litestream, the WAL archive's streamer (phase 5c B4, D-175; wal_archive.py), pinned to a release and checked against the
+# checksums of that release's tarballs (the same way for both architectures; to move it, take the new
+# version's checksums.txt, put its two lines here, rebuild, run test_wal_archive). Downloaded with the image's
+# Python (no curl in the image); a checksum mismatch fails the build.
+ARG LITESTREAM_VERSION=0.5.18
+ARG LITESTREAM_SHA256_ARM64=922a09e6a7ac67f2095571894dc6382e94e1dd4cdd9674883ddf1a8e74ab982d
+ARG LITESTREAM_SHA256_X86_64=d3687b9fd0f2e9426bbd3da828429ff3f1dfc5c9b74d54fdf028e4ee510e7dea
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      arm64) file=linux-arm64; sha="${LITESTREAM_SHA256_ARM64}" ;; \
+      amd64) file=linux-x86_64; sha="${LITESTREAM_SHA256_X86_64}" ;; \
+      *) echo "no pinned Litestream for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    tgz="litestream-${LITESTREAM_VERSION}-${file}.tar.gz"; \
+    python3 -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' \
+      "https://github.com/benbjohnson/litestream/releases/download/v${LITESTREAM_VERSION}/${tgz}" "/tmp/${tgz}"; \
+    echo "${sha}  /tmp/${tgz}" | sha256sum -c -; \
+    tar -xzf "/tmp/${tgz}" -C /usr/local/bin litestream; \
+    rm "/tmp/${tgz}"; \
+    litestream version
+
 # The code, owned by root: the manager cannot change what it runs.
 COPY . ${APP}
 # Local-only / live files are read from the host repo (mounted read-only at
