@@ -273,12 +273,12 @@ class PaceText(unittest.TestCase):
         u = {"session": {"percent": 0, "resets_at": None}, "weekly": {"percent": 90.0, "resets_at": reset}}
         t = ka.run_pace_text(SID, {"run_end": S2}, NIGHT, u)
         self.assertIn("fill the week to 99% weekly usage", t)
-        self.assertIn("(session_stop_pct) doesn't apply in the last stretch", t)
-        self.assertIn("once the weekly usage shows 98%", t)
-        self.assertIn("take the next backlog or review work", t)
+        self.assertIn("night session stop doesn't apply", t)
+        self.assertIn("once usage shows 98%", t)
+        self.assertIn("take backlog or review work", t)
         testenv.set_setting("last_stretch_target_pct", 100)
         try:
-            self.assertIn("once the weekly usage shows 99%", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, u))
+            self.assertIn("once usage shows 99%", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, u))
         finally:
             testenv.clear_settings()
         far = dict(u, weekly={"percent": 90.0, "resets_at": reset + timedelta(days=3)})
