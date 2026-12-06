@@ -24,12 +24,16 @@ store.py. mypy --strict.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
+import afclaude_config
 import host
 import roles
 import store
@@ -354,6 +358,114 @@ def _p_review_session(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
                             who.family), who.family).fetchone() is not None
 
 
+USAGE_REVIEW_PROMPT = "usage_review"     # the prompt that marks a nightly task as the monthly usage review (usage_review.MONTHLY_PROMPTS)
+REVIEW_REPORT_RE = re.compile(r"^review:\d{4}-\d{2}-\d{2}$")      # the name usage_review.report_doc gives the report
+NIGHT_RUN_SPAN = afclaude_config.SESSION_LENGTH + timedelta(hours=1)   # nightly_tasks.RUN_SPAN: a night run's length
+NIGHT_RUN_RESULTS = ("continued-in-place", "no-reply-within-timeout")   # keepalive.RUN_RESULTS: fires that started a run
+
+
+def _ts(s: object) -> Optional[datetime]:
+    try:
+        t = datetime.fromisoformat(s.replace("Z", "+00:00")) if isinstance(s, str) and s else None
+    except ValueError:
+        return None
+    return t if t is not None and t.tzinfo is not None else None      # a naive time can't be compared: malformed
+
+
+def _worker_id(who: Who) -> Optional[str]:
+    """The agent id of a subagent of AFClaude's own task-manager (the nightly tasks run in this checkout's night
+    starts): its actor is agent:<session>:<agent id>, the session the task-manager's. None for anyone else."""
+    return who.actor.split(":")[2] if who.self_tm and who.actor.count(":") == 2 else None
+
+
+def _night_start(conn: sqlite3.Connection, name: str, since: datetime) -> Optional[datetime]:
+    """The latest night start (a keep-alive handled entry that started a run) that took the task `name` along
+    since it was due: the same data nightly_tasks.carried reads."""
+    best: Optional[datetime] = None
+    for path, payload in store.state_rows(conn, "keepalive").items():
+        keys = json.loads(path)
+        if not (isinstance(keys, list) and len(keys) == 2 and keys[0] == "handled"):
+            continue
+        h = json.loads(payload)
+        at = _ts(h.get("at")) if isinstance(h, dict) else None
+        if (at is not None and at >= since and h.get("result") in NIGHT_RUN_RESULTS
+                and name in (h.get("nightly_tasks") or []) and (best is None or at > best)):
+            best = at
+    return best
+
+
+def _review_tasks(conn: sqlite3.Connection, who: Who) -> list[tuple[str, datetime]]:
+    """The usage-review nightly tasks the worker `who` is working on right now -> (report doc, due_from).
+    The task is the one usage_review.py scheduled (added by a runner, `by` is set once by add, and its row last
+    written by a runner: the CLI an agent can run can't open this window, and a later runner re-save of its row
+    doesn't make it a runner's), pending, due, with the date-named report doc; a night start took it along and
+    its run (RUN_SPAN) isn't over; and the caller's own open agent_runs row (the SubagentStart hook's) began
+    after that start. A malformed row is skipped (no right), not an error."""
+    agent = _worker_id(who)
+    if agent is None:
+        return []
+    now = datetime.now(timezone.utc)
+    out: list[tuple[str, datetime]] = []
+    rows = conn.execute("SELECT path, payload, actor FROM runner_state WHERE account_id=? AND component=?",
+                        (store.DEFAULT_ACCOUNT, "nightly_tasks")).fetchall()
+    for path, payload, actor in rows:
+        try:
+            keys, task = json.loads(path), json.loads(payload)
+        except ValueError:
+            continue
+        if not (isinstance(keys, list) and len(keys) == 2 and keys[0] == "tasks" and isinstance(task, dict)
+                and isinstance(actor, str) and actor.startswith("runner:")
+                and isinstance(task.get("by"), str) and task["by"].startswith("runner:")):
+            continue
+        due, report, prompts = _ts(task.get("due_from")), task.get("report"), task.get("prompts")
+        if (task.get("status") != "pending" or due is None or due > now or not isinstance(prompts, list)
+                or USAGE_REVIEW_PROMPT not in prompts or not isinstance(report, str)
+                or not REVIEW_REPORT_RE.match(report) or not isinstance(task.get("name"), str)):
+            continue
+        start = _night_start(conn, task["name"], due)
+        if start is None or now > start + NIGHT_RUN_SPAN:           # the window ends with the night run
+            continue
+        run = conn.execute(_in("SELECT started_at FROM agent_runs WHERE session_id IN ({marks}) AND agent_id=? "
+                               "AND ended_at IS NULL ORDER BY id DESC LIMIT 1", who.family),
+                           (*who.family, agent)).fetchone()
+        began = _ts(run["started_at"]) if run is not None else None
+        if began is not None and began >= start:
+            out.append((report, due))
+    return out
+
+
+def _p_review_task_worker(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """D-291 under D-254: the monthly usage review is a nightly task done by a worker subagent of AFClaude's
+    task-manager, not a session of its own: in a night run that took the task along, its workers write the
+    review's own prediction numbers directly, until the report doc is written (the report is the last step)."""
+    own = afclaude_project_id(conn)
+    for report, due in _review_tasks(conn, who):
+        doc = store.get_doc(conn, own, report) if own is not None else None
+        written = _ts(doc["updated_at"]) if doc else None
+        if written is None or written < due:
+            return True
+    return False
+
+
+def _p_review_writer(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """The usage models' writer: a one-off review session (D-291) or the monthly review's worker."""
+    return _p_review_session(conn, who, p) or _p_review_task_worker(conn, who, p)
+
+
+def _p_review_report(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """D-291: the review writes its report doc directly: the doc the running usage-review task names as its
+    report, in AFClaude's own project."""
+    name, own = p.get("name"), afclaude_project_id(conn)
+    if not isinstance(name, str) or own is None:
+        return False
+    try:
+        if _project_ref(conn, p.get("project")) != own:
+            return False
+    except Unresolved:
+        return False
+    return name.strip() in [r for r, _ in _review_tasks(conn, who)]
+
+
 def _p_self_user(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
     """A user acts on their own account (the login's group sync, 6b)."""
     return who.user_id is not None and p.get("user_id") == who.user_id
@@ -362,10 +474,10 @@ def _p_self_user(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
 PREDICATES: dict[str, Predicate] = {
     "pause_clear": _p_pause_clear, "own_session": _p_own_session, "assigned_task": _p_assigned_task,
     "start_pending": _p_start_pending, "alerts_doc": _p_alerts_doc, "review_session": _p_review_session,
-    "self_user": _p_self_user,
+    "review_writer": _p_review_writer, "review_report": _p_review_report, "self_user": _p_self_user,
 }
 # Predicates that make a direct write only inside the agent's own project (the scope check follows them).
-PROJECT_BOUND = ("alerts_doc", "start_pending", "assigned_task")
+PROJECT_BOUND = ("alerts_doc", "start_pending", "assigned_task", "review_report")
 
 
 # ---------------------------------------------------------------- the table
@@ -476,7 +588,7 @@ MATRIX: dict[str, Perm] = {
     "proposal.review": Perm(scope="proposal", human="editor", task_manager="own_project"),
     # --- docs
     "doc.append": _proj("doc", agent="direct_if", agent_if="alerts_doc", runner=True),
-    "doc.set": _proj("doc"),
+    "doc.set": _proj("doc", agent="direct_if", agent_if="review_report"),   # D-291: the usage review's own report
     "doc.sync": Perm(scope="doc", human="editor", task_manager="own_project", runner=True),
     # --- decisions (editors and managers make project decisions, D-192; the owner confirms changes to its own)
     "decision.add": _proj("decision"),
@@ -491,8 +603,8 @@ MATRIX: dict[str, Perm] = {
     "decision.seed": DEPLOY,
     "decision.activate_own": DEPLOY,
     # --- the usage models (D-291: the usage review writes its numbers directly)
-    "user_model.set": Perm(runner=True, agent="direct_if", agent_if="review_session", agent_miss="refuse"),
-    "cost_model.set": Perm(runner=True, agent="direct_if", agent_if="review_session", agent_miss="refuse"),
+    "user_model.set": Perm(runner=True, agent="direct_if", agent_if="review_writer", agent_miss="refuse"),
+    "cost_model.set": Perm(runner=True, agent="direct_if", agent_if="review_writer", agent_miss="refuse"),
     # --- users, grants, machines (A1; managers grant editor and viewer, enforced in the action too)
     "grant.set": Perm(scope="grant", human="manager"),
     "grant.remove": Perm(scope="grant", human="manager"),
