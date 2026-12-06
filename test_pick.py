@@ -493,6 +493,16 @@ class Prompts(unittest.TestCase):
                                    progress="/p/PROGRESS.md", insert="PACE " * 120, hooked=False, repo=other)
         self.assertLess(len(first.encode()), TMUX_LINE_MAX)
 
+    def test_a_last_stretch_first_start_leaves_room_for_a_description(self):
+        # D-368: the run-pace part of a first start is at its longest with the chain and the last-stretch
+        # text (keepalive.run_pace_text); a project description of at least 100 bytes still fits the line
+        pace = " ".join([ka.load_prompt("run_pace").format(end="00:00 CET", last_hour="00:00 CET"),
+                         ka.load_prompt("run_chain").format(next="00:00 CET", until="00:00 CET"),
+                         ka.load_prompt("run_last_stretch").format(target="99", stop_new="98")])
+        first = ka.session_message("manager_first_start", project="x" * 64, path="/p", desc="d" * 100,
+                                   progress="/p/PROGRESS.md", insert=pace, hooked=False, repo="/srv/another-project")
+        self.assertLess(len(first.encode()), TMUX_LINE_MAX)
+
 
 class Plumbing(Base):
     def test_a_deferred_entry_of_another_session_is_left_alone(self):
