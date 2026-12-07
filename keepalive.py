@@ -1711,7 +1711,8 @@ def refire_plan(now, st, key, slot, w):
     """The plan step of a last-stretch top-up (D-368) for the slot `key` whose start was handled:
     -> {key: <key>-r<n>, slot, resets_at, refire: n, session} when one is due now, else None. Due:
     the slot's latest start (its own or the last top-up) started a run (RUN_RESULTS) at least
-    LAST_STRETCH_REFIRE_GAP ago and that run is over (run_active: stopped, idle), no limit hit
+    LAST_STRETCH_REFIRE_GAP ago and that run is over (run_active of the id it goes on as after a
+    mid-run /clear, D-328: stopped, idle; and no turn running in it, a long tool call), no limit hit
     since the slot's first start (none noted, the run's transcript doesn't end on a limit notice),
     the slot ends more than LAST_STRETCH_REFIRE_TAIL from now, fewer than LAST_STRETCH_REFIRES
     top-ups so far, and the cached weekly % is below the target - 1. Reads only."""
@@ -1733,10 +1734,15 @@ def refire_plan(now, st, key, slot, w):
     if any(t and t >= t0 for t in (usage_stale.ts(x) for x in (st.get("limit_hits") or {}).values())):
         return None
     sess = prev.get("session")
-    if not sess or run_active(sess, now, st) is not None:
+    if not sess:
         return None
-    path = transcript_path(sess)
+    cur = current_session(sess, st)     # D-328: after a mid-run /clear the run goes on in the new id
+    if run_active(cur, now, st) is not None:
+        return None
+    path = transcript_path(cur)
     if path and stall_info(last_turn_message(path)):      # the run ended on a limit notice (D-204)
+        return None
+    if compaction_busy_reason(path, now, subagents=False, sid=cur, st=st):    # a turn still running
         return None
     return {"key": f"{key}-r{n}", "slot": slot, "resets_at": w["resets_at"], "refire": n, "session": sess}
 

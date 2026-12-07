@@ -5,6 +5,7 @@ it) still never types into a session the owner is typing in or holds: handle_fir
 returns OWNER_BUSY (not handled, no pause) and the caller retries it OWNER_BUSY_RECHECK later.
 Normal starts keep the yield and their old preflight handling. The fake tmux / session comes
 from test_compaction.Env; the pacing decision itself is in test_pacing (test_yield_and_holds)."""
+import json
 import os
 import sys
 import types
@@ -14,9 +15,10 @@ from datetime import timedelta
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402,F401  (hermetic: a temp DB, config and data dir; before the AFClaude imports)
 import afclaude_config  # noqa: E402
+import compact_timing as ct  # noqa: E402
 import keepalive as ka  # noqa: E402
 import pacing  # noqa: E402
-from test_compaction import NIGHT, SID, Armed, Env  # noqa: E402
+from test_compaction import NEW, NIGHT, SID, Armed, Env, assistant, owner  # noqa: E402
 
 TYPING = "a draft in afc-abcdef01's input box (5 characters)"
 HELD = f"{ka.RC_HELD} thread (pid [7]); a take-over would fork the user's Remote Control thread"
@@ -240,6 +242,43 @@ class Refire(Env):
         self.assertIsNone(self.plan(self.reset - ka.LAST_STRETCH_REFIRE_TAIL))    # the slot's tail
         self.assertIsNotNone(self.plan(self.reset - ka.LAST_STRETCH_REFIRE_TAIL - timedelta(minutes=1)))
         self.st["limit_hits"] = {"k": (self.now - timedelta(hours=2)).isoformat()}  # before the slot: no matter
+        self.assertIsNotNone(self.plan())
+
+    def real_transcripts(self):
+        """The real run checks on transcripts in the projects dir (the fixture fakes them). -> a writer
+        (session id, last turn entry, age of the transcript)."""
+        for n in ("run_active", "transcript_path", "last_turn_message", "stall_info"):
+            setattr(ka, n, self.old[n])
+
+        def put(sid, last, age):
+            path = os.path.join(self.proj, f"{sid}.jsonl")
+            with open(path, "w") as fh:
+                fh.write("\n".join(json.dumps(e) for e in (owner(self.now - age - timedelta(minutes=1)), last)) + "\n")
+            t = (self.now - age).timestamp()
+            os.utime(path, (t, t))
+            ct._CACHE.clear()
+        return put
+
+    def test_no_top_up_into_a_run_cleared_mid_run(self):
+        """D-328: the run fired into SID goes on in NEW after a mid-run /clear; SID's quiet
+        transcript doesn't make it over (review last-stretch-99, finding 1)."""
+        put = self.real_transcripts()
+        put(SID, assistant(self.now - timedelta(hours=1)), timedelta(hours=1))
+        put(NEW, assistant(self.now - timedelta(minutes=5)), timedelta(minutes=5))
+        self.st["cleared"] = {SID: {"to": NEW, "at": (self.now - timedelta(minutes=40)).isoformat()}}
+        self.assertIsNone(self.plan())
+        put(NEW, assistant(self.now - timedelta(minutes=20)), timedelta(minutes=20))    # NEW's run is over too
+        p = self.plan()
+        self.assertEqual((p["key"], p["session"]), (f"{self.key}-r1", SID))
+
+    def test_no_top_up_while_a_turn_runs(self):
+        """A turn still running (a long foreground tool call) blocks a top-up, though the transcript
+        has been quiet for longer than RUN_IDLE (review last-stretch-99, finding 2)."""
+        put = self.real_transcripts()
+        tool = [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "sleep 1"}}]
+        put(SID, assistant(self.now - timedelta(minutes=20), stop="tool_use", content=tool), timedelta(minutes=20))
+        self.assertIsNone(self.plan())
+        put(SID, assistant(self.now - timedelta(minutes=20)), timedelta(minutes=20))    # the turn ended
         self.assertIsNotNone(self.plan())
 
     def test_the_act_checks_the_fresh_usage(self):

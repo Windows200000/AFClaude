@@ -6,6 +6,7 @@ pacing lines (run_pace.md, run_chain.md); the fill-up and the inbox's held messa
 planned start instead of the session-window start."""
 import os
 import sys
+import tempfile
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -93,15 +94,18 @@ class WindowStart(unittest.TestCase):
 
     def setUp(self):
         testenv.clear_settings()                                         # run_start_factor 1.5 (default)
-        testenv.notes_project(os.path.dirname(os.path.abspath(ka.PROGRESS_FILE)))
+        self.tmp = tempfile.TemporaryDirectory()     # the notes project: never this checkout (it would be a
+        self.addCleanup(self.tmp.cleanup)            # project without prompt values for later test modules)
+        testenv.notes_project(self.tmp.name)
         self.fired = []
         self.usage = {"session": {"percent": 0.0, "resets_at": None}, "weekly": {"percent": 30.0}}
         self.active = None
         self.decision = {"go": True, "postpone": False, "recheck_at": None, "reason": "CONTINUE: test",
                          "text": "budget t", "headroom": 20.0}
         self.names = ("budget_eval", "fresh_usage", "handle_fire", "_fillup_rows", "_fillup_ratio", "run_active",
-                      "DEFER_FILE", "STATE_FILE")
+                      "DEFER_FILE", "STATE_FILE", "PROGRESS_FILE")
         self.old = {n: getattr(ka, n) for n in self.names}
+        ka.PROGRESS_FILE = os.path.join(self.tmp.name, "PROGRESS.md")
         ka.DEFER_FILE = runner_state.live_path("keepalive.deferred")    # the DB, as the inbox reads it
         ka.STATE_FILE = runner_state.live_path("keepalive")
         ka.save_deferred({})
