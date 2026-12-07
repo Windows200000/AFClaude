@@ -208,7 +208,8 @@ class LongLived(Base):
                 mock.patch.object(runner, "acquire_lock", return_value=lock), \
                 mock.patch.object(runner.Runner, "boot", side_effect=store.FenceActive("fenced")), \
                 mock.patch.object(runner.failstop, "fail") as fail, mock.patch.object(runner, "log"), \
-                mock.patch.object(store, "start_fence_watch"):
+                mock.patch.object(store, "start_fence_watch"), \
+                mock.patch.object(runner, "Watchdog"):      # a real one would end this whole test process after 300 s
             self.assertEqual(runner.serve(), store.EXIT_FENCED)
         fail.assert_not_called()
 
