@@ -1045,7 +1045,7 @@ START_DUE = schedule.CRON_STEP   # the cron runs --window-start every 30 min: a 
 
 def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None, threshold="auto",
                   lm_setting="auto", sched=None, current=None, session_pct=None, session_resets_at=None,
-                  P=None, max_nights=8, active=None, deferred=None, slot_next=None):
+                  P=None, max_nights=8, active=None, deferred=None, slot_next=None, topup_at=None):
     """When the next autonomous run will take place (pure): only what the runner will actually do
     (D-202). The runner checks the night gate only at each SESSION-WINDOW START inside the night
     window (schedule.py: 23:00 and 04:00 by default; nights of different lengths or without a
@@ -1068,6 +1068,10 @@ def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None
     = this slot already ran, the next slot starts then; False = the final slot already ran; None =
     the slot start is still due / unknown. A run ended at a limit is not continued at the reset
     (D-204), so in the last stretch "now" needs a due slot start (or `active`).
+    topup_at = a pending last-stretch top-up (keepalive.last_stretch_topup_at(), D-368): the first
+    time one could start after the slot's run stopped (a datetime, <= now = as soon as it has), None = none can
+    follow / unknown. It is shown as a last-stretch start (not "running", D-224), before the next
+    slot start.
     -> {at, kind, label, reason, predicted_end, threshold, last_stretch_at,
         expected: {at, kind, label, reason, predicted_end, last_stretch_at}}; kind in NEXT_RUN_LABELS."""
     P = {**DEFAULTS, **(P or {})}
@@ -1100,12 +1104,18 @@ def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None
         return both(res("now", now, f"a run is going{since}", predicted_end=cur.get("predicted_end")))
     if slot_next is False or isinstance(slot_next, datetime):
         # the current last-stretch slot already ran (D-204: no continue at a limit reset)
+        nxt = (f"next slot start {_bs(slot_next)}" if isinstance(slot_next, datetime) and slot_next > now
+               else f"first session-window start after the reset {_bs(after)}")
+        if isinstance(topup_at, datetime):    # D-368: the run stopped below the target, a top-up can follow
+            at = max(topup_at, now)
+            return both(res("last_stretch", at, f"this last-stretch slot's run is not going; a top-up start "
+                                                f"can follow from {_bs(at)} while the week is below the target "
+                                                f"(never after a limit, D-204); else {nxt}"))
         if isinstance(slot_next, datetime) and slot_next > now:
             return both(res("last_stretch", slot_next, f"this last-stretch slot already ran (no continue at a "
-                                                       f"limit reset, D-204); next slot start {_bs(slot_next)}"))
+                                                       f"limit reset, D-204); {nxt}"))
         return both(res("after_reset", after, f"the final last-stretch slot already ran (no continue at a "
-                                              f"limit reset, D-204); first session-window start after the "
-                                              f"reset {_bs(after)}"))
+                                              f"limit reset, D-204); {nxt}"))
     why = str(cur.get("reason") or "").split(";")[0].replace("HOLD: ", "")
 
     def go_now(what):
@@ -1189,7 +1199,8 @@ def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None
     return both(walk(_no_usage), walk(fc))
 
 
-def next_run(usage, now, decision=None, rows=None, fires=None, active=None, deferred=None, slot_next=None):
+def next_run(usage, now, decision=None, rows=None, fires=None, active=None, deferred=None, slot_next=None,
+             topup_at=None):
     """next_run_core() from a keepalive usage dict with the live ratio, forecast and settings
     (as decide()); decision = the decide()/budget_eval() dict for now (computed if None); active /
     deferred / slot_next = the runner's state (keepalive.run_active(), keepalive.pending_deferral(),
@@ -1206,7 +1217,7 @@ def next_run(usage, now, decision=None, rows=None, fires=None, active=None, defe
     d = next_run_core(w.get("percent"), w.get("resets_at"), now, ratio, fc, setting,
                       afclaude_config.last_mile_setting(), schedule.load(), decision,
                       s.get("percent"), s.get("resets_at"), P, active=active, deferred=deferred,
-                      slot_next=slot_next)
+                      slot_next=slot_next, topup_at=topup_at)
     d["forecast_source"] = fsrc
     return d
 
