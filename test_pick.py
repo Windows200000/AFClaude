@@ -30,7 +30,7 @@ SID_B = "bbbbbbbb-0000-4000-8000-000000000002"
 NOW = datetime(2026, 10, 29, 22, 0, tzinfo=UTC)
 HELD = f"{ka.RC_HELD} thread (pid [7])"
 RUNNING = ka.running_session   # the real one (Base patches it)
-TMUX_LINE_MAX = 15000     # under tmux's 16 KiB command message (send-keys -l types the whole line)
+TMUX_LINE_MAX = ka.TMUX_LINE_MAX     # under tmux's 16 KiB command message (send-keys -l types the whole line)
 
 
 class Args:
@@ -502,6 +502,63 @@ class Prompts(unittest.TestCase):
         first = ka.session_message("manager_first_start", project="x" * 64, path="/p", desc="d" * 100,
                                    progress="/p/PROGRESS.md", insert=pace, hooked=False, repo="/srv/another-project")
         self.assertLess(len(first.encode()), TMUX_LINE_MAX)
+
+
+class FirstStartRoom(Base):
+    """D-301/D-235: a project description that would not fit its first-start tmux line is refused where it
+    is set (actions project.add / project.edit), derived from the worst-case line (chain + last stretch)."""
+
+    def room(self, name="gamma"):
+        return ka.first_start_room(name, store.get_project(self.conn, name)["path"])      # its own connection
+
+    def line(self, name, desc):
+        path = store.get_project(self.conn, name)["path"]
+        return ka.first_start_message(name, path, desc, ka.worst_pace_text())
+
+    def test_the_room_is_what_the_worst_case_line_leaves(self):
+        room = self.room()
+        self.assertGreater(room, 100)                                   # the review measured about 175 bytes
+        self.assertEqual(len(self.line("gamma", "d" * room).encode()), TMUX_LINE_MAX)
+        self.assertEqual(len(self.line("gamma", "d" * (room + 1)).encode()), TMUX_LINE_MAX + 1)
+        real = ka.run_pace_text("", {}, NOW, {"weekly": {"percent": 90.0, "resets_at": NOW + timedelta(hours=3)}})
+        self.assertLessEqual(len(real), len(ka.worst_pace_text()))     # the worst case is not beaten by a real one
+
+    def test_too_long_description_is_refused_when_set(self):
+        room = self.room()
+        path = store.get_project(self.conn, "gamma")["path"]
+        actions.perform(self.conn, "project.edit", {"project": "gamma", "description": "d" * room},
+                        actor="owner", via="cli")
+        with self.assertRaisesRegex(ValueError, rf"at most {room} fit"):
+            actions.perform(self.conn, "project.edit", {"project": "gamma", "description": "d" * (room + 1)},
+                            actor="owner", via="cli")
+        with self.assertRaisesRegex(ValueError, "at most"):              # a multibyte text counts in bytes
+            actions.perform(self.conn, "project.edit", {"project": "gamma", "description": "\u00e4" * room},
+                            actor="owner", via="cli")
+        self.assertEqual(store.get_project(self.conn, "gamma")["description"], "d" * room)   # rolled back
+        with self.assertRaisesRegex(ValueError, "at most"):
+            actions.perform(self.conn, "project.add", {"name": "delta", "description": "d" * 5000, "path": path + "/d"},
+                            actor="owner", via="cli")
+        self.assertIsNone(store.get_project(self.conn, "delta"))
+        actions.perform(self.conn, "project.add", {"name": "delta", "description": "short", "path": path + "/d"},
+                        actor="owner", via="cli")
+
+    def test_only_a_relevant_edit_is_checked(self):
+        # a manager_session-only edit (create_task_manager's own) and a project without a path never check
+        self.conn.execute("UPDATE projects SET description=? WHERE name='gamma'", ("d" * 5000,))
+        self.conn.commit()
+        actions.perform(self.conn, "project.edit", {"project": "gamma", "manager_session": SID_A},
+                        actor="owner", via="cli")
+        actions.perform(self.conn, "project.add", {"name": "nopath", "description": "d" * 5000}, actor="owner", via="cli")
+
+    def test_the_launch_refuses_an_over_long_line_before_storing(self):
+        # a description stored by other means (an older row, an edited prompt) fails with a clear error, nothing written
+        self.conn.execute("UPDATE projects SET description=? WHERE name='gamma'", ("d" * 5000,))
+        self.conn.commit()
+        g = store.get_project(self.conn, "gamma")
+        proj = {"name": "gamma", "path": g["path"], "project_id": g["id"]}
+        with self.assertRaisesRegex(ValueError, "shorten the project's description"):
+            ka.create_task_manager(proj, arm=False, insert=ka.worst_pace_text())
+        self.assertFalse(store.get_project(self.conn, "gamma")["manager_session"])
 
 
 class Plumbing(Base):

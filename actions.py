@@ -1032,10 +1032,26 @@ def _project(conn: sqlite3.Connection, project: Any) -> store.Row:
     return store._project_row(conn, project)
 
 
+def _description_fits_first_start(conn: sqlite3.Connection, p: store.Row) -> None:
+    """D-301/D-235: the project's description goes into its first-start message, one tmux line
+    (keepalive.TMUX_LINE_MAX; its room is keepalive.first_start_room, worst case: chain + last stretch).
+    A longer one would fail only at the launch and pause automation, so it is refused where it is set
+    (the caller's transaction rolls back); nothing is truncated. No path or no description: nothing to check."""
+    import keepalive
+    desc = p["description"] or ""
+    if not (desc and p["path"]):
+        return
+    room: int = keepalive.first_start_room(p["name"], p["path"], conn)  # type: ignore[no-untyped-call]  # keepalive is not on the typed list
+    if len(desc.encode()) > room:
+        raise ValueError(f"the description of project {p['name']!r} is {len(desc.encode())} bytes: at most "
+                         f"{max(room, 0)} fit its first-start message (one tmux line); shorten it")
+
+
 @action("project.add", "project")
 def project_add(conn: sqlite3.Connection, ctx: Ctx, name: Any, description: Any = None, path: Any = None,
                 rank: Any = None) -> Result:
     p = store.add_project(conn, name, description, path, rank)
+    _description_fits_first_start(conn, p)
     return Result(p, p["id"], None, p)
 
 
@@ -1047,6 +1063,8 @@ def project_edit(conn: sqlite3.Connection, ctx: Ctx, project: Any, version: Any 
     before = _project(conn, project)
     _check_version(before, version, f"project {before['name']!r}")
     after = store.update_project(conn, before["id"], **fields)
+    if {"name", "description", "path"} & fields.keys():     # not a manager_session-only edit (the first start's own)
+        _description_fits_first_start(conn, after)
     return Result(after, after["id"], before, after)
 
 
