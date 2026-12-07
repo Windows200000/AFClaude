@@ -103,9 +103,10 @@ class ProjectVar:
 PROMPTS: dict[str, Prompt] = {
     "continue": Prompt(("progress", "reason"), used_by="keepalive start / slot; dispatcher stall continue"),
     "fillup": Prompt(("progress", "reason", "remaining", "reset"), used_by="keepalive fill-up run"),
-    "last_mile": Prompt(("progress", "reason"), used_by="keepalive last-stretch slot"),
+    "last_mile": Prompt(("last_stretch_target_pct", "progress", "reason"), used_by="keepalive last-stretch slot"),
     "run_pace": Prompt(("end", "last_hour"), used_by="keepalive.run_pace_text, inserted in every start"),
     "run_chain": Prompt(("next", "until"), used_by="keepalive.run_pace_text, a chained start"),
+    "run_last_stretch": Prompt(("stop_new", "target"), used_by="keepalive.run_pace_text, a start in the last stretch"),
     "session_end_save": Prompt(("session", "tasks", "why"), used_by="keepalive save prompt before the /clear (D-328)"),
     "session_end_save_retry": Prompt(("newest", "session", "tasks"),
                                      used_by="keepalive: the save prompt re-sent once after a reply without a hand-off"),
@@ -608,13 +609,16 @@ def override_diff(conn: sqlite3.Connection, name: str) -> str:
 
 def preview_system(project_path: Optional[str], given: Mapping[str, object], declared: set[str]) -> dict[str, Any]:
     """The system variables a preview (the CLI, the MCP tool) fills itself where `declared` has them:
-    the tool paths for the project's directory, the session_stop_pct setting; `given` overrides
+    the tool paths for the project's directory, the session_stop_pct and last_stretch_target_pct
+    settings; `given` overrides
     them, and anything else stays for the strict render."""
     import importlib
     config: Any = importlib.import_module("afclaude_config")
     auto: dict[str, Any] = dict(tool_vars(project_path))
     if "session_stop_pct" in declared:
         auto["session_stop_pct"] = f"{float(config.setting('session_stop_pct')):g}"
+    if "last_stretch_target_pct" in declared:
+        auto["last_stretch_target_pct"] = f"{config.last_stretch_target():g}"
     out = {k: v for k, v in auto.items() if k in declared}
     out.update(given)
     return out
@@ -855,7 +859,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             print()
             sys.stdout.write(bundle(a.kind, values, insert=a.insert, hooked=a.hooked, manager=a.manager,
                                     **preview_system(proj["path"] if proj and proj["path"] else None, dict(a.set),
-                                                   {"afclaude_dir", "tools", "session_stop_pct"})))
+                                                   {"afclaude_dir", "tools", "session_stop_pct",
+                                                    "last_stretch_target_pct"})))
         elif a.cmd == "override":
             _override_cli(a)
         elif a.cmd == "set-var":

@@ -59,8 +59,9 @@ dispersion per session window (limit_ratio.py); threshold_info() puts both, the 
 decisions are also logged (data/forecast_log.jsonl) and forecast_errors() scores them.
 
 Last stretch: the final min(ceil(sessions_left), 2) x 5 h before the reset, sessions_left =
-(100 - w) / (100 x ratio): budget 100 - w, session cap 100% (last_mile_hours "auto"; a number
-overrides it, 0 = off).
+(100 - w) / (100 x ratio): budget T - w with T = the week target (D-368: last_stretch_target_pct,
+default 99; it really aims for T and doesn't stop early), session cap 100% (last_mile_hours "auto";
+a number overrides it, 0 = off). A week at or above T: HOLD until the weekly reset.
 
 Yield: only activity in NON-AFClaude sessions and a weekly-% rise without local turns (another
 device) count as the user; the user's input to AFClaude sessions does not. A HOLD for the user
@@ -105,6 +106,7 @@ LAST_MILE_MAX_SESSIONS = 2
 DEFAULTS = {"idle_min": 60.0, "min_gap": 1.0, "session_cap": 85.0, "last_mile_yield": False}
 THRESHOLD_RANGE = (50.0, 99.0)
 LAST_MILE_SESSION_CAP = 100.0
+LAST_STRETCH_TARGET = 99.0       # the code default of last_stretch_target_pct (D-368; test_pacing checks it)
 DEFAULT_RATIO = 0.2
 RATIO_RANGE = (0.01, 1.0)
 MIN_FORECAST_HOURS = 72.0        # covered hours of user data before the forecast is trusted
@@ -862,8 +864,8 @@ def profile(rows=None, now=None, fires=None, runs=None):
 
 def decide_core(weekly_pct, resets_at, now, msu, P=None, session_pct=None, session_resets_at=None,
                 activity_known=True, ratio=DEFAULT_RATIO, lm_setting="auto", sched=None, threshold="auto",
-                forecast=None, design=None):
-    """Pure decision. forecast = a function (a, b) -> the user's forecast other weekly % in [a, b),
+                forecast=None, design=None, lm_target=LAST_STRETCH_TARGET):
+    """Pure decision. lm_target = the week target T of the last stretch (D-368). forecast = a function (a, b) -> the user's forecast other weekly % in [a, b),
     or None (no forecast: the straight line). design = the same for the owner's design chats
     (D-325: forecast_design, the cleaned measure), added to it (None: none added; design chats
     already used are in the weekly %, D-308). threshold =
@@ -898,12 +900,16 @@ def decide_core(weekly_pct, resets_at, now, msu, P=None, session_pct=None, sessi
     d["user_active"] = active
 
     if lm_h > 0 and now >= lm_start:
-        head = 100.0 - w
-        d.update(mode="last_mile", headroom=head, target=100.0, session_cap=LAST_MILE_SESSION_CAP)
+        T = float(lm_target)
+        head = max(T - w, 0.0)
+        d.update(mode="last_mile", headroom=head, target=T, session_cap=LAST_MILE_SESSION_CAP)
         base = (f"last stretch (final {lm_h:g} h before the weekly reset {_b(resets_at)}"
                 + (f" = min(ceil({sessions_left(w, ratio):.2f}), {LAST_MILE_MAX_SESSIONS}) session windows"
                    if lm_setting == "auto" else "")
-                + f"): week {w:.0f}% used, budget for this run +{head:.1f}% (up to 100%)")
+                + f"): week {w:.0f}% used, budget for this run +{head:.1f}% (up to the week target {T:g}%)")
+        if w >= T:      # D-368: the week is filled; nothing more before the reset
+            return dict(d, recheck_at=resets_at, reason=f"HOLD: week target reached ({w:.0f}% >= {T:g}%), "
+                                                        f"next check at the weekly reset {_b(resets_at)}; {base}")
         cap, check_user = LAST_MILE_SESSION_CAP, P["last_mile_yield"]
     else:
         # the night gate: a full session window, only if the week still ends <= the threshold
@@ -989,7 +995,7 @@ def decide(usage, now, params=None, rows=None, long_rows=None, msu=None, activit
     setting, tsrc = afclaude_config.reserve_threshold_setting()
     d = decide_core(w.get("percent"), resets_at, now, msu, P, s.get("percent"), s.get("resets_at"),
                     activity_known, ratio, afclaude_config.last_mile_setting(), schedule.load(),
-                    setting, fc, fd)
+                    setting, fc, fd, afclaude_config.last_stretch_target())
     if setting != "auto":
         d["threshold_source"] = tsrc
         d["reason"] = d["reason"].replace("(override)", f"({tsrc})")
@@ -1120,6 +1126,10 @@ def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None
             return go_now("last stretch")
         if cur.get("postpone") and cur.get("recheck_at"):
             return postponed(cur["recheck_at"])
+        if cur.get("target") is not None and w >= float(cur["target"]):     # D-368: the week is filled
+            return both(res("after_reset", after, f"week target {float(cur['target']):g}% reached ({w:.0f}%): "
+                                                  f"no run before the reset; first session-window start after "
+                                                  f"the reset {_bs(after)}"))
     elif s0 is not None:
         if cur.get("go") and now - s0 < START_DUE:
             return go_now(f"session-window start {_bs(s0)}, night gate passed")
@@ -1205,7 +1215,7 @@ def budget_text(d, weekly_pct=None):
     """The 'budget for this run' line of a continue message (the same number as the reason)."""
     if d.get("headroom") is None:
         return "budget unknown"
-    where = ("last stretch, up to 100%" if d.get("mode") == "last_mile" else
+    where = (f"last stretch, up to {d['target']:g}%" if d.get("mode") == "last_mile" else
              f"one session window, up to {d['target']:.1f}%")
     now_txt = f"now {float(weekly_pct):.0f}%, " if weekly_pct is not None else ""
     sw = f" ≈ {d['headroom'] / (100.0 * d['ratio']):.1f} session windows" if d.get("ratio") else ""

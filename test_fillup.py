@@ -89,6 +89,20 @@ class Decide(unittest.TestCase):
             self.assertEqual(decide(**kw)["status"], "skip", kw)
         self.assertEqual(decide(in_night=False, in_last_stretch=True)["status"], "fire")
 
+    def test_last_stretch_week_target(self):
+        """D-368: in the last stretch the fill-up's weekly cost must also fit below the week target."""
+        h = handled(**{"window-start-2026-10-08": {"at": FIRE_AT.isoformat(), "result": "continued-in-place",
+                                                   "reason": "budget for this run +70.0% (...)",
+                                                   "usage": {"weekly": {"percent": 40.0}}}})
+        kw = dict(handled=h, in_night=False, in_last_stretch=True, session_pct=80.0, weekly_pct=98.5)
+        d = decide(week_target=99.0, **kw)                    # cost 20 x 0.14 = 2.8 > 0.5 + slack
+        self.assertEqual(d["status"], "skip")
+        self.assertIn("week target 99%", d["reason"])
+        self.assertEqual(decide(week_target=None, **kw)["status"], "fire")
+        self.assertEqual(decide(week_target=99.0, **dict(kw, session_pct=95.0))["status"], "fire")   # 0.7 fits
+        self.assertEqual(decide(week_target=99.0, **dict(kw, in_last_stretch=False, in_night=True))["status"],
+                         "fire")                              # outside the last stretch: no target
+
     def test_next_start_skip_rule(self):
         # base: remaining 5%, rate 60 %/h -> fill-up duration (unscaled) 5 min.
         # a start strictly inside the window, well over 5 min before the reset: it would use

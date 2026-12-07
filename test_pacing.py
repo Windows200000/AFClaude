@@ -65,11 +65,38 @@ class LastStretch(unittest.TestCase):
             d = core(w, start, ratio=ratio)
             self.assertEqual(d["mode"], "last_mile", d["reason"])
             self.assertTrue(d["go"], d["reason"])
-            self.assertEqual(d["headroom"], 100.0 - w)
+            self.assertEqual(d["headroom"], pm.LAST_STRETCH_TARGET - w)    # D-368: up to the week target
+            self.assertEqual(d["target"], pm.LAST_STRETCH_TARGET)
             self.assertEqual(d["session_cap"], 100.0)
             self.assertEqual(d["last_mile_start"], start)
             before = core(w, start - timedelta(minutes=1), ratio=ratio)
             self.assertNotEqual(before["mode"], "last_mile")
+
+    def test_week_target(self):
+        """D-368: the last stretch fills the week to the target T (default 99), not 100; at or
+        above T it holds until the weekly reset; the budget line names T."""
+        now = R - timedelta(hours=3)
+        self.assertEqual(pm.LAST_STRETCH_TARGET, 99.0)
+        d = core(95, now)
+        self.assertEqual((d["go"], d["headroom"], d["target"]), (True, 4.0, 99.0))
+        self.assertIn("up to 99%", pm.budget_text(d, 95))
+        self.assertNotIn("100%", pm.budget_text(d, 95))
+        d = pm.decide_core(95, R, now, 600.0, None, None, None, True, 0.125, "auto", WIN, "auto", None,
+                           lm_target=97.0)
+        self.assertEqual((d["go"], d["headroom"], d["target"]), (True, 2.0, 97.0))
+        self.assertIn("up to 97%", pm.budget_text(d, 95))
+        for w in (99, 99.5):
+            d = core(w, now)
+            self.assertEqual((d["mode"], d["go"], d["postpone"], d["headroom"]), ("last_mile", False, False, 0.0))
+            self.assertEqual(d["recheck_at"], R)
+            self.assertIn("week target reached", d["reason"])
+        d = pm.decide_core(99, R, now, 600.0, None, None, None, True, 0.125, "auto", WIN, "auto", None,
+                           lm_target=100.0)
+        self.assertEqual((d["go"], d["headroom"]), (True, 1.0))
+        # the quickview's next run: the week is filled, no run before the reset
+        n = pm.next_run_core(99, R, now, 0.125, None, "auto", "auto", WIN, core(99, now))
+        self.assertEqual(n["kind"], "after_reset")
+        self.assertIn("week target 99% reached", n["reason"])
 
     def test_yield_and_holds(self):
         now = R - timedelta(hours=3)
@@ -219,7 +246,7 @@ class Gate(unittest.TestCase):
         self.assertGreater(w, 87.5 - 12.5 - rate * (R - t).total_seconds() / 3600 - 1e-6)
         d = core(w, R - timedelta(hours=4), fc=flat_fc(rate))
         self.assertEqual(d["mode"], "last_mile")
-        self.assertAlmostEqual(d["headroom"], 100.0 - w)
+        self.assertAlmostEqual(d["headroom"], pm.LAST_STRETCH_TARGET - w)
 
     def test_reset_inside_a_window(self):
         r = Z("2026-10-08T23:30:00Z")                                  # Fri 01:30 Berlin
@@ -1168,6 +1195,7 @@ class Params(unittest.TestCase):
         self.assertNotIn("forecast_margin", pm.DEFAULTS)            # retired: the threshold is the only spare
         self.assertEqual({k: actions.SETTINGS["pacing_" + k].default() for k in pm.DEFAULTS}, pm.DEFAULTS)
         self.assertEqual(pm.load_params(), (pm.DEFAULTS, "settings"))
+        self.assertEqual(actions.SETTINGS["last_stretch_target_pct"].default(), pm.LAST_STRETCH_TARGET)   # D-368
 
     def test_db_values_are_used(self):
         testenv.setcfg(pacing_idle_min=30, pacing_last_mile_yield=False, pacing_session_cap=70)

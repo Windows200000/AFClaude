@@ -510,7 +510,7 @@ class BudgetWiring(unittest.TestCase):
             self.assertTrue(fired[0][0]["uuid"].endswith("-s2"), fired[0][0]["uuid"])
             self.assertIn("last stretch", fired[0][1])
             self.assertTrue(fired[0][0]["owner_check"])                   # ... but not into the owner's typing
-            self.assertIn("+30.0 weekly %", fired[0][0]["budget"])
+            self.assertIn("+29.0 weekly %", fired[0][0]["budget"])            # D-368: up to the week target 99%
             ka.last_mile_pass(SID, self.R - timedelta(hours=6), st, None)      # same slot: no second fire
             self.assertEqual(len(fired), 1)
             self.samples(self.R - timedelta(hours=4), week=70)
@@ -927,9 +927,15 @@ class LastMile(unittest.TestCase):
         self.assertNotIn("last mile", ka.budget_decision(u, self.R - timedelta(hours=5, minutes=1))[1])
         # early in the week at 99%: HOLD without the last mile
         self.assertFalse(ka.budget_decision(usage(99, Z("2026-10-05T16:59:59Z")), Z("2026-10-01T18:00:00Z"))[0])
-        go, why = ka.budget_decision(u, self.R - timedelta(hours=4, minutes=59))
+        go, why = ka.budget_decision(usage(98, self.R), self.R - timedelta(hours=4, minutes=59))
         self.assertTrue(go, why)
         self.assertIn("last mile", why)
+        go, why = ka.budget_decision(u, self.R - timedelta(hours=4, minutes=59))   # D-368: at the week target
+        self.assertFalse(go, why)
+        self.assertIn("week target reached", why)
+        self.setcfg(last_stretch_target_pct=100)
+        self.assertTrue(ka.budget_decision(u, self.R - timedelta(hours=4, minutes=59))[0])
+        self.setcfg()
         self.assertFalse(ka.budget_decision(usage(100, self.R), self.R - timedelta(hours=1))[0])
         self.assertFalse(ka.budget_decision(None, self.R - timedelta(hours=1))[0])
         self.setcfg(last_mile_hours=0)
@@ -1018,14 +1024,23 @@ class LastMile(unittest.TestCase):
         self.assertAlmostEqual(ka.project_weekly(77 + extra, self.R, now), 90, places=1)
         self.assertEqual(ka.budget_headroom(usage(95, self.R), now)[0], 0.0)
         extra, text = ka.budget_headroom(usage(80, self.R), self.R - timedelta(hours=2))
-        self.assertEqual(extra, 20.0)
-        self.assertIn("last mile", text)
+        self.assertEqual(extra, 19.0)                          # D-368: up to the week target 99%
+        self.assertIn("99% (last mile", text)
+        self.setcfg(last_stretch_target_pct=95)
+        self.assertEqual(ka.budget_headroom(usage(80, self.R), self.R - timedelta(hours=2))[0], 15.0)
+        self.assertEqual(ka.budget_headroom(usage(97, self.R), self.R - timedelta(hours=2))[0], 0.0)
+        self.setcfg()
         self.assertIsNone(ka.budget_headroom(None, now)[0])
 
     def test_prompt_file(self):
         m = ka.session_message("last_mile", reason="r", progress=ka.PROGRESS_FILE)
         self.assertIn("Last mile", m)
+        self.assertIn("fill the week to 99% weekly usage", m)             # D-368: the setting's target
         self.assertNotIn("\n", m)
+        self.setcfg(last_stretch_target_pct=97)
+        self.assertIn("fill the week to 97% weekly usage",
+                      ka.session_message("last_mile", reason="r", progress=ka.PROGRESS_FILE))
+        self.setcfg()
 
 
 class Archived(unittest.TestCase):
