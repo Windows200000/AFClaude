@@ -79,6 +79,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -178,7 +179,7 @@ def project_prompt_values(repo=None):
         conn.close()
 
 
-def session_message(name, repo=None, manager=True, insert=None, hooked=False, conn=None, **fields):
+def session_message(name, repo=None, manager=True, insert=None, hooked=False, **fields):
     """One-line message for a session: name's own bundle (prompts.BUNDLES[name], P2 of the phase 4a
     plan) -- <name>.md, then insert (text that goes right after it, e.g. the hand-off after a
     compaction), then the standing-rule tail.
@@ -189,19 +190,12 @@ def session_message(name, repo=None, manager=True, insert=None, hooked=False, co
     `repo`, default this checkout's: project_prompt_values; its commands are typed from `repo`,
     prompts.tool_vars) + afk_rules.md; manager=False leaves out all but guard_respect.md (the
     user's own sessions get a neutral message). One line because tmux send-keys would submit at
-    the first newline (every bundle `name` names here is `flat`). conn: the caller's open database
-    (the prompts, the project's values and the stop setting are read through it).
-    """
-    if manager and not hooked:
-        values = project_prompt_values(repo) if conn is None else prompts.project_values_at(conn, repo)
-    else:
-        values = None
+    the first newline (every bundle `name` names here is `flat`)."""
+    values = project_prompt_values(repo) if manager and not hooked else None
     if name == "last_mile":      # D-368: the week target the slot fills to (a DB failure raises: no thinner text)
         fields.setdefault("last_stretch_target_pct", f"{afclaude_config.last_stretch_target():g}")
-    system = dict(session_stop_pct=session_stop_pct(conn), **prompts.tool_vars(repo), **fields)
-    if conn is not None:
-        return prompts.bundle_in(conn, name, values, system, insert=insert, hooked=hooked, manager=manager)
-    return prompts.bundle(name, values, insert=insert, hooked=hooked, manager=manager, **system)
+    return prompts.bundle(name, values, insert=insert, hooked=hooked, manager=manager,
+                          session_stop_pct=session_stop_pct(), **prompts.tool_vars(repo), **fields)
 
 
 # The standing rules the repo's SessionStart hook injects (.claude/settings.json, D-225), in two
@@ -272,15 +266,10 @@ def print_session_rules(part):
         print(json.dumps(out))
 
 
-def session_stop_pct(conn=None):
-    """The task-manager's clean session stop (the session_stop_pct setting, D-014), e.g. "95"; read
-    through `conn` when the caller has its own database open (inside a write transaction a second
-    connection would block)."""
+def session_stop_pct():
+    """The task-manager's clean session stop (the session_stop_pct setting, D-014), e.g. "95"."""
     try:
-        import actions
-        value = afclaude_config.setting('session_stop_pct') if conn is None \
-            else actions.effective_setting(conn, 'session_stop_pct')[0]
-        return f"{float(value):g}"
+        return f"{float(afclaude_config.setting('session_stop_pct')):g}"
     except Exception:   # noqa: BLE001 - a message must still go out
         return "95"
 
@@ -2189,19 +2178,6 @@ def run_pace_text(sid, stall, now, u):
     return text
 
 
-def worst_pace_text(conn=None):
-    """run_pace_text at its longest (every part: the pace, the chain, the last stretch; the widest time
-    zone name), for the room a first start's project description gets (first_start_room). conn: the
-    caller's open database (the prompts and the target are read through it)."""
-    import actions
-    t = datetime(2026, 7, 1, 12, 0, tzinfo=UTC)       # Berlin summer time: "CEST", the widest
-    target = float(afclaude_config.last_stretch_target() if conn is None
-                   else actions.effective_setting(conn, "last_stretch_target_pct")[0])
-    return " ".join([prompts.text("run_pace", conn).format(end=_hm(t), last_hour=_hm(t)),
-                     prompts.text("run_chain", conn).format(next=_hm(t), until=_hm(t)),
-                     prompts.text("run_last_stretch", conn).format(target=f"{target:g}", stop_new=f"{target - 1:g}")])
-
-
 # ---------------------------------------------------------------- window-start ping (D-277)
 # D-277 (owner): "The ping can just be a separate session with no context. But check that that
 # little usage actually starts window." A session-window start whose run begins later (planned late,
@@ -2933,25 +2909,23 @@ def _fillup_logged(key, sid, reason, st):
 TMUX_LINE_MAX = 15000
 
 
-def first_start_message(name, path, desc, insert, conn=None):
+def first_start_message(name, path, desc, insert):
     """The message of a project's first start (create_task_manager): manager_first_start.md with the
     project's description (D-301), `insert` after it, and the standing rules (the pointer in this checkout,
-    else inline with the project's own values). conn: see session_message."""
+    else inline with the project's own values). A description that would put the line over TMUX_LINE_MAX
+    is not inlined (D-374): the line says it is too long and names the command that prints it in full
+    (first_start_desc_ref.md); nothing is cut (D-235)."""
     own = rules_hooked(path)
-    return session_message("manager_first_start", project=name, desc=desc, path=path,
-                           progress=PROGRESS_FILE if own else os.path.join(path, "PROGRESS.md"),
-                           insert=insert, hooked=own, repo=path, conn=conn)
 
-
-def first_start_room(name, path, conn=None):
-    """How many bytes a description of the project may have so its first start still fits one tmux line
-    (TMUX_LINE_MAX) in the worst case: the longest pace text (worst_pace_text: chain and last stretch), the
-    project's real name, path and rules. May be <= 0: even an empty description doesn't fit. The prompts
-    are editable, so create_task_manager checks the real line again at the launch. conn: the caller's
-    open database, for a caller inside a write transaction (actions)."""
-    probe = "x"       # the line's one separating space is there only when there is a description
-    return TMUX_LINE_MAX - len(first_start_message(name, path, probe, worst_pace_text(conn), conn).encode()) \
-        + len(probe)
+    def build(text):
+        return session_message("manager_first_start", project=name, desc=text, path=path,
+                               progress=PROGRESS_FILE if own else os.path.join(path, "PROGRESS.md"),
+                               insert=insert, hooked=own, repo=path)
+    msg = build(desc)
+    if len(msg.encode()) <= TMUX_LINE_MAX:
+        return msg
+    command = f"python3 {prompts.tool_vars(path)['afclaude_dir']}/tasks.py project show {shlex.quote(name)}"
+    return build(load_prompt("first_start_desc_ref").format(command=command, size=len(desc.encode())))
 
 
 def create_task_manager(project, arm=True, insert=None, actor=None):
@@ -2988,8 +2962,8 @@ def create_task_manager(project, arm=True, insert=None, actor=None):
         msg = first_start_message(project["name"], path, row.get("description") or "", insert)
         if len(msg.encode()) > TMUX_LINE_MAX:       # before anything is stored: tmux would refuse the line
             raise ValueError(f"the first-start message of project {project['name']!r} is {len(msg.encode())} bytes, "
-                             f"over the {TMUX_LINE_MAX} tmux can type in one line: shorten the project's "
-                             f"description (room for it: {first_start_room(project['name'], path)} bytes)")
+                             f"over the {TMUX_LINE_MAX} tmux can type in one line even with the description "
+                             "passed by reference (D-374): the prompts or the project's values are too long")
         out = {"session": sid, "tmux": tmux, "message": msg}
         if not arm:
             return out

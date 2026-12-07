@@ -123,6 +123,8 @@ PROMPTS: dict[str, Prompt] = {
     "project_start": Prompt(("desc", "slug", "title"), used_by="unused since keepalive --work-on was retired (3b S5); S6 removes it"),
     "manager_first_start": Prompt(("desc", "path", "progress", "project"),
                                   used_by="keepalive.create_task_manager: a project's first start (3b S4, D-281)"),
+    "first_start_desc_ref": Prompt(("command", "size"),
+                                   used_by="keepalive.first_start_message: a first start whose project description does not fit the line (D-374)"),
     "run_project": Prompt(("project",), used_by="keepalive start / slot / fill-up: the project's name (D-301)"),
     "continue_foreign": Prompt(("context", "reason"), used_by="dispatcher: the user's own stalled session"),
     "task_start": Prompt(("description", "id", "project", "qa", "title"), used_by="unused since D-205"),

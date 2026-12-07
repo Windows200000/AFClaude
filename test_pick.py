@@ -504,61 +504,70 @@ class Prompts(unittest.TestCase):
         self.assertLess(len(first.encode()), TMUX_LINE_MAX)
 
 
-class FirstStartRoom(Base):
-    """D-301/D-235: a project description that would not fit its first-start tmux line is refused where it
-    is set (actions project.add / project.edit), derived from the worst-case line (chain + last stretch)."""
+class FirstStartDescription(Base):
+    """D-374: a project description is saved whatever its length; the first start inlines it when the line
+    fits and otherwise says it is too long and names the command that prints it in full (D-235: no cut)."""
 
-    def room(self, name="gamma"):
-        return ka.first_start_room(name, store.get_project(self.conn, name)["path"])      # its own connection
+    def msg(self, desc, name="gamma", insert=None, path=None):
+        path = path or store.get_project(self.conn, name)["path"]
+        return ka.first_start_message(name, path, desc, ka.run_pace_text("", {}, NOW, None) if insert is None else insert)
 
-    def line(self, name, desc):
-        path = store.get_project(self.conn, name)["path"]
-        return ka.first_start_message(name, path, desc, ka.worst_pace_text())
+    def worst_pace(self):
+        return " ".join([ka.load_prompt("run_pace").format(end="00:00 CEST", last_hour="00:00 CEST"),
+                         ka.load_prompt("run_chain").format(next="00:00 CEST", until="00:00 CEST"),
+                         ka.load_prompt("run_last_stretch").format(target="99", stop_new="98")])
 
-    def test_the_room_is_what_the_worst_case_line_leaves(self):
-        room = self.room()
-        self.assertGreater(room, 100)                                   # the review measured about 175 bytes
-        self.assertEqual(len(self.line("gamma", "d" * room).encode()), TMUX_LINE_MAX)
-        self.assertEqual(len(self.line("gamma", "d" * (room + 1)).encode()), TMUX_LINE_MAX + 1)
-        real = ka.run_pace_text("", {}, NOW, {"weekly": {"percent": 90.0, "resets_at": NOW + timedelta(hours=3)}})
-        self.assertLessEqual(len(real), len(ka.worst_pace_text()))     # the worst case is not beaten by a real one
-
-    def test_too_long_description_is_refused_when_set(self):
-        room = self.room()
-        path = store.get_project(self.conn, "gamma")["path"]
-        actions.perform(self.conn, "project.edit", {"project": "gamma", "description": "d" * room},
+    def test_a_long_description_is_saved(self):
+        actions.perform(self.conn, "project.edit", {"project": "gamma", "description": "d" * 5000},
                         actor="owner", via="cli")
-        with self.assertRaisesRegex(ValueError, rf"at most {room} fit"):
-            actions.perform(self.conn, "project.edit", {"project": "gamma", "description": "d" * (room + 1)},
-                            actor="owner", via="cli")
-        with self.assertRaisesRegex(ValueError, "at most"):              # a multibyte text counts in bytes
-            actions.perform(self.conn, "project.edit", {"project": "gamma", "description": "\u00e4" * room},
-                            actor="owner", via="cli")
-        self.assertEqual(store.get_project(self.conn, "gamma")["description"], "d" * room)   # rolled back
-        with self.assertRaisesRegex(ValueError, "at most"):
-            actions.perform(self.conn, "project.add", {"name": "delta", "description": "d" * 5000, "path": path + "/d"},
-                            actor="owner", via="cli")
-        self.assertIsNone(store.get_project(self.conn, "delta"))
-        actions.perform(self.conn, "project.add", {"name": "delta", "description": "short", "path": path + "/d"},
+        self.assertEqual(len(store.get_project(self.conn, "gamma")["description"]), 5000)
+        actions.perform(self.conn, "project.add", {"name": "delta", "description": "d" * 5000,
+                                                   "path": store.get_project(self.conn, "gamma")["path"] + "/d"},
                         actor="owner", via="cli")
 
-    def test_only_a_relevant_edit_is_checked(self):
-        # a manager_session-only edit (create_task_manager's own) and a project without a path never check
-        self.conn.execute("UPDATE projects SET description=? WHERE name='gamma'", ("d" * 5000,))
-        self.conn.commit()
-        actions.perform(self.conn, "project.edit", {"project": "gamma", "manager_session": SID_A},
-                        actor="owner", via="cli")
-        actions.perform(self.conn, "project.add", {"name": "nopath", "description": "d" * 5000}, actor="owner", via="cli")
+    def test_a_short_description_is_inlined(self):
+        m = self.msg("Build the thing, then ship it.", insert=self.worst_pace())
+        self.assertIn("Build the thing, then ship it.", m)
+        self.assertNotIn("project show", m)
 
-    def test_the_launch_refuses_an_over_long_line_before_storing(self):
-        # a description stored by other means (an older row, an edited prompt) fails with a clear error, nothing written
-        self.conn.execute("UPDATE projects SET description=? WHERE name='gamma'", ("d" * 5000,))
-        self.conn.commit()
+    def test_a_long_description_goes_by_reference(self):
+        desc = "goal " * 1000
+        m = self.msg(desc, insert=self.worst_pace())
+        self.assertLess(len(m.encode()), TMUX_LINE_MAX)
+        self.assertNotIn(desc[:200], m)
+        self.assertIn("too long for this line (5000 bytes)", m)
+        self.assertIn(f"python3 {ka.host.repo_dir()}/tasks.py project show gamma", m)
+        # a description just over the line is referenced, one just under is inlined whole
+        base = len(self.msg("", insert=self.worst_pace()).encode())
+        room = TMUX_LINE_MAX - base
+        fits = "d" * (room - 1)
+        self.assertIn(fits, self.msg(fits, insert=self.worst_pace()))
+        self.assertIn("project show", self.msg("d" * (room + 1), insert=self.worst_pace()))
+
+    def test_the_reference_fits_the_worst_case(self):
+        # bytes, not characters; the worst pace text, a 40-character name, an install directory of a usual length
+        with mock.patch.object(ka.host, "repo_dir", lambda: "/srv/afclaude"):
+            m = self.msg("é" * 8000, name="x" * 40, insert=self.worst_pace(), path="/srv/another-project")
+        self.assertIn("16000 bytes", m)
+        self.assertLessEqual(len(m.encode()), TMUX_LINE_MAX)
+
+    def test_the_launch_refuses_a_line_that_is_over_even_by_reference(self):
         g = store.get_project(self.conn, "gamma")
         proj = {"name": "gamma", "path": g["path"], "project_id": g["id"]}
-        with self.assertRaisesRegex(ValueError, "shorten the project's description"):
-            ka.create_task_manager(proj, arm=False, insert=ka.worst_pace_text())
+        with self.assertRaisesRegex(ValueError, "even with the description passed by reference"):
+            ka.create_task_manager(proj, arm=False, insert="p" * TMUX_LINE_MAX)
         self.assertFalse(store.get_project(self.conn, "gamma")["manager_session"])
+
+    def test_the_cli_prints_the_description_in_full(self):
+        import io
+        from contextlib import redirect_stdout
+        import tasks
+        store.update_project(self.conn, "gamma", description="d" * 5000)
+        self.conn.commit()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            tasks.run_project(self.conn, tasks.parser().parse_args(["project", "show", "gamma"]))
+        self.assertIn("d" * 5000, out.getvalue())
 
 
 class Plumbing(Base):
