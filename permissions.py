@@ -579,6 +579,7 @@ MATRIX: dict[str, Perm] = {
     "inbox.dismiss": Perm(scope="inbox_message", human="editor"),
     "notice.post": _proj("notice"),
     "notice.dismiss": Perm(scope="notice", human="editor"),
+    "notice.post_once": INTERNAL,      # a runner's notice, once per source (D-382)
     # --- the task-manager's review of agents' proposals (§3.7; owners, managers and editors from 7a, D-190)
     "run.open": INTERNAL,
     "run.close": INTERNAL,

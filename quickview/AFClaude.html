@@ -715,7 +715,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   var qDraft = {};     // typed answers / notes by field key, kept over a repaint (a poll must not eat them)
   var cardOpen = {};   // D-324: the owner's open / closed choice for a card in the message area, kept over a repaint
   function noticeItem(n) {
-    var src = (n.source ? "review" : "notice") + (n.project ? " · " + esc(n.project) : "") + " · " +
+    var src = (n.source && n.source.indexOf("/review:") >= 0 ? "review" : "notice") + (n.project ? " · " + esc(n.project) : "") + " · " +
       esc(n.updated_berlin || n.posted_berlin);
     return '<div class="item ntc"><div class="src">' + src + "</div><strong>" + esc(n.title) + "</strong>" + md(n.text) +
       '<div class="thr-end"><span class="t"></span><button type="button" data-notice="' + n.id + '">Dismiss</button></div></div>';

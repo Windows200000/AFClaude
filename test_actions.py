@@ -1231,6 +1231,7 @@ class EveryAction(Base):
             ("inbox.retry", {"message_id": 3}),
             ("notice.post", {"title": "t", "text": "x", "project": "P"}),
             ("notice.dismiss", {"notice_id": 1}),
+            ("notice.post_once", {"title": "t", "text": "x", "source": "test:once"}),
             ("decision.import", {"path": src.name}),
             ("decision.keywords", {"decision": "D-001", "op": "add", "keywords": ["k2"]}),
             ("decision.add", {"title": "Native", "topics": ["t"], "words": "w", "author": "owner"}),

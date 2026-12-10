@@ -83,10 +83,14 @@ PROJECTS = os.path.expanduser("~/.claude/projects")
 HAIKU_EVERY = timedelta(minutes=55)
 CALLS_SEEN = 200                     # pings / token-refresh requests already consumed, kept in the state
 RECENT_MSGS = 300                    # message ids kept in the state for the cost of streamed repeats (usage split §3.2)
-# What a split that is not complete does (an unpriced model, an entry that can't be costed, unreadable call state):
-# the row is stored either way; True = the error is raised after it (alert + pause, D-235), False = a WARNING
-# line in the log only. The one switch for that choice.
+# What a split that is not complete does (an entry that can't be costed, unreadable call state): the row is
+# stored either way; True = the error is raised after it (alert + pause, D-235), False = a WARNING line in the
+# log only. The one switch for that choice. A model without a price is not under it: it only warns (D-382,
+# warn_unpriced: a log line and one owner notice per model; no alert, no pause).
 SPLIT_FAILURES_PAUSE = True
+UNPRICED_SUBJECT = "usage split: a model has no price"
+UNPRICED_SOURCE = "sampler:unpriced-model:"   # + the model: the notice's dedupe key (one notice per model, D-382)
+SAMPLER_ACTOR = "runner:sampler"
 DRIVER_KEEP = timedelta(hours=24)    # per-session driver changes kept in the state (usage split §3.1)
 RECENT = timedelta(hours=6)          # sessions shown to Haiku
 # the last marker: the cwd of the bridge's one-shot `claude -p` calls (host.headless_cwd, which
@@ -523,17 +527,62 @@ def split_field(st, tally, cost_model):
 
 
 def split_failures(split):
-    """[(subject, detail)] for a split that is not complete: models without a price (each with its raw
-    tokens kept in the row), entries and states that could not be costed or read. Raised after the row
-    (D-235) when SPLIT_FAILURES_PAUSE, else only logged by the caller."""
-    out = []
-    if split["unpriced"]:
-        what = "; ".join(f"{m}: {sum(c['requests'] for c in cats.values())} request(s)" for m, cats in sorted(split["unpriced"].items()))
-        out.append(("usage split: a model has no price", f"{what}. Add it to compact_timing.PRICES; the sample row keeps the raw "
-                    "tokens in split.unpriced, so the split can be recomputed."))
-    for reason in split["problems"]:
-        out.append(("usage split: the split of a sample is incomplete", reason))
-    return out
+    """[(subject, detail)] for a split that is not complete for a reason other than a model without a price:
+    entries and states that could not be costed or read. Raised after the row (D-235) when
+    SPLIT_FAILURES_PAUSE, else only logged by the caller. An unpriced model is warn_unpriced's (D-382)."""
+    return [("usage split: the split of a sample is incomplete", reason) for reason in split["problems"]]
+
+
+def unpriced_models(split):
+    """{model: requests} of the split's models without a price (their raw tokens are kept in split.unpriced)."""
+    return {m: sum(c["requests"] for c in cats.values()) for m, cats in sorted(split["unpriced"].items())}
+
+
+def unpriced_notice(model):
+    """(title, text) of the owner's notice about a Claude model without a price (D-382; plain words with what
+    happened, what it means and what they can do, D-345/D-347). The model is named only when its name reads
+    as plain words (actions.notice_unreadable)."""
+    import actions
+    named = f"a Claude model AFClaude has no price for yet ({model})" if not actions.notice_unreadable("", model) \
+        else "a Claude model AFClaude has no price for yet"
+    return ("A new Claude model is not in AFClaude's price list yet",
+            f"Your Claude usage now includes {named}. AFClaude keeps working as usual; nothing was paused.\n"
+            "What it means: AFClaude splits your usage into its own work and yours. Until this model has a price, "
+            "its usage is left out of that split, so the split reads too low. The raw numbers are kept, so the "
+            "split can be worked out again once the price is there.\n"
+            "What you can do: ask the task-manager to add the price for this model. This notice comes once per "
+            "new model.")
+
+
+def warn_unpriced(split):
+    """D-382: a model without a price only warns, the sample and AFClaude go on: a WARNING line every sample and,
+    once per model, a notice for the owner on the dashboard (notice.post_once; its source is the dedupe key, so
+    a model noticed before, shown or dismissed, is not posted again). No alert, no pause.
+    -> [(subject, detail)] when the notice could not be posted (an error like any other, D-235)."""
+    models = unpriced_models(split)
+    if not models:
+        return []
+    what = "; ".join(f"{m}: {n} request(s)" for m, n in models.items())
+    log(f"WARNING: {UNPRICED_SUBJECT}: {what}. Add it to compact_timing.PRICES; the sample row keeps the raw "
+        "tokens in split.unpriced, so the split can be recomputed (D-382: a warning, nothing paused)")
+    import actions
+    import store
+    try:
+        conn = store.connect()
+        try:
+            for m in models:
+                title, text = unpriced_notice(m)
+                got = actions.perform(conn, "notice.post_once",
+                                      {"title": title, "text": text, "source": UNPRICED_SOURCE + m[:200]},
+                                      actor=SAMPLER_ACTOR, via="runner")
+                if got["posted"]:
+                    log(f"usage split: owner notice #{got['notice']['id']} posted for the unpriced model {m}")
+        finally:
+            conn.close()
+    except Exception as e:   # noqa: BLE001 - an error after the row (D-235), not swallowed
+        return [("usage split: the notice about a model without a price could not be posted",
+                 f"{type(e).__name__}: {e}")]
+    return []
 
 
 def agents_snapshot():
@@ -897,6 +946,7 @@ def sample(args, t):
             errors.append((subject, detail))
         else:
             log(f"WARNING: {subject}: {detail}")
+    errors += warn_unpriced(split) if split else []                    # D-382: a new model only warns
     try:
         why = track_cycle(usage, t, args.tag)
         if why:
