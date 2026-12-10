@@ -249,6 +249,57 @@ class WindowPing(unittest.TestCase):
         self.assertFalse(rec["on_schedule"])
         self.assertEqual(self.alerts, [])
 
+    # ---- usage split S3: the ping's usage is kept for the sampler (docs/usage_split_plan.md §3.2)
+
+    USAGE_JSON = ('{"type": "result", "is_error": false, "result": "OK", "total_cost_usd": 0.0004, '
+                  '"usage": {"input_tokens": 2, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 4000, '
+                  '"output_tokens": 5}, "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.0004}}}')
+
+    def test_the_ping_keeps_its_usage_and_the_sampler_reads_it_back(self):
+        self.reply = subprocess.CompletedProcess([], 0, self.USAGE_JSON, "")
+        self.after = NIGHT + FIVE
+        self.start()
+        rec = self.pings()[schedule.start_key(NIGHT)]
+        self.assertEqual(rec["call"]["model"], "claude-haiku-5-5")
+        self.assertEqual(rec["call"]["usage"], {"input": 2, "write": 100, "write_5m": 0, "read": 4000, "output": 5})
+        got = ka.auto_calls_between(self.ping_at - timedelta(minutes=1), self.ping_at + timedelta(minutes=1))
+        self.assertEqual(got, [rec["call"]])
+        self.assertEqual(ka.auto_calls_between(self.ping_at, self.ping_at + timedelta(minutes=1)), [])   # (since, until]
+        self.assertEqual(ka.auto_calls_between(self.ping_at - timedelta(hours=1), self.ping_at - timedelta(minutes=1)), [])
+
+    def test_a_ping_without_usage_is_listed_as_unlogged(self):
+        self.after = NIGHT + FIVE
+        self.start()                                                     # OK_JSON carries no usage
+        got = ka.auto_calls_between(self.ping_at - timedelta(minutes=1), self.ping_at + timedelta(minutes=1))
+        self.assertEqual([(c["kind"], c.get("unlogged")) for c in got], [("window_ping", True)])
+        self.reply = subprocess.TimeoutExpired(["claude"], ka.WINDOW_PING_TIMEOUT)   # a timeout: no record, still listed
+        self.ping_at = S2 + timedelta(seconds=30)
+        self.start(at=S2 + timedelta(seconds=5))
+        got = ka.auto_calls_between(S2, S2 + timedelta(minutes=1))
+        self.assertEqual([(c["kind"], c.get("unlogged")) for c in got], [("window_ping", True)])
+
+
+class PokeUsage(unittest.TestCase):
+    """The token-refresh request's usage (keepalive.poke_auth -> record_poke) for the sampler's split."""
+
+    def test_poke_records_usage_or_unlogged(self):
+        from unittest import mock
+        testenv.clear_settings()
+        now = datetime(2026, 11, 5, 3, 0, tzinfo=timezone.utc)
+        usage = ('{"is_error": false, "result": "OK", "usage": {"input_tokens": 1, "cache_creation_input_tokens": 0, '
+                 '"cache_read_input_tokens": 3000, "output_tokens": 4}, "modelUsage": {"claude-haiku-5-5": {}}}')
+        st = ka._load_usage_state()
+        st.pop("poke_at", None)
+        ka._save_usage_state(st)
+        with mock.patch.object(ka.host, "run_on_host", return_value=subprocess.CompletedProcess([], 0, usage, "")):
+            ka.poke_auth(now=now)
+        with mock.patch.object(ka.host, "run_on_host", side_effect=subprocess.TimeoutExpired(["claude"], 180)):
+            ka.poke_auth(now=now + timedelta(hours=1))
+        got = ka.auto_calls_between(now - timedelta(minutes=1), now + timedelta(hours=2))
+        self.assertEqual([c["kind"] for c in got], ["token_refresh", "token_refresh"])
+        self.assertEqual(got[0]["usage"], {"input": 1, "write": 0, "write_5m": 0, "read": 3000, "output": 4})
+        self.assertTrue(got[1]["unlogged"])
+
 
 if __name__ == "__main__":
     unittest.main()

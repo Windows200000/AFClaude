@@ -67,7 +67,8 @@ import runner_state  # noqa: E402  (phase 2d: the sampler state and log lines to
 import failstop  # noqa: E402  (D-234/D-235: every failure is an error the owner sees)
 import claude_auth  # noqa: E402  (D-320: an expired Claude login is told apart)
 import prompts as prompt_registry  # noqa: E402  (phase 4a; "prompts" is a local name here)
-import usage_split  # noqa: E402  (goal 12: who drove a turn, the typed-message matcher)
+import usage_split  # noqa: E402  (goal 12: who drove a turn, the typed-message matcher, the per-request costs)
+import compact_timing  # noqa: E402  (the stored cost model: usage split S3)
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -307,10 +308,13 @@ def driver_at(meta, ts):
     return driver, source
 
 
-def scan(st, baseline, problems=None):
+def scan(st, baseline, problems=None, tally=None, cost_model=None):
     """Read only bytes appended since the last run. Main transcripts first, so a session's driver
     (track_driver) is current before its subagents' requests are read. `problems`: where the driver
-    tracking's errors go (the caller reports them after the row; None = a throwaway list)."""
+    tracking's errors go (the caller reports them after the row; None = a throwaway list). `tally`
+    (usage_split.SplitTally) with `cost_model`: every request's modeled session-% by session and driver
+    is added to it (usage split S3, §3.2; None = not costed); a request whose model has no price raises
+    (usage_split.UnpricedModel): the run is aborted before anything is saved, so the bytes are read again."""
     problems = [] if problems is None else problems
     offsets = st.setdefault("offsets", {})
     sessions = st.setdefault("sessions", {})   # uuid -> {title, cwd, last_activity, own, driver...}
@@ -318,12 +322,12 @@ def scan(st, baseline, problems=None):
     seen_ids = set()
     typed = _Typed()
     try:
-        return _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed)
+        return _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally, cost_model)
     finally:
         typed.close()
 
 
-def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed):
+def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally=None, cost_model=None):
     now = now_utc()
     sizes = txsource.scan_listing(PROJECTS, False) if txsource.bridge_on() else None
     paths = list(sizes) if sizes is not None else glob.glob(os.path.join(PROJECTS, "**", "*.jsonl"), recursive=True)
@@ -390,6 +394,14 @@ def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed):
                 merge_tok(a["tokens"], model, u)
                 merge_tok(meta.setdefault("pending", {}), model, u)
                 merge_tok(meta.setdefault("tokens_since_haiku", {}), model, u)
+                if tally is not None:
+                    costed = usage_split.entry_cost(cost_model, e)
+                    if costed is not None:
+                        try:    # the driver at the request's time (a subagent takes its parent session's)
+                            driver, source = driver_at(meta, costed[0])
+                        except usage_split.SplitError:     # unknown (no prompt seen yet, or a classification
+                            driver, source = None, None    # error, already reported): shown as unattributed
+                        tally.add(sid, driver, source, costed[1])
             elif t == "user" and not is_sub and not e.get("isMeta") and not e.get("toolUseResult"):
                 c = m.get("content")
                 txt = text_of(c)
@@ -446,6 +458,21 @@ def summarize(agg, sessions):
 
 
 # ------------------------------------------------------------------ agents
+
+def split_field(st, tally, cost_model, until):
+    """The sample row's `split` field (usage_split.split_row; docs/usage_split_plan.md §3.2): this
+    interval's requests by category, plus AFClaude's calls without a transcript since the last sample (the
+    Haiku calls the sampler made after it, st["calls"]; the window-start pings and token-refresh requests
+    up to `until`, ka.auto_calls_between): their cost goes to `run`, one that logged no usage is listed
+    as unlogged. A failure (an unpriced model, a state that can't be read) raises: the run is aborted."""
+    since = _ts(st.get("calls_until"))
+    calls = list(st.get("calls") or []) + (ka.auto_calls_between(since, until) if since else [])
+    for rec in calls:
+        tally.add_call(cost_model, rec)
+    sessions = st["sessions"]
+    return usage_split.split_row(tally, lambda sid: bool(sessions.get(sid, {}).get("own")),
+                                 usage_split.cost_model_id(cost_model))
+
 
 def agents_snapshot():
     """Counts of `claude agents` rows by kind:status. A failure raises failstop.Failed."""
@@ -571,6 +598,7 @@ def haiku_judgement(st, t):
                 if limit:   # refused at the usage limit (as the triage reads it): nothing to judge now, no error
                     row["skipped"] = f"usage limit: {limit.strip()[:200]}"
                 else:       # (any other failed call keeps its old shape: a raw row, no error)
+                    st.setdefault("calls", []).append(usage_split.call_record("haiku", now_utc(), out))   # S3: its cost goes to the next sample's split (run)
                     row["cost_usd"] = out.get("total_cost_usd")
                     row["usage"] = out.get("usage")
                     m = re.search(r"\{.*\}", res, re.S)
@@ -579,6 +607,8 @@ def haiku_judgement(st, t):
                         row["raw"] = res[:500]
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, ValueError) as e:
             row["error"] = f"{type(e).__name__}: {e}"[:300]     # kept in the row; main raises it
+            if isinstance(e, subprocess.TimeoutExpired):        # it may have been served: listed as unlogged in the split
+                st.setdefault("calls", []).append({"kind": "haiku", "at": now_utc().isoformat(), usage_split.UNLOGGED: True})
         meta["last_haiku_at"] = t.isoformat()
         meta["tokens_since_haiku"] = {}
         append(HAIKU_LOG, row)
@@ -765,10 +795,14 @@ def sample(args, t):
     baseline = not st.get("offsets")
     usage = usage_now(t)
     split_problems = []
-    agg = scan(st, baseline, split_problems)
+    cost_model = None if baseline else compact_timing.load()     # the DB's model (a failure raises: D-235)
+    tally = None if baseline else usage_split.SplitTally()
+    agg = scan(st, baseline, split_problems, tally, cost_model)
+    calls_until = now_utc()
     row = {"at": t.isoformat(), **local_fields(t), "tag": args.tag, "baseline": baseline,
            "since": st.get("last_sample_at"), "usage": usage,
            "activity": summarize(agg, st["sessions"]) if agg is not None else None,
+           "split": split_field(st, tally, cost_model, calls_until) if tally is not None else None,
            "agents": agents_snapshot()}
     w = usage.get("weekly") or {}
     if w.get("resets_at"):
@@ -780,6 +814,7 @@ def sample(args, t):
     row["limit_ratio"] = ratio_snapshot(limit_ratio.load_samples(SAMPLES) + [row], t)
     row.update(derived_fields(usage, row["activity"], st.get("prev_pct")))
     st["prev_pct"] = pct_state(usage)
+    st["calls"], st["calls_until"] = [], calls_until.isoformat()   # costed in this row's split (or the baseline's start)
     st["last_sample_at"] = t.isoformat()
     append(SAMPLES, row)
     append(SERIES, series_line(row))

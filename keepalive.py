@@ -543,6 +543,44 @@ def auth_ok(source, now=None):
         log(f"Claude login works again ({source}): the 'login expired' state is cleared")
 
 
+def call_usage(kind, at, out):
+    """The record of one transcript-less request of AFClaude (`claude -p --output-format json`'s object `out`,
+    None when it printed no JSON): its usage and model for the sampler's split (usage_split.call_record, §3.2),
+    or an "unlogged" one when the output can't be costed."""
+    import usage_split
+    return usage_split.call_record(kind, at, out if isinstance(out, dict) else {})
+
+
+POKES_KEPT = 20
+
+
+def record_poke(at, out):
+    """A token-refresh request's call record (call_usage) in the usage state's "pokes" (the last POKES_KEPT),
+    read back by auto_calls_between. The state is re-read first: the throttle write before the request and
+    other callers' writes stay."""
+    st = _load_usage_state()
+    st["pokes"] = ((st.get("pokes") or []) + [call_usage("token_refresh", at, out)])[-POKES_KEPT:]
+    _save_usage_state(st)
+
+
+def auto_calls_between(since, until):
+    """AFClaude's own requests without a transcript in (since, until]: the window-start pings and the
+    token-refresh requests, each a usage_split call record (a ping or poke that logged no usage, e.g. one
+    from before this record or one that printed no JSON, comes back as an "unlogged" record). The sampler
+    adds them to its split (usage split §3.2). A state that can't be read raises."""
+    def within(x):
+        t = usage_stale.ts(x)
+        return t is not None and since < t <= until
+    calls = []
+    for rec in (load_state().get("window_pings") or {}).values():
+        if isinstance(rec, dict) and within(rec.get("at")):
+            calls.append(rec.get("call") or {"kind": "window_ping", "at": rec["at"], "unlogged": True})
+    for rec in _load_usage_state().get("pokes") or []:
+        if isinstance(rec, dict) and within(rec.get("at")):
+            calls.append(rec)
+    return sorted(calls, key=lambda c: str(c.get("at")))
+
+
 def poke_auth(cwd=None, now=None, verdict=None):
     """One minimal real model request, to renew the OAuth access token. `-p /usage` is a local
     command: on 03./04.10.2026 it printed only the cost summary and refreshed nothing for
@@ -562,13 +600,16 @@ def poke_auth(cwd=None, now=None, verdict=None):
     try:
         r = host.run_on_host(POKE_ARGV, input=POKE_PROMPT, cwd=cwd or host.repo_dir(), env=SCRUBBED_ENV, timeout=180)
     except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        record_poke(now, None)      # it may have been sent: the split lists it as unlogged
         return f"failed: {type(e).__name__}: {e}"[:200]
     found = claude_auth.detect(r.returncode, r.stdout or "", r.stderr or "")
     try:
         o = json.loads(r.stdout or "{}")
         res = f"is_error={o.get('is_error')} result={str(o.get('result'))[:120]!r}"
     except ValueError:
+        o = None
         res = f"output {(r.stdout or r.stderr or '').strip()[:120]!r}"
+    record_poke(now, o)
     if found:
         auth_expired("token-refresh request", found, now)
         if verdict is not None:
@@ -2262,6 +2303,7 @@ def window_ping(sid, now, key, u, why, args):
     try:
         r = host.run_on_host(POKE_ARGV, input=POKE_PROMPT, cwd=host.repo_dir(), env=SCRUBBED_ENV, timeout=WINDOW_PING_TIMEOUT)
         o = json.loads(r.stdout or "{}")
+        rec["call"] = call_usage("window_ping", at, o)     # its usage for the sampler's split (usage split §3.2)
         problem = None if r.returncode == 0 and not o.get("is_error") else \
             f"rc={r.returncode} is_error={o.get('is_error')} result={str(o.get('result'))[:80]!r} " \
             f"stderr={(r.stderr or '').strip()[:200]!r}"

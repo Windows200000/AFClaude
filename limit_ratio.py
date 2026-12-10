@@ -57,6 +57,13 @@ record_reset_events). The snapshot also carries pacing's three-way split of the 
 (`attribution.week_split`: run / design chats / other use, pacing.cycle_split, D-266), which the
 quickview shows as AFClaude vs the owner.
 
+Window records v2 (usage split S3, §3.2): `split` = usage_split.window_sums over the intervals the
+window's ratio counts (each sample's `split` field: the modeled session-% per category from the
+transcripts, run / continued / design / user_local, with request counts, the requests of unknown driver
+as `unattributed`, the calls without a transcript listed as unlogged, and how many intervals carry a
+split); None when none does (samples from before S3). `--backfill-windows` rewrites them from the samples.
+Version 1 records are read as before (nothing here depends on the new field).
+
 Sparse data is reported honestly: any estimate backed by fewer than
 MIN_PAIRS usable pairs comes back as status "insufficient_data" rather than
 a number.
@@ -72,6 +79,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import usage_stale  # noqa: E402  (stale rows: their meters are ignored)
 import telemetry  # noqa: E402  (phase 2c: the telemetry is in the DB only, D-161)
 import identity  # noqa: E402  (the actor of its records: who runs it)
+import usage_split  # noqa: E402  (goal 12 S3: the per-category sums of a window's samples)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -245,7 +253,7 @@ CAP_PCT = 100.0             # a meter at 100% is saturated: the window is cut be
 READ_ERR = 0.5              # +- rounding error of one integer reading
 MIN_WINDOWS = 5             # usable windows needed before the per-window ratio is preferred
 DIST_MAX = 30               # most recent windows listed in the snapshot's distribution
-WINDOW_RECORD_VERSION = 1
+WINDOW_RECORD_VERSION = 2     # 2: + `split` (the per-category sums, usage split S3); version 1 records read as before
 SESSION_WINDOWS = os.path.join(DATA, "session_windows.jsonl")  # never pruned
 RESET_DROP = 2.0            # a meter this many points below its previous reading, same reset time: a one-off reset
 
@@ -266,7 +274,8 @@ def _points(rows):
         pts.append({"t": t, "sp": float(s["percent"]), "wp": float(w["percent"]),
                     "sr": _round_reset(s.get("resets_at")), "wr": _round_reset(w["resets_at"]),
                     "own": weighted_tokens((act.get("own") or {}).get("tokens")),
-                    "other": weighted_tokens((act.get("other") or {}).get("tokens"))})
+                    "other": weighted_tokens((act.get("other") or {}).get("tokens")),
+                    "split": r.get("split")})
     pts.sort(key=lambda p: p["t"])
     _mark_resets(pts)
     return pts
@@ -401,6 +410,7 @@ def window_record(key, pts, pre=None):
     var_s = var_w = 0.0
     covered = timedelta(0)
     own = other = 0.0
+    splits = []
     seg_out = []
     for seg in segs:
         a, b = seg[0], seg[-1]
@@ -414,6 +424,7 @@ def window_record(key, pts, pre=None):
         covered += b["t"] - a["t"]
         own += sum(p["own"] for p in seg[1:])
         other += sum(p["other"] for p in seg[1:])
+        splits += [p.get("split") for p in seg[1:]]
         seg_out.append({"first_at": _iso(a["t"]), "last_at": _iso(b["t"]), "weekly_resets_at": _iso(a["wr"]),
                         "d_session": d_s, "d_weekly": d_w})
         if a.get("epoch"):
@@ -445,6 +456,8 @@ def window_record(key, pts, pre=None):
     }
     if ds > 0:
         rec["ratio_lo"], rec["ratio_hi"] = _ratio_interval(dw, ds, ew, es)
+    sums = usage_split.window_sums(splits)     # v2: the modeled session-% per category of the intervals counted above
+    rec["split"] = sums if sums["with_split"] else None    # None: no interval carries a split (samples from before S3)
     if len(seg_out) > 1:
         rec["segments"] = seg_out
     reason = None

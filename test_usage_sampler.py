@@ -27,6 +27,10 @@ def usage(w=94.0, s=52.0, wr=R, sr=R):
             "limits_raw": [{"kind": "weekly_all"}, {"kind": "session"}], "text": TEXT}
 
 
+Calls_OUT = {"usage": {"input_tokens": 2, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 4000,
+                       "output_tokens": 30}, "modelUsage": {"claude-haiku-5-5": {}}}
+
+
 class T(unittest.TestCase):
     def test_limits_kinds(self):
         self.assertEqual(us.limits_kinds(usage()), ["session", "weekly_all"])
@@ -282,6 +286,148 @@ class Main(unittest.TestCase):
         self.assertEqual(self.alerts, [])
         self.assertFalse(afclaude_config.automation_pause()["paused"])
         self.assertEqual(runner_state.load("sampler", us.STATE)["sessions"][sid]["missed_sends"], 1)
+
+    # ---- usage split S3: per-request costs in the sample row's `split` (docs/usage_split_plan.md §3.2)
+
+    SA = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"      # AFClaude's session (its cwd), has a subagent
+    SB = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"      # the owner's session AFClaude continues (a stall)
+    SC = "cccccccc-3333-4333-8333-cccccccccccc"      # the owner's own session
+
+    def entry_at(self, sec, kind, **kw):
+        from datetime import timedelta
+        import store
+        t0 = self._t0
+        e = {"type": kind, "uuid": f"{kind}{sec}", "timestamp": (t0 + timedelta(seconds=sec)).isoformat().replace("+00:00", "Z")}
+        e.update(kw)
+        return e
+
+    def prompt_at(self, sec, text):
+        return self.entry_at(sec, "user", origin={"kind": "human"}, message={"role": "user", "content": text})
+
+    def reply_at(self, sec, out, model="claude-opus-5-5", read=10_000):
+        return self.entry_at(sec, "assistant", message={"id": f"m{sec}{out}", "model": model, "usage": {
+            "input_tokens": 1, "output_tokens": out, "cache_read_input_tokens": read, "cache_creation_input_tokens": 0}})
+
+    def write(self, rel, entries, cwd):
+        import json
+        import os
+        path = os.path.join(self.d, "projects", "-p", rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            for e in entries:
+                fh.write(json.dumps(dict(e, cwd=cwd)) + "\n")
+
+    def split_setup(self):
+        """A baseline run first (the sampler's first run reads everything and counts nothing), then the
+        transcripts of one interval: every class x driver, a subagent in each driver, typed rows for the
+        stall and the run's start."""
+        import store
+        import usage_split
+        testenv.fresh_db(self)
+        self._t0 = datetime.now(UTC)
+        self.write("eeeeeeee-5555-4555-8555-eeeeeeeeeeee.jsonl", [self.prompt_at(0, "old")], "/home/o/other")
+        self.assertEqual(us.main(["--no-haiku"]), 0)          # baseline: reads what is there, counts nothing
+        self._t0 = datetime.now(UTC)
+        conn = store.connect()
+        try:
+            with store.transaction(conn):
+                store.add_typed_message(conn, self.SA, "auto", "task_manager", "manager_first_start",
+                                        usage_split.text_hash("start the run"), "keepalive")
+                store.add_typed_message(conn, self.SB, "auto", "stall", "continue",
+                                        usage_split.text_hash("please continue"), "dispatcher")
+        finally:
+            conn.close()
+        own = "/mnt/x/work/AFClaude"
+        self.write(self.SA + ".jsonl", [self.prompt_at(1, "start the run"), self.reply_at(2, 100),
+                                        self.prompt_at(60, "owner chats in the run's session"), self.reply_at(61, 400)], own)
+        self.write(f"{self.SA}/subagents/agent-1.jsonl", [self.reply_at(5, 200), self.reply_at(62, 300)], own)
+        self.write(self.SB + ".jsonl", [self.prompt_at(1, "please continue"), self.reply_at(3, 500)], "/home/o/project")
+        self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), self.reply_at(4, 700),
+                                        self.reply_at(9, 50, model="claude-haiku-5-5")], "/home/o/other")
+        self.model = us.compact_timing.load()
+
+    def pct(self, out, read=10_000, model="claude-opus-5-5"):
+        import compact_timing
+        return us.usage_split.cost_of(self.model, compact_timing.Request(ts=self._t0, model=model, input=1, output=out, read=read))
+
+    def last_row(self):
+        import json
+        return json.loads(self.rows()[-1])
+
+    def test_split_every_class_and_driver(self):
+        self.split_setup()
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        sp = self.last_row()["split"]
+        run = self.pct(100) + self.pct(200)
+        design = self.pct(400) + self.pct(300)
+        continued = self.pct(500)
+        user = self.pct(700) + self.pct(50, model="claude-haiku-5-5")
+        self.assertEqual(sp["session_pct"], {c: round(v, 4) for c, v in (("run", run), ("continued", continued),
+                                                                             ("design", design), ("user_local", user))})
+        self.assertEqual(sp["requests"], {"run": 2, "continued": 1, "design": 2, "user_local": 2})
+        self.assertEqual(sp["unattributed"], {"session_pct": 0.0, "requests": 0})
+        self.assertEqual(sp["driver_source"], "typed")
+        self.assertEqual(sp["cost_model"], us.usage_split.cost_model_id(self.model))
+        self.assertEqual(sp["calls"], {"n": 0, "session_pct": 0.0, "unlogged": {}})
+        self.assertEqual(self.alerts, [])
+
+    def test_the_baseline_row_has_no_split_and_a_quiet_interval_is_all_zero(self):
+        self.split_setup()
+        import json
+        self.assertIsNone(json.loads(self.rows()[0])["split"])
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        self.assertEqual(us.main(["--no-haiku"]), 0)         # nothing new: a split of zeros
+        sp = self.last_row()["split"]
+        self.assertEqual(sp["session_pct"], {"run": 0.0, "continued": 0.0, "design": 0.0, "user_local": 0.0})
+        self.assertEqual(sp["driver_source"], "none")
+
+    def test_a_request_before_any_known_prompt_is_unattributed_not_an_error(self):
+        self.split_setup()
+        sid = "dddddddd-4444-4444-8444-dddddddddddd"
+        self.write(sid + ".jsonl", [self.reply_at(7, 250)], "/home/o/other")     # a tool turn, its prompt long gone
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        sp = self.last_row()["split"]
+        self.assertEqual(sp["unattributed"], {"session_pct": round(self.pct(250), 4), "requests": 1})
+        self.assertEqual(self.alerts, [])
+
+    def test_an_unpriced_model_aborts_the_run_and_nothing_is_consumed(self):
+        import os
+        import runner_state
+        self.split_setup()
+        self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), self.reply_at(4, 700, model="claude-mystery-9")],
+                   "/home/o/other")
+        before = len(self.rows())
+        self.assertEqual(us.main(["--no-haiku"]), 1)
+        self.assertEqual(len(self.rows()), before)                           # no row
+        offs = (runner_state.load("sampler", us.STATE) or {}).get("offsets") or {}
+        self.assertNotIn(os.path.join(self.d, "projects", "-p", self.SC + ".jsonl"), offs)   # the bytes are read again
+        self.assertEqual(self.alerts and self.alerts[0].startswith("AFClaude STOPPED"), True)
+        self.assertTrue(any("claude-mystery-9" in ln for ln in self.lines))
+
+    def test_calls_without_a_transcript_go_to_run(self):
+        """The Haiku call the sampler made after the last row (its state) and the pings and token-refresh
+        requests since: costed from their usage into `run`; one without usage is listed as unlogged."""
+        import runner_state
+        from datetime import timedelta
+        self.split_setup()
+        st = runner_state.load("sampler", us.STATE)
+        haiku = us.usage_split.call_record("haiku", datetime.now(UTC), Calls_OUT)
+        st["calls"] = [haiku, {"kind": "haiku", "at": haiku["at"], "unlogged": True}]
+        runner_state.save("sampler", st, us.STATE)
+        until = datetime.now(UTC)
+        from unittest import mock
+        p = mock.patch.object(self.ka, "auto_calls_between", lambda since, upto: [
+            us.usage_split.call_record("window_ping", until, Calls_OUT), {"kind": "token_refresh", "at": until.isoformat(), "unlogged": True}])
+        p.start()
+        self.addCleanup(p.stop)
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        sp = self.last_row()["split"]
+        call = us.usage_split.call_cost(self.model, haiku)
+        self.assertEqual(sp["calls"], {"n": 2, "session_pct": round(2 * call, 4), "unlogged": {"haiku": 1, "token_refresh": 1}})
+        self.assertAlmostEqual(sp["session_pct"]["run"], round(self.pct(100) + self.pct(200) + 2 * call, 4), places=3)
+        st = runner_state.load("sampler", us.STATE)
+        self.assertEqual(st["calls"], [])                                  # costed once
+        self.assertTrue(st["calls_until"])
 
     def test_agents_snapshot_failure_aborts(self):
         def roh(*a, **k):
