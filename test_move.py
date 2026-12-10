@@ -147,6 +147,19 @@ class Fence(MoveBase):
             self.assertNotIn("Traceback", h.stderr, argv)
         self.assertEqual(self.titles(self.db), [])
 
+    def test_an_mcp_tool_hands_back_the_move_wording_with_no_alert(self):
+        import mcp_server
+        self.mv()
+        err = store.FenceActive(store.fence_message(store.fence_read(self.db)), moved=True)
+        with mock.patch.dict(os.environ, {"AFCLAUDE_DB": self.db}), mock.patch.object(store, "NOTIFY", mock.Mock()) as notify:
+            tool_error = mcp_server.db_error(err, "afclaude_add_task", {"title": "x"})
+        body = json.loads(str(tool_error))["error"]
+        self.assertEqual(body["kind"], "fence")
+        self.assertIn("moved to another server", body["message"])
+        self.assertIn("read-only for good", body["next_step"])
+        self.assertTrue(body["escalation"].startswith("none"))
+        notify.assert_not_called()
+
     def test_the_fence_never_goes_stale_and_failstop_only_logs(self):
         self.mv()
         old = store.iso_ms(store._utcnow() - timedelta(days=1))
@@ -211,6 +224,11 @@ class Fence(MoveBase):
         self.assertIn(bundle, str(self.audit_rows("install.unfenced")))
         self.assertEqual(len(self.audit("install.moved")), 1)
         self.assertTrue(self.setting("automation_paused"))                    # automation stays paused
+        conn = store.connect(self.db)                                         # and the runner state is settled (D-380)
+        try:
+            self.assertTrue(actions.runner_state_get(conn)["clean_exit"])
+        finally:
+            conn.close()
         with self.assertRaisesRegex(move.MoveError, "no fence"):
             move.unfence(self.db, confirmed=True)
 

@@ -50,8 +50,9 @@ in phase `fenced`/`archived` leaves a fence whose phase says no bundle was finis
 
 The fence (store.py): `never goes stale`, its words say "moved to another server", the containers idle on it instead of
 restarting, `maintenance end` refuses it. `unfence --new-server-not-running` is the only way back: the D-174 risk (one
-Claude login on two servers logs one out) and two installs driving the same repos are why it needs that flag. Automation
-stays paused; the owner resumes after checking. An install that was restored elsewhere and ran there must not be
+Claude login on two servers logs one out) and two installs driving the same repos are why it needs that flag. The runner's
+state is settled (runs marked running ended `interrupted`, clean exit, heartbeat now: D-380, D-257) so its first boot
+raises no downtime alert. Automation stays paused; the owner resumes after checking. An install that was restored elsewhere and ran there must not be
 unfenced; nothing remote can check it.
 """
 from __future__ import annotations
@@ -401,6 +402,9 @@ def unfence(db: Optional[str] = None, confirmed: bool = False, actor: Optional[s
     conn = store.connect(db)
     try:
         res: dict[str, Any] = actions.perform(conn, "install.unfenced", {}, actor=actor, via="cli")
+        # the runner was ended by the fence: its first boot must not take the time since as downtime (alert + pause,
+        # D-257), as after a rollback or a restore (D-380)
+        rollback.settle_runner(conn, "ended by a move fence that was undone (unfence): its process is gone", actor)
     finally:
         conn.close()
     return {"ended": f, "recorded": res, "note": "automation stays paused: check the install, then "
@@ -441,7 +445,7 @@ def main(argv: list[str]) -> int:
             else:
                 if choice is None and sys.stdin.isatty():
                     db = os.path.abspath(a.db or store.DB_PATH)
-                    facts = {"archive": archive_facts(db, rollback.data_dir(db))}
+                    facts = {"archive": archive_facts(db, rollback.data_dir(db), strict=False)}
                     choice = ask_undo_history(facts)
                 out = move(a.out, a.db, choice, a.force, a.live_sessions_saved, a.no_session_check,
                            wait=a.wait, max_wait_drain=timedelta(minutes=a.max_wait_drain)
