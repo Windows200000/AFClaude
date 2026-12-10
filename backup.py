@@ -3,14 +3,20 @@
 backup.py: the DB backup bundle and its restore (design §11.1, §11.3; phase 5c step B1 of
 docs/phase5c_plan.md).
 
-A bundle is one file, afclaude-backup-<install_id[:8]>-<utc, ms>.tar.gz, with two members (and, with
-`create --with-wal-archive`, the WAL archive's files as `wal-archive/...` members, each in the manifest's files):
+A bundle is one file, afclaude-backup-<install_id[:8]>-<utc, ms>.tar.gz (afclaude-move-... for kind "move"), with
+the members below (and, with `create --with-wal-archive`, the WAL archive's files as `wal-archive/...` members, each in
+the manifest's files):
 
-  - manifest.json: format + format_version, install_id and install_epoch, app_version, schema_version,
-    created_at, kind ("backup"), row_counts (every table except sqlite_*, Litestream's _litestream_*
+  - manifest.json: format + format_version (2; version 1, which every daily bundle made before phase 5c B6 has, is
+    still read), install_id and install_epoch, app_version, schema_version, created_at, kind ("backup", or "move": the
+    bundle of a move to another server, phase 5c B6), row_counts (every table except sqlite_*, Litestream's _litestream_*
     and virtual tables, whose rows live in their shadow tables), files {name: {sha256, size}},
-    master_key (null until the master key exists, 5b) and wal_archive (null, or {files, bytes, oldest_restorable,
-    newest} of the WAL archive's members, B5);
+    master_key (null when the DB has no master_key_check; else {key_id, member, sha256, size} and the member
+    `keys/master.key`: the key as the install stores it, so a restore on another server starts: a DB restored without
+    its key refuses to start, masterkey.find_key; version 2 only) and wal_archive (null, or {files, bytes,
+    oldest_restorable, newest, kept} of the WAL archive's members, B5; `kept`: [{name, files, bytes, oldest, newest}] of
+    the kept lineages (`wal-archive.before|restored|moved-<utc>`, the history before a rollback, a restore or a move)
+    whose newest moment is still inside db_wal_retention_days, B6; each a member group of its own name);
   - db/afclaude.db: a consistent snapshot of the database. It is taken with SQLite's online backup
     API in one step (one read transaction) from a read-only connection, so `create` never writes to
     the source; the copy is then checked (integrity_check), VACUUMed and switched to a rollback
@@ -20,8 +26,11 @@ Fail fast (D-235): every check that fails raises BackupError and leaves nothing 
 complete: `create` writes <name>.partial, verifies it like a restore would and only then renames it;
 `restore` never overwrites a database and moves the restored file into place only after every check
 and the audited install.restored action (install_epoch + 1, restored_from, and a paused install when
-restore_starts_paused is on, D-173). The bundle is not encrypted (D-287): it holds the whole database,
-so it is written mode 0600.
+restore_starts_paused is on, D-173; always for a move bundle). The bundle is not encrypted (D-287): it holds the whole
+database (and the master key), so it is written mode 0600. A restore also refuses to run while a service holds the
+data folder's runner or web lock, and writes the bundle's master key to <into>/master.key (0600, never over an
+existing file). A move bundle's archive is checked against the snapshot (same rows: row counts and content_digest)
+because the move fenced the install first, so the carried history ends exactly at the moved state.
 
 Scheduled backups (phase 5c B3, D-287; the runner's daily `backup` job, setting backup_time): `run_scheduled`
 makes a bundle in backup_dir() (<data dir>/backups), verifies the finished file again, makes it read-only,
@@ -58,7 +67,9 @@ from __future__ import annotations
 import argparse
 import errno
 import fcntl
+import glob
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -81,13 +92,23 @@ import store  # noqa: E402
 import failstop  # noqa: E402  (stdlib only at import: the alert + pause of a failed scheduled backup)
 
 FORMAT = "afclaude-backup"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2                              # what `create` writes (B6: master key, kept lineages, kind move)
+READ_VERSIONS = (1, 2)                          # what verify and restore read
+KINDS = ("backup", "move")
 MANIFEST = "manifest.json"
 DB_MEMBER = "db/afclaude.db"
+KEY_MEMBER = "keys/master.key"                  # the master key (format 2), as the file stores it: base64 + newline
+KEY_FILE = "master.key"                         # where a restore writes it (masterkey.KEY_FILE)
+KEY_MAX = 1024                                  # bytes: a key file is 45; anything larger is not one
 MEMBERS = (MANIFEST, DB_MEMBER)                 # the members of every bundle; a WAL archive adds `wal-archive/...` (B5)
 ARCHIVE_DIR = "wal-archive"                     # the WAL archive's directory name (wal_archive.ARCHIVE_SUBDIR) and member prefix
-ARCHIVE_NAME_RE = re.compile(r"^wal-archive(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$")     # a member of the archive: no `..`, no dot-file
-ARCHIVE_KEYS = ("files", "bytes", "oldest_restorable", "newest")
+LINEAGE = r"wal-archive(\.(?:before|restored|moved)-[0-9]{8}T[0-9]{6}(?:[0-9]{3})?Z)?"   # the active archive or a kept one
+LINEAGE_RE = re.compile(f"^{LINEAGE}$")
+ARCHIVE_NAME_RE = re.compile(rf"^{LINEAGE}(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$")      # a member of an archive: no `..`, no dot-file
+ARCHIVE_KEYS_V1 = ("files", "bytes", "oldest_restorable", "newest")
+ARCHIVE_KEYS = ARCHIVE_KEYS_V1 + ("kept",)
+KEPT_KEYS = ("name", "files", "bytes", "oldest", "newest")
+KEY_ENTRY_KEYS = ("key_id", "member", "sha256", "size")
 ARCHIVE_COPY_TRIES = 3                          # Litestream deletes files it compacted: a copy that meets one starts again
 SUFFIX = ".tar.gz"
 DB_NAME = "afclaude.db"
@@ -113,14 +134,45 @@ def _sha256(path: str) -> str:
     return h.hexdigest()
 
 
-def row_counts(conn: sqlite3.Connection) -> dict[str, int]:
-    """{table: rows} for every ordinary table: not sqlite_*, not Litestream's _litestream_* (it adds
-    them to the live database, phase 5c B4), not virtual tables (their rows are in shadow tables)."""
-    names = [r[0] for r in conn.execute(
+def _tables(conn: sqlite3.Connection) -> list[str]:
+    """The ordinary tables: not sqlite_*, not Litestream's _litestream_* (it adds them to the live database, phase 5c
+    B4), not virtual tables (their rows are in shadow tables)."""
+    return [r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' "
         "AND name NOT LIKE '\\_litestream\\_%' ESCAPE '\\' "
         "AND COALESCE(sql, '') NOT LIKE 'CREATE VIRTUAL TABLE%' ORDER BY name")]
-    return {n: int(conn.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0]) for n in names}
+
+
+def row_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """{table: rows} for every ordinary table (_tables)."""
+    return {n: int(conn.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0]) for n in _tables(conn)}
+
+
+def content_digest(conn: sqlite3.Connection) -> str:
+    """sha256 over every ordinary table's name and rows (_tables), each table in rowid order (primary-key order for a
+    WITHOUT ROWID table): equal rows give an equal digest, whatever file they are in (the move bundle's check that its
+    archive ends at the snapshot, B6; row counts alone would miss an update)."""
+    h = hashlib.sha256()
+    for name in _tables(conn):
+        h.update(f"table {name}\n".encode())
+        try:
+            cur = conn.execute(f'SELECT * FROM "{name}" ORDER BY rowid')
+        except sqlite3.OperationalError:                 # WITHOUT ROWID: its primary key orders it
+            pk = [r[1] for r in sorted((r for r in conn.execute(f'PRAGMA table_info("{name}")') if r[5]), key=lambda r: r[5])]
+            cur = conn.execute(f'SELECT * FROM "{name}" ORDER BY ' + ", ".join(f'"{c}"' for c in pk))
+        for row in cur:
+            h.update(repr(tuple(row)).encode("utf-8", "surrogatepass"))
+            h.update(b"\n")
+    return h.hexdigest()
+
+
+def _differing_tables(a: sqlite3.Connection, b: sqlite3.Connection) -> list[str]:
+    """The tables whose rows differ between two databases (by count, else by content digest of the table)."""
+    ca, cb = row_counts(a), row_counts(b)
+    bad = sorted(t for t in set(ca) | set(cb) if ca.get(t) != cb.get(t))
+    if bad:
+        return bad
+    return [] if content_digest(a) == content_digest(b) else ["(same row counts, different content)"]
 
 
 def _check_integrity(conn: sqlite3.Connection, what: str) -> None:
@@ -191,29 +243,79 @@ def _copy_archive(src: str, dst: str) -> None:
                       "run the backup again")
 
 
-def _archive_files(root: str) -> list[tuple[str, str]]:
-    """[(member name, path)] of every file under the copied archive, sorted; a name outside ARCHIVE_NAME_RE
-    (a file Litestream never writes) is an error: the bundle only holds what restore can check."""
+def _archive_files(root: str, lineage: str = ARCHIVE_DIR) -> list[tuple[str, str]]:
+    """[(member name, path)] of every file under the copied archive `lineage` (the active `wal-archive` or a kept one),
+    sorted; a name outside ARCHIVE_NAME_RE (a file Litestream never writes) is an error: the bundle only holds what
+    restore can check."""
     out: list[tuple[str, str]] = []
     for dirpath, _dirs, files in os.walk(root):
         for f in files:
             path = os.path.join(dirpath, f)
-            name = ARCHIVE_DIR + "/" + os.path.relpath(path, root).replace(os.sep, "/")
+            name = lineage + "/" + os.path.relpath(path, root).replace(os.sep, "/")
             if not ARCHIVE_NAME_RE.match(name):
                 raise BackupError(f"the WAL archive holds a file the bundle format does not take: {name!r}")
             out.append((name, path))
     return sorted(out)
 
 
-def create(out_dir: str, db: str | None = None, with_archive: bool = False) -> dict[str, Any]:
+def _kept_lineages(directory: str, newest_allowed_age: timedelta) -> list[str]:
+    """The kept archives beside the active one (`wal-archive.before|restored|moved-<utc>`): their directory paths, the
+    ones whose newest moment is within `newest_allowed_age` of now. A directory named like one that is not (or that
+    can't be read) is an error, never skipped: the history a bundle claims to carry must be all of it."""
+    import wal_archive
+    out: list[str] = []
+    now = store._utcnow()
+    for d in sorted(glob.glob(os.path.join(glob.escape(directory), ARCHIVE_DIR + ".*"))):
+        if not os.path.isdir(d):
+            continue
+        if not LINEAGE_RE.match(os.path.basename(d)):
+            raise BackupError(f"{d} is beside the WAL archive but is not a kept lineage the bundle format knows "
+                              "(wal-archive.before|restored|moved-<utc>): move it away or remove it")
+        try:
+            _lo, hi = wal_archive.window(d)
+        except wal_archive.WalArchiveError as e:
+            raise BackupError(f"the kept WAL archive {d} is not usable: {e}") from e
+        if hi >= now - newest_allowed_age:
+            out.append(d)
+    return out
+
+
+def _master_key_text(db_dir: str, check: str | None) -> tuple[str, bytes] | None:
+    """The key to carry: None when the DB has no master_key_check, else (key id, the key file's text) from
+    masterkey.find_key (the env value or <data dir>/master.key); a missing key, or one that does not match the check,
+    is an error (a bundle that could not start is no backup). masterkey is imported here: it needs `cryptography`,
+    which the host's python may lack, and a database without a key does not need it."""
+    if check is None:
+        return None
+    import masterkey
+    try:
+        key = masterkey.find_key(db_dir, check)
+    except masterkey.MasterKeyError as e:
+        raise BackupError(f"the database has a master_key_check but its key can't be read: {e}") from e
+    if not hmac.compare_digest(masterkey.check_value(key), check):
+        raise BackupError(f"the master key found for {db_dir} (id {masterkey.key_id(key)}) does not match the "
+                          "database's master_key_check: refusing to bundle a key that could not open it")
+    return masterkey.key_id(key), (masterkey._b64(key) + "\n").encode("ascii")
+
+
+def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind: str = "backup") -> dict[str, Any]:
     """Write a bundle of the database `db` (default store.DB_PATH) into out_dir. -> {path, sha256,
     size, manifest}. Refuses a database without meta.install_id (`backup.py stamp` gives it one).
     with_archive: the WAL archive next to the database (<data dir>/wal-archive) goes in as the members
-    `wal-archive/...` (design §11.1: a restored or moved install can still roll back within the window); it is
-    copied once (mtimes kept: Litestream dates a file by its mtime, so a restore to a moment needs them), checked
-    (a restore of its newest moment must pass integrity_check) and its files are in the manifest with their
-    checksums and mtimes. No archive, or an unusable one, is an error. Not for the daily bundles: the
-    archive is as big as a week of changes (about 1.5 GB), each bundle would hold it again."""
+    `wal-archive/...` (design §11.1: a restored or moved install can still roll back within the window), with the kept
+    lineages beside it that still hold a moment inside db_wal_retention_days (`wal-archive.<before|restored|moved>-<utc>`,
+    B6; the setting is read from the snapshot); each is copied once (mtimes kept: Litestream dates a file by its mtime,
+    so a restore to a moment needs them), the active one checked (a restore of its newest moment must pass
+    integrity_check) and its files are in the manifest with their checksums and mtimes. No archive, or an unusable
+    one, is an error. Not for the daily bundles: the archive is as big as a week of changes (about 1.5 GB), each bundle
+    would hold it again.
+    The master key (format 2): whenever the database has a master_key_check the key (env value or <data dir>/master.key)
+    is the member keys/master.key, whatever the kind; a database with none has no key member.
+    kind "move" (B6: the caller has fenced the install and caught the archive up): the bundle is named
+    afclaude-move-..., and with an archive its newest moment must equal the snapshot (same rows: counts and
+    content_digest), else the move fails: the archive did not catch up, and the carried history would have a hole."""
+    if kind not in KINDS:
+        raise BackupError(f"unknown bundle kind {kind!r}: one of {', '.join(KINDS)}")
     db = os.path.abspath(db or store.DB_PATH)
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
@@ -233,35 +335,62 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False) -> d
                 raise BackupError(f"the database {db} has no valid schema_version ({raw_version!r})")
             epoch = actions.install_epoch(conn)
             counts = row_counts(conn)
+            retention = timedelta(days=int(actions.get_setting(conn, "db_wal_retention_days")))
+            key = _master_key_text(os.path.dirname(db), _meta(conn, "master_key_check"))
         finally:
             conn.close()
         files: dict[str, dict[str, Any]] = {DB_MEMBER: {"sha256": _sha256(copy), "size": os.path.getsize(copy)}}
+        master_key: dict[str, Any] | None = None
+        key_path = os.path.join(work, KEY_FILE)
+        if key is not None:
+            with _open_private(key_path) as kf:
+                kf.write(key[1])
+            files[KEY_MEMBER] = {"sha256": _sha256(key_path), "size": os.path.getsize(key_path)}
+            master_key = {"key_id": key[0], "member": KEY_MEMBER, **files[KEY_MEMBER]}
         archive_files: list[tuple[str, str]] = []
         wal: dict[str, Any] | None = None
         if with_archive:
             import wal_archive
-            src_archive = os.path.join(os.path.dirname(db), ARCHIVE_DIR)
+            directory = os.path.dirname(db)
+            src_archive = os.path.join(directory, ARCHIVE_DIR)
             if not os.path.isdir(src_archive):
                 raise BackupError(f"no WAL archive at {src_archive}: nothing to put in the bundle")
-            copied = os.path.join(work, ARCHIVE_DIR)
+            copied = os.path.join(work, "archives", ARCHIVE_DIR)
             _copy_archive(src_archive, copied)
             try:
                 oldest, newest = wal_archive.window(copied)
-                wal_archive.restore_to(copied, os.path.join(work, "archive-check.db"))
+                check_db = os.path.join(work, "archive-check.db")
+                wal_archive.restore_to(copied, check_db)
             except wal_archive.WalArchiveError as e:
                 raise BackupError(f"the WAL archive {src_archive} is not usable: {e}") from e
+            if kind == "move":
+                _check_archive_ends_at(copy, check_db)
             archive_files = _archive_files(copied)
             for name, path in archive_files:
                 files[name] = {"sha256": _sha256(path), "size": os.path.getsize(path), "mtime": int(os.path.getmtime(path))}
-            wal = {"files": len(archive_files), "bytes": sum(os.path.getsize(p) for _n, p in archive_files),
-                   "oldest_restorable": wal_archive._iso(oldest), "newest": wal_archive._iso(newest)}
+            kept: list[dict[str, Any]] = []
+            for kdir in _kept_lineages(directory, retention):
+                kname = os.path.basename(kdir)
+                kcopy = os.path.join(work, "archives", kname)
+                _copy_archive(kdir, kcopy)
+                klo, khi = wal_archive.window(kcopy)
+                members = _archive_files(kcopy, kname)
+                for name, path in members:
+                    files[name] = {"sha256": _sha256(path), "size": os.path.getsize(path), "mtime": int(os.path.getmtime(path))}
+                archive_files += members
+                kept.append({"name": kname, "files": len(members), "bytes": sum(os.path.getsize(p) for _n, p in members),
+                             "oldest": wal_archive._iso(klo), "newest": wal_archive._iso(khi)})
+            n_active = len(archive_files) - sum(k["files"] for k in kept)
+            wal = {"files": n_active,
+                   "bytes": sum(os.path.getsize(p) for n, p in archive_files if n.startswith(ARCHIVE_DIR + "/")),
+                   "oldest_restorable": wal_archive._iso(oldest), "newest": wal_archive._iso(newest), "kept": kept}
         created = store.now_iso()
         manifest: dict[str, Any] = {
             "format": FORMAT, "format_version": FORMAT_VERSION, "install_id": iid, "install_epoch": epoch,
             "app_version": actions._code_version(), "schema_version": int(raw_version), "created_at": created,
-            "kind": "backup", "row_counts": counts, "files": files, "master_key": None, "wal_archive": wal}
+            "kind": kind, "row_counts": counts, "files": files, "master_key": master_key, "wal_archive": wal}
         ts = created.replace("-", "").replace(":", "").replace(".", "")     # 20261022T031200123Z (ms)
-        final = os.path.join(out_dir, f"afclaude-backup-{iid[:8]}-{ts}{SUFFIX}")
+        final = os.path.join(out_dir, f"afclaude-{'move' if kind == 'move' else 'backup'}-{iid[:8]}-{ts}{SUFFIX}")
         if os.path.exists(final):
             raise BackupError(f"{final} already exists")
         partial = final + ".partial"
@@ -270,6 +399,9 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False) -> d
             tar.addfile(_tarinfo(MANIFEST, len(body), os.path.getmtime(copy)), io.BytesIO(body))
             with open(copy, "rb") as src:
                 tar.addfile(_tarinfo(DB_MEMBER, os.path.getsize(copy), os.path.getmtime(copy)), src)
+            if key is not None:
+                with open(key_path, "rb") as src:
+                    tar.addfile(_tarinfo(KEY_MEMBER, os.path.getsize(key_path), os.path.getmtime(key_path)), src)
             for name, path in archive_files:
                 with open(path, "rb") as src:
                     tar.addfile(_tarinfo(name, os.path.getsize(path), os.path.getmtime(path)), src)
@@ -283,59 +415,141 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False) -> d
             os.remove(partial)
 
 
+def _check_archive_ends_at(snapshot_db: str, archive_db: str) -> None:
+    """A move bundle: the archive's newest moment (restored to archive_db) must hold the snapshot's rows."""
+    a = sqlite3.connect(pathlib.Path(snapshot_db).as_uri() + "?mode=ro", uri=True)
+    b = sqlite3.connect(pathlib.Path(archive_db).as_uri() + "?mode=ro", uri=True)
+    try:
+        bad = _differing_tables(a, b)
+    finally:
+        a.close()
+        b.close()
+    if bad:
+        raise BackupError("the WAL archive's newest moment does not hold the snapshot's rows (it did not catch up to "
+                          f"the moved state): {', '.join(bad[:10])}; the carried undo history would have a hole")
+
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def _check_manifest(m: Any) -> dict[str, Any]:
     if not isinstance(m, dict) or set(m) != set(MANIFEST_KEYS):
         raise BackupError(f"the manifest must have exactly the keys {', '.join(MANIFEST_KEYS)}")
-    if m["format"] != FORMAT or m["format_version"] != FORMAT_VERSION:
-        raise BackupError(f"not an {FORMAT} bundle of format {FORMAT_VERSION} "
+    if m["format"] != FORMAT or not _is_int(m["format_version"]) or m["format_version"] not in READ_VERSIONS:
+        raise BackupError(f"not an {FORMAT} bundle of format {' or '.join(map(str, READ_VERSIONS))} "
                           f"(format {m['format']!r}, version {m['format_version']!r})")
+    version = m["format_version"]
     for k in ("install_id", "created_at", "kind"):
         if not isinstance(m[k], str) or not m[k]:
             raise BackupError(f"manifest.{k} must be a non-empty string")
     for k in ("install_epoch", "schema_version"):
-        if isinstance(m[k], bool) or not isinstance(m[k], int) or m[k] < 0:
+        if not _is_int(m[k]) or m[k] < 0:
             raise BackupError(f"manifest.{k} must be a non-negative integer")
-    if m["kind"] != "backup":
-        raise BackupError(f"manifest.kind {m['kind']!r} is not supported by this code")
+    if m["kind"] not in KINDS or (m["kind"] != "backup" and version < 2):
+        raise BackupError(f"manifest.kind {m['kind']!r} is not supported by this code (format {version})")
     if m["app_version"] is not None and not isinstance(m["app_version"], str):
         raise BackupError("manifest.app_version must be a string or null")
-    if m["master_key"] is not None:
-        raise BackupError("this bundle carries a master key, which this code can't restore yet")
     counts = m["row_counts"]
-    if not isinstance(counts, dict) or not all(isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
-                                               for k, v in counts.items()):
+    if not isinstance(counts, dict) or not all(isinstance(k, str) and _is_int(v) for k, v in counts.items()):
         raise BackupError("manifest.row_counts must map table names to integers")
     files = m["files"]
     if not isinstance(files, dict) or DB_MEMBER not in files:
         raise BackupError(f"manifest.files must list {DB_MEMBER}")
-    archive = [n for n in files if n != DB_MEMBER]
+    mk = m["master_key"]
+    if (mk is None) == (KEY_MEMBER in files):
+        raise BackupError(f"manifest.master_key and the {KEY_MEMBER} member must be both present or both absent")
+    members: dict[str, list[int]] = {}           # lineage -> sizes of its files
     for n in files:
-        if n != DB_MEMBER and not (isinstance(n, str) and ARCHIVE_NAME_RE.match(n) and ".." not in n.split("/")):
-            raise BackupError(f"manifest.files names {n!r}: only {DB_MEMBER} and {ARCHIVE_DIR}/... are allowed")
+        plain = n in (DB_MEMBER, KEY_MEMBER)
+        if not plain and not (isinstance(n, str) and ARCHIVE_NAME_RE.match(n) and ".." not in n.split("/")):
+            raise BackupError(f"manifest.files names {n!r}: only {DB_MEMBER}, {KEY_MEMBER} and wal-archive[.<kept>]/... "
+                              "are allowed")
         f = files[n]
-        keys = {"sha256", "size"} if n == DB_MEMBER else {"sha256", "size", "mtime"}     # an archive file is dated by its mtime
+        keys = {"sha256", "size"} if plain else {"sha256", "size", "mtime"}     # an archive file is dated by its mtime
         if (not isinstance(f, dict) or set(f) != keys or not isinstance(f["sha256"], str)
-                or len(f["sha256"]) != 64 or isinstance(f["size"], bool) or not isinstance(f["size"], int)
-                or ("mtime" in f and (isinstance(f["mtime"], bool) or not isinstance(f["mtime"], int)))):
+                or len(f["sha256"]) != 64 or not _is_int(f["size"]) or ("mtime" in f and not _is_int(f["mtime"]))):
             raise BackupError(f"manifest.files[{n}] must be {{{', '.join(sorted(keys))}}}")
+        if not plain:
+            members.setdefault(n.split("/")[0], []).append(f["size"])
+    if mk is not None:
+        if (version < 2 or not isinstance(mk, dict) or set(mk) != set(KEY_ENTRY_KEYS) or not isinstance(mk["key_id"], str)
+                or not mk["key_id"] or mk["member"] != KEY_MEMBER
+                or {"sha256": mk["sha256"], "size": mk["size"]} != files[KEY_MEMBER] or not 0 < files[KEY_MEMBER]["size"] <= KEY_MAX):
+            raise BackupError("manifest.master_key must be {key_id, member, sha256, size} naming the key member "
+                              f"({KEY_MEMBER}, at most {KEY_MAX} bytes) and match its entry in manifest.files "
+                              "(format 2 only)")
     w = m["wal_archive"]
-    if (w is None) != (not archive):
+    if (w is None) != (not members):
         raise BackupError("manifest.wal_archive and the wal-archive/... members must be both present or both absent")
-    if w is not None and (not isinstance(w, dict) or set(w) != set(ARCHIVE_KEYS) or w["files"] != len(archive)
-                          or not isinstance(w["bytes"], int) or not all(isinstance(w[k], str) for k in ARCHIVE_KEYS[2:])):
-        raise BackupError(f"manifest.wal_archive must be {{{', '.join(ARCHIVE_KEYS)}}} and count the members")
+    if w is None:
+        return m
+    keys_w = ARCHIVE_KEYS if version >= 2 else ARCHIVE_KEYS_V1
+    active = members.get(ARCHIVE_DIR, [])
+    if (not isinstance(w, dict) or set(w) != set(keys_w) or not active or w["files"] != len(active)
+            or w["bytes"] != sum(active) or not all(isinstance(w[k], str) for k in ("oldest_restorable", "newest"))):
+        raise BackupError(f"manifest.wal_archive must be {{{', '.join(keys_w)}}} and count the members of wal-archive/")
+    kept = w.get("kept", [])
+    if not isinstance(kept, list) or [k.get("name") if isinstance(k, dict) else None for k in kept] != sorted(
+            n for n in members if n != ARCHIVE_DIR):
+        raise BackupError("manifest.wal_archive.kept must list each kept lineage's members once, by name, in order")
+    for k in kept:
+        sizes = members[k["name"]]
+        if (set(k) != set(KEPT_KEYS) or not isinstance(k["name"], str) or k["files"] != len(sizes)
+                or k["bytes"] != sum(sizes) or not all(isinstance(k[x], str) for x in ("oldest", "newest"))):
+            raise BackupError(f"manifest.wal_archive.kept[{k.get('name')}] must be {{{', '.join(KEPT_KEYS)}}} and count "
+                              "its members")
     return m
 
 
-def _read(bundle: str, into: str, archive_into: str | None = None) -> dict[str, Any]:
+def _check_key(manifest: dict[str, Any], text: bytes, db_check: str | None) -> None:
+    """The key member against its manifest entry and the database's master_key_check (D-235: a bundle whose key could
+    not open its own database is damaged or forged)."""
+    import masterkey
+    try:
+        key = masterkey._decode_key(text.decode("ascii"), KEY_MEMBER)
+    except (masterkey.MasterKeyError, UnicodeDecodeError) as e:
+        raise BackupError(f"the master key in the bundle is not a key: {e}") from e
+    if masterkey.key_id(key) != manifest["master_key"]["key_id"]:
+        raise BackupError("the master key in the bundle does not have the key id its manifest names: damaged or forged")
+    if db_check is None:
+        raise BackupError("the bundle carries a master key but its database has no master_key_check")
+    if not hmac.compare_digest(masterkey.check_value(key), db_check):
+        raise BackupError("the master key in the bundle does not match the database's master_key_check: it would not "
+                          "open the database's sealed values")
+
+
+def _check_restore_key(into: str, check: str, bundle_key: bool) -> None:
+    """Before a restored database is put in place: the key the install would start with (masterkey.find_key on `into`:
+    $AFCLAUDE_MASTER_KEY or into/master.key) must exist and match the database's master_key_check, else every service
+    would refuse to start on it (D-235, D-161). A bundle without the key (format 1, made before the key travelled) needs
+    the install's master.key put in place first."""
+    import masterkey
+    hint = ("" if bundle_key else
+            f"; this bundle carries no key (it predates format 2): put the install's {KEY_FILE} (mode 600) into {into} "
+            f"or set ${masterkey.ENV}, then restore again")
+    try:
+        key = masterkey.find_key(into, check)
+    except masterkey.MasterKeyError as e:
+        raise BackupError(f"the restored database would not start: {e}{hint}") from e
+    if not hmac.compare_digest(masterkey.check_value(key), check):
+        raise BackupError(f"the master key available for {into} (id {masterkey.key_id(key)}, from ${masterkey.ENV} or "
+                          f"{KEY_FILE}) does not match the restored database's master_key_check: it would not start{hint}")
+
+
+def _read(bundle: str, into: str, archives_into: str | None = None, key_into: str | None = None,
+          space_in: str | None = None) -> dict[str, Any]:
     """Check the bundle and extract its database to into/afclaude.db: exactly the members its manifest lists
     (regular files, fixed names: no path from the archive is ever used), a valid manifest, every member's size and
     sha256, the database's integrity, and its meta and row counts equal to the manifest. The WAL archive's members
-    (`wal-archive/...`, B5) are checksummed too and written under archive_into when it is given, else only
-    checked. -> the manifest."""
+    (`wal-archive[.<kept>]/...`, B5, B6) are checksummed too and written under archives_into/<lineage>/ when it is
+    given, else only checked. The master key member (format 2) is checked against the database's master_key_check and
+    written to the new file key_into when that is given. A format 2 bundle whose database has a master_key_check must
+    carry the key. `space_in`: a directory whose free space must hold every member (DiskSpaceError). -> the manifest."""
     if not os.path.isfile(bundle):
         raise BackupError(f"no bundle at {bundle}")
     dst = os.path.join(into, DB_NAME)
+    key_text = b""
     try:
         with tarfile.open(bundle, mode="r:gz") as tar:
             members = tar.getmembers()
@@ -356,21 +570,33 @@ def _read(bundle: str, into: str, archive_into: str | None = None) -> dict[str, 
             if sorted(names) != sorted([MANIFEST, *manifest["files"]]):
                 raise BackupError(f"the bundle must hold exactly the files its manifest lists (and {MANIFEST}); it holds "
                                   f"{', '.join(repr(n) for n in names[:10])}")
+            if space_in is not None:
+                need = sum(f["size"] for f in manifest["files"].values()) + manifest["files"][DB_MEMBER]["size"]
+                free = shutil.disk_usage(space_in).free
+                if free < need:
+                    raise DiskSpaceError(f"restoring {bundle} needs about {need // CHUNK} MB (every member, and a second "
+                                         f"copy of the database) and {space_in} has {free // CHUNK} MB free")
             for name, want in manifest["files"].items():
+                if name == KEY_MEMBER and by_name[name].size > KEY_MAX:
+                    raise BackupError(f"the master key member is {by_name[name].size} bytes: not a key (over {KEY_MAX})")
                 member = tar.extractfile(by_name[name])
                 if member is None:
                     raise BackupError(f"the member {name} can't be read")
                 src: IO[bytes] = member
                 target: str | None = dst if name == DB_MEMBER else None
-                if name != DB_MEMBER and archive_into is not None:
-                    target = os.path.join(archive_into, *name.split("/")[1:])
+                if name not in (DB_MEMBER, KEY_MEMBER) and archives_into is not None:
+                    target = os.path.join(archives_into, *name.split("/"))
                     os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+                    for part in range(1, len(name.split("/"))):      # makedirs' mode is for the last directory only
+                        os.chmod(os.path.join(archives_into, *name.split("/")[:part]), 0o700)
                 h, size = hashlib.sha256(), 0
                 out: IO[bytes] | None = _open_private(target) if target is not None else None
                 try:
                     for block in iter(lambda: src.read(CHUNK), b""):
                         h.update(block)
                         size += len(block)
+                        if name == KEY_MEMBER:
+                            key_text += block
                         if out is not None:
                             out.write(block)
                 finally:
@@ -392,12 +618,20 @@ def _read(bundle: str, into: str, archive_into: str | None = None) -> dict[str, 
             raise BackupError(f"the database's install_id / schema_version / install_epoch {have} do not "
                               "match the manifest")
         counts = row_counts(conn)
+        db_check = _meta(conn, "master_key_check")
     finally:
         conn.close()
     if counts != manifest["row_counts"]:
         diff = sorted(t for t in set(counts) | set(manifest["row_counts"])
                       if counts.get(t) != manifest["row_counts"].get(t))
         raise BackupError(f"row counts differ from the manifest in: {', '.join(diff[:10])}")
+    if manifest["master_key"] is not None:
+        _check_key(manifest, key_text, db_check)
+        if key_into is not None:
+            with _open_private(key_into) as kf:
+                kf.write(key_text)
+    elif db_check is not None and manifest["format_version"] >= 2:
+        raise BackupError("the bundle's database has a master_key_check but the bundle carries no master key")
     return manifest
 
 
@@ -413,15 +647,23 @@ def verify(bundle: str) -> dict[str, Any]:
 def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli",
             at: Optional[datetime] = None) -> dict[str, Any]:
     """Restore the bundle as into/afclaude.db (design §11.3): refuses when into already holds a
-    database; checks everything (_read); refuses a schema newer than this code and migrates an older
-    one (store.migrate); then install.restored (audited: install_epoch + 1, restored_from, paused when
-    restore_starts_paused is on) and only then moves the file into place.
-    `at` (aware, B5): the database as it was at that moment, from the bundle's WAL archive (Litestream's
-    restore to a moment, wal_archive.restore_to) instead of the bundle's own snapshot; a bundle without an archive
-    or a moment outside it is refused. A bundle's WAL archive is kept next to the restored database as
-    into/wal-archive.restored-<bundle time> (private), where `rollback --at` finds it (the new install's own
-    archive starts empty: Litestream does not continue another database's archive).
-    -> {db, manifest, install_epoch, paused, reason, at, archive}. `actor`: default this process's principal."""
+    database or runs a service (the runner's and the web service's lock files are taken for the span, rollback.hold_locks:
+    a service started meanwhile finds its lock taken); checks everything (_read, free space included); refuses a schema
+    newer than this code and migrates an older one (store.migrate); then install.restored (audited: install_epoch + 1,
+    restored_from, and a paused install when restore_starts_paused is on, D-173; ALWAYS paused for a move bundle, whose
+    runner state is also settled: rollback.settle_runner) and only then moves the file into place.
+    A bundle's master key (format 2) is written to into/master.key (0600) before the database is linked; an existing
+    file there is an error, as is a key that does not open the bundle's database. A bundle without a key (format 1, or a
+    database with none) writes none: the key then comes from $AFCLAUDE_MASTER_KEY or a master.key the owner put there.
+    `at` (aware, B5): the database as it was at that moment, from the bundle's active WAL archive (Litestream's restore to
+    a moment, wal_archive.restore_to) instead of the bundle's own snapshot; a bundle without an archive or a moment outside
+    it is refused. A bundle's WAL archives are kept next to the restored database, never over an existing directory:
+    the active one as into/wal-archive.moved-<bundle time> (kind move) or into/wal-archive.restored-<bundle time> (kind
+    backup), the kept lineages under their own names (all private), where `rollback --at` finds them (the new install's
+    own archive starts empty: Litestream does not continue another database's archive).
+    -> {db, manifest, install_epoch, paused, reason, at, archive (the active one's new directory or None), kept (the
+    kept lineages' directories), master_key (its id or None)}. `actor`: default this process's principal."""
+    import rollback          # (rollback imports this module)
     bundle, into = os.path.abspath(bundle), os.path.abspath(into)
     actor = actor or identity.cli_actor()
     os.makedirs(into, exist_ok=True)
@@ -431,14 +673,39 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
         raise BackupError(f"{into} already holds a database ({os.path.basename(taken[0])}): a restore never "
                           "overwrites one; choose an empty data directory")
     bundle_sha = _sha256(bundle) if os.path.isfile(bundle) else ""
-    work = tempfile.mkdtemp(prefix=".restore-", dir=into)
-    kept: str | None = None
+    lock_files = [os.path.join(into, rel) for rel in (rollback.RUNNER_LOCK, rollback.WEB_LOCK)]
+    made = [p for p in (os.path.dirname(lock_files[0]), *lock_files) if not os.path.lexists(p)]     # removed again at the end: the span's locks leave no files
     try:
-        archive = os.path.join(work, ARCHIVE_DIR)
-        manifest = _read(bundle, work, archive_into=archive)
+        locks = rollback.hold_locks(into, wait=0)
+    except rollback.RollbackError as e:
+        _remove_made(made)
+        raise BackupError(f"a service is running on {into} (its runner or web lock is held): a restore needs a data "
+                          f"folder no service uses; stop it first ({e})") from e
+    work: str | None = None
+    key_target = os.path.join(into, KEY_FILE)
+    key_made = linked = False
+    try:
+        work = tempfile.mkdtemp(prefix=".restore-", dir=into)
+        archives = os.path.join(work, "archives")
+        key_work = os.path.join(work, KEY_FILE)
+        manifest = _read(bundle, work, archives_into=archives, key_into=key_work, space_in=into)
+        if manifest["master_key"] is not None and os.path.lexists(key_target):
+            raise BackupError(f"{into} already holds {KEY_FILE}: the bundle carries the install's key and a restore never "
+                              "overwrites one; choose an empty data directory")
         if manifest["schema_version"] > store.SCHEMA_VERSION:
             raise BackupError(f"the bundle's schema_version {manifest['schema_version']} is newer than this "
                               f"code's {store.SCHEMA_VERSION}: update the code first")
+        stamp_utc = manifest["created_at"].replace("-", "").replace(":", "").replace(".", "")
+        lineages: dict[str, str] = {}           # directory in the work area -> its final name in `into`
+        for name in sorted(os.listdir(archives)) if os.path.isdir(archives) else []:
+            lineages[name] = (name if name != ARCHIVE_DIR else
+                              f"{ARCHIVE_DIR}.{'moved' if manifest['kind'] == 'move' else 'restored'}-{stamp_utc}")
+        if len(set(lineages.values())) != len(lineages):
+            raise BackupError("two of the bundle's WAL archives would be restored under one name "
+                              f"({', '.join(sorted(lineages.values()))}): refusing, nothing is placed")
+        for final in lineages.values():
+            if os.path.lexists(os.path.join(into, final)):
+                raise BackupError(f"{os.path.join(into, final)} exists: a restore never overwrites an undo history")
         db = os.path.join(work, DB_NAME)
         moment = manifest["created_at"]
         if at is not None:
@@ -448,7 +715,7 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
             import wal_archive
             os.remove(db)
             try:
-                wal_archive.restore_to(archive, db, at)
+                wal_archive.restore_to(os.path.join(archives, ARCHIVE_DIR), db, at)
             except wal_archive.WalArchiveError as e:
                 raise BackupError(f"the bundle can't be restored to {at.isoformat()}: {e}") from e
             moment = wal_archive._iso(at)
@@ -467,18 +734,53 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
         conn = store.connect(db)
         try:
             res = actions.perform(conn, "install.restored", {"source": source}, actor=actor, via=via)
+            # every restore: the processes in the bundle never belong to this install (a daily bundle is made while the
+            # runner runs: it would boot with no clean exit, its backup run `running` and an old heartbeat, D-257)
+            rollback.settle_runner(conn, (f"moved here from another server (bundle of {moment}): its process belongs to "
+                                          "the install before the move" if manifest["kind"] == "move" else
+                                          f"restored from a backup (bundle of {moment}): its processes belong to the "
+                                          "install that was backed up"), actor, via=via)
+            check = _meta(conn, "master_key_check")
             conn.execute("PRAGMA journal_mode=DELETE")       # fold the WAL in: one file to move
         finally:
             conn.close()
-        os.link(db, target)          # fails if a database appeared at target meanwhile: never overwritten
+        if manifest["master_key"] is not None:
+            os.link(key_work, key_target)        # fails if a key appeared at target meanwhile: never overwritten
+            key_made = True
+        try:
+            if check is not None:
+                lock = os.path.join(into, "master.key.lock")             # find_key's lock file: left only if it was there
+                if not os.path.lexists(lock):
+                    made.append(lock)
+                _check_restore_key(into, check, manifest["master_key"] is not None)
+            os.link(db, target)          # fails if a database appeared at target meanwhile: never overwritten
+            linked = True
+        finally:
+            if key_made and not linked:
+                os.remove(key_target)
         os.remove(db)
-        if manifest["wal_archive"] is not None:
-            kept = os.path.join(into, f"{ARCHIVE_DIR}.restored-{manifest['created_at'].replace('-', '').replace(':', '').replace('.', '')}")
-            os.rename(archive, kept)
+        placed = {n: os.path.join(into, f) for n, f in lineages.items()}
+        for n, path in placed.items():
+            os.rename(os.path.join(archives, n), path)
         return {"db": target, "manifest": manifest, "install_epoch": res["install_epoch"],
-                "paused": res["paused"], "reason": res["reason"], "at": moment, "archive": kept}
+                "paused": res["paused"], "reason": res["reason"], "at": moment, "archive": placed.get(ARCHIVE_DIR),
+                "kept": sorted(p for n, p in placed.items() if n != ARCHIVE_DIR),
+                "master_key": manifest["master_key"]["key_id"] if manifest["master_key"] is not None else None}
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
+        _remove_made(made)
+        for fd in locks:
+            os.close(fd)
+
+
+def _remove_made(paths: list[str]) -> None:
+    """Remove the lock files (and `run/`) a restore created in the target for its span: the data folder holds only what it restored."""
+    for p in reversed(paths):
+        try:
+            os.rmdir(p) if os.path.isdir(p) else os.remove(p)
+        except OSError:
+            pass
 
 
 def stamp(db: str | None = None, actor: Optional[str] = None, via: str = "cli") -> dict[str, Any]:

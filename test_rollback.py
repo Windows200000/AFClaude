@@ -319,7 +319,7 @@ class Refusals(Base):
         self.add("x")
         made = backup.create(os.path.join(self.tmp, "bundles"), self.db)
         m = made["manifest"]
-        wal = {"files": 1, "bytes": 3, "oldest_restorable": "a", "newest": "b"}
+        wal = {"files": 1, "bytes": 3, "oldest_restorable": "a", "newest": "b", "kept": []}
         h = {"sha256": "0" * 64, "size": 3, "mtime": 1}
         backup._check_manifest(dict(m, files=dict(m["files"], **{"wal-archive/ltx/0/1.ltx": h}), wal_archive=wal))
         for bad in (dict(m, wal_archive=wal),                                                   # no members for it
@@ -741,6 +741,105 @@ class WithArchive(Base):
                 dst.addfile(mi, io.BytesIO(data))
         with self.assertRaisesRegex(backup.BackupError, "does not match its manifest"):
             backup.verify(bad)
+
+    # ---- B6: move bundles and kept lineages
+
+    def keep_a_copy(self, name):
+        """Stop Litestream (a final sync) and keep a copy of the archive under a kept lineage's name."""
+        self.stop()
+        shutil.copytree(self.archive, os.path.join(self.tmp, name))
+
+    def out(self):
+        return os.path.join(self.tmp, "bundles")
+
+    def test_a_move_bundle_with_the_archive_restores_paused_and_to_a_moment(self):
+        t = self.history()
+        made = backup.create(self.out(), self.db, with_archive=True, kind="move")
+        self.assertEqual(made["manifest"]["kind"], "move")
+        self.assertEqual(made["manifest"]["wal_archive"]["kept"], [])
+        stamp = made["manifest"]["created_at"].replace("-", "").replace(":", "").replace(".", "")
+        into = os.path.join(self.tmp, "into")
+        res = backup.restore(made["path"], into)
+        self.assertEqual(self.titles(res["db"]), ["early-1", "early-2", "late-1"])
+        self.assertTrue(res["paused"])
+        self.assertEqual(res["archive"], os.path.join(into, "wal-archive.moved-" + stamp))
+        self.assertEqual(res["kept"], [])
+        self.assertEqual(sorted(n for n in os.listdir(into) if n.startswith("wal-archive")), ["wal-archive.moved-" + stamp])
+        self.assertEqual(os.stat(res["archive"]).st_mode & 0o077, 0)                # private
+        res2 = backup.restore(made["path"], os.path.join(self.tmp, "into2"), at=t)
+        self.assertEqual(self.titles(res2["db"]), ["early-1", "early-2"])           # the moved history is undoable
+        self.assertTrue(res2["paused"])
+
+    def test_a_move_bundle_whose_archive_did_not_catch_up_is_refused_and_leaves_nothing(self):
+        self.history()
+        self.stop()
+        self.add("after-the-last-sync")                       # in the database, not in the archive
+        with self.assertRaisesRegex(backup.BackupError, "did not catch up"):
+            backup.create(self.out(), self.db, with_archive=True, kind="move")
+        self.assertEqual(os.listdir(self.out()) if os.path.isdir(self.out()) else [], [])
+        backup.create(self.out(), self.db, with_archive=True)                          # a daily bundle takes it as it is
+
+    def test_kept_lineages_inside_the_retention_are_carried_and_older_ones_left_behind(self):
+        self.history()
+        kept = "wal-archive.before-20261201T101010Z"
+        self.keep_a_copy(kept)
+        later = store._utcnow() + timedelta(days=30)                                   # db_wal_retention_days is 7
+        with mock.patch.object(store, "_utcnow", return_value=later):
+            old = backup.create(self.out(), self.db, with_archive=True)
+        self.assertEqual(old["manifest"]["wal_archive"]["kept"], [])
+        self.assertFalse(any(n.startswith(kept) for n in old["manifest"]["files"]))
+        made = backup.create(self.out(), self.db, with_archive=True, kind="move")
+        wal = made["manifest"]["wal_archive"]
+        self.assertEqual([k["name"] for k in wal["kept"]], [kept])
+        members = [n for n in made["manifest"]["files"] if n.startswith(kept + "/")]
+        self.assertEqual(len(members), wal["kept"][0]["files"])
+        self.assertEqual(wal["files"], sum(1 for n in made["manifest"]["files"] if n.startswith("wal-archive/")))
+        self.assertEqual(backup.verify(made["path"])["wal_archive"], wal)
+        stamp = made["manifest"]["created_at"].replace("-", "").replace(":", "").replace(".", "")
+        into = os.path.join(self.tmp, "into")
+        res = backup.restore(made["path"], into)
+        self.assertEqual(res["kept"], [os.path.join(into, kept)])
+        self.assertEqual(res["archive"], os.path.join(into, "wal-archive.moved-" + stamp))
+        self.assertEqual(sorted(n for n in os.listdir(into) if n.startswith("wal-archive")),
+                         sorted([kept, "wal-archive.moved-" + stamp]))
+        before = wal_archive.window(os.path.join(into, kept))
+        self.assertEqual(before, wal_archive.window(res["archive"]))                   # the same history, under its own name
+        self.assertFalse(os.path.exists(os.path.join(into, "wal-archive.junk")))
+
+    def test_a_directory_beside_the_archive_the_format_does_not_know_fails_the_bundle(self):
+        self.history()
+        self.stop()
+        os.makedirs(os.path.join(self.tmp, "wal-archive.junk", "ltx"))
+        with self.assertRaisesRegex(backup.BackupError, "not a kept lineage"):
+            backup.create(self.out(), self.db, with_archive=True)
+        self.assertEqual(os.listdir(self.out()) if os.path.isdir(self.out()) else [], [])
+
+    def test_a_restore_never_overwrites_a_lineage_and_a_tampered_kept_member_is_refused(self):
+        self.history()
+        kept = "wal-archive.restored-20261201T101010Z"
+        self.keep_a_copy(kept)
+        made = backup.create(self.out(), self.db, with_archive=True)
+        stamp = made["manifest"]["created_at"].replace("-", "").replace(":", "").replace(".", "")
+        for name in (kept, "wal-archive.restored-" + stamp):                           # a kept one; the active one's new name
+            into = os.path.join(self.tmp, "into-" + name)
+            os.makedirs(os.path.join(into, name))
+            with self.assertRaisesRegex(backup.BackupError, "never overwrites an undo history"):
+                backup.restore(made["path"], into)
+            self.assertEqual(os.listdir(into), [name])                                  # no database, no key, no work dir
+        member = next(n for n in made["manifest"]["files"] if n.startswith(kept + "/"))
+        bad = os.path.join(self.tmp, "bad-kept.tar.gz")
+        with tarfile.open(made["path"]) as src, tarfile.open(bad, "w:gz") as dst:
+            for mi in src.getmembers():
+                data = src.extractfile(mi).read()
+                if mi.name == member:
+                    data = bytes([data[0] ^ 1]) + data[1:]
+                dst.addfile(mi, io.BytesIO(data))
+        with self.assertRaisesRegex(backup.BackupError, "does not match its manifest"):
+            backup.verify(bad)
+        into = os.path.join(self.tmp, "into-bad")
+        with self.assertRaisesRegex(backup.BackupError, "does not match its manifest"):
+            backup.restore(bad, into)
+        self.assertEqual(os.listdir(into), [])
 
     # ---- the rollback
 

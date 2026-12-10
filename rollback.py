@@ -445,17 +445,22 @@ def _restored(db: str, facts: dict[str, Any], actor: str) -> dict[str, Any]:
                   "created_at": facts["at"], "app_version": actions._code_version(),
                   "schema_version": facts["schema_version"], "bundle_sha256": backup._sha256(db), "kind": "rollback"}
         res: dict[str, Any] = actions.perform(conn, "install.restored", {"source": source}, actor=actor, via="cli")
-        for r in store.running_runs(conn):
-            actions.run_end(conn, int(r["id"]), "interrupted", actor=str(r["actor"]), via="runner",
-                            error=f"ended by a rollback to {facts['at']}: its process belongs to the install before it")
-        now = store.now_iso()
-        actions.runner_state_put(conn, {"clean_exit": True, "exited_at": now}, actor=actor, via="cli")
-        # the restored heartbeat is the moment's: the first boot would take every window start since then as missed
-        # (alert + pause, D-257) although they ran on the install before the rollback
-        actions.runner_job_set(conn, actions.RUNNER_ROW, actor=actor, via="cli", heartbeat_at=now)
+        settle_runner(conn, f"ended by a rollback to {facts['at']}: its process belongs to the install before it", actor)
         return res
     finally:
         conn.close()
+
+
+def settle_runner(conn: sqlite3.Connection, why: str, actor: str, via: str = "cli") -> None:
+    """The runner's state on a database that replaces the one its processes ran on (a rollback, the restore of a move
+    bundle): the runs still marked running are ended `interrupted` with `why` (the runner would otherwise rerun them),
+    its clean-exit mark is set (what replaced it stopped it) and its heartbeat is now: the window starts in between ran
+    on the install before, the first boot must not take them as missed (alert + pause, D-257)."""
+    for r in store.running_runs(conn):
+        actions.run_end(conn, int(r["id"]), "interrupted", actor=str(r["actor"]), via="runner", error=why)
+    now = store.now_iso()
+    actions.runner_state_put(conn, {"clean_exit": True, "exited_at": now}, actor=actor, via=via)
+    actions.runner_job_set(conn, actions.RUNNER_ROW, actor=actor, via=via, heartbeat_at=now)
 
 
 def _failed(db: str, token: str, swapping: bool, e: BaseException, actor: str) -> None:
