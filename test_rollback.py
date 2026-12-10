@@ -319,7 +319,7 @@ class Refusals(Base):
         self.add("x")
         made = backup.create(os.path.join(self.tmp, "bundles"), self.db)
         m = made["manifest"]
-        wal = {"files": 1, "bytes": 3, "oldest_restorable": "a", "newest": "b"}
+        wal = {"files": 1, "bytes": 3, "oldest_restorable": "a", "newest": "b", "kept": []}
         h = {"sha256": "0" * 64, "size": 3, "mtime": 1}
         backup._check_manifest(dict(m, files=dict(m["files"], **{"wal-archive/ltx/0/1.ltx": h}), wal_archive=wal))
         for bad in (dict(m, wal_archive=wal),                                                   # no members for it

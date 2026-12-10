@@ -1942,8 +1942,10 @@ def writers_set(conn: sqlite3.Connection, ctx: Ctx, value: Any) -> Result:
 def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any) -> Result:
     """Mark this (just restored) database as a restore of `source` (backup.py restore, design
     §11.3): install_epoch + 1, meta.restored_from / restored_at, and, when restore_starts_paused
-    is on (D-173, read from this database), or the source is a rollback (always), automation paused with the
-    reason "restored from a backup of <time>: check and resume" (a pause the backup already carried is kept).
+    is on (D-173, read from this database), or the source is a rollback or a move (always), automation paused with the
+    reason "restored from a backup of <time>: check and resume" (a pause the backup already carried is kept; a move
+    bundle's own pause, set by the move, is not: "moved from another server (bundle of <time>): check the host setup,
+    then resume").
     -> {install_id, install_epoch, restored_from, paused, reason}."""
     src = _restore_source(source)
     iid = store.get_meta(conn, "install_id")
@@ -1957,10 +1959,12 @@ def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any) -> Result:
     store.set_meta(conn, "restored_at", store.now_iso())
     paused = _bool(get_setting(conn, "automation_paused"))
     reason: str | None = get_setting(conn, "automation_paused_reason") or None
-    if src["kind"] == "rollback" or _bool(get_setting(conn, "restore_starts_paused")):   # a rollback always: D-173
+    if src["kind"] in ("rollback", "move") or _bool(get_setting(conn, "restore_starts_paused")):   # always: D-173, D-379
         why = (f"rolled back to {src['created_at']}: check and resume (D-173)" if src["kind"] == "rollback"
+               else f"moved from another server (bundle of {src['created_at']}): check the host setup, then resume (D-173)"
+               if src["kind"] == "move"
                else f"restored from a backup of {src['created_at']}: check and resume (D-173)")
-        if paused and reason:
+        if paused and reason and src["kind"] != "move":
             why = f"{why}; paused at backup time: {reason}"
         reason = automation_set(conn, ctx, True, why[:REASON_MAX]).result["reason"]
         paused = True

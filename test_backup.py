@@ -262,12 +262,13 @@ class Refusals(Base):
 
     def test_manifest(self):
         for mutate, msg in ((lambda m: m.update(format="zip"), "not an afclaude-backup"),
-                            (lambda m: m.update(format_version=2), "format 1"),
+                            (lambda m: m.update(format_version=3), "format 1 or 2"),
                             (lambda m: m.pop("kind"), "exactly the keys"),
                             (lambda m: m.update(extra=1), "exactly the keys"),
-                            (lambda m: m.update(kind="move"), "not supported"),
+                            (lambda m: m.update(kind="other"), "not supported"),
+                            (lambda m: m.update(format_version=1, kind="move"), "not supported"),
                             (lambda m: m.update(install_epoch=-1), "non-negative"),
-                            (lambda m: m.update(master_key="k"), "can't restore yet"),
+                            (lambda m: m.update(master_key="k"), "both present or both absent"),
                             (lambda m: m.update(install_id="other"), "do not match the manifest")):
             with self.subTest(msg=msg):
                 self.refused(self.rebuild(self.bundle, mutate_manifest=mutate), msg)
