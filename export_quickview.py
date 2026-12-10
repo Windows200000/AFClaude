@@ -814,8 +814,9 @@ def threshold_block(now, decision=None):
 def runner_state(now):
     """What the runner is doing for this manager session (D-202): a run going (the fire time), a
     pending postponed session-window start (its recheck) and, in the last stretch, whether the
-    current slot already ran (keepalive.last_mile_next_slot(), D-204). Read-only; unknown -> None."""
-    out = {"active": None, "deferred": None, "slot_next": None}
+    current slot already ran (keepalive.last_mile_next_slot(), D-204) and whether a top-up can still
+    follow it (keepalive.last_stretch_topup_at(), D-368). Read-only; unknown -> None."""
+    out = {"active": None, "deferred": None, "slot_next": None, "topup_at": None}
     own = self_session()[0]
     try:
         out["active"] = ka.run_active(own, now)
@@ -829,6 +830,10 @@ def runner_state(now):
     try:
         out["slot_next"] = ka.last_mile_next_slot(now)
     except Exception:   # noqa: BLE001 - None = unknown: the decision decides
+        pass
+    try:
+        out["topup_at"] = ka.last_stretch_topup_at(now)
+    except Exception:   # noqa: BLE001 - None = none known: the slot state alone shows
         pass
     return out
 

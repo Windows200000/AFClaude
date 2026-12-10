@@ -1052,6 +1052,25 @@ class NextRun(unittest.TestCase):
         self.assertEqual(self.nr(70, now=t, current=cur, slot_next=R - timedelta(hours=5), active=t)["kind"],
                          "now")
 
+    def test_last_stretch_pending_top_up(self):
+        """D-368/D-224: after a slot's run stopped, a pending top-up shows as a last-stretch start (never
+        "running") before the next slot start; a run going is still "now"; none pending: as before."""
+        t = R - timedelta(hours=7)
+        cur = core(70, t)
+        nxt = R - timedelta(hours=5)
+        at = t + timedelta(minutes=20)
+        d = self.nr(70, now=t, current=cur, slot_next=nxt, topup_at=at)
+        self.assertEqual((d["kind"], d["at"]), ("last_stretch", at))
+        self.assertIn("top-up", d["reason"])
+        self.assertIn("next slot start", d["reason"])
+        d = self.nr(70, now=t, current=cur, slot_next=nxt, topup_at=t - timedelta(minutes=5))   # gap passed
+        self.assertEqual((d["kind"], d["at"]), ("last_stretch", t))
+        d = self.nr(70, now=t, current=cur, slot_next=False, topup_at=at)                      # the final slot
+        self.assertEqual((d["kind"], d["at"]), ("last_stretch", at))
+        self.assertIn("first session-window start after the reset", d["reason"])
+        self.assertEqual(self.nr(70, now=t, current=cur, slot_next=nxt, topup_at=at, active=t)["kind"], "now")
+        self.assertEqual(self.nr(70, now=t, current=cur, slot_next=nxt)["at"], nxt)            # none pending
+
     def test_after_the_reset(self):
         thu = schedule.next_window_start(R, WIN)                            # Thu 23:00, the first night after
         d = self.nr(80, fc=flat_fc(0.5), lm=0)                        # last stretch off, no night passes

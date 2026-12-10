@@ -79,6 +79,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -1707,15 +1708,14 @@ LAST_STRETCH_REFIRE_GAP = timedelta(minutes=30)
 LAST_STRETCH_REFIRE_TAIL = timedelta(minutes=15)
 
 
-def refire_plan(now, st, key, slot, w):
-    """The plan step of a last-stretch top-up (D-368) for the slot `key` whose start was handled:
-    -> {key: <key>-r<n>, slot, resets_at, refire: n, session} when one is due now, else None. Due:
-    the slot's latest start (its own or the last top-up) started a run (RUN_RESULTS) at least
-    LAST_STRETCH_REFIRE_GAP ago and that run is over (run_active of the id it goes on as after a
-    mid-run /clear, D-328: stopped, idle; and no turn running in it, a long tool call), no limit hit
-    since the slot's first start (none noted, the run's transcript doesn't end on a limit notice),
-    the slot ends more than LAST_STRETCH_REFIRE_TAIL from now, fewer than LAST_STRETCH_REFIRES
-    top-ups so far, and the cached weekly % is below the target - 1. Reads only."""
+def refire_when(now, st, key, slot, w):
+    """What refire_plan checks before it looks at the run itself (the part shared with the
+    quickview's pending top-up, D-224): -> (n, session, earliest) for the slot `key` (start
+    handled) when a top-up n can still follow, `earliest` = the first time it could start (the
+    previous start + LAST_STRETCH_REFIRE_GAP, or now when that has passed), else None. Not None
+    needs: fewer than LAST_STRETCH_REFIRES top-ups so far, the slot's latest start started a run
+    (RUN_RESULTS), the cached weekly % below the target - 1, no limit hit since the slot's first
+    start, and the slot ends more than LAST_STRETCH_REFIRE_TAIL after `earliest`. Reads only."""
     handled = st.get("handled") or {}
     n = 1
     while f"{key}-r{n}" in handled:
@@ -1726,16 +1726,31 @@ def refire_plan(now, st, key, slot, w):
     if not (isinstance(first, dict) and isinstance(prev, dict)) or prev.get("result") not in RUN_RESULTS:
         return None
     t0, at = parse_ts(first.get("at")), parse_ts(prev.get("at"))
+    if t0 is None or at is None:
+        return None
+    earliest = max(now, at + LAST_STRETCH_REFIRE_GAP)
     end = _round_reset(w["resets_at"]) - (slot - 1) * afclaude_config.SESSION_LENGTH
-    if t0 is None or at is None or now - at < LAST_STRETCH_REFIRE_GAP or end - now <= LAST_STRETCH_REFIRE_TAIL:
+    if end - earliest <= LAST_STRETCH_REFIRE_TAIL:
         return None
     if w.get("percent") is None or float(w["percent"]) >= afclaude_config.last_stretch_target() - 1:
         return None
     if any(t and t >= t0 for t in (usage_stale.ts(x) for x in (st.get("limit_hits") or {}).values())):
         return None
     sess = prev.get("session")
-    if not sess:
+    return (n, sess, earliest) if sess else None
+
+
+def refire_plan(now, st, key, slot, w):
+    """The plan step of a last-stretch top-up (D-368) for the slot `key` whose start was handled:
+    -> {key: <key>-r<n>, slot, resets_at, refire: n, session} when one is due now, else None. Due:
+    refire_when (gap since the slot's latest start, cap, week below the target, no limit hit, not
+    in the slot's last LAST_STRETCH_REFIRE_TAIL) and that run is over (run_active of the id it
+    goes on as after a mid-run /clear, D-328: stopped, idle; the transcript doesn't end on a limit
+    notice; no turn running in it, a long tool call). Reads only."""
+    c = refire_when(now, st, key, slot, w)
+    if c is None or c[2] > now:
         return None
+    n, sess, _ = c
     cur = current_session(sess, st)     # D-328: after a mid-run /clear the run goes on in the new id
     if run_active(cur, now, st) is not None:
         return None
@@ -1745,6 +1760,30 @@ def refire_plan(now, st, key, slot, w):
     if compaction_busy_reason(path, now, subagents=False, sid=cur, st=st):    # a turn still running
         return None
     return {"key": f"{key}-r{n}", "slot": slot, "resets_at": w["resets_at"], "refire": n, "session": sess}
+
+
+def last_stretch_topup_at(now, st=None):
+    """Read-only (the quickview's pending top-up, D-224): inside the last stretch, in a slot whose
+    start was handled, the first time a top-up (refire_plan, D-368) could still start, else None
+    (no top-up can follow: not in the last stretch, slot start still due, cap / target / limit /
+    tail, or the run ended on a limit notice). Whether the run has stopped is not asked here: a
+    going run shows as running (run_active). The time is `now` when the gap has passed."""
+    w = (read_usage_cache() or {}).get("weekly") or {}
+    left = last_mile_left(w.get("resets_at"), now, w.get("percent"))
+    if left is None:
+        return None
+    slot = last_mile_slot(left)
+    key = last_mile_key(w["resets_at"], slot)
+    st = st if st is not None else load_state()
+    if not last_mile_handled(key, st.get("handled") or {}):
+        return None
+    c = refire_when(now, st, key, slot, w)
+    if c is None:
+        return None
+    path = transcript_path(current_session(c[1], st))
+    if path and stall_info(last_turn_message(path)):      # the run ended on a limit notice (D-204)
+        return None
+    return c[2]
 
 
 def refire_blocked(u):
@@ -2865,6 +2904,30 @@ def _fillup_logged(key, sid, reason, st):
         fail_stop(f"start {key}: its FILLUP row could not be written to run_log", f"{type(e).__name__}: {e}")
 
 
+# One tmux send-keys line carries a whole message: tmux's command message is 16 KiB, so a line stays under
+# this (a first start with a long description would be refused at the launch, abort_start).
+TMUX_LINE_MAX = 15000
+
+
+def first_start_message(name, path, desc, insert):
+    """The message of a project's first start (create_task_manager): manager_first_start.md with the
+    project's description (D-301), `insert` after it, and the standing rules (the pointer in this checkout,
+    else inline with the project's own values). A description that would put the line over TMUX_LINE_MAX
+    is not inlined (D-374): the line says it is too long and names the command that prints it in full
+    (first_start_desc_ref.md); nothing is cut (D-235)."""
+    own = rules_hooked(path)
+
+    def build(text):
+        return session_message("manager_first_start", project=name, desc=text, path=path,
+                               progress=PROGRESS_FILE if own else os.path.join(path, "PROGRESS.md"),
+                               insert=insert, hooked=own, repo=path)
+    msg = build(desc)
+    if len(msg.encode()) <= TMUX_LINE_MAX:
+        return msg
+    command = f"python3 {prompts.tool_vars(path)['afclaude_dir']}/tasks.py project show {shlex.quote(name)}"
+    return build(load_prompt("first_start_desc_ref").format(command=command, size=len(desc.encode())))
+
+
 def create_task_manager(project, arm=True, insert=None, actor=None):
     """The shared "create this project's task-manager session" helper (phase 3b S1/S4/S5, D-281: a
     project's session is created at its first start, or by work_on_now): a new session id, its
@@ -2885,7 +2948,6 @@ def create_task_manager(project, arm=True, insert=None, actor=None):
     if not project.get("path"):
         raise ValueError(f"project {project['name']!r} has no path: its task-manager session can't be created")
     path = project["path"]
-    own = rules_hooked(path)
     sid = str(uuid.uuid4())
     conn = store.connect()
     try:
@@ -2897,9 +2959,11 @@ def create_task_manager(project, arm=True, insert=None, actor=None):
             raise ValueError(f"project {project['name']!r} has a task-manager session already: "
                              "not created twice")
         tmux = _free_tmux(conn, sid, "task-manager", project["name"], None, arm, actor)
-        msg = session_message("manager_first_start", project=project["name"], desc=row.get("description") or "",
-                              path=path, progress=PROGRESS_FILE if own else os.path.join(path, "PROGRESS.md"),
-                              insert=insert, hooked=own, repo=path)
+        msg = first_start_message(project["name"], path, row.get("description") or "", insert)
+        if len(msg.encode()) > TMUX_LINE_MAX:       # before anything is stored: tmux would refuse the line
+            raise ValueError(f"the first-start message of project {project['name']!r} is {len(msg.encode())} bytes, "
+                             f"over the {TMUX_LINE_MAX} tmux can type in one line even with the description "
+                             "passed by reference (D-374): the prompts or the project's values are too long")
         out = {"session": sid, "tmux": tmux, "message": msg}
         if not arm:
             return out

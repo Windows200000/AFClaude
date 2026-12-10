@@ -14,6 +14,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py move ID N                     stage N (1 = first) within its project
     tasks.py project add NAME [-d TEXT] [--path DIR] [--rank N]
     tasks.py project list                  projects by rank (1 = top)
+    tasks.py project show P                one project with its description in full (D-374)
     tasks.py project move P RANK
     tasks.py project delete P --reason TEXT
     tasks.py project prio P high|medium|low   every open stage of the project at once
@@ -843,6 +844,15 @@ def run_project(conn, args):
     if pc == "list":
         rows = visible(conn, "projects", store.list_projects(conn), lambda p: p["id"])
         return dump(rows) if args.json else print_projects(rows)
+    if pc == "show":       # D-374: the first-start line points here when the description is too long for it
+        rows = visible(conn, "projects", [store._project_row(conn, project_ref(args.project))], lambda p: p["id"])
+        if not rows:
+            raise ValueError(f"project {args.project!r} is not visible to you")
+        if args.json:
+            return dump(rows[0])
+        p = rows[0]
+        print(f"{p['name']}  (path {p.get('path') or '-'})\n{p.get('description') or '(no description)'}")
+        return None
     if pc == "add":
         p = act(conn, "project.add", name=args.name, description=args.description, path=project_ref(args.path),
                 rank=args.rank)
@@ -1510,6 +1520,8 @@ def parser():
     q.add_argument("--path", help="its directory, so sessions there map to it")
     q.add_argument("--rank", type=int)
     ps.add_parser("list", parents=[js], help="projects by rank")
+    q = ps.add_parser("show", parents=[js], help="one project with its description in full (D-374)")
+    q.add_argument("project", help="name, directory or id")
     q = ps.add_parser("move", parents=[js], help="set a project's rank (1 = top)")
     q.add_argument("project")
     q.add_argument("rank", type=int)

@@ -281,6 +281,37 @@ class Refire(Env):
         put(SID, assistant(self.now - timedelta(minutes=20)), timedelta(minutes=20))    # the turn ended
         self.assertIsNotNone(self.plan())
 
+    def test_pending_top_up_for_the_quickview(self):
+        """D-224: last_stretch_topup_at shows when a top-up could start (what refire_plan checks without
+        the run itself); None when none can follow."""
+        now = self.now
+        self.assertEqual(ka.last_stretch_topup_at(now, self.st), now)           # the gap has passed
+        soon = now - timedelta(minutes=10)
+        self.st["handled"][self.key] = self.rec(soon)
+        self.assertEqual(ka.last_stretch_topup_at(now, self.st), soon + ka.LAST_STRETCH_REFIRE_GAP)
+        self.assertIsNone(self.plan(now))                                         # not due yet
+        self.assertIsNone(ka.last_stretch_topup_at(self.reset - ka.LAST_STRETCH_REFIRE_TAIL, self.st))
+        cases = {
+            "the slot start is still due": lambda: self.st["handled"].clear(),
+            "the cap": lambda: self.st["handled"].update({f"{self.key}-r{n}": self.rec(now) for n in (1, 2, 3)}),
+            "the slot start was no run": lambda: self.st["handled"].update(
+                {self.key: self.rec(now - timedelta(hours=1), "preflight-failed")}),
+            "a limit hit in the slot": lambda: self.st.update(limit_hits={"k": now.isoformat()}),
+            "the week is at the target": lambda: self.usage["weekly"].update(percent=98.0),
+            "the run ended on a limit notice": lambda: (
+                setattr(ka, "transcript_path", lambda sid: "/t.jsonl"),
+                setattr(ka, "last_turn_message", lambda path: {"x": 1}),
+                setattr(ka, "stall_info", lambda e: {"timestamp": now})),
+        }
+        for what, setup in cases.items():
+            with self.subTest(what):
+                self.case()
+                setup()
+                self.assertIsNone(ka.last_stretch_topup_at(now, self.st), what)
+        self.case()
+        ka.run_active = lambda sid, n, st=None: n                                 # a going run: the page says so
+        self.assertEqual(ka.last_stretch_topup_at(now, self.st), now)
+
     def test_the_act_checks_the_fresh_usage(self):
         now = self.now
         for weekly, session in ((98.0, 50.0), (90.0, 100.0)):

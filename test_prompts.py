@@ -399,6 +399,9 @@ class SameTextTest(unittest.TestCase):
                     for ins in (None, insert):
                         out[f"session_message {name} {manager} {hooked} {ins}"] = ka.session_message(
                             name, manager=manager, insert=ins, hooked=hooked, **fields)
+        out["first start, description by reference"] = ka.session_message(     # D-374: as first_start_message sends it
+            "manager_first_start", project="N", path="/p", progress="P.md", hooked=False,
+            desc=ka.load_prompt("first_start_desc_ref").format(command="python3 /x/tasks.py project show N", size=20000))
         out["run_project"] = ka.load_prompt("run_project").format(project="N")   # a fragment, as keepalive uses it
         for part in ka.RULES_PARTS:
             out[f"standing_rules {part}"] = ka.standing_rules(part)
