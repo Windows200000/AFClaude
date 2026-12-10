@@ -399,6 +399,9 @@ class SameTextTest(unittest.TestCase):
                     for ins in (None, insert):
                         out[f"session_message {name} {manager} {hooked} {ins}"] = ka.session_message(
                             name, manager=manager, insert=ins, hooked=hooked, **fields)
+        out["first start, description by reference"] = ka.session_message(     # D-374: as first_start_message sends it
+            "manager_first_start", project="N", path="/p", progress="P.md", hooked=False,
+            desc=ka.load_prompt("first_start_desc_ref").format(command="python3 /x/tasks.py project show N", size=20000))
         out["run_project"] = ka.load_prompt("run_project").format(project="N")   # a fragment, as keepalive uses it
         for part in ka.RULES_PARTS:
             out[f"standing_rules {part}"] = ka.standing_rules(part)
@@ -412,6 +415,10 @@ class SameTextTest(unittest.TestCase):
             with mock.patch.object(ka, "next_start_after", return_value=chained):
                 out[f"run_pace {chained}"] = ka.run_pace_text(SID, {"run_end": end}, end - timedelta(hours=3),
                                                               {"session": {"resets_at": end}})
+        with mock.patch.object(ka, "next_start_after", return_value=end + timedelta(hours=5)), \
+                mock.patch.object(ka, "in_last_mile", return_value=True):          # D-368: a last-stretch start
+            out["run_pace last stretch"] = ka.run_pace_text(SID, {"run_end": end}, end - timedelta(hours=3),
+                                                            {"session": {"resets_at": end}})
         conn = store.connect(self.db)
         try:
             out["inbox notes"] = inbox.notes_insert(conn, SID)[0]

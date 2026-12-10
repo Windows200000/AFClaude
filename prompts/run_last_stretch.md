@@ -1,0 +1,1 @@
+Last stretch (D-368): fill the week to {target}% weekly usage before the reset and really aim for it; the night session stop doesn't apply. No new worker load once usage shows {stop_new}%. If the goals run out, take backlog or review work. A session limit still ends the run (D-204).

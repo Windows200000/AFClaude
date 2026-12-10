@@ -30,7 +30,7 @@ SID_B = "bbbbbbbb-0000-4000-8000-000000000002"
 NOW = datetime(2026, 10, 29, 22, 0, tzinfo=UTC)
 HELD = f"{ka.RC_HELD} thread (pid [7])"
 RUNNING = ka.running_session   # the real one (Base patches it)
-TMUX_LINE_MAX = 15000     # under tmux's 16 KiB command message (send-keys -l types the whole line)
+TMUX_LINE_MAX = ka.TMUX_LINE_MAX     # under tmux's 16 KiB command message (send-keys -l types the whole line)
 
 
 class Args:
@@ -492,6 +492,82 @@ class Prompts(unittest.TestCase):
         first = ka.session_message("manager_first_start", project="x" * 64, path="/p", desc="d" * 600,
                                    progress="/p/PROGRESS.md", insert="PACE " * 120, hooked=False, repo=other)
         self.assertLess(len(first.encode()), TMUX_LINE_MAX)
+
+    def test_a_last_stretch_first_start_leaves_room_for_a_description(self):
+        # D-368: the run-pace part of a first start is at its longest with the chain and the last-stretch
+        # text (keepalive.run_pace_text); a project description of at least 100 bytes still fits the line
+        pace = " ".join([ka.load_prompt("run_pace").format(end="00:00 CET", last_hour="00:00 CET"),
+                         ka.load_prompt("run_chain").format(next="00:00 CET", until="00:00 CET"),
+                         ka.load_prompt("run_last_stretch").format(target="99", stop_new="98")])
+        first = ka.session_message("manager_first_start", project="x" * 64, path="/p", desc="d" * 100,
+                                   progress="/p/PROGRESS.md", insert=pace, hooked=False, repo="/srv/another-project")
+        self.assertLess(len(first.encode()), TMUX_LINE_MAX)
+
+
+class FirstStartDescription(Base):
+    """D-374: a project description is saved whatever its length; the first start inlines it when the line
+    fits and otherwise says it is too long and names the command that prints it in full (D-235: no cut)."""
+
+    def msg(self, desc, name="gamma", insert=None, path=None):
+        path = path or store.get_project(self.conn, name)["path"]
+        return ka.first_start_message(name, path, desc, ka.run_pace_text("", {}, NOW, None) if insert is None else insert)
+
+    def worst_pace(self):
+        return " ".join([ka.load_prompt("run_pace").format(end="00:00 CEST", last_hour="00:00 CEST"),
+                         ka.load_prompt("run_chain").format(next="00:00 CEST", until="00:00 CEST"),
+                         ka.load_prompt("run_last_stretch").format(target="99", stop_new="98")])
+
+    def test_a_long_description_is_saved(self):
+        actions.perform(self.conn, "project.edit", {"project": "gamma", "description": "d" * 5000},
+                        actor="owner", via="cli")
+        self.assertEqual(len(store.get_project(self.conn, "gamma")["description"]), 5000)
+        actions.perform(self.conn, "project.add", {"name": "delta", "description": "d" * 5000,
+                                                   "path": store.get_project(self.conn, "gamma")["path"] + "/d"},
+                        actor="owner", via="cli")
+
+    def test_a_short_description_is_inlined(self):
+        m = self.msg("Build the thing, then ship it.", insert=self.worst_pace())
+        self.assertIn("Build the thing, then ship it.", m)
+        self.assertNotIn("project show", m)
+
+    def test_a_long_description_goes_by_reference(self):
+        desc = "goal " * 1000
+        m = self.msg(desc, insert=self.worst_pace())
+        self.assertLess(len(m.encode()), TMUX_LINE_MAX)
+        self.assertNotIn(desc[:200], m)
+        self.assertIn("too long for this line (5000 bytes)", m)
+        self.assertIn(f"python3 {ka.host.repo_dir()}/tasks.py project show gamma", m)
+        # a description just over the line is referenced, one just under is inlined whole
+        base = len(self.msg("", insert=self.worst_pace()).encode())
+        room = TMUX_LINE_MAX - base
+        fits = "d" * (room - 1)
+        self.assertIn(fits, self.msg(fits, insert=self.worst_pace()))
+        self.assertIn("project show", self.msg("d" * (room + 1), insert=self.worst_pace()))
+
+    def test_the_reference_fits_the_worst_case(self):
+        # bytes, not characters; the worst pace text, a 40-character name, an install directory of a usual length
+        with mock.patch.object(ka.host, "repo_dir", lambda: "/srv/afclaude"):
+            m = self.msg("é" * 8000, name="x" * 40, insert=self.worst_pace(), path="/srv/another-project")
+        self.assertIn("16000 bytes", m)
+        self.assertLessEqual(len(m.encode()), TMUX_LINE_MAX)
+
+    def test_the_launch_refuses_a_line_that_is_over_even_by_reference(self):
+        g = store.get_project(self.conn, "gamma")
+        proj = {"name": "gamma", "path": g["path"], "project_id": g["id"]}
+        with self.assertRaisesRegex(ValueError, "even with the description passed by reference"):
+            ka.create_task_manager(proj, arm=False, insert="p" * TMUX_LINE_MAX)
+        self.assertFalse(store.get_project(self.conn, "gamma")["manager_session"])
+
+    def test_the_cli_prints_the_description_in_full(self):
+        import io
+        from contextlib import redirect_stdout
+        import tasks
+        store.update_project(self.conn, "gamma", description="d" * 5000)
+        self.conn.commit()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            tasks.run_project(self.conn, tasks.parser().parse_args(["project", "show", "gamma"]))
+        self.assertIn("d" * 5000, out.getvalue())
 
 
 class Plumbing(Base):

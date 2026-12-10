@@ -1429,8 +1429,12 @@ SETTINGS: dict[str, Setting] = {
                                       'session window left (100 - the measured full-session cost, D-141)',
                                       "budget", important=True),
     "last_mile_hours": _auto_or_num(0, 168, 'Last stretch before the weekly reset that fills the week to '
-                                    '100%: "auto" = min(ceil(session windows of quota left), 2) x '
-                                    'session_hours, or hours (0 = off, D-015/D-020)', "budget", important=True),
+                                    'last_stretch_target_pct: "auto" = min(ceil(session windows of quota '
+                                    'left), 2) x session_hours, or hours (0 = off, D-015/D-020)', "budget",
+                                    important=True),
+    "last_stretch_target_pct": _num(99, 90, 100, "Last stretch (D-368): the weekly % it fills the week to "
+                                    "before the weekly reset; it really aims for it and doesn't stop early "
+                                    "(the night's session_stop_pct doesn't apply there)", "budget"),
     "stage_share": _num(45, 1, 100, "Stage ETAs (D-264, 25.10. review): the % of AFClaude capacity that "
                         "actually goes into roadmap stages rather than live fixes/overhead; a review-tuned "
                         "figure (stage_eta.py --share measures a trailing-window estimate for the review)",

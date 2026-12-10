@@ -6,6 +6,7 @@ pacing lines (run_pace.md, run_chain.md); the fill-up and the inbox's held messa
 planned start instead of the session-window start."""
 import os
 import sys
+import tempfile
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -93,15 +94,18 @@ class WindowStart(unittest.TestCase):
 
     def setUp(self):
         testenv.clear_settings()                                         # run_start_factor 1.5 (default)
-        testenv.notes_project(os.path.dirname(os.path.abspath(ka.PROGRESS_FILE)))
+        self.tmp = tempfile.TemporaryDirectory()     # the notes project: never this checkout (it would be a
+        self.addCleanup(self.tmp.cleanup)            # project without prompt values for later test modules)
+        testenv.notes_project(self.tmp.name)
         self.fired = []
         self.usage = {"session": {"percent": 0.0, "resets_at": None}, "weekly": {"percent": 30.0}}
         self.active = None
         self.decision = {"go": True, "postpone": False, "recheck_at": None, "reason": "CONTINUE: test",
                          "text": "budget t", "headroom": 20.0}
         self.names = ("budget_eval", "fresh_usage", "handle_fire", "_fillup_rows", "_fillup_ratio", "run_active",
-                      "DEFER_FILE", "STATE_FILE")
+                      "DEFER_FILE", "STATE_FILE", "PROGRESS_FILE")
         self.old = {n: getattr(ka, n) for n in self.names}
+        ka.PROGRESS_FILE = os.path.join(self.tmp.name, "PROGRESS.md")
         ka.DEFER_FILE = runner_state.live_path("keepalive.deferred")    # the DB, as the inbox reads it
         ka.STATE_FILE = runner_state.live_path("keepalive")
         ka.save_deferred({})
@@ -264,6 +268,26 @@ class PaceText(unittest.TestCase):
         t = ka.run_pace_text(SID, {"run_end": reset}, reset - timedelta(minutes=5),
                              {"session": {"percent": 95, "resets_at": reset}})
         self.assertIn("next start at 06:30 CEST", t)
+
+    def test_last_stretch_sentence(self):
+        """D-368: a start inside the last stretch is told to fill the week to the target, that the
+        session stop doesn't apply there, and to stop new worker load at the target - 1%; outside
+        the last stretch nothing of it."""
+        reset = NIGHT + timedelta(hours=3)                             # inside the 5-h last stretch
+        u = {"session": {"percent": 0, "resets_at": None}, "weekly": {"percent": 90.0, "resets_at": reset}}
+        t = ka.run_pace_text(SID, {"run_end": S2}, NIGHT, u)
+        self.assertIn("fill the week to 99% weekly usage", t)
+        self.assertIn("night session stop doesn't apply", t)
+        self.assertIn("once usage shows 98%", t)
+        self.assertIn("take backlog or review work", t)
+        testenv.set_setting("last_stretch_target_pct", 100)
+        try:
+            self.assertIn("once usage shows 99%", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, u))
+        finally:
+            testenv.clear_settings()
+        far = dict(u, weekly={"percent": 90.0, "resets_at": reset + timedelta(days=3)})
+        self.assertNotIn("Last stretch (D-368)", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, far))
+        self.assertNotIn("Last stretch (D-368)", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, {"session": {}}))
 
     def test_continue_messages_carry_it(self):
         pace = ka.run_pace_text(SID, {"run_end": S2}, NIGHT, {"session": {}})
