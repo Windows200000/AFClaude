@@ -1110,7 +1110,7 @@ class Runner:
             self.sup_pids.pop(name, None)
         if not self.stopping:
             tail = out.stderr[-actions.RUN_ERROR_MAX:]
-            fenced = out.returncode == store.EXIT_FENCED
+            fenced = out.returncode in (store.EXIT_FENCED, store.EXIT_MOVED)
             if name == "litestream" and not tail:   # wal-run became Litestream: its stderr is the log file
                 tail = wal_archive.log_tail()
             self.log(f"{name} (supervised) exited ({out.returncode}){': ' + tail.splitlines()[0] if tail else ''}")
@@ -1565,7 +1565,7 @@ def _read_lines(path: str) -> list[str]:
 def serve(owns: Optional[frozenset[str]] = None) -> int:
     o = RUNNER_OWNS if owns is None else owns
     if store.fence_startup_check(COMPONENT, log=log):       # B5: a rollback is swapping the database: not before it ends
-        return store.EXIT_FENCED
+        return store.fence_exit()
     fd = acquire_lock()
     if fd is None:
         log("another runner holds data/run/runner.lock; this one exits")
@@ -1589,12 +1589,12 @@ def serve(owns: Optional[frozenset[str]] = None) -> int:
         runner = Runner(conn, owns=o)
         r = runner
         Watchdog(lambda: r.beat_mono, stale=STALE_LOOP, every=WATCHDOG_EVERY).start()   # (read now: tests patch them)
-        store.start_fence_watch(COMPONENT, log=log)          # B5: exits (EXIT_FENCED) when a rollback's fence stands
+        store.start_fence_watch(COMPONENT, log=log)          # B5: exits (EXIT_FENCED, a move fence: EXIT_MOVED) when a fence stands
         runner.boot()
         return asyncio.run(runner.serve())
     except store.FenceActive as e:    # B5: a write met the fence first: ends like the watch does, no alert, no pause
-        log(f"{e}; exiting ({store.EXIT_FENCED}) until the maintenance ends")
-        return store.EXIT_FENCED
+        log(f"{e}; exiting ({e.exit_code}) until the maintenance ends")
+        return e.exit_code
     except Exception as e:   # noqa: BLE001 - the runner's own failure: report, exit non-zero (no clean exit)
         failstop.fail(COMPONENT, "the runner crashed", f"{type(e).__name__}: {e}\n{traceback.format_exc()[-1500:]}",
                       log=log)
@@ -1627,7 +1627,12 @@ def _window_report_cli(conn: Any, args: argparse.Namespace) -> int:
 
 def _health_cli() -> int:
     """`health`: 0 healthy, 1 unhealthy (the reason on stdout, which `docker inspect` keeps); a DB that
-    cannot be read is unhealthy too (never reported as healthy, D-235)."""
+    cannot be read is unhealthy too (never reported as healthy, D-235). A move fence (the install moved to another
+    server): unhealthy with its words (the entrypoint idles on it)."""
+    moved = store.moved_note()
+    if moved:
+        print(f"unhealthy: {moved}")
+        return 1
     try:
         conn = store.connect()
         try:

@@ -1703,8 +1703,15 @@ def foreign_writer(conn: sqlite3.Connection) -> bool:
 # safe side). Long-lived processes do not catch the error: they exit EXIT_FENCED (fence_startup_check at start,
 # start_fence_watch while running, runner.serve on the error itself) and the supervisor starts them again after the
 # fence: a process with a connection kept open would read the replaced file (the old inode) for ever.
+# A move fence (phase 5c B6, kind "move": `backup.py create --move`, docs/phase5c_b6_plan.md §3) is the same file with
+# `kind: "move"` and differs in four points: it never goes stale (no "maintenance too long" alert: the install is
+# read-only for good, only `backup.py unfence` ends it), its words say so (fence_message, MOVE_NEXT_STEP), the
+# long-lived processes exit EXIT_MOVED (77) and the container's entrypoint idles on it (`fence-status`) instead of
+# restarting in a loop, and `maintenance end` refuses it.
 FENCE_SUFFIX = ".maintenance"
 EXIT_FENCED = 76                 # a long-lived process that ended because the maintenance fence stands (no alert, no pause)
+EXIT_MOVED = 77                  # the same for a move fence: this install moved to another server (the entrypoint idles)
+FENCE_KINDS = ("rollback", "move")
 FENCE_POLL_S = 2.0               # how often a running process looks for the fence
 FENCE_STALE_S = 30 * 60          # a fence older than this is alerted once (a killed rollback left it) and no longer
                                  # swallows failstop alerts
@@ -1715,9 +1722,16 @@ _FENCE_HELD: dict[str, str] = {}  # fence file -> the token this process holds (
 
 class FenceActive(DBError):
     """A write while the maintenance fence stands (a rollback is swapping the database). Not a fault and not to be
-    retried at once: the caller waits for the end of the maintenance (`python3 backup.py maintenance status`)."""
-    def __init__(self, msg: str) -> None:
+    retried at once: the caller waits for the end of the maintenance (`python3 backup.py maintenance status`).
+    moved: it is a move fence (this install moved to another server: read-only for good, EXIT_MOVED, other words)."""
+    def __init__(self, msg: str, moved: bool = False) -> None:
         super().__init__(msg, "fence")
+        self.moved = moved
+
+    @property
+    def exit_code(self) -> int:
+        """What a long-lived process that met this error exits with."""
+        return EXIT_MOVED if self.moved else EXIT_FENCED
 
 
 def fence_file(db: str | None = None) -> str:
@@ -1749,7 +1763,39 @@ def fence_blocks(db: str | None = None) -> dict[str, Any] | None:
     return None if token and _FENCE_HELD.get(fence_file(db)) == token else f
 
 
+def fence_kind(f: Mapping[str, Any]) -> str:
+    """The kind of a fence: "move" or "rollback" (a fence B5 code wrote, or an unreadable file, has no kind: rollback,
+    the one that goes stale)."""
+    return "move" if f.get("kind") == "move" else "rollback"
+
+
+def fence_exit_code(f: Mapping[str, Any]) -> int:
+    return EXIT_MOVED if fence_kind(f) == "move" else EXIT_FENCED
+
+
+def moved_note(db: str | None = None) -> str | None:
+    """The words of a move fence of `db` (this install moved to another server), None when there is none: what the
+    container's health checks report while the entrypoint idles on it."""
+    f = fence_read(db)
+    return fence_message(f) if f is not None and fence_kind(f) == "move" else None
+
+
+def fence_exit(db: str | None = None) -> int:
+    """What a long-lived process exits with after fence_startup_check found the fence of `db`."""
+    f = fence_read(db)
+    return fence_exit_code(f) if f is not None else EXIT_FENCED
+
+
 def fence_message(f: Mapping[str, Any]) -> str:
+    if fence_kind(f) == "move":
+        if f.get("phase") == "moved":
+            head = f"this install moved to another server on {f.get('since') or '?'}"
+        else:
+            head = (f"this install is being moved to another server (since {f.get('since') or '?'}, "
+                    f"phase {f.get('phase') or '?'})")
+        return (f"{head}: it is read-only for good, reads go on, every write is refused; work on the new server "
+                "(`python3 backup.py maintenance status` shows this fence; a move that was aborted is undone with "
+                "`python3 backup.py unfence --new-server-not-running`, only when the new server never ran)")
     return (f"the database is in maintenance ({f.get('reason') or 'no reason given'}; since {f.get('since') or '?'}, "
             f"phase {f.get('phase') or '?'}): writes are refused until it ends, reads go on. "
             "`python3 backup.py maintenance status` shows it; a fence a killed run left is ended by hand "
@@ -1760,22 +1806,27 @@ def fence_check(db: str | None = None) -> None:
     """FenceActive when a fence of `db` stands that this process does not hold."""
     f = fence_blocks(db)
     if f is not None:
-        raise FenceActive(fence_message(f))
+        raise FenceActive(fence_message(f), moved=fence_kind(f) == "move")
 
 
-def fence_acquire(db: str | None, reason: str) -> str:
+def fence_acquire(db: str | None, reason: str, kind: str = "rollback") -> str:
     """Take the fence of `db` for this process: the file is made whole and linked into place (one atomic step: a
-    second taker fails). -> the token. FenceActive when one stands already (another maintenance, or a stale one)."""
+    second taker fails). kind: "rollback" (default) or "move" (B6: it never goes stale). -> the token. FenceActive
+    when one stands already (another maintenance, or a stale one)."""
+    if kind not in FENCE_KINDS:
+        raise ValueError(f"fence kind must be one of {', '.join(FENCE_KINDS)}, got {kind!r}")
     path = fence_file(db)
     token = uuid.uuid4().hex
-    doc = {"reason": reason, "since": now_iso(), "token": token, "pid": os.getpid(), "phase": "fenced"}
+    doc = {"reason": reason, "since": now_iso(), "token": token, "pid": os.getpid(), "phase": "fenced", "kind": kind}
     tmp = f"{path}.{token}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, sort_keys=True)
     try:
         os.link(tmp, path)
     except FileExistsError:
-        raise FenceActive("another maintenance holds the fence: " + fence_message(fence_read(db) or {})) from None
+        other = fence_read(db) or {}
+        raise FenceActive("another maintenance holds the fence: " + fence_message(other),
+                          moved=fence_kind(other) == "move") from None
     finally:
         os.unlink(tmp)
     _FENCE_HELD[path] = token
@@ -1787,12 +1838,18 @@ def fence_phase(db: str | None, token: str, phase: str) -> None:
     path = fence_file(db)
     f = fence_read(db)
     if f is None or f.get("token") != token:
-        raise FenceActive("the fence this process held is gone or was taken over")
+        raise FenceActive("the fence this process held is gone or was taken over", moved=fence_kind(f or {}) == "move")
     f["phase"] = phase
     tmp = f"{path}.{token}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(f, fh, sort_keys=True)
     os.replace(tmp, path)
+
+
+def fence_handoff(db: str | None = None) -> None:
+    """Stop holding the fence of `db` in this process while it stays up: nobody writes, this process included (a
+    move's last step: the process that made the bundle must not be the one writer let through after it)."""
+    _FENCE_HELD.pop(fence_file(db), None)
 
 
 def fence_release(db: str | None, token: str | None = None) -> dict[str, Any]:
@@ -1822,7 +1879,10 @@ def fence_age_s(f: Mapping[str, Any], db: str | None = None) -> float | None:
 
 def fence_stale(f: Mapping[str, Any], db: str | None = None) -> bool:
     """Has this fence stood longer than FENCE_STALE_S (a rollback would be done by then: it was killed). A fence
-    whose age can't be told counts as stale (the safe side: the owner is told)."""
+    whose age can't be told counts as stale (the safe side: the owner is told). A move fence is never stale: it is
+    for good, so no "maintenance too long" alert, and failstop only logs while it stands (D-379)."""
+    if fence_kind(f) == "move":
+        return False
     age = fence_age_s(f, db)
     return age is None or age > FENCE_STALE_S
 
@@ -1854,7 +1914,8 @@ def fence_alert_if_stale(f: Mapping[str, Any], db: str | None = None) -> str | N
 
 
 def fence_startup_check(component: str, db: str | None = None, log: Callable[[str], object] = print) -> bool:
-    """A long-lived process's first step: True when the fence stands (it logs why and the caller exits EXIT_FENCED).
+    """A long-lived process's first step: True when the fence stands (it logs why and the caller exits
+    fence_exit_code: EXIT_FENCED, or EXIT_MOVED for a move fence).
     A stale fence is alerted once as well (fence_alert_if_stale). With no fence file at all an episode still open in
     the fallback file (the file was removed by hand, not by fence_release) is closed here."""
     f = fence_blocks(db)
@@ -1862,7 +1923,7 @@ def fence_startup_check(component: str, db: str | None = None, log: Callable[[st
         if fence_read(db) is None:
             _fence_alert_closed(db)
         return False
-    log(f"{component}: {fence_message(f)}; exiting ({EXIT_FENCED}) until it ends")
+    log(f"{component}: {fence_message(f)}; exiting ({fence_exit_code(f)}) until it ends")
     told = fence_alert_if_stale(f, db)
     if told:
         log(f"{component}: the fence is older than {FENCE_STALE_S // 60} min: {told}")
@@ -1872,7 +1933,7 @@ def fence_startup_check(component: str, db: str | None = None, log: Callable[[st
 def start_fence_watch(component: str, db: str | None = None, poll: float = FENCE_POLL_S,
                       exit_fn: Callable[[int], object] = os._exit,
                       log: Callable[[str], object] = print) -> threading.Thread:
-    """A daemon thread of a long-lived process that exits it (EXIT_FENCED) as soon as the fence stands, also while
+    """A daemon thread of a long-lived process that exits it (EXIT_FENCED, EXIT_MOVED for a move fence) as soon as the fence stands, also while
     the process is idle (its next write would fail anyway, but a reader would keep reading the old file after the
     swap). No alert and no pause: the maintenance is deliberate."""
     def watch() -> None:
@@ -1880,8 +1941,8 @@ def start_fence_watch(component: str, db: str | None = None, poll: float = FENCE
             time.sleep(poll)
             f = fence_blocks(db)
             if f is not None:
-                log(f"{component}: {fence_message(f)}; exiting ({EXIT_FENCED})")
-                exit_fn(EXIT_FENCED)
+                log(f"{component}: {fence_message(f)}; exiting ({fence_exit_code(f)})")
+                exit_fn(fence_exit_code(f))
                 return
     t = threading.Thread(target=watch, name=f"{component}-fence-watch", daemon=True)
     t.start()
@@ -5952,6 +6013,9 @@ NEXT_STEP = ("Wait about 30 seconds and retry this once. If it fails again, stop
              "tell the user it needs their intervention (they are alerted outside the database).")
 FENCE_NEXT_STEP = ("The database is in maintenance (a rollback to an earlier moment): nothing is wrong. Do not retry in a "
                    "loop; wait until `python3 backup.py maintenance status` shows no fence, then do this again.")
+MOVE_NEXT_STEP = ("This install moved to another server and is read-only for good: nothing is wrong with it. Do not retry "
+                  "and do not work around it; do this on the new server. (An aborted move is undone by the owner with "
+                  "`python3 backup.py unfence --new-server-not-running`.)")
 WRITERS_NEXT_STEP = ("This is not a fault to retry: run the command through the host wrapper (`afclaude ...`), "
                      "which runs it in the container. Don't work around it.")
 _sleep = time.sleep                                      # patched by tests
@@ -6375,7 +6439,8 @@ def report_db_error(err: DBError, *, actor: str, action: str, params: Mapping[st
     (actor, action) (alert_refused_write, D-345)."""
     if isinstance(err, FenceActive):
         err.not_saved = "nothing was changed by this call (a write during a maintenance fence is not recorded for a replay)"
-        err.escalation = "none: a deliberate maintenance (a rollback); retry when `python3 backup.py maintenance status` shows none"
+        err.escalation = ("none: this install moved to another server (read-only for good, D-379): no alert" if err.moved else
+                          "none: a deliberate maintenance (a rollback); retry when `python3 backup.py maintenance status` shows none")
         return err
     if isinstance(err, WriterRefused):
         escalation = "none: use the container's command, or the rollback named in the message"
@@ -6439,7 +6504,7 @@ def handback(err: DBError) -> dict[str, str]:
     return {"error_class": err.error_class, "kind": err.kind, "message": str(err),
             "not_saved": err.not_saved or "unknown", "escalation": err.escalation or "none",
             "next_step": (WRITERS_NEXT_STEP if isinstance(err, WriterRefused) else
-                          FENCE_NEXT_STEP if isinstance(err, FenceActive) else NEXT_STEP)}
+                          (MOVE_NEXT_STEP if err.moved else FENCE_NEXT_STEP) if isinstance(err, FenceActive) else NEXT_STEP)}
 
 
 def handback_text(err: DBError) -> str:
@@ -6493,6 +6558,9 @@ def main(argv: list[str] | None = None) -> int:
     i = sub.add_parser("init", help="create a new database (the explicit act connect() itself never "
                                     "performs: a first install, or a deliberate reset of a lost one)")
     i.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    fs = sub.add_parser("fence-status", help="the maintenance fence: exit 0 none, 76 a rollback's, 77 a move's "
+                                             "(this install moved to another server); prints it (the entrypoint)")
+    fs.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
     m = sub.add_parser("migrate", help="back up the database, then run the migrations this code needs "
                                        "(the non-additive ones only run here)")
     m.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
@@ -6621,6 +6689,13 @@ def main(argv: list[str] | None = None) -> int:
         argv2 = ["import"] + (["--db", args.db] if args.db else []) + \
             (["--data-dir", args.data_dir] if args.data_dir else []) + (["--catch-up"] if args.catch_up else [])
         return int(telemetry.main(argv2))
+    if args.cmd == "fence-status":
+        f = fence_read(args.db)
+        if f is None:
+            print("no fence")
+            return 0
+        print(fence_message(f))
+        return fence_exit_code(f)
     if args.cmd == "init":
         db = args.db or DB_PATH
         existed = os.path.isfile(db)
@@ -6638,9 +6713,9 @@ def main(argv: list[str] | None = None) -> int:
     except NotFound as e:       # no database yet (a first install): nothing to migrate, not a failure
         print(f"error: {e.args[0] if e.args else e}", file=sys.stderr)
         return MIGRATE_NO_DB
-    except FenceActive:         # a rollback is swapping the database: no failure, no alert (a stale fence alerts once)
+    except FenceActive as e:    # a rollback is swapping the database (or the install moved): no failure, no alert (a stale fence alerts once)
         fence_startup_check("migrate", db, log=lambda m: print(m, file=sys.stderr))
-        return EXIT_FENCED
+        return e.exit_code
     except Exception as e:   # noqa: BLE001 - any failure: told to the owner, the exit status says it (D-235)
         print(f"error: {type(e).__name__}: {e.args[0] if e.args else e}", file=sys.stderr)
         alert_once(fallback_path(db), "AFClaude: the database migration failed",

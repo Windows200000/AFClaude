@@ -11,6 +11,9 @@
 # long-running process, which keeps the key); a refusal exits 78 with the message in `docker logs`. Only the runner
 # service migrates the schema and imports the prompt defaults (once, before it starts); mcp and web wait for it
 # (compose: depends_on healthy) and then check the schema themselves (/health).
+# A move fence (phase 5c B6: this install moved to another server, read-only for good) makes every service idle
+# right after the mount check (`store.py fence-status` exits 77): `sleep infinity`, unhealthy with the fence's words,
+# no restart loop. A rollback's fence (76) keeps the exit-and-restart branch below.
 # The rest of this header describes the runner service:
 #   AFCLAUDE_SCHEDULER=runner  the resident runner (runner.py serve, phase 3a S8): this script
 #                              `exec`s it, so it is tini's only child and `docker stop`'s SIGTERM
@@ -38,6 +41,13 @@ if [ "$LAYOUT" = single ] && [ "$SVC" != runner ]; then
 fi
 # The data directory must be a mounted volume (AFCLAUDE_DATA, no default: D-180/D-187); nothing is written before.
 python3 "$D/service.py" check-mount "$SVC" || exit $?
+rc=0
+python3 "$D/store.py" fence-status >/dev/null 2>&1 || rc=$?
+if [ "$rc" -eq 77 ]; then
+  echo "afclaude: $(python3 "$D/store.py" fence-status 2>&1 || true)" >&2
+  echo "afclaude: the ${SVC} service does not start: idling, unhealthy (docker compose down on this server; see backup.py unfence only for an aborted move)" >&2
+  exec sleep infinity
+fi
 case "$SVC" in
   mcp)
     python3 "$D/service.py" ensure-key mcp || exit $?
@@ -96,6 +106,9 @@ elif [ "$rc" -eq 76 ]; then
   # runner) runs against a database that is being swapped.
   echo "afclaude: the database is in maintenance (a rollback, see data/migrate.log): exiting 76, the container restarts after the maintenance" >&2
   exit 76
+elif [ "$rc" -eq 77 ]; then
+  echo "afclaude: this install moved to another server (a move fence appeared during the start, see data/migrate.log): idling, unhealthy" >&2
+  exec sleep infinity
 elif [ "$rc" -ne 0 ]; then
   echo "afclaude: store migrate FAILED (exit $rc, see data/migrate.log; the owner was alerted): not starting the scheduler; idling, unhealthy, until the next container start" >&2
   exec sleep infinity

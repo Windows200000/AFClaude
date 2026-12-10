@@ -59,8 +59,10 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, NoReturn, Optional
+from typing import Any, Callable, NoReturn, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -93,6 +95,9 @@ ARCHIVE_SIZE_SUBJECT = "the WAL archive is over its size limit"
 DISK_SUBJECT = "the data volume is nearly full"
 FAIL_SUBJECT = "the continuous database backup keeps failing"      # stable subject of the one alert (owner_text.RULES)
 SNAPSHOT_LEVEL = 9                       # Litestream's level of a full snapshot
+CATCH_UP_S = 120.0                       # a move's catch-up: how long Litestream gets to copy the last WAL frames
+STOP_WAIT_S = 30.0                       # ... and to end after SIGTERM (its last sync)
+CATCH_UP_POLL_S = 0.5
 MB = 1024 * 1024
 EXIT_REPORTED = runner_jobs.EXIT_REPORTED  # a failure this process dealt with itself
 
@@ -157,8 +162,8 @@ def _write_private(path: str, text: str) -> None:
     os.replace(tmp, path)
 
 
-def _retention_days() -> int:
-    conn = store.connect()
+def _retention_days(db: Optional[str] = None) -> int:
+    conn = store.connect(db)
     try:
         return int(actions.get_setting(conn, "db_wal_retention_days"))
     finally:
@@ -174,7 +179,7 @@ def prepare(db: Optional[str] = None, directory: Optional[str] = None) -> tuple[
     archive = os.path.join(directory, ARCHIVE_SUBDIR)
     os.makedirs(archive, mode=0o700, exist_ok=True)
     cfg = os.path.join(directory, CONFIG_NAME)
-    _write_private(cfg, config_text(os.path.abspath(db), archive, _retention_days()))
+    _write_private(cfg, config_text(os.path.abspath(db), archive, _retention_days(db)))
     log = os.path.join(directory, LOG_NAME)
     try:
         if os.path.getsize(log) > LOG_ROTATE_BYTES:
@@ -342,6 +347,16 @@ def _runner_started(conn: Any) -> Optional[datetime]:
         else None
 
 
+def behind(db: str, newest: datetime, now: datetime) -> tuple[bool, float]:
+    """The lag rule of `check`, for a database whose WAL holds frames: (behind, waited_s). behind: the newest change in
+    the WAL file (its mtime) is not in the archive, whose newest file is from `newest` (SYNC_SLACK: the archive's
+    files are stamped to the second); waited_s: how long that change has waited (0 when not behind)."""
+    written = datetime.fromtimestamp(os.path.getmtime(db + "-wal"), timezone.utc)
+    if written - newest > SYNC_SLACK:
+        return True, max(0.0, (now - written).total_seconds())
+    return False, 0.0
+
+
 def check(conn: Any, now: Optional[datetime] = None, db: Optional[str] = None,
           archive: Optional[str] = None) -> dict[str, Any]:
     """The lag and size checks (module doc). -> {wal_bytes, lag_s, newest, judged}; raises WalArchiveError.
@@ -391,15 +406,105 @@ def check(conn: Any, now: Optional[datetime] = None, db: Optional[str] = None,
         if not booting:
             raise WalArchiveError("the WAL archive is empty", f"{archive} holds no file: Litestream has not written one")
     elif wal_bytes > WAL_HEADER and not booting:
-        written = datetime.fromtimestamp(os.path.getmtime(wal), timezone.utc)
-        if written - newest > SYNC_SLACK:       # the newest change in the WAL is not in the archive (yet)
-            lag = max(0.0, (now - written).total_seconds())
+        lag = behind(db, newest, now)[1]
     allowed = int(actions.get_setting(conn, "db_wal_lag_alert_s"))
     if lag > allowed:
         raise WalArchiveError("the WAL archive lags behind the database",
                               f"the newest change has waited {lag:.0f} s (limit {allowed} s); the archive's newest "
                               f"file is from {_iso(newest)}")
     return {"wal_bytes": wal_bytes, "lag_s": lag, "newest": _iso(newest), "judged": judged}
+
+
+def _wal_lags(db: str, newest: datetime) -> bool:
+    """Does the WAL file of `db` hold a change that the archive (newest file from `newest`) does not? (The lag rule of
+    `check`, SYNC_SLACK wide: a cheap pre-filter for catch_up, not proof.)"""
+    try:
+        return _file_size(db + "-wal") > WAL_HEADER and behind(db, newest, datetime.now(timezone.utc))[0]
+    except FileNotFoundError:       # the WAL went away between the two looks (a checkpoint truncated it): nothing is behind
+        return False
+
+
+def _archive_holds(db: str, archive: str, directory: str) -> bool:
+    """Does the archive's newest moment hold the database's rows (row counts and content digest of every table)? The
+    proof catch_up waits for: the lag rule's 2-second slack can call an archive caught up that misses the last frames."""
+    work = tempfile.mkdtemp(prefix=".catch-up-", dir=directory)
+    try:
+        out = os.path.join(work, backup.DB_NAME)
+        restore_to(archive, out)
+        a = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        b = sqlite3.connect(f"file:{out}?mode=ro", uri=True)
+        try:
+            return not backup._differing_tables(a, b)
+        finally:
+            a.close()
+            b.close()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _stop_child(proc: "subprocess.Popen[bytes]", wait: float) -> int:
+    """SIGTERM to Litestream (its final sync), then a bounded wait; one that does not end is killed (D-234: an error,
+    never a wait without end). -> its exit code. Split out so that tests patch the signal."""
+    proc.terminate()
+    try:
+        return proc.wait(wait)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise WalArchiveError("Litestream did not stop", f"it was still running {wait:g} s after SIGTERM and was killed") from None
+
+
+def catch_up(db: str, directory: str, timeout: float = CATCH_UP_S, stop_wait: float = STOP_WAIT_S,
+             poll: float = CATCH_UP_POLL_S, clock: Callable[[], float] = time.monotonic,
+             sleep: Callable[[float], object] = time.sleep) -> dict[str, Any]:
+    """A move's step 6 (docs/phase5c_b6_plan.md §3): with the fence up and no runner left, Litestream is run once more
+    on `db` (the config `prepare` writes, the archive <directory>/wal-archive, as a child of this process) until the
+    archive's newest moment holds the database's rows (the lag rule of `check` as a pre-filter, then `_archive_holds`:
+    a restore of the newest moment compared with the database), then stopped with SIGTERM (its last sync; Litestream
+    ends by the signal, which is its normal end). A binary that is missing, a timeout, a child that exits before it is
+    stopped or ends any other way, is a WalArchiveError (D-234: the move fails, nothing is carried that would leave a
+    hole). -> {newest, waited_s}."""
+    binary, cfg, log = prepare(db, directory)
+    archive = os.path.join(directory, ARCHIVE_SUBDIR)
+    out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        proc = subprocess.Popen([binary, "replicate", "-config", cfg], stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=out)
+    finally:
+        os.close(out)
+    started = clock()
+    last = "no snapshot in the archive yet"
+    try:
+        while True:
+            rc = proc.poll()
+            if rc is not None:
+                raise WalArchiveError("Litestream ended before the archive was caught up",
+                                      f"exit {rc}: {_tail(log, 4).strip()[-300:]}")
+            files = ltx_files(archive)
+            newest = max((f["created"] for f in files), default=None)
+            if newest is not None and any(f["level"] == SNAPSHOT_LEVEL for f in files):
+                last = f"the newest file is from {_iso(newest)} and the WAL holds a change after it"
+                if not _wal_lags(db, newest):
+                    try:
+                        if _archive_holds(db, archive, directory):
+                            break
+                        last = f"the archive's newest moment (file from {_iso(newest)}) differs from the database"
+                    except WalArchiveError as e:      # a restore that met a file Litestream just compacted: try again
+                        last = str(e)
+            if clock() - started > timeout:
+                raise WalArchiveError("the WAL archive did not catch up", f"{timeout:g} s after Litestream started: "
+                                      f"{last}: {_tail(log, 3).strip()[-300:]}")
+            sleep(poll)
+        code = _stop_child(proc, stop_wait)
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        raise
+    if code not in (0, -signal.SIGTERM):    # Litestream re-raises SIGTERM after its last sync: that is its end
+        raise WalArchiveError("Litestream's last sync failed", f"exit {code}: {_tail(log, 4).strip()[-300:]}")
+    newest = max(f["created"] for f in ltx_files(archive))
+    return {"newest": _iso(newest), "waited_s": round(clock() - started, 1)}
 
 
 def _fail_state(conn: Any) -> dict[str, Any]:
