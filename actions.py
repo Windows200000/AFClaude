@@ -2985,6 +2985,24 @@ def notice_post(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, proje
     return Result(n, n["id"], None, n)
 
 
+@action("notice.post_once", "notice")
+def notice_post_once(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, source: Any) -> Result:
+    """A runner's install-wide notice for the owner, once per `source` (the notices' unique key, e.g. one per
+    new Claude model without a price, D-382): a notice with that source already there, shown or dismissed, is
+    left as it is (a no-op, no audit row). Refused like notice.post when the owner can't read it (D-345/D-347).
+    -> {"posted": True when it was posted now, "notice": the notice}."""
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("source must be a non-empty string")
+    problems = notice_unreadable(title, text)
+    if problems:
+        raise ValueError("notice refused, the owner can't read it (D-345): " + "; ".join(problems))
+    before = store.notice_by_source(conn, source)
+    if before is not None:
+        return Result({"posted": False, "notice": before}, before["id"], before, before, changed=False)
+    n = store.add_notice(conn, title, text, None, ctx.actor, source=source)
+    return Result({"posted": True, "notice": n}, n["id"], None, n)
+
+
 @action("notice.dismiss", "notice", owner_only=True)
 def notice_dismiss(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any) -> Result:
     """The owner dismisses a notice: it leaves the dashboard (D-306)."""

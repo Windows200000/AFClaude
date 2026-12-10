@@ -392,17 +392,26 @@ class Main(unittest.TestCase):
         self.assertEqual(sp["unattributed"], {"session_pct": round(self.pct(250), 4), "requests": 1})
         self.assertEqual(self.alerts, [])
 
-    def test_an_unpriced_model_keeps_the_row_and_the_raw_tokens_then_pauses(self):
-        """Usage split §3.2 / D-235: the sample is stored and the offsets advance; the unpriced tokens stay in
-        split.unpriced per category and model; the error (alert + pause) comes after the row; the next sample runs."""
+    def notices(self):
+        import store
+        conn = store.connect()
+        try:
+            return store.list_notices(conn, include_dismissed=True)
+        finally:
+            conn.close()
+
+    def test_an_unpriced_model_keeps_the_row_and_the_raw_tokens_and_only_warns(self):
+        """Usage split §3.2 / D-382: the sample is stored and the offsets advance; the unpriced tokens stay in
+        split.unpriced per category and model; no alert, no pause: a log warning and one notice for the owner."""
         import os
+        import actions
         import afclaude_config
         import runner_state
         self.split_setup()
         self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), self.reply_at(4, 700, model="claude-mystery-9")],
                    "/home/o/other")
         before = len(self.rows())
-        self.assertEqual(us.main(["--no-haiku"]), 1)
+        self.assertEqual(us.main(["--no-haiku"]), 0)
         self.assertEqual(len(self.rows()), before + 1)                       # the row is stored
         offs = runner_state.load("sampler", us.STATE).get("offsets") or {}
         self.assertIn(os.path.join(self.d, "projects", "-p", self.SC + ".jsonl"), offs)   # and the bytes are consumed
@@ -411,17 +420,67 @@ class Main(unittest.TestCase):
         self.assertEqual(sp["unpriced"], {"claude-mystery-9": {"user_local": {
             "input": 1, "write": 0, "write_5m": 0, "read": 10_000, "output": 700, "requests": 1}}})
         self.assertEqual(sp["requests"]["user_local"], 0)
-        self.assertEqual(self.alerts, ["AFClaude STOPPED: usage split: a model has no price"])
-        self.assertTrue(afclaude_config.automation_pause()["paused"])
+        self.assertEqual(self.alerts, [])
+        self.assertFalse(afclaude_config.automation_pause()["paused"])
+        self.assertTrue(any(ln.startswith("WARNING: " + us.UNPRICED_SUBJECT) and "claude-mystery-9: 1 request" in ln
+                            for ln in self.lines))
+        [n] = self.notices()
+        self.assertEqual(n["source"], us.UNPRICED_SOURCE + "claude-mystery-9")
+        self.assertEqual((n["title"], n["project_id"], n["created_by"]), (us.unpriced_notice("x")[0], None, "runner:sampler"))
+        self.assertIn("(claude-mystery-9)", n["text"])
+        self.assertEqual(actions.notice_unreadable(n["title"], n["text"]), [])
         self.assertEqual(us.main(["--no-haiku"]), 0)                         # the next sample runs normally
         self.assertTrue(self.last_row()["split"]["complete"])
-        self.assertEqual(len(self.alerts), 1)
+
+    def test_the_unpriced_notice_comes_once_per_model_even_when_dismissed(self):
+        import actions
+        import store
+        self.split_setup()
+        self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), self.reply_at(4, 700, model="claude-mystery-9")],
+                   "/home/o/other")
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        [n] = self.notices()
+        conn = store.connect()
+        try:
+            actions.perform(conn, "notice.dismiss", {"notice_id": n["id"]}, actor="cli", via="cli")
+        finally:
+            conn.close()
+        self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), self.reply_at(4, 700, model="claude-mystery-9"),
+                                        self.reply_at(20, 70, model="claude-mystery-9"),
+                                        self.reply_at(21, 80, model="claude-other-10")], "/home/o/other")
+        self.assertEqual(us.main(["--no-haiku"]), 0)                         # the same model again: no new notice
+        self.assertEqual(sorted(x["source"] for x in self.notices()),
+                         [us.UNPRICED_SOURCE + "claude-mystery-9", us.UNPRICED_SOURCE + "claude-other-10"])
+        self.assertEqual(self.alerts, [])
+        self.assertEqual(sum("owner notice" in ln for ln in self.lines), 2)
+
+    def test_a_model_name_that_is_not_plain_words_is_left_out_of_the_notice(self):
+        import actions
+        title, text = us.unpriced_notice("claude_weird.py")
+        self.assertNotIn("claude_weird", text)
+        self.assertEqual(actions.notice_unreadable(title, text), [])
+
+    def test_a_notice_that_cannot_be_posted_is_an_error_after_the_row(self):
+        from unittest import mock
+        import afclaude_config
+        import store
+        self.split_setup()
+        self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), self.reply_at(4, 700, model="claude-mystery-9")],
+                   "/home/o/other")
+        before = len(self.rows())
+        with mock.patch.object(store, "notice_by_source", side_effect=RuntimeError("db gone")):
+            self.assertEqual(us.main(["--no-haiku"]), 1)
+        self.assertEqual(len(self.rows()), before + 1)
+        self.assertEqual(self.alerts, ["AFClaude STOPPED: usage split: the notice about a model without a price "
+                                       "could not be posted"])
+        self.assertTrue(afclaude_config.automation_pause()["paused"])
 
     def test_the_failure_switch_can_only_warn(self):
         import afclaude_config
         self.split_setup()
-        self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), self.reply_at(4, 700, model="claude-mystery-9")],
-                   "/home/o/other")
+        e = self.reply_at(4, 700)
+        e["message"]["model"] = None
+        self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), e], "/home/o/other")
         old = us.SPLIT_FAILURES_PAUSE
         us.SPLIT_FAILURES_PAUSE = False
         self.addCleanup(setattr, us, "SPLIT_FAILURES_PAUSE", old)
@@ -429,7 +488,7 @@ class Main(unittest.TestCase):
         self.assertFalse(self.last_row()["split"]["complete"])
         self.assertEqual(self.alerts, [])
         self.assertFalse(afclaude_config.automation_pause()["paused"])
-        self.assertTrue(any(ln.startswith(("WARNING", )) or "WARNING: usage split" in ln for ln in self.lines))
+        self.assertTrue(any(ln.startswith("WARNING: usage split: the split of a sample is incomplete") for ln in self.lines))
 
     def test_an_entry_with_usage_but_no_model_marks_the_split_and_pauses(self):
         self.split_setup()

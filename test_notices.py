@@ -101,6 +101,27 @@ class Notices(Env):
                             autonomous=True)
         self.do("notice.post", title="the task-manager may post", text="x", actor="mcp", via="mcp")
 
+    def test_post_once_per_source(self):
+        """D-382: a runner's notice once per source; an existing one, shown or dismissed, stays as it is."""
+        got = self.do("notice.post_once", actor="runner:sampler", via="runner", title="A new model", text="plain",
+                      source="sampler:x")
+        n = got["notice"]
+        self.assertTrue(got["posted"])
+        self.assertEqual((n["source"], n["project_id"], n["created_by"]), ("sampler:x", None, "runner:sampler"))
+        self.assertEqual([a["action"] for a in self.audit(n["id"])], ["notice.post_once"])
+        self.do("notice.dismiss", actor="owner", via="dashboard", notice_id=n["id"])
+        again = self.do("notice.post_once", actor="runner:sampler", via="runner", title="changed", text="other",
+                        source="sampler:x")
+        self.assertFalse(again["posted"])
+        self.assertEqual((again["notice"]["id"], again["notice"]["title"]), (n["id"], "A new model"))
+        self.assertIsNotNone(again["notice"]["dismissed_at"])
+        self.assertEqual(len(self.audit(n["id"])), 2)                 # the post and the dismiss: the no-op has none
+        with self.assertRaisesRegex(ValueError, "can't read it"):
+            self.do("notice.post_once", actor="runner:sampler", via="runner", title="t", text="see usage_sampler.py",
+                    source="sampler:y")
+        with self.assertRaisesRegex(ValueError, "source"):
+            self.do("notice.post_once", actor="runner:sampler", via="runner", title="t", text="x", source=" ")
+
     def test_inbox_view_lists_the_shown_notices(self):
         n = self.do("notice.post", title="Night run done", text="**ok**", project="Proj")
         gone = self.do("notice.post", title="old", text="x")
