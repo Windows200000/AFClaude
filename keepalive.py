@@ -543,6 +543,51 @@ def auth_ok(source, now=None):
         log(f"Claude login works again ({source}): the 'login expired' state is cleared")
 
 
+def call_usage(kind, at, out):
+    """The record of one transcript-less request of AFClaude (`claude -p --output-format json`'s object `out`,
+    None when it printed no JSON): its usage and model for the sampler's split (usage_split.call_record, §3.2),
+    or an "unlogged" one when the output can't be costed."""
+    import usage_split
+    return usage_split.call_record(kind, at, out if isinstance(out, dict) else {})
+
+
+POKES_KEPT = 20
+
+
+def record_poke(at, out):
+    """A token-refresh request's call record (call_usage) in the usage state's "pokes" (the last POKES_KEPT),
+    read back by auto_calls_pending. The state is re-read first: the throttle write before the request and
+    other callers' writes stay."""
+    st = _load_usage_state()
+    st["pokes"] = ((st.get("pokes") or []) + [call_usage("token_refresh", at, out)])[-POKES_KEPT:]
+    _save_usage_state(st)
+
+
+PING_SENDING_STALE = timedelta(minutes=30)    # a ping still "sending" this long after its start is lost (listed unlogged)
+
+
+def auto_calls_pending(seen):
+    """AFClaude's own requests without a transcript the sampler has not consumed yet: the window-start pings
+    and the token-refresh requests, as [(id, usage_split call record)]. By identity, not by time (usage
+    split §3.2): `seen` is the set of ids already consumed. A ping still "sending" (its record is stored
+    right after the request) waits; one without a call record once finished (a failed request, a timeout,
+    one from before this record) or lost (sending for PING_SENDING_STALE) is an "unlogged" record. A state
+    that can't be read raises."""
+    now = datetime.now(UTC)
+    out = []
+    for key, rec in (load_state().get("window_pings") or {}).items():
+        if not isinstance(rec, dict) or f"ping:{key}" in seen:
+            continue
+        if rec.get("call"):
+            out.append((f"ping:{key}", rec["call"]))
+        elif rec.get("status") != "sending" or now - (usage_stale.ts(rec.get("at")) or now) > PING_SENDING_STALE:
+            out.append((f"ping:{key}", {"kind": "window_ping", "at": rec.get("at"), "unlogged": True}))
+    for rec in _load_usage_state().get("pokes") or []:
+        if isinstance(rec, dict) and f"poke:{rec.get('at')}" not in seen:
+            out.append((f"poke:{rec.get('at')}", rec))
+    return out
+
+
 def poke_auth(cwd=None, now=None, verdict=None):
     """One minimal real model request, to renew the OAuth access token. `-p /usage` is a local
     command: on 03./04.10.2026 it printed only the cost summary and refreshed nothing for
@@ -562,13 +607,16 @@ def poke_auth(cwd=None, now=None, verdict=None):
     try:
         r = host.run_on_host(POKE_ARGV, input=POKE_PROMPT, cwd=cwd or host.repo_dir(), env=SCRUBBED_ENV, timeout=180)
     except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        record_poke(now, None)      # it may have been sent: the split lists it as unlogged
         return f"failed: {type(e).__name__}: {e}"[:200]
     found = claude_auth.detect(r.returncode, r.stdout or "", r.stderr or "")
     try:
         o = json.loads(r.stdout or "{}")
         res = f"is_error={o.get('is_error')} result={str(o.get('result'))[:120]!r}"
     except ValueError:
+        o = None
         res = f"output {(r.stdout or r.stderr or '').strip()[:120]!r}"
+    record_poke(now, o)
     if found:
         auth_expired("token-refresh request", found, now)
         if verdict is not None:
@@ -2262,6 +2310,8 @@ def window_ping(sid, now, key, u, why, args):
     try:
         r = host.run_on_host(POKE_ARGV, input=POKE_PROMPT, cwd=host.repo_dir(), env=SCRUBBED_ENV, timeout=WINDOW_PING_TIMEOUT)
         o = json.loads(r.stdout or "{}")
+        rec["call"] = call_usage("window_ping", at, o)     # its usage for the sampler's split (usage split §3.2)
+        record_window_ping(key, rec)                       # stored at once, not after the verify wait: the sampler may read in between
         problem = None if r.returncode == 0 and not o.get("is_error") else \
             f"rc={r.returncode} is_error={o.get('is_error')} result={str(o.get('result'))[:80]!r} " \
             f"stderr={(r.stderr or '').strip()[:200]!r}"

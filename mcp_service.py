@@ -117,6 +117,8 @@ def check_bind(host: str) -> None:
 
 
 def serve(host: str, port: int, public_url: str | None = None) -> int:
+    if store.fence_startup_check("mcp", log=lambda m: print(m, flush=True)):     # B5: a rollback is swapping the database
+        return store.EXIT_FENCED
     try:
         service.start("mcp", mounted=service.in_container())
         check_bind(host)
@@ -128,6 +130,7 @@ def serve(host: str, port: int, public_url: str | None = None) -> int:
         return service.refuse("mcp", RuntimeError(f"{type(e).__name__}: {e}"))
     mcp_http.require_remote()
     print(f"afclaude mcp: serving on {host}:{port} (machine token and host name header required)", flush=True)
+    store.start_fence_watch("mcp", log=lambda m: print(m, flush=True))     # B5: exits (EXIT_FENCED) on a rollback's fence
     uvicorn.run(app, host=host, port=port, log_level="info", lifespan="on", server_header=False)
     return 0
 

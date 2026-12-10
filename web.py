@@ -168,6 +168,8 @@ def fail(subject: str, detail: str) -> None:
 
 
 def serve(path: str, key_file: str = inbox_api.KEY_FILE, *, supervised: bool = False) -> int:
+    if store.fence_startup_check("web", log=inbox_api.log):     # B5: a rollback is swapping the database
+        return store.EXIT_FENCED
     if not supervised:
         try:
             service.start("web", mounted=service.in_container())
@@ -189,6 +191,7 @@ def serve(path: str, key_file: str = inbox_api.KEY_FILE, *, supervised: bool = F
         return 1
     if supervised:
         log_to_file()
+    store.start_fence_watch("web", log=inbox_api.log)       # B5: exits (EXIT_FENCED) when a rollback's fence stands
     try:
         make_server(path, build_app(key_file, inbox_api.WakeRunner())).run()
     except Exception as e:   # noqa: BLE001 - alerted, then the container restarts
