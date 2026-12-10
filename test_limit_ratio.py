@@ -407,6 +407,62 @@ def linear(ds_total, w0, dw_total, n=19):
     return lambda i: (float(round(ds_total * min(i, n) / n)), float(w0 + round(dw_total * min(i, n) / n)))
 
 
+def with_split(rows, run=0.0, user=0.0):
+    """Each row (the interval ending at it) carries a usage split with these session-% of run / user_local."""
+    sp = {"v": 1, "cost_model": "m", "driver_source": "typed", "sources": {"typed": 2},
+          "session_pct": {"run": run, "continued": 0.0, "design": 0.0, "user_local": user},
+          "requests": {"run": 1, "continued": 0, "design": 0, "user_local": 1 if user else 0},
+          "unattributed": {"session_pct": 0.0, "requests": 0}, "calls": {"n": 0, "session_pct": 0.0, "unlogged": {}}}
+    return [dict(r, split=sp) for r in rows]
+
+
+class WindowSplit(unittest.TestCase):
+    """Window records v2 (usage split S3): the per-category sums of the counted intervals."""
+    def one(self, rows):
+        ws = lr.build_windows(rows, now=W_END + timedelta(minutes=5))
+        self.assertEqual(len(ws), 1)
+        return ws[0]
+
+    def test_sums_the_counted_intervals_and_is_version_2(self):
+        rows = window_rows(linear(40, 30, 6))
+        w = self.one(with_split(rows, run=1.0, user=0.5))
+        self.assertEqual(w["v"], 2)
+        self.assertEqual(w["baseline"], "idle_pre_sample")
+        n = len(rows) - 1                       # the idle pre-sample is the baseline: its interval isn't counted
+        s = w["split"]
+        self.assertEqual(s["with_split"], n)
+        self.assertAlmostEqual(s["session_pct"]["run"], n * 1.0)
+        self.assertAlmostEqual(s["session_pct"]["user_local"], n * 0.5)
+        self.assertEqual(s["cost_models"], ["m"])
+
+    def test_old_samples_have_no_split_and_v1_records_still_read(self):
+        w = self.one(window_rows(linear(40, 30, 6)))
+        self.assertIsNone(w["split"])
+        self.assertAlmostEqual(w["ratio"], 0.15)
+        old = {k: v for k, v in w.items() if k != "split"}
+        old["v"] = 1                            # a stored version 1 record has no split
+        snap = lr.compute(window_rows(linear(40, 30, 6)), now=W_END + timedelta(minutes=5), windows=[old])
+        self.assertEqual(snap["ratio_windows"]["n_total"], 1)
+
+    def test_a_skipped_rows_split_is_carried_into_the_next_reading(self):
+        """A stale row has no usable meters and is dropped from the points; its interval is inside the next
+        reading's, so its split must be carried there (else the category sums come out low)."""
+        rows = with_split(window_rows(linear(40, 30, 6)), run=1.0)
+        full = self.one(rows)["split"]
+        skipped = [dict(r) for r in rows]
+        skipped[5] = dict(skipped[5], usage={"session": {"percent": None, "resets_at": None}, "weekly": {"percent": None}})
+        got = self.one(skipped)["split"]
+        self.assertAlmostEqual(got["session_pct"]["run"], full["session_pct"]["run"])
+        self.assertEqual(got["with_split"], full["with_split"])
+
+    def test_partly_covered_window_counts_what_it_has(self):
+        rows = window_rows(linear(40, 30, 6))
+        mixed = with_split(rows[:6], run=2.0) + rows[6:]
+        s = self.one(mixed)["split"]
+        self.assertEqual(s["intervals"], len(rows) - 1)
+        self.assertEqual(s["with_split"], 5)    # six rows carry it, the first is the baseline's
+
+
 class PerWindow(unittest.TestCase):
     def one(self, rows, now=None):
         ws = lr.build_windows(rows, now=now or W_END + timedelta(minutes=5))

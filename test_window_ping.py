@@ -65,6 +65,9 @@ class WindowPing(unittest.TestCase):
         st = ka.load_state()                                             # earlier tests' pings out
         st["window_pings"] = {}
         ka.save_state(st)
+        us_ = ka._load_usage_state()                                     # earlier tests' token-refresh requests out
+        us_["pokes"] = []
+        ka._save_usage_state(us_)
         ka.budget_eval = lambda u, now: dict(self.decision)
         ka.fresh_usage = lambda now, force=False: self.usage
         ka._fillup_rows = lambda: []
@@ -248,6 +251,81 @@ class WindowPing(unittest.TestCase):
         self.assertTrue(rec["matched"])
         self.assertFalse(rec["on_schedule"])
         self.assertEqual(self.alerts, [])
+
+    # ---- usage split S3: the ping's usage is kept for the sampler (docs/usage_split_plan.md §3.2)
+
+    USAGE_JSON = ('{"type": "result", "is_error": false, "result": "OK", "total_cost_usd": 0.0004, '
+                  '"usage": {"input_tokens": 2, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 4000, '
+                  '"output_tokens": 5}, "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.0004}}}')
+
+    def test_the_ping_keeps_its_usage_and_the_sampler_reads_it_by_identity(self):
+        self.reply = subprocess.CompletedProcess([], 0, self.USAGE_JSON, "")
+        self.after = NIGHT + FIVE
+        self.start()
+        key = schedule.start_key(NIGHT)
+        rec = self.pings()[key]
+        self.assertEqual(rec["call"]["models"]["claude-haiku-5-5"], {"input": 2, "write": 100, "write_5m": 0, "read": 4000, "output": 5})
+        self.assertEqual(ka.auto_calls_pending(set()), [(f"ping:{key}", rec["call"])])
+        self.assertEqual(ka.auto_calls_pending({f"ping:{key}"}), [])                  # consumed once
+
+    def test_a_ping_is_read_as_soon_as_its_request_is_done_not_after_the_verify_wait(self):
+        """The record is stored with the call right after the request; while the verify wait runs (the 90-s
+        sleep) a sampler reading in between already finds it, and a ping still without a call waits."""
+        self.reply = subprocess.CompletedProcess([], 0, self.USAGE_JSON, "")
+        self.after = NIGHT + FIVE
+        key = schedule.start_key(NIGHT)
+        seen = []
+        ka._sleep = lambda secs: seen.append(ka.auto_calls_pending(set()))            # the sampler reads during the wait
+        self.start()
+        self.assertEqual([[i for i, _ in got] for got in seen], [[f"ping:{key}"]])
+        self.assertNotIn("unlogged", seen[0][0][1])
+        # a ping that is still "sending" (no call yet) is not listed, nor consumed
+        rec = dict(self.pings()[key])
+        rec.pop("call")
+        rec["status"] = "sending"
+        rec["at"] = datetime.now(timezone.utc).isoformat()
+        st = ka.load_state()
+        st["window_pings"][key] = rec
+        ka.save_state(st)
+        self.assertEqual(ka.auto_calls_pending(set()), [])
+        rec["at"] = (datetime.now(timezone.utc) - ka.PING_SENDING_STALE - timedelta(minutes=1)).isoformat()   # lost
+        st["window_pings"][key] = rec
+        ka.save_state(st)
+        self.assertEqual([(i, c.get("unlogged")) for i, c in ka.auto_calls_pending(set())], [(f"ping:{key}", True)])
+
+    def test_a_ping_without_usage_is_listed_as_unlogged(self):
+        self.after = NIGHT + FIVE
+        self.start()                                                     # OK_JSON carries no usage
+        got = ka.auto_calls_pending(set())
+        self.assertEqual([(c["kind"], c.get("unlogged")) for _i, c in got], [("window_ping", True)])
+        self.reply = subprocess.TimeoutExpired(["claude"], ka.WINDOW_PING_TIMEOUT)   # a timeout: no call, still listed
+        self.ping_at = S2 + timedelta(seconds=30)
+        self.start(at=S2 + timedelta(seconds=5))
+        got = ka.auto_calls_pending({i for i, _c in got})
+        self.assertEqual([(i, c.get("unlogged")) for i, c in got], [(f"ping:{schedule.start_key(S2)}", True)])
+
+
+class PokeUsage(unittest.TestCase):
+    """The token-refresh request's usage (keepalive.poke_auth -> record_poke) for the sampler's split."""
+
+    def test_poke_records_usage_or_unlogged(self):
+        testenv.clear_settings()
+        now = datetime(2026, 11, 5, 3, 0, tzinfo=timezone.utc)
+        usage = ('{"is_error": false, "result": "OK", "usage": {"input_tokens": 1, "cache_creation_input_tokens": 0, '
+                 '"cache_read_input_tokens": 3000, "output_tokens": 4}, "modelUsage": {"claude-haiku-5-5": {}}}')
+        st = ka._load_usage_state()
+        st.pop("poke_at", None)
+        st["pokes"] = []
+        ka._save_usage_state(st)
+        with mock.patch.object(ka.host, "run_on_host", return_value=subprocess.CompletedProcess([], 0, usage, "")):
+            ka.poke_auth(now=now)
+        with mock.patch.object(ka.host, "run_on_host", side_effect=subprocess.TimeoutExpired(["claude"], 180)):
+            ka.poke_auth(now=now + timedelta(hours=1))
+        got = [(i, c) for i, c in ka.auto_calls_pending(set()) if i.startswith("poke:")]
+        self.assertEqual([c["kind"] for _i, c in got], ["token_refresh", "token_refresh"])
+        self.assertEqual(got[0][1]["models"]["claude-haiku-5-5"], {"input": 1, "write": 0, "write_5m": 0, "read": 3000, "output": 4})
+        self.assertTrue(got[1][1]["unlogged"])
+        self.assertEqual([i for i, _c in ka.auto_calls_pending({i for i, _c in got}) if i.startswith("poke:")], [])
 
 
 if __name__ == "__main__":

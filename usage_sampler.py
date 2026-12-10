@@ -67,7 +67,8 @@ import runner_state  # noqa: E402  (phase 2d: the sampler state and log lines to
 import failstop  # noqa: E402  (D-234/D-235: every failure is an error the owner sees)
 import claude_auth  # noqa: E402  (D-320: an expired Claude login is told apart)
 import prompts as prompt_registry  # noqa: E402  (phase 4a; "prompts" is a local name here)
-import usage_split  # noqa: E402  (goal 12: who drove a turn, the typed-message matcher)
+import usage_split  # noqa: E402  (goal 12: who drove a turn, the typed-message matcher, the per-request costs)
+import compact_timing  # noqa: E402  (the stored cost model: usage split S3)
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -80,6 +81,12 @@ OWN_LIST = os.path.join(DATA, "own_sessions.txt")   # names the own-session list
 PROJECTS = os.path.expanduser("~/.claude/projects")
 
 HAIKU_EVERY = timedelta(minutes=55)
+CALLS_SEEN = 200                     # pings / token-refresh requests already consumed, kept in the state
+RECENT_MSGS = 300                    # message ids kept in the state for the cost of streamed repeats (usage split §3.2)
+# What a split that is not complete does (an unpriced model, an entry that can't be costed, unreadable call state):
+# the row is stored either way; True = the error is raised after it (alert + pause, D-235), False = a WARNING
+# line in the log only. The one switch for that choice.
+SPLIT_FAILURES_PAUSE = True
 DRIVER_KEEP = timedelta(hours=24)    # per-session driver changes kept in the state (usage split §3.1)
 RECENT = timedelta(hours=6)          # sessions shown to Haiku
 # the last marker: the cwd of the bridge's one-shot `claude -p` calls (host.headless_cwd, which
@@ -307,10 +314,15 @@ def driver_at(meta, ts):
     return driver, source
 
 
-def scan(st, baseline, problems=None):
+def scan(st, baseline, problems=None, tally=None):
     """Read only bytes appended since the last run. Main transcripts first, so a session's driver
     (track_driver) is current before its subagents' requests are read. `problems`: where the driver
-    tracking's errors go (the caller reports them after the row; None = a throwaway list)."""
+    tracking's errors go (the caller reports them after the row; None = a throwaway list). `tally`
+    (usage_split.SplitTally): every request is added to it with its session and its driver at its own
+    time (usage split S3, §3.2; None = not tallied); it is priced later (usage_split.split_row), so a
+    model without a price never aborts the scan. A streamed message repeats its id with a growing
+    output: only the growth is added (st["recent_msgs"]: id -> the output already counted, the last
+    RECENT_MSGS, also across runs), like compact_timing.scan keeps the largest."""
     problems = [] if problems is None else problems
     offsets = st.setdefault("offsets", {})
     sessions = st.setdefault("sessions", {})   # uuid -> {title, cwd, last_activity, own, driver...}
@@ -318,12 +330,16 @@ def scan(st, baseline, problems=None):
     seen_ids = set()
     typed = _Typed()
     try:
-        return _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed)
+        out = _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally)
+        msgs = st.get("recent_msgs")
+        while msgs and len(msgs) > RECENT_MSGS:
+            del msgs[next(iter(msgs))]
+        return out
     finally:
         typed.close()
 
 
-def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed):
+def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally=None):
     now = now_utc()
     sizes = txsource.scan_listing(PROJECTS, False) if txsource.bridge_on() else None
     paths = list(sizes) if sizes is not None else glob.glob(os.path.join(PROJECTS, "**", "*.jsonl"), recursive=True)
@@ -380,6 +396,8 @@ def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed):
                     if e.get("error") == "rate_limit":
                         a["limit_hits"] += 1
                     continue
+                if tally is not None:
+                    tally_request(tally, st.setdefault("recent_msgs", {}), sid, meta, e)
                 mid = m.get("id")
                 if mid in seen_ids:     # streamed messages repeat the same id
                     continue
@@ -446,6 +464,77 @@ def summarize(agg, sessions):
 
 
 # ------------------------------------------------------------------ agents
+
+def tally_request(tally, msgs, sid, meta, e):
+    """Add an assistant entry's request to the tally at the driver in force at its own time (a subagent
+    takes its parent session's). A repeat of a streamed message id counts only the output it grew by
+    (`msgs`: id -> output counted so far); an unknown driver (no prompt seen yet, or a classification
+    error, already reported) is shown as unattributed; an entry that can't be costed marks the split."""
+    try:
+        got = usage_split.entry_request(e)
+    except usage_split.SplitError as err:
+        tally.fail(str(err))
+        return
+    if got is None:
+        return
+    key, req = got
+    old = msgs.pop(key, None)
+    msgs[key] = max(req.output, old or 0)      # re-inserted: the newest ids stay
+    if old is not None:
+        if req.output <= old:
+            return
+        req = compact_timing.Request(ts=req.ts, model=req.model, output=req.output - old)
+    try:
+        driver, source = driver_at(meta, req.ts)
+    except usage_split.SplitError:
+        driver, source = None, None
+    tally.add(sid, driver, source, req, more=old is not None)
+
+
+def pending_calls(st):
+    """(the calls without a transcript not consumed yet [(id, record)], None) or (None, the reason): the
+    window-start pings and token-refresh requests by identity (ka.auto_calls_pending, st["calls_seen"]),
+    without the history before the first run that keeps `calls_seen` (those are seeded, not counted)."""
+    try:
+        got = ka.auto_calls_pending(set(st.get("calls_seen") or []))
+    except Exception as e:   # noqa: BLE001 - reported after the row (split_failures), the split marked
+        return None, f"the window-ping / token-refresh state could not be read: {type(e).__name__}: {e}"
+    return got, None
+
+
+def split_field(st, tally, cost_model):
+    """-> (the sample row's `split` field, the ids of the pings and token-refresh requests it consumed or
+    None). usage_split.split_row (docs/usage_split_plan.md §3.2): this interval's requests by category
+    plus AFClaude's calls without a transcript (the sampler's own Haiku calls since its last row,
+    st["calls"]; the pings and token-refresh requests not consumed yet): their cost goes to `run`, one
+    that logged no usage is listed as unlogged. Nothing raises for a failure of the split: it is marked
+    incomplete (unpriced tokens kept, `problems`) and split_failures reports it after the row."""
+    got, why = pending_calls(st)
+    if why:
+        tally.fail(why)
+    elif "calls_seen" in st:
+        for _id, rec in got:
+            tally.add_call(rec)
+    for rec in st.get("calls") or []:
+        tally.add_call(rec)
+    sessions = st["sessions"]
+    split = usage_split.split_row(tally, lambda sid: bool(sessions.get(sid, {}).get("own")), cost_model)
+    return split, None if got is None else [i for i, _ in got]
+
+
+def split_failures(split):
+    """[(subject, detail)] for a split that is not complete: models without a price (each with its raw
+    tokens kept in the row), entries and states that could not be costed or read. Raised after the row
+    (D-235) when SPLIT_FAILURES_PAUSE, else only logged by the caller."""
+    out = []
+    if split["unpriced"]:
+        what = "; ".join(f"{m}: {sum(c['requests'] for c in cats.values())} request(s)" for m, cats in sorted(split["unpriced"].items()))
+        out.append(("usage split: a model has no price", f"{what}. Add it to compact_timing.PRICES; the sample row keeps the raw "
+                    "tokens in split.unpriced, so the split can be recomputed."))
+    for reason in split["problems"]:
+        out.append(("usage split: the split of a sample is incomplete", reason))
+    return out
+
 
 def agents_snapshot():
     """Counts of `claude agents` rows by kind:status. A failure raises failstop.Failed."""
@@ -551,6 +640,7 @@ def haiku_judgement(st, t):
         gaps_txt = "\n".join(f"after msg {i + 1}: {fmt_tokens(g)}" for i, g in enumerate(gaps)) or "(none yet)"
         prompt = haiku_prompt().format(name=name, n=len(prompts), prompts=prompt_txt,
                                        gaps=gaps_txt, totals=fmt_tokens(since))
+        logged = False
         try:
             # prompt via stdin: --tools is variadic and would swallow a positional prompt
             r = host.run_on_host(["claude", "-p", "--model", "haiku", "--no-session-persistence",
@@ -571,6 +661,8 @@ def haiku_judgement(st, t):
                 if limit:   # refused at the usage limit (as the triage reads it): nothing to judge now, no error
                     row["skipped"] = f"usage limit: {limit.strip()[:200]}"
                 else:       # (any other failed call keeps its old shape: a raw row, no error)
+                    st.setdefault("calls", []).append(usage_split.call_record("haiku", now_utc(), out))   # S3: its cost goes to the next sample's split (run)
+                    logged = True
                     row["cost_usd"] = out.get("total_cost_usd")
                     row["usage"] = out.get("usage")
                     m = re.search(r"\{.*\}", res, re.S)
@@ -579,6 +671,8 @@ def haiku_judgement(st, t):
                         row["raw"] = res[:500]
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, ValueError) as e:
             row["error"] = f"{type(e).__name__}: {e}"[:300]     # kept in the row; main raises it
+            if not logged and not isinstance(e, OSError):       # it ran (a timeout, output that is no JSON): it may have been served, listed as unlogged in the split
+                st.setdefault("calls", []).append({"kind": "haiku", "at": now_utc().isoformat(), usage_split.UNLOGGED: True})
         meta["last_haiku_at"] = t.isoformat()
         meta["tokens_since_haiku"] = {}
         append(HAIKU_LOG, row)
@@ -765,10 +859,20 @@ def sample(args, t):
     baseline = not st.get("offsets")
     usage = usage_now(t)
     split_problems = []
-    agg = scan(st, baseline, split_problems)
+    cost_model = None if baseline else compact_timing.load()     # the DB's model (a failure raises: D-235)
+    tally = None if baseline else usage_split.SplitTally()
+    agg = scan(st, baseline, split_problems, tally)
+    split, seen_calls = split_field(st, tally, cost_model) if tally is not None else (None, None)
+    if baseline:                                  # the history before the first sample is not counted
+        got, why = pending_calls(st)
+        if why:
+            split_problems.append(("usage split: the split of a sample is incomplete", why))
+        else:
+            seen_calls = [i for i, _ in got]
     row = {"at": t.isoformat(), **local_fields(t), "tag": args.tag, "baseline": baseline,
            "since": st.get("last_sample_at"), "usage": usage,
            "activity": summarize(agg, st["sessions"]) if agg is not None else None,
+           "split": split,
            "agents": agents_snapshot()}
     w = usage.get("weekly") or {}
     if w.get("resets_at"):
@@ -780,11 +884,19 @@ def sample(args, t):
     row["limit_ratio"] = ratio_snapshot(limit_ratio.load_samples(SAMPLES) + [row], t)
     row.update(derived_fields(usage, row["activity"], st.get("prev_pct")))
     st["prev_pct"] = pct_state(usage)
+    st["calls"] = []                                   # costed in this row's split
+    if seen_calls is not None:                         # consumed by it (or, in the baseline, left out)
+        st["calls_seen"] = (list(st.get("calls_seen") or []) + seen_calls)[-CALLS_SEEN:]
     st["last_sample_at"] = t.isoformat()
     append(SAMPLES, row)
     append(SERIES, series_line(row))
     # -- the row is stored: from here on the state must be saved; failures are reported after it
     errors = list(split_problems)        # usage split S2: driver tracking (nothing decides on it yet)
+    for subject, detail in (split_failures(split) if split else []):   # S3: an incomplete split, the row is stored anyway
+        if SPLIT_FAILURES_PAUSE:
+            errors.append((subject, detail))
+        else:
+            log(f"WARNING: {subject}: {detail}")
     try:
         why = track_cycle(usage, t, args.tag)
         if why:
