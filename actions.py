@@ -355,8 +355,7 @@ def _perform_tx(conn: sqlite3.Connection, spec: Spec, name: str, params: Mapping
                 return done
             seen.append(verdict)
         if spec.owner_only and is_autonomous(conn, ctx) and not _matrix_decides(conn):
-            raise Forbidden(f"{name} is not allowed for an autonomous AFClaude session via {via} "
-                            "(the owner decides sessions, rules, settings and prompts)")
+            raise Forbidden(_OWNER_ONLY_MSG.format(name=name, via=via))
         res = spec.fn(conn, ctx, **params)
         if not res.is_noop():
             before, after = res.audit_pair()
@@ -662,16 +661,26 @@ def _matrix_decides(conn: sqlite3.Connection) -> bool:
     return roles_mode(conn, report=False) == "on"
 
 
-def require_allowed(conn: sqlite3.Connection, name: str, params: Mapping[str, Any], actor: str) -> None:
-    """Refuse (RoleRefusal) before anything changes when, with `roles_enforce=on`, the permission matrix would refuse
-    `actor` the action `name`: for a caller that changes something else first (move.py's fence) and must not be
-    refused afterwards. Reads only; it does not run the action and writes no refusal row (the caller's refusal is
-    its own error). In shadow the matrix does not decide yet, as in perform."""
-    if name not in ACTIONS:
+_OWNER_ONLY_MSG = ("{name} is not allowed for an autonomous AFClaude session via {via} "
+                   "(the owner decides sessions, rules, settings and prompts)")
+
+
+def require_allowed(conn: sqlite3.Connection, name: str, params: Mapping[str, Any], actor: str, *,
+                    via: str = "cli", autonomous: bool = False, session: str | None = None) -> None:
+    """Refuse before anything changes when perform would refuse `actor` the action `name`: for a caller that changes
+    something else first (move.py's fence) and must not be refused afterwards. With `roles_enforce=on` the permission
+    matrix decides (RoleRefusal); in shadow the old owner_only / is_autonomous rule does, as in perform (Forbidden;
+    `via`, `autonomous` and `session` are what the caller will pass to perform). Reads only; it does not run the
+    action and writes no refusal row (the caller's refusal is its own error)."""
+    spec = ACTIONS.get(name)
+    if spec is None:
         raise ValueError(f"unknown action {name!r}")
-    verdict = permissions.check(conn, name, dict(params), actor, None)
-    if verdict.outcome != "allowed" and roles_mode(conn, report=False) == "on":
-        raise RoleRefusal(f"{name} refused for {actor}: {verdict.reason}", verdict)
+    if roles_mode(conn, report=False) == "on":
+        verdict = permissions.check(conn, name, dict(params), actor, None)
+        if verdict.outcome != "allowed":
+            raise RoleRefusal(f"{name} refused for {actor}: {verdict.reason}", verdict)
+    elif spec.owner_only and is_autonomous(conn, Ctx(actor, via, None, autonomous, session)):
+        raise Forbidden(_OWNER_ONLY_MSG.format(name=name, via=via))
 
 
 REFUSAL_ALERT_EVERY = timedelta(hours=1)       # one refusal alert per actor kind, action and project in this time

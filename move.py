@@ -416,7 +416,8 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
 
 def unfence(db: Optional[str] = None, confirmed: bool = False, actor: Optional[str] = None) -> dict[str, Any]:
     """End a move fence (an aborted move: the only way back): refused without `confirmed` (`--new-server-not-running`).
-    The fence ends, then the audited install.unfenced clears the moved_* meta. Automation stays paused."""
+    The fence ends, then the audited install.unfenced clears the moved_* meta. Automation stays paused. With no fence
+    but meta.moved_at still set (the record failed after the release) only the record is written."""
     db = os.path.abspath(db or store.DB_PATH)
     if not confirmed:
         raise MoveError("unfence is refused without --new-server-not-running: an install that was restored on the new "
@@ -424,25 +425,29 @@ def unfence(db: Optional[str] = None, confirmed: bool = False, actor: Optional[s
                         "two installs would drive the same repos). Only for an aborted move, once you are sure the new "
                         "server never ran")
     f = store.fence_read(db)
-    if f is None:
-        raise MoveError("there is no fence to end")
-    if store.fence_kind(f) != "move":
+    if f is not None and store.fence_kind(f) != "move":
         raise MoveError("this is a rollback's fence, not a move's: end it with `python3 backup.py maintenance end`")
     actor = actor or identity.cli_actor(db)
     conn = store.connect(db)
     try:
         actions.require_allowed(conn, "install.unfenced", {}, actor)    # D-383: before the fence ends
+        moved_at = store.get_meta(conn, "moved_at")
     finally:
         conn.close()
-    try:
-        locks = rollback.hold_locks(rollback.data_dir(db), 0)    # a running move holds them for its whole run
-    except rollback.RollbackError as e:
-        raise MoveError(f"a move (or a service) is still running on this install, so the fence stays: {e}") from e
-    try:
-        store.fence_release(db, None)
-    finally:
-        for fd in locks:
-            os.close(fd)
+    if f is None and moved_at is None:
+        raise MoveError("there is no fence to end")
+    if f is not None:
+        try:
+            locks = rollback.hold_locks(rollback.data_dir(db), 0)    # a running move holds them for its whole run
+        except rollback.RollbackError as e:
+            raise MoveError(f"a move (or a service) is still running on this install, so the fence stays: {e}") from e
+        try:
+            store.fence_release(db, None)
+        finally:
+            for fd in locks:
+                os.close(fd)
+    # else: the fence is gone but moved_at is still set (the install.unfenced record failed after an earlier release):
+    # only the record is written now, the dead end of `create --move` step 0 that sends the user here
     conn = store.connect(db)
     try:
         res: dict[str, Any] = actions.perform(conn, "install.unfenced", {}, actor=actor, via="cli")
@@ -451,8 +456,12 @@ def unfence(db: Optional[str] = None, confirmed: bool = False, actor: Optional[s
         rollback.settle_runner(conn, "ended by a move fence that was undone (unfence): its process is gone", actor)
     finally:
         conn.close()
-    return {"ended": f, "recorded": res, "note": "automation stays paused: check the install, then "
-            "`python3 tasks.py automation resume`; restart the containers"}
+    note = ("automation stays paused: check the install, then `python3 tasks.py automation resume`; restart the "
+            "containers")
+    if f is None:
+        note = ("there was no fence any more, only the moved record (meta.moved_at) was still set: it is cleared "
+                "now; " + note)
+    return {"ended": f, "recorded": res, "note": note}
 
 
 def main(argv: list[str]) -> int:

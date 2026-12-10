@@ -250,6 +250,33 @@ class Fence(MoveBase):
         self.assertEqual(self.audit("install.unfenced"), [])
         self.assertEqual(move.unfence(self.db, confirmed=True, actor="cli")["ended"]["kind"], "move")   # the host owner
 
+    def test_unfence_in_shadow_applies_the_old_owner_only_rule_before_the_fence_ends(self):
+        self.mv()
+        self.assertEqual(actions.roles_mode(store.connect(self.db)), "shadow")      # the fallback, not D-346's `on`
+        with mock.patch.object(actions, "is_autonomous", return_value=True):         # what perform's old rule asks
+            with self.assertRaisesRegex(actions.Forbidden, "autonomous"):
+                move.unfence(self.db, confirmed=True, actor="agent:s-worker")
+        f = store.fence_read(self.db)
+        self.assertEqual((f["kind"], f["phase"]), ("move", "moved"))                # refused before anything changed
+        self.assertIsNotNone(self.meta("moved_at"))
+        self.assertEqual(self.audit("install.unfenced"), [])
+
+    def test_unfence_with_moved_at_set_and_no_fence_only_writes_the_record(self):
+        bundle = self.mv()["bundle"]
+        store.fence_release(self.db, None)                    # the install.unfenced write failed after the release
+        store._FENCE_HELD.clear()
+        self.roles_on()
+        with self.assertRaises(actions.RoleRefusal):          # the owner-only check comes first here too
+            move.unfence(self.db, confirmed=True, actor="agent:s-worker")
+        self.assertIsNotNone(self.meta("moved_at"))
+        res = move.unfence(self.db, confirmed=True, actor="cli")
+        self.assertIsNone(res["ended"])
+        self.assertIn("only the moved record", res["note"])
+        self.assertIsNone(self.meta("moved_at"))
+        self.assertIn(bundle, str(self.audit_rows("install.unfenced")))
+        with self.assertRaisesRegex(move.MoveError, "no fence to end"):   # nothing left to clear
+            move.unfence(self.db, confirmed=True, actor="cli")
+
     def test_a_refused_actor_is_turned_away_in_step_0_before_the_fence_d383(self):
         self.roles_on()
         with self.assertRaises(actions.RoleRefusal):
