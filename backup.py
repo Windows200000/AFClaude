@@ -567,6 +567,8 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                 if name not in (DB_MEMBER, KEY_MEMBER) and archives_into is not None:
                     target = os.path.join(archives_into, *name.split("/"))
                     os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+                    for part in range(1, len(name.split("/"))):      # makedirs' mode is for the last directory only
+                        os.chmod(os.path.join(archives_into, *name.split("/")[:part]), 0o700)
                 h, size = hashlib.sha256(), 0
                 out: IO[bytes] | None = _open_private(target) if target is not None else None
                 try:
