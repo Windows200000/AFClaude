@@ -63,6 +63,7 @@ import os
 import shutil
 import sqlite3
 import sys
+import time
 from datetime import timedelta
 from typing import Any, Callable, Optional
 
@@ -183,8 +184,9 @@ def live_sessions(conn: Any, alive: Callable[[str], bool] = driven.tmux_alive) -
 
 
 def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, dry_run: bool,
-               cfg: Optional[schedule.Config]) -> dict[str, Any]:
-    """Step 0: every refusal that changes nothing. -> the facts (also what the dry run prints)."""
+               cfg: Optional[schedule.Config], actor: Optional[str] = None) -> dict[str, Any]:
+    """Step 0: every refusal that changes nothing. -> the facts (also what the dry run prints). `actor`: whose
+    permission for install.moved is checked first (D-383); None (the dry run) checks none."""
     directory = rollback.data_dir(db)
     if rollback.inside_service():
         raise MoveError("this is a service container (runner, web or mcp): the service exits on the move fence, the "
@@ -199,11 +201,22 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
         raise MoveError("the user decides whether the undo history (the WAL archive) moves along (D-375): pass "
                         "--undo-history take (the move file carries it) or --undo-history leave (the new server "
                         "starts a new one; nothing is deleted here)")
+    conn = store.connect(db)
+    try:
+        if actor is not None:
+            actions.require_allowed(conn, "install.moved", {}, actor)     # before the fence, not after the bundle
+        moved_at = store.get_meta(conn, "moved_at")
+    finally:
+        conn.close()
     fence = store.fence_read(db)
     if fence is not None:
         if store.fence_kind(fence) == "move":
             raise MoveError("already moved: " + store.fence_message(fence))
         raise MoveError("another maintenance holds the fence: " + store.fence_message(fence))
+    if moved_at is not None:
+        raise MoveError(f"this install already moved (meta.moved_at {moved_at}) and its fence is gone: if that move was "
+                        "aborted and the new server never ran, clear the record with `python3 backup.py unfence "
+                        "--new-server-not-running`; otherwise it must not move again")
     live = rollback._live_facts(db)
     if not live["install_id"]:
         raise MoveError(f"the database {db} has no install_id: give it one first with `python3 backup.py stamp`")
@@ -266,6 +279,21 @@ def plan(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
                 note=NO_5D_NOTE)
 
 
+def _bundle_since(out_dir: str, install_id: str, since: float) -> Optional[str]:
+    """A finished move bundle of this install made since `since` (epoch seconds) in `out_dir`, else None: a move that
+    ends in an error after create's rename must keep its fence, whatever the error was (M2)."""
+    prefix = f"afclaude-move-{install_id[:8]}-"
+    try:
+        names = sorted(os.listdir(out_dir))
+    except FileNotFoundError:
+        return None
+    for n in names:
+        path = os.path.join(out_dir, n)
+        if n.startswith(prefix) and n.endswith(backup.SUFFIX) and os.path.getmtime(path) >= since:
+            return path
+    return None
+
+
 def _moved_reason(e: BaseException, before_fence: bool) -> str:
     return (f"a move to another server failed before the fence ({type(e).__name__}); nothing was changed: check and "
             "resume" if before_fence else
@@ -311,11 +339,12 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
     db = os.path.abspath(db or store.DB_PATH)
     out_dir = os.path.abspath(out_dir)
     directory = rollback.data_dir(db)
-    facts = _preflight(out_dir, db, undo_history, force, False, cfg)
-    take = undo_history == "take"
     actor = actor or identity.cli_actor(db)
+    facts = _preflight(out_dir, db, undo_history, force, False, cfg, actor)
+    take = undo_history == "take"
     token: Optional[str] = None
     bundle: Optional[str] = None
+    started = time.time() - 1
     drained = False
     locks: list[int] = []
     try:
@@ -376,6 +405,8 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
                                "(an empty data folder, before the first start of the services)"],
                 "note": NO_5D_NOTE + "; restore the bundle once, on one server only"}
     except BaseException as e:
+        if bundle is None and token is not None:
+            bundle = _bundle_since(out_dir, facts["install_id"], started)   # create finished its rename, then it was interrupted
         _failed(db, token, bundle, drained, e, actor)
         raise
     finally:
@@ -398,7 +429,20 @@ def unfence(db: Optional[str] = None, confirmed: bool = False, actor: Optional[s
     if store.fence_kind(f) != "move":
         raise MoveError("this is a rollback's fence, not a move's: end it with `python3 backup.py maintenance end`")
     actor = actor or identity.cli_actor(db)
-    store.fence_release(db, None)
+    conn = store.connect(db)
+    try:
+        actions.require_allowed(conn, "install.unfenced", {}, actor)    # D-383: before the fence ends
+    finally:
+        conn.close()
+    try:
+        locks = rollback.hold_locks(rollback.data_dir(db), 0)    # a running move holds them for its whole run
+    except rollback.RollbackError as e:
+        raise MoveError(f"a move (or a service) is still running on this install, so the fence stays: {e}") from e
+    try:
+        store.fence_release(db, None)
+    finally:
+        for fd in locks:
+            os.close(fd)
     conn = store.connect(db)
     try:
         res: dict[str, Any] = actions.perform(conn, "install.unfenced", {}, actor=actor, via="cli")
@@ -450,7 +494,7 @@ def main(argv: list[str]) -> int:
                 out = move(a.out, a.db, choice, a.force, a.live_sessions_saved, a.no_session_check,
                            wait=a.wait, max_wait_drain=timedelta(minutes=a.max_wait_drain)
                            if a.max_wait_drain is not None else None)
-    except (backup.BackupError, store.DBError, OSError, ValueError, sqlite3.Error) as e:
+    except (backup.BackupError, wal_archive.WalArchiveError, store.DBError, OSError, ValueError, sqlite3.Error) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     print(json.dumps(out, indent=2, sort_keys=True, default=str))

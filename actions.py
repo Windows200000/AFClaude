@@ -662,6 +662,18 @@ def _matrix_decides(conn: sqlite3.Connection) -> bool:
     return roles_mode(conn, report=False) == "on"
 
 
+def require_allowed(conn: sqlite3.Connection, name: str, params: Mapping[str, Any], actor: str) -> None:
+    """Refuse (RoleRefusal) before anything changes when, with `roles_enforce=on`, the permission matrix would refuse
+    `actor` the action `name`: for a caller that changes something else first (move.py's fence) and must not be
+    refused afterwards. Reads only; it does not run the action and writes no refusal row (the caller's refusal is
+    its own error). In shadow the matrix does not decide yet, as in perform."""
+    if name not in ACTIONS:
+        raise ValueError(f"unknown action {name!r}")
+    verdict = permissions.check(conn, name, dict(params), actor, None)
+    if verdict.outcome != "allowed" and roles_mode(conn, report=False) == "on":
+        raise RoleRefusal(f"{name} refused for {actor}: {verdict.reason}", verdict)
+
+
 REFUSAL_ALERT_EVERY = timedelta(hours=1)       # one refusal alert per actor kind, action and project in this time
 REFUSAL_AUDIT_ONLY = ("user", "machine", "host")      # a person's refusal: the audit row, no alert to the owner
 _TARGET_KEYS = ("task_id", "decision", "proposal_id", "message_id", "rule_id", "request_id", "notice_id", "user_id",

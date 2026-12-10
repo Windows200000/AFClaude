@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 import uuid
@@ -232,6 +233,75 @@ class Fence(MoveBase):
         with self.assertRaisesRegex(move.MoveError, "no fence"):
             move.unfence(self.db, confirmed=True)
 
+    def roles_on(self):
+        p = mock.patch.object(actions, "roles_mode", return_value="on")      # the matrix decides alone (D-346)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_unfence_is_for_a_human_owner_and_refused_before_the_fence_ends_d383(self):
+        self.mv()
+        self.roles_on()
+        for actor in ("agent:s-worker", "runner:rollback", "task-manager:s-tm"):
+            with self.assertRaises(actions.RoleRefusal, msg=actor):
+                move.unfence(self.db, confirmed=True, actor=actor)
+            f = store.fence_read(self.db)
+            self.assertEqual((f["kind"], f["phase"]), ("move", "moved"), actor)    # the fence is unchanged
+            self.assertIsNotNone(self.meta("moved_at"), actor)
+        self.assertEqual(self.audit("install.unfenced"), [])
+        self.assertEqual(move.unfence(self.db, confirmed=True, actor="cli")["ended"]["kind"], "move")   # the host owner
+
+    def test_a_refused_actor_is_turned_away_in_step_0_before_the_fence_d383(self):
+        self.roles_on()
+        with self.assertRaises(actions.RoleRefusal):
+            self.mv(actor="agent:s-worker")
+        self.assertIsNone(store.fence_read(self.db))
+        self.assertFalse(self.setting("automation_paused"))                        # nothing was paused or drained
+        self.assertEqual(self.fail_mock.call_count, 0)
+        self.assertEqual(self.partials(), [])
+        self.assertEqual(os.listdir(self.out) if os.path.isdir(self.out) else [], [])
+        self.assertEqual(self.mv()["fence"][-12:], ".maintenance")                  # the host owner moves
+
+    def test_a_dry_run_and_the_second_move_refuse_while_moved_at_is_set_l2(self):
+        self.mv()
+        store.fence_release(self.db, None)                    # a failed unfence: the fence gone, moved_* still set
+        store._FENCE_HELD.clear()
+        for fn in (lambda: self.mv(), ):
+            with self.assertRaisesRegex(move.MoveError, "already moved.*unfence"):
+                fn()
+        self.assertEqual(len([n for n in os.listdir(self.out) if n.endswith(".tar.gz")]), 1)   # no second bundle
+        self.assertIsNone(store.fence_read(self.db))
+
+    def test_unfence_refuses_while_a_move_holds_the_locks_l3(self):
+        self.mv()
+        fds = rollback.hold_locks(rollback.data_dir(self.db), wait=0)            # what a running move holds
+        try:
+            with self.assertRaisesRegex(move.MoveError, "still running"):
+                move.unfence(self.db, confirmed=True, actor="cli")
+        finally:
+            for fd in fds:
+                os.close(fd)
+        self.assertEqual(store.fence_read(self.db)["kind"], "move")
+        self.assertIsNotNone(self.meta("moved_at"))
+        move.unfence(self.db, confirmed=True, actor="cli")
+
+    def test_the_cli_prints_one_error_line_for_a_wal_archive_error_l1(self):
+        err = io.StringIO()
+        with mock.patch.object(move, "move", side_effect=wal_archive.WalArchiveError("litestream is missing")), \
+                mock.patch("sys.stderr", err):
+            code = move.main(["create", "--move", "--out", self.out, "--db", self.db, "--undo-history", "leave"])
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue().strip(), "error: litestream is missing")
+
+    def test_web_and_mcp_health_report_the_move_fence_l5(self):
+        import mcp_service
+        import web
+        self.mv()
+        for name, call in (("web", lambda: web.health_cli(os.path.join(self.tmp, "no.sock"))),
+                           ("mcp", lambda: mcp_service.health_cli(1))):
+            with mock.patch.object(store, "DB_PATH", self.db), mock.patch.object(sys, "stdout", io.StringIO()) as out:
+                self.assertEqual(call(), 1, name)
+            self.assertIn("unhealthy: this install moved to another server", out.getvalue(), name)
+
     def test_unfence_refuses_a_rollback_fence(self):
         tr.foreign_fence(self.db)
         with self.assertRaisesRegex(move.MoveError, "maintenance end"):
@@ -251,6 +321,86 @@ class Fence(MoveBase):
                 c.execute("INSERT INTO meta(key, value) VALUES ('q', 'r')")
         finally:
             c.close()
+
+
+class WriteLockWindow(MoveBase):
+    """M1: a writer that passed the fence check before the fence went up, and waits for the write lock while the move's
+    probe waits too, must not commit once it gets the lock."""
+
+    def holder(self):
+        c = sqlite3.connect(self.db, timeout=30, isolation_level=None)
+        c.execute("BEGIN IMMEDIATE")                         # an earlier writer (a keepalive tick, a CLI) holds the lock
+        return c
+
+    def fence_from_another_process(self):
+        store.fence_acquire(self.db, "moving to another server", kind="move")
+        store._FENCE_HELD.clear()                            # this process is not the holder (the move is another one)
+
+    def waiter(self, work):
+        out = {}
+        passed = threading.Event()
+        self.ready, self.go = threading.Event(), threading.Event()
+
+        def run():
+            c = store.connect(self.db)
+            c.execute("PRAGMA busy_timeout=20000")
+            self.ready.set()
+            self.go.wait(10)
+            try:
+                out["ok"] = work(c, passed)
+            except BaseException as e:      # noqa: BLE001 - handed to the test
+                out["err"] = e
+            finally:
+                c.close()
+        t = threading.Thread(target=run)
+        t.start()
+        return t, out, passed
+
+    def test_a_raw_write_that_waits_for_the_lock_is_refused_at_its_commit(self):
+        def work(c, passed):
+            passed.set()
+            c.execute("INSERT INTO meta(key, value) VALUES ('late', '1')")     # the fence check passes, the lock is busy
+            c.commit()
+        t, out, passed = self.waiter(work)
+        self.assertTrue(self.ready.wait(10))
+        a = self.holder()
+        self.go.set()
+        self.assertTrue(passed.wait(10))
+        time.sleep(0.5)                                      # the writer is waiting on the lock
+        self.fence_from_another_process()
+        a.execute("ROLLBACK")
+        a.close()
+        t.join(30)
+        self.assertIsInstance(out.get("err"), store.FenceActive, out)
+        self.assertIsNone(self.meta("late"))
+
+    def test_a_transaction_that_waits_for_the_lock_is_refused_under_it(self):
+        real = store.check_writable
+
+        def slow(conn, tables=()):
+            real(conn, tables)
+            if threading.current_thread() is not threading.main_thread() and not seen:
+                seen.append(1)
+                passed.set()
+        seen: list[int] = []
+        passed = threading.Event()
+
+        def work(c, _p):
+            with store.transaction(c):
+                c.execute("INSERT INTO meta(key, value) VALUES ('late', '1')")
+        with mock.patch.object(store, "check_writable", slow):
+            t, out, _ = self.waiter(work)
+            self.assertTrue(self.ready.wait(10))
+            a = self.holder()
+            self.go.set()
+            self.assertTrue(passed.wait(10))                 # it passed its first check and now waits in BEGIN IMMEDIATE
+            time.sleep(0.5)
+            self.fence_from_another_process()
+            a.execute("ROLLBACK")
+            a.close()
+            t.join(30)
+        self.assertIsInstance(out.get("err"), store.FenceActive, out)
+        self.assertIsNone(self.meta("late"))
 
 
 class LongLived(MoveBase):
@@ -683,6 +833,54 @@ class Failures(MoveBase):
             self.add("x")
         res = move.unfence(self.db, confirmed=True, actor="cli")                 # delete the bundle and unfence
         self.assertEqual(res["ended"]["phase"], "bundled")
+
+    def test_an_interrupt_after_the_rename_keeps_the_fence_and_names_the_bundle_m2(self):
+        real = backup._sha256
+        calls = []
+
+        def boom(path):
+            calls.append(path)
+            if path.endswith(backup.SUFFIX):             # the hash of the renamed bundle (the old order)
+                raise KeyboardInterrupt
+            return real(path)
+        with mock.patch.object(backup, "_sha256", boom):
+            try:
+                self.mv()
+            except KeyboardInterrupt:
+                pass
+        bundles = [n for n in os.listdir(self.out) if n.endswith(".tar.gz")]
+        self.assertFalse([c for c in calls if c.endswith(backup.SUFFIX)])         # hashed before the rename
+        self.assertEqual(len(bundles), 1)                                          # the move finished
+        self.assertEqual(store.fence_read(self.db)["kind"], "move")
+
+    def test_an_error_after_the_rename_keeps_the_fence_whatever_create_says_m2(self):
+        real = backup.create
+
+        def late(*a, **k):
+            made = real(*a, **k)
+            raise KeyboardInterrupt                      # create's result never reaches the move
+        with mock.patch.object(backup, "create", late):
+            with self.assertRaises(KeyboardInterrupt):
+                self.mv()
+        bundles = [n for n in os.listdir(self.out) if n.endswith(".tar.gz")]
+        self.assertEqual(len(bundles), 1)
+        self.assertIsNotNone(store.fence_read(self.db))                            # the bundle exists: the fence STAYS
+        self.assertIn("STAYS", self.fail_mock.call_args[0][2])
+        self.assertIn(bundles[0], self.fail_mock.call_args[0][2])
+        self.assertNotIn("nothing was changed", self.fail_mock.call_args[0][2])
+
+    def test_a_killed_move_after_create_started_leaves_the_partial_out_of_the_way_l5(self):
+        real = backup.verify
+
+        def die(path):
+            real(path)
+            raise KeyboardInterrupt                      # between the archive/tar write and the rename
+        with mock.patch.object(backup, "verify", die):
+            with self.assertRaises(KeyboardInterrupt):
+                self.mv()
+        self.assertEqual(os.listdir(self.out), [])                                  # no partial, no bundle
+        self.assertIsNone(store.fence_read(self.db))
+        self.assertIn("fence was lifted", self.setting("automation_paused_reason"))
 
     def test_a_killed_move_leaves_the_phase_maintenance_status_shows(self):
         def die(*a, **k):

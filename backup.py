@@ -425,9 +425,10 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
                 with open(path, "rb") as src:
                     tar.addfile(_tarinfo(name, os.path.getsize(path), os.path.getmtime(path)), src)
         verify(partial)
+        digest, size = _sha256(partial), os.path.getsize(partial)    # the same bytes: the rename is the last step that can fail
         os.rename(partial, final)
         partial = None
-        return {"path": final, "sha256": _sha256(final), "size": os.path.getsize(final), "manifest": manifest}
+        return {"path": final, "sha256": digest, "size": size, "manifest": manifest}
     finally:
         shutil.rmtree(work, ignore_errors=True)
         if partial is not None and os.path.exists(partial):

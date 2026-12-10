@@ -1358,15 +1358,20 @@ class TimedConnection(sqlite3.Connection):
     _fence_db: str | None = None     # opened by connect(): the database whose maintenance fence every write checks (B5)
     _init_pending: bool = False      # opened during a maintenance fence: no schema init yet (check_writable runs it)
     _file_id: tuple[int, int] | None = None   # (st_dev, st_ino) of the database file when this connection opened (B5)
+    _fence_wrote: bool = False       # a write statement ran in the open transaction: commit re-checks the fence (M1)
 
     def _fence_guard(self, sql: Any) -> None:
         """A write statement outside a transaction (the implicit BEGIN of a raw INSERT/UPDATE/DELETE) while the
         maintenance fence stands, or after a rollback replaced the file, is refused before it runs (FenceActive);
-        transaction() checks its own."""
-        if (self._fence_db is not None and isinstance(sql, str) and not self.in_transaction
+        transaction() checks its own. A write also marks the transaction: its commit checks again (the write lock is
+        held by then, so a fence that went up while this writer waited for it is seen: the move's probe waits for
+        that lock, M1)."""
+        if (self._fence_db is not None and isinstance(sql, str)
                 and sql.lstrip()[:7].upper().startswith(_FENCE_SQL)):
-            fence_check(self._fence_db)
-            self._check_same_file()
+            if not self.in_transaction:
+                fence_check(self._fence_db)
+                self._check_same_file()
+            self._fence_wrote = True
 
     def _check_same_file(self) -> None:
         """FenceActive when the database file is no longer the one this connection opened: a rollback swapped it
@@ -1442,14 +1447,23 @@ class TimedConnection(sqlite3.Connection):
 
     def commit(self) -> None:
         try:
+            if self._fence_wrote and self.in_transaction and self._fence_db is not None:
+                try:
+                    fence_check(self._fence_db)       # under the write lock: a fence raised meanwhile ends this write
+                    self._check_same_file()
+                except FenceActive:
+                    self.rollback()
+                    raise
             super().commit()
         finally:
+            self._fence_wrote = False
             self._tx_mark("commit")
 
     def rollback(self) -> None:
         try:
             super().rollback()
         finally:
+            self._fence_wrote = False
             self._tx_mark("rollback")
 
     def __exit__(self, *args: Any) -> Literal[False]:
