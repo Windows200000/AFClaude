@@ -731,7 +731,6 @@ class WithArchive(Base):
         self.history()
         kept = "wal-archive.before-20261201T101010Z"
         self.keep_a_copy(kept)
-        stray = os.path.join(self.tmp, "wal-archive.junk")
         later = store._utcnow() + timedelta(days=30)                                   # db_wal_retention_days is 7
         with mock.patch.object(store, "_utcnow", return_value=later):
             old = backup.create(self.out(), self.db, with_archive=True)
@@ -753,7 +752,7 @@ class WithArchive(Base):
                          sorted([kept, "wal-archive.moved-" + stamp]))
         before = wal_archive.window(os.path.join(into, kept))
         self.assertEqual(before, wal_archive.window(res["archive"]))                   # the same history, under its own name
-        self.assertFalse(os.path.exists(stray))
+        self.assertFalse(os.path.exists(os.path.join(into, "wal-archive.junk")))
 
     def test_a_directory_beside_the_archive_the_format_does_not_know_fails_the_bundle(self):
         self.history()

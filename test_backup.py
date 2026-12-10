@@ -137,13 +137,12 @@ class RoundTrip(Base):
             src = json.loads(store.get_meta(conn, "restored_from"))
             self.assertEqual((src["created_at"], src["bundle_sha256"], src["install_epoch"]),
                              (m["created_at"], res["sha256"], 0))
-            audit = store.audit_log(conn, limit=5)
-            self.assertEqual(audit[0]["action"], "install.restored")
+            audit = [a for a in store.audit_log(conn, limit=10) if a["action"] == "install.restored"]
             self.assertEqual(audit[0]["after"]["install_epoch"], 1)
         finally:
             conn.close()
         restored = self.counts(db)                                   # the rows are the same except
-        for t in ("settings", "audit_log", "meta"):                  # what the restore itself wrote
+        for t in ("settings", "audit_log", "meta", "runner_jobs", "runner_state"):   # what the restore itself wrote (the settled runner state too)
             restored.pop(t)
             m["row_counts"].pop(t)
         self.assertEqual(restored, m["row_counts"])
@@ -905,6 +904,45 @@ class MasterKey(KeyBase):
             backup.create(self.out, self.src)
         self.assertEqual(self.leftovers(self.out), [])
 
+    def test_a_format_1_bundle_of_a_database_with_a_check_needs_the_key_in_place(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        v1 = self.rebuild(bundle, mutate_manifest=lambda m: (m.update(format_version=1, master_key=None),
+                                                             m["files"].pop(backup.KEY_MEMBER)))
+        into = os.path.join(self.tmp, "new")
+        with self.assertRaisesRegex(backup.BackupError, "carries no key.*restore again"):
+            backup.restore(v1, into)
+        self.assertEqual(os.listdir(into), [])                                       # no database, no key, no lock file
+        os.makedirs(into, exist_ok=True)
+        with open(os.path.join(into, "master.key"), "w") as fh:                      # the install's own key put there first
+            fh.write(self.key_text)
+        os.chmod(os.path.join(into, "master.key"), 0o600)
+        r = backup.restore(v1, into)
+        self.assertIsNone(r["master_key"])
+        self.assertEqual(sorted(os.listdir(into)), ["afclaude.db", "master.key"])
+        wrong = os.path.join(self.tmp, "wrong")
+        os.makedirs(wrong)
+        with open(os.path.join(wrong, "master.key"), "w") as fh:
+            fh.write(masterkey._b64(os.urandom(32)) + "\n")
+        os.chmod(os.path.join(wrong, "master.key"), 0o600)
+        with self.assertRaisesRegex(backup.BackupError, "does not match the restored database's master_key_check"):
+            backup.restore(v1, wrong)
+        self.assertEqual(os.listdir(wrong), ["master.key"])
+
+    def test_a_key_in_the_environment_that_differs_refuses_the_restore_and_leaves_no_key(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        into = os.path.join(self.tmp, "new")
+        with mock.patch.dict(os.environ, {masterkey.ENV: masterkey._b64(os.urandom(32))}):
+            with self.assertRaisesRegex(backup.BackupError, "would not start"):
+                backup.restore(bundle, into)
+        self.assertEqual(os.listdir(into), [])
+        with mock.patch.dict(os.environ, {masterkey.ENV: self.key_text.strip()}):       # the same key: fine
+            backup.restore(bundle, into)
+
+    def test_an_oversized_key_member_is_refused_before_it_is_read(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        big = b"x" * (backup.KEY_MAX + 1)
+        self.refused(self.rebuild(bundle, extra=[(backup.KEY_MEMBER, big)]), "not a key .over 1024")      # the manifest still names the real one
+
     def test_a_tampered_or_foreign_key_member_is_refused(self):
         bundle = backup.create(self.out, self.src)["path"]
         flipped = self.rebuild(bundle, extra=[(backup.KEY_MEMBER, b"x" * len(self.key_text))])
@@ -996,7 +1034,7 @@ class Format2(Base):
         finally:
             conn.close()
 
-    def test_a_daily_restore_does_not_touch_the_runner_state(self):
+    def test_a_daily_restore_settles_the_runner_state_too(self):
         conn = store.connect(self.src)
         try:
             actions.run_begin(conn, boot_id="a" * 32, job="window_start", key="k1", timeout_s=None,
@@ -1006,9 +1044,39 @@ class Format2(Base):
         r = backup.restore(backup.create(self.out, self.src)["path"], os.path.join(self.tmp, "new"))
         conn = store.connect(r["db"])
         try:
-            self.assertEqual(len(store.running_runs(conn)), 1)
+            self.assertEqual(store.running_runs(conn), [])
+            self.assertTrue(actions.runner_state_get(conn)["clean_exit"])
         finally:
             conn.close()
+        self.assertEqual(r["paused"], bool(r["paused"]))
+        self.assertNotRegex(r["reason"] or "", "moved from another server")             # the pause still follows restore_starts_paused
+
+    def test_two_archives_that_would_get_one_name_are_refused_before_anything_is_placed(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        stamp = backup.verify(bundle)["created_at"].replace("-", "").replace(":", "").replace(".", "")
+        clash = f"wal-archive.restored-{stamp}"
+        with mock.patch.object(backup, "_read", side_effect=self.fake_read(clash)):
+            into = os.path.join(self.tmp, "new")
+            with self.assertRaisesRegex(backup.BackupError, "one name"):
+                backup.restore(bundle, into)
+        self.assertEqual(os.listdir(into), [])
+
+    def fake_read(self, clash):
+        real = backup._read
+        def read(bundle, into, archives_into=None, **kw):
+            m = real(bundle, into, archives_into=archives_into, **kw)
+            for d in ("wal-archive", clash):
+                os.makedirs(os.path.join(archives_into, d))
+            return m
+        return read
+
+    def test_a_failing_work_directory_leaks_no_lock(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        into = os.path.join(self.tmp, "new")
+        with mock.patch.object(tempfile, "mkdtemp", side_effect=OSError("no space")), self.assertRaises(OSError):
+            backup.restore(bundle, into)
+        self.assertEqual(os.listdir(into), [])
+        backup.restore(bundle, into)                              # the locks were released: it goes through
 
     def test_an_unknown_kind_is_refused_at_create(self):
         with self.assertRaisesRegex(backup.BackupError, "unknown bundle kind"):

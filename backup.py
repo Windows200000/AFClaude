@@ -519,6 +519,24 @@ def _check_key(manifest: dict[str, Any], text: bytes, db_check: str | None) -> N
                           "open the database's sealed values")
 
 
+def _check_restore_key(into: str, check: str, bundle_key: bool) -> None:
+    """Before a restored database is put in place: the key the install would start with (masterkey.find_key on `into`:
+    $AFCLAUDE_MASTER_KEY or into/master.key) must exist and match the database's master_key_check, else every service
+    would refuse to start on it (D-235, D-161). A bundle without the key (format 1, made before the key travelled) needs
+    the install's master.key put in place first."""
+    import masterkey
+    hint = ("" if bundle_key else
+            f"; this bundle carries no key (it predates format 2): put the install's {KEY_FILE} (mode 600) into {into} "
+            f"or set ${masterkey.ENV}, then restore again")
+    try:
+        key = masterkey.find_key(into, check)
+    except masterkey.MasterKeyError as e:
+        raise BackupError(f"the restored database would not start: {e}{hint}") from e
+    if not hmac.compare_digest(masterkey.check_value(key), check):
+        raise BackupError(f"the master key available for {into} (id {masterkey.key_id(key)}, from ${masterkey.ENV} or "
+                          f"{KEY_FILE}) does not match the restored database's master_key_check: it would not start{hint}")
+
+
 def _read(bundle: str, into: str, archives_into: str | None = None, key_into: str | None = None,
           space_in: str | None = None) -> dict[str, Any]:
     """Check the bundle and extract its database to into/afclaude.db: exactly the members its manifest lists
@@ -559,6 +577,8 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                     raise DiskSpaceError(f"restoring {bundle} needs about {need // CHUNK} MB (every member, and a second "
                                          f"copy of the database) and {space_in} has {free // CHUNK} MB free")
             for name, want in manifest["files"].items():
+                if name == KEY_MEMBER and by_name[name].size > KEY_MAX:
+                    raise BackupError(f"the master key member is {by_name[name].size} bytes: not a key (over {KEY_MAX})")
                 member = tar.extractfile(by_name[name])
                 if member is None:
                     raise BackupError(f"the member {name} can't be read")
@@ -661,10 +681,11 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
         _remove_made(made)
         raise BackupError(f"a service is running on {into} (its runner or web lock is held): a restore needs a data "
                           f"folder no service uses; stop it first ({e})") from e
-    work = tempfile.mkdtemp(prefix=".restore-", dir=into)
+    work: str | None = None
     key_target = os.path.join(into, KEY_FILE)
     key_made = linked = False
     try:
+        work = tempfile.mkdtemp(prefix=".restore-", dir=into)
         archives = os.path.join(work, "archives")
         key_work = os.path.join(work, KEY_FILE)
         manifest = _read(bundle, work, archives_into=archives, key_into=key_work, space_in=into)
@@ -679,6 +700,9 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
         for name in sorted(os.listdir(archives)) if os.path.isdir(archives) else []:
             lineages[name] = (name if name != ARCHIVE_DIR else
                               f"{ARCHIVE_DIR}.{'moved' if manifest['kind'] == 'move' else 'restored'}-{stamp_utc}")
+        if len(set(lineages.values())) != len(lineages):
+            raise BackupError("two of the bundle's WAL archives would be restored under one name "
+                              f"({', '.join(sorted(lineages.values()))}): refusing, nothing is placed")
         for final in lineages.values():
             if os.path.lexists(os.path.join(into, final)):
                 raise BackupError(f"{os.path.join(into, final)} exists: a restore never overwrites an undo history")
@@ -710,9 +734,13 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
         conn = store.connect(db)
         try:
             res = actions.perform(conn, "install.restored", {"source": source}, actor=actor, via=via)
-            if manifest["kind"] == "move":
-                rollback.settle_runner(conn, f"moved here from another server (bundle of {moment}): its process "
-                                             "belongs to the install before the move", actor, via=via)
+            # every restore: the processes in the bundle never belong to this install (a daily bundle is made while the
+            # runner runs: it would boot with no clean exit, its backup run `running` and an old heartbeat, D-257)
+            rollback.settle_runner(conn, (f"moved here from another server (bundle of {moment}): its process belongs to "
+                                          "the install before the move" if manifest["kind"] == "move" else
+                                          f"restored from a backup (bundle of {moment}): its processes belong to the "
+                                          "install that was backed up"), actor, via=via)
+            check = _meta(conn, "master_key_check")
             conn.execute("PRAGMA journal_mode=DELETE")       # fold the WAL in: one file to move
         finally:
             conn.close()
@@ -720,6 +748,11 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
             os.link(key_work, key_target)        # fails if a key appeared at target meanwhile: never overwritten
             key_made = True
         try:
+            if check is not None:
+                lock = os.path.join(into, "master.key.lock")             # find_key's lock file: left only if it was there
+                if not os.path.lexists(lock):
+                    made.append(lock)
+                _check_restore_key(into, check, manifest["master_key"] is not None)
             os.link(db, target)          # fails if a database appeared at target meanwhile: never overwritten
             linked = True
         finally:
@@ -734,7 +767,8 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
                 "kept": sorted(p for n, p in placed.items() if n != ARCHIVE_DIR),
                 "master_key": manifest["master_key"]["key_id"] if manifest["master_key"] is not None else None}
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
         _remove_made(made)
         for fd in locks:
             os.close(fd)
