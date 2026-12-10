@@ -40,9 +40,13 @@ the fence and leaves the live database as it was):
      starts in between ran on the install before: they are not "missed"); then the fence ends and the locks are
      released.
 A rollback only rewinds the database: sessions that ran and commits that were pushed meanwhile stay. Rows the
-install handled after the moment are pending again in it (inbox messages, at-jobs): `pending_again` in the dry run
-and the result counts them (run-now requests are not counted); whether they are marked handled from the
-`.before-<utc>` copy is the owner's call.
+install handled after the moment are open again in it (inbox messages pending or noted at the moment, pending
+at-jobs): `pending_again` in the dry run and the result counts them (run-now requests are not counted);
+whether they are marked handled from the `.before-<utc>` copy is the owner's call.
+
+Who runs it: someone without an agent identity (the owner at a terminal). An agent session (the role check
+classifies it from the environment) is refused at the first write of the rollback (the pause, step 2): the fence is
+then ended again and nothing is swapped (the failure path below).
 
 A failure after the swap began keeps the fence (nothing may write to a half-swapped state), alerts, and names the
 copy to go back to. A killed rollback leaves the same: `maintenance status` shows its phase; `maintenance end` (after
@@ -51,7 +55,7 @@ looking at it; `--force` for a swapping one) ends it by hand.
 Where it runs: NOT inside a service container (`docker exec` into the runner, web or mcp container: PID 1 is
 `tini -- afclaude-entrypoint <service>`): that service exits on the fence and the container with it, which would end
 the rollback with it (refused here). Run it from a one-off container of the same image on the same data volume
-(its own entrypoint, so PID 1 is the rollback). Litestream is the runner's child in every layout: once the runner's
+(`--entrypoint python3`, so PID 1 is the rollback; the image's entrypoint only accepts runner|web|mcp). Litestream is the runner's child in every layout: once the runner's
 lock is free it is gone too (a runner run outside a container, in development, may leave one: stop it first).
 (The host route, with the container stopped, needs the Litestream binary on the host and, once meta.writers is
 `container`, `python3 store.py writers host` first.)
@@ -204,22 +208,26 @@ def _diff(live: dict[str, int], restored: dict[str, int]) -> dict[str, list[int]
             if live.get(t, 0) != restored.get(t, 0)}
 
 
-# rows the install handled after the moment that the restored database shows as pending again: they would be delivered
-# or run a second time (table, the id column)
-REPENDING = (("inbox_messages", "id"), ("scheduled_jobs", "id"))
+# rows the install handled after the moment that the restored database shows as not yet handled again: they would be
+# delivered or run a second time (table, the id column, the statuses the restored install still acts on). An inbox
+# message is acted on while `pending` (triage, delivery) and while `noted` (it goes along with the next message into
+# its session, then `included`); `delivered`, `included`, `answered` and `error` (a manual retry) are not.
+REPENDING = (("inbox_messages", "id", ("pending", "noted")), ("scheduled_jobs", "id", ("pending",)))
 
 
 def repending(live_db: str, restored_db: str) -> dict[str, int]:
-    """Per table of REPENDING: how many rows are pending in the restored database but no longer pending in the
-    live one (handled since the moment). Run-now requests are not counted (no table of their own)."""
+    """Per table of REPENDING: how many rows are still to be handled in the restored database (REPENDING's
+    statuses) but no longer in the live one (handled since the moment). Run-now requests are not counted (no
+    table of their own)."""
     out: dict[str, int] = {}
     r = sqlite3.connect(f"file:{restored_db}?mode=ro", uri=True)
     lv = sqlite3.connect(f"file:{live_db}?mode=ro", uri=True)
     try:
-        for table, col in REPENDING:
-            ids = [row[0] for row in r.execute(f"SELECT {col} FROM {table} WHERE status='pending'")]
-            live_pending = {row[0] for row in lv.execute(f"SELECT {col} FROM {table} WHERE status='pending'")}
-            out[table] = sum(1 for i in ids if i not in live_pending)
+        for table, col, statuses in REPENDING:
+            q = f"SELECT {col} FROM {table} WHERE status IN ({','.join('?' * len(statuses))})"
+            ids = [row[0] for row in r.execute(q, statuses)]
+            live_open = {row[0] for row in lv.execute(q, statuses)}
+            out[table] = sum(1 for i in ids if i not in live_open)
     finally:
         r.close()
         lv.close()
@@ -316,6 +324,19 @@ def drain_runner(db: str, directory: str, max_wait: Optional[timedelta] = None,
     return True
 
 
+def _near_message(near: datetime) -> str:
+    return (f"a session-window start is at {wal_archive._iso(near)}, within {START_GUARD} of now: a runner cut "
+            "during a start alerts and pauses (D-257). Try again outside it, or --force")
+
+
+def undrain(db: str) -> None:
+    conn = store.connect(db)
+    try:
+        runner.undrain(conn)
+    finally:
+        conn.close()
+
+
 def _pause(db: str, reason: str, actor: str) -> None:
     conn = store.connect(db)
     try:
@@ -340,8 +361,7 @@ def rollback(at: datetime, db: Optional[str] = None, dry_run: bool = False, wait
         raise RollbackError(f"no database at {db}")
     near = window_start_near(cfg=cfg)
     if near is not None and not force and not dry_run:
-        raise RollbackError(f"a session-window start is at {wal_archive._iso(near)}, within {START_GUARD} of now: a "
-                            "runner cut during a start alerts and pauses (D-257). Try again outside it, or --force")
+        raise RollbackError(_near_message(near))
     actor = actor or identity.cli_actor(db)
     work = tempfile.mkdtemp(prefix=".rollback-", dir=directory)
     try:
@@ -349,7 +369,14 @@ def rollback(at: datetime, db: Optional[str] = None, dry_run: bool = False, wait
         if dry_run:
             return dict(facts, dry_run=True, runner_running=runner_alive(directory), session_runs=session_runs(db),
                         window_start_near=wal_archive._iso(near) if near is not None else None)
-        drain_runner(db, directory, max_wait_drain)
+        drained = drain_runner(db, directory, max_wait_drain)
+        if not force:       # again: the drain's wait can be long (as tools/deploy.py checks again after its drain)
+            near = window_start_near(cfg=cfg)
+            if near is not None:
+                if drained:
+                    undrain(db)
+                raise RollbackError(_near_message(near) + " (the drain's wait ran into it; the drain is lifted, "
+                                    "nothing was changed)")
         return _maintenance(db, directory, work, facts, wait, actor)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -447,8 +474,10 @@ def _failed(db: str, token: str, swapping: bool, e: BaseException, actor: str) -
                        "directory before ending the fence by hand")
         else:
             with_pause = f"a rollback failed before the swap ({type(e).__name__}); nothing was changed: check and resume"
-            _pause(db, with_pause, actor)
-            store.fence_release(db, token)
+            try:
+                _pause(db, with_pause, actor)
+            finally:       # the fence always ends before the swap, whatever the pause did: the live database is as it was
+                store.fence_release(db, token)
     except Exception as e2:     # noqa: BLE001 - the error path: say so in the alert, never hide the real failure
         detail += f"; and the clean-up failed too ({type(e2).__name__}: {e2}): `python3 backup.py maintenance status`"
     failstop.fail("rollback", FAIL_SUBJECT, detail, pause=False)

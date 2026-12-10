@@ -153,6 +153,21 @@ table.tbl th:first-child, table.tbl td:first-child { text-align: left; }
 .m-ai { align-self: flex-start; background: #232323; border: 1px solid rgba(255,255,255,.08); border-radius: 10px 10px 10px 2px;
     padding: 5px 10px; max-width: 92%; min-width: 0; word-break: break-word; }
 .m-ai .md > :first-child { margin-top: 0; } .m-ai .md > :last-child { margin-bottom: 0; }
+/* D-378: a message still waiting for the task-manager's reply is yellow (the page's "warn" amber): bubble, saved line, mark */
+.m-me.wait { background: rgba(245,158,11,.14); border-color: rgba(245,158,11,.55); }
+.m-note.wait .t { color: #f59e0b; }
+.m-note.wait .st, .m-row.wait .st.s-check { color: #f59e0b; }
+.st.s-spin.wait::before { border-color: rgba(245,158,11,.25); border-top-color: #f59e0b; }
+details.card.wait { border-color: rgba(245,158,11,.55); }
+details.card.wait .sum-t { color: #f59e0b; }
+/* D-377: a follow-up under a message that waits for its reply (a thread card has its own reply field) */
+details.fu { align-self: flex-end; max-width: 100%; }
+details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; cursor: pointer; }
+.fu .thr-reply { margin-top: 4px; }
+.fu-end .t { color: #fecaca; font-size: 13px; }
+.fu textarea { flex: 1; min-width: 0; min-height: 40px; resize: vertical; background: #161616; color: #e8eaed;
+    border: 1px solid rgba(255,255,255,.15); border-radius: 8px; padding: 6px 10px; font: inherit; }
+.fu textarea:focus { outline: none; border-color: #f59e0b; }
 .m-note { color: #9ca3af; font-size: 13px; }
 .m-note .t { min-width: 0; max-width: 85%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .m-note.open .t { white-space: pre-wrap; word-break: break-word; }
@@ -713,12 +728,12 @@ table.tbl th:first-child, table.tbl td:first-child { text-align: left; }
       t.rows.map(msgItem).join("") +
       '<div class="thr-reply">' + draft("t" + t.id, 2, "Your reply in this thread") +
       '<button type="button" data-thread="' + t.id + '">Send</button></div>' +
-      '<div class="thr-end"><span class="t"></span><button type="button" data-dismiss="' + t.id +
-      '" data-tip="Last activity ' + esc(t.activity_berlin) + '">Dismiss</button></div>';
+      '<div class="thr-end"><span class="t"></span>' + (t.answered === false ? "" : '<button type="button" data-dismiss="' + t.id +
+      '" data-tip="Last activity ' + esc(t.activity_berlin) + '">Dismiss</button>') + "</div>";
   }
   function cardItem(t) {   // a thread in the message area: collapsed after ui_chat_reset_hours of quiet (t.collapsed)
     var open = cardOpen[t.id] != null ? cardOpen[t.id] : !t.collapsed;
-    return '<details class="card" data-thread-id="' + t.id + '" data-def="' + (t.collapsed ? 0 : 1) + '"' + (open ? " open" : "") +
+    return '<details class="card' + (t.waiting ? " wait" : "") + '" data-thread-id="' + t.id + '" data-def="' + (t.collapsed ? 0 : 1) + '"' + (open ? " open" : "") +
       '><summary><span class="sum-t" data-t="' + esc(t.rows[0].text) + '"></span><span class="sum-o">Thread · inbox #' + t.id +
       '</span><span class="mut">' + esc(t.activity_berlin) + '</span></summary><div class="card-body">' + threadBody(t) + "</div></details>";
   }
@@ -833,8 +848,8 @@ table.tbl th:first-child, table.tbl td:first-child { text-align: left; }
   document.addEventListener("click", function (ev) {
     var b = ev.target.closest && ev.target.closest("button[data-thread]");
     if (!b) return;
-    var id = Number(b.getAttribute("data-thread")), text = qDraft["t" + id] || "", item = b.closest(".thr, .card"),
-      note = item && item.querySelector(".thr-end .t");
+    var id = Number(b.getAttribute("data-thread")), text = qDraft["t" + id] || "", item = b.closest(".thr, .card, .fu"),
+      note = item && item.querySelector(".thr-end .t, .fu-end .t");
     if (!text.trim()) return;
     b.disabled = true;
     if (note) note.textContent = "";
@@ -926,18 +941,27 @@ table.tbl th:first-child, table.tbl td:first-child { text-align: left; }
   function msgMark(m) {
     var cls = MARK[m.state];
     if (!cls) return "";
-    return '<span class="st ' + cls + '" tabindex="0" role="img" aria-label="' + esc(m.tip) + '" data-tip="' + esc(m.tip) + '">' +
+    return '<span class="st ' + cls + (m.waiting ? " wait" : "") + '" tabindex="0" role="img" aria-label="' + esc(m.tip) + '" data-tip="' + esc(m.tip) + '">' +
       (m.state === "noted" ? CHECK : "") + "</span>";
   }
   function msgItem(m) {
     if (m.state === "noted") {
-      return '<div class="m-note' + (msgOpen[m.id] ? " open" : "") + '" data-id="' + m.id + '"><span class="t">' + esc(m.text) +
+      return '<div class="m-note' + (m.waiting ? " wait" : "") + (msgOpen[m.id] ? " open" : "") + '" data-id="' + m.id + '"><span class="t">' + esc(m.text) +
         "</span>" + msgMark(m) + "</div>";
     }
-    return '<div class="m-row"><div class="m-me">' + esc(m.text) + "</div>" + msgMark(m) + "</div>" +
+    return '<div class="m-row' + (m.waiting ? " wait" : "") + '"><div class="m-me' + (m.waiting ? " wait" : "") + '">' + esc(m.text) + "</div>" + msgMark(m) + "</div>" +
       (m.answer ? '<div class="m-ai">' + md(m.answer) + "</div>" : "") +
       (m.state === "error" ? '<div class="m-err"><span class="t">' + esc(m.error) + '</span><button type="button" data-retry="' +
         m.id + '">Retry</button></div>' : "");
+  }
+  // D-377: under a message that waits for its reply, a way to add to it: the follow-up is posted with `parent` (the same
+  // path as the reply field of a thread card, which the message becomes with it), delivered like any message
+  var fuOpen = {};
+  function followBox(m) {
+    if (!m.waiting || m.parent) return "";
+    return '<details class="fu"' + (fuOpen[m.id] ? " open" : "") + ' data-fu="' + m.id + '"><summary>Follow up</summary>' +
+      '<div class="thr-reply">' + draft("t" + m.id, 2, "Your follow-up to this message") +
+      '<button type="button" data-thread="' + m.id + '">Send</button></div><div class="fu-end"><span class="t"></span></div></details>';
   }
   function msgError(text) {
     $("msg-state").textContent = text;
@@ -951,7 +975,7 @@ table.tbl th:first-child, table.tbl td:first-child { text-align: left; }
     msgShown = key;
     var log = $("msg-log");
     log.className = cards.length ? "chat" : "";
-    repaint(log, (box.messages || []).map(msgItem).join("") + cards.map(cardItem).join("") +
+    repaint(log, (box.messages || []).map(function (m) { return msgItem(m) + followBox(m); }).join("") + cards.map(cardItem).join("") +
       (box.older ? '<div class="mut">' + box.older + " older thread" + (box.older > 1 ? "s" : "") + " not shown</div>" : ""));
     Array.prototype.forEach.call(log.querySelectorAll(".m-note .t"), function (t) {
       t.addEventListener("click", function () {
@@ -974,6 +998,7 @@ table.tbl th:first-child, table.tbl td:first-child { text-align: left; }
   // a card the owner opened or closed by hand keeps that choice; one left at its default follows the reset
   $("msg-log").addEventListener("toggle", function (ev) {
     var d = ev.target;
+    if (d.classList && d.classList.contains("fu")) { fuOpen[d.getAttribute("data-fu")] = d.open; return; }
     if (!d.classList || !d.classList.contains("card")) return;
     var id = d.getAttribute("data-thread-id");
     if (d.open === (d.getAttribute("data-def") === "1")) delete cardOpen[id]; else cardOpen[id] = d.open;

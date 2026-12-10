@@ -206,10 +206,12 @@ class Actions(DB):
 
     def test_follow_up_in_a_thread(self):
         """D-324: a follow-up is a message of its own linked to the thread's first one (always the root), for
-        the thread's session; only an answered thread takes one; its delivery header names the thread."""
+        the thread's session; its delivery header names the thread; a failed first message is retried first (D-377)."""
         m = self.post(sid="00000000-0000-4000-8000-0000000000aa")
-        with self.assertRaises(store.InvalidTransition):                      # no reply yet
+        self.run_("inbox.fail", message_id=m["id"], error="boom")
+        with self.assertRaises(store.InvalidTransition):                      # failed: retry it first
             actions.perform(self.conn, "inbox.post", {"text": "more", "parent": m["id"]}, actor="owner", via="dashboard")
+        actions.perform(self.conn, "inbox.retry", {"message_id": m["id"]}, actor="owner", via="dashboard")
         self.run_("inbox.reply", message_id=m["id"], answer="Which one?", needs_input=True)
         f = actions.perform(self.conn, "inbox.post", {"text": "The second.", "parent": m["id"]}, actor="owner", via="dashboard")
         self.assertEqual((f["parent_id"], f["session_id"], f["status"]), (m["id"], "00000000-0000-4000-8000-0000000000aa", "pending"))
@@ -356,6 +358,20 @@ class Triage(FakeHaiku):
         self.assertIn(f"follow-up to the task-manager's reply on inbox #{plain['id']})", tb)
         self.assertNotIn("asked the owner", tb)
         self.assertEqual((self.row(a["id"])["verdict"], self.row(b["id"])["verdict"]), ("note", "note"))   # the fake's verdict
+
+    def test_a_follow_up_to_a_message_without_a_reply_is_named_so(self):
+        """D-377: a follow-up under a message the task-manager has not answered says so, to Haiku and in the delivery
+        header (it must not claim a reply that does not exist)."""
+        root = self.post("First thought")
+        f = actions.perform(self.conn, "inbox.post", {"text": "Also this", "parent": root["id"]}, actor="owner", via="dashboard")
+        self.assertEqual(f["parent_id"], root["id"])
+        t = iw.triage_text(self.conn, f)
+        self.assertIn(f"follow-up to their own earlier message on inbox #{root['id']}, not answered yet", t)
+        self.assertNotIn("reply", t.split("\n")[0])
+        self.assertIn(f"follow-up to the owner's own message inbox #{root['id']}, which you have not answered yet",
+                      inbox.question_about(self.conn, f))
+        self.run_("inbox.reply", message_id=root["id"], answer="Noted both.")
+        self.assertIn("follow-up to your reply", inbox.question_about(self.conn, f))   # once answered: the old wording
 
     def test_a_failed_triage_without_a_passing_cause_is_an_error_and_nothing_is_delivered(self):
         self.answer = lambda argv, **kw: types.SimpleNamespace(returncode=2, stdout="", stderr="error: unknown option '--x'")
@@ -1175,7 +1191,8 @@ class View(DB):
         self.assertEqual([m["text"] for m in v["messages"]], ["q2"])         # on its way: the box; answered ones are cards
         self.assertEqual([(t["id"], t["collapsed"]) for t in v["threads"]], [(old["id"], True), (a["id"], False)])
         self.assertEqual(v["reset_hours"], 5.0)
-        self.assertEqual(inbox.view(self.conn, now + timedelta(hours=6))["messages"], [])   # box empty again
+        self.assertEqual([m["text"] for m in inbox.view(self.conn, now + timedelta(hours=6))["messages"]],
+                         ["q2"])                                              # still waiting for its reply (D-378): in view
         self.assertEqual([t["collapsed"] for t in inbox.view(self.conn, now + timedelta(hours=6))["threads"]], [True] * 2)
         testenv.set_setting("ui_chat_reset_hours", 24)
         v = inbox.view(self.conn, now)
@@ -1197,9 +1214,128 @@ class View(DB):
             ("sorting", "sorting", f"Sent {when} · sorting"),
             ("sending", "sending", f"Passing it on to the task-manager · sent {when}"),
             ("delivered", "delivered", f"Delivered {when} · waiting for the answer"),
-            ("noted", "noted", f"Saved for the next session · {when}"),
+            ("noted", "noted", f"Saved for the next session · {when} · waiting for the task-manager's reply"),
             ("failed", "error", f"Failed {when}: Haiku timed out")])
         self.assertEqual((v["busy"], v["chat"]), (True, False))
+
+    def test_waiting_messages_are_flagged_yellow(self):
+        """D-378: a message still waiting for the task-manager's reply (sorting, sending, held, delivered, noted) is
+        `waiting`; an answered one, a failed one and one included long ago are not; an included one waits within the
+        reset (it is only in view in a card)."""
+        now = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
+        at = now - timedelta(minutes=5)
+        ms = [self.post(t) for t in ("sorting", "sending", "delivered", "noted", "failed", "answered")]
+        self.at(ms[1], at, verdict="now")
+        self.at(ms[2], at, verdict="now", status="delivered", delivered_at=at)
+        self.at(ms[3], at, verdict="note", status="noted", triaged_at=at)
+        self.at(ms[4], at, status="error", error="Haiku timed out", error_at=at)
+        self.at(ms[0], at)
+        self.at(ms[5], at, status="answered", answer="a", answered_at=at)
+        v = inbox.view(self.conn, now)
+        self.assertEqual([(x["text"], x["waiting"]) for x in v["messages"]],
+                         [("sorting", True), ("sending", True), ("delivered", True), ("noted", True), ("failed", False)])
+        self.assertEqual([r["waiting"] for t in v["threads"] for r in t["rows"]], [False])
+        self.assertFalse(v["threads"][0]["waiting"])
+        inc = dict(self.row(ms[3]["id"]), status="included", included_at=store.iso(at), answered_at=None)
+        reset = timedelta(hours=5)
+        self.assertTrue(inbox.waiting(inc, now, reset))
+        self.assertFalse(inbox.waiting(inc, now + timedelta(hours=6), reset))
+        self.assertFalse(inbox.waiting(inc))                                   # no reset given: not counted
+
+    def test_a_follow_up_to_a_waiting_message_makes_it_a_card(self):
+        """D-377: the owner adds to a message that has no reply yet; the message and its follow-up are one card (the
+        message is not also a loose one), both waiting (yellow), no Dismiss until it was answered; a reply to the
+        follow-up answers the thread, first message included (D-377)."""
+        now = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
+        m, other = self.post("noted one"), self.post("other noted")
+        for x in (m, other):
+            self.at(x, now - timedelta(minutes=30), verdict="note", status="noted", triaged_at=now - timedelta(minutes=30))
+        v = inbox.view(self.conn, now)
+        self.assertEqual([(x["id"], x["waiting"]) for x in v["messages"]], [(m["id"], True), (other["id"], True)])
+        f = actions.perform(self.conn, "inbox.post", {"text": "one more thing", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.at(f, now - timedelta(minutes=10), verdict="note", status="noted", triaged_at=now - timedelta(minutes=10))
+        v = inbox.view(self.conn, now)
+        self.assertEqual([x["id"] for x in v["messages"]], [other["id"]])      # m is a card now, not also a loose message
+        (t,) = v["threads"]
+        self.assertEqual((t["id"], [(r["id"], r["waiting"]) for r in t["rows"]], t["waiting"], t["answered"],
+                          t["needs_input"]), (m["id"], [(m["id"], True), (f["id"], True)], True, False, False))
+        with self.assertRaises(store.InvalidTransition):                       # nothing to dismiss before a reply
+            actions.perform(self.conn, "inbox.dismiss", {"message_id": m["id"]}, actor="owner", via="dashboard")
+        self.run_("inbox.reply", message_id=f["id"], answer="Got the second.")
+        # D-377: the reply on the follow-up answers the thread: the first message no longer waits, the card is dismissable
+        (t,) = inbox.view(self.conn, now)["threads"]
+        self.assertEqual([(r["id"], r["waiting"], r["state"]) for r in t["rows"]],
+                         [(m["id"], False, "answered"), (f["id"], False, "answered")])
+        self.assertEqual((t["waiting"], t["answered"], t["needs_input"]), (False, True, False))
+        actions.perform(self.conn, "inbox.dismiss", {"message_id": m["id"]}, actor="owner", via="dashboard")
+        self.assertEqual(inbox.view(self.conn, now)["threads"], [])
+
+    def test_a_reply_on_the_follow_up_alone_answers_the_thread(self):
+        """D-377: the task-manager answers the follow-up it was sent, not the first message: that reply answers the
+        earlier messages too (no yellow, Dismiss, a later follow-up's header follows a reply), a dismissed thread is
+        a past item and comes back with a follow-up; a follow-up posted after the reply is still waiting."""
+        now = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
+        m = self.post("delivered one")
+        self.at(m, now - timedelta(minutes=30), verdict="now", status="delivered", delivered_at=now - timedelta(minutes=30))
+        f = actions.perform(self.conn, "inbox.post", {"text": "plus this", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.assertIn("not answered yet", inbox.question_about(self.conn, f))
+        self.run_("inbox.reply", message_id=f["id"], answer="Both noted.")
+        self.assertEqual(store.inbox_thread_answered(self.conn, m["id"]), True)
+        time.sleep(0.01)
+        g = actions.perform(self.conn, "inbox.post", {"text": "and then", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.assertIn("follow-up to your reply", inbox.question_about(self.conn, g))
+        (t,) = inbox.view(self.conn)["threads"]
+        self.assertEqual([(r["id"], r["waiting"]) for r in t["rows"]], [(m["id"], False), (f["id"], False), (g["id"], True)])
+        self.run_("inbox.reply", message_id=g["id"], answer="Done.")
+        actions.perform(self.conn, "inbox.dismiss", {"message_id": m["id"]}, actor="owner", via="dashboard")
+        self.assertEqual(inbox.view(self.conn)["threads"], [])
+        self.assertEqual([[x["id"] for x in th] for th in store.inbox_past_threads(self.conn)], [[m["id"], f["id"], g["id"]]])
+        time.sleep(0.01)
+        h = actions.perform(self.conn, "inbox.post", {"text": "once more", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.assertEqual([[x["id"] for x in th] for th in store.inbox_threads(self.conn)], [[m["id"], f["id"], g["id"], h["id"]]])
+        self.assertEqual(store.inbox_past_threads(self.conn), [])
+
+    def test_a_reply_on_the_first_message_does_not_cover_a_noted_follow_up(self):
+        """D-378: the task-manager replies to the first (delivered) message; the follow-up written before the reply but
+        only noted, never seen, still waits (yellow, noted), the thread is answered (the first message has a reply)."""
+        m = self.post("delivered one")
+        self.at(m, datetime.now(UTC) - timedelta(minutes=30), verdict="now", status="delivered",
+                delivered_at=datetime.now(UTC) - timedelta(minutes=30))
+        f = actions.perform(self.conn, "inbox.post", {"text": "plus this", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.at(f, datetime.now(UTC), verdict="note", status="noted", triaged_at=datetime.now(UTC))
+        time.sleep(0.01)
+        self.run_("inbox.reply", message_id=m["id"], answer="Done with the first.")
+        (t,) = inbox.view(self.conn)["threads"]
+        self.assertEqual([(r["id"], r["state"], r["waiting"]) for r in t["rows"]],
+                         [(m["id"], "answered", False), (f["id"], "noted", True)])
+        self.assertEqual((t["waiting"], t["answered"]), (True, True))
+
+    def test_a_failed_first_message_with_an_answered_follow_up_can_be_dismissed(self):
+        m = self.post("first")
+        f = actions.perform(self.conn, "inbox.post", {"text": "second", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.at(m, datetime.now(UTC) - timedelta(minutes=30), status="error", error="boom", error_at=store.now_iso())
+        self.run_("inbox.reply", message_id=f["id"], answer="Both.")
+        (t,) = inbox.view(self.conn)["threads"]
+        self.assertTrue(t["answered"])
+        actions.perform(self.conn, "inbox.dismiss", {"message_id": m["id"]}, actor="owner", via="dashboard")
+        self.assertEqual(inbox.view(self.conn)["threads"], [])
+
+    def test_a_needs_input_reply_on_the_follow_up_alone_goes_to_needs_input(self):
+        """D-377: same for "Needs your input": the card is there with Dismiss available (answered)."""
+        m = self.post("first")
+        f = actions.perform(self.conn, "inbox.post", {"text": "second", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.run_("inbox.reply", message_id=f["id"], answer="Which one?", needs_input=True)
+        (t,) = inbox.view(self.conn)["threads"]
+        self.assertEqual((t["needs_input"], t["answered"], t["waiting"]), (True, True, False))
+
+    def test_a_delivered_message_without_a_reply_stays_in_view(self):
+        """D-378: a delivered message still waits for its reply: yellow, in view however long ago, not only
+        within ui_chat_reset_hours; an answered one older than that goes (it is a card)."""
+        now = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
+        d = self.post("delivered long ago")
+        self.at(d, now - timedelta(hours=30), verdict="now", status="delivered", delivered_at=now - timedelta(hours=30))
+        v = inbox.view(self.conn, now)
+        self.assertEqual([(x["id"], x["state"], x["waiting"]) for x in v["messages"]], [(d["id"], "delivered", True)])
 
     def test_an_answer_makes_it_a_card_that_collapses_after_the_reset(self):
         """D-324 (D-246/D-178): a passed-on message's answer turns it into a thread card in the message area; it
@@ -1423,9 +1559,11 @@ class Endpoint(DB):
 
     def test_follow_up_from_a_card(self):
         """D-324: POST {"text", "parent"} posts a follow-up in the thread (pending, woken); a thread's follow-up shows in
-        its card, not as a message; an unanswered parent is a 409, an unknown one 404, an extra field a 400."""
+        its card, not as a message; a failed parent is a 409, an unknown one 404, an extra field a 400."""
         m = self.post("q1")
-        self.assertEqual(self.call("POST", body={"text": "more", "parent": m["id"]})[0], 409)   # no reply yet
+        self.run_("inbox.fail", message_id=m["id"], error="boom")
+        self.assertEqual(self.call("POST", body={"text": "more", "parent": m["id"]})[0], 409)   # failed: retry it first
+        self.call("POST", path=f"/afclaude/api/inbox/{m['id']}/retry", body={})
         self.run_("inbox.reply", message_id=m["id"], answer="which?", needs_input=True)
         st, v = self.call("GET")
         self.assertEqual([(t["id"], t["needs_input"]) for t in v["threads"]], [(m["id"], True)])
@@ -1440,6 +1578,22 @@ class Endpoint(DB):
         self.assertEqual(self.call("POST", body={"text": "x", "parent": 999})[0], 404)
         self.assertEqual(self.call("POST", body={"text": "x", "parents": 1})[0], 400)
         self.assertEqual(store.audit_log(self.conn, 1, "inbox", f["id"])[0]["via"], "dashboard")
+
+    def test_follow_up_to_a_waiting_message(self):
+        """D-377: POST {"text", "parent"} under a message that has no reply yet is accepted (pending, woken) and the
+        GET shows one card with both messages, yellow while they wait (D-378)."""
+        m = self.post("q1")
+        self.run_("inbox.triage", message_id=m["id"], verdict="note", reason="r")
+        st, v = self.call("GET")
+        self.assertEqual([(x["id"], x["waiting"]) for x in v["messages"]], [(m["id"], True)])
+        self.wake.clear()
+        st, f = self.call("POST", body={"text": "and more", "parent": m["id"]})
+        self.assertEqual((st, f["parent"], f["waiting"]), (201, m["id"], True))
+        self.assertTrue(self.wake.is_set())
+        st, v = self.call("GET")
+        self.assertEqual(v["messages"], [])
+        self.assertEqual([(t["answered"], t["waiting"], [r["text"] for r in t["rows"]]) for t in v["threads"]],
+                         [(False, True, ["q1", "and more"])])
 
     def test_notices_and_dismiss(self):
         """D-306: GET lists the shown notices; POST .../notice/<id>/dismiss runs notice.dismiss (owner, audited)."""
@@ -1548,6 +1702,8 @@ class Quickview(DB):
             self.assertIn(s, page, s)
         for s in ("t.needs_input", "waitingHtml", "Replies waiting for you", "cardItem", "details.card", "data-thread",
                   "parent: id", "t.collapsed"):                                # D-324: thread cards, follow-ups
+            self.assertIn(s, page, s)
+        for s in ("m.waiting", "followBox", "details.fu", "D-378", "D-377", "t.answered"):   # yellow state, follow-up box
             self.assertIn(s, page, s)
         self.assertNotIn("threadItem", page)                                  # one card model, no second thread list
         for s in ("box.notices", "data-notice", '"/notice/"', "n.title", "n.text"):   # D-306: notices

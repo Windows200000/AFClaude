@@ -386,6 +386,25 @@ class Drain(Base):
         self.assertEqual(seen, [None])
         maint.assert_not_called()
 
+    def test_a_window_start_that_came_near_during_the_drain_stops_the_rollback_and_lifts_the_drain(self):
+        self.hold_runner_lock()
+        self.near.side_effect = [None, datetime(2026, 12, 5, 1, 0, tzinfo=UTC)]   # clear before, near after
+        with mock.patch.object(rollback, "prepare", return_value={"at": "x"}), \
+                mock.patch.object(rollback, "_maintenance") as maint:
+            with self.assertRaisesRegex(rollback.RollbackError, "drain's wait ran into it"):
+                rollback.rollback(datetime(2026, 12, 5, tzinfo=UTC), self.db)
+        maint.assert_not_called()
+        self.assertIsNone(actions.runner_drain(self.conn))
+        self.assertIsNone(store.fence_read(self.db))
+
+    def test_force_skips_the_second_check_too(self):
+        self.hold_runner_lock()
+        self.near.return_value = datetime(2026, 12, 5, 1, 0, tzinfo=UTC)
+        with mock.patch.object(rollback, "prepare", return_value={"at": "x"}), \
+                mock.patch.object(rollback, "_maintenance", return_value={"ok": 1}) as maint:
+            rollback.rollback(datetime(2026, 12, 5, tzinfo=UTC), self.db, force=True)
+        maint.assert_called_once()
+
     def test_a_dry_run_reports_what_runs_and_drains_nothing(self):
         self.hold_runner_lock()
         self.begin_run()
@@ -410,6 +429,24 @@ class RePending(Base):
         self.conn.commit()
         self.assertEqual(rollback.repending(self.db, moment), {"inbox_messages": 1, "scheduled_jobs": 1})
         self.assertEqual(rollback.repending(moment, moment), {"inbox_messages": 0, "scheduled_jobs": 0})
+
+    def test_noted_messages_handled_since_count_too_delivered_and_answered_ones_do_not(self):
+        for text in ("a", "b", "c", "d"):
+            self.conn.execute("INSERT INTO inbox_messages(created_at, created_by, session_id, text, status) VALUES "
+                              "('2026-12-01T00:00:00.000Z', 'owner', 's', ?, 'noted')", (text,))
+        self.conn.execute("INSERT INTO inbox_messages(created_at, created_by, session_id, text, status) VALUES "
+                          "('2026-12-01T00:00:00.000Z', 'owner', 's', 'e', 'delivered'), "
+                          "('2026-12-01T00:00:00.000Z', 'owner', 's', 'f', 'error')")
+        self.conn.commit()
+        moment = os.path.join(self.tmp, "moment.db")
+        backup.snapshot(self.db, moment)
+        self.conn.execute("UPDATE inbox_messages SET status='included' WHERE text='a'")     # went along since
+        self.conn.execute("UPDATE inbox_messages SET status='answered' WHERE text='b'")
+        self.conn.execute("UPDATE inbox_messages SET status='pending' WHERE text='c'")      # still open live
+        self.conn.execute("UPDATE inbox_messages SET status='included' WHERE text IN ('e', 'f')")
+        self.conn.commit()
+        # a, b handled since (c, d still open in the live one; delivered and error were not open at the moment)
+        self.assertEqual(rollback.repending(self.db, moment)["inbox_messages"], 2)
 
 
 class StaleFence(Base):
@@ -444,6 +481,21 @@ class StaleFence(Base):
         foreign_fence(self.db, since=self.old(45))
         store.fence_startup_check("runner", self.db, log=lambda m: None)
         self.assertEqual(self.notify.call_count, 3)
+
+    def test_a_fence_file_removed_by_hand_closes_the_episode(self):
+        foreign_fence(self.db, since=self.old(45))
+        store.fence_startup_check("runner", self.db, log=lambda m: None)
+        self.assertEqual(self.notify.call_count, 1)
+        os.unlink(store.fence_file(self.db))                         # rm, not fence_release
+        self.assertFalse(store.fence_startup_check("runner", self.db, log=lambda m: None))
+        self.assertEqual(self.notify.call_count, 2)                   # the episode closed (a push says so)
+        foreign_fence(self.db, since=self.old(45))                    # the next stale fence is alerted again
+        store.fence_startup_check("runner", self.db, log=lambda m: None)
+        self.assertEqual(self.notify.call_count, 3)
+        os.unlink(store.fence_file(self.db))
+        store.fence_startup_check("runner", self.db, log=lambda m: None)
+        store.fence_startup_check("runner", self.db, log=lambda m: None)
+        self.assertEqual(self.notify.call_count, 4)                   # closed once only
 
     def test_an_unreadable_fence_file_is_aged_by_its_mtime(self):
         path = store.fence_file(self.db)
@@ -896,6 +948,17 @@ class WithArchive(Base):
             conn.close()
         self.assertEqual(self.fail_mock.call_count, 1)
         self.assertIn("failed", self.fail_mock.call_args[0][1])
+
+    def test_a_pause_that_fails_before_the_swap_still_ends_the_fence(self):
+        t = self.history()
+        with mock.patch.object(rollback, "hold_locks", side_effect=rollback.RollbackError("a process did not stop")), \
+                mock.patch.object(rollback, "_pause", side_effect=[None, RuntimeError("pause boom")]):
+            with self.assertRaisesRegex(rollback.RollbackError, "did not stop"):
+                self.rollback_to(t)
+        self.assertIsNone(store.fence_read(self.db))                  # the fence ended although the pause failed
+        self.assertEqual(self.titles(self.db), ["early-1", "early-2", "late-1"])
+        self.assertEqual(self.fail_mock.call_count, 1)                # and the failure is alerted, with the pause's
+        self.assertIn("pause boom", self.fail_mock.call_args[0][2])
 
     def test_a_failure_in_the_swap_keeps_the_fence(self):
         t = self.history()

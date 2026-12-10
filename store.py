@@ -1855,9 +1855,12 @@ def fence_alert_if_stale(f: Mapping[str, Any], db: str | None = None) -> str | N
 
 def fence_startup_check(component: str, db: str | None = None, log: Callable[[str], object] = print) -> bool:
     """A long-lived process's first step: True when the fence stands (it logs why and the caller exits EXIT_FENCED).
-    A stale fence is alerted once as well (fence_alert_if_stale)."""
+    A stale fence is alerted once as well (fence_alert_if_stale). With no fence file at all an episode still open in
+    the fallback file (the file was removed by hand, not by fence_release) is closed here."""
     f = fence_blocks(db)
     if f is None:
+        if fence_read(db) is None:
+            _fence_alert_closed(db)
         return False
     log(f"{component}: {fence_message(f)}; exiting ({EXIT_FENCED}) until it ends")
     told = fence_alert_if_stale(f, db)
@@ -5065,14 +5068,22 @@ def list_inbox(conn: sqlite3.Connection, status: str | Iterable[str] | None = No
     return [_inbox_dict(r) for r in rows]
 
 
+# D-377: a thread whose first message `r` was answered, itself or by a reply in the thread (the task-manager answers
+# the follow-up it was sent, not the first message: that reply answers the earlier messages of the thread too)
+_THREAD_ANSWERED = ("(r.status='answered' OR EXISTS (SELECT 1 FROM inbox_messages a WHERE a.parent_id=r.id "
+                    "AND a.answered_at IS NOT NULL))")
+
+
 def inbox_threads(conn: sqlite3.Connection, limit: int = 200) -> list[list[Row]]:
-    """The threads the owner can see (D-324), oldest first: each is its first message (answered, no parent)
-    followed by its follow-ups, in id order. A dismissed thread is out until a follow-up or a reply to one
-    came after the dismissal (inbox_revived)."""
+    """The threads the owner can see (D-324, D-377), oldest first: each is its first message (no parent) followed by
+    its follow-ups, in id order. The thread is answered (the first message or a follow-up has a reply), or its first
+    message still waits for its reply and the owner followed it up already (a message that waits has no card until
+    then). A dismissed thread is out until a follow-up or a reply to one came after the dismissal (inbox_revived)."""
     roots = conn.execute(
-        "SELECT * FROM inbox_messages r WHERE r.status='answered' AND r.parent_id IS NULL AND (r.dismissed_at IS NULL "
+        f"SELECT * FROM inbox_messages r WHERE r.parent_id IS NULL AND (({_THREAD_ANSWERED} AND (r.dismissed_at IS NULL "
         "OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
-        "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at))) "
+        "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)))) "
+        f"OR (NOT {_THREAD_ANSWERED} AND EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id))) "
         f"ORDER BY r.id DESC LIMIT {int(limit)}").fetchall()
     kids: dict[int, list[Row]] = {}
     if roots:
@@ -5083,12 +5094,24 @@ def inbox_threads(conn: sqlite3.Connection, limit: int = 200) -> list[list[Row]]
     return [[_inbox_dict(r), *kids.get(r["id"], [])] for r in reversed(roots)]
 
 
+def inbox_thread_rows(conn: sqlite3.Connection, root_id: int) -> list[Row]:
+    """The messages of the thread of first message `root_id`: it and its follow-ups, in id order."""
+    return [_inbox_dict(r) for r in conn.execute(
+        "SELECT * FROM inbox_messages WHERE id=? OR parent_id=? ORDER BY id", (root_id, root_id))]
+
+
+def inbox_thread_answered(conn: sqlite3.Connection, root_id: int) -> bool:
+    """D-377: the thread of first message `root_id` has a reply (on the first message or on a follow-up)."""
+    r = conn.execute(f"SELECT {_THREAD_ANSWERED} FROM inbox_messages r WHERE r.id=?", (root_id,)).fetchone()
+    return bool(r[0]) if r else False
+
+
 def inbox_past_threads(conn: sqlite3.Connection, limit: int = 100) -> list[list[Row]]:
     """The threads the owner dismissed (D-365: the past items), newest dismissal first: each is its first message
     followed by its follow-ups in id order. The complement of inbox_threads: a thread that came back (a
     follow-up, or a reply to one, after the dismissal) is a live card again, not a past item."""
     roots = conn.execute(
-        "SELECT * FROM inbox_messages r WHERE r.status='answered' AND r.parent_id IS NULL AND r.dismissed_at IS NOT NULL "
+        f"SELECT * FROM inbox_messages r WHERE {_THREAD_ANSWERED} AND r.parent_id IS NULL AND r.dismissed_at IS NOT NULL "
         "AND NOT EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
         "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)) "
         f"ORDER BY r.dismissed_at DESC, r.id DESC LIMIT {int(limit)}").fetchall()
