@@ -48,6 +48,9 @@ INTERRUPT_PREFIX = "[Request interrupted"
 # "\n\n<pasted_content id=\"..\">\n<text>\n</pasted_content id=\"..\">\n", origin human, promptSource "typed".
 PASTE_OPEN = re.compile(r"\s*<pasted_content\b[^>]*>\s*")
 PASTE_CLOSE = re.compile(r"\s*</pasted_content\b[^>]*>\s*")
+# a long text can arrive in chunks: a closing tag directly followed by an opening one in mid-text, with the
+# whitespace around the seam that the sender's text did not have (the usage split's typed-message hash)
+PASTE_SEAM = re.compile(r"\s*</pasted_content\b[^>]*>\s*<pasted_content\b[^>]*>\s*")
 MIN_QUOTE_WORDS = 3                          # a quote of an owner message: at least this many words ...
 MIN_QUOTE_CHARS = 12                         # ... or this many characters (a decision id alone is exempt: word=True)
 EXCERPT = 90                                 # characters of a candidate message shown when several match
@@ -96,11 +99,13 @@ def prompt_text(e: Mapping[str, Any]) -> Optional[str]:
 
 def unwrap_paste(text: str) -> str:
     """The prompt text without the `<pasted_content ...>` tags Claude Code puts around a pasted (or
-    tmux-typed) long text: the leading open tag and the first closing tag, whitespace trimmed around them."""
+    tmux-typed) long text: the leading open tag and the first closing tag, whitespace trimmed around them.
+    A seam between pasted chunks (a closing tag directly followed by an opening one) is joined without
+    the whitespace around it, so the text is what was sent."""
     m = PASTE_OPEN.match(text)
     if m is None:
         return text
-    return PASTE_CLOSE.sub("\n", text[m.end():], count=1).strip()
+    return PASTE_CLOSE.sub("\n", PASTE_SEAM.sub("", text[m.end():]), count=1).strip()
 
 
 def prompt_kind(e: Mapping[str, Any], text: str) -> str:

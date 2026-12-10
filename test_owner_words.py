@@ -175,6 +175,14 @@ class Lookup(Env):
         self.assertEqual(owner_words.unwrap_paste(pasted("x y")), "x y")
         self.assertEqual(owner_words.unwrap_paste("no block here"), "no block here")
 
+    def test_unwrap_joins_a_chunk_seam(self):
+        """A long text pasted in two chunks has a close/open tag pair mid-text: joined, nothing else touched."""
+        seam = '\n</pasted_content id="7">\n\n\n<pasted_content id="7">\n'
+        self.assertEqual(owner_words.unwrap_paste('\n\n<pasted_content id="7">\nabc def' + seam + 'ghi jkl\n</pasted_content id="7">\n'),
+                         "abc defghi jkl")
+        self.assertEqual(owner_words.unwrap_paste('\n<pasted_content id="7">\n' + "a" + seam + "b" + seam + "c\n</pasted_content id=\"7\">\n"), "abc")
+        self.assertEqual(owner_words.unwrap_paste("plain" + seam + "text"), "plain" + seam + "text")   # no leading block: as before
+
     def test_every_keepalive_prefix_is_what_the_rule_refuses(self):
         for p in owner_words.KEEPALIVE_PREFIXES:
             self.assertIsNone(owner_words.owner_prompt(entry(p + " owner words here")), p)
