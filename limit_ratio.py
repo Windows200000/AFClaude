@@ -263,19 +263,22 @@ def _points(rows):
     None when no window is open), wr, own/other weighted tokens of the interval
     ending at this sample."""
     pts = []
+    carry = []      # splits of skipped rows (no usable meters): the next usable reading's interval spans them
     for r in rows:
         u = usage_stale.row_usage(r)
         s = u.get("session") or {}
         w = u.get("weekly") or {}
         t = _parse_ts(r.get("at"))
         if not t or s.get("percent") is None or w.get("percent") is None or not w.get("resets_at"):
+            carry.append(r.get("split"))
             continue
         act = r.get("activity") or {}
         pts.append({"t": t, "sp": float(s["percent"]), "wp": float(w["percent"]),
                     "sr": _round_reset(s.get("resets_at")), "wr": _round_reset(w["resets_at"]),
                     "own": weighted_tokens((act.get("own") or {}).get("tokens")),
                     "other": weighted_tokens((act.get("other") or {}).get("tokens")),
-                    "split": r.get("split")})
+                    "splits": carry + [r.get("split")]})
+        carry = []
     pts.sort(key=lambda p: p["t"])
     _mark_resets(pts)
     return pts
@@ -424,7 +427,7 @@ def window_record(key, pts, pre=None):
         covered += b["t"] - a["t"]
         own += sum(p["own"] for p in seg[1:])
         other += sum(p["other"] for p in seg[1:])
-        splits += [p.get("split") for p in seg[1:]]
+        splits += [x for p in seg[1:] for x in p["splits"]]
         seg_out.append({"first_at": _iso(a["t"]), "last_at": _iso(b["t"]), "weekly_resets_at": _iso(a["wr"]),
                         "d_session": d_s, "d_weekly": d_w})
         if a.get("epoch"):

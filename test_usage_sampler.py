@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 import testenv  # noqa: F401  (hermetic: a temp DB, config and data dir; before the AFClaude imports)
 import usage_sampler as us
+REAL_HAIKU = us.haiku_judgement          # Main's setUp stubs it
 
 UTC = timezone.utc
 TEXT = """Current session: 52% used
@@ -28,7 +29,7 @@ def usage(w=94.0, s=52.0, wr=R, sr=R):
 
 
 Calls_OUT = {"usage": {"input_tokens": 2, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 4000,
-                       "output_tokens": 30}, "modelUsage": {"claude-haiku-5-5": {}}}
+                       "output_tokens": 30}, "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.01}}}
 
 
 class T(unittest.TestCase):
@@ -348,7 +349,8 @@ class Main(unittest.TestCase):
 
     def pct(self, out, read=10_000, model="claude-opus-5-5"):
         import compact_timing
-        return us.usage_split.cost_of(self.model, compact_timing.Request(ts=self._t0, model=model, input=1, output=out, read=read))
+        return us.usage_split.cost_of(self.model, compact_timing.Request(ts=self._t0, model=model, input=1 if read else 0,
+                                                                         output=out, read=read))
 
     def last_row(self):
         import json
@@ -390,44 +392,156 @@ class Main(unittest.TestCase):
         self.assertEqual(sp["unattributed"], {"session_pct": round(self.pct(250), 4), "requests": 1})
         self.assertEqual(self.alerts, [])
 
-    def test_an_unpriced_model_aborts_the_run_and_nothing_is_consumed(self):
+    def test_an_unpriced_model_keeps_the_row_and_the_raw_tokens_then_pauses(self):
+        """Usage split §3.2 / D-235: the sample is stored and the offsets advance; the unpriced tokens stay in
+        split.unpriced per category and model; the error (alert + pause) comes after the row; the next sample runs."""
         import os
+        import afclaude_config
         import runner_state
         self.split_setup()
         self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), self.reply_at(4, 700, model="claude-mystery-9")],
                    "/home/o/other")
         before = len(self.rows())
         self.assertEqual(us.main(["--no-haiku"]), 1)
-        self.assertEqual(len(self.rows()), before)                           # no row
-        offs = (runner_state.load("sampler", us.STATE) or {}).get("offsets") or {}
-        self.assertNotIn(os.path.join(self.d, "projects", "-p", self.SC + ".jsonl"), offs)   # the bytes are read again
-        self.assertEqual(self.alerts and self.alerts[0].startswith("AFClaude STOPPED"), True)
-        self.assertTrue(any("claude-mystery-9" in ln for ln in self.lines))
+        self.assertEqual(len(self.rows()), before + 1)                       # the row is stored
+        offs = runner_state.load("sampler", us.STATE).get("offsets") or {}
+        self.assertIn(os.path.join(self.d, "projects", "-p", self.SC + ".jsonl"), offs)   # and the bytes are consumed
+        sp = self.last_row()["split"]
+        self.assertFalse(sp["complete"])
+        self.assertEqual(sp["unpriced"], {"claude-mystery-9": {"user_local": {
+            "input": 1, "write": 0, "write_5m": 0, "read": 10_000, "output": 700, "requests": 1}}})
+        self.assertEqual(sp["requests"]["user_local"], 0)
+        self.assertEqual(self.alerts, ["AFClaude STOPPED: usage split: a model has no price"])
+        self.assertTrue(afclaude_config.automation_pause()["paused"])
+        self.assertEqual(us.main(["--no-haiku"]), 0)                         # the next sample runs normally
+        self.assertTrue(self.last_row()["split"]["complete"])
+        self.assertEqual(len(self.alerts), 1)
+
+    def test_the_failure_switch_can_only_warn(self):
+        import afclaude_config
+        self.split_setup()
+        self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), self.reply_at(4, 700, model="claude-mystery-9")],
+                   "/home/o/other")
+        old = us.SPLIT_FAILURES_PAUSE
+        us.SPLIT_FAILURES_PAUSE = False
+        self.addCleanup(setattr, us, "SPLIT_FAILURES_PAUSE", old)
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        self.assertFalse(self.last_row()["split"]["complete"])
+        self.assertEqual(self.alerts, [])
+        self.assertFalse(afclaude_config.automation_pause()["paused"])
+        self.assertTrue(any(ln.startswith(("WARNING", )) or "WARNING: usage split" in ln for ln in self.lines))
+
+    def test_an_entry_with_usage_but_no_model_marks_the_split_and_pauses(self):
+        self.split_setup()
+        e = self.reply_at(4, 700)
+        e["message"]["model"] = None
+        self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), e], "/home/o/other")
+        before = len(self.rows())
+        self.assertEqual(us.main(["--no-haiku"]), 1)
+        self.assertEqual(len(self.rows()), before + 1)
+        sp = self.last_row()["split"]
+        self.assertFalse(sp["complete"])
+        self.assertIn("no model or time", sp["problems"][0])
+        self.assertEqual(self.alerts, ["AFClaude STOPPED: usage split: the split of a sample is incomplete"])
+
+    def test_unreadable_call_state_marks_the_split_not_the_run(self):
+        from unittest import mock
+        self.split_setup()
+        p = mock.patch.object(self.ka, "auto_calls_pending", side_effect=RuntimeError("state gone"))
+        p.start()
+        self.addCleanup(p.stop)
+        before = len(self.rows())
+        self.assertEqual(us.main(["--no-haiku"]), 1)
+        self.assertEqual(len(self.rows()), before + 1)
+        sp = self.last_row()["split"]
+        self.assertFalse(sp["complete"])
+        self.assertIn("state gone", sp["problems"][0])
+        self.assertEqual(sp["requests"]["run"], 2)                           # the transcripts are still costed
+
+    def test_a_streamed_repeat_counts_only_its_growth_also_across_runs(self):
+        """compact_timing.scan keeps the largest output of a repeated message id: so does the split, by adding
+        the growth; an equal repeat (a message straddling two runs) adds nothing."""
+        self.split_setup()
+        t0 = self._t0
+        first = self.reply_at(4, 100)                       # the same message id, streamed: 100 then 700 out
+        grown = dict(self.reply_at(5, 700), message=dict(self.reply_at(5, 700)["message"], id=first["message"]["id"]))
+        self.write(self.SC + ".jsonl", [self.prompt_at(2, "hello"), first, grown], "/home/o/other")
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        sp = self.last_row()["split"]
+        self.assertEqual(sp["requests"]["user_local"], 1)        # the growth adds cost, not a request
+        total = self.pct(100) + (self.pct(700, read=0) - self.pct(100, read=0))
+        self.assertAlmostEqual(sp["session_pct"]["user_local"], round(total, 4), places=3)
+        # the next run sees the same id again (a straddling message) with the same output: nothing more
+        with open(self.d + "/projects/-p/" + self.SC + ".jsonl", "a") as fh:
+            import json
+            fh.write(json.dumps(dict(grown, cwd="/home/o/other")) + "\n")
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        self.assertEqual(self.last_row()["split"]["session_pct"]["user_local"], 0.0)
 
     def test_calls_without_a_transcript_go_to_run(self):
         """The Haiku call the sampler made after the last row (its state) and the pings and token-refresh
-        requests since: costed from their usage into `run`; one without usage is listed as unlogged."""
+        requests not consumed yet (by identity): costed from their usage into `run`; one without usage is listed
+        as unlogged; each is consumed once."""
         import runner_state
-        from datetime import timedelta
+        from unittest import mock
         self.split_setup()
         st = runner_state.load("sampler", us.STATE)
         haiku = us.usage_split.call_record("haiku", datetime.now(UTC), Calls_OUT)
         st["calls"] = [haiku, {"kind": "haiku", "at": haiku["at"], "unlogged": True}]
         runner_state.save("sampler", st, us.STATE)
-        until = datetime.now(UTC)
-        from unittest import mock
-        p = mock.patch.object(self.ka, "auto_calls_between", lambda since, upto: [
-            us.usage_split.call_record("window_ping", until, Calls_OUT), {"kind": "token_refresh", "at": until.isoformat(), "unlogged": True}])
+        ids = [("ping:k1", us.usage_split.call_record("window_ping", datetime.now(UTC), Calls_OUT)),
+               ("poke:p1", {"kind": "token_refresh", "at": "x", "unlogged": True})]
+        seen_args = []
+
+        def pending(seen):
+            seen_args.append(set(seen))
+            return [(i, r) for i, r in ids if i not in seen]
+        p = mock.patch.object(self.ka, "auto_calls_pending", pending)
         p.start()
         self.addCleanup(p.stop)
         self.assertEqual(us.main(["--no-haiku"]), 0)
         sp = self.last_row()["split"]
-        call = us.usage_split.call_cost(self.model, haiku)
+        [cr] = us.usage_split.call_requests(haiku)
+        call = us.usage_split.cost_of(self.model, cr)
         self.assertEqual(sp["calls"], {"n": 2, "session_pct": round(2 * call, 4), "unlogged": {"haiku": 1, "token_refresh": 1}})
         self.assertAlmostEqual(sp["session_pct"]["run"], round(self.pct(100) + self.pct(200) + 2 * call, 4), places=3)
         st = runner_state.load("sampler", us.STATE)
         self.assertEqual(st["calls"], [])                                  # costed once
-        self.assertTrue(st["calls_until"])
+        self.assertEqual(set(st["calls_seen"]), {"ping:k1", "poke:p1"})
+        self.assertEqual(us.main(["--no-haiku"]), 0)                       # consumed: not counted again
+        self.assertEqual(self.last_row()["split"]["calls"]["n"], 0)
+
+    def test_the_history_before_the_first_run_with_calls_seen_is_seeded_not_counted(self):
+        from unittest import mock
+        self.split_setup()
+        import runner_state
+        st = runner_state.load("sampler", us.STATE)
+        del st["calls_seen"]                                               # a state from before this field
+        runner_state.save("sampler", st, us.STATE)
+        old = [("ping:old", {"kind": "window_ping", "at": "x", "unlogged": True})]
+        p = mock.patch.object(self.ka, "auto_calls_pending", lambda seen: [x for x in old if x[0] not in seen])
+        p.start()
+        self.addCleanup(p.stop)
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        self.assertEqual(self.last_row()["split"]["calls"]["unlogged"], {})
+        self.assertEqual(runner_state.load("sampler", us.STATE)["calls_seen"], ["ping:old"])
+
+    def test_a_haiku_call_that_printed_no_json_is_listed_unlogged(self):
+        import types
+        import runner_state
+        self.split_setup()
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        st = runner_state.load("sampler", us.STATE)
+        st["sessions"][self.SC].update(last_activity=datetime.now(UTC).isoformat(), own=False,
+                                       prompts=[{"ts": "x", "text": "hello"}])
+        old = us.host.run_on_host
+        us.host.run_on_host = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="not json", stderr="")
+        try:
+            REAL_HAIKU(st, datetime.now(UTC))
+        finally:
+            us.host.run_on_host = old
+        self.assertTrue(st["calls"])                       # one per session judged
+        self.assertTrue(all(c["kind"] == "haiku" and c["unlogged"] for c in st["calls"]))
 
     def test_agents_snapshot_failure_aborts(self):
         def roh(*a, **k):

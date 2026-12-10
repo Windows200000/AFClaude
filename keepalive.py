@@ -556,29 +556,36 @@ POKES_KEPT = 20
 
 def record_poke(at, out):
     """A token-refresh request's call record (call_usage) in the usage state's "pokes" (the last POKES_KEPT),
-    read back by auto_calls_between. The state is re-read first: the throttle write before the request and
+    read back by auto_calls_pending. The state is re-read first: the throttle write before the request and
     other callers' writes stay."""
     st = _load_usage_state()
     st["pokes"] = ((st.get("pokes") or []) + [call_usage("token_refresh", at, out)])[-POKES_KEPT:]
     _save_usage_state(st)
 
 
-def auto_calls_between(since, until):
-    """AFClaude's own requests without a transcript in (since, until]: the window-start pings and the
-    token-refresh requests, each a usage_split call record (a ping or poke that logged no usage, e.g. one
-    from before this record or one that printed no JSON, comes back as an "unlogged" record). The sampler
-    adds them to its split (usage split §3.2). A state that can't be read raises."""
-    def within(x):
-        t = usage_stale.ts(x)
-        return t is not None and since < t <= until
-    calls = []
-    for rec in (load_state().get("window_pings") or {}).values():
-        if isinstance(rec, dict) and within(rec.get("at")):
-            calls.append(rec.get("call") or {"kind": "window_ping", "at": rec["at"], "unlogged": True})
+PING_SENDING_STALE = timedelta(minutes=30)    # a ping still "sending" this long after its start is lost (listed unlogged)
+
+
+def auto_calls_pending(seen):
+    """AFClaude's own requests without a transcript the sampler has not consumed yet: the window-start pings
+    and the token-refresh requests, as [(id, usage_split call record)]. By identity, not by time (usage
+    split §3.2): `seen` is the set of ids already consumed. A ping still "sending" (its record is stored
+    right after the request) waits; one without a call record once finished (a failed request, a timeout,
+    one from before this record) or lost (sending for PING_SENDING_STALE) is an "unlogged" record. A state
+    that can't be read raises."""
+    now = datetime.now(UTC)
+    out = []
+    for key, rec in (load_state().get("window_pings") or {}).items():
+        if not isinstance(rec, dict) or f"ping:{key}" in seen:
+            continue
+        if rec.get("call"):
+            out.append((f"ping:{key}", rec["call"]))
+        elif rec.get("status") != "sending" or now - (usage_stale.ts(rec.get("at")) or now) > PING_SENDING_STALE:
+            out.append((f"ping:{key}", {"kind": "window_ping", "at": rec.get("at"), "unlogged": True}))
     for rec in _load_usage_state().get("pokes") or []:
-        if isinstance(rec, dict) and within(rec.get("at")):
-            calls.append(rec)
-    return sorted(calls, key=lambda c: str(c.get("at")))
+        if isinstance(rec, dict) and f"poke:{rec.get('at')}" not in seen:
+            out.append((f"poke:{rec.get('at')}", rec))
+    return out
 
 
 def poke_auth(cwd=None, now=None, verdict=None):
@@ -2304,6 +2311,7 @@ def window_ping(sid, now, key, u, why, args):
         r = host.run_on_host(POKE_ARGV, input=POKE_PROMPT, cwd=host.repo_dir(), env=SCRUBBED_ENV, timeout=WINDOW_PING_TIMEOUT)
         o = json.loads(r.stdout or "{}")
         rec["call"] = call_usage("window_ping", at, o)     # its usage for the sampler's split (usage split §3.2)
+        record_window_ping(key, rec)                       # stored at once, not after the verify wait: the sampler may read in between
         problem = None if r.returncode == 0 and not o.get("is_error") else \
             f"rc={r.returncode} is_error={o.get('is_error')} result={str(o.get('result'))[:80]!r} " \
             f"stderr={(r.stderr or '').strip()[:200]!r}"

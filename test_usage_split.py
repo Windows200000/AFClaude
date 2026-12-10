@@ -212,64 +212,65 @@ def assistant(hms: str, model="claude-opus-5-5", out=100, read=0, write=0, w5=0,
     return e
 
 
-class EntryCost(unittest.TestCase):
+class EntryRequest(unittest.TestCase):
     model = compact_timing.builtin()
 
-    def test_assistant_entry_priced_with_its_time(self):
-        got = us.entry_cost(self.model, assistant("10:00:05", out=1000, read=10_000, write=2000, w5=500, inp=3))
+    def test_assistant_entry_gives_its_message_id_and_request(self):
+        got = us.entry_request(assistant("10:00:05", out=1000, read=10_000, write=2000, w5=500, inp=3))
         assert got is not None
-        w = self.model["weights"]
-        want = (3 * w["input"] + 1500 * w["cache_write"] + 500 * w["cache_write"] * 5.0 / 8.0 + 10_000 * w["cache_read"]
-                + 1000 * w["output"]) / 1e6
-        self.assertEqual(got[0], datetime(2026, 10, 20, 10, 0, 5, tzinfo=UTC))
-        self.assertAlmostEqual(got[1], want)
+        key, r = got
+        self.assertEqual(key, "m10:00:05")
+        self.assertEqual(r.ts, datetime(2026, 10, 20, 10, 0, 5, tzinfo=UTC))
+        self.assertEqual(us.tokens_of(r), {"input": 3, "write": 2000, "write_5m": 500, "read": 10_000, "output": 1000})
 
     def test_not_a_request_is_none(self):
-        self.assertIsNone(us.entry_cost(self.model, prompt(1, "10:00:00", "hi")))
-        self.assertIsNone(us.entry_cost(self.model, assistant("10:00:05", model="<synthetic>")))
+        self.assertIsNone(us.entry_request(prompt(1, "10:00:00", "hi")))
+        self.assertIsNone(us.entry_request(assistant("10:00:05", model="<synthetic>")))
         e = assistant("10:00:05")
         del e["message"]["usage"]
-        self.assertIsNone(us.entry_cost(self.model, e))
-        self.assertIsNone(us.entry_cost(self.model, assistant("10:00:05", model=None, out=0)))   # no tokens, no model: nothing to price
+        self.assertIsNone(us.entry_request(e))
+        self.assertIsNone(us.entry_request(assistant("10:00:05", model=None, out=0)))   # no tokens, no model: nothing to price
 
     def test_tokens_without_a_model_or_time_raise(self):
         with self.assertRaises(us.SplitError):
-            us.entry_cost(self.model, assistant("10:00:05", model=None, out=5))
+            us.entry_request(assistant("10:00:05", model=None, out=5))
         e = assistant("10:00:05")
         del e["timestamp"]
         with self.assertRaises(us.SplitError):
-            us.entry_cost(self.model, e)
+            us.entry_request(e)
 
-    def test_unpriced_model_raises(self):
-        with self.assertRaises(us.UnpricedModel):
-            us.entry_cost(self.model, assistant("10:00:05", model="claude-mystery-9"))
+
+def req(model="claude-opus-5-5", **kw) -> compact_timing.Request:
+    return compact_timing.Request(ts=t("10:00:00"), model=model, **kw)
 
 
 class Calls(unittest.TestCase):
     model = compact_timing.builtin()
     out = {"usage": {"input_tokens": 2, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 4000,
                      "output_tokens": 30, "cache_creation": {"ephemeral_5m_input_tokens": 40}},
-           "modelUsage": {"claude-haiku-5-5": {"inputTokens": 2}}}
+           "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.1}}}          # no counts of its own: the top-level usage
 
-    def test_record_keeps_usage_and_model(self):
+    def test_single_model_without_counts_takes_the_top_level_usage(self):
         rec = us.call_record("haiku", t("10:00:00"), self.out)
-        self.assertEqual(rec, {"kind": "haiku", "at": t("10:00:00").isoformat(), "model": "claude-haiku-5-5",
-                               "usage": {"input": 2, "write": 100, "write_5m": 40, "read": 4000, "output": 30}})
-        want = us.cost_of(self.model, compact_timing.Request(ts=t("10:00:00"), model="claude-haiku-5-5", input=2,
-                                                             write=100, write_5m=40, read=4000, output=30))
-        self.assertAlmostEqual(us.call_cost(self.model, rec), want)
-        self.assertGreater(want, 0)
+        self.assertEqual(rec, {"kind": "haiku", "at": t("10:00:00").isoformat(), "models": {
+            "claude-haiku-5-5": {"input": 2, "write": 100, "write_5m": 40, "read": 4000, "output": 30}}})
+        [r] = us.call_requests(rec)
+        self.assertEqual((r.model, r.write_5m, r.output), ("claude-haiku-5-5", 40, 30))
 
-    def test_no_single_model_is_unlogged(self):
+    def test_two_models_are_costed_each_from_their_own_counts(self):
+        out = {"modelUsage": {"claude-opus-5-5": {"inputTokens": 5, "outputTokens": 7, "cacheReadInputTokens": 900,
+                                                  "cacheCreationInputTokens": 50, "cacheCreationEphemeral5mInputTokens": 10},
+                              "claude-haiku-5-5": {"inputTokens": 1, "outputTokens": 2}}}
+        rec = us.call_record("haiku", t("10:00:00"), out)
+        self.assertEqual(rec["models"]["claude-opus-5-5"], {"input": 5, "write": 50, "write_5m": 10, "read": 900, "output": 7})
+        self.assertEqual(rec["models"]["claude-haiku-5-5"], {"input": 1, "write": 0, "write_5m": 0, "read": 0, "output": 2})
+        self.assertEqual([r.model for r in us.call_requests(rec)], ["claude-opus-5-5", "claude-haiku-5-5"])
+
+    def test_no_usable_usage_is_unlogged(self):
         for out in ({}, {"usage": self.out["usage"]}, dict(self.out, modelUsage={}),
-                    dict(self.out, modelUsage={"a": {}, "b": {}}), {"modelUsage": self.out["modelUsage"]}):
+                    dict(self.out, modelUsage={"a": {}, "b": {}}), {"modelUsage": {"a": {"costUSD": 1}}}):
             rec = us.call_record("window_ping", t("10:00:00"), out)
             self.assertEqual(rec, {"kind": "window_ping", "at": t("10:00:00").isoformat(), "unlogged": True})
-
-    def test_unpriced_call_raises(self):
-        rec = us.call_record("haiku", t("10:00:00"), dict(self.out, modelUsage={"claude-mystery-9": {}}))
-        with self.assertRaises(us.UnpricedModel):
-            us.call_cost(self.model, rec)
 
 
 class Tally(unittest.TestCase):
@@ -278,34 +279,61 @@ class Tally(unittest.TestCase):
     def own(self, sid: str) -> bool:
         return sid in (SID, "sub-of-afclaude")
 
+    def pct(self, r: compact_timing.Request) -> float:
+        return us.cost_of(self.model, r)
+
     def test_every_class_and_driver_lands_in_its_category(self):
         tl = us.SplitTally()
-        tl.add(SID, "auto", "typed", 1.0)            # AFClaude's session, AFClaude drove: run
-        tl.add(SID, "owner", "typed", 2.0)           # AFClaude's session, the owner drove: design
-        tl.add(OTHER, "auto", "typed", 4.0)          # the owner's session, AFClaude drove: continued
-        tl.add(OTHER, "owner", "prefix", 8.0)        # the owner's own: user_local
-        tl.add(OTHER, "owner", "prefix", 0.5)
-        tl.add(SID, None, None, 16.0)                # driver unknown at that time
-        tl.add_call(self.model, us.call_record("haiku", t("10:00:00"), Calls.out))
-        tl.add_call(self.model, {"kind": "window_ping", "at": "x", "unlogged": True})
-        tl.add_call(self.model, {"kind": "window_ping", "at": "y", "unlogged": True})
-        sp = us.split_row(tl, self.own, "m1")
-        call = us.call_cost(self.model, us.call_record("haiku", t("10:00:00"), Calls.out))
+        a, b, c, d, e, f = (req(output=n) for n in (10, 20, 40, 80, 5, 160))
+        tl.add(SID, "auto", "typed", a)            # AFClaude's session, AFClaude drove: run
+        tl.add(SID, "owner", "typed", b)           # AFClaude's session, the owner drove: design
+        tl.add(OTHER, "auto", "typed", c)          # the owner's session, AFClaude drove: continued
+        tl.add(OTHER, "owner", "prefix", d)        # the owner's own: user_local
+        tl.add(OTHER, "owner", "prefix", e)
+        tl.add(SID, None, None, f)                 # driver unknown at that time
+        tl.add_call(us.call_record("haiku", t("10:00:00"), Calls.out))
+        tl.add_call({"kind": "window_ping", "at": "x", "unlogged": True})
+        tl.add_call({"kind": "window_ping", "at": "y", "unlogged": True})
+        sp = us.split_row(tl, self.own, self.model)
+        [cr] = us.call_requests(us.call_record("haiku", t("10:00:00"), Calls.out))
+        call = self.pct(cr)
         self.assertEqual(sp["v"], 1)
-        self.assertEqual(sp["session_pct"], {"run": round(1.0 + call, 4), "continued": 4.0, "design": 2.0, "user_local": 8.5})
+        self.assertTrue(sp["complete"])
+        self.assertEqual(sp["problems"], [])
+        self.assertEqual(sp["unpriced"], {})
+        self.assertEqual(sp["session_pct"], {"run": round(self.pct(a) + call, 4), "continued": round(self.pct(c), 4),
+                                             "design": round(self.pct(b), 4), "user_local": round(self.pct(d) + self.pct(e), 4)})
         self.assertEqual(sp["requests"], {"run": 1, "continued": 1, "design": 1, "user_local": 2})
-        self.assertEqual(sp["unattributed"], {"session_pct": 16.0, "requests": 1})
+        self.assertEqual(sp["unattributed"], {"session_pct": round(self.pct(f), 4), "requests": 1})
         self.assertEqual(sp["calls"], {"n": 1, "session_pct": round(call, 4), "unlogged": {"window_ping": 2}})
         self.assertEqual(sp["driver_source"], "mixed")
         self.assertEqual(sp["sources"], {"prefix": 2, "typed": 3})
-        self.assertEqual(sp["cost_model"], "m1")
+        self.assertEqual(sp["cost_model"], us.cost_model_id(self.model))
         self.assertNotIn("other_devices", sp["session_pct"])      # the residual is S4's
 
-    def test_sources_and_empty(self):
-        self.assertEqual(us.split_row(us.SplitTally(), self.own, "m")["driver_source"], "none")
+    def test_an_unpriced_model_keeps_its_raw_tokens_per_category_and_marks_the_split(self):
         tl = us.SplitTally()
-        tl.add(SID, "auto", "prefix", 1.0)
-        self.assertEqual(us.split_row(tl, self.own, "m")["driver_source"], "prefix")
+        tl.add(SID, "auto", "typed", req(output=10))
+        tl.add(SID, "auto", "typed", req("claude-mystery-9", input=1, write=2, write_5m=1, read=3, output=4))
+        tl.add(OTHER, "owner", "typed", req("claude-mystery-9", output=6))
+        tl.add(OTHER, None, None, req("claude-mystery-9", output=1))
+        tl.add_call({"kind": "haiku", "at": t("10:00:00").isoformat(), "models": {"claude-mystery-9": {"output": 9}}})
+        tl.fail("something else")
+        sp = us.split_row(tl, self.own, self.model)
+        self.assertFalse(sp["complete"])
+        self.assertEqual(sp["problems"], ["something else"])
+        self.assertEqual(sp["unpriced"], {"claude-mystery-9": {
+            "run": {"input": 1, "write": 2, "write_5m": 1, "read": 3, "output": 13, "requests": 2},   # + the call
+            "user_local": {"input": 0, "write": 0, "write_5m": 0, "read": 0, "output": 6, "requests": 1},
+            "unattributed": {"input": 0, "write": 0, "write_5m": 0, "read": 0, "output": 1, "requests": 1}}})
+        self.assertEqual(sp["requests"]["run"], 1)                 # only the priced request counts as one
+        self.assertEqual(sp["session_pct"]["run"], round(self.pct(req(output=10)), 4))
+
+    def test_sources_and_empty(self):
+        self.assertEqual(us.split_row(us.SplitTally(), self.own, self.model)["driver_source"], "none")
+        tl = us.SplitTally()
+        tl.add(SID, "auto", "prefix", req(output=1))
+        self.assertEqual(us.split_row(tl, self.own, self.model)["driver_source"], "prefix")
 
     def test_cost_model_id(self):
         self.assertEqual(us.cost_model_id(self.model), "builtin:" + self.model["fitted_at"])
@@ -314,16 +342,20 @@ class Tally(unittest.TestCase):
 
     def test_window_sums(self):
         tl = us.SplitTally()
-        tl.add(SID, "auto", "typed", 1.5)
-        tl.add(OTHER, "owner", "typed", 2.0)
-        tl.add_call(self.model, {"kind": "token_refresh", "at": "x", "unlogged": True})
-        a = us.split_row(tl, self.own, "m1")
-        s = us.window_sums([a, None, a])
-        self.assertEqual(s["session_pct"], {"run": 3.0, "continued": 0.0, "design": 0.0, "user_local": 4.0})
-        self.assertEqual(s["requests"], {"run": 2, "continued": 0, "design": 0, "user_local": 2})
-        self.assertEqual((s["intervals"], s["with_split"]), (3, 2))
-        self.assertEqual(s["unlogged_calls"], {"token_refresh": 2})
-        self.assertEqual((s["cost_models"], s["driver_sources"]), (["m1"], ["typed"]))
+        tl.add(SID, "auto", "typed", req(output=1000))
+        tl.add(OTHER, "owner", "typed", req(output=2000))
+        tl.add_call({"kind": "token_refresh", "at": "x", "unlogged": True})
+        a = us.split_row(tl, self.own, self.model)
+        bad = us.split_row(tl, self.own, {**self.model, "fitted_at": "other"})
+        bad["complete"] = False
+        s = us.window_sums([a, None, a, bad])
+        run = round(self.pct(req(output=1000)), 4)
+        self.assertEqual(s["session_pct"]["run"], round(3 * run, 4))
+        self.assertEqual(s["requests"], {"run": 3, "continued": 0, "design": 0, "user_local": 3})
+        self.assertEqual((s["intervals"], s["with_split"], s["incomplete"]), (4, 3, 1))
+        self.assertEqual(s["unlogged_calls"], {"token_refresh": 3})
+        self.assertEqual(s["driver_sources"], ["typed"])
+        self.assertEqual(len(s["cost_models"]), 2)
         self.assertEqual(us.window_sums([None])["with_split"], 0)
         with self.assertRaises(us.SplitError):
             us.window_sums([dict(a, v=2)])

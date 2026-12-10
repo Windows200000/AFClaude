@@ -444,6 +444,17 @@ class WindowSplit(unittest.TestCase):
         snap = lr.compute(window_rows(linear(40, 30, 6)), now=W_END + timedelta(minutes=5), windows=[old])
         self.assertEqual(snap["ratio_windows"]["n_total"], 1)
 
+    def test_a_skipped_rows_split_is_carried_into_the_next_reading(self):
+        """A stale row has no usable meters and is dropped from the points; its interval is inside the next
+        reading's, so its split must be carried there (else the category sums come out low)."""
+        rows = with_split(window_rows(linear(40, 30, 6)), run=1.0)
+        full = self.one(rows)["split"]
+        skipped = [dict(r) for r in rows]
+        skipped[5] = dict(skipped[5], usage={"session": {"percent": None, "resets_at": None}, "weekly": {"percent": None}})
+        got = self.one(skipped)["split"]
+        self.assertAlmostEqual(got["session_pct"]["run"], full["session_pct"]["run"])
+        self.assertEqual(got["with_split"], full["with_split"])
+
     def test_partly_covered_window_counts_what_it_has(self):
         rows = window_rows(linear(40, 30, 6))
         mixed = with_split(rows[:6], run=2.0) + rows[6:]
