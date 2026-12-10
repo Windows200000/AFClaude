@@ -1254,9 +1254,11 @@ def print_inbox_message(m, full=False):
         print(f"   sent along with {m['included_by']} at {berlin(m['included_at'])}")
     if m["parent_id"] is not None:
         print(f"   follow-up in the thread of #{m['parent_id']}")
-    if m["answer"]:
-        ans = m["answer"] if full else cut(" ".join(m["answer"].split()), 200)
-        print(f"   answer ({berlin(m['answered_at'])}){', needs the owner' if m['needs_input'] else ''}: " + ans.replace("\n", "\n   "))
+    replies = store.inbox_replies(m)
+    for i, r in enumerate(replies):                        # D-387: each reply is its own bubble on the dashboard
+        ans = r["text"] if full else cut(" ".join(r["text"].split()), 200)
+        flag = ", needs the owner" if m["needs_input"] and i == len(replies) - 1 else ""
+        print(f"   answer ({berlin(r['at'])}){flag}: " + ans.replace("\n", "\n   "))
 
 
 def run_inbox_messages(conn, args):

@@ -2768,7 +2768,7 @@ def _inbox_audit(m: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """A message for the audit row: every field but the texts, which are named by size and sha256."""
     if m is None:
         return None
-    out = {k: v for k, v in m.items() if k not in ("text", "answer", "triage_usage")}
+    out = {k: v for k, v in m.items() if k not in ("text", "answer", "answer_parts", "triage_usage")}
     out.update(text=_digest(m.get("text")), answer=_digest(m.get("answer")))
     return out
 
@@ -2962,7 +2962,7 @@ def inbox_retry(conn: sqlite3.Connection, ctx: Ctx, message_id: Any) -> Result:
 
 @action("inbox.reply", "inbox")
 def inbox_reply(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, answer: Any, needs_input: Any = False) -> Result:
-    """The task-manager's answer, shown on the dashboard. A second reply is added below the first and
+    """The task-manager's answer, shown on the dashboard. A second reply is its own entry (D-387: its own bubble) and
     brings a dismissed thread back (D-304). `needs_input` (D-324): the reply asks the owner something or waits
     for their decision; its thread then shows under "Needs your input" until the owner answers or dismisses it.
     Each reply sets the flag anew: a later one without it clears it."""
@@ -2973,8 +2973,11 @@ def inbox_reply(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, answer: Any
         raise ValueError(f"needs_input must be true or false, got {needs_input!r}")
     before = store.inbox_row(conn, message_id)
     full = f"{before['answer']}\n\n{text}" if before["answer"] else text
+    now = store.now_iso()
+    parts = [*store.inbox_replies(before), {"text": text, "at": now}]      # D-387: each reply stays its own entry
     after = store.update_inbox(conn, before["id"], ("pending", "delivered", "noted", "included", "answered"),
-                               status="answered", answer=full, answered_at=store.now_iso(), hold=None,
+                               status="answered", answer=full, answered_at=now, hold=None,
+                               answer_parts=json.dumps(parts, ensure_ascii=False),
                                dismissed_at=None, needs_input=int(needs_input))
     return _inbox_change(before, after)
 

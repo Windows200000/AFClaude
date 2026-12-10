@@ -1267,7 +1267,12 @@ COLUMNS = {
                        ("parent_id", "INTEGER"),
                        # D-324: this reply asks the owner something or waits for their decision (inbox reply
                        # --needs-input): the thread then sits in "Needs your input" until the owner answers
-                       ("needs_input", "INTEGER NOT NULL DEFAULT 0")],
+                       ("needs_input", "INTEGER NOT NULL DEFAULT 0"),
+                       # D-387: every reply of the task-manager on this message as its own entry (a JSON list of
+                       # {"text", "at"}), so the dashboard shows one bubble each; `answer` stays all of them joined
+                       # (what triage, the keep-alive, MCP and `inbox show` read). NULL: a reply made before this
+                       # column, one block (its single `answer`: concatenated ones can't be split reliably)
+                       ("answer_parts", "TEXT")],
     # phase 4b Q3: the owner confirmed this task-manager entry (decision.confirm, question.decide); from then
     # on it is protected like an owner's entry (D-104)
     "decisions": [("confirmed_at", "TEXT"), ("confirmed_by", "TEXT")],
@@ -5037,7 +5042,17 @@ INBOX_VERDICTS = ("now", "note")
 INBOX_TEXT_MAX = 4000          # characters (a "now" message is typed into tmux in one go)
 INBOX_FIELDS = ("status", "verdict", "verdict_reason", "triaged_at", "triage_cost_usd", "triage_usage",
                 "hold", "hold_since", "retry_after", "triage_attempts", "delivered_at", "delivered_via", "included_at", "included_by",
-                "answer", "answered_at", "error", "error_at", "dismissed_at", "needs_input")
+                "answer", "answered_at", "error", "error_at", "dismissed_at", "needs_input", "answer_parts")
+
+
+def inbox_replies(m: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The task-manager's replies on a message, oldest first, each {"text", "at"} (D-387): its answer_parts; a
+    message answered before they were kept (NULL) has its one `answer` as a single reply."""
+    if m.get("answer_parts"):
+        parts = json.loads(m["answer_parts"])
+        assert isinstance(parts, list)
+        return [{"text": str(p["text"]), "at": str(p["at"])} for p in parts]
+    return [{"text": m["answer"], "at": m["answered_at"]}] if m.get("answer") else []
 
 
 def inbox_text(value: object) -> str:

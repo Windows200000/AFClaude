@@ -950,7 +950,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
         "</span>" + msgMark(m) + "</div>";
     }
     return '<div class="m-row' + (m.waiting ? " wait" : "") + '"><div class="m-me' + (m.waiting ? " wait" : "") + '">' + esc(m.text) + "</div>" + msgMark(m) + "</div>" +
-      (m.answer ? '<div class="m-ai">' + md(m.answer) + "</div>" : "") +
+      (m.replies || []).map(function (r) { return '<div class="m-ai">' + md(r.text) + "</div>"; }).join("") +     // D-387: one bubble per reply
       (m.state === "error" ? '<div class="m-err"><span class="t">' + esc(m.error) + '</span><button type="button" data-retry="' +
         m.id + '">Retry</button></div>' : "");
   }
