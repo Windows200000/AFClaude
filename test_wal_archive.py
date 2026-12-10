@@ -444,6 +444,19 @@ def failstop_paused():
     return bool(wal_archive.failstop.paused().get("paused"))
 
 
+class RelativeArchivePath(Base):
+    def test_a_missing_archive_directory_is_a_clear_error_naming_the_resolved_path(self):
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.tmp)
+        for call in (lambda: wal_archive.window("no-such-archive"),
+                     lambda: wal_archive.restore_to("no-such-archive", os.path.join(self.tmp, "out.db"))):
+            with self.assertRaises(wal_archive.WalArchiveError) as cm:
+                call()
+            self.assertIn(os.path.join(os.path.realpath(self.tmp), "no-such-archive"), str(cm.exception.args) + str(cm.exception))
+            self.assertNotIn("no snapshot", str(cm.exception))
+
+
 @NEED_BIN
 class Replication(Base):
     """The real binary: a child run as the runner runs it, writers in their own processes."""
@@ -508,6 +521,19 @@ class Replication(Base):
             written = datetime.fromtimestamp(os.path.getmtime(self.db + "-wal"), UTC)
             return max(f["created"] for f in self.ltx()) + wal_archive.SYNC_SLACK >= written
         self.wait_for(done, "the archive to catch up")
+
+    def test_a_relative_archive_path_works_like_the_absolute_one(self):
+        self.start()
+        self.writers("early-")
+        self.synced()
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.tmp)
+        rel = wal_archive.ARCHIVE_SUBDIR
+        self.assertEqual(wal_archive.window(rel), wal_archive.window(self.archive))
+        wal_archive.restore_to(rel, "rel.db")
+        wal_archive.restore_to(self.archive, os.path.join(self.tmp, "abs.db"))
+        self.assertEqual(self.rows(os.path.join(self.tmp, "rel.db")), self.rows(os.path.join(self.tmp, "abs.db")))
 
     def test_restore_to_a_moment_between_two_writes(self):
         self.start()

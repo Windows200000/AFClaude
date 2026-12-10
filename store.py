@@ -1855,9 +1855,12 @@ def fence_alert_if_stale(f: Mapping[str, Any], db: str | None = None) -> str | N
 
 def fence_startup_check(component: str, db: str | None = None, log: Callable[[str], object] = print) -> bool:
     """A long-lived process's first step: True when the fence stands (it logs why and the caller exits EXIT_FENCED).
-    A stale fence is alerted once as well (fence_alert_if_stale)."""
+    A stale fence is alerted once as well (fence_alert_if_stale). With no fence file at all an episode still open in
+    the fallback file (the file was removed by hand, not by fence_release) is closed here."""
     f = fence_blocks(db)
     if f is None:
+        if fence_read(db) is None:
+            _fence_alert_closed(db)
         return False
     log(f"{component}: {fence_message(f)}; exiting ({EXIT_FENCED}) until it ends")
     told = fence_alert_if_stale(f, db)
