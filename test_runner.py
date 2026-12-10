@@ -2073,6 +2073,30 @@ class LitestreamStopsLast(Base):
         self.assertEqual(r.sup_tasks, {})
 
 
+class FencedChildExit(Base):
+    """B5: a supervised child that exits EXIT_FENCED (76: a maintenance fence stood) is logged and started again after
+    SUPERVISE_DELAY, no alert and no pause."""
+
+    async def test_an_exit_76_is_restarted_without_an_alert_or_a_pause(self):
+        sup = FakeSupervisor()
+        r = self.runner(supervise={"inbox_api": ("inbox_api.py", "serve")}, spawner=sup)
+        r.boot()
+        with mock.patch.object(runner, "SUPERVISE_DELAY", 0.05):
+            r.start_supervised("inbox_api")
+            await asyncio.sleep(0)
+            sup.outcome = runner.ChildOutcome(store.EXIT_FENCED, "", "", False)
+            sup.gate.set()
+            for _ in range(100):
+                if len(sup.calls) >= 2:
+                    break
+                await asyncio.sleep(0.01)
+        self.assertEqual(len(sup.calls), 2)
+        self.assertEqual(self.fails, [])
+        self.assertTrue(any("maintenance (fence)" in m for m in self.logs))
+        r.stopping = True
+        r.sup_tasks["inbox_api"].cancel()
+
+
 class LitestreamExitIsQuiet(Base):
     """D-366: one exit of the supervised Litestream is logged and restarted, no alert and no pause (the wal_check
     job's run of failed checks is what tells the owner)."""

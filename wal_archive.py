@@ -212,7 +212,9 @@ def log_tail(lines: int = 8) -> str:
 
 def ltx_files(archive: str) -> list[dict[str, Any]]:
     """Every file of the archive, every level: [{level, min_txid, max_txid, size, created}] (created: aware
-    UTC datetime), by `litestream ltx` (the format stays Litestream's). A missing archive directory is none."""
+    UTC datetime), by `litestream ltx` (the format stays Litestream's). A missing archive directory is none.
+    A relative path is resolved here: `file://` takes an absolute one."""
+    archive = os.path.abspath(archive)
     if not os.path.isdir(archive):
         return []
     try:
@@ -236,7 +238,11 @@ def ltx_files(archive: str) -> list[dict[str, Any]]:
 
 def window(archive: str) -> tuple[datetime, datetime]:
     """The moments `archive` can restore: (the oldest snapshot, the newest file), aware UTC. An archive with no
-    snapshot or no file at all can restore nothing: WalArchiveError."""
+    snapshot or no file at all can restore nothing, and a directory that does not exist is no archive:
+    WalArchiveError. A relative path is resolved against the working directory."""
+    archive = os.path.abspath(archive)
+    if not os.path.isdir(archive):
+        raise WalArchiveError("there is no WAL archive there", f"{archive} is not a directory")
     files = ltx_files(archive)
     snaps = [f["created"] for f in files if f["level"] == SNAPSHOT_LEVEL]
     if not snaps:
@@ -248,7 +254,9 @@ def restore_to(archive: str, out: str, at: Optional[datetime] = None) -> None:
     """Restore the database as it was at `at` (aware; None = the newest moment) from `archive` into the new file `out`
     (`litestream restore -timestamp`: the newest archive file at or before it, so the finest level kept, 5 minutes,
     is the precision). A moment outside window(archive), a failed restore and a result that fails
-    `PRAGMA integrity_check` raise WalArchiveError; nothing partial is left at `out` on a failure."""
+    `PRAGMA integrity_check` raise WalArchiveError; nothing partial is left at `out` on a failure. A relative
+    `archive` is resolved against the working directory (a missing one is an error naming the resolved path)."""
+    archive = os.path.abspath(archive)
     oldest, newest = window(archive)
     if at is not None and not oldest <= at <= newest + timedelta(seconds=1):
         raise WalArchiveError("that moment is outside the WAL archive",
