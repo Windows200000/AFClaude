@@ -368,6 +368,13 @@ class Hash(unittest.TestCase):
         self.assertEqual(us.text_hash('\n\n<pasted_content id="1">\nhello  there\n</pasted_content id="1">\n'),
                          us.text_hash("hello there"))
 
+    def test_chunked_paste_hashes_like_the_sent_text(self):
+        """A long prompt arrives as two pasted chunks (close/open pair mid-text, even inside a word): the sender's hash."""
+        sent = "[keep-alive] hand-off text with a id a965ae9e6e61cf84a and more words after it"
+        seen = ('\n\n<pasted_content id="9">\n[keep-alive] hand-off text with a id a965ae\n</pasted_content id="9">\n\n\n'
+                '<pasted_content id="9">\n9e6e61cf84a and more words after it\n</pasted_content id="9">\n')
+        self.assertEqual(us.text_hash(seen), us.text_hash(sent))
+
 
 if __name__ == "__main__":
     unittest.main()
