@@ -5,7 +5,7 @@ wal_archive.py: the WAL archive of the database (design §11.1; phase 5c step B4
 Litestream (the pinned binary in the image, docker/Dockerfile) streams the database's WAL changes into a file
 replica, <data dir>/wal-archive, and takes a full snapshot of the database every half `db_wal_retention_days`; the
 archive keeps the retention plus that interval of snapshots and changes, so the database can be restored to any moment of at
-least `db_wal_retention_days`, to 5 minutes (exact in the last 5; `litestream restore -timestamp`; the rollback itself is step B5). The runner
+least `db_wal_retention_days`, to 5 minutes (exact in the last 5; `litestream restore -timestamp`; `window` / `restore_to` below; the rollback is rollback.py, B5). The runner
 supervises Litestream as its child `litestream` (runner.SUPERVISED: `backup.py wal-run`), and every connection
 of AFClaude sets `PRAGMA wal_autocheckpoint = 0` (store.connect): Litestream does the checkpoints, because it has to
 copy a WAL frame before a checkpoint can drop it.
@@ -51,10 +51,12 @@ not copied, and re-snapshots if one gets through (more disk, no loss).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -81,6 +83,7 @@ BOOT_GRACE = timedelta(minutes=5)        # an empty or lagging archive is no fai
 SYNC_SLACK = timedelta(seconds=2)        # an archive file is stamped to the second: a file this close to the WAL's mtime has it
 TRUNCATE_WAIT_MS = 1000                  # the runner's own truncating checkpoint waits this long for readers
 LTX_TIMEOUT = 30                         # seconds `litestream ltx` may take
+RESTORE_TIMEOUT = 600                    # seconds `litestream restore` may take (a 7-day window of today's database: seconds)
 ACTOR = "runner:wal_check"
 COMPONENT = "litestream"
 FAIL_SOURCE = "wal_archive"              # backup_problems.source of this check (actions backup.problem_set, D-350)
@@ -229,6 +232,52 @@ def ltx_files(archive: str) -> list[dict[str, Any]]:
         out.append({"level": int(level), "min_txid": lo, "max_txid": hi, "size": int(size),
                     "created": datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)})
     return out
+
+
+def window(archive: str) -> tuple[datetime, datetime]:
+    """The moments `archive` can restore: (the oldest snapshot, the newest file), aware UTC. An archive with no
+    snapshot or no file at all can restore nothing: WalArchiveError."""
+    files = ltx_files(archive)
+    snaps = [f["created"] for f in files if f["level"] == SNAPSHOT_LEVEL]
+    if not snaps:
+        raise WalArchiveError("the WAL archive holds no snapshot", f"nothing to restore from in {archive}")
+    return min(snaps), max(f["created"] for f in files)
+
+
+def restore_to(archive: str, out: str, at: Optional[datetime] = None) -> None:
+    """Restore the database as it was at `at` (aware; None = the newest moment) from `archive` into the new file `out`
+    (`litestream restore -timestamp`: the newest archive file at or before it, so the finest level kept, 5 minutes,
+    is the precision). A moment outside window(archive), a failed restore and a result that fails
+    `PRAGMA integrity_check` raise WalArchiveError; nothing partial is left at `out` on a failure."""
+    oldest, newest = window(archive)
+    if at is not None and not oldest <= at <= newest + timedelta(seconds=1):
+        raise WalArchiveError("that moment is outside the WAL archive",
+                              f"{_iso(at)} is not within {_iso(oldest)} .. {_iso(newest)} of {archive}")
+    if os.path.lexists(out):
+        raise WalArchiveError("the restore target exists", f"{out}: a restore never overwrites a file")
+    cmd = [litestream_bin(), "restore", "-o", out]
+    if at is not None:
+        cmd += ["-timestamp", _iso(at) or ""]
+    try:
+        proc = subprocess.run(cmd + [f"file://{archive}"], capture_output=True, text=True, timeout=RESTORE_TIMEOUT,
+                              check=False)
+        if proc.returncode != 0 or not os.path.isfile(out):
+            raise WalArchiveError("the WAL archive could not be restored",
+                                  f"`litestream restore` exited {proc.returncode}: {proc.stderr.strip()[-300:]}")
+        conn = sqlite3.connect(f"file:{out}?mode=ro", uri=True)
+        try:
+            bad = [str(r[0]) for r in conn.execute("PRAGMA integrity_check")]
+        finally:
+            conn.close()
+        if bad != ["ok"]:
+            raise WalArchiveError("the restored database is damaged", f"PRAGMA integrity_check: {'; '.join(bad)[:300]}")
+    except subprocess.TimeoutExpired as e:
+        raise WalArchiveError("the WAL archive could not be restored", f"`litestream restore` took over {RESTORE_TIMEOUT} s") from e
+    except BaseException:
+        for suffix in ("", "-wal", "-shm"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(out + suffix)
+        raise
 
 
 def _dir_size(path: str) -> tuple[int, int]:

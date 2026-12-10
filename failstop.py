@@ -15,6 +15,10 @@ It never raises (it IS the error path) and does, in this order:
   3. an alert (notify.py: the alerts doc + a progress line + a best-effort push).
 The caller aborts the operation itself (no fallback, no silent retry).
 
+While a maintenance fence of another process stands (phase 5c B5: a rollback swapping the database, younger than
+store.FENCE_STALE_S) a failure is only logged: no pause, no alert (the fence's own refusals would raise false ones);
+a stale fence is alerted by the services at their start (store.fence_alert_if_stale) and fail() alerts normally again.
+
 Two scopes (D-244). The install-wide pause (settings automation_paused, actions.automation.set)
 holds every runner; it is what a failure that is not about one project sets (the sampler, the usage
 reading, the DB, a runner itself). A project pause (table project_pauses, actions.automation.
@@ -69,6 +73,19 @@ def _stderr_log(line: str) -> None:
 def _notify(subject: str, body: str) -> Any:
     from notify import notify
     return notify(subject, body)
+
+
+def _fenced_elsewhere() -> bool:
+    """A maintenance fence of the database stands that this process does not hold, and it is not stale (store.
+    fence_stale: past the bound the owner is alerted, so a failure alerts again). A failure meanwhile is the
+    fence's own effect (a write was refused): the pause write would fail on it and the alert would only be noise.
+    The holder (the rollback's own error path) is not 'elsewhere'. A fence file that can't be read counts as none."""
+    try:
+        import store
+        f = store.fence_blocks()
+        return f is not None and not store.fence_stale(f)
+    except Exception:   # noqa: BLE001 - never raises; a failure that can't tell goes the normal way (alert + pause)
+        return False
 
 
 def resume_cmd(project: Optional[str] = None) -> str:
@@ -157,7 +174,8 @@ def fail(component: str, subject: str, detail: str = "", *, log: Optional[LogFn]
     (the project it manages): pause only that project (D-244); without either, or if it has no
     project, the install-wide pause. Never raises.
     -> {"paused": the pause is set, "alerted": an alert went out, "already": it was already
-    paused for this subject, "project": the paused project's name (None = install-wide)}."""
+    paused for this subject, "project": the paused project's name (None = install-wide); "fenced": True instead
+    of the rest when only logged because of a maintenance fence}."""
     log = log or _stderr_log
     alert = alert or _notify
     detail = (detail or "").strip()
@@ -166,6 +184,14 @@ def fail(component: str, subject: str, detail: str = "", *, log: Optional[LogFn]
         log(f"ERROR: {component}: {subject}" + (f": {detail[:500]}" if detail else ""))
     except Exception:   # noqa: BLE001
         pass
+    if _fenced_elsewhere():
+        try:
+            log(f"{component}: the database is in maintenance (a rollback holds the fence): no alert and no pause "
+                "for this failure; the services start again when it ends")
+        except Exception:   # noqa: BLE001
+            pass
+        out["fenced"] = True
+        return out
     _note_report(component, subject)
     pid: Optional[int] = None
     name: Optional[str] = None
