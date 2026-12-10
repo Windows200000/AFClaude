@@ -1191,7 +1191,8 @@ class View(DB):
         self.assertEqual([m["text"] for m in v["messages"]], ["q2"])         # on its way: the box; answered ones are cards
         self.assertEqual([(t["id"], t["collapsed"]) for t in v["threads"]], [(old["id"], True), (a["id"], False)])
         self.assertEqual(v["reset_hours"], 5.0)
-        self.assertEqual(inbox.view(self.conn, now + timedelta(hours=6))["messages"], [])   # box empty again
+        self.assertEqual([m["text"] for m in inbox.view(self.conn, now + timedelta(hours=6))["messages"]],
+                         ["q2"])                                              # still waiting for its reply (D-378): in view
         self.assertEqual([t["collapsed"] for t in inbox.view(self.conn, now + timedelta(hours=6))["threads"]], [True] * 2)
         testenv.set_setting("ui_chat_reset_hours", 24)
         v = inbox.view(self.conn, now)
@@ -1244,7 +1245,7 @@ class View(DB):
     def test_a_follow_up_to_a_waiting_message_makes_it_a_card(self):
         """D-377: the owner adds to a message that has no reply yet; the message and its follow-up are one card (the
         message is not also a loose one), both waiting (yellow), no Dismiss until it was answered; a reply to the
-        follow-up alone keeps the card; the first message answered later makes it dismissable."""
+        follow-up answers the thread, first message included (D-377)."""
         now = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
         m, other = self.post("noted one"), self.post("other noted")
         for x in (m, other):
@@ -1261,13 +1262,55 @@ class View(DB):
         with self.assertRaises(store.InvalidTransition):                       # nothing to dismiss before a reply
             actions.perform(self.conn, "inbox.dismiss", {"message_id": m["id"]}, actor="owner", via="dashboard")
         self.run_("inbox.reply", message_id=f["id"], answer="Got the second.")
+        # D-377: the reply on the follow-up answers the thread: the first message no longer waits, the card is dismissable
         (t,) = inbox.view(self.conn, now)["threads"]
-        self.assertEqual([(r["id"], r["waiting"]) for r in t["rows"]], [(m["id"], True), (f["id"], False)])
-        self.run_("inbox.reply", message_id=m["id"], answer="And the first.")
-        (t,) = inbox.view(self.conn, now)["threads"]
-        self.assertEqual((t["waiting"], t["answered"]), (False, True))
+        self.assertEqual([(r["id"], r["waiting"], r["state"]) for r in t["rows"]],
+                         [(m["id"], False, "answered"), (f["id"], False, "answered")])
+        self.assertEqual((t["waiting"], t["answered"], t["needs_input"]), (False, True, False))
         actions.perform(self.conn, "inbox.dismiss", {"message_id": m["id"]}, actor="owner", via="dashboard")
         self.assertEqual(inbox.view(self.conn, now)["threads"], [])
+
+    def test_a_reply_on_the_follow_up_alone_answers_the_thread(self):
+        """D-377: the task-manager answers the follow-up it was sent, not the first message: that reply answers the
+        earlier messages too (no yellow, Dismiss, a later follow-up's header follows a reply), a dismissed thread is
+        a past item and comes back with a follow-up; a follow-up posted after the reply is still waiting."""
+        now = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
+        m = self.post("delivered one")
+        self.at(m, now - timedelta(minutes=30), verdict="now", status="delivered", delivered_at=now - timedelta(minutes=30))
+        f = actions.perform(self.conn, "inbox.post", {"text": "plus this", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.assertIn("not answered yet", inbox.question_about(self.conn, f))
+        self.run_("inbox.reply", message_id=f["id"], answer="Both noted.")
+        self.assertEqual(store.inbox_thread_answered(self.conn, m["id"]), True)
+        time.sleep(0.01)
+        g = actions.perform(self.conn, "inbox.post", {"text": "and then", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.assertIn("follow-up to your reply", inbox.question_about(self.conn, g))
+        (t,) = inbox.view(self.conn)["threads"]
+        self.assertEqual([(r["id"], r["waiting"]) for r in t["rows"]], [(m["id"], False), (f["id"], False), (g["id"], True)])
+        self.run_("inbox.reply", message_id=g["id"], answer="Done.")
+        actions.perform(self.conn, "inbox.dismiss", {"message_id": m["id"]}, actor="owner", via="dashboard")
+        self.assertEqual(inbox.view(self.conn)["threads"], [])
+        self.assertEqual([[x["id"] for x in th] for th in store.inbox_past_threads(self.conn)], [[m["id"], f["id"], g["id"]]])
+        time.sleep(0.01)
+        h = actions.perform(self.conn, "inbox.post", {"text": "once more", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.assertEqual([[x["id"] for x in th] for th in store.inbox_threads(self.conn)], [[m["id"], f["id"], g["id"], h["id"]]])
+        self.assertEqual(store.inbox_past_threads(self.conn), [])
+
+    def test_a_needs_input_reply_on_the_follow_up_alone_goes_to_needs_input(self):
+        """D-377: same for "Needs your input": the card is there with Dismiss available (answered)."""
+        m = self.post("first")
+        f = actions.perform(self.conn, "inbox.post", {"text": "second", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.run_("inbox.reply", message_id=f["id"], answer="Which one?", needs_input=True)
+        (t,) = inbox.view(self.conn)["threads"]
+        self.assertEqual((t["needs_input"], t["answered"], t["waiting"]), (True, True, False))
+
+    def test_a_delivered_message_without_a_reply_stays_in_view(self):
+        """D-378: a delivered message still waits for its reply: yellow, in view however long ago, not only
+        within ui_chat_reset_hours; an answered one older than that goes (it is a card)."""
+        now = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
+        d = self.post("delivered long ago")
+        self.at(d, now - timedelta(hours=30), verdict="now", status="delivered", delivered_at=now - timedelta(hours=30))
+        v = inbox.view(self.conn, now)
+        self.assertEqual([(x["id"], x["state"], x["waiting"]) for x in v["messages"]], [(d["id"], "delivered", True)])
 
     def test_an_answer_makes_it_a_card_that_collapses_after_the_reset(self):
         """D-324 (D-246/D-178): a passed-on message's answer turns it into a thread card in the message area; it
