@@ -10,7 +10,8 @@ nothing new is published and the request has passed nginx's X-AFClaude-Key check
                                          decisions, newest first (inbox.past, D-365)
   POST /afclaude/api/inbox               {"text": "...", "parent"?: id} -> 201, the new message (pending); the
                                          worker triages it (and delivers a "now" one) right away; `parent`: a
-                                         message of an answered thread, the text is a follow-up in it (D-324)
+                                         message of a thread (answered, or still waiting for its reply, D-377), the
+                                         text is a follow-up in it (D-324); a failed message is refused (409)
   POST /afclaude/api/inbox/<id>/retry    a failed message again -> 200
   POST /afclaude/api/inbox/<id>/dismiss  an answered thread (its first message's id) leaves the dashboard (D-304) -> 200
   POST /afclaude/api/inbox/notice/<id>/dismiss   a notice leaves the questions section (D-306) -> 200
