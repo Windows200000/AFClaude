@@ -77,7 +77,8 @@ def _notify(subject: str, body: str) -> Any:
 
 def _fenced_elsewhere() -> bool:
     """A maintenance fence of the database stands that this process does not hold, and it is not stale (store.
-    fence_stale: past the bound the owner is alerted, so a failure alerts again). A failure meanwhile is the
+    fence_stale: past the bound the owner is alerted, so a failure alerts again; a move fence never goes stale, so
+    a moved-away install only logs its failures, D-379). A failure meanwhile is the
     fence's own effect (a write was refused): the pause write would fail on it and the alert would only be noise.
     The holder (the rollback's own error path) is not 'elsewhere'. A fence file that can't be read counts as none."""
     try:
@@ -186,8 +187,8 @@ def fail(component: str, subject: str, detail: str = "", *, log: Optional[LogFn]
         pass
     if _fenced_elsewhere():
         try:
-            log(f"{component}: the database is in maintenance (a rollback holds the fence): no alert and no pause "
-                "for this failure; the services start again when it ends")
+            log(f"{component}: the database is in maintenance (a rollback is swapping it) or this install moved to "
+                "another server (fence): no alert and no pause for this failure")
         except Exception:   # noqa: BLE001
             pass
         out["fenced"] = True

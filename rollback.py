@@ -489,10 +489,15 @@ def maintenance_status(db: Optional[str] = None) -> dict[str, Any]:
 
 
 def maintenance_end(db: Optional[str] = None, force: bool = False) -> dict[str, Any]:
-    """End a fence by hand (a killed rollback left it). One in phase `swapping` needs `force`: the swap may be half done."""
+    """End a fence by hand (a killed rollback left it). One in phase `swapping` needs `force`: the swap may be half done.
+    A move fence is refused: `backup.py unfence` (move.py) is its only way back."""
     f = store.fence_read(db)
     if f is None:
         raise RollbackError("there is no maintenance fence")
+    if store.fence_kind(f) == "move":
+        raise RollbackError("this is a move fence (this install moved to another server, or a move was killed): it is "
+                            "not ended like a rollback's. Use `python3 backup.py unfence --new-server-not-running` "
+                            "(only when the new server never ran: two installs must not run on one Claude login)")
     if f.get("phase") == "swapping" and not force:
         raise RollbackError("the fence is in phase `swapping`: a rollback was killed in its swap. Look at the data "
                             "directory first (the live database is copied to <db>.before-<utc>), then end it with "

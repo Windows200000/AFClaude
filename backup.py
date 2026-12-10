@@ -55,6 +55,9 @@ clear_problem with its own source and kind).
     python3 backup.py restore BUNDLE --into DIR [--at MOMENT]   # DIR/afclaude.db; DIR must not hold a database
     python3 backup.py rollback --at MOMENT [--dry-run] # the live database back to a moment (rollback.py, B5)
     python3 backup.py maintenance status|end           # the write fence a rollback holds (rollback.py)
+    python3 backup.py create --move --out DIR --undo-history take|leave [--dry-run] [--force]
+                       [--live-sessions-saved | --no-session-check]   # move this install: fence + move bundle (move.py, B6)
+    python3 backup.py unfence --new-server-not-running   # undo an aborted move (move.py)
     python3 backup.py stamp [--db PATH]                # one-off: give an old database its install_id
     python3 backup.py run [--manual]                   # one scheduled-style backup now (--manual: tier manual, no prune)
     python3 backup.py prune [--keep N]                 # delete the recorded bundles past retention (never the floor)
@@ -280,6 +283,22 @@ def _kept_lineages(directory: str, newest_allowed_age: timedelta) -> list[str]:
     return out
 
 
+def _masterkey() -> Any:
+    """The masterkey module. It needs `cryptography`, which the host's bare python3 lacks: a bundle that carries the
+    key (every format-2 bundle of a database with a master_key_check) can then not be made, verified or restored there,
+    and the answer is one clear error line instead of a traceback."""
+    try:
+        import masterkey
+    except ModuleNotFoundError as e:
+        if (e.name or "").split(".")[0] != "cryptography":
+            raise
+        raise BackupError("this bundle carries the master key and handling it needs the `cryptography` package, which "
+                          "this python does not have: run the command in the AFClaude container (a one-off container "
+                          "of the image: `docker compose run --rm --entrypoint python3 <service> backup.py ...`) or "
+                          "with the repo's venv (`.venv/bin/python backup.py ...`)") from e
+    return masterkey
+
+
 def _master_key_text(db_dir: str, check: str | None) -> tuple[str, bytes] | None:
     """The key to carry: None when the DB has no master_key_check, else (key id, the key file's text) from
     masterkey.find_key (the env value or <data dir>/master.key); a missing key, or one that does not match the check,
@@ -287,7 +306,7 @@ def _master_key_text(db_dir: str, check: str | None) -> tuple[str, bytes] | None
     which the host's python may lack, and a database without a key does not need it."""
     if check is None:
         return None
-    import masterkey
+    masterkey = _masterkey()
     try:
         key = masterkey.find_key(db_dir, check)
     except masterkey.MasterKeyError as e:
@@ -406,9 +425,10 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
                 with open(path, "rb") as src:
                     tar.addfile(_tarinfo(name, os.path.getsize(path), os.path.getmtime(path)), src)
         verify(partial)
+        digest, size = _sha256(partial), os.path.getsize(partial)    # the same bytes: the rename is the last step that can fail
         os.rename(partial, final)
         partial = None
-        return {"path": final, "sha256": _sha256(final), "size": os.path.getsize(final), "manifest": manifest}
+        return {"path": final, "sha256": digest, "size": size, "manifest": manifest}
     finally:
         shutil.rmtree(work, ignore_errors=True)
         if partial is not None and os.path.exists(partial):
@@ -505,7 +525,7 @@ def _check_manifest(m: Any) -> dict[str, Any]:
 def _check_key(manifest: dict[str, Any], text: bytes, db_check: str | None) -> None:
     """The key member against its manifest entry and the database's master_key_check (D-235: a bundle whose key could
     not open its own database is damaged or forged)."""
-    import masterkey
+    masterkey = _masterkey()
     try:
         key = masterkey._decode_key(text.decode("ascii"), KEY_MEMBER)
     except (masterkey.MasterKeyError, UnicodeDecodeError) as e:
@@ -524,7 +544,7 @@ def _check_restore_key(into: str, check: str, bundle_key: bool) -> None:
     $AFCLAUDE_MASTER_KEY or into/master.key) must exist and match the database's master_key_check, else every service
     would refuse to start on it (D-235, D-161). A bundle without the key (format 1, made before the key travelled) needs
     the install's master.key put in place first."""
-    import masterkey
+    masterkey = _masterkey()
     hint = ("" if bundle_key else
             f"; this bundle carries no key (it predates format 2): put the install's {KEY_FILE} (mode 600) into {into} "
             f"or set ${masterkey.ENV}, then restore again")
@@ -1076,6 +1096,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args and args[0] in ("rollback", "maintenance"):
         import rollback
         return rollback.main(args)
+    if args and (args[0] == "unfence" or (args[0] == "create" and "--move" in args)):
+        import move
+        return move.main(args)
     ap = argparse.ArgumentParser(description="The DB backup bundle and its restore (design §11; phase 5c B1). "
                                              "Also wal-status / wal-run / wal-check: the WAL archive (wal_archive.py).")
     sub = ap.add_subparsers(dest="cmd", required=True)

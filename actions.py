@@ -662,6 +662,18 @@ def _matrix_decides(conn: sqlite3.Connection) -> bool:
     return roles_mode(conn, report=False) == "on"
 
 
+def require_allowed(conn: sqlite3.Connection, name: str, params: Mapping[str, Any], actor: str) -> None:
+    """Refuse (RoleRefusal) before anything changes when, with `roles_enforce=on`, the permission matrix would refuse
+    `actor` the action `name`: for a caller that changes something else first (move.py's fence) and must not be
+    refused afterwards. Reads only; it does not run the action and writes no refusal row (the caller's refusal is
+    its own error). In shadow the matrix does not decide yet, as in perform."""
+    if name not in ACTIONS:
+        raise ValueError(f"unknown action {name!r}")
+    verdict = permissions.check(conn, name, dict(params), actor, None)
+    if verdict.outcome != "allowed" and roles_mode(conn, report=False) == "on":
+        raise RoleRefusal(f"{name} refused for {actor}: {verdict.reason}", verdict)
+
+
 REFUSAL_ALERT_EVERY = timedelta(hours=1)       # one refusal alert per actor kind, action and project in this time
 REFUSAL_AUDIT_ONLY = ("user", "machine", "host")      # a person's refusal: the audit row, no alert to the owner
 _TARGET_KEYS = ("task_id", "decision", "proposal_id", "message_id", "rule_id", "request_id", "notice_id", "user_id",
@@ -1971,6 +1983,52 @@ def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any) -> Result:
     out = {"install_id": iid, "install_epoch": epoch, "restored_from": src, "paused": paused, "reason": reason}
     return Result(out, iid, {"install_epoch": old_epoch, "restored_from": old_from},
                   {"install_epoch": epoch, "restored_from": src, "paused": paused})
+
+
+MOVED_META = ("moved_at", "moved_bundle", "moved_bundle_sha256", "moved_undo_history")
+MOVE_UNDO_HISTORY = ("take", "leave")
+
+
+@action("install.moved", "install", owner_only=True)
+def install_moved(conn: sqlite3.Connection, ctx: Ctx, bundle: Any, sha256: Any, undo_history: Any,
+                  sessions_confirmed: Any = None, session_check: Any = "checked") -> Result:
+    """Record on the OLD database that this install moved to another server (move.py, phase 5c B6, D-379): meta.moved_at,
+    moved_bundle (the file name), moved_bundle_sha256 and moved_undo_history. Written by the move itself, as the holder
+    of its fence, after the bundle exists; the bundle does not hold it. The audit params name the live sessions the
+    user confirmed saved (`sessions_confirmed`) or the skipped check (`session_check` "skipped"). -> {moved_at, bundle}."""
+    if not isinstance(bundle, str) or not bundle or "/" in bundle or len(bundle) > 300:
+        raise ValueError("bundle must be the bundle's file name")
+    if not isinstance(sha256, str) or not re.match(r"^[0-9a-f]{64}$", sha256):
+        raise ValueError("sha256 must be 64 hex digits")
+    if undo_history not in MOVE_UNDO_HISTORY:
+        raise ValueError(f"undo_history must be one of {'|'.join(MOVE_UNDO_HISTORY)}, got {undo_history!r}")
+    if session_check not in ("checked", "skipped"):
+        raise ValueError(f"session_check must be checked or skipped, got {session_check!r}")
+    if sessions_confirmed is not None and (not isinstance(sessions_confirmed, list)
+                                           or not all(isinstance(n, str) for n in sessions_confirmed)):
+        raise ValueError("sessions_confirmed must be a list of session names")
+    if store.get_meta(conn, "moved_at") is not None:
+        raise Conflict(f"this install already moved (meta.moved_at {store.get_meta(conn, 'moved_at')}): "
+                       "`python3 backup.py unfence --new-server-not-running` first")
+    at = store.now_iso()
+    after = {"moved_at": at, "moved_bundle": bundle, "moved_bundle_sha256": sha256, "moved_undo_history": undo_history}
+    for k, v in after.items():
+        store.set_meta(conn, k, v)
+    audited = dict(after, session_check=session_check, sessions_confirmed=sessions_confirmed)     # the audit row only
+    return Result({"moved_at": at, "bundle": bundle}, bundle, {k: None for k in audited}, audited)
+
+
+@action("install.unfenced", "install", owner_only=True)
+def install_unfenced(conn: sqlite3.Connection, ctx: Ctx) -> Result:
+    """The owner ended a move fence (`backup.py unfence --new-server-not-running`, move.py): the moved_* meta of
+    install.moved is cleared, the audit row keeps which bundle it was. Automation stays paused (the owner resumes after
+    checking). -> {bundle, moved_at}; nothing recorded as moved is a no-op."""
+    before = {k: store.get_meta(conn, k) for k in MOVED_META}
+    for k in MOVED_META:
+        conn.execute("DELETE FROM meta WHERE key=?", (k,))
+    out = {"bundle": before["moved_bundle"], "moved_at": before["moved_at"]}
+    return Result(out, before["moved_bundle"] or "", before, {k: None for k in MOVED_META},
+                  changed=any(v is not None for v in before.values()))
 
 
 # ---- scheduled backups (phase 5c B3, docs/phase5c_plan.md §3.1a, D-287): two actions with two grants. The

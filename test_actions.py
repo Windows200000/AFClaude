@@ -591,6 +591,7 @@ class Autonomous(Base):
                   # decision.confirm is not here: decision_autonomous refuses an autonomous session without an owner
                   # message naming the id (phase 4b Q2, owner_words.py), D-104/D-285
                   "install.stamp", "install.restored",                          # phase 5c: backup.py
+                  "install.moved", "install.unfenced",                          # phase 5c B6: move.py
                   "writers.set",                                                # K5 part 2b (D-344)
                   "grant.set", "grant.remove", "grant.sync_groups", "user.rename", "user.revoke",   # phase 5a A1
                   "machine.code", "machine.rename", "machine.revoke"}
@@ -1248,6 +1249,8 @@ class EveryAction(Base):
                                              "app_version": None, "schema_version": store.SCHEMA_VERSION,
                                              "bundle_sha256": "0" * 64, "kind": "backup"}}),
             ("install.stamp", {}),
+            ("install.moved", {"bundle": "afclaude-move-x.tar.gz", "sha256": "a" * 64, "undo_history": "leave"}),
+            ("install.unfenced", {}),
             ("writers.set", {"value": "host"}),     # a marked database (set below): the rollback changes it
             ("masterkey.check", {"value": "ab" * 32, "key_id": "abcdef012345"}),
             ("backup.record", {"file": bfile, "tier": "daily", "manifest": manifest, "sha256": "e" * 64, "size": 10,

@@ -118,7 +118,7 @@ def check_bind(host: str) -> None:
 
 def serve(host: str, port: int, public_url: str | None = None) -> int:
     if store.fence_startup_check("mcp", log=lambda m: print(m, flush=True)):     # B5: a rollback is swapping the database
-        return store.EXIT_FENCED
+        return store.fence_exit()
     try:
         service.start("mcp", mounted=service.in_container())
         check_bind(host)
@@ -130,12 +130,16 @@ def serve(host: str, port: int, public_url: str | None = None) -> int:
         return service.refuse("mcp", RuntimeError(f"{type(e).__name__}: {e}"))
     mcp_http.require_remote()
     print(f"afclaude mcp: serving on {host}:{port} (machine token and host name header required)", flush=True)
-    store.start_fence_watch("mcp", log=lambda m: print(m, flush=True))     # B5: exits (EXIT_FENCED) on a rollback's fence
+    store.start_fence_watch("mcp", log=lambda m: print(m, flush=True))     # B5: exits (EXIT_FENCED, a move fence: EXIT_MOVED) on a fence
     uvicorn.run(app, host=host, port=port, log_level="info", lifespan="on", server_header=False)
     return 0
 
 
 def health_cli(port: int) -> int:
+    moved = store.moved_note()      # a move fence: the entrypoint idles on it, unhealthy with its words
+    if moved:
+        print(f"unhealthy: {moved}")
+        return 1
     try:
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=HEALTH_TIMEOUT)
         c.request("GET", "/health")
