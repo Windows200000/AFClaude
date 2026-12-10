@@ -89,6 +89,13 @@ rc=0
 python3 "$D/store.py" migrate >>"$D/data/migrate.log" 2>&1 || rc=$?
 if [ "$rc" -eq 3 ]; then
   echo "afclaude: store migrate: no database yet (a first install), nothing to migrate" >&2
+elif [ "$rc" -eq 76 ]; then
+  # phase 5c B5: a rollback holds the maintenance fence (<db>.maintenance). Not a failure and no alert (a fence older
+  # than 30 min was alerted once by migrate itself): exit, so `restart: unless-stopped` starts the container again
+  # after its backoff, until the fence has ended. Nothing below (import-prompts, prompts migrate, ensure-key, the
+  # runner) runs against a database that is being swapped.
+  echo "afclaude: the database is in maintenance (a rollback, see data/migrate.log): exiting 76, the container restarts after the maintenance" >&2
+  exit 76
 elif [ "$rc" -ne 0 ]; then
   echo "afclaude: store migrate FAILED (exit $rc, see data/migrate.log; the owner was alerted): not starting the scheduler; idling, unhealthy, until the next container start" >&2
   exec sleep infinity

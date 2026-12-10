@@ -14,9 +14,14 @@ is Litestream's finest level (5 minutes; the newest archive file at or before th
 
 What a rollback does, in this order (everything that can fail runs BEFORE the fence; a failure up to the swap ends
 the fence and leaves the live database as it was):
+  0. no session-window start within START_GUARD (30 min, as tools/deploy.py) before or after now (`--force` skips
+     that one check): a runner cut during a start alerts and pauses (D-257);
   1. the moment is restored from the archive into a work file in the data directory and checked
      (integrity_check, same install_id, schema not newer than this code; an older one is migrated);
-     `--dry-run` stops here and prints what a rollback would do (nothing changed);
+     `--dry-run` stops here and prints what a rollback would do (nothing changed) and what is running now;
+  1b. the runner is DRAINED (runner.drain, as a deploy does, D-257): no new session run, and the rollback waits
+     (`--max-wait-drain`, default the drain's span) until none runs; a timeout is a RollbackError and nothing has
+     changed (D-234). Skipped when nothing holds the runner's lock (no runner: nothing to drain);
   2. automation is paused (automation.set) and the maintenance FENCE is taken (store.fence_acquire: the file
      <db>.maintenance): from then on every other process's write fails with kind `fence`, and the long-lived
      processes (runner, web, mcp service) exit (store.EXIT_FENCED) and are held off while it stands;
@@ -28,18 +33,30 @@ the fence and leaves the live database as it was):
      state is removed: Litestream treats a replaced database as "behind the replica" and would carry on from the
      old archive's position (an archive that restores wrongly, measured in B5), so the new database starts a NEW
      archive and the old one stays restorable from its kept directory;
-  5. on the new database: install.restored (install_epoch + 1, restored_from, paused: D-173), the runs still
-     marked running at that moment are ended as interrupted (the runner would otherwise rerun them) and the
-     runner's clean-exit mark is set (the rollback stopped it); then the fence ends and the locks are released.
-A rollback only rewinds the database: sessions that ran and commits that were pushed meanwhile stay.
+  5. on the new database: install.restored (install_epoch + 1, restored_from, ALWAYS paused: D-173, whatever
+     restore_starts_paused says: the rows are pending again that the install handled meanwhile), the runs still
+     marked running at that moment are ended as interrupted (the runner would otherwise rerun them), the
+     runner's clean-exit mark is set (the rollback stopped it) and its heartbeat is the swap time (the window
+     starts in between ran on the install before: they are not "missed"); then the fence ends and the locks are
+     released.
+A rollback only rewinds the database: sessions that ran and commits that were pushed meanwhile stay. Rows the
+install handled after the moment are pending again in it (inbox messages, at-jobs): `pending_again` in the dry run
+and the result counts them (run-now requests are not counted); whether they are marked handled from the
+`.before-<utc>` copy is the owner's call.
 
 A failure after the swap began keeps the fence (nothing may write to a half-swapped state), alerts, and names the
 copy to go back to. A killed rollback leaves the same: `maintenance status` shows its phase; `maintenance end` (after
 looking at it; `--force` for a swapping one) ends it by hand.
 
-Where it runs: NOT inside the runner's container (`docker exec`): the runner is that container's main process and
-exits on the fence, which would end the rollback with it (refused here). Run it from a one-off container of the same
-image on the same data volume, or on the host with the container stopped.
+Where it runs: NOT inside a service container (`docker exec` into the runner, web or mcp container: PID 1 is
+`tini -- afclaude-entrypoint <service>`): that service exits on the fence and the container with it, which would end
+the rollback with it (refused here). Run it from a one-off container of the same image on the same data volume
+(its own entrypoint, so PID 1 is the rollback). Litestream is the runner's child in every layout: once the runner's
+lock is free it is gone too (a runner run outside a container, in development, may leave one: stop it first).
+(The host route, with the container stopped, needs the Litestream binary on the host and, once meta.writers is
+`container`, `python3 store.py writers host` first.)
+A connection a long-lived process opened before the swap is refused after it (store.TimedConnection: the file's
+(device, inode) at open is compared at every write), so no write is lost into the replaced file.
 """
 from __future__ import annotations
 
@@ -63,6 +80,8 @@ import actions  # noqa: E402
 import backup  # noqa: E402
 import failstop  # noqa: E402
 import identity  # noqa: E402
+import runner  # noqa: E402
+import schedule  # noqa: E402
 import store  # noqa: E402
 import wal_archive  # noqa: E402
 
@@ -73,6 +92,8 @@ LOCK_WAIT_S = 120.0                     # how long the writers get to see the fe
 LOCK_POLL_S = 1.0
 FAIL_SUBJECT = "a rollback of the database failed"
 REASON_MAX = 200
+START_GUARD = timedelta(minutes=30)     # no rollback this close to a session-window start (= tools/deploy.START_GUARD)
+ENTRYPOINT = b"afclaude-entrypoint"     # PID 1's argument in every service container (docker/Dockerfile ENTRYPOINT)
 
 
 class RollbackError(backup.BackupError):
@@ -121,8 +142,9 @@ def pick_lineage(directory: str, at: datetime) -> tuple[str, datetime, datetime]
     raise RollbackError(f"no WAL archive covers {wal_archive._iso(at)}: " + ("; ".join(seen) or f"none in {directory}"))
 
 
-def beside_runner() -> bool:
-    """Is this process in the container whose main process is the runner (and not that process)?"""
+def inside_service() -> bool:
+    """Is this process in a service container (runner, web or mcp: PID 1 is `tini -- afclaude-entrypoint ...`) and
+    not that process? The service exits on the fence and ends the container, and this process with it."""
     if not store.in_container() or os.getpid() == 1:
         return False
     try:
@@ -130,7 +152,7 @@ def beside_runner() -> bool:
             argv = fh.read()
     except OSError:
         return False
-    return b"runner" in argv
+    return ENTRYPOINT in argv
 
 
 def _utc_tag(now: Optional[datetime] = None) -> str:
@@ -182,6 +204,28 @@ def _diff(live: dict[str, int], restored: dict[str, int]) -> dict[str, list[int]
             if live.get(t, 0) != restored.get(t, 0)}
 
 
+# rows the install handled after the moment that the restored database shows as pending again: they would be delivered
+# or run a second time (table, the id column)
+REPENDING = (("inbox_messages", "id"), ("scheduled_jobs", "id"))
+
+
+def repending(live_db: str, restored_db: str) -> dict[str, int]:
+    """Per table of REPENDING: how many rows are pending in the restored database but no longer pending in the
+    live one (handled since the moment). Run-now requests are not counted (no table of their own)."""
+    out: dict[str, int] = {}
+    r = sqlite3.connect(f"file:{restored_db}?mode=ro", uri=True)
+    lv = sqlite3.connect(f"file:{live_db}?mode=ro", uri=True)
+    try:
+        for table, col in REPENDING:
+            ids = [row[0] for row in r.execute(f"SELECT {col} FROM {table} WHERE status='pending'")]
+            live_pending = {row[0] for row in lv.execute(f"SELECT {col} FROM {table} WHERE status='pending'")}
+            out[table] = sum(1 for i in ids if i not in live_pending)
+    finally:
+        r.close()
+        lv.close()
+    return out
+
+
 def prepare(db: str, at: datetime, work: str) -> dict[str, Any]:
     """Step 1: restore the moment into work/afclaude.db and check it. -> the facts (lineage, window, row counts of
     both, the differences). RollbackError for anything wrong with it; the live database is not touched."""
@@ -213,9 +257,63 @@ def prepare(db: str, at: datetime, work: str) -> dict[str, Any]:
         counts = backup.row_counts(conn)
     finally:
         conn.close()
-    return {"at": wal_archive._iso(at), "archive": os.path.basename(archive), "archive_window":
+    again = repending(db, restored)
+    return {"at": wal_archive._iso(at), "archive": os.path.basename(archive), "pending_again": again, "archive_window":
             [wal_archive._iso(lo), wal_archive._iso(hi)], "install_id": iid, "schema_version": int(raw), "live_epoch": live["install_epoch"],
             "row_counts_live_vs_restored": _diff(live["row_counts"], counts)}
+
+
+def window_start_near(now: Optional[datetime] = None, cfg: Optional[schedule.Config] = None) -> Optional[datetime]:
+    """The first session-window start within START_GUARD before or after `now` (a runner cut during a start alerts and
+    pauses, D-257; tools/deploy.py refuses the same way), None when none is that close."""
+    t = (now or store._utcnow()).astimezone(timezone.utc)
+    c = cfg if cfg is not None else schedule.load()
+    close = [st for st, _ in schedule.session_slots(t - START_GUARD, t + START_GUARD, c)]
+    return close[0] if close else None
+
+
+def runner_alive(directory: str) -> bool:
+    """Does a process hold the runner's single-instance lock (run/runner.lock)? Taken and let go at once."""
+    path = os.path.join(directory, RUNNER_LOCK)
+    if not os.path.exists(path):
+        return False
+    fd = os.open(path, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def session_runs(db: str) -> list[str]:
+    """The runs a drain waits for (a session job's, an at-job that can't be interrupted), one line each."""
+    conn = store.connect(db)
+    try:
+        return [f"run {r['id']} {r['job']} {r['key'] or ''}".strip() for r in store.running_runs(conn)
+                if runner._held_by_drain(conn, r)]
+    finally:
+        conn.close()
+
+
+def drain_runner(db: str, directory: str, max_wait: Optional[timedelta] = None,
+                 out: Callable[[str], object] = lambda m: print(m, file=sys.stderr)) -> bool:
+    """Before the fence (D-257, as tools/deploy.py does): hold new session runs and wait until none runs, bounded
+    (`max_wait`, default runner.drain_span). Nothing holds the runner's lock: nothing to drain (False). A run that
+    is still there at the end is a RollbackError (D-234: no cut-off, nothing changed; the drain is lifted)."""
+    if not runner_alive(directory):
+        out("no runner holds run/runner.lock: nothing to drain")
+        return False
+    conn = store.connect(db)
+    try:
+        if runner.drain(conn, max_wait, out=out) != 0:
+            runner.undrain(conn)
+            raise RollbackError("session runs were still running when the drain's wait ran out: not cut off; nothing "
+                                "was changed (the drain is lifted). Try again later or with a longer --max-wait-drain")
+    finally:
+        conn.close()
+    return True
 
 
 def _pause(db: str, reason: str, actor: str) -> None:
@@ -227,23 +325,31 @@ def _pause(db: str, reason: str, actor: str) -> None:
 
 
 def rollback(at: datetime, db: Optional[str] = None, dry_run: bool = False, wait: float = LOCK_WAIT_S,
-             actor: Optional[str] = None) -> dict[str, Any]:
-    """Roll the database `db` (default store.DB_PATH) back to `at` (aware UTC); see the module doc.
-    -> {at, archive, ..., before, install_epoch, paused, reason}; with dry_run the facts only (nothing changed)."""
+             actor: Optional[str] = None, max_wait_drain: Optional[timedelta] = None, force: bool = False,
+             cfg: Optional[schedule.Config] = None) -> dict[str, Any]:
+    """Roll the database `db` (default store.DB_PATH) back to `at` (aware UTC); see the module doc. `force` skips
+    the session-window-start guard only. -> {at, archive, ..., before, install_epoch, paused, reason}; with
+    dry_run the facts only (nothing changed), including what runs now and where the next window start is."""
     db = os.path.abspath(db or store.DB_PATH)
     directory = data_dir(db)
-    if beside_runner():
-        raise RollbackError("this is the runner's own container: the runner exits on the maintenance fence and would end "
-                            "the rollback with it. Run it from a one-off container of the same image on the same data "
-                            "volume (or on the host with the container stopped)")
+    if inside_service():
+        raise RollbackError("this is a service container (runner, web or mcp): the service exits on the maintenance "
+                            "fence, the container with it, and the rollback with that. Run it from a one-off container "
+                            "of the same image on the same data volume (or on the host with the container stopped, see the module doc)")
     if not os.path.isfile(db):
         raise RollbackError(f"no database at {db}")
+    near = window_start_near(cfg=cfg)
+    if near is not None and not force and not dry_run:
+        raise RollbackError(f"a session-window start is at {wal_archive._iso(near)}, within {START_GUARD} of now: a "
+                            "runner cut during a start alerts and pauses (D-257). Try again outside it, or --force")
     actor = actor or identity.cli_actor(db)
     work = tempfile.mkdtemp(prefix=".rollback-", dir=directory)
     try:
         facts = prepare(db, at, work)
         if dry_run:
-            return dict(facts, dry_run=True)
+            return dict(facts, dry_run=True, runner_running=runner_alive(directory), session_runs=session_runs(db),
+                        window_start_near=wal_archive._iso(near) if near is not None else None)
+        drain_runner(db, directory, max_wait_drain)
         return _maintenance(db, directory, work, facts, wait, actor)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -315,7 +421,11 @@ def _restored(db: str, facts: dict[str, Any], actor: str) -> dict[str, Any]:
         for r in store.running_runs(conn):
             actions.run_end(conn, int(r["id"]), "interrupted", actor=str(r["actor"]), via="runner",
                             error=f"ended by a rollback to {facts['at']}: its process belongs to the install before it")
-        actions.runner_state_put(conn, {"clean_exit": True, "exited_at": store.now_iso()}, actor=actor, via="cli")
+        now = store.now_iso()
+        actions.runner_state_put(conn, {"clean_exit": True, "exited_at": now}, actor=actor, via="cli")
+        # the restored heartbeat is the moment's: the first boot would take every window start since then as missed
+        # (alert + pause, D-257) although they ran on the install before the rollback
+        actions.runner_job_set(conn, actions.RUNNER_ROW, actor=actor, via="cli", heartbeat_at=now)
         return res
     finally:
         conn.close()
@@ -365,6 +475,9 @@ def main(argv: list[str]) -> int:
     r.add_argument("--dry-run", action="store_true", help="restore and check it, print what would change, change nothing")
     r.add_argument("--db", default=None)
     r.add_argument("--wait", type=float, default=LOCK_WAIT_S, help="seconds the running services get to stop")
+    r.add_argument("--max-wait-drain", type=float, default=None, metavar="MIN",
+                   help="minutes to wait for running session runs to end (default: the drain's own span)")
+    r.add_argument("--force", action="store_true", help="skip the check for a session-window start within 30 minutes")
     m = sub.add_parser("maintenance", help="the maintenance fence")
     m.add_argument("op", choices=["status", "end"])
     m.add_argument("--force", action="store_true")
@@ -372,7 +485,9 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     try:
         if a.cmd == "rollback":
-            out: Any = rollback(parse_at(a.at), a.db, a.dry_run, a.wait)
+            out: Any = rollback(parse_at(a.at), a.db, a.dry_run, a.wait,
+                                max_wait_drain=timedelta(minutes=a.max_wait_drain) if a.max_wait_drain is not None else None,
+                                force=a.force)
         elif a.op == "status":
             out = maintenance_status(a.db)
         else:

@@ -1942,8 +1942,8 @@ def writers_set(conn: sqlite3.Connection, ctx: Ctx, value: Any) -> Result:
 def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any) -> Result:
     """Mark this (just restored) database as a restore of `source` (backup.py restore, design
     §11.3): install_epoch + 1, meta.restored_from / restored_at, and, when restore_starts_paused
-    is on (D-173, read from this database), automation paused with the reason "restored from a
-    backup of <time>: check and resume" (a pause the backup already carried is kept in the reason).
+    is on (D-173, read from this database), or the source is a rollback (always), automation paused with the
+    reason "restored from a backup of <time>: check and resume" (a pause the backup already carried is kept).
     -> {install_id, install_epoch, restored_from, paused, reason}."""
     src = _restore_source(source)
     iid = store.get_meta(conn, "install_id")
@@ -1957,7 +1957,7 @@ def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any) -> Result:
     store.set_meta(conn, "restored_at", store.now_iso())
     paused = _bool(get_setting(conn, "automation_paused"))
     reason: str | None = get_setting(conn, "automation_paused_reason") or None
-    if _bool(get_setting(conn, "restore_starts_paused")):
+    if src["kind"] == "rollback" or _bool(get_setting(conn, "restore_starts_paused")):   # a rollback always: D-173
         why = (f"rolled back to {src['created_at']}: check and resume (D-173)" if src["kind"] == "rollback"
                else f"restored from a backup of {src['created_at']}: check and resume (D-173)")
         if paused and reason:

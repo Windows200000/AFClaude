@@ -1357,13 +1357,30 @@ class TimedConnection(sqlite3.Connection):
     _enforce_writers: bool = False   # opened by connect(): the mark is re-read at every write (check_writable)
     _fence_db: str | None = None     # opened by connect(): the database whose maintenance fence every write checks (B5)
     _init_pending: bool = False      # opened during a maintenance fence: no schema init yet (check_writable runs it)
+    _file_id: tuple[int, int] | None = None   # (st_dev, st_ino) of the database file when this connection opened (B5)
 
     def _fence_guard(self, sql: Any) -> None:
         """A write statement outside a transaction (the implicit BEGIN of a raw INSERT/UPDATE/DELETE) while the
-        maintenance fence stands is refused before it runs (FenceActive); transaction() checks its own."""
+        maintenance fence stands, or after a rollback replaced the file, is refused before it runs (FenceActive);
+        transaction() checks its own."""
         if (self._fence_db is not None and isinstance(sql, str) and not self.in_transaction
                 and sql.lstrip()[:7].upper().startswith(_FENCE_SQL)):
             fence_check(self._fence_db)
+            self._check_same_file()
+
+    def _check_same_file(self) -> None:
+        """FenceActive when the database file is no longer the one this connection opened: a rollback swapped it
+        (the connection would commit into the replaced inode and the write would be lost without an error)."""
+        if self._fence_db is None or self._file_id is None:
+            return
+        try:
+            st = os.stat(self._fence_db)
+            now_id: tuple[int, int] | None = (st.st_dev, st.st_ino)
+        except FileNotFoundError:
+            now_id = None
+        if now_id != self._file_id:
+            raise FenceActive(f"the database {self._fence_db} was replaced by a rollback (or removed) since this "
+                              "connection opened: reconnect (nothing was written)")
 
     def _refusal(self, e: sqlite3.DatabaseError) -> "WriterRefused | None":
         """The clear error to raise in place of `e`, a statement the foreign-writer authorizer denied."""
@@ -1504,6 +1521,9 @@ def _connect(path: str | None, create: bool, enforce_writers: bool) -> sqlite3.C
             conn._fence_db = os.path.abspath(db)
         try:
             conn.execute("PRAGMA journal_mode=WAL")
+            if isinstance(conn, TimedConnection):
+                st = os.stat(db)
+                conn._file_id = (st.st_dev, st.st_ino)
             # phase 5c B4 (D-175): Litestream owns the checkpoints (it copies a WAL frame before one can drop
             # it); the runner's wal_check job bounds the WAL when it is down (backup.wal_check)
             conn.execute("PRAGMA wal_autocheckpoint=0")
@@ -1686,6 +1706,9 @@ def foreign_writer(conn: sqlite3.Connection) -> bool:
 FENCE_SUFFIX = ".maintenance"
 EXIT_FENCED = 76                 # a long-lived process that ended because the maintenance fence stands (no alert, no pause)
 FENCE_POLL_S = 2.0               # how often a running process looks for the fence
+FENCE_STALE_S = 30 * 60          # a fence older than this is alerted once (a killed rollback left it) and no longer
+                                 # swallows failstop alerts
+FENCE_ALERT_SCOPE = "fence"      # the fallback file's alert scope of a stale fence (closed when the fence ends)
 _FENCE_SQL = ("INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER")   # the first word of a write
 _FENCE_HELD: dict[str, str] = {}  # fence file -> the token this process holds (the one writer let through)
 
@@ -1783,15 +1806,63 @@ def fence_release(db: str | None, token: str | None = None) -> dict[str, Any]:
         raise FenceActive("the fence belongs to another process now: not ended")
     os.unlink(path)
     _FENCE_HELD.pop(path, None)
+    _fence_alert_closed(db)
     return f
 
 
+def fence_age_s(f: Mapping[str, Any], db: str | None = None) -> float | None:
+    """Seconds since the fence was taken (its `since`; an unreadable fence file: the file's age), None when unknown."""
+    try:
+        since = parse_iso(str(f["since"])) if f.get("since") else None
+        t = since.timestamp() if since is not None else os.stat(fence_file(db)).st_mtime
+    except (ValueError, OSError):
+        return None
+    return _utcnow().timestamp() - t
+
+
+def fence_stale(f: Mapping[str, Any], db: str | None = None) -> bool:
+    """Has this fence stood longer than FENCE_STALE_S (a rollback would be done by then: it was killed). A fence
+    whose age can't be told counts as stale (the safe side: the owner is told)."""
+    age = fence_age_s(f, db)
+    return age is None or age > FENCE_STALE_S
+
+
+def _fence_alert_closed(db: str | None) -> None:
+    """The fence ended: close the stale-fence alert episode in the fallback file, say so (a push) when one was open."""
+    fb = fallback_path(db)
+    opened = _open_alert(fallback_events(fb), FENCE_ALERT_SCOPE)
+    if opened is not None:
+        _append_record(fb, "RECOVERED (fence): the maintenance fence ended",
+                       {"event": "recovered", "time": now_iso(), "who": "fence", "scope": FENCE_ALERT_SCOPE})
+        _notify("AFClaude: the database maintenance ended",
+                f"The maintenance fence (alerted at {opened.get('time')}) is gone: the services start again.")
+
+
+def fence_alert_if_stale(f: Mapping[str, Any], db: str | None = None) -> str | None:
+    """A fence older than FENCE_STALE_S is alerted once (D-234, D-257): the fallback file + a push, which work
+    without the database. -> what happened, None when the fence is not stale."""
+    if not fence_stale(f, db):
+        return None
+    age = fence_age_s(f, db)
+    return _alert(fallback_path(db), "AFClaude: the database has been in maintenance for too long",
+                  f"The maintenance fence of {os.path.abspath(db or DB_PATH)} was taken at {f.get('since') or '?'} "
+                  f"({f.get('reason') or 'no reason given'}; phase {f.get('phase') or '?'}; "
+                  f"{'age unknown' if age is None else f'{age / 60:.0f} min ago'}) and still stands: every AFClaude "
+                  "service exits at its start until it ends. A rollback that was killed leaves it. Look with "
+                  "`python3 backup.py maintenance status`, then end it with `maintenance end`.",
+                  "fence", FENCE_ALERT_SCOPE)
+
+
 def fence_startup_check(component: str, db: str | None = None, log: Callable[[str], object] = print) -> bool:
-    """A long-lived process's first step: True when the fence stands (it logs why and the caller exits EXIT_FENCED)."""
+    """A long-lived process's first step: True when the fence stands (it logs why and the caller exits EXIT_FENCED).
+    A stale fence is alerted once as well (fence_alert_if_stale)."""
     f = fence_blocks(db)
     if f is None:
         return False
     log(f"{component}: {fence_message(f)}; exiting ({EXIT_FENCED}) until it ends")
+    told = fence_alert_if_stale(f, db)
+    if told:
+        log(f"{component}: the fence is older than {FENCE_STALE_S // 60} min: {told}")
     return True
 
 
@@ -1940,6 +2011,7 @@ def check_writable(conn: sqlite3.Connection, tables: Iterable[str] = ()) -> None
     if isinstance(conn, TimedConnection):
         if conn._fence_db is not None:
             fence_check(conn._fence_db)
+            conn._check_same_file()
             if conn._init_pending:
                 conn._init_pending = False
                 init(conn)
@@ -6543,6 +6615,9 @@ def main(argv: list[str] | None = None) -> int:
     except NotFound as e:       # no database yet (a first install): nothing to migrate, not a failure
         print(f"error: {e.args[0] if e.args else e}", file=sys.stderr)
         return MIGRATE_NO_DB
+    except FenceActive:         # a rollback is swapping the database: no failure, no alert (a stale fence alerts once)
+        fence_startup_check("migrate", db, log=lambda m: print(m, file=sys.stderr))
+        return EXIT_FENCED
     except Exception as e:   # noqa: BLE001 - any failure: told to the owner, the exit status says it (D-235)
         print(f"error: {type(e).__name__}: {e.args[0] if e.args else e}", file=sys.stderr)
         alert_once(fallback_path(db), "AFClaude: the database migration failed",

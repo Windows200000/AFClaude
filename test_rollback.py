@@ -12,6 +12,7 @@ a second rollback to a moment of the old one), a writer in another process refus
 failure paths. No test signals a process but the Litestream child it started."""
 import testenv  # noqa: F401  (first: a temp DB, no live settings)
 
+import fcntl
 import io
 import json
 import os
@@ -24,13 +25,15 @@ import tarfile
 import tempfile
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import actions
 import backup
+import failstop
 import rollback
 import runner
+import schedule
 import store
 import wal_archive
 
@@ -56,6 +59,9 @@ class Base(unittest.TestCase):
         self.db = os.path.join(self.tmp, "afclaude.db")
         self.conn = store.connect(self.db, create=True)
         self.addCleanup(self.close)
+        self.near_patch = mock.patch.object(rollback, "window_start_near", return_value=None)   # a test sets its own
+        self.near = self.near_patch.start()
+        self.addCleanup(self.near_patch.stop)
 
     def close(self):
         try:
@@ -240,7 +246,7 @@ class Refusals(Base):
 
     def test_not_beside_the_runner_and_not_without_an_archive(self):
         at = datetime(2026, 12, 5, tzinfo=UTC)
-        with mock.patch.object(rollback, "beside_runner", return_value=True):
+        with mock.patch.object(rollback, "inside_service", return_value=True):
             with self.assertRaisesRegex(rollback.RollbackError, "one-off container"):
                 rollback.rollback(at, self.db)
         with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
@@ -248,15 +254,46 @@ class Refusals(Base):
         self.assertIsNone(store.fence_read(self.db))
         self.assertEqual(os.listdir(self.tmp).count("afclaude.db"), 1)
 
-    def test_beside_runner_reads_the_main_process(self):
-        with mock.patch.object(store, "in_container", return_value=True), mock.patch("os.getpid", return_value=77), \
-                mock.patch("builtins.open", mock.mock_open(read_data=b"python3\0runner.py\0serve\0")):
-            self.assertTrue(rollback.beside_runner())
-        with mock.patch.object(store, "in_container", return_value=True), mock.patch("os.getpid", return_value=77), \
-                mock.patch("builtins.open", mock.mock_open(read_data=b"python3\0backup.py\0rollback\0")):
-            self.assertFalse(rollback.beside_runner())
-        with mock.patch.object(store, "in_container", return_value=False):
-            self.assertFalse(rollback.beside_runner())
+    def cmdline(self, argv, pid=77, in_container=True):
+        with mock.patch.object(store, "in_container", return_value=in_container), mock.patch("os.getpid", return_value=pid), \
+                mock.patch("builtins.open", mock.mock_open(read_data="\0".join(argv).encode() + b"\0")):
+            return rollback.inside_service()
+
+    def test_inside_service_reads_the_main_process_of_every_service_container(self):
+        entry = "/usr/local/bin/afclaude-entrypoint"
+        self.assertTrue(self.cmdline(["/usr/bin/tini", "--", entry]))                     # single layout: no argument
+        self.assertTrue(self.cmdline(["/usr/bin/tini", "--", entry, "runner"]))           # services layout
+        self.assertTrue(self.cmdline(["/usr/bin/tini", "--", entry, "web"]))
+        self.assertTrue(self.cmdline(["/usr/bin/tini", "--", entry, "mcp"]))
+        self.assertFalse(self.cmdline(["python3", "backup.py", "rollback", "--at", "x"]))   # a one-off container
+        self.assertFalse(self.cmdline(["/usr/bin/tini", "--", entry], pid=1))               # PID 1 itself
+        self.assertFalse(self.cmdline(["/usr/bin/tini", "--", entry], in_container=False))
+
+    def test_a_window_start_near_refuses_unless_forced_and_a_dry_run_reports_it(self):
+        at = datetime(2026, 12, 5, tzinfo=UTC)
+        self.near.return_value = datetime(2026, 12, 5, 22, 0, tzinfo=UTC)
+        with self.assertRaisesRegex(rollback.RollbackError, "session-window start is at 2026-12-05T22:00:00Z"):
+            rollback.rollback(at, self.db)
+        self.assertIsNone(store.fence_read(self.db))
+        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):      # past the guard
+            rollback.rollback(at, self.db, force=True)
+        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):      # a dry run only reports it
+            rollback.rollback(at, self.db, dry_run=True)
+
+    def test_window_start_near_uses_the_deploy_guard(self):
+        cfg = schedule.Config.every_day()
+        start = next(iter(schedule.session_slots(datetime(2026, 12, 5, tzinfo=UTC), datetime(2026, 12, 7, tzinfo=UTC), cfg)))[0]
+        self.near_patch.stop()
+        self.addCleanup(self.near_patch.start)
+        self.assertEqual(rollback.window_start_near(start - timedelta(minutes=29), cfg), start)
+        self.assertEqual(rollback.window_start_near(start + timedelta(minutes=29), cfg), start)
+        self.assertIsNone(rollback.window_start_near(start + timedelta(minutes=31), cfg))
+        sys.path.insert(0, os.path.join(HERE, "tools"))
+        try:
+            import deploy
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(rollback.START_GUARD, deploy.START_GUARD)
 
     def test_maintenance_end_by_hand(self):
         with self.assertRaisesRegex(rollback.RollbackError, "no maintenance fence"):
@@ -292,6 +329,259 @@ class Refusals(Base):
                     dict(m, files=dict(m["files"], **{"wal-archive/.hidden": h}), wal_archive=wal)):
             with self.assertRaises(backup.BackupError):
                 backup._check_manifest(bad)
+
+
+class Drain(Base):
+    """Before the fence the runner is drained (D-257): no cut-off session run, bounded, nothing changed on a timeout."""
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(runner, "wake", return_value=True)       # no datagram to a runner that is not there
+        p.start()
+        self.addCleanup(p.stop)
+
+    def hold_runner_lock(self):
+        path = os.path.join(self.tmp, rollback.RUNNER_LOCK)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(os.close, fd)
+
+    def begin_run(self, job="window_start"):
+        return actions.run_begin(self.conn, boot_id="a" * 32, job=job, key="k1", timeout_s=None, actor=f"runner:{job}",
+                                 via="runner", rerun=False)
+
+    def test_no_runner_nothing_to_drain(self):
+        self.begin_run()                                        # a stale row of a dead runner: not waited for
+        said = []
+        self.assertFalse(rollback.drain_runner(self.db, self.tmp, timedelta(0), out=said.append))
+        self.assertIsNone(actions.runner_drain(self.conn))
+        self.assertIn("nothing to drain", said[0])
+
+    def test_a_session_run_that_does_not_end_is_a_rollback_error_and_the_drain_is_lifted(self):
+        self.hold_runner_lock()
+        self.begin_run()
+        said = []
+        with self.assertRaisesRegex(rollback.RollbackError, "not cut off; nothing was changed"):
+            rollback.drain_runner(self.db, self.tmp, timedelta(0), out=said.append)
+        self.assertTrue(any("NOT drained" in m for m in said))
+        self.assertIsNone(actions.runner_drain(self.conn))
+        self.assertIsNone(store.fence_read(self.db))
+
+    def test_drained_when_no_session_run_runs(self):
+        self.hold_runner_lock()
+        self.assertTrue(rollback.drain_runner(self.db, self.tmp, timedelta(0), out=lambda m: None))
+        self.assertIsNotNone(actions.runner_drain(self.conn))       # new session runs are held
+
+    def test_the_drain_comes_before_the_fence_and_a_failed_drain_takes_no_fence(self):
+        seen = []
+
+        def drain(db, directory, wait=None):
+            seen.append(store.fence_read(db))
+            raise rollback.RollbackError("session runs were still running")
+        with mock.patch.object(rollback, "drain_runner", side_effect=drain), \
+                mock.patch.object(rollback, "prepare", return_value={"at": "x"}), \
+                mock.patch.object(rollback, "_maintenance") as maint:
+            with self.assertRaisesRegex(rollback.RollbackError, "still running"):
+                rollback.rollback(datetime(2026, 12, 5, tzinfo=UTC), self.db)
+        self.assertEqual(seen, [None])
+        maint.assert_not_called()
+
+    def test_a_dry_run_reports_what_runs_and_drains_nothing(self):
+        self.hold_runner_lock()
+        self.begin_run()
+        with mock.patch.object(rollback, "prepare", return_value={"at": "x"}):
+            res = rollback.rollback(datetime(2026, 12, 5, tzinfo=UTC), self.db, dry_run=True)
+        self.assertTrue(res["runner_running"])
+        self.assertEqual(res["session_runs"], ["run 1 window_start k1"])
+        self.assertIsNone(actions.runner_drain(self.conn))
+
+
+class RePending(Base):
+    def test_rows_handled_after_the_moment_are_pending_again_in_the_restored_database(self):
+        self.conn.execute("INSERT INTO inbox_messages(created_at, created_by, session_id, text) VALUES "
+                          "('2026-12-01T00:00:00.000Z', 'owner', 's', 'one'), ('2026-12-01T00:00:00.000Z', 'owner', 's', 'two')")
+        self.conn.execute("INSERT INTO scheduled_jobs(id, run_at, cmd, payload, created_at, actor, via, updated_at) VALUES "
+                          "('j1', '2026-12-01T01:00:00.000Z', 'x', '{}', 'c', 'cli', 'cli', 'u')")
+        self.conn.commit()
+        moment = os.path.join(self.tmp, "moment.db")
+        backup.snapshot(self.db, moment)
+        self.conn.execute("UPDATE inbox_messages SET status='delivered' WHERE text='one'")
+        self.conn.execute("UPDATE scheduled_jobs SET status='started'")
+        self.conn.commit()
+        self.assertEqual(rollback.repending(self.db, moment), {"inbox_messages": 1, "scheduled_jobs": 1})
+        self.assertEqual(rollback.repending(moment, moment), {"inbox_messages": 0, "scheduled_jobs": 0})
+
+
+class StaleFence(Base):
+    """A fence older than the bound is alerted once; a fresh one is not (D-234, D-257)."""
+    def setUp(self):
+        super().setUp()
+        self.notify = mock.Mock()
+        p = mock.patch.object(store, "NOTIFY", self.notify)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def old(self, minutes):
+        return store.iso_ms(store._utcnow() - timedelta(minutes=minutes))
+
+    def test_a_fresh_fence_is_not_alerted(self):
+        foreign_fence(self.db, since=self.old(5))
+        self.assertTrue(store.fence_startup_check("runner", self.db, log=lambda m: None))
+        self.notify.assert_not_called()
+
+    def test_a_stale_fence_is_alerted_once_over_all_services_and_again_after_it_ended(self):
+        foreign_fence(self.db, since=self.old(45))
+        said = []
+        for component in ("runner", "web", "mcp", "runner"):
+            self.assertTrue(store.fence_startup_check(component, self.db, log=said.append))
+        self.assertEqual(self.notify.call_count, 1)
+        subject, body = self.notify.call_args[0]
+        self.assertIn("maintenance for too long", subject)
+        self.assertIn("backup.py maintenance status", body)
+        self.assertEqual(len([m for m in said if "older than 30 min" in m]), 4)
+        store.fence_release(self.db)                                 # ended by hand: the episode closes (a push says so)
+        self.assertEqual(self.notify.call_count, 2)
+        foreign_fence(self.db, since=self.old(45))
+        store.fence_startup_check("runner", self.db, log=lambda m: None)
+        self.assertEqual(self.notify.call_count, 3)
+
+    def test_an_unreadable_fence_file_is_aged_by_its_mtime(self):
+        path = store.fence_file(self.db)
+        with open(path, "w") as fh:
+            fh.write("{not json")
+        store.fence_startup_check("runner", self.db, log=lambda m: None)
+        self.notify.assert_not_called()
+        old = time.time() - 3600
+        os.utime(path, (old, old))
+        store.fence_startup_check("runner", self.db, log=lambda m: None)
+        self.assertEqual(self.notify.call_count, 1)
+
+    def test_the_migrate_cli_on_a_fenced_database_exits_76_with_no_alert(self):
+        foreign_fence(self.db, since=self.old(1))
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            self.assertEqual(store.main(["migrate", "--db", self.db]), store.EXIT_FENCED)
+        self.assertEqual(store.EXIT_FENCED, 76)
+        self.assertIn("maintenance", err.getvalue())
+        self.notify.assert_not_called()
+        self.assertFalse(os.path.exists(store.fallback_path(self.db)))
+        foreign_fence(self.db, since=self.old(60))                    # a stale fence: the one alert, still 76
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(store.main(["migrate", "--db", self.db]), 76)
+        self.assertEqual(self.notify.call_count, 1)
+
+    def test_the_entrypoint_leaves_on_76_before_anything_else_runs(self):
+        with open(os.path.join(HERE, "docker", "entrypoint.sh"), encoding="utf-8") as fh:
+            text = fh.read()
+        i = text.index('python3 "$D/store.py" migrate')
+        j = text.index('elif [ "$rc" -eq 76 ]; then')
+        k = text.index("exit 76", j)
+        self.assertLess(i, j)
+        for later in ("store.py\" import-prompts", "prompts.py\" migrate", "ensure-key runner", "runner.py\" serve"):
+            self.assertLess(k, text.index(later, j), later)
+
+
+class FailstopFence(Base):
+    """A failure while another process's fence stands is only logged (the fence's own refusals would raise false alerts)."""
+    def run_fail(self, **kw):
+        alert = mock.Mock()
+        logs = []
+        with mock.patch.object(store, "DB_PATH", self.db), mock.patch.object(failstop, "_set_pause", return_value=None) as pause:
+            out = failstop.fail("inbox_worker", "a job child failed", "boom", log=logs.append, alert=alert, **kw)
+        return out, alert, pause, logs
+
+    def test_a_fence_of_another_process_only_logs(self):
+        foreign_fence(self.db)
+        out, alert, pause, logs = self.run_fail()
+        alert.assert_not_called()
+        pause.assert_not_called()
+        self.assertTrue(out["fenced"])
+        self.assertFalse(out["alerted"])
+        self.assertIn("maintenance", logs[-1])
+
+    def test_a_stale_fence_alerts_again(self):
+        foreign_fence(self.db, since=store.iso_ms(store._utcnow() - timedelta(hours=2)))
+        out, alert, pause, _ = self.run_fail()
+        alert.assert_called_once()
+        self.assertTrue(out["alerted"])
+
+    def test_the_holder_of_the_fence_alerts(self):
+        store.fence_acquire(self.db, "rollback")
+        out, alert, pause, _ = self.run_fail()
+        alert.assert_called_once()
+        self.assertNotIn("fenced", out)
+
+    def test_no_fence_no_change(self):
+        out, alert, pause, _ = self.run_fail()
+        alert.assert_called_once()
+        pause.assert_called_once()
+
+
+class ReplacedFile(Base):
+    """A connection that spans a swap must not write into the replaced file (measured: it commits and is lost)."""
+    def swap(self):
+        new = os.path.join(self.tmp, "new.db")
+        backup.snapshot(self.db, new)
+        for suffix in ("-wal", "-shm"):
+            if os.path.lexists(self.db + suffix):
+                os.remove(self.db + suffix)
+        os.replace(new, self.db)
+
+    def test_an_old_connection_is_refused_after_the_swap_and_a_new_one_works(self):
+        self.add("before")
+        old = store.connect(self.db)
+        self.addCleanup(old.close)
+        self.add("same file", old)                              # the file is the one it opened
+        self.swap()                                             # the fence is long gone: only the inode tells
+        with self.assertRaisesRegex(store.FenceActive, "replaced by a rollback"):
+            self.add("lost?", old)
+        with self.assertRaises(store.FenceActive):
+            old.execute("INSERT INTO meta(key, value) VALUES ('x', 'y')")
+        with self.assertRaises(store.FenceActive):
+            with store.transaction(old):
+                pass
+        self.assertEqual(old.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 2)    # reads still work
+        fresh = store.connect(self.db)
+        self.addCleanup(fresh.close)
+        self.add("after", fresh)
+        self.assertEqual(self.titles(self.db), ["after", "before", "same file"])
+        err = store.FenceActive("x")
+        store.report_db_error(err, actor="cli", action="task.add")                      # calm: no alert
+        self.assertEqual(err.kind, "fence")
+
+
+class Restored(Base):
+    """Step 5 on the new database."""
+    def facts(self):
+        return {"install_id": store.get_meta(self.conn, "install_id"), "live_epoch": 0, "at": "2026-12-01T00:00:00Z",
+                "schema_version": store.SCHEMA_VERSION}
+
+    def test_a_rollback_always_pauses_whatever_restore_starts_paused_says(self):
+        actions.perform(self.conn, "setting.set", {"key": "restore_starts_paused", "value": False}, actor="cli", via="cli")
+        self.assertFalse(actions.get_setting(self.conn, "restore_starts_paused"))
+        res = rollback._restored(self.db, self.facts(), "cli")
+        self.assertTrue(res["paused"])
+        self.assertIn("rolled back to 2026-12-01T00:00:00Z", res["reason"])
+        self.assertTrue(actions.get_setting(self.conn, "automation_paused"))
+
+    def test_the_heartbeat_is_the_swap_time_so_the_first_boot_misses_no_window_start(self):
+        cfg = schedule.Config.every_day()
+        moment = datetime(2026, 12, 1, tzinfo=UTC)
+        swap = moment + timedelta(days=2, hours=12)                 # window starts of two nights in between
+        self.assertTrue(schedule.session_slots(moment, swap, cfg))
+        actions.runner_job_set(self.conn, "runner", actor="runner", via="runner", heartbeat_at=runner._iso(moment))
+        with mock.patch.object(store, "_utcnow", return_value=swap):
+            rollback._restored(self.db, self.facts(), "cli")
+        row = store.get_runner_job(self.conn, "runner")
+        self.assertEqual(store.parse_iso(row["heartbeat_at"]), swap)
+        fails = []
+        now = swap + timedelta(seconds=5)
+        r = runner.Runner(self.conn, owns=frozenset({"window_start"}), clock=lambda: now, log_fn=lambda m: None,
+                          fail=lambda *a, **k: fails.append(a), schedule_cfg=cfg, supervise={},
+                          sock=os.path.join(self.tmp, "r.sock"))
+        r.boot()
+        r.plan(now)
+        self.assertEqual(fails, [])
 
 
 @NEED_BIN

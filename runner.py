@@ -1110,13 +1110,14 @@ class Runner:
             self.sup_pids.pop(name, None)
         if not self.stopping:
             tail = out.stderr[-actions.RUN_ERROR_MAX:]
-            if out.returncode == store.EXIT_FENCED:     # B5: a maintenance fence stands; the runner ends too
-                self.log(f"{name} (supervised) exited ({out.returncode}): the database is in maintenance (fence)")
-                return
+            fenced = out.returncode == store.EXIT_FENCED
             if name == "litestream" and not tail:   # wal-run became Litestream: its stderr is the log file
                 tail = wal_archive.log_tail()
             self.log(f"{name} (supervised) exited ({out.returncode}){': ' + tail.splitlines()[0] if tail else ''}")
-            if name == "litestream":
+            if fenced:      # B5: a maintenance fence stood: the runner ends with it (its own watch); if the fence is gone
+                # again (a rollback that failed at once) the child starts again below, with no alert and no pause
+                self.log(f"{name}: the database was in maintenance (fence): restart in {SUPERVISE_DELAY:g} s, no alert")
+            elif name == "litestream":
                 # D-366: one Litestream exit tells the owner nothing (logged above, started again below); a
                 # Litestream that keeps failing shows up in the wal_check job's failed checks (the archive lags
                 # behind), which alert and set the banner after several in a row, never pausing
