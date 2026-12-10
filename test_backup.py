@@ -93,6 +93,14 @@ class Base(unittest.TestCase):
                 tar.addfile(ti, io.BytesIO(data))
         return path
 
+    def refused(self, bundle, msg):
+        into = os.path.join(self.tmp, f"into-{len(os.listdir(self.tmp))}")
+        with self.assertRaisesRegex(backup.BackupError, msg):
+            backup.restore(bundle, into)
+        self.assertEqual(os.listdir(into), [])                  # no database, no work dir
+        with self.assertRaisesRegex(backup.BackupError, msg):
+            backup.verify(bundle)
+
 
 class RoundTrip(Base):
     def test_create_verify_restore(self):
@@ -187,14 +195,6 @@ class Refusals(Base):
     def setUp(self):
         super().setUp()
         self.bundle = backup.create(self.out, self.src)["path"]
-
-    def refused(self, bundle, msg):
-        into = os.path.join(self.tmp, f"into-{len(os.listdir(self.tmp))}")
-        with self.assertRaisesRegex(backup.BackupError, msg):
-            backup.restore(bundle, into)
-        self.assertEqual(os.listdir(into), [])                  # no database, no work dir
-        with self.assertRaisesRegex(backup.BackupError, msg):
-            backup.verify(bundle)
 
     def test_no_install_id(self):
         conn = sqlite3.connect(self.src)
@@ -825,6 +825,319 @@ class Scheduled(Base):
             self.assertEqual(actions.get_setting(c, "backup_time"), "04:05")
         finally:
             c.close()
+
+
+try:
+    import masterkey
+except ImportError:             # the host's python has no `cryptography`: the venv's runs these
+    masterkey = None
+NEED_KEY = unittest.skipIf(masterkey is None, "needs `cryptography` (the venv's python)")
+
+
+class KeyBase(Base):
+    """A source database that has its master key (the K7 state: meta.master_key_check, <data dir>/master.key)."""
+    def setUp(self):
+        super().setUp()
+        self.src_dir = os.path.dirname(self.src)
+        conn = store.connect(self.src)
+        try:
+            self.key_id = masterkey.ensure(self.src_dir, conn)
+        finally:
+            conn.close()
+        self.addCleanup(masterkey.forget)
+        with open(os.path.join(self.src_dir, masterkey.KEY_FILE)) as fh:
+            self.key_text = fh.read()
+
+    def forge_key(self, bundle, key_bytes, key_id=None):
+        """`bundle` with the key member replaced by key_bytes and the manifest brought in line with it."""
+        def mutate(m):
+            m["files"][backup.KEY_MEMBER] = {"sha256": hashlib.sha256(key_bytes).hexdigest(), "size": len(key_bytes)}
+            m["master_key"] = dict(m["master_key"], sha256=m["files"][backup.KEY_MEMBER]["sha256"],
+                                   size=len(key_bytes), **({"key_id": key_id} if key_id else {}))
+        return self.rebuild(bundle, mutate_manifest=mutate, extra=[(backup.KEY_MEMBER, key_bytes)])
+
+
+@NEED_KEY
+class MasterKey(KeyBase):
+    """Format 2: the master key travels in every bundle (D-379), and a restore puts it back."""
+    def test_every_bundle_carries_the_key_and_a_restore_writes_it(self):
+        res = backup.create(self.out, self.src)
+        m = res["manifest"]
+        self.assertEqual((m["format_version"], m["kind"]), (2, "backup"))
+        self.assertEqual(m["master_key"], dict(key_id=self.key_id, member=backup.KEY_MEMBER, **m["files"][backup.KEY_MEMBER]))
+        self.assertIn(backup.KEY_MEMBER, m["files"])
+        self.assertEqual(backup.verify(res["path"])["master_key"], m["master_key"])
+        into = os.path.join(self.tmp, "new")
+        r = backup.restore(res["path"], into)
+        self.assertEqual(r["master_key"], self.key_id)
+        path = os.path.join(into, "master.key")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        with open(path) as fh:
+            self.assertEqual(fh.read(), self.key_text)
+        self.assertEqual(sorted(os.listdir(into)), ["afclaude.db", "master.key"])
+        conn = store.connect(r["db"])
+        try:
+            self.assertEqual(masterkey.ensure(into, conn), self.key_id)       # the services would start
+        finally:
+            conn.close()
+
+    def test_a_database_without_a_key_check_has_no_key_member(self):
+        conn = sqlite3.connect(self.src)
+        conn.execute("DELETE FROM meta WHERE key='master_key_check'")
+        conn.commit()
+        conn.close()
+        m = backup.create(self.out, self.src)["manifest"]
+        self.assertIsNone(m["master_key"])
+        self.assertNotIn(backup.KEY_MEMBER, m["files"])
+
+    def test_the_key_comes_from_the_environment_too(self):
+        os.remove(os.path.join(self.src_dir, masterkey.KEY_FILE))
+        with mock.patch.dict(os.environ, {masterkey.ENV: self.key_text.strip()}):
+            m = backup.create(self.out, self.src)["manifest"]
+        self.assertEqual(m["master_key"]["key_id"], self.key_id)
+
+    def test_a_key_that_cannot_be_found_or_does_not_match_fails_the_backup(self):
+        os.remove(os.path.join(self.src_dir, masterkey.KEY_FILE))
+        with self.assertRaisesRegex(backup.BackupError, "key can't be read"):
+            backup.create(self.out, self.src)
+        other = masterkey._b64(os.urandom(32))
+        with mock.patch.dict(os.environ, {masterkey.ENV: other}), self.assertRaisesRegex(backup.BackupError, "does not match"):
+            backup.create(self.out, self.src)
+        self.assertEqual(self.leftovers(self.out), [])
+
+    def test_a_tampered_or_foreign_key_member_is_refused(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        flipped = self.rebuild(bundle, extra=[(backup.KEY_MEMBER, b"x" * len(self.key_text))])
+        self.refused(flipped, "does not match its manifest")
+        foreign = (masterkey._b64(os.urandom(32)) + "\n").encode()
+        self.refused(self.forge_key(bundle, foreign), "key id")                       # manifest says one id, the key is another
+        other = os.urandom(32)
+        self.refused(self.forge_key(bundle, (masterkey._b64(other) + "\n").encode(), masterkey.key_id(other)),
+                     "master_key_check")                                              # a consistent forgery: the DB's check refuses
+        self.refused(self.forge_key(bundle, b"not a key\n"), "not a key")
+
+    def test_a_database_with_a_check_but_a_format2_bundle_without_the_key_is_refused(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        def drop(m):
+            del m["files"][backup.KEY_MEMBER]
+            m["master_key"] = None
+        self.refused(self.rebuild(bundle, mutate_manifest=drop), "carries no master key")
+
+    def test_an_existing_key_file_in_the_target_is_never_overwritten(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        into = os.path.join(self.tmp, "new")
+        os.makedirs(into)
+        with open(os.path.join(into, "master.key"), "w") as fh:
+            fh.write("mine\n")
+        with self.assertRaisesRegex(backup.BackupError, "already holds master.key"):
+            backup.restore(bundle, into)
+        with open(os.path.join(into, "master.key")) as fh:
+            self.assertEqual(fh.read(), "mine\n")
+        self.assertEqual(sorted(os.listdir(into)), ["master.key"])
+
+    def test_a_failed_database_link_leaves_no_key_behind(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        into = os.path.join(self.tmp, "new")
+        real = os.link
+        def link(a, b, *k, **kw):
+            if b.endswith("afclaude.db"):
+                raise FileExistsError(b)
+            return real(a, b, *k, **kw)
+        with mock.patch.object(os, "link", link), self.assertRaises(FileExistsError):
+            backup.restore(bundle, into)
+        self.assertEqual(os.listdir(into), [])
+
+    def test_the_daily_job_bundles_carry_the_key(self):
+        with mock.patch.object(store, "DB_PATH", self.src):
+            res = backup.run_scheduled(manual=True)
+            path = os.path.join(backup.backup_dir(), res["file"])
+        self.assertEqual(backup.verify(path)["master_key"]["key_id"], self.key_id)
+
+
+class Format2(Base):
+    """The move bundle without an archive ("leave") and the format-1 bundles still being read."""
+    def test_a_move_bundle_is_named_and_restores_paused_whatever_restore_starts_paused_says(self):
+        self.do(self.src, "setting.set", key="restore_starts_paused", value=False)
+        self.do(self.src, "automation.set", paused=True, reason="moving to another server (D-161)")
+        res = backup.create(self.out, self.src, kind="move")
+        self.assertRegex(os.path.basename(res["path"]), r"^afclaude-move-[0-9a-f]{8}-\d{8}T\d{9}Z\.tar\.gz$")
+        self.assertEqual(res["manifest"]["kind"], "move")
+        self.assertIsNone(res["manifest"]["wal_archive"])
+        self.assertEqual(backup.verify(res["path"])["kind"], "move")
+        into = os.path.join(self.tmp, "new")
+        r = backup.restore(res["path"], into)
+        self.assertTrue(r["paused"])
+        self.assertRegex(r["reason"], r"^moved from another server \(bundle of .*\): check the host setup, then resume")
+        self.assertNotIn("paused at backup time", r["reason"])
+        self.assertEqual(r["install_epoch"], 1)
+        self.assertEqual(json.loads(self.meta(r["db"], "restored_from"))["kind"], "move")
+        self.assertIsNone(r["archive"])
+        self.assertEqual(r["kept"], [])
+        self.assertIsNone(r["master_key"])
+
+    def test_a_move_restore_settles_the_runner_state(self):
+        import runner
+        conn = store.connect(self.src)
+        try:
+            actions.run_begin(conn, boot_id="a" * 32, job="window_start", key="k1", timeout_s=None,
+                              actor="runner:window_start", via="runner", rerun=False)
+            actions.runner_job_set(conn, "runner", actor="runner", via="runner", heartbeat_at=runner._iso(
+                datetime(2026, 1, 1, tzinfo=timezone.utc)))
+        finally:
+            conn.close()
+        path = backup.create(self.out, self.src, kind="move")["path"]
+        r = backup.restore(path, os.path.join(self.tmp, "new"))
+        conn = store.connect(r["db"])
+        try:
+            self.assertEqual(store.running_runs(conn), [])
+            self.assertTrue(actions.runner_state_get(conn)["clean_exit"])
+            hb = store.parse_iso(store.get_runner_job(conn, "runner")["heartbeat_at"])
+            self.assertGreater(hb, datetime(2026, 12, 1, tzinfo=timezone.utc))        # the restore time, not the old one
+        finally:
+            conn.close()
+
+    def test_a_daily_restore_does_not_touch_the_runner_state(self):
+        conn = store.connect(self.src)
+        try:
+            actions.run_begin(conn, boot_id="a" * 32, job="window_start", key="k1", timeout_s=None,
+                              actor="runner:window_start", via="runner", rerun=False)
+        finally:
+            conn.close()
+        r = backup.restore(backup.create(self.out, self.src)["path"], os.path.join(self.tmp, "new"))
+        conn = store.connect(r["db"])
+        try:
+            self.assertEqual(len(store.running_runs(conn)), 1)
+        finally:
+            conn.close()
+
+    def test_an_unknown_kind_is_refused_at_create(self):
+        with self.assertRaisesRegex(backup.BackupError, "unknown bundle kind"):
+            backup.create(self.out, self.src, kind="export")
+        self.assertFalse(os.path.exists(self.out) and os.listdir(self.out))
+
+    def test_a_format_1_bundle_still_verifies_and_restores(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        v1 = self.rebuild(bundle, mutate_manifest=lambda m: m.update(format_version=1))
+        self.assertEqual(backup.verify(v1)["format_version"], 1)
+        r = backup.restore(v1, os.path.join(self.tmp, "new"))
+        self.assertEqual(self.counts(r["db"])["tasks"], 30)
+        self.assertIsNone(r["master_key"])
+
+    def test_format_1_cannot_carry_the_new_things(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        def kept(m):
+            m["format_version"] = 1
+            m["wal_archive"] = {"files": 1, "bytes": 3, "oldest_restorable": "a", "newest": "b", "kept": []}
+            m["files"]["wal-archive/x"] = {"sha256": "0" * 64, "size": 3, "mtime": 1}
+        with self.assertRaisesRegex(backup.BackupError, "wal_archive must be"):
+            backup._check_manifest(self.manifest_of(bundle, kept))
+        with self.assertRaisesRegex(backup.BackupError, "format 2 only|both present or both absent"):
+            backup._check_manifest(self.manifest_of(bundle, lambda m: m.update(
+                format_version=1, master_key={"key_id": "a", "member": backup.KEY_MEMBER, "sha256": "0" * 64, "size": 3})))
+
+    def manifest_of(self, bundle, mutate):
+        with tarfile.open(bundle, "r:gz") as tar:
+            m = json.loads(tar.extractfile(backup.MANIFEST).read())
+        mutate(m)
+        return m
+
+    def test_a_restore_needs_free_space_for_the_members(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        into = os.path.join(self.tmp, "new")
+        with mock.patch.object(shutil, "disk_usage", return_value=shutil._ntuple_diskusage(10, 9, 1)):
+            with self.assertRaises(backup.DiskSpaceError):
+                backup.restore(bundle, into)
+        self.assertEqual(os.listdir(into), [])
+
+    def test_a_restore_refuses_while_a_service_holds_the_data_folder(self):
+        import fcntl
+        bundle = backup.create(self.out, self.src)["path"]
+        into = os.path.join(self.tmp, "new")
+        for rel in (os.path.join("run", "runner.lock"), ".web.lock"):
+            with self.subTest(lock=rel):
+                os.makedirs(os.path.dirname(os.path.join(into, rel)), exist_ok=True)
+                fd = os.open(os.path.join(into, rel), os.O_RDWR | os.O_CREAT)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    with self.assertRaisesRegex(backup.BackupError, "a service is running"):
+                        backup.restore(bundle, into)
+                finally:
+                    os.close(fd)
+                self.assertFalse(os.path.exists(os.path.join(into, "afclaude.db")))
+                self.assertEqual([n for n in os.listdir(into) if n.startswith(".restore")], [])
+        backup.restore(bundle, into)                            # the locks free: it goes through
+
+    def test_content_digest_sees_an_update_the_counts_do_not(self):
+        a = os.path.join(self.tmp, "a.db")
+        b = os.path.join(self.tmp, "b.db")
+        for p in (a, b):
+            c = sqlite3.connect(p)
+            c.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+            c.execute("CREATE TABLE w (k TEXT PRIMARY KEY, v BLOB) WITHOUT ROWID")
+            c.execute("CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)")
+            c.executemany("INSERT INTO t VALUES (?, ?)", [(1, "x"), (2, "y")])
+            c.executemany("INSERT INTO w VALUES (?, ?)", [("b", b"\x00\x01"), ("a", None)])
+            c.commit()
+            c.close()
+        ca, cb = sqlite3.connect(a), sqlite3.connect(b)
+        try:
+            self.assertEqual(backup.content_digest(ca), backup.content_digest(cb))
+            cb.execute("INSERT INTO _litestream_seq VALUES (1, 5)")          # Litestream's own table: not part of it
+            self.assertEqual(backup._differing_tables(ca, cb), [])
+            cb.execute("UPDATE t SET v='z' WHERE id=2")
+            self.assertEqual(row_counts_equal(ca, cb), True)
+            self.assertNotEqual(backup.content_digest(ca), backup.content_digest(cb))
+            self.assertEqual(backup._differing_tables(ca, cb), ["(same row counts, different content)"])
+            cb.execute("INSERT INTO t VALUES (3, 'q')")
+            self.assertEqual(backup._differing_tables(ca, cb), ["t"])
+        finally:
+            ca.close()
+            cb.close()
+
+
+def row_counts_equal(a, b):
+    return backup.row_counts(a) == backup.row_counts(b)
+
+
+class KeptLineages(Base):
+    """The manifest's rules for the archives a bundle carries (no binary: forged manifests)."""
+    def setUp(self):
+        super().setUp()
+        self.m = backup.create(self.out, self.src)["manifest"]
+        self.h = {"sha256": "0" * 64, "size": 3, "mtime": 1}
+        self.k = "wal-archive.moved-20261201T101010Z"
+
+    def manifest(self, kept_entry=None, extra_members=(), **wal_over):
+        files = dict(self.m["files"], **{"wal-archive/ltx/0/1.ltx": self.h})
+        for n in extra_members:
+            files[n] = self.h
+        kept = [kept_entry] if kept_entry else []
+        wal = dict({"files": 1, "bytes": 3, "oldest_restorable": "a", "newest": "b", "kept": kept}, **wal_over)
+        return dict(self.m, files=files, wal_archive=wal)
+
+    def entry(self, **over):
+        return dict({"name": self.k, "files": 1, "bytes": 3, "oldest": "a", "newest": "b"}, **over)
+
+    def test_a_valid_kept_lineage(self):
+        backup._check_manifest(self.manifest(self.entry(), [self.k + "/ltx/0/1.ltx"]))
+
+    def test_every_inconsistency_is_refused(self):
+        member = [self.k + "/ltx/0/1.ltx"]
+        for name, m in (
+                ("members without an entry", self.manifest(None, member)),
+                ("an entry without members", self.manifest(self.entry())),
+                ("a wrong file count", self.manifest(self.entry(files=2), member)),
+                ("a wrong byte count", self.manifest(self.entry(bytes=4), member)),
+                ("an extra key", self.manifest(self.entry(extra=1), member)),
+                ("a name outside the pattern", self.manifest(self.entry(name="wal-archive.junk"), ["wal-archive.junk/ltx/0/1.ltx"])),
+                ("a bad name for the lineage kind", self.manifest(self.entry(name="wal-archive.other-20261201T101010Z"),
+                                                                  ["wal-archive.other-20261201T101010Z/ltx/0/1.ltx"])),
+                ("a dot-dot", self.manifest(None, ["wal-archive.moved-20261201T101010Z/../x"])),
+                ("only a kept lineage", dict(self.manifest(self.entry(), member),
+                                              files=dict(self.m["files"], **{self.k + "/ltx/0/1.ltx": self.h}))),
+                ("bytes of the active one", self.manifest(None, (), bytes=4))):
+            with self.subTest(name), self.assertRaises(backup.BackupError):
+                backup._check_manifest(m)
 
 
 if __name__ == "__main__":
