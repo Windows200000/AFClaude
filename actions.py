@@ -2910,7 +2910,7 @@ def inbox_reply(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, answer: Any
 
 @action("inbox.dismiss", "inbox", owner_only=True)
 def inbox_dismiss(conn: sqlite3.Connection, ctx: Ctx, message_id: Any) -> Result:
-    """The owner dismisses an answered thread (its first message; a reply on a follow-up answers it too, D-377): it leaves the dashboard (D-304, D-324) until
+    """The owner dismisses an answered thread (its first message, even a failed one; a reply on a follow-up answers it too, D-377): it leaves the dashboard (D-304, D-324) until
     a follow-up, or a reply to one, comes after."""
     before = store.inbox_row(conn, message_id)
     if before["parent_id"] is not None:
@@ -2920,7 +2920,7 @@ def inbox_dismiss(conn: sqlite3.Connection, ctx: Ctx, message_id: Any) -> Result
         raise store.InvalidTransition(f"inbox message #{before['id']} is already dismissed")
     if not store.inbox_thread_answered(conn, before["id"]):     # D-377: a reply on a follow-up answers the thread too
         raise store.InvalidTransition(f"inbox message #{before['id']} has no reply yet: nothing to dismiss")
-    after = store.update_inbox(conn, before["id"], ("pending", "delivered", "noted", "included", "answered"),
+    after = store.update_inbox(conn, before["id"], ("pending", "delivered", "noted", "included", "answered", "error"),
                                dismissed_at=store.now_iso())
     return _inbox_change(before, after)
 

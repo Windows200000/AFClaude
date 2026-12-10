@@ -498,10 +498,11 @@ def tip(m: dict[str, Any], until: datetime | None = None) -> str:
 def covered(rows: list[dict[str, Any]]) -> set[int]:
     """D-377: the ids of a thread's messages that a reply in the thread answered although they have none of their
     own: the task-manager replies to the follow-up it was sent, and that reply answers the earlier messages too
-    (any message of the thread created before a reply's answered_at; store.now_iso stamps compare as text)."""
-    stamps = [m["answered_at"] for m in rows if m["answered_at"]]
+    (a message is covered by a reply on a LATER message, higher id, that came after it was written; store.now_iso
+    stamps compare as text). A reply on an earlier message never covers a later follow-up: the task-manager had
+    not seen it (D-378)."""
     return {m["id"] for m in rows if m["status"] not in ("answered", "error")
-            and any(a >= m["created_at"] for a in stamps)}
+            and any(r["answered_at"] and r["id"] > m["id"] and r["answered_at"] >= m["created_at"] for r in rows)}
 
 
 def message_view(m: dict[str, Any], cfg: schedule.Config | None = None, now: datetime | None = None,

@@ -1295,6 +1295,31 @@ class View(DB):
         self.assertEqual([[x["id"] for x in th] for th in store.inbox_threads(self.conn)], [[m["id"], f["id"], g["id"], h["id"]]])
         self.assertEqual(store.inbox_past_threads(self.conn), [])
 
+    def test_a_reply_on_the_first_message_does_not_cover_a_noted_follow_up(self):
+        """D-378: the task-manager replies to the first (delivered) message; the follow-up written before the reply but
+        only noted, never seen, still waits (yellow, noted), the thread is answered (the first message has a reply)."""
+        m = self.post("delivered one")
+        self.at(m, datetime.now(UTC) - timedelta(minutes=30), verdict="now", status="delivered",
+                delivered_at=datetime.now(UTC) - timedelta(minutes=30))
+        f = actions.perform(self.conn, "inbox.post", {"text": "plus this", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.at(f, datetime.now(UTC), verdict="note", status="noted", triaged_at=datetime.now(UTC))
+        time.sleep(0.01)
+        self.run_("inbox.reply", message_id=m["id"], answer="Done with the first.")
+        (t,) = inbox.view(self.conn)["threads"]
+        self.assertEqual([(r["id"], r["state"], r["waiting"]) for r in t["rows"]],
+                         [(m["id"], "answered", False), (f["id"], "noted", True)])
+        self.assertEqual((t["waiting"], t["answered"]), (True, True))
+
+    def test_a_failed_first_message_with_an_answered_follow_up_can_be_dismissed(self):
+        m = self.post("first")
+        f = actions.perform(self.conn, "inbox.post", {"text": "second", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.at(m, datetime.now(UTC) - timedelta(minutes=30), status="error", error="boom", error_at=store.now_iso())
+        self.run_("inbox.reply", message_id=f["id"], answer="Both.")
+        (t,) = inbox.view(self.conn)["threads"]
+        self.assertTrue(t["answered"])
+        actions.perform(self.conn, "inbox.dismiss", {"message_id": m["id"]}, actor="owner", via="dashboard")
+        self.assertEqual(inbox.view(self.conn)["threads"], [])
+
     def test_a_needs_input_reply_on_the_follow_up_alone_goes_to_needs_input(self):
         """D-377: same for "Needs your input": the card is there with Dismiss available (answered)."""
         m = self.post("first")
