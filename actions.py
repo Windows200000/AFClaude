@@ -2678,7 +2678,8 @@ def handoff_consume(conn: sqlite3.Connection, ctx: Ctx, handoff_id: Any, start_k
 # delivery steps are the runner's (inbox_api.py's worker, the keep-alive), never MCP's; inbox.reply
 # is the task-manager's answer (`tasks.py inbox reply`, --needs-input when the reply waits for the
 # owner); inbox.dismiss is the owner's: an answered thread leaves the dashboard (D-304, D-324). A
-# follow-up the owner writes in a thread's card is an inbox.post with `parent`.
+# follow-up the owner writes in a thread's card, or under a message that waits for its reply (D-377), is an
+# inbox.post with `parent`.
 
 INBOX_REASON_MAX = 300
 INBOX_ERROR_MAX = 1000
@@ -2738,9 +2739,10 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
     """A message from the owner to a task-manager, pending until the triage sorts it. The target is a
     project (its task-manager from the registry, phase 3b S3) or a session id; with neither, the first
     project's task-manager (rank order, D-064: AFClaude today). A project without a task-manager session
-    yet, or no task-manager at all, is an error (D-235), not a guess. `parent`: the id of a message of an
-    answered thread: the text is a follow-up in that thread (D-324), for the thread's own session, linked
-    to the thread's first message."""
+    yet, or no task-manager at all, is an error (D-235), not a guess. `parent`: the id of a message of a
+    thread: the text is a follow-up in that thread (D-324), for the thread's own session, linked to the
+    thread's first message. The first message is answered or still waiting for its reply (D-377: the owner
+    adds to a message that was not answered yet, as to an answered one); a failed one is retried first."""
     if session_id is not None and project is not None:
         raise ValueError("name a project or a session, not both")
     root_id = None
@@ -2749,8 +2751,8 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
             raise ValueError("a follow-up goes to its thread's task-manager: name no project or session")
         p = store.inbox_row(conn, parent)
         root = store.inbox_row(conn, p["parent_id"]) if p["parent_id"] is not None else p
-        if root["status"] != "answered":
-            raise store.InvalidTransition(f"inbox message #{root['id']} has no reply yet: nothing to follow up")
+        if root["status"] == "error":
+            raise store.InvalidTransition(f"inbox message #{root['id']} failed: retry it before following it up")
         sid, root_id = current_session(conn, root["session_id"]), root["id"]
     else:
         sid = session_id if session_id is not None else _inbox_session(conn, project)

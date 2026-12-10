@@ -374,6 +374,10 @@ def triage_text(conn: Any, m: dict[str, Any]) -> str:
     the owner something, so Haiku can weigh it (the triage still decides now or note). Only for this call: the
     stored text stays what the owner wrote."""
     if m.get("parent_id") is not None:
+        root = store.get_inbox(conn, m["parent_id"])
+        if root is not None and not root["answer"]:        # D-377: added to a message the task-manager has not answered yet
+            return (f"(the owner's follow-up to their own earlier message on inbox #{m['parent_id']}, "
+                    f"not answered yet)\n{m['text']}")
         asked = (", which asked the owner something or waited for their decision"
                  if inbox.answers_needs_input(conn, m) else "")
         return f"(the owner's follow-up to the task-manager's reply on inbox #{m['parent_id']}{asked})\n{m['text']}"

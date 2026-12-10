@@ -4828,13 +4828,15 @@ def list_inbox(conn: sqlite3.Connection, status: str | Iterable[str] | None = No
 
 
 def inbox_threads(conn: sqlite3.Connection, limit: int = 200) -> list[list[Row]]:
-    """The threads the owner can see (D-324), oldest first: each is its first message (answered, no parent)
-    followed by its follow-ups, in id order. A dismissed thread is out until a follow-up or a reply to one
-    came after the dismissal (inbox_revived)."""
+    """The threads the owner can see (D-324, D-377), oldest first: each is its first message (no parent) followed by
+    its follow-ups, in id order. The first message is answered, or still waiting for its reply and followed up by
+    the owner already (a message that waits has no card until then). A dismissed thread is out until a follow-up
+    or a reply to one came after the dismissal (inbox_revived)."""
     roots = conn.execute(
-        "SELECT * FROM inbox_messages r WHERE r.status='answered' AND r.parent_id IS NULL AND (r.dismissed_at IS NULL "
-        "OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
-        "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at))) "
+        "SELECT * FROM inbox_messages r WHERE r.parent_id IS NULL AND ("
+        "(r.status='answered' AND (r.dismissed_at IS NULL OR EXISTS (SELECT 1 FROM inbox_messages c WHERE "
+        "c.parent_id=r.id AND (c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)))) "
+        "OR (r.status != 'answered' AND EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id))) "
         f"ORDER BY r.id DESC LIMIT {int(limit)}").fetchall()
     kids: dict[int, list[Row]] = {}
     if roots:

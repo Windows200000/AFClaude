@@ -13,7 +13,9 @@ The owner types a message on the temp dashboard (the quickview page); inbox_api.
         reply and a reply field for follow-ups (each a message of its own, parent_id = the thread's
         first message). A thread whose latest reply needs the owner sits in "Needs your input"
         until the owner answers in the card or dismisses it; every other card stays in the message
-        area, collapsed after ui_chat_reset_hours of quiet, until dismissed.
+        area, collapsed after ui_chat_reset_hours of quiet, until dismissed. A message that has no reply yet
+        (on its way, noted) shows in yellow (D-378) with a "Follow up" field (D-377): the follow-up is a message
+        of its own with parent_id = that message, so the two become one card, yellow while any of them waits.
   note  it waits in the DB; the next message the keep-alive sends into the session (a run's
         continue, a fill-up, the message after a compaction, or a "now" message) lists the
         noted ones verbatim and marks them included, so the session never wakes (and re-reads
@@ -207,6 +209,10 @@ def question_about(conn: sqlite3.Connection, m: dict[str, Any]) -> str | None:
     message's text), for an option button the option's number. A follow-up in a thread's card (D-324) names the
     thread's first message instead. None for any other message."""
     if m.get("parent_id") is not None:
+        root = store.get_inbox(conn, m["parent_id"])
+        if root is not None and not root["answer"]:        # D-377: added to a message that has no reply yet
+            return (f"follow-up to the owner's own message inbox #{m['parent_id']}, which you have not answered yet "
+                    f"(python3 tasks.py inbox show {m['parent_id']})")
         return f"follow-up to your reply on inbox #{m['parent_id']} (python3 tasks.py inbox show {m['parent_id']})"
     qid = m.get("question_id")
     if qid is None:
@@ -443,6 +449,22 @@ def state(m: dict[str, Any]) -> str:
     return "sending" if m["verdict"] else "sorting"
 
 
+WAITING_STATUSES = ("pending", "delivered", "noted")   # on its way to the task-manager, or saved for its next message
+
+
+def waiting(m: dict[str, Any], now: datetime | None = None, reset: timedelta | None = None) -> bool:
+    """D-378: the message still waits for the task-manager's reply (the page shows it in yellow): on its way,
+    delivered or noted and not answered; one that went into a message to the task-manager (included) counts while
+    it is in view, `reset` (ui_chat_reset_hours) after it, when the owner's chat resets (D-178); none when
+    `reset` is not given. An answered or failed one does not wait."""
+    if m["status"] in WAITING_STATUSES:
+        return True
+    if m["status"] == "included" and m["answered_at"] is None and reset is not None and m["included_at"]:
+        at = store.parse_iso(m["included_at"])
+        return at is not None and (now or datetime.now(UTC)) - at <= reset
+    return False
+
+
 def tip(m: dict[str, Any], until: datetime | None = None) -> str:
     """The tooltip of the message's mark in the box (D-230: no labels on the page itself)."""
     st = state(m)
@@ -458,17 +480,20 @@ def tip(m: dict[str, Any], until: datetime | None = None) -> str:
     if st == "delivered":
         return f"Delivered {berlin(m['delivered_at'], VIEW_FMT)} · waiting for the answer"
     if st == "noted":
-        return f"Saved for the next session · {berlin(m['triaged_at'] or m['created_at'], VIEW_FMT)}"
+        return (f"Saved for the next session · {berlin(m['triaged_at'] or m['created_at'], VIEW_FMT)}"
+                " · waiting for the task-manager's reply")
     if st == "answered":
         return f"Answered {berlin(m['answered_at'], VIEW_FMT)}"
     if st == "error":
         return f"Failed {berlin(m['error_at'], VIEW_FMT)}: {m['error']}"
-    return f"Read by the task-manager {berlin(m['included_at'], VIEW_FMT)}"
+    return f"Read by the task-manager {berlin(m['included_at'], VIEW_FMT)}" + (
+        "" if m["answered_at"] else " · no reply yet")
 
 
-def message_view(m: dict[str, Any], cfg: schedule.Config | None = None) -> dict[str, Any]:
+def message_view(m: dict[str, Any], cfg: schedule.Config | None = None, now: datetime | None = None,
+                 reset: timedelta | None = None) -> dict[str, Any]:
     until = hold_until(m, cfg) if m["status"] == "pending" else None
-    return {"id": m["id"], "at": m["created_at"], "at_berlin": berlin(m["created_at"], VIEW_FMT),
+    return {"id": m["id"], "waiting": waiting(m, now, reset), "at": m["created_at"], "at_berlin": berlin(m["created_at"], VIEW_FMT),
             "text": m["text"], "status": m["status"], "state": state(m), "tip": tip(m, until),
             "verdict": m["verdict"], "verdict_reason": m["verdict_reason"], "hold": m["hold"],
             "hold_since_berlin": berlin(m["hold_since"]),
@@ -526,13 +551,17 @@ def thread_view(conn: sqlite3.Connection, rows: list[dict[str, Any]], now: datet
                 reset: timedelta | None = None) -> dict[str, Any]:
     """A thread card (D-324): the first message (`id`, the thread's id) and its follow-ups as `rows` (message_view
     each, oldest first; the first answers a question: `question` carries id, title, text, D-304), `needs_input`
-    (it belongs under "Needs your input"), `collapsed` (any other card quiet for ui_chat_reset_hours)."""
+    (it belongs under "Needs your input"), `collapsed` (any other card quiet for ui_chat_reset_hours), `waiting`
+    (a message of it still waits for the task-manager's reply, D-378), `answered` (the first message was answered:
+    only such a thread can be dismissed; one that waits has a card only because the owner followed it up, D-377)."""
     root = rows[0]
     q = store.get_task(conn, root["question_id"]) if root.get("question_id") is not None else None
     needs = thread_needs_input(rows)
     last = max(activity(m) for m in rows)
     reset = reset if reset is not None else timedelta(hours=float(actions.get_setting(conn, "ui_chat_reset_hours")))
-    return {"id": root["id"], "rows": [message_view(m, cfg) for m in rows], "needs_input": needs,
+    views = [message_view(m, cfg, now, reset) for m in rows]
+    return {"id": root["id"], "rows": views, "needs_input": needs, "waiting": any(v["waiting"] for v in views),
+            "answered": root["status"] == "answered",
             "collapsed": not needs and now - last > reset, "activity": last.isoformat(),
             "activity_berlin": berlin(last.isoformat(), VIEW_FMT),
             "question": ({"id": q["id"], "title": q["title"], "text": q["blocked_question"]} if q is not None else None)}
@@ -555,13 +584,14 @@ def view(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, Any
     (the page polls faster). `notices`: every notice the owner has not dismissed, oldest first (D-306);
     `questions`: every open question in full, oldest first, with its options or decision choices (D-300)."""
     now = now or datetime.now(UTC)
-    loose = sorted([m for m in thread(conn, now) + store.list_inbox(conn, "noted", limit=200) if m["parent_id"] is None],
-                   key=lambda m: m["id"])
     ths = store.inbox_threads(conn)
+    carded = {t[0]["id"] for t in ths}               # a message with follow-ups is a card, not a loose message (D-377)
+    loose = sorted([m for m in thread(conn, now) + store.list_inbox(conn, "noted", limit=200)
+                    if m["parent_id"] is None and m["id"] not in carded], key=lambda m: m["id"])
     rows = loose + [m for t in ths for m in t]
     cfg = schedule.load() if any(m["hold"] and m["status"] == "pending" for m in rows) else None   # one DB read
-    out = [message_view(m, cfg) for m in loose]
     reset = timedelta(hours=float(actions.get_setting(conn, "ui_chat_reset_hours")))
+    out = [message_view(m, cfg, now, reset) for m in loose]
     views = [thread_view(conn, t, now, cfg, reset)
              for t in sorted(ths, key=lambda t: (max(activity(m) for m in t), t[0]["id"]))]
     cards = [t for t in views if not t["needs_input"]]
