@@ -518,6 +518,7 @@ def message_view(m: dict[str, Any], cfg: schedule.Config | None = None, now: dat
             "hold_until_berlin": until.astimezone(BERLIN).strftime(VIEW_FMT) if until else None,
             "delivered_berlin": berlin(m["delivered_at"]),
             "included_berlin": berlin(m["included_at"]), "answer": m["answer"],
+            "replies": [{"text": r["text"], "at_berlin": berlin(r["at"], VIEW_FMT)} for r in store.inbox_replies(m)],   # D-387
             "answered_berlin": berlin(m["answered_at"]), "error": m["error"], "parent": m["parent_id"],
             "needs_input": bool(m["needs_input"])}
 
@@ -669,8 +670,7 @@ def past(conn: sqlite3.Connection) -> dict[str, Any]:
         parts = [("question", asked["blocked_question"] or "")] if asked is not None else []
         for m in rows:
             parts.append(("you", m["text"]))
-            if m["answer"]:
-                parts.append(("task-manager", m["answer"]))
+            parts.extend(("task-manager", r["text"]) for r in store.inbox_replies(m))     # D-387: one each
         found.append(_past_item("thread", f"inbox #{root['id']}", root["dismissed_at"],
                                 asked["title"] if asked is not None else one_line(root["text"]), parts))
     for d in store.past_owner_decisions(conn, PAST_MAX):

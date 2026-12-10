@@ -136,6 +136,13 @@ class NeedsInput(unittest.TestCase):
         self.assertEqual([(b["title"], b["question"]) for b in out["blocked_tasks"]],
                          [("A blocked task", "which way?")])
 
+    def test_page_renders_one_bubble_per_reply(self):
+        """D-387: the thread card draws each reply of a message as its own bubble."""
+        with open(PAGE_FILE, encoding="utf-8") as fh:
+            page = fh.read()
+        self.assertIn('(m.replies || []).map(function (r) { return \'<div class="m-ai">\' + md(r.text)', page)
+        self.assertNotIn("md(m.answer)", page)
+
     def test_page_has_the_question_controls_on_the_new_endpoints(self):
         with open(PAGE_FILE, encoding="utf-8") as fh:
             page = fh.read()

@@ -175,6 +175,28 @@ class Actions(DB):
         with self.assertRaises(store.InvalidTransition):                      # only a failed one is retried
             actions.perform(self.conn, "inbox.retry", {"message_id": m["id"]}, actor="owner", via="dashboard")
 
+    def test_replies_are_separate_entries(self):
+        """D-387: each reply is its own entry (its own bubble), `answer` stays all of them joined; a message answered
+        before the entries were kept (answer_parts NULL) keeps its one block as the first entry."""
+        m = self.post()
+        self.assertEqual(inbox.message_view(m)["replies"], [])
+        for text in ("First.\n\nWith a blank line.", "Second."):
+            actions.perform(self.conn, "inbox.reply", {"message_id": m["id"], "answer": text}, actor="cli", via="cli")
+        row = store.inbox_row(self.conn, m["id"])
+        self.assertEqual([r["text"] for r in store.inbox_replies(row)], ["First.\n\nWith a blank line.", "Second."])
+        self.assertEqual(row["answer"], "First.\n\nWith a blank line.\n\nSecond.")
+        self.assertEqual([r["text"] for r in inbox.message_view(row)["replies"]], ["First.\n\nWith a blank line.", "Second."])
+        old = self.post("older")                                 # a reply from before: only `answer`
+        self.conn.execute("UPDATE inbox_messages SET status='answered', answer='Old A.\n\nOld B.', answered_at=? WHERE id=?",
+                          (store.now_iso(), old["id"]))
+        self.assertEqual([r["text"] for r in store.inbox_replies(store.inbox_row(self.conn, old["id"]))], ["Old A.\n\nOld B."])
+        actions.perform(self.conn, "inbox.reply", {"message_id": old["id"], "answer": "New."}, actor="cli", via="cli")
+        old = store.inbox_row(self.conn, old["id"])
+        self.assertEqual([r["text"] for r in store.inbox_replies(old)], ["Old A.\n\nOld B.", "New."])
+        self.assertEqual(old["answer"], "Old A.\n\nOld B.\n\nNew.")
+        audit = store.audit_log(self.conn, 5, "inbox", m["id"])[0]          # the audit row names texts by digest only
+        self.assertNotIn("Second.", json.dumps(audit["after"]))
+
     def test_dismiss_answered_thread(self):
         """D-304: the owner dismisses an answered thread (audited); only an answered one, once; a later
         reply brings it back (owner-only: test_actions.Autonomous)."""
@@ -1695,7 +1717,7 @@ class Quickview(DB):
         self.assertLess(page.index('id="s-input"'), box)                      # right after "needs your input"
         self.assertLess(box, page.index("Keep-alive &amp; usage"))
         for s in ('id="msg-log"', 'id="msg-form"', 'id="msg-text"', 'id="msg-send"', 'API = BASE + "api/inbox"',
-                  '"Content-Type": "application/json"', "data-retry", "/retry", "m.answer", "m.error", "m.state", "m.tip",
+                  '"Content-Type": "application/json"', "data-retry", "/retry", "m.replies", "m.error", "m.state", "m.tip",
                   "data-tip", "box.busy", "s-spin", "s-check", "s-err", "Ctrl+Enter"):
             self.assertIn(s, page, s)
         for s in ("box.threads", "data-dismiss", '"/dismiss"', "t.activity_berlin"):   # D-304: answered threads
