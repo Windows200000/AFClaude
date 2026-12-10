@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -879,6 +880,27 @@ class MasterKey(KeyBase):
             self.assertEqual(masterkey.ensure(into, conn), self.key_id)       # the services would start
         finally:
             conn.close()
+
+    def test_without_the_cryptography_package_create_verify_and_restore_end_in_one_error_line(self):
+        """The host's bare python3 has no `cryptography`: a key-carrying bundle then fails clean, not with a traceback."""
+        res = backup.create(self.out, self.src)
+        real = __import__
+
+        def no_crypto(name, *a, **k):
+            if name == "masterkey":
+                raise ModuleNotFoundError("No module named 'cryptography'", name="cryptography")
+            return real(name, *a, **k)
+        calls = [["create", "--out", os.path.join(self.tmp, "o2"), "--db", self.src], ["verify", res["path"]],
+                 ["restore", res["path"], "--into", os.path.join(self.tmp, "into-nocrypto")]]
+        for argv in calls:
+            err = io.StringIO()
+            with mock.patch.dict(sys.modules, {"masterkey": None}), mock.patch("builtins.__import__", no_crypto), \
+                    mock.patch.object(sys, "stderr", err), mock.patch.object(sys, "stdout", io.StringIO()):
+                rc = backup.main(argv)
+            self.assertEqual(rc, 1, argv)
+            self.assertEqual(err.getvalue().count("\n"), 1, argv)
+            self.assertRegex(err.getvalue(), r"^error: .*cryptography.*(container|venv)", argv)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "into-nocrypto", "afclaude.db")))
 
     def test_a_database_without_a_key_check_has_no_key_member(self):
         conn = sqlite3.connect(self.src)
