@@ -938,8 +938,8 @@ class Entrypoint(unittest.TestCase):
         r = subprocess.run(["sh", self.SCRIPT], env=env, capture_output=True, text=True, timeout=60)
         if not os.path.exists(log):          # refused before anything ran
             return r, []
-        with open(log) as fh:
-            return r, fh.read().splitlines()
+        with open(log) as fh:      # (the move fence's check, store.py fence-status, is its own test: test_move)
+            return r, [c for c in fh.read().splitlines() if "store.py fence-status" not in c]
 
     def test_a_failed_migrate_idles_instead_of_starting_the_runner(self):
         r, calls = self.run_entry(1)
