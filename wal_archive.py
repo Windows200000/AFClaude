@@ -32,6 +32,8 @@ copy a WAL frame before a checkpoint can drop it.
                   WAL cannot fill the disk, records the gap (runner_state `wal.gap`) and reports it: Litestream
                   finds the broken WAL on its next sync and takes a new snapshot, so the archive has a gap
                   between its last change and that snapshot (restoring into it gives the state before it)
+  catch_up    (library, not a command) a move's step 6 (move.py, phase 5c B6): Litestream is run once more, as a child of
+              the move, until a restore of the archive's newest moment equals the database, then stopped with SIGTERM
   wal-status  the archive's size, number of files and snapshots, the oldest restorable moment, the newest
               replicated one, the WAL file, the retention setting and the last gap (JSON)
 
