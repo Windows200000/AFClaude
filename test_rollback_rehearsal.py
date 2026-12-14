@@ -147,6 +147,31 @@ class RollbackRehearsalTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("already exists", r.stdout)
 
+    def test_refuses_a_foreign_folder_and_leaves_it_alone(self) -> None:
+        for name, files in (("extra", ("log/rehearsal.log", "precious")), ("nolog", ("out/x",)),
+                            ("badlog", ("log/rehearsal.log",))):
+            with self.subTest(name=name):
+                s = os.path.join(self.tmp, "scratch-" + name)
+                for f in files:
+                    os.makedirs(os.path.dirname(os.path.join(s, f)), exist_ok=True)
+                    with open(os.path.join(s, f), "w") as fh:
+                        fh.write("rollback rehearsal x\n" if f.endswith("rehearsal.log") and name == "extra" else "hello\n")
+                r = self.run_script("--scratch", s)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("is not a scratch folder of an earlier rehearsal run", r.stdout)
+                self.assertEqual(sorted(os.listdir(s)), sorted({f.split("/")[0] for f in files}))
+
+    def test_a_leftover_of_a_failed_run_is_removed_by_the_next_run(self) -> None:
+        s = os.path.join(self.tmp, "scratch")
+        r = self.run_script("--scratch", s, brk="verify")
+        self.assertIn("Rehearsal failed at step 3", r.stdout)
+        os.remove(os.path.join(s, ".rollback-rehearsal-scratch"))      # the first version wrote no marker: layout + log
+        r = self.run_script("--scratch", s)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("removing the leftover scratch folder", r.stdout)
+        self.assertIn("Rehearsal passed", r.stdout)
+        self.assertFalse(os.path.exists(s))
+
     def test_window_start_close_says_when_to_retry(self) -> None:
         s = os.path.join(self.tmp, "scratch")
         r = self.run_script("--scratch", s, brk="window")

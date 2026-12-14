@@ -860,6 +860,18 @@ class KeyBase(Base):
 @NEED_KEY
 class MasterKey(KeyBase):
     """Format 2: the master key travels in every bundle (D-379), and a restore puts it back."""
+    def test_create_reads_the_key_without_a_lock_file_so_a_read_only_data_folder_works(self):
+        lock = os.path.join(self.src_dir, masterkey.LOCK_FILE)
+        os.remove(lock)                      # setUp's ensure made it; the :ro mount of the rehearsal has none
+        real_open = os.open
+        def no_new_files(path, flags, *a, **kw):        # what a read-only mount does (root here can't be refused by mode)
+            if flags & (os.O_CREAT | os.O_WRONLY | os.O_RDWR) and str(path).startswith(self.src_dir):
+                raise OSError(30, "Read-only file system", path)
+            return real_open(path, flags, *a, **kw)
+        with mock.patch("masterkey.os.open", no_new_files):
+            res = backup.create(self.out, self.src)
+        self.assertEqual(res["manifest"]["master_key"]["key_id"], self.key_id)
+        self.assertFalse(os.path.exists(lock))
     def test_every_bundle_carries_the_key_and_a_restore_writes_it(self):
         res = backup.create(self.out, self.src)
         m = res["manifest"]

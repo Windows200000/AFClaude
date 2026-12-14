@@ -308,7 +308,7 @@ def _master_key_text(db_dir: str, check: str | None) -> tuple[str, bytes] | None
         return None
     masterkey = _masterkey()
     try:
-        key = masterkey.find_key(db_dir, check)
+        key = masterkey.find_key(db_dir, check, read_only=True)     # create only reads: the folder may be mounted :ro
     except masterkey.MasterKeyError as e:
         raise BackupError(f"the database has a master_key_check but its key can't be read: {e}") from e
     if not hmac.compare_digest(masterkey.check_value(key), check):

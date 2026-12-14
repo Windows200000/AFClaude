@@ -164,6 +164,21 @@ class MasterKeyTest(unittest.TestCase):
         os.chmod(self.keyfile(), 0o600)
         self.assertEqual(masterkey.ensure(self.data, self.conn), kid)
 
+    def test_read_only_lookup_takes_no_lock_and_makes_no_key(self):
+        kid = masterkey.ensure(self.data, self.conn)
+        check = store.get_meta(self.conn, masterkey.CHECK_META)
+        lock = os.path.join(self.data, masterkey.LOCK_FILE)
+        os.remove(lock)
+        key = masterkey.find_key(self.data, check, read_only=True)
+        self.assertEqual(masterkey.key_id(key), kid)
+        self.assertFalse(os.path.exists(lock))              # no lock file made
+        os.remove(self.keyfile())
+        for chk in (check, None):                           # no key: an error either way, none generated
+            with self.assertRaisesRegex(masterkey.MasterKeyError, "no key is available"):
+                masterkey.find_key(self.data, chk, read_only=True)
+        self.assertFalse(os.path.exists(self.keyfile()))
+        self.assertFalse(os.path.exists(lock))
+
     def test_lost_key_file_then_env_key_put_back(self):
         raw = os.urandom(32)
         os.environ[masterkey.ENV] = b64(raw)
