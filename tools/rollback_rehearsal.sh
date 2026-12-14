@@ -7,10 +7,13 @@
 # script does not go around that. The live data folder is only READ (mounted read-only into the one-off container
 # that makes the bundle); every write goes to the scratch folder. The live containers are not touched: their start
 # times are compared before and after. --print-only echoes the docker commands without running anything.
+# A scratch folder left by an earlier run (a failed one is kept for its log) is removed at the start of the next run,
+# but only when it is recognisably this script's own (see own_scratch); any other existing folder is refused.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUNNER=afclaude-runner
+MARKER=.rollback-rehearsal-scratch      # written into the scratch folder: "this script made me"
 SCRATCH_DEFAULT="$(dirname "$HERE")-rehearsal"      # next to the repo folder, e.g. <repo>-rehearsal
 S="$SCRATCH_DEFAULT"
 KEEP=0
@@ -19,7 +22,8 @@ PRINT_ONLY=0
 usage() {
     cat <<EOF
 Rollback rehearsal on a copy of the live data (about 5 to 10 minutes, needs about 3x the data folder free).
-  --scratch DIR   scratch folder (default $SCRATCH_DEFAULT; must not exist yet)
+  --scratch DIR   scratch folder (default $SCRATCH_DEFAULT; a leftover of an earlier run of this script is
+                  removed first, anything else at that path is refused)
   --keep          keep the scratch folder after a pass too
   --print-only    print the docker commands, run nothing
 EOF
@@ -102,6 +106,22 @@ need_eq() { # FILE path expected what
     [ "$got" = "$3" ] || fail "$4: field $2 is $got, expected $3"
 }
 
+# own_scratch DIR: success when DIR is a scratch folder an earlier run of this script left: a real directory (no
+# symlink) holding only log/, out/, copy/ and the marker, whose log/rehearsal.log starts with this script's first line.
+# (The marker is written since the fix of the first version; folders of that version are known by the log line alone.)
+own_scratch() {
+    local d="$1" e
+    [ -d "$d" ] && [ ! -L "$d" ] || return 1
+    [ -f "$d/log/rehearsal.log" ] && [ ! -L "$d/log/rehearsal.log" ] || return 1
+    [ "$(head -c 18 "$d/log/rehearsal.log")" = "rollback rehearsal" ] || return 1
+    for e in "$d"/* "$d"/.[!.]*; do
+        [ -e "$e" ] || [ -L "$e" ] || continue
+        case "${e##*/}" in log|out|copy|"$MARKER") ;; *) return 1 ;; esac
+        [ ! -L "$e" ] || return 1
+    done
+    return 0
+}
+
 # --- print-only: show the commands, run nothing ---------------------------------------------------------------------
 if [ "$PRINT_ONLY" -eq 1 ]; then
     cat <<EOF
@@ -126,9 +146,8 @@ fi
 STEP=1
 command -v docker >/dev/null || { say "Step 1: FAILED: docker not found"; exit 1; }
 command -v python3 >/dev/null || { say "Step 1: FAILED: python3 not found"; exit 1; }
-if [ -e "$S" ]; then
-    say "Step 1: FAILED: the scratch folder $S already exists (an earlier run?). Look at it or remove it, or pass --scratch DIR."
-    exit 1
+if [ -e "$S" ] || [ -L "$S" ]; then
+    own_scratch "$S" || { say "Step 1: FAILED: $S already exists and is not a scratch folder of an earlier rehearsal run (it is left alone). Remove it yourself or pass --scratch DIR."; exit 1; }
 fi
 IMAGE="$(docker inspect -f '{{.Config.Image}}' "$RUNNER" 2>/dev/null)" \
     || { say "Step 1: FAILED: container $RUNNER not found: is the install up?"; exit 1; }
@@ -136,6 +155,11 @@ LIVE_DATA="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data
 [ -n "$LIVE_DATA" ] && [ -d "$LIVE_DATA" ] \
     || { say "Step 1: FAILED: cannot find the runner's data folder (the mount of /app/data)"; exit 1; }
 case "$S/" in "$LIVE_DATA"/*) say "Step 1: FAILED: the scratch folder must not lie inside the live data folder"; exit 1 ;; esac
+case "$LIVE_DATA/" in "$S"/*) say "Step 1: FAILED: the scratch folder must not contain the live data folder"; exit 1 ;; esac
+if [ -e "$S" ]; then
+    say "Step 1: removing the leftover scratch folder of an earlier rehearsal run: $S"
+    rm -rf -- "$S"
+fi
 
 parent="$(dirname "$S")"
 [ -d "$parent" ] && [ -w "$parent" ] || { say "Step 1: FAILED: cannot write to $parent"; exit 1; }
@@ -159,6 +183,7 @@ if [ -n "$near" ]; then
 fi
 
 mkdir -p "$S/log" "$S/out" "$S/copy"
+: >"$S/$MARKER"
 LOG="$S/log/rehearsal.log"
 : >"$LOG"
 note "rollback rehearsal $(date -u +%FT%TZ); scratch $S; image $IMAGE; live data (read-only) $LIVE_DATA"

@@ -141,23 +141,29 @@ def _create_file(data_dir: str) -> bytes:
     return raw
 
 
-def find_key(data_dir: str, check: str | None = None) -> bytes:
+def find_key(data_dir: str, check: str | None = None, read_only: bool = False) -> bytes:
     """The install's key: the env value, else the file, generated once. Every file access is under an
     flock on a lock file, so concurrent services (web, runner, MCP) end up with one key and none reads a
     half-written file. Both env and file set and different is an error. A set env value with no file
     creates no file. `check`: the DB's master_key_check, when it has one: then a key that exists
     already (the DB sealed something under it), so with neither env nor file nothing is generated
-    (a new key beside that check could never match, and a wrong file would stay behind): an error."""
+    (a new key beside that check could never match, and a wrong file would stay behind): an error.
+    `read_only` (a backup of a data folder mounted read-only): writes nothing, so no lock file is taken (it can't be
+    made there) and a key is never generated. The lock only guards a key's creation, which needs a `check` of None
+    or no key anywhere; a read-only caller treats both as errors, so a half-written key file can't be met."""
     if not os.path.isdir(data_dir):
         raise MasterKeyError(f"data directory {data_dir} does not exist: not mounted?")
     env = os.environ.get(ENV, "")
     lock_path = os.path.join(data_dir, LOCK_FILE)
+    lock_fd: int | None = None
+    if not read_only:
+        try:
+            lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as e:
+            raise MasterKeyError(f"cannot open the master key lock file {lock_path}: {e}") from None
     try:
-        lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError as e:
-        raise MasterKeyError(f"cannot open the master key lock file {lock_path}: {e}") from None
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        if lock_fd is not None:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
         from_file = _file_key(data_dir)
         if env.strip():
             from_env = _decode_key(env, f"${ENV}")
@@ -172,9 +178,13 @@ def find_key(data_dir: str, check: str | None = None) -> bytes:
                 f"this database has a master_key_check but no key is available (${ENV} unset, "
                 f"{os.path.join(data_dir, KEY_FILE)} missing): a DB restored without its key; put the key back, "
                 "no new one is made")
+        if read_only:
+            raise MasterKeyError(f"no key is available (${ENV} unset, {os.path.join(data_dir, KEY_FILE)} missing) "
+                                 "and a read-only lookup makes none")
         return _create_file(data_dir)
     finally:
-        os.close(lock_fd)   # releases the flock
+        if lock_fd is not None:
+            os.close(lock_fd)   # releases the flock
 
 
 def ensure(data_dir: str | os.PathLike[str], conn: sqlite3.Connection) -> str:
