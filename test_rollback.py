@@ -13,6 +13,7 @@ failure paths. No test signals a process but the Litestream child it started."""
 import testenv  # noqa: F401  (first: a temp DB, no live settings)
 
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -413,6 +414,33 @@ class Drain(Base):
         self.assertTrue(res["runner_running"])
         self.assertEqual(res["session_runs"], ["run 1 window_start k1"])
         self.assertIsNone(actions.runner_drain(self.conn))
+
+
+    def test_a_dry_run_reads_the_database_without_writing_even_its_journal_mode(self):
+        # a restored copy (backup.py restore) is in journal mode DELETE; store.connect switched it to WAL (header
+        # bytes, -wal/-shm files): the rehearsal's "the dry run changed the copy's database" (no litestream needed here)
+        self.conn.close()
+        c = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(c.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
+        finally:
+            c.close()
+        d = os.path.dirname(self.db)
+        def state():
+            with open(self.db, "rb") as fh:
+                return sorted(os.listdir(d)), hashlib.sha256(fh.read()).hexdigest()
+        before = state()
+        seen = {}
+        def fake_prepare(db, at, work, read_only=False):
+            seen["read_only"] = read_only
+            return dict(rollback._live_facts(db, read_only), at="x")
+        with mock.patch.object(rollback, "prepare", fake_prepare):
+            res = rollback.rollback(datetime(2026, 12, 5, tzinfo=UTC), self.db, dry_run=True)
+        self.assertTrue(seen["read_only"])
+        self.assertEqual(res["session_runs"], [])
+        self.assertEqual(state(), before)
+        rollback.session_runs(self.db)                               # the normal open does change the file (the premise)
+        self.assertNotEqual(state(), before)
 
 
 class RePending(Base):
@@ -860,6 +888,26 @@ class WithArchive(Base):
         self.assertEqual(res["row_counts_live_vs_restored"]["tasks"], [3, 2])
         self.assertEqual(state(), before)
         self.assertIsNone(store.fence_read(self.db))
+
+    def test_a_dry_run_on_a_database_in_the_rollback_journal_leaves_its_file_byte_for_byte(self):
+        # a restored copy (backup.py restore) is in journal mode DELETE; opening it with store.connect switched it to
+        # WAL (header bytes) and left -wal/-shm files: the rehearsal's "the dry run changed the copy's database"
+        t = self.history()
+        self.stop()
+        self.conn.close()
+        c = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(c.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
+        finally:
+            c.close()
+        def state():
+            with open(self.db, "rb") as fh:
+                return sorted(os.listdir(self.tmp)), hashlib.sha256(fh.read()).hexdigest()
+        before = state()
+        res = rollback.rollback(t, self.db, dry_run=True)
+        self.assertTrue(res["dry_run"])
+        self.assertEqual(res["row_counts_live_vs_restored"]["tasks"], [3, 2])
+        self.assertEqual(state(), before)
 
     def test_rollback_to_a_moment_keeps_the_old_database_and_archive_and_starts_a_new_archive(self):
         t = self.history()

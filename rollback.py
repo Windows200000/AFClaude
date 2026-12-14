@@ -194,8 +194,21 @@ def hold_locks(directory: str, wait: float = LOCK_WAIT_S, poll: float = LOCK_POL
         raise
 
 
-def _live_facts(db: str) -> dict[str, Any]:
-    conn = store.connect(db)
+def _open(db: str, read_only: bool) -> sqlite3.Connection:
+    """store.connect(db), or with read_only a plain `mode=ro` connection: nothing is written, not even what a normal open
+    does (switch the journal mode to WAL, create the -wal/-shm files, init's schema statements). A dry run on a database
+    in the rollback journal (a restored copy, backup.py restore) must leave its file as it was."""
+    if not read_only:
+        return store.connect(db)
+    if not os.path.isfile(db):
+        raise RollbackError(f"no database at {db}")
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=store.BUSY_TIMEOUT)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _live_facts(db: str, read_only: bool = False) -> dict[str, Any]:
+    conn = _open(db, read_only)
     try:
         return {"install_id": store.get_meta(conn, "install_id"), "install_epoch": actions.install_epoch(conn),
                 "schema_version": store.get_meta(conn, "schema_version"), "row_counts": backup.row_counts(conn)}
@@ -234,12 +247,13 @@ def repending(live_db: str, restored_db: str) -> dict[str, int]:
     return out
 
 
-def prepare(db: str, at: datetime, work: str) -> dict[str, Any]:
+def prepare(db: str, at: datetime, work: str, read_only: bool = False) -> dict[str, Any]:
     """Step 1: restore the moment into work/afclaude.db and check it. -> the facts (lineage, window, row counts of
-    both, the differences). RollbackError for anything wrong with it; the live database is not touched."""
+    both, the differences). RollbackError for anything wrong with it; the live database is not touched
+    (read_only: not even opened for writing, a dry run's way)."""
     directory = data_dir(db)
     archive, lo, hi = pick_lineage(directory, at)
-    live = _live_facts(db)
+    live = _live_facts(db, read_only)
     restored = os.path.join(work, backup.DB_NAME)
     try:
         wal_archive.restore_to(archive, restored, at)
@@ -295,9 +309,9 @@ def runner_alive(directory: str) -> bool:
     return False
 
 
-def session_runs(db: str) -> list[str]:
+def session_runs(db: str, read_only: bool = False) -> list[str]:
     """The runs a drain waits for (a session job's, an at-job that can't be interrupted), one line each."""
-    conn = store.connect(db)
+    conn = _open(db, read_only)
     try:
         return [f"run {r['id']} {r['job']} {r['key'] or ''}".strip() for r in store.running_runs(conn)
                 if runner._held_by_drain(conn, r)]
@@ -365,9 +379,10 @@ def rollback(at: datetime, db: Optional[str] = None, dry_run: bool = False, wait
     actor = actor or identity.cli_actor(db)
     work = tempfile.mkdtemp(prefix=".rollback-", dir=directory)
     try:
-        facts = prepare(db, at, work)
+        facts = prepare(db, at, work, read_only=dry_run)
         if dry_run:
-            return dict(facts, dry_run=True, runner_running=runner_alive(directory), session_runs=session_runs(db),
+            return dict(facts, dry_run=True, runner_running=runner_alive(directory),
+                        session_runs=session_runs(db, read_only=True),
                         window_start_near=wal_archive._iso(near) if near is not None else None)
         drained = drain_runner(db, directory, max_wait_drain)
         if not force:       # again: the drain's wait can be long (as tools/deploy.py checks again after its drain)
