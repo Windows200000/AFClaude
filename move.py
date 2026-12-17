@@ -221,7 +221,7 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
     live = rollback._live_facts(db, read_only=dry_run)
     if not live["install_id"]:
         raise MoveError(f"the database {db} has no install_id: give it one first with `python3 backup.py stamp`")
-    near = rollback.window_start_near(cfg=cfg)
+    near = rollback.window_start_near(cfg=cfg if cfg is not None else rollback.schedule_of(db))
     if near is not None and not force and not dry_run:
         raise MoveError(rollback._near_message(near))
     take = undo_history == "take"
@@ -343,6 +343,7 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
     directory = rollback.data_dir(db)
     actor = actor or identity.cli_actor(db)
     facts = _preflight(out_dir, db, undo_history, force, False, cfg, actor)
+    cfg = cfg if cfg is not None else rollback.schedule_of(db)      # the install's own windows, not the code defaults
     take = undo_history == "take"
     token: Optional[str] = None
     bundle: Optional[str] = None
