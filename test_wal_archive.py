@@ -558,6 +558,92 @@ class PruneInTheCheck(Base):
         self.assertFalse(failstop_paused())
 
 
+class PruneHourly(Base):
+    """prune_due: the kept lineages are listed at most once per PRUNE_EVERY (L4), a failed pass is not stamped (R3)."""
+    NOW = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+
+    def run_due(self, now):
+        with mock.patch.object(store, "DB_PATH", self.db), mock.patch.object(wal_archive, "prune_kept",
+                                                                              return_value=[]) as pk:
+            wal_archive.prune_due(self.conn, now)
+        return pk
+
+    def test_the_second_pass_inside_the_hour_does_not_list_the_lineages_again(self):
+        self.assertEqual(self.run_due(self.NOW).call_count, 1)
+        self.assertEqual(self.run_due(self.NOW + timedelta(minutes=59)).call_count, 0)
+        self.assertEqual(self.run_due(self.NOW + timedelta(hours=1)).call_count, 1)
+        self.assertEqual(self.run_due(self.NOW + timedelta(hours=1, minutes=30)).call_count, 0)    # stamped again at +1 h
+
+    def test_a_failed_pass_is_not_stamped_and_runs_again_at_once(self):
+        with mock.patch.object(store, "DB_PATH", self.db), \
+                mock.patch.object(wal_archive, "prune_kept", side_effect=wal_archive.WalArchiveError("busy", "x")):
+            with self.assertRaises(wal_archive.WalArchiveError):
+                wal_archive.prune_due(self.conn, self.NOW)
+        self.assertIsNone(actions.runner_state_get(self.conn).get(wal_archive.PRUNED_STATE))
+        self.assertEqual(self.run_due(self.NOW + timedelta(seconds=5)).call_count, 1)
+
+    def test_an_unreadable_stamp_means_never_pruned(self):
+        actions.runner_state_put(self.conn, {wal_archive.PRUNED_STATE: "garbage"}, actor=wal_archive.ACTOR, via="runner")
+        self.assertEqual(self.run_due(self.NOW).call_count, 1)
+        self.assertEqual(actions.runner_state_get(self.conn)[wal_archive.PRUNED_STATE], wal_archive._iso(self.NOW))
+
+    def test_a_retention_that_is_not_a_number_is_a_counted_failed_check(self):
+        alerts = []
+        store.put_setting(self.conn, "db_wal_retention_days", "abc")
+        self.conn.commit()
+        with mock.patch.object(store, "DB_PATH", self.db), \
+                mock.patch.object(wal_archive.failstop, "_notify", lambda subj, body: alerts.append(subj)), \
+                mock.patch.object(wal_archive, "check", return_value={"wal_bytes": 0, "lag_s": 0.0, "newest": None,
+                                                                      "judged": True}), \
+                mock.patch.object(wal_archive, "prune_kept") as pk, mock.patch("sys.stderr"):
+            with self.assertRaises(runner_jobs.Reported):
+                wal_archive.check_job()
+        pk.assert_not_called()
+        self.assertEqual(int(wal_archive._fail_state(self.conn).get("failures") or 0), 1)
+
+
+class DiesWithParent(unittest.TestCase):
+    """spawn_child (the catch-up's Litestream) is killed with its parent, not left running on a fenced database."""
+    PARENT = (
+        "import os, sys, time\n"
+        "import wal_archive\n"
+        "p = wal_archive.spawn_child(['sleep', '60'], os.open(os.devnull, os.O_WRONLY))\n"
+        "print(p.pid, flush=True)\n"
+        "time.sleep(60)\n")
+
+    @staticmethod
+    def gone(pid):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] == "Z"      # a zombie (nobody reaps it here) is gone too
+        except FileNotFoundError:
+            return True
+
+    def test_sigkill_of_the_parent_ends_the_child(self):
+        parent = subprocess.Popen([sys.executable, "-c", self.PARENT], cwd=os.path.dirname(os.path.abspath(__file__)),
+                                  stdout=subprocess.PIPE, text=True)
+        child = 0
+        try:
+            child = int(parent.stdout.readline())
+            self.assertFalse(self.gone(child))
+            parent.kill()                                    # the real parent of the test process itself, a small Python
+            parent.wait()
+            deadline = time.monotonic() + 10
+            while not self.gone(child) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(self.gone(child), "the child outlived its killed parent")
+        finally:
+            parent.stdout.close()
+            if child and not self.gone(child):
+                os.kill(child, 9)                            # only the pid this test started and just saw
+
+    def test_a_parent_that_is_not_the_caller_makes_the_child_exit(self):
+        with mock.patch("os._exit", side_effect=SystemExit) as ex:
+            with self.assertRaises(SystemExit):
+                wal_archive._die_with_parent(os.getpid() + 1)         # the parent it was started by is not this one
+        ex.assert_called_once_with(127)
+
+
 class RelativeArchivePath(Base):
     def test_a_missing_archive_directory_is_a_clear_error_naming_the_resolved_path(self):
         cwd = os.getcwd()
