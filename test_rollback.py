@@ -281,6 +281,31 @@ class Refusals(Base):
         with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):      # a dry run only reports it
             rollback.rollback(at, self.db, dry_run=True)
 
+    def test_the_guard_uses_the_windows_saved_in_the_db_not_the_code_defaults(self):
+        import hashlib
+        store.put_setting(self.conn, "window_tz", "Asia/Tokyo")
+        store.put_setting(self.conn, "session_hours", 4)
+        store.put_setting(self.conn, "window_days", {d: {"start": "07:30", "n": 1, "group": "weekly"} for d in actions.DAYS})
+        self.conn.commit()
+        cfg = rollback.schedule_of(self.db)
+        self.assertEqual((cfg.tz, cfg.session_hours, cfg.days["mon"]["start"]), ("Asia/Tokyo", 4.0, "07:30"))
+        self.assertNotEqual(cfg.tz, schedule.Config.every_day().tz)
+        # a saved value that fails its check is the code default (as the runner reads it), not an error
+        store.put_setting(self.conn, "session_hours", 99)
+        self.conn.commit()
+        self.assertEqual(rollback.schedule_of(self.db).session_hours, float(actions.SESSION_HOURS))
+        store.put_setting(self.conn, "session_hours", 4)
+        self.conn.commit()
+        self.close()
+        def digest():
+            with open(self.db, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+        before = digest()
+        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
+            rollback.rollback(datetime(2026, 12, 5, tzinfo=UTC), self.db, dry_run=True)
+        self.assertEqual(self.near.call_args.kwargs["cfg"].tz, "Asia/Tokyo")      # the guard got the saved windows
+        self.assertEqual(digest(), before)                                         # and the dry run wrote nothing
+
     def test_window_start_near_uses_the_deploy_guard(self):
         cfg = schedule.Config.every_day()
         start = next(iter(schedule.session_slots(datetime(2026, 12, 5, tzinfo=UTC), datetime(2026, 12, 7, tzinfo=UTC), cfg)))[0]
@@ -505,11 +530,18 @@ class PickAcrossMove(Base):
 
     def test_the_gap_without_a_new_archive_ends_at_the_restore_never_at_now(self):
         self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
-        restored = self.at(10, 12, 5)
+        restored = [self.at(10, 12, 5)]
         self.assertEqual(rollback.pick(self.tmp, self.at(10, 12, 1), restored).at, self.at(10, 11, 59))
-        for r in (restored, None):                         # after the restore (or no restore known): not the gap
+        for r in (restored, []):                           # after the restore (or no restore known): not the gap
             with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
                 rollback.pick(self.tmp, self.at(10, 17), r)
+
+    def test_a_restore_before_the_lineages_move_time_does_not_bound_its_gap(self):
+        self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
+        earlier = [self.at(8, 12), self.at(10, 12, 5)]     # an older move's restore here, then this lineage's
+        self.assertEqual(rollback.pick(self.tmp, self.at(10, 12, 1), earlier).at, self.at(10, 11, 59))
+        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
+            rollback.pick(self.tmp, self.at(10, 12, 1), [self.at(8, 12)])     # only a restore from before: no bound
 
     def test_a_gap_moment_with_an_active_archive_that_cannot_be_read_is_refused(self):
         self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
@@ -538,22 +570,42 @@ class PickAcrossMove(Base):
         self.assertEqual((p.crosses_move, p.moved), (True, self.at(10, 12)))
         self.assertEqual(rollback.pick(self.tmp, self.at(13)).crosses_move, False)
 
-    def set_restored(self, kind, at):
-        self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('restored_from', ?), ('restored_at', ?)",
-                          (json.dumps({"kind": kind}), at))
+    def restored(self, kind, at):
+        """An install.restored row as backup.restore writes it (ts is the real clock: the audit log is append-only)."""
+        self.conn.execute("INSERT INTO audit_log(ts, actor, via, action, target_type, target_id, after) VALUES (?, 'cli', 'cli', "
+                          "'install.restored', 'install', '', ?)", (at, json.dumps({"restored_from": {"kind": kind}})))
         self.conn.commit()
 
-    def test_the_restore_moment_bounds_the_gap_only_when_the_move_was_the_last_restore(self):
+    def test_the_move_restores_come_from_the_audit_log_and_a_later_rollback_leaves_them(self):
+        self.restored("move", "2026-12-10T12:05:00.000Z")
+        self.restored("rollback", "2026-12-12T00:00:00.000Z")            # a later rollback here: not a move restore
+        self.restored("move", "2026-12-13T08:00:00.000Z")
+        self.assertEqual(rollback._live_facts(self.db)["move_restores"], [self.at(10, 12, 5), self.at(13, 8)])
+
+    def test_a_later_rollback_restore_does_not_unbound_the_moves_gap(self):
+        """Through the real action: meta.restored_from/at is overwritten by the later rollback, the audit log is not."""
+        src = {"install_id": store.get_meta(self.conn, "install_id"), "install_epoch": 0, "app_version": None,
+               "schema_version": store.SCHEMA_VERSION, "bundle_sha256": "0" * 64}
+        for kind in ("move", "rollback"):
+            actions.perform(self.conn, "install.restored", {"source": dict(src, kind=kind, created_at="2026-12-10T12:00:00.000Z")},
+                            actor="cli", via="cli")
+        self.assertEqual(json.loads(store.get_meta(self.conn, "restored_from"))["kind"], "rollback")
+        restores = rollback._live_facts(self.db)["move_restores"]
+        self.assertEqual(len(restores), 1)
         self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
-        self.set_restored("move", "2026-12-10T12:05:00.000Z")
-        live = rollback._live_facts(self.db)
-        self.assertEqual(rollback._move_restored_at(live), self.at(10, 12, 5))
-        self.set_restored("rollback", "2026-12-12T00:00:00.000Z")        # a later rollback here: no bound of the move's
-        self.assertIsNone(rollback._move_restored_at(rollback._live_facts(self.db)))
+        self.assertTrue(rollback.pick(self.tmp, self.at(10, 12, 1), [restores[0] + timedelta(seconds=5)]).gap)
+        self.assertTrue(rollback.pick(self.tmp, self.at(10, 12, 1), [self.at(10, 12, 5)]).gap)
+
+    def test_an_unreadable_install_restored_row_is_an_error(self):
+        self.conn.execute("INSERT INTO audit_log(ts, actor, via, action, target_type, target_id, after) VALUES "
+                          "('2026-12-10T12:05:00.000Z', 'cli', 'cli', 'install.restored', 'install', '', 'not json')")
+        self.conn.commit()
+        with self.assertRaisesRegex(rollback.RollbackError, "install.restored row of the audit log can't be read"):
+            rollback._live_facts(self.db)
 
     def test_a_gap_moment_is_refused_without_across_move_with_its_own_wording(self):
         self.server_moved()
-        self.set_restored("move", "2026-12-10T12:05:00.000Z")
+        self.restored("move", "2026-12-10T12:05:00.000Z")
         self.windows.pop("wal-archive.before-20261212T000000Z")
         os.rmdir(os.path.join(self.tmp, "wal-archive.before-20261212T000000Z"))
         self.windows.pop("wal-archive")

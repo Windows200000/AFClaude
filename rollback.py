@@ -13,7 +13,7 @@ from a bundle's restore, `wal-archive.moved-<utc>` from a move bundle); the firs
 is Litestream's finest level (5 minutes; the newest archive file at or before the moment).
 Across a move (docs/phase5c_b6_plan.md §5, D-388): a moment between the move and the restore on the new server (the
 fenced gap: no write happened) resolves to the moved lineage's newest moment; the gap ends at the next lineage's
-oldest moment or this server's restore (meta.restored_at), never at now. That moment and any moment from before the
+oldest moment or this server's restore of the move bundle (the audit log's install.restored, kind move), never at now. That moment and any moment from before the
 move (a moved lineage, or a kept one older than it) are refused without `--across-move`: the first drops what this
 server wrote since, the second brings back the OLD server's state of that time; `--dry-run` shows `crosses_move`
 and the move's time. An unreadable active archive makes a gap moment an error.
@@ -82,7 +82,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional, Sequence
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -161,11 +161,12 @@ def _moved_time(archive: str) -> Optional[datetime]:
     return datetime.strptime(m.group(1) + (m.group(2) or "000"), "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc)
 
 
-def pick(directory: str, at: datetime, restored_at: Optional[datetime] = None) -> Pick:
+def pick(directory: str, at: datetime, restores: Sequence[datetime] = ()) -> Pick:
     """The first archive whose window holds `at`; RollbackError names every window when none does. Rules for a move
     (docs/phase5c_b6_plan.md §5, D-388): the fenced gap is the span after a moved lineage's newest moment and before
-    the next lineage's oldest moment or, with none, before `restored_at` (the moment this server restored the move
-    bundle: the live database's meta.restored_at when that restore was the move's; never "now"); no write happened
+    the next lineage's oldest moment or, with none, before this server's restore of that move's bundle (the first of
+    `restores` at or after the lineage's move time: the move restores in the live database's audit log, which a later
+    rollback's overwritten meta.restored_at can't change; never "now"); no write happened
     in it, so a gap moment resolves to the moved lineage's newest moment. `crosses_move` is true for a moved lineage,
     a gap moment and a lineage that ended no later than a moved lineage's time (its name: the bundle time, after
     the moved newest and before anything on this server), so the old server's kept lineages cross even when the
@@ -200,7 +201,9 @@ def pick(directory: str, at: datetime, restored_at: Optional[datetime] = None) -
             raise RollbackError(f"{wal_archive._iso(at)} falls after the move's last moment ({wal_archive._iso(hi)}), where "
                                 f"this server's own history is needed, and its archive can't be read: "
                                 f"{wal_archive.ARCHIVE_SUBDIR}: {unreadable[wal_archive.ARCHIVE_SUBDIR]}")
-        ends = [lo2 for _d2, lo2, _h in windows if lo2 > hi] + ([restored_at] if restored_at is not None else [])
+        moved = _moved_time(d)
+        assert moved is not None
+        ends = [lo2 for _d2, lo2, _h in windows if lo2 > hi] + [r for r in restores if r >= moved][:1]
         if ends and at < min(ends):
             return found(d, lo, hi, hi, gap=True)
     raise RollbackError(f"no WAL archive covers {wal_archive._iso(at)}: " + ("; ".join(seen) or f"none in {directory}"))
@@ -272,7 +275,7 @@ def _live_facts(db: str, read_only: bool = False) -> dict[str, Any]:
     try:
         return {"install_id": store.get_meta(conn, "install_id"), "install_epoch": actions.install_epoch(conn),
                 "schema_version": store.get_meta(conn, "schema_version"), "row_counts": backup.row_counts(conn),
-                "restored_at": store.get_meta(conn, "restored_at"), "restored_from": store.get_meta(conn, "restored_from")}
+                "move_restores": _move_restores(conn)}
     finally:
         conn.close()
 
@@ -308,14 +311,18 @@ def repending(live_db: str, restored_db: str) -> dict[str, int]:
     return out
 
 
-def _move_restored_at(live: dict[str, Any]) -> Optional[datetime]:
-    """When this server restored the move bundle (meta.restored_at), None unless the last restore was the move's: after
-    a later rollback here the stamp is the rollback's, no bound of the move's gap."""
-    try:
-        kind = json.loads(live["restored_from"] or "{}").get("kind")
-        return parse_at(live["restored_at"]) if kind == "move" and live["restored_at"] else None
-    except (ValueError, AttributeError, RollbackError):
-        return None
+def _move_restores(conn: sqlite3.Connection) -> list[datetime]:
+    """When this install restored a move bundle (install.restored with kind move in the audit log), oldest first. The
+    audit log is append-only, so a later rollback or restore here (which overwrites meta.restored_at) leaves them."""
+    out: list[datetime] = []
+    for row in conn.execute("SELECT ts, after FROM audit_log WHERE action='install.restored' ORDER BY id"):
+        try:
+            kind = json.loads(row["after"] or "{}")["restored_from"]["kind"]
+            if kind == "move":
+                out.append(parse_at(row["ts"]))
+        except (ValueError, KeyError, TypeError, RollbackError) as e:
+            raise RollbackError(f"an install.restored row of the audit log can't be read ({e}): look at it") from e
+    return out
 
 
 def prepare(db: str, at: datetime, work: str, read_only: bool = False, across_move: bool = True) -> dict[str, Any]:
@@ -325,7 +332,7 @@ def prepare(db: str, at: datetime, work: str, read_only: bool = False, across_mo
     (docs/phase5c_b6_plan.md §5) is refused unless `across_move`: it brings back the old server's state of that time."""
     directory = data_dir(db)
     live = _live_facts(db, read_only)
-    picked = pick(directory, at, _move_restored_at(live))
+    picked = pick(directory, at, live["move_restores"])
     archive, lo, hi = picked.archive, picked.oldest, picked.newest
     if picked.crosses_move and not across_move:
         moved = wal_archive._iso(picked.moved)
@@ -447,6 +454,21 @@ def _pause(db: str, reason: str, actor: str) -> None:
         conn.close()
 
 
+def schedule_of(db: str) -> schedule.Config:
+    """The install's session-window settings as saved in `db`, read-only (`mode=ro`: no store.connect, nothing written, even
+    on a dry run): the guard of a one-off container whose /app/data is not the --db's folder must use the install's real
+    windows, not afclaude_config's code defaults (it reads store.DB_PATH). A saved value that fails its check is the code
+    default, as the runner treats it (actions.effective_setting)."""
+    conn = _open(db, True)
+    try:
+        s = {k: actions.effective_setting(conn, k)[0] for k in ("window_days", "session_hours", "window_tz")}
+    except sqlite3.Error as e:
+        raise RollbackError(f"the window settings can't be read from {db}: {e}") from e
+    finally:
+        conn.close()
+    return schedule.Config(s["window_days"], float(s["session_hours"]), str(s["window_tz"]))
+
+
 def rollback(at: datetime, db: Optional[str] = None, dry_run: bool = False, wait: float = LOCK_WAIT_S,
              actor: Optional[str] = None, max_wait_drain: Optional[timedelta] = None, force: bool = False,
              cfg: Optional[schedule.Config] = None, across_move: bool = False) -> dict[str, Any]:
@@ -461,6 +483,7 @@ def rollback(at: datetime, db: Optional[str] = None, dry_run: bool = False, wait
                             "of the same image on the same data volume (or on the host with the container stopped, see the module doc)")
     if not os.path.isfile(db):
         raise RollbackError(f"no database at {db}")
+    cfg = cfg if cfg is not None else schedule_of(db)
     near = window_start_near(cfg=cfg)
     if near is not None and not force and not dry_run:
         raise RollbackError(_near_message(near))

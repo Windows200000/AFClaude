@@ -93,6 +93,8 @@ SYNC_SLACK = timedelta(seconds=2)        # an archive file is stamped to the sec
 TRUNCATE_WAIT_MS = 1000                  # the runner's own truncating checkpoint waits this long for readers
 LTX_TIMEOUT = 30                         # seconds `litestream ltx` may take
 RESTORE_TIMEOUT = 600                    # seconds `litestream restore` may take (a 7-day window of today's database: seconds)
+PRUNE_EVERY = timedelta(hours=1)         # kept lineages never change: wal_check lists them to prune this often, not every minute (L4)
+PRUNED_STATE = "wal_pruned_at"           # runner_state entry: when the last prune pass succeeded (ISO)
 ACTOR = "runner:wal_check"
 COMPONENT = "litestream"
 FAIL_SOURCE = "wal_archive"              # backup_problems.source of this check (actions backup.problem_set, D-350)
@@ -504,6 +506,28 @@ def _archive_holds(db: str, archive: str, directory: str) -> bool:
         shutil.rmtree(work, ignore_errors=True)
 
 
+PR_SET_PDEATHSIG = 1                     # linux/prctl.h
+
+
+def _die_with_parent(parent: int, prctl: Callable[..., int]) -> None:
+    """preexec_fn of the catch-up's Litestream: SIGKILL when the parent (the move process, pid `parent`) dies, so a move
+    killed on the host (SIGKILL, the OOM killer) can't leave Litestream running on the fenced old database. A parent that
+    already died between fork and here is seen by getppid (the signal would never come); the parent's own pid is
+    compared, as a move run as pid 1 of a one-off container is its child's legitimate parent."""
+    if prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
+        os._exit(127)
+
+
+def spawn_child(argv: list[str], out: int) -> "subprocess.Popen[bytes]":
+    """The catch-up's Litestream (stdout and stderr to the fd `out`), tied to this process's life (_die_with_parent).
+    prctl is looked up here, before the fork: the child only makes the call (no library loading between fork and exec)."""
+    import ctypes
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    me = os.getpid()
+    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                            preexec_fn=lambda: _die_with_parent(me, prctl))
+
+
 def _stop_child(proc: "subprocess.Popen[bytes]", wait: float) -> int:
     """SIGTERM to Litestream (its final sync), then a bounded wait; one that does not end is killed (D-234: an error,
     never a wait without end). -> its exit code. Split out so that tests patch the signal."""
@@ -530,8 +554,7 @@ def catch_up(db: str, directory: str, timeout: float = CATCH_UP_S, stop_wait: fl
     archive = os.path.join(directory, ARCHIVE_SUBDIR)
     out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        proc = subprocess.Popen([binary, "replicate", "-config", cfg], stdin=subprocess.DEVNULL, stdout=out,
-                                stderr=out)
+        proc = spawn_child([binary, "replicate", "-config", cfg], out)
     finally:
         os.close(out)
     started = clock()
@@ -621,6 +644,34 @@ def note_ok(conn: Any) -> int:
     return n
 
 
+def prune_due(conn: Any, now: Optional[datetime] = None) -> list[str]:
+    """prune_kept, but at most once per PRUNE_EVERY: a kept archive never changes, and listing each one with
+    `litestream ltx` (about 3,000 files after a move) every minute would only make the check slow. The pass is stamped
+    (runner_state PRUNED_STATE) when it succeeded; a failed one is not, so it fails again at the next check and the
+    streak of failed checks (D-366) is not broken by a pass that skipped the work. A retention that is not a number is
+    a WalArchiveError (counted like the range check, R3). -> the removed names ([] when it was not due)."""
+    now = now or store._utcnow()
+    last = actions.runner_state_get(conn).get(PRUNED_STATE)
+    if isinstance(last, str):
+        try:
+            if timedelta(0) <= now - datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) < PRUNE_EVERY:
+                return []           # (a stamp in the future, from a clock set back, counts as due)
+        except ValueError:
+            pass                    # an unreadable stamp is only "never pruned": the pass runs and writes a good one
+    try:
+        raw = actions.get_setting(conn, "db_wal_retention_days")
+    except ValueError as e:         # the saved JSON can't be parsed (json.JSONDecodeError)
+        raise WalArchiveError("the WAL retention can't be read, so no kept archive is removed",
+                              f"db_wal_retention_days is saved as text that is not valid JSON ({e}): fix the setting") from e
+    if isinstance(raw, bool) or not isinstance(raw, int):       # int(True) is 1 day: it would delete kept history
+        raise WalArchiveError("the WAL retention is not a number, so no kept archive is removed",
+                              f"db_wal_retention_days is {raw!r}: fix the setting")
+    days = raw
+    removed = prune_kept(data_dir(), now, days)
+    actions.runner_state_put(conn, {PRUNED_STATE: _iso(now)}, actor=ACTOR, via="runner")
+    return removed
+
+
 def check_job() -> str:
     """The runner's `wal_check` job (runner_jobs.wal_check_tick): check(), its line for the log. A failed check is
     counted (note_failure: reported to the owner only after several in a row, D-366) and raised, so the run is
@@ -630,7 +681,7 @@ def check_job() -> str:
     try:
         try:
             res = check(conn)
-            pruned = prune_kept(data_dir(), store._utcnow(), int(actions.get_setting(conn, "db_wal_retention_days")))
+            pruned = prune_due(conn)
         except WalArchiveError as e:
             note_failure(conn, e)
             raise runner_jobs.Reported(str(e)) from e

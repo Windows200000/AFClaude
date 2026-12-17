@@ -1206,12 +1206,10 @@ class AcrossMove(LitestreamBase):
         # a moment in the fenced gap (after the fence, before the new server wrote anything) is the moved state
         moved_newest = wal_archive.window(out["archive"])[1]
         gap = (moved_newest + timedelta(seconds=3)).replace(microsecond=0)
-        conn = store.connect(new_db)               # a restore that took a minute (this one is instant: no gap to ask for)
-        try:
-            conn.execute("UPDATE meta SET value=? WHERE key='restored_at'", (wal_archive._iso(moved_newest + timedelta(seconds=60)),))
-            conn.commit()
-        finally:
-            conn.close()
+        # a restore that took a minute (this one is instant: no gap to ask for): the audit log's restore time is set
+        patch = mock.patch.object(rollback, "_move_restores", return_value=[moved_newest + timedelta(seconds=60)])
+        patch.start()
+        self.addCleanup(patch.stop)
         with self.assertRaisesRegex(rollback.RollbackError, "falls between the move to this server .* and its restore here"):
             self.rb(gap, new_db)
         res_gap = self.rb(gap, new_db, dry_run=True)
