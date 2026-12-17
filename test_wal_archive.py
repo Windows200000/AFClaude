@@ -444,6 +444,120 @@ def failstop_paused():
     return bool(wal_archive.failstop.paused().get("paused"))
 
 
+class PruneKept(Base):
+    """D-175 / D-349 / docs/phase5c_b6_plan.md §5: kept archives age out with the retention; only their windows matter
+    here, so `window` is made up (the directories are real)."""
+    NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+
+    def setUp(self):
+        super().setUp()
+        self.windows = {}
+        p = mock.patch.object(wal_archive, "window", lambda d: self.windows[os.path.basename(d)])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def kept(self, name, newest_days_ago):
+        os.makedirs(os.path.join(self.tmp, name, "0000"))
+        with open(os.path.join(self.tmp, name, "0000", "f.ltx"), "wb") as fh:
+            fh.write(b"x" * 10)
+        hi = self.NOW - timedelta(days=newest_days_ago)
+        self.windows[name] = (hi - timedelta(days=3), hi)
+
+    def names(self):
+        return sorted(n for n in os.listdir(self.tmp) if n.startswith("wal-archive"))
+
+    def test_a_kept_archive_past_the_retention_is_removed_one_inside_it_stays(self):
+        self.kept("wal-archive.moved-20261201T000000Z", 8)
+        self.kept("wal-archive.before-20261205T000000Z", 6.9)
+        self.kept("wal-archive.restored-20261110T000000Z", 40)
+        os.makedirs(self.archive)                                 # the active archive is never touched
+        os.makedirs(os.path.join(self.tmp, "wal-archive.notes"))  # nor a directory that is not a kept lineage
+        self.assertEqual(wal_archive.prune_kept(self.tmp, self.NOW, 7),
+                         ["wal-archive.moved-20261201T000000Z", "wal-archive.restored-20261110T000000Z"])
+        self.assertEqual(self.names(), ["wal-archive", "wal-archive.before-20261205T000000Z", "wal-archive.notes"])
+        self.assertEqual(wal_archive.prune_kept(self.tmp, self.NOW, 7), [])
+
+    def test_the_exact_cutoff_keeps_the_archive_and_one_second_before_it_removes_it(self):
+        self.kept("wal-archive.before-20261201T000000Z", 7)                  # newest == now - 7 days
+        self.assertEqual(wal_archive.prune_kept(self.tmp, self.NOW, 7), [])
+        self.assertEqual(wal_archive.prune_kept(self.tmp, self.NOW + timedelta(seconds=1), 7),
+                         ["wal-archive.before-20261201T000000Z"])
+
+    def test_an_out_of_range_retention_removes_nothing(self):
+        self.kept("wal-archive.moved-20261101T000000Z", 40)
+        for bad in (0, -3, 31, 7.5, "7", True, None):
+            with self.assertRaisesRegex(wal_archive.WalArchiveError, "retention is out of range"):
+                wal_archive.prune_kept(self.tmp, self.NOW, bad)
+        self.assertEqual(self.names(), ["wal-archive.moved-20261101T000000Z"])
+
+    def test_a_removal_that_fails_is_an_error_naming_the_archive(self):
+        self.kept("wal-archive.moved-20261201T000000Z", 8)
+        with mock.patch.object(wal_archive.shutil, "rmtree", side_effect=PermissionError("read-only")):
+            with self.assertRaisesRegex(wal_archive.WalArchiveError, "moved-20261201T000000Z could not be removed.*read-only"):
+                wal_archive.prune_kept(self.tmp, self.NOW, 7)
+        self.assertEqual(self.names(), ["wal-archive.moved-20261201T000000Z"])
+
+    def test_a_kept_archive_that_cannot_be_read_is_an_error_and_is_not_removed(self):
+        os.makedirs(os.path.join(self.tmp, "wal-archive.before-20261201T000000Z"))
+        self.windows = {}
+        def broken(d):
+            raise wal_archive.WalArchiveError("the WAL archive holds no snapshot", "nothing")
+        with mock.patch.object(wal_archive, "window", broken):
+            with self.assertRaisesRegex(wal_archive.WalArchiveError, "before-20261201T000000Z can't be read"):
+                wal_archive.prune_kept(self.tmp, self.NOW, 7)
+        self.assertEqual(self.names(), ["wal-archive.before-20261201T000000Z"])
+
+    def test_status_lists_the_kept_archives_with_size_and_window(self):
+        self.kept("wal-archive.moved-20261201T000000Z", 8)
+        self.kept("wal-archive.before-20261205T000000Z", 6)
+        res = wal_archive.status(self.conn, self.db, self.archive)
+        self.assertEqual([(k["name"], k["bytes"], k["files"], k["newest"]) for k in res["kept"]],
+                         [("wal-archive.before-20261205T000000Z", 10, 1, "2026-12-14T12:00:00Z"),
+                          ("wal-archive.moved-20261201T000000Z", 10, 1, "2026-12-12T12:00:00Z")])
+        self.assertEqual(res["kept"][0]["oldest"], "2026-12-11T12:00:00Z")
+
+
+class PruneInTheCheck(Base):
+    """check_job prunes after the checks; a removal that fails is a failed check (D-366 counting, no pause)."""
+    def setUp(self):
+        super().setUp()
+        self.alerts = []
+        for target, new in ((store, mock.patch.object(store, "DB_PATH", self.db)),
+                            (wal_archive.failstop, mock.patch.object(wal_archive.failstop, "_notify",
+                                                                     lambda subj, body: self.alerts.append((subj, body)))),
+                            (wal_archive, mock.patch.object(wal_archive, "check",
+                                                            return_value={"wal_bytes": 0, "lag_s": 0.0, "newest": None,
+                                                                          "judged": True}))):
+            new.start()
+            self.addCleanup(new.stop)
+
+    def count(self):
+        return int(wal_archive._fail_state(self.conn).get("failures") or 0)
+
+    def test_the_job_removes_old_kept_archives_and_says_so(self):
+        os.makedirs(os.path.join(self.tmp, "wal-archive.before-20261201T000000Z"))
+        old = datetime.now(timezone.utc) - timedelta(days=30)
+        with mock.patch.object(wal_archive, "window", return_value=(old - timedelta(days=3), old)), \
+                mock.patch("sys.stdout"):
+            line = wal_archive.check_job()
+        self.assertIn("removed kept undo history past the retention: wal-archive.before-20261201T000000Z", line)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "wal-archive.before-20261201T000000Z")))
+        self.assertEqual(self.count(), 0)
+
+    def test_a_failing_removal_is_a_failed_check_and_never_pauses(self):
+        os.makedirs(os.path.join(self.tmp, "wal-archive.before-20261201T000000Z"))
+        old = datetime.now(timezone.utc) - timedelta(days=30)
+        with mock.patch.object(wal_archive, "window", return_value=(old - timedelta(days=3), old)), \
+                mock.patch.object(wal_archive.shutil, "rmtree", side_effect=OSError("busy")), \
+                mock.patch("sys.stderr"), mock.patch("sys.stdout"):
+            for _ in range(3):
+                with self.assertRaises(runner_jobs.Reported):
+                    wal_archive.check_job()
+        self.assertEqual(self.count(), 3)
+        self.assertEqual([a[0] for a in self.alerts], [wal_archive.FAIL_SUBJECT])      # D-366: after several in a row
+        self.assertFalse(failstop_paused())
+
+
 class RelativeArchivePath(Base):
     def test_a_missing_archive_directory_is_a_clear_error_naming_the_resolved_path(self):
         cwd = os.getcwd()

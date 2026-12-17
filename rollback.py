@@ -9,8 +9,14 @@ docs/phase5c_plan.md; D-175 point-in-time recovery, D-173 a restored install sta
 
 The moment is resolved against the WAL archives next to the database: the active one (`wal-archive`, written
 by Litestream) and the kept ones (`wal-archive.before-<utc>` from an earlier rollback, `wal-archive.restored-<utc>`
-from a bundle's restore); the first whose window (oldest snapshot .. newest file) holds it is used. The precision
+from a bundle's restore, `wal-archive.moved-<utc>` from a move bundle); the first whose window (oldest snapshot .. newest file) holds it is used. The precision
 is Litestream's finest level (5 minutes; the newest archive file at or before the moment).
+Across a move (docs/phase5c_b6_plan.md §5, D-388): a moment between the move and the restore on the new server (the
+fenced gap: no write happened) resolves to the moved lineage's newest moment; the gap ends at the next lineage's
+oldest moment or this server's restore (meta.restored_at), never at now. That moment and any moment from before the
+move (a moved lineage, or a kept one older than it) are refused without `--across-move`: the first drops what this
+server wrote since, the second brings back the OLD server's state of that time; `--dry-run` shows `crosses_move`
+and the move's time. An unreadable active archive makes a gap moment an error.
 
 What a rollback does, in this order (everything that can fail runs BEFORE the fence; a failure up to the swap ends
 the fence and leaves the live database as it was):
@@ -69,13 +75,14 @@ import fcntl
 import glob
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -130,19 +137,72 @@ def lineages(directory: str) -> list[str]:
     return out + kept
 
 
-def pick_lineage(directory: str, at: datetime) -> tuple[str, datetime, datetime]:
-    """The first archive whose window holds `at` -> (its directory, oldest, newest); RollbackError names every
-    window when none does."""
+MOVED_RE = re.compile(r"^wal-archive\.moved-([0-9]{8}T[0-9]{6})([0-9]{3})?Z$")   # the history a move carried along (bundle time)
+
+
+class Pick(NamedTuple):
+    """A moment resolved against the archives: the archive that restores it, its window, the moment actually restored
+    (`at`: the one asked for, or the moved lineage's newest for a moment in the fenced gap), whether that brings back
+    the state of before this server (`crosses_move`; `moved`: the time of the move to this server, from the moved
+    lineage's name) and whether it is a gap moment (`gap`)."""
+    archive: str
+    oldest: datetime
+    newest: datetime
+    at: datetime
+    crosses_move: bool
+    moved: Optional[datetime]
+    gap: bool = False
+
+
+def _moved_time(archive: str) -> Optional[datetime]:
+    m = MOVED_RE.match(os.path.basename(archive))
+    if not m:
+        return None
+    return datetime.strptime(m.group(1) + (m.group(2) or "000"), "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc)
+
+
+def pick(directory: str, at: datetime, restored_at: Optional[datetime] = None) -> Pick:
+    """The first archive whose window holds `at`; RollbackError names every window when none does. Rules for a move
+    (docs/phase5c_b6_plan.md §5, D-388): the fenced gap is the span after a moved lineage's newest moment and before
+    the next lineage's oldest moment or, with none, before `restored_at` (the moment this server restored the move
+    bundle: the live database's meta.restored_at when that restore was the move's; never "now"); no write happened
+    in it, so a gap moment resolves to the moved lineage's newest moment. `crosses_move` is true for a moved lineage,
+    a gap moment and a lineage that ended no later than a moved lineage's time (its name: the bundle time, after
+    the moved newest and before anything on this server), so the old server's kept lineages cross even when the
+    moved one can't be read. An active archive that exists but can't be read makes a gap moment an error (what was
+    written here since the restore is unknown), never a guess."""
+    windows: list[tuple[str, datetime, datetime]] = []
     seen: list[str] = []
+    unreadable: dict[str, str] = {}
     for d in lineages(directory):
         try:
             lo, hi = wal_archive.window(d)
         except wal_archive.WalArchiveError as e:
             seen.append(f"{os.path.basename(d)}: unusable ({e})")
+            unreadable[os.path.basename(d)] = str(e)
             continue
-        if lo <= at <= hi + timedelta(seconds=1):
-            return d, lo, hi
+        windows.append((d, lo, hi))
         seen.append(f"{os.path.basename(d)}: {wal_archive._iso(lo)} .. {wal_archive._iso(hi)}")
+    moves = sorted(t for d in lineages(directory) if (t := _moved_time(d)) is not None)
+
+    def found(d: str, lo: datetime, hi: datetime, when: datetime, gap: bool = False) -> Pick:
+        own = _moved_time(d)
+        crossed = [t for t in moves if hi <= t] + ([own] if own is not None else [])
+        return Pick(d, lo, hi, when, gap or bool(crossed), max(crossed) if crossed else None, gap)
+
+    for d, lo, hi in windows:
+        if lo <= at <= hi + timedelta(seconds=1):
+            return found(d, lo, hi, at)
+    for d, lo, hi in windows:
+        if _moved_time(d) is None or at <= hi:
+            continue
+        if wal_archive.ARCHIVE_SUBDIR in unreadable:
+            raise RollbackError(f"{wal_archive._iso(at)} falls after the move's last moment ({wal_archive._iso(hi)}), where "
+                                f"this server's own history is needed, and its archive can't be read: "
+                                f"{wal_archive.ARCHIVE_SUBDIR}: {unreadable[wal_archive.ARCHIVE_SUBDIR]}")
+        ends = [lo2 for _d2, lo2, _h in windows if lo2 > hi] + ([restored_at] if restored_at is not None else [])
+        if ends and at < min(ends):
+            return found(d, lo, hi, hi, gap=True)
     raise RollbackError(f"no WAL archive covers {wal_archive._iso(at)}: " + ("; ".join(seen) or f"none in {directory}"))
 
 
@@ -211,7 +271,8 @@ def _live_facts(db: str, read_only: bool = False) -> dict[str, Any]:
     conn = _open(db, read_only)
     try:
         return {"install_id": store.get_meta(conn, "install_id"), "install_epoch": actions.install_epoch(conn),
-                "schema_version": store.get_meta(conn, "schema_version"), "row_counts": backup.row_counts(conn)}
+                "schema_version": store.get_meta(conn, "schema_version"), "row_counts": backup.row_counts(conn),
+                "restored_at": store.get_meta(conn, "restored_at"), "restored_from": store.get_meta(conn, "restored_from")}
     finally:
         conn.close()
 
@@ -247,13 +308,36 @@ def repending(live_db: str, restored_db: str) -> dict[str, int]:
     return out
 
 
-def prepare(db: str, at: datetime, work: str, read_only: bool = False) -> dict[str, Any]:
+def _move_restored_at(live: dict[str, Any]) -> Optional[datetime]:
+    """When this server restored the move bundle (meta.restored_at), None unless the last restore was the move's: after
+    a later rollback here the stamp is the rollback's, no bound of the move's gap."""
+    try:
+        kind = json.loads(live["restored_from"] or "{}").get("kind")
+        return parse_at(live["restored_at"]) if kind == "move" and live["restored_at"] else None
+    except (ValueError, AttributeError, RollbackError):
+        return None
+
+
+def prepare(db: str, at: datetime, work: str, read_only: bool = False, across_move: bool = True) -> dict[str, Any]:
     """Step 1: restore the moment into work/afclaude.db and check it. -> the facts (lineage, window, row counts of
-    both, the differences). RollbackError for anything wrong with it; the live database is not touched
-    (read_only: not even opened for writing, a dry run's way)."""
+    both, the differences, `crosses_move` and the move's time). RollbackError for anything wrong with it; the live
+    database is not touched (read_only: not even opened for writing, a dry run's way). A moment from before a move
+    (docs/phase5c_b6_plan.md §5) is refused unless `across_move`: it brings back the old server's state of that time."""
     directory = data_dir(db)
-    archive, lo, hi = pick_lineage(directory, at)
     live = _live_facts(db, read_only)
+    picked = pick(directory, at, _move_restored_at(live))
+    archive, lo, hi = picked.archive, picked.oldest, picked.newest
+    if picked.crosses_move and not across_move:
+        moved = wal_archive._iso(picked.moved)
+        if picked.gap:
+            raise RollbackError(f"{wal_archive._iso(at)} falls between the move to this server ({moved}) and its restore "
+                                f"here: nothing was written then, and a rollback restores the state the move carried "
+                                f"({wal_archive._iso(picked.at)}), dropping what this server wrote since. If that is "
+                                "what you want, run it again with --across-move (--dry-run shows what changes)")
+        raise RollbackError(f"{wal_archive._iso(at)} is at or before the move to this server ({moved}): "
+                            "a rollback there brings back the old server's state of that time, not this server's. If "
+                            "that is what you want, run it again with --across-move (--dry-run shows what changes)")
+    requested, at = at, picked.at
     restored = os.path.join(work, backup.DB_NAME)
     try:
         wal_archive.restore_to(archive, restored, at)
@@ -280,9 +364,13 @@ def prepare(db: str, at: datetime, work: str, read_only: bool = False) -> dict[s
     finally:
         conn.close()
     again = repending(db, restored)
-    return {"at": wal_archive._iso(at), "archive": os.path.basename(archive), "pending_again": again, "archive_window":
-            [wal_archive._iso(lo), wal_archive._iso(hi)], "install_id": iid, "schema_version": int(raw), "live_epoch": live["install_epoch"],
-            "row_counts_live_vs_restored": _diff(live["row_counts"], counts)}
+    facts = {"at": wal_archive._iso(at), "archive": os.path.basename(archive), "pending_again": again, "archive_window":
+             [wal_archive._iso(lo), wal_archive._iso(hi)], "install_id": iid, "schema_version": int(raw),
+             "live_epoch": live["install_epoch"], "row_counts_live_vs_restored": _diff(live["row_counts"], counts),
+             "crosses_move": picked.crosses_move, "moved_at": wal_archive._iso(picked.moved)}
+    if at != requested:     # the fenced gap of a move: no write happened, the state is the moved lineage's newest
+        facts["requested_at"] = wal_archive._iso(requested)
+    return facts
 
 
 def window_start_near(now: Optional[datetime] = None, cfg: Optional[schedule.Config] = None) -> Optional[datetime]:
@@ -361,10 +449,10 @@ def _pause(db: str, reason: str, actor: str) -> None:
 
 def rollback(at: datetime, db: Optional[str] = None, dry_run: bool = False, wait: float = LOCK_WAIT_S,
              actor: Optional[str] = None, max_wait_drain: Optional[timedelta] = None, force: bool = False,
-             cfg: Optional[schedule.Config] = None) -> dict[str, Any]:
+             cfg: Optional[schedule.Config] = None, across_move: bool = False) -> dict[str, Any]:
     """Roll the database `db` (default store.DB_PATH) back to `at` (aware UTC); see the module doc. `force` skips
-    the session-window-start guard only. -> {at, archive, ..., before, install_epoch, paused, reason}; with
-    dry_run the facts only (nothing changed), including what runs now and where the next window start is."""
+    the session-window-start guard only; `across_move` allows a moment from before a move to this server.
+    -> {at, archive, ..., before, install_epoch, paused, reason}; with dry_run the facts only (nothing changed), including what runs now and where the next window start is."""
     db = os.path.abspath(db or store.DB_PATH)
     directory = data_dir(db)
     if inside_service():
@@ -379,7 +467,7 @@ def rollback(at: datetime, db: Optional[str] = None, dry_run: bool = False, wait
     actor = actor or identity.cli_actor(db)
     work = tempfile.mkdtemp(prefix=".rollback-", dir=directory)
     try:
-        facts = prepare(db, at, work, read_only=dry_run)
+        facts = prepare(db, at, work, read_only=dry_run, across_move=across_move or dry_run)
         if dry_run:
             return dict(facts, dry_run=True, runner_running=runner_alive(directory),
                         session_runs=session_runs(db, read_only=True),
@@ -426,21 +514,33 @@ def _maintenance(db: str, directory: str, work: str, facts: dict[str, Any], wait
                 os.remove(db + suffix)
         os.replace(os.path.join(work, backup.DB_NAME), db)
         active = os.path.join(directory, wal_archive.ARCHIVE_SUBDIR)
+        kept_archive: Optional[str] = None
         if os.path.isdir(active):
-            os.rename(active, f"{active}.before-{tag}")
+            if _restores_nothing(active):
+                shutil.rmtree(active)             # no file at all: a kept copy would only fail every wal_check (L5)
+            else:
+                os.rename(active, f"{active}.before-{tag}")
+                kept_archive = f"{wal_archive.ARCHIVE_SUBDIR}.before-{tag}"
         meta = os.path.join(directory, "." + os.path.basename(db) + "-litestream")
         if os.path.isdir(meta):
             shutil.rmtree(meta)               # Litestream's local state of the replaced database: derived, not history
         res = _restored(db, facts, actor)
         store.fence_release(db, token)
         return dict(facts, before=before, install_epoch=res["install_epoch"], paused=res["paused"],
-                    reason=res["reason"], kept_archive=f"{wal_archive.ARCHIVE_SUBDIR}.before-{tag}")
+                    reason=res["reason"], kept_archive=kept_archive)
     except BaseException as e:
         _failed(db, token, swapping, e, actor)
         raise
     finally:
         for fd in locks:
             os.close(fd)
+
+
+def _restores_nothing(archive: str) -> bool:
+    """An archive directory that holds no file at all (empty, or only empty subdirectories: Litestream started and
+    stopped before it wrote anything): nothing to keep, a kept copy would only fail every wal_check (L5). Anything with
+    a file in it is kept as `before-`, snapshot or not: only what is certainly empty is ever deleted."""
+    return not any(files for _root, _dirs, files in os.walk(archive))
 
 
 def _counts_of(path: str) -> dict[str, int]:
@@ -532,6 +632,8 @@ def main(argv: list[str]) -> int:
     r.add_argument("--max-wait-drain", type=float, default=None, metavar="MIN",
                    help="minutes to wait for running session runs to end (default: the drain's own span)")
     r.add_argument("--force", action="store_true", help="skip the check for a session-window start within 30 minutes")
+    r.add_argument("--across-move", action="store_true",
+                   help="allow a moment from before the move to this server (it brings back the old server's state of that time)")
     m = sub.add_parser("maintenance", help="the maintenance fence")
     m.add_argument("op", choices=["status", "end"])
     m.add_argument("--force", action="store_true")
@@ -541,7 +643,7 @@ def main(argv: list[str]) -> int:
         if a.cmd == "rollback":
             out: Any = rollback(parse_at(a.at), a.db, a.dry_run, a.wait,
                                 max_wait_drain=timedelta(minutes=a.max_wait_drain) if a.max_wait_drain is not None else None,
-                                force=a.force)
+                                force=a.force, across_move=a.across_move)
         elif a.op == "status":
             out = maintenance_status(a.db)
         else:

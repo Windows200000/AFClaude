@@ -12,6 +12,7 @@ archive; kept lineages inside the retention carried, an older one left behind; a
 fails the move). No test signals a process but the Litestream child it started."""
 import testenv  # noqa: F401  (first: a temp DB, no live settings)
 
+import hashlib
 import io
 import json
 import os
@@ -687,6 +688,48 @@ class Choice(MoveBase):
         self.assertTrue(any("docker compose down" in s for s in res["next_steps"]))
 
 
+class DryRun(MoveBase):
+    """The dry run changes nothing, not even the journal mode: a restored copy is in journal mode DELETE and the normal
+    open (store.connect) switches it to WAL (the owner's rollback rehearsal found the same in `rollback --dry-run`)."""
+    def state(self):
+        d = os.path.dirname(self.db)
+        with open(self.db, "rb") as fh:
+            return sorted(os.listdir(d)), hashlib.sha256(fh.read()).hexdigest()
+
+    def delete_mode(self):
+        self.add("row")
+        self.conn.close()
+        c = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(c.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
+        finally:
+            c.close()
+
+    def test_the_plan_leaves_the_database_file_byte_for_byte_with_either_choice_or_none(self):
+        self.delete_mode()
+        before = self.state()
+        for choice in ("leave", "take", None):
+            if choice == "take":                                   # no archive here: refused, still nothing written
+                with self.assertRaisesRegex(move.MoveError, "no WAL archive"):
+                    move.plan(self.out, self.db, choice, alive=lambda n: False)
+            else:
+                res = move.plan(self.out, self.db, choice, alive=lambda n: False)
+                self.assertTrue(res["dry_run"])
+                self.assertEqual(res["session_runs"], [])
+            self.assertEqual(self.state(), before, choice)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_the_normal_open_does_change_the_file_the_premise_of_the_test_above(self):
+        self.delete_mode()
+        before = self.state()
+        rollback._live_facts(self.db)
+        self.assertNotEqual(self.state(), before)
+
+    def test_the_real_move_still_opens_the_database_normally(self):
+        res = self.mv("leave")                                      # (the read-only open is the dry run's way only)
+        self.assertEqual(res["undo_history"], "leave")
+
+
 class Refusals(MoveBase):
     def assert_unchanged(self):
         self.assertFalse(self.setting("automation_paused"))
@@ -934,7 +977,7 @@ class Failures(MoveBase):
 
 
 @NEED_BIN
-class WithLitestream(MoveBase):
+class LitestreamBase(MoveBase):
     """The real binary. The test is the 'runner': Litestream runs as its child until the move is about to start."""
     def setUp(self):
         super().setUp()
@@ -995,6 +1038,8 @@ class WithLitestream(MoveBase):
     def restore(self, bundle, name="into"):
         return backup.restore(bundle, os.path.join(self.tmp, name))
 
+
+class WithLitestream(LitestreamBase):
     def test_frames_written_while_litestream_was_down_are_in_the_bundles_archive(self):
         self.history()
         self.stop()                                                           # Litestream down ...
@@ -1098,6 +1143,334 @@ class WithLitestream(MoveBase):
         out = os.path.join(self.tmp, "check.db")
         wal_archive.restore_to(self.archive, out)
         self.assertIn("down-1", self.titles(out))
+
+
+@NEED_BIN
+class AcrossMove(LitestreamBase):
+    """docs/phase5c_b6_plan.md §5, §7.1 "Across the move" with the real binary: the old server (this class's own temp
+    folder, Litestream as its runner) moves with take or leave; the new server is a second folder."""
+    def old_history(self):
+        self.start()
+        self.add("early-1")
+        self.add("early-2")
+        self.synced()
+        time.sleep(2.2)
+        t = datetime.now(UTC).replace(microsecond=0)
+        time.sleep(2.2)
+        self.add("late-1")
+        self.synced()
+        self.stop()
+        return t
+
+    def ls_on(self, db):
+        """Litestream as the new server's runner on `db` (WAL mode first, as store.connect leaves it)."""
+        store.connect(db).close()
+        child = subprocess.Popen([sys.executable, os.path.join(HERE, "wal_archive.py"), "wal-run"],
+                                 env=dict(self.env, AFCLAUDE_DB=db), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        archive = os.path.join(os.path.dirname(db), wal_archive.ARCHIVE_SUBDIR)
+        self.wait_for(lambda: any(f["level"] == wal_archive.SNAPSHOT_LEVEL for f in wal_archive.ltx_files(archive)),
+                      "the new server's first snapshot")
+        return child
+
+    def tasks(self, db):
+        c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            return c.execute("SELECT id, title, project_id FROM tasks ORDER BY id").fetchall()
+        finally:
+            c.close()
+
+    def rb(self, at, db, **kw):
+        kw.setdefault("wait", 2)
+        kw.setdefault("actor", "cli")
+        return rollback.rollback(at, db, **kw)
+
+    def test_take_a_moment_before_the_move_restores_exactly_the_old_servers_state_of_it(self):
+        t = self.old_history()
+        res = self.mv("take")
+        out = self.restore(res["bundle"], "new")
+        new_db, new_dir = out["db"], os.path.dirname(out["db"])
+        moved = os.path.basename(out["archive"])
+        self.assertTrue(moved.startswith("wal-archive.moved-"))
+        stamp = rollback._moved_time(out["archive"])
+        # a crossing rollback without --across-move is refused; the dry run shows crosses_move and the move's time
+        with self.assertRaisesRegex(rollback.RollbackError, "at or before the move to this server.*--across-move"):
+            self.rb(t, new_db)
+        self.assertEqual(self.titles(new_db), ["early-1", "early-2", "late-1"])
+        self.assertIsNone(store.fence_read(new_db))
+        dry = self.rb(t, new_db, dry_run=True)
+        self.assertEqual((dry["crosses_move"], dry["moved_at"], dry["archive"]),
+                         (True, wal_archive._iso(stamp), moved))
+        self.assertGreater(stamp, t)
+        self.assertEqual(dry["row_counts_live_vs_restored"]["tasks"], [3, 2])
+        # a moment in the fenced gap (after the fence, before the new server wrote anything) is the moved state
+        moved_newest = wal_archive.window(out["archive"])[1]
+        gap = (moved_newest + timedelta(seconds=3)).replace(microsecond=0)
+        conn = store.connect(new_db)               # a restore that took a minute (this one is instant: no gap to ask for)
+        try:
+            conn.execute("UPDATE meta SET value=? WHERE key='restored_at'", (wal_archive._iso(moved_newest + timedelta(seconds=60)),))
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaisesRegex(rollback.RollbackError, "falls between the move to this server .* and its restore here"):
+            self.rb(gap, new_db)
+        res_gap = self.rb(gap, new_db, dry_run=True)
+        self.assertEqual((res_gap["crosses_move"], res_gap["requested_at"], res_gap["at"]),
+                         (True, wal_archive._iso(gap), wal_archive._iso(moved_newest)))
+        self.assertEqual(res_gap["row_counts_live_vs_restored"], {})
+        after = (moved_newest + timedelta(seconds=120)).replace(microsecond=0)   # past the restore, no archive of this server: not the gap
+        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
+            self.rb(after, new_db, dry_run=True)
+        # --across-move: the old server's own restore of that moment, exactly
+        done = self.rb(t, new_db, across_move=True)
+        self.assertTrue(done["crosses_move"])
+        want = os.path.join(self.tmp, "old-at-t.db")
+        wal_archive.restore_to(self.archive, want, t)
+        self.assertEqual(self.titles(new_db), ["early-1", "early-2"])
+        self.assertEqual(self.tasks(new_db), self.tasks(want))
+        self.assertTrue(os.path.isdir(out["archive"]))                  # the moved lineage stays: a later rollback may use it
+        self.assertEqual(self.fail_mock.call_count, 0)
+
+    def test_the_new_servers_own_archive_is_no_crossing_and_the_moved_one_still_is(self):
+        t = self.old_history()
+        res = self.mv("take")
+        out = self.restore(res["bundle"], "new")
+        new_db, new_dir = out["db"], os.path.dirname(out["db"])
+        child = self.ls_on(new_db)
+        self.addCleanup(lambda: child.poll() is None and (child.terminate(), child.wait(30)))
+        own = os.path.join(new_dir, wal_archive.ARCHIVE_SUBDIR)
+        mine = rollback.pick(new_dir, wal_archive.window(own)[1])
+        self.assertEqual((mine.archive, mine.crosses_move, mine.moved), (own, False, None))
+        old = rollback.pick(new_dir, t)
+        self.assertEqual((old.archive, old.crosses_move), (out["archive"], True))
+        self.assertLess(wal_archive.window(out["archive"])[1], wal_archive.window(own)[0])
+
+    def test_leave_a_moment_before_the_restore_is_refused_naming_the_window(self):
+        t = self.old_history()
+        res = self.mv("leave")
+        self.assertIsNone(res["manifest"]["wal_archive"])
+        out = self.restore(res["bundle"], "fresh")
+        new_db, new_dir = out["db"], os.path.dirname(out["db"])
+        self.assertEqual(sorted(n for n in os.listdir(new_dir) if n.startswith("wal-archive")), [])
+        child = self.ls_on(new_db)                                       # the new server's runner starts its own archive
+        self.addCleanup(lambda: child.poll() is None and (child.terminate(), child.wait(30)))
+        lo = wal_archive.window(os.path.join(new_dir, wal_archive.ARCHIVE_SUBDIR))[0]
+        for across in (False, True):
+            with self.assertRaisesRegex(rollback.RollbackError,
+                                        rf"no WAL archive covers {t.strftime('%Y-%m-%dT%H:%M:%SZ')}: wal-archive: "
+                                        rf"{lo.strftime('%Y-%m-%dT%H:%M:%SZ')} \.\."):
+                self.rb(t, new_db, dry_run=True, across_move=across)
+        self.assertEqual(self.titles(new_db), ["early-1", "early-2", "late-1"])
+
+    def test_the_take_dry_run_with_an_archive_and_a_kept_lineage_changes_nothing(self):
+        self.old_history()
+        shutil.copytree(self.archive, os.path.join(self.tmp, "wal-archive.before-20261201T101010Z"))
+        self.conn.close()
+        c = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(c.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
+        finally:
+            c.close()
+
+        def state():
+            files = sorted((os.path.relpath(os.path.join(r, f), self.tmp), os.path.getsize(os.path.join(r, f)))
+                           for r, _d, fs in os.walk(self.tmp) for f in fs)
+            with open(self.db, "rb") as fh:
+                return files, hashlib.sha256(fh.read()).hexdigest()
+        before = state()
+        res = move.plan(self.out_dir, self.db, "take", alive=lambda n: False)
+        self.assertEqual(res["archive"]["kept"], ["wal-archive.before-20261201T101010Z"])
+        self.assertGreater(res["archive"]["files"], 2)
+        self.assertEqual(state(), before)
+
+    def test_the_old_server_keeps_its_archive_when_it_left_the_history_behind(self):
+        self.old_history()
+        before = sorted(os.listdir(self.archive))
+        self.mv("leave")
+        self.assertEqual(sorted(os.listdir(self.archive)), before)
+        self.assertEqual(rollback.pick(self.tmp, wal_archive.window(self.archive)[1]).crosses_move, False)    # its own history
+
+
+REHEARSE = "AFCLAUDE_REHEARSE_BUNDLE"
+
+
+@unittest.skipUnless(os.environ.get(REHEARSE), f"opt-in: {REHEARSE} names a bundle made from a copy of the live data "
+                     "(backup.py create --with-wal-archive; see docs/phase5c_b6_plan.md §7.3)")
+@NEED_BIN
+class Rehearsal(LitestreamBase):
+    """The move rehearsal (docs/phase5c_b6_plan.md §7.3), driven in-process on scratch folders (set TMPDIR to a big
+    volume), once per choice: AFCLAUDE_REHEARSE_CHOICE=take|leave. The bundle is restored as the "old server" A, which
+    runs Litestream with scripted writes, moves (no_session_check: A's driven_sessions name real tmux sessions of the
+    host), is checked fenced, unfenced, and restored again as the "new server" B. The live data folder and containers
+    are never touched; notify.push is a recorder (a copy must never push); failstop.fail is the base class's mock.
+    The measurements go to AFCLAUDE_REHEARSE_REPORT (JSON) and stderr."""
+    WRITES = int(os.environ.get("AFCLAUDE_REHEARSE_WRITES", "12"))
+    EVERY_S = float(os.environ.get("AFCLAUDE_REHEARSE_EVERY_S", "10"))
+
+    def timed(self, what, fn, *a, **kw):
+        t0 = time.monotonic()
+        out = fn(*a, **kw)
+        self.m[what + "_s"] = round(time.monotonic() - t0, 1)
+        return out
+
+    def digests(self, db):
+        c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            return {t: table_digest(c, t) for t in backup._tables(c)}
+        finally:
+            c.close()
+
+    def test_rehearsal(self):
+        import notify
+        choice = os.environ.get("AFCLAUDE_REHEARSE_CHOICE", "take")
+        self.assertIn(choice, move.CHOICES)
+        pushes: list[str] = []
+        p = mock.patch.object(notify, "push", side_effect=lambda text: pushes.append(text))
+        p.start()
+        self.addCleanup(p.stop)
+        self.m = {"choice": choice}
+        bundle = os.environ[REHEARSE]
+        self.m["source_bundle_bytes"] = os.path.getsize(bundle)
+        # 1. the source, restored as the old server A (kept lineage restored-*: the live archive)
+        self.conn.close()
+        a_dir = os.path.join(self.tmp, "A")
+        a = self.timed("restore_source", backup.restore, bundle, a_dir)
+        self.db, self.archive = a["db"], os.path.join(a_dir, wal_archive.ARCHIVE_SUBDIR)
+        self.env["AFCLAUDE_DB"] = self.db
+        self.out_dir = os.path.join(self.tmp, "move-out")
+        self.m["live_archive_bytes"] = wal_archive._dir_size(a["archive"])[0]
+        if choice == "take":      # the old server's archive is the live-size one (its runner never stopped Litestream)
+            os.rename(a["archive"], self.archive)
+        self.conn = store.connect(self.db)
+        self.addCleanup(self.conn.close)
+        proj = self.conn.execute("SELECT name FROM projects LIMIT 1").fetchone()[0]
+        # 2. Litestream on A for a few minutes with scripted writes
+        def add(i):
+            actions.perform(self.conn, "task.add", {"title": f"rehearsal-{i}", "project": proj}, actor="cli", via="cli")
+        self.timed("litestream_start", self.start)
+        moment = None
+        for i in range(self.WRITES):
+            add(i)
+            if i == self.WRITES // 2:
+                self.synced()
+                time.sleep(2.2)
+                moment = datetime.now(UTC).replace(microsecond=0)
+                time.sleep(2.2)
+            time.sleep(self.EVERY_S)
+        self.synced()
+        self.stop()
+        add(99)                          # a frame the archive lacks: the catch-up has work to do
+        self.m["tasks_in_a_before_move"] = self.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+        self.conn.close()
+        # 3. the move
+        res = self.timed("move", self.mv, choice, no_session_check=True)
+        self.m["move_bundle_bytes"] = res["size"]
+        self.m["catch_up_s"] = (res["catch_up"] or {}).get("waited_s")
+        self.assertEqual(res["manifest"]["kind"], "move")
+        self.assertEqual(res["manifest"]["wal_archive"] is None, choice == "leave")
+        # 4. A: writes refused with the move wording, reads fine, fence-status 77; unfence restores the writes
+        conn = store.connect(self.db)
+        try:
+            with self.assertRaises(store.FenceActive) as cm:
+                add_row = actions.perform(conn, "task.add", {"title": "refused", "project": proj}, actor="cli", via="cli")
+            self.assertEqual(cm.exception.kind, "fence")
+            self.assertIn("moved", str(cm.exception).lower())
+            self.assertGreater(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
+        finally:
+            conn.close()
+        rc = subprocess.run([sys.executable, os.path.join(HERE, "store.py"), "fence-status"], capture_output=True,
+                            env=dict(os.environ, AFCLAUDE_DB=self.db)).returncode
+        self.assertEqual(rc, store.EXIT_MOVED)
+        a_digests = self.digests(self.db)
+        # 5. the new server B
+        v = self.timed("verify", backup.verify, res["bundle"])
+        self.assertEqual(v["row_counts"], res["manifest"]["row_counts"])
+        b_dir = os.path.join(self.tmp, "B")
+        b = self.timed("restore_move", backup.restore, res["bundle"], b_dir)
+        self.assertTrue(b["paused"])
+        self.assertTrue(os.path.isfile(os.path.join(b_dir, "master.key")))
+        conn = store.connect(b["db"])
+        try:
+            self.assertEqual(backup.row_counts(conn), res["manifest"]["row_counts"])
+            self.assertIn("moved from another server", actions.get_setting(conn, "automation_paused_reason"))
+            self.assertTrue(actions.get_setting(conn, "automation_paused"))
+            masterkey_ok = store.get_meta(conn, "master_key_check") is not None
+        finally:
+            conn.close()
+        self.assertTrue(masterkey_ok)
+        b_digests = self.digests(b["db"])
+        self.m["tables_differing_a_vs_b"] = sorted(t for t in set(a_digests) | set(b_digests) if a_digests.get(t) != b_digests.get(t))
+        self.assertLessEqual(set(self.m["tables_differing_a_vs_b"]), ALLOWED_DIFF, self.m["tables_differing_a_vs_b"])
+        moved = [n for n in os.listdir(b_dir) if n.startswith("wal-archive.")]
+        if choice == "take":
+            self.assertTrue(any(n.startswith("wal-archive.moved-") for n in moved), moved)
+            self.m["b_archive_bytes"] = sum(wal_archive._dir_size(os.path.join(b_dir, n))[0] for n in moved)
+            want = os.path.join(self.tmp, "a-at-moment.db")
+            wal_archive.restore_to(self.archive, want, moment)
+            with self.assertRaises(rollback.RollbackError):
+                self.rb(moment, b["db"])
+            dry = self.rb(moment, b["db"], dry_run=True)
+            self.assertTrue(dry["crosses_move"])
+            self.m["rollback_dry_run"] = {k: dry[k] for k in ("archive", "moved_at", "crosses_move")}
+            done = self.timed("rollback_across_move", self.rb, moment, b["db"], across_move=True)
+            got, ref = self.digests(b["db"]), self.digests(want)
+            for t in ("tasks", "task_events", "projects"):
+                self.assertEqual(got[t], ref[t], t)
+            self.m["rollback_equals_a_restore_of_the_moment"] = True
+            self.assertTrue(done["crosses_move"])
+        else:
+            self.assertEqual(moved, [])
+            self.m["b_archive_bytes"] = 0
+            child = self.ls_on_b(b["db"])
+            self.addCleanup(lambda: child.poll() is None and (child.terminate(), child.wait(30)))
+            with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
+                self.rb(moment, b["db"], dry_run=True, across_move=True)
+            self.m["leave_refuses_a_moment_before_the_restore"] = True
+        # 6. A: unfence gives its writes back
+        res_unf = move.unfence(self.db, confirmed=True, actor="cli")
+        self.assertEqual(res_unf["ended"]["kind"], "move")
+        conn = store.connect(self.db)
+        try:
+            actions.perform(conn, "task.add", {"title": "after unfence", "project": proj}, actor="cli", via="cli")
+        finally:
+            conn.close()
+        self.assertEqual(pushes, [])
+        self.m["pushes"] = len(pushes)
+        report = json.dumps(self.m, indent=2, sort_keys=True)
+        print("\nREHEARSAL " + report, file=sys.stderr)
+        if os.environ.get("AFCLAUDE_REHEARSE_REPORT"):
+            with open(os.environ["AFCLAUDE_REHEARSE_REPORT"], "w", encoding="utf-8") as fh:
+                fh.write(report + "\n")
+
+    def rb(self, at, db, **kw):
+        kw.setdefault("wait", 5)
+        kw.setdefault("actor", "cli")
+        return rollback.rollback(at, db, **kw)
+
+    def ls_on_b(self, db):
+        store.connect(db).close()
+        child = subprocess.Popen([sys.executable, os.path.join(HERE, "wal_archive.py"), "wal-run"],
+                                 env=dict(self.env, AFCLAUDE_DB=db), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        archive = os.path.join(os.path.dirname(db), wal_archive.ARCHIVE_SUBDIR)
+        self.wait_for(lambda: any(f["level"] == wal_archive.SNAPSHOT_LEVEL for f in wal_archive.ltx_files(archive)), "B's first snapshot", 120)
+        return child
+
+
+def table_digest(c, name):
+    h = hashlib.sha256()
+    try:
+        cur = c.execute(f'SELECT * FROM "{name}" ORDER BY rowid')
+    except sqlite3.OperationalError:                     # WITHOUT ROWID: the primary key orders it
+        pk = [r[1] for r in sorted((r for r in c.execute(f'PRAGMA table_info("{name}")') if r[5]), key=lambda r: r[5])]
+        cur = c.execute(f'SELECT * FROM "{name}" ORDER BY ' + ", ".join(f'"{x}"' for x in pk))
+    for row in cur:
+        h.update(repr(tuple(row)).encode("utf-8", "surrogatepass"))
+    return h.hexdigest()
+
+
+# the tables a move / restore writes itself (install.moved on A after the bundle, install.restored + the runner state on B)
+ALLOWED_DIFF = {"meta", "audit_log", "settings", "runner_state", "runner_jobs"}
 
 
 if __name__ == "__main__":
