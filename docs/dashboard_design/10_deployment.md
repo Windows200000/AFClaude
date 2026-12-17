@@ -19,7 +19,7 @@ A failing typecheck, test or audit in stage 1 fails the image build, so an image
 | env | required | purpose |
 |---|---|---|
 | `AFCLAUDE_PUBLIC_URL` | yes | external URL: OIDC redirect URI and the WebAuthn RP ID (passkeys are bound to this domain) |
-| `AFCLAUDE_MASTER_KEY` | no | encrypts secrets in the DB; if unset, generated once into `/data/master.key` and wrapped into every backup |
+| `AFCLAUDE_MASTER_KEY` | no | encrypts secrets in the DB; if unset, generated once into `/data/master.key` and copied (plain, D-287) into every backup bundle; a restore writes it back (§11.3) |
 | `AFCLAUDE_DATA` | yes, **no default** (D-180, D-187) | the host directory that holds the DB, its WAL archive, backups and the runner socket; mounted as `/data` in all three services |
 | `AFCLAUDE_BRIDGE_HOST` | no | the host's address for the SSH bridge, default `host.docker.internal`; the bridge key and host key are mounted files, the bridge user is a setting |
 

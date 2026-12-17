@@ -13,7 +13,7 @@
 |---|---|---|
 | work | `projects`, `tasks` (incl. `kind='question'`), `task_events`, `session_decisions`, `standing_rules` | built |
 | observation | `sessions`, `limit_hits`, `run_log`, `driven_sessions`, `action_requests` | built (runners write them from phase 3a) |
-| config | `settings`, `meta`, `installation` (id, epoch, restored_from), `accounts` | settings, `accounts` (one row, 2c) built; rest new |
+| config | `settings`, `meta`, `accounts` | built. The installation identity lives in `meta` (there is no separate `installation` table: it would only repeat what `meta` already holds, `install_id` / `installed_at` stamped by `init()` for a new DB, `backup.py stamp` for one that predates it): `install_id`, `installed_at`, `install_epoch` (absent = 0; +1 by every restore, rollback or move restore, so bundles and processes before and after can be told apart), `restored_from` (JSON of the source: install id and epoch, the moment restored, app and schema version, bundle sha256, kind `backup` / `rollback` / `move`) with `restored_at`, on a moved-away install `moved_at`, `moved_bundle`, `moved_bundle_sha256`, `moved_undo_history`, and `master_key_check` (5b K3). Written only by the audited actions `install.stamp`, `install.restored`, `install.moved`, `install.unfenced` (5c) |
 | audit | `audit_log` (append-only), `idempotency_keys` | built |
 | prompts | `prompt_overrides` (system-wide, D-193) | built |
 | decisions | `decisions`, `decision_links`, `decisions_fts` | new (§7.6) |
@@ -24,7 +24,7 @@
 | auth | `users` (`kind` = `person` / `machine`), `grants`, `identities` (OIDC iss+sub), `credentials` (password, TOTP, WebAuthn), `recovery_codes`, `auth_sessions`, `remembered_devices`, `mds_cache`, `machine_tokens` (machine user, token hash, label, hostname at registration, last seen at / hostname / transport, created, revoked at), `machine_registrations` (one-time registration codes: hash, created by, expires, used at) | new (§9, §9.7) |
 | telemetry | `usage_samples`, `usage_weekly_series`, `usage_session_windows`, `forecast_log`, `haiku_judgements`, `weekly_cycles`, `usage_reports`, `user_model`, `usage_reviews`; also `usage_runs`, `usage_run_readings`, `stage_eta_log` | built in 2c (`telemetry.py`); `usage_reviews` (one record per review launch, 2d part 2) |
 | runner | `runner_state` (component, key, JSON), `scheduled_jobs` (the pre/post-reset samples), `status_snapshot`, `host_checks` (latest result per check, §10.5), `app_log` (retention setting) | `runner_state`, `scheduled_jobs`, `app_log` built in 2d (dual-write with the files; `runner_state.py`); rest new |
-| backup | `backups` (metadata of made bundles and exports, with their manifests) | new |
+| backup | `backups` (metadata of made bundles with their manifests, size, tier daily / weekly / manual, `verified_at`; write-once: triggers refuse UPDATE, a replace, a delete outside `store.prune_backups` and a delete of the protected floor, the view `backups_protected` = the latest daily-or-weekly and the 2 latest weekly bundles), `backup_problems` (the red-banner state, one row per source `backup` / `wal_archive`, D-350, D-366) | bundles and the problem state built (5c B3, B4); exports new (5d) |
 
 What moves from files (each with a one-time importer that checks row counts, then the file is retired):
 
@@ -53,7 +53,7 @@ What moves from files (each with a one-time importer that checks row counts, the
   - **Sessions:** model/effort/permission mode per session kind (overridable per project).
   - **Auth & sessions:** §9.5, OIDC config and the group map (§9.4).
   - **Host:** working root, config dir mode (separate / shared, §10.4), bridge user, host-check interval, tested Claude Code version, owner-session continuation on/off.
-  - **Backup:** schedule, retention, target, include credentials in exports (on, shown in red, D-174), `db_wal_retention_days` (default 3, range 1–30, D-175, D-349) (§11).
+  - **Backup:** `backup_time` (UTC, default 03:40), `backup_keep` (default 14, 0–3650: the newest scheduled bundles kept; the latest daily and the 2 latest weekly are never pruned, D-287), `backup_weekly_day`, `restore_starts_paused` (default on, D-173), `db_wal_retention_days` (default 7, range 1–30, D-175; D-349 set 3 while the volume was nearly full), `db_wal_max_mb`, `db_wal_archive_max_mb`, `db_wal_min_free_mb`, `db_wal_lag_alert_s`, `db_wal_alert_after_checks` (D-366) (§11); target (off-host copy) and include credentials in exports (on, shown in red, D-174) come with 5d.
   - **Data:** telemetry and log retention.
   - **Display:** per-user time zone, theme, `ui_chat_reset_hours` (default 5, range 1–168: idle time after which the task-manager message box starts empty again, D-178).
 

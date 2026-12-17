@@ -210,7 +210,7 @@ Briefs 1 and 2 both touch `backup.py` and `actions.py`: never in parallel (the r
 
 ## 10. Questions and flags for the owner
 
-**Owner question (not blocking B6; needed before 5d X4):** Once the move file also holds your Claude login (D-174: included unless you untick it), should that file be protected with a password you type when you make it and again on the new server? Your daily backup files have no password (D-287, because they never leave the server), but a move file is meant to be copied to another machine, and whoever has it could use your Claude account. 5d's plan still assumes the password step that D-287 dropped, so 5d needs this answer.
+**Answered (D-381: "Yes, ask for a password"; built with 5d X4):** Once the move file also holds your Claude login (D-174: included unless you untick it), should that file be protected with a password you type when you make it and again on the new server? Your daily backup files have no password (D-287, because they never leave the server), but a move file is meant to be copied to another machine, and whoever has it could use your Claude account. 5d's plan still assumes the password step that D-287 dropped, so 5d needs this answer.
 
 **Task-manager calls in this plan (flag, no owner decision changed):**
 - D-375 on the command line: asked on a terminal with "take" as Enter; without a terminal the flag is required (no silent default, because the user decides).
