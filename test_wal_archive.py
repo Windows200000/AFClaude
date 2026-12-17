@@ -602,6 +602,31 @@ class PruneHourly(Base):
         self.assertEqual(int(wal_archive._fail_state(self.conn).get("failures") or 0), 1)
 
 
+    def test_a_bool_or_a_value_that_is_not_an_int_is_a_failed_check_and_removes_nothing(self):
+        for bad in (True, False, 7.5, [7], "7"):
+            store.put_setting(self.conn, "db_wal_retention_days", bad)
+            self.conn.commit()
+            with mock.patch.object(wal_archive, "prune_kept") as pk, self.assertRaisesRegex(
+                    wal_archive.WalArchiveError, "retention is not a number"):
+                wal_archive.prune_due(self.conn, self.NOW)
+            pk.assert_not_called()
+
+    def test_saved_text_that_is_not_json_is_a_failed_check(self):
+        self.conn.execute("INSERT OR REPLACE INTO settings(key, value, version, updated_at, updated_by) VALUES "
+                          "('db_wal_retention_days', '{oops', 1, '2026-12-17T00:00:00.000Z', 'test')")
+        self.conn.commit()
+        with mock.patch.object(wal_archive, "prune_kept") as pk, self.assertRaisesRegex(
+                wal_archive.WalArchiveError, "can't be read.*not valid JSON"):
+            wal_archive.prune_due(self.conn, self.NOW)
+        pk.assert_not_called()
+
+    def test_a_stamp_in_the_future_counts_as_due(self):
+        actions.runner_state_put(self.conn, {wal_archive.PRUNED_STATE: wal_archive._iso(self.NOW + timedelta(days=3))},
+                                 actor=wal_archive.ACTOR, via="runner")
+        self.assertEqual(self.run_due(self.NOW).call_count, 1)
+        self.assertEqual(actions.runner_state_get(self.conn)[wal_archive.PRUNED_STATE], wal_archive._iso(self.NOW))
+
+
 class DiesWithParent(unittest.TestCase):
     """spawn_child (the catch-up's Litestream) is killed with its parent, not left running on a fenced database."""
     PARENT = (
@@ -638,10 +663,12 @@ class DiesWithParent(unittest.TestCase):
                 os.kill(child, 9)                            # only the pid this test started and just saw
 
     def test_a_parent_that_is_not_the_caller_makes_the_child_exit(self):
+        prctl = mock.Mock(return_value=0)                             # the real prctl is never called on this process
         with mock.patch("os._exit", side_effect=SystemExit) as ex:
             with self.assertRaises(SystemExit):
-                wal_archive._die_with_parent(os.getpid() + 1)         # the parent it was started by is not this one
+                wal_archive._die_with_parent(os.getpid() + 1, prctl)  # the parent it was started by is not this one
         ex.assert_called_once_with(127)
+        prctl.assert_called_once_with(wal_archive.PR_SET_PDEATHSIG, wal_archive.signal.SIGKILL, 0, 0, 0)
 
 
 class RelativeArchivePath(Base):

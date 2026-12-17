@@ -509,20 +509,23 @@ def _archive_holds(db: str, archive: str, directory: str) -> bool:
 PR_SET_PDEATHSIG = 1                     # linux/prctl.h
 
 
-def _die_with_parent(parent: int) -> None:
+def _die_with_parent(parent: int, prctl: Callable[..., int]) -> None:
     """preexec_fn of the catch-up's Litestream: SIGKILL when the parent (the move process, pid `parent`) dies, so a move
     killed on the host (SIGKILL, the OOM killer) can't leave Litestream running on the fenced old database. A parent that
     already died between fork and here is seen by getppid (the signal would never come); the parent's own pid is
     compared, as a move run as pid 1 of a one-off container is its child's legitimate parent."""
-    import ctypes
-    if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
+    if prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
         os._exit(127)
 
 
 def spawn_child(argv: list[str], out: int) -> "subprocess.Popen[bytes]":
-    """The catch-up's Litestream (stdout and stderr to the fd `out`), tied to this process's life (_die_with_parent)."""
+    """The catch-up's Litestream (stdout and stderr to the fd `out`), tied to this process's life (_die_with_parent).
+    prctl is looked up here, before the fork: the child only makes the call (no library loading between fork and exec)."""
+    import ctypes
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
     me = os.getpid()
-    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out, preexec_fn=lambda: _die_with_parent(me))
+    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                            preexec_fn=lambda: _die_with_parent(me, prctl))
 
 
 def _stop_child(proc: "subprocess.Popen[bytes]", wait: float) -> int:
@@ -651,15 +654,19 @@ def prune_due(conn: Any, now: Optional[datetime] = None) -> list[str]:
     last = actions.runner_state_get(conn).get(PRUNED_STATE)
     if isinstance(last, str):
         try:
-            if now - datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) < PRUNE_EVERY:
-                return []
+            if timedelta(0) <= now - datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) < PRUNE_EVERY:
+                return []           # (a stamp in the future, from a clock set back, counts as due)
         except ValueError:
             pass                    # an unreadable stamp is only "never pruned": the pass runs and writes a good one
     try:
-        days = int(actions.get_setting(conn, "db_wal_retention_days"))
-    except (TypeError, ValueError) as e:
+        raw = actions.get_setting(conn, "db_wal_retention_days")
+    except ValueError as e:         # the saved JSON can't be parsed (json.JSONDecodeError)
+        raise WalArchiveError("the WAL retention can't be read, so no kept archive is removed",
+                              f"db_wal_retention_days is saved as text that is not valid JSON ({e}): fix the setting") from e
+    if isinstance(raw, bool) or not isinstance(raw, int):       # int(True) is 1 day: it would delete kept history
         raise WalArchiveError("the WAL retention is not a number, so no kept archive is removed",
-                              f"db_wal_retention_days is {actions.get_setting(conn, 'db_wal_retention_days')!r}: fix the setting") from e
+                              f"db_wal_retention_days is {raw!r}: fix the setting")
+    days = raw
     removed = prune_kept(data_dir(), now, days)
     actions.runner_state_put(conn, {PRUNED_STATE: _iso(now)}, actor=ACTOR, via="runner")
     return removed
