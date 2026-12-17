@@ -521,7 +521,12 @@ class DeployPath(unittest.TestCase):
         def fake_run(cmd, **kw):
             calls.append(cmd)
             return subprocess.CompletedProcess(cmd, 0, "", "")
-        with mock.patch.object(store, "DB_PATH", self.path), \
+        # the layout, scheduler mode, compose profiles and data dir come from the environment, else docker/.env:
+        # pin both to "nothing set" (the single layout), so the host's own docker/.env (services layout: an extra
+        # `docker ps -a` for the stale mcp container) and the invoking shell do not change what this test sees
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(deploy, "ENV_FILE", os.path.join(os.path.dirname(self.path), "no.env")), \
+                mock.patch.object(store, "DB_PATH", self.path), \
                 mock.patch.object(deploy, "check_start_guard", return_value=True), \
                 mock.patch.object(deploy, "check_scheduler_mode", return_value=True), \
                 mock.patch.object(deploy, "wait_clear", return_value=True), \
@@ -533,6 +538,9 @@ class DeployPath(unittest.TestCase):
                 mock.patch.object(deploy.runner, "wake", return_value=True), \
                 mock.patch.object(deploy.subprocess, "run", side_effect=fake_run), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
+            for var in ("AFCLAUDE_LAYOUT", "AFCLAUDE_SCHEDULER", "AFCLAUDE_DATA", "AFCLAUDE_COMPOSE_OVERRIDES",
+                        "COMPOSE_PROFILES"):
+                os.environ.pop(var, None)
             self.assertEqual(deploy.main([]), 0)
         self.assertIn("drained", out.getvalue())
         compose = [i for i, c in enumerate(calls) if c[:2] == ["docker", "compose"]]

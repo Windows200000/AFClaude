@@ -555,7 +555,10 @@ class SingleLayoutTest(MainFlowTest):
             self.assertEqual(self._main()[0], 0)
 
     def test_window_start_refusal_still_comes_first(self):
-        with mock.patch.object(deploy, "check_start_guard", return_value=False), \
+        # the layout pinned: unpinned it follows the host's docker/.env, and under `services` main() runs the real
+        # check_data(), which points store.DB_PATH at the live database for every test module after this one
+        with mock.patch.object(deploy, "layout", return_value=self.layout), \
+             mock.patch.object(deploy, "check_start_guard", return_value=False), \
              mock.patch.object(deploy.store, "connect", side_effect=AssertionError("no drain")), \
              mock.patch.object(deploy, "scheduler_mode", return_value="runner"), \
              mock.patch("builtins.print"):
