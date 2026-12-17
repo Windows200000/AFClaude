@@ -103,15 +103,16 @@ def _free_dir(path: str) -> str:
     return p
 
 
-def archive_facts(db: str, directory: str, strict: bool = True) -> dict[str, Any]:
+def archive_facts(db: str, directory: str, strict: bool = True, read_only: bool = False) -> dict[str, Any]:
     """What "take" would carry: the active archive and the kept lineages inside the retention (backup.create's own
     rule) -> {present, files, bytes, oldest_restorable, newest, kept: [names]}; present False: no archive to take.
     An archive that can't be read is a MoveError when `strict` (the user takes it), else (leave, a question) it only
-    shows as present with the problem named: leaving it behind needs nothing from it."""
+    shows as present with the problem named: leaving it behind needs nothing from it. `read_only`: the database is
+    opened with rollback._open(read_only), which writes nothing (a dry run must leave the file as it was)."""
     active = os.path.join(directory, wal_archive.ARCHIVE_SUBDIR)
     if not os.path.isdir(active):
         return {"present": False, "files": 0, "bytes": 0, "oldest_restorable": None, "newest": None, "kept": []}
-    conn = store.connect(db)
+    conn = rollback._open(db, read_only)
     try:
         retention = timedelta(days=int(actions.get_setting(conn, "db_wal_retention_days")))
     finally:
@@ -201,7 +202,7 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
         raise MoveError("the user decides whether the undo history (the WAL archive) moves along (D-375): pass "
                         "--undo-history take (the move file carries it) or --undo-history leave (the new server "
                         "starts a new one; nothing is deleted here)")
-    conn = store.connect(db)
+    conn = rollback._open(db, dry_run)        # a dry run writes nothing, not even the journal mode (rollback._open)
     try:
         if actor is not None:
             actions.require_allowed(conn, "install.moved", {}, actor)     # before the fence, not after the bundle
@@ -217,20 +218,20 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
         raise MoveError(f"this install already moved (meta.moved_at {moved_at}) and its fence is gone: if that move was "
                         "aborted and the new server never ran, clear the record with `python3 backup.py unfence "
                         "--new-server-not-running`; otherwise it must not move again")
-    live = rollback._live_facts(db)
+    live = rollback._live_facts(db, read_only=dry_run)
     if not live["install_id"]:
         raise MoveError(f"the database {db} has no install_id: give it one first with `python3 backup.py stamp`")
     near = rollback.window_start_near(cfg=cfg)
     if near is not None and not force and not dry_run:
         raise MoveError(rollback._near_message(near))
     take = undo_history == "take"
-    archive = archive_facts(db, directory, strict=take)
+    archive = archive_facts(db, directory, strict=take, read_only=dry_run)
     if take:
         if not archive["present"]:
             raise MoveError(f"no WAL archive at {os.path.join(directory, wal_archive.ARCHIVE_SUBDIR)} to take along: "
                             "use --undo-history leave")
         wal_archive.litestream_bin()       # the catch-up runs Litestream: a missing binary is found before the fence
-    conn = store.connect(db)
+    conn = rollback._open(db, dry_run)
     try:
         check = store.get_meta(conn, "master_key_check")
     finally:
@@ -253,11 +254,12 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
 
 def plan(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = None, force: bool = False,
          cfg: Optional[schedule.Config] = None, alive: Callable[[str], bool] = driven.tmux_alive) -> dict[str, Any]:
-    """The dry run: the facts and the plan of `move`, nothing changed (a bridge that can't answer is told, not refused)."""
+    """The dry run: the facts and the plan of `move`, nothing changed: the database is opened read-only throughout
+    (rollback._open), so even its journal mode stays (a bridge that can't answer is told, not refused)."""
     db = os.path.abspath(db or store.DB_PATH)
     facts = _preflight(os.path.abspath(out_dir), db, undo_history, force, True, cfg)
     directory = rollback.data_dir(db)
-    conn = store.connect(db)
+    conn = rollback._open(db, True)
     try:
         try:
             sessions: Any = live_sessions(conn, alive)
@@ -269,7 +271,7 @@ def plan(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
     nxt = schedule.session_slots(now, now + timedelta(hours=48), cfg)
     near = facts.pop("window_start_near")
     return dict(facts, dry_run=True, out=os.path.abspath(out_dir), runner_running=rollback.runner_alive(directory),
-                session_runs=rollback.session_runs(db), live_sessions=sessions,
+                session_runs=rollback.session_runs(db, read_only=True), live_sessions=sessions,
                 next_window_start=wal_archive._iso(nxt[0][0]) if nxt else None,
                 window_start_near=wal_archive._iso(near) if near is not None else None,
                 steps=["pause automation and drain the runner", "refuse live AFClaude sessions unless confirmed saved",

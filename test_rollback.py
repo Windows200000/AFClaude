@@ -431,7 +431,7 @@ class Drain(Base):
                 return sorted(os.listdir(d)), hashlib.sha256(fh.read()).hexdigest()
         before = state()
         seen = {}
-        def fake_prepare(db, at, work, read_only=False):
+        def fake_prepare(db, at, work, read_only=False, across_move=True):
             seen["read_only"] = read_only
             return dict(rollback._live_facts(db, read_only), at="x")
         with mock.patch.object(rollback, "prepare", fake_prepare):
@@ -441,6 +441,98 @@ class Drain(Base):
         self.assertEqual(state(), before)
         rollback.session_runs(self.db)                               # the normal open does change the file (the premise)
         self.assertNotEqual(state(), before)
+
+
+class PickAcrossMove(Base):
+    """pick / pick_lineage across a move (docs/phase5c_b6_plan.md §5): windows made up, the directories real, only
+    `wal_archive.window` is replaced (no Litestream needed)."""
+    def setUp(self):
+        super().setUp()
+        self.windows = {}
+        p = mock.patch.object(wal_archive, "window", lambda d: self.windows[os.path.basename(d)])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def lineage(self, name, lo, hi):
+        os.makedirs(os.path.join(self.tmp, name))
+        self.windows[name] = (lo, hi)
+
+    def at(self, day, hour=0, minute=0):
+        return datetime(2026, 12, day, hour, minute, tzinfo=UTC)
+
+    def server_moved(self):
+        """old server: kept (before a rollback) 1.-3., moved 3.-10. (bundle 10. 12:00); the new server's own archive
+        from 10. 12:30, rolled back on 12. (kept 10.-12., a new active one from then)."""
+        self.lineage("wal-archive.before-20261203T000000Z", self.at(1), self.at(3))
+        self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
+        self.lineage("wal-archive.before-20261212T000000Z", self.at(10, 12, 30), self.at(12))
+        self.lineage("wal-archive", self.at(12, 0, 1), self.at(14))
+
+    def test_a_moment_in_the_moved_lineage_crosses_the_move_and_names_its_time(self):
+        self.server_moved()
+        p = rollback.pick(self.tmp, self.at(5))
+        self.assertEqual((os.path.basename(p.archive), p.at, p.crosses_move, p.moved),
+                         ("wal-archive.moved-20261210T120000Z", self.at(5), True, self.at(10, 12)))
+        self.assertEqual(rollback.pick_lineage(self.tmp, self.at(5))[0], p.archive)
+
+    def test_a_kept_lineage_older_than_the_moved_one_crosses_too(self):
+        self.server_moved()
+        p = rollback.pick(self.tmp, self.at(2))
+        self.assertEqual((os.path.basename(p.archive), p.crosses_move, p.moved),
+                         ("wal-archive.before-20261203T000000Z", True, self.at(10, 12)))
+
+    def test_the_new_servers_own_history_does_not_cross(self):
+        self.server_moved()
+        for d, name in ((self.at(13), "wal-archive"), (self.at(11), "wal-archive.before-20261212T000000Z")):
+            p = rollback.pick(self.tmp, d)
+            self.assertEqual((os.path.basename(p.archive), p.crosses_move, p.moved), (name, False, None))
+
+    def test_the_fenced_gap_resolves_to_the_moved_lineages_newest_moment(self):
+        self.server_moved()
+        asked = self.at(10, 12, 10)                       # after the fence, before the new archive began: no write happened
+        p = rollback.pick(self.tmp, asked)
+        self.assertEqual((os.path.basename(p.archive), p.at, p.crosses_move), ("wal-archive.moved-20261210T120000Z",
+                                                                              self.at(10, 11, 59), True))
+
+    def test_the_gap_without_a_new_archive_runs_to_now_and_no_further(self):
+        self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
+        now = self.at(10, 18)
+        self.assertEqual(rollback.pick(self.tmp, self.at(10, 17), now).at, self.at(10, 11, 59))
+        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
+            rollback.pick(self.tmp, self.at(10, 19), now)        # after now: not a moment
+
+    def test_no_moved_lineage_no_gap_rule_and_the_error_names_every_window(self):
+        self.lineage("wal-archive", self.at(10, 12, 30), self.at(14))
+        with self.assertRaisesRegex(rollback.RollbackError, r"wal-archive: 2026-12-10T12:30:00Z \.\. 2026-12-14T00:00:00Z"):
+            rollback.pick(self.tmp, self.at(9))
+        self.lineage("wal-archive.before-20261208T000000Z", self.at(1), self.at(8))
+        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):     # a hole between kept and active
+            rollback.pick(self.tmp, self.at(9))
+
+    def test_a_crossing_rollback_is_refused_without_across_move_and_the_dry_run_shows_it(self):
+        self.server_moved()
+        seen = {}
+
+        def fake_restore(archive, out, at=None):
+            seen["restored"] = (os.path.basename(archive), at)
+            raise wal_archive.WalArchiveError("stop here", "the restore is not the point")
+        with mock.patch.object(wal_archive, "restore_to", fake_restore):
+            with self.assertRaisesRegex(rollback.RollbackError, "at or before the move to this server .*2026-12-10T12:00:00Z.*--across-move"):
+                rollback.rollback(self.at(5), self.db)
+            self.assertNotIn("restored", seen)                            # refused before any restore
+            with self.assertRaisesRegex(rollback.RollbackError, "stop here"):      # --across-move and the dry run go on
+                rollback.rollback(self.at(5), self.db, across_move=True)
+            self.assertEqual(seen["restored"], ("wal-archive.moved-20261210T120000Z", self.at(5)))
+            with self.assertRaisesRegex(rollback.RollbackError, "stop here"):
+                rollback.rollback(self.at(5), self.db, dry_run=True)
+        self.assertIsNone(store.fence_read(self.db))
+
+    def test_the_cli_takes_across_move(self):
+        with mock.patch.object(rollback, "rollback", return_value={"ok": 1}) as rb, mock.patch("sys.stdout"):
+            self.assertEqual(rollback.main(["rollback", "--at", "2026-12-05T00:00:00Z", "--across-move"]), 0)
+            self.assertTrue(rb.call_args.kwargs["across_move"])
+            rollback.main(["rollback", "--at", "2026-12-05T00:00:00Z"])
+            self.assertFalse(rb.call_args.kwargs["across_move"])
 
 
 class RePending(Base):

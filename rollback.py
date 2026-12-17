@@ -9,8 +9,12 @@ docs/phase5c_plan.md; D-175 point-in-time recovery, D-173 a restored install sta
 
 The moment is resolved against the WAL archives next to the database: the active one (`wal-archive`, written
 by Litestream) and the kept ones (`wal-archive.before-<utc>` from an earlier rollback, `wal-archive.restored-<utc>`
-from a bundle's restore); the first whose window (oldest snapshot .. newest file) holds it is used. The precision
+from a bundle's restore, `wal-archive.moved-<utc>` from a move bundle); the first whose window (oldest snapshot .. newest file) holds it is used. The precision
 is Litestream's finest level (5 minutes; the newest archive file at or before the moment).
+Across a move (docs/phase5c_b6_plan.md §5): a moment between the move and the restore on the new server (the fenced
+gap: no write happened) resolves to the moved lineage's newest moment; a moment from before the move (a moved
+lineage, or a kept one older than it) is refused without `--across-move`, since it brings back the OLD server's state
+of that time; `--dry-run` shows `crosses_move` and the move's time.
 
 What a rollback does, in this order (everything that can fail runs BEFORE the fence; a failure up to the swap ends
 the fence and leaves the live database as it was):
@@ -69,13 +73,14 @@ import fcntl
 import glob
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -130,9 +135,35 @@ def lineages(directory: str) -> list[str]:
     return out + kept
 
 
-def pick_lineage(directory: str, at: datetime) -> tuple[str, datetime, datetime]:
-    """The first archive whose window holds `at` -> (its directory, oldest, newest); RollbackError names every
-    window when none does."""
+MOVED_RE = re.compile(r"^wal-archive\.moved-([0-9]{8}T[0-9]{6})([0-9]{3})?Z$")   # the history a move carried along (bundle time)
+
+
+class Pick(NamedTuple):
+    """A moment resolved against the archives: the archive that restores it, its window, the moment actually restored
+    (`at`: the one asked for, or the moved lineage's newest for a moment in the fenced gap) and whether that brings back
+    the state of before a move (`crosses_move`; `moved`: that move's time, the moved lineage's name)."""
+    archive: str
+    oldest: datetime
+    newest: datetime
+    at: datetime
+    crosses_move: bool
+    moved: Optional[datetime]
+
+
+def _moved_time(archive: str) -> Optional[datetime]:
+    m = MOVED_RE.match(os.path.basename(archive))
+    if not m:
+        return None
+    return datetime.strptime(m.group(1) + (m.group(2) or "000"), "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc)
+
+
+def pick(directory: str, at: datetime, now: Optional[datetime] = None) -> Pick:
+    """The first archive whose window holds `at`; RollbackError names every window when none does. Two rules for a
+    move (docs/phase5c_b6_plan.md §5): a moment after a moved lineage's newest and before the next lineage's oldest
+    (or before now, with none after it) is the fenced gap, where no write happened: it resolves to the moved
+    lineage's newest moment; and the result says `crosses_move` when the lineage is a moved one or ends no later than
+    one (the history of the old server)."""
+    windows: list[tuple[str, datetime, datetime]] = []
     seen: list[str] = []
     for d in lineages(directory):
         try:
@@ -140,10 +171,31 @@ def pick_lineage(directory: str, at: datetime) -> tuple[str, datetime, datetime]
         except wal_archive.WalArchiveError as e:
             seen.append(f"{os.path.basename(d)}: unusable ({e})")
             continue
-        if lo <= at <= hi + timedelta(seconds=1):
-            return d, lo, hi
+        windows.append((d, lo, hi))
         seen.append(f"{os.path.basename(d)}: {wal_archive._iso(lo)} .. {wal_archive._iso(hi)}")
+    moves = [(hi, t) for d, _lo, hi in windows if (t := _moved_time(d)) is not None]
+
+    def found(d: str, lo: datetime, hi: datetime, when: datetime) -> Pick:
+        crossed = [t for mhi, t in sorted(moves) if hi <= mhi]      # a moved lineage itself, and what ended before it
+        return Pick(d, lo, hi, when, bool(crossed), crossed[0] if crossed else None)
+
+    for d, lo, hi in windows:
+        if lo <= at <= hi + timedelta(seconds=1):
+            return found(d, lo, hi, at)
+    now = now or store._utcnow()
+    for d, lo, hi in windows:
+        if _moved_time(d) is None or at <= hi:
+            continue
+        after = [lo2 for _d2, lo2, _h in windows if lo2 > hi]
+        if at < min(after, default=now):
+            return found(d, lo, hi, hi)
     raise RollbackError(f"no WAL archive covers {wal_archive._iso(at)}: " + ("; ".join(seen) or f"none in {directory}"))
+
+
+def pick_lineage(directory: str, at: datetime) -> tuple[str, datetime, datetime]:
+    """`pick` as (the archive's directory, oldest, newest)."""
+    p = pick(directory, at)
+    return p.archive, p.oldest, p.newest
 
 
 def inside_service() -> bool:
@@ -247,12 +299,19 @@ def repending(live_db: str, restored_db: str) -> dict[str, int]:
     return out
 
 
-def prepare(db: str, at: datetime, work: str, read_only: bool = False) -> dict[str, Any]:
+def prepare(db: str, at: datetime, work: str, read_only: bool = False, across_move: bool = True) -> dict[str, Any]:
     """Step 1: restore the moment into work/afclaude.db and check it. -> the facts (lineage, window, row counts of
-    both, the differences). RollbackError for anything wrong with it; the live database is not touched
-    (read_only: not even opened for writing, a dry run's way)."""
+    both, the differences, `crosses_move` and the move's time). RollbackError for anything wrong with it; the live
+    database is not touched (read_only: not even opened for writing, a dry run's way). A moment from before a move
+    (docs/phase5c_b6_plan.md §5) is refused unless `across_move`: it brings back the old server's state of that time."""
     directory = data_dir(db)
-    archive, lo, hi = pick_lineage(directory, at)
+    picked = pick(directory, at)
+    archive, lo, hi = picked.archive, picked.oldest, picked.newest
+    if picked.crosses_move and not across_move:
+        raise RollbackError(f"{wal_archive._iso(at)} is at or before the move to this server ({wal_archive._iso(picked.moved)}): "
+                            "a rollback there brings back the old server's state of that time, not this server's. If "
+                            "that is what you want, run it again with --across-move (--dry-run shows what changes)")
+    requested, at = at, picked.at
     live = _live_facts(db, read_only)
     restored = os.path.join(work, backup.DB_NAME)
     try:
@@ -280,9 +339,13 @@ def prepare(db: str, at: datetime, work: str, read_only: bool = False) -> dict[s
     finally:
         conn.close()
     again = repending(db, restored)
-    return {"at": wal_archive._iso(at), "archive": os.path.basename(archive), "pending_again": again, "archive_window":
-            [wal_archive._iso(lo), wal_archive._iso(hi)], "install_id": iid, "schema_version": int(raw), "live_epoch": live["install_epoch"],
-            "row_counts_live_vs_restored": _diff(live["row_counts"], counts)}
+    facts = {"at": wal_archive._iso(at), "archive": os.path.basename(archive), "pending_again": again, "archive_window":
+             [wal_archive._iso(lo), wal_archive._iso(hi)], "install_id": iid, "schema_version": int(raw),
+             "live_epoch": live["install_epoch"], "row_counts_live_vs_restored": _diff(live["row_counts"], counts),
+             "crosses_move": picked.crosses_move, "moved_at": wal_archive._iso(picked.moved)}
+    if at != requested:     # the fenced gap of a move: no write happened, the state is the moved lineage's newest
+        facts["requested_at"] = wal_archive._iso(requested)
+    return facts
 
 
 def window_start_near(now: Optional[datetime] = None, cfg: Optional[schedule.Config] = None) -> Optional[datetime]:
@@ -361,10 +424,10 @@ def _pause(db: str, reason: str, actor: str) -> None:
 
 def rollback(at: datetime, db: Optional[str] = None, dry_run: bool = False, wait: float = LOCK_WAIT_S,
              actor: Optional[str] = None, max_wait_drain: Optional[timedelta] = None, force: bool = False,
-             cfg: Optional[schedule.Config] = None) -> dict[str, Any]:
+             cfg: Optional[schedule.Config] = None, across_move: bool = False) -> dict[str, Any]:
     """Roll the database `db` (default store.DB_PATH) back to `at` (aware UTC); see the module doc. `force` skips
-    the session-window-start guard only. -> {at, archive, ..., before, install_epoch, paused, reason}; with
-    dry_run the facts only (nothing changed), including what runs now and where the next window start is."""
+    the session-window-start guard only; `across_move` allows a moment from before a move to this server.
+    -> {at, archive, ..., before, install_epoch, paused, reason}; with dry_run the facts only (nothing changed), including what runs now and where the next window start is."""
     db = os.path.abspath(db or store.DB_PATH)
     directory = data_dir(db)
     if inside_service():
@@ -379,7 +442,7 @@ def rollback(at: datetime, db: Optional[str] = None, dry_run: bool = False, wait
     actor = actor or identity.cli_actor(db)
     work = tempfile.mkdtemp(prefix=".rollback-", dir=directory)
     try:
-        facts = prepare(db, at, work, read_only=dry_run)
+        facts = prepare(db, at, work, read_only=dry_run, across_move=across_move or dry_run)
         if dry_run:
             return dict(facts, dry_run=True, runner_running=runner_alive(directory),
                         session_runs=session_runs(db, read_only=True),
@@ -532,6 +595,8 @@ def main(argv: list[str]) -> int:
     r.add_argument("--max-wait-drain", type=float, default=None, metavar="MIN",
                    help="minutes to wait for running session runs to end (default: the drain's own span)")
     r.add_argument("--force", action="store_true", help="skip the check for a session-window start within 30 minutes")
+    r.add_argument("--across-move", action="store_true",
+                   help="allow a moment from before the move to this server (it brings back the old server's state of that time)")
     m = sub.add_parser("maintenance", help="the maintenance fence")
     m.add_argument("op", choices=["status", "end"])
     m.add_argument("--force", action="store_true")
@@ -541,7 +606,7 @@ def main(argv: list[str]) -> int:
         if a.cmd == "rollback":
             out: Any = rollback(parse_at(a.at), a.db, a.dry_run, a.wait,
                                 max_wait_drain=timedelta(minutes=a.max_wait_drain) if a.max_wait_drain is not None else None,
-                                force=a.force)
+                                force=a.force, across_move=a.across_move)
         elif a.op == "status":
             out = maintenance_status(a.db)
         else:

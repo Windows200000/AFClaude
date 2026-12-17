@@ -12,6 +12,7 @@ archive; kept lineages inside the retention carried, an older one left behind; a
 fails the move). No test signals a process but the Litestream child it started."""
 import testenv  # noqa: F401  (first: a temp DB, no live settings)
 
+import hashlib
 import io
 import json
 import os
@@ -687,6 +688,48 @@ class Choice(MoveBase):
         self.assertTrue(any("docker compose down" in s for s in res["next_steps"]))
 
 
+class DryRun(MoveBase):
+    """The dry run changes nothing, not even the journal mode: a restored copy is in journal mode DELETE and the normal
+    open (store.connect) switches it to WAL (the owner's rollback rehearsal found the same in `rollback --dry-run`)."""
+    def state(self):
+        d = os.path.dirname(self.db)
+        with open(self.db, "rb") as fh:
+            return sorted(os.listdir(d)), hashlib.sha256(fh.read()).hexdigest()
+
+    def delete_mode(self):
+        self.add("row")
+        self.conn.close()
+        c = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(c.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
+        finally:
+            c.close()
+
+    def test_the_plan_leaves_the_database_file_byte_for_byte_with_either_choice_or_none(self):
+        self.delete_mode()
+        before = self.state()
+        for choice in ("leave", "take", None):
+            if choice == "take":                                   # no archive here: refused, still nothing written
+                with self.assertRaisesRegex(move.MoveError, "no WAL archive"):
+                    move.plan(self.out, self.db, choice, alive=lambda n: False)
+            else:
+                res = move.plan(self.out, self.db, choice, alive=lambda n: False)
+                self.assertTrue(res["dry_run"])
+                self.assertEqual(res["session_runs"], [])
+            self.assertEqual(self.state(), before, choice)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_the_normal_open_does_change_the_file_the_premise_of_the_test_above(self):
+        self.delete_mode()
+        before = self.state()
+        rollback._live_facts(self.db)
+        self.assertNotEqual(self.state(), before)
+
+    def test_the_real_move_still_opens_the_database_normally(self):
+        res = self.mv("leave")                                      # (the read-only open is the dry run's way only)
+        self.assertEqual(res["undo_history"], "leave")
+
+
 class Refusals(MoveBase):
     def assert_unchanged(self):
         self.assertFalse(self.setting("automation_paused"))
@@ -934,7 +977,7 @@ class Failures(MoveBase):
 
 
 @NEED_BIN
-class WithLitestream(MoveBase):
+class LitestreamBase(MoveBase):
     """The real binary. The test is the 'runner': Litestream runs as its child until the move is about to start."""
     def setUp(self):
         super().setUp()
@@ -995,6 +1038,8 @@ class WithLitestream(MoveBase):
     def restore(self, bundle, name="into"):
         return backup.restore(bundle, os.path.join(self.tmp, name))
 
+
+class WithLitestream(LitestreamBase):
     def test_frames_written_while_litestream_was_down_are_in_the_bundles_archive(self):
         self.history()
         self.stop()                                                           # Litestream down ...
@@ -1098,6 +1143,119 @@ class WithLitestream(MoveBase):
         out = os.path.join(self.tmp, "check.db")
         wal_archive.restore_to(self.archive, out)
         self.assertIn("down-1", self.titles(out))
+
+
+@NEED_BIN
+class AcrossMove(LitestreamBase):
+    """docs/phase5c_b6_plan.md §5, §7.1 "Across the move" with the real binary: the old server (this class's own temp
+    folder, Litestream as its runner) moves with take or leave; the new server is a second folder."""
+    def old_history(self):
+        self.start()
+        self.add("early-1")
+        self.add("early-2")
+        self.synced()
+        time.sleep(2.2)
+        t = datetime.now(UTC).replace(microsecond=0)
+        time.sleep(2.2)
+        self.add("late-1")
+        self.synced()
+        self.stop()
+        return t
+
+    def ls_on(self, db):
+        """Litestream as the new server's runner on `db` (WAL mode first, as store.connect leaves it)."""
+        store.connect(db).close()
+        child = subprocess.Popen([sys.executable, os.path.join(HERE, "wal_archive.py"), "wal-run"],
+                                 env=dict(self.env, AFCLAUDE_DB=db), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        archive = os.path.join(os.path.dirname(db), wal_archive.ARCHIVE_SUBDIR)
+        self.wait_for(lambda: any(f["level"] == wal_archive.SNAPSHOT_LEVEL for f in wal_archive.ltx_files(archive)),
+                      "the new server's first snapshot")
+        return child
+
+    def tasks(self, db):
+        c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            return c.execute("SELECT id, title, project_id FROM tasks ORDER BY id").fetchall()
+        finally:
+            c.close()
+
+    def rb(self, at, db, **kw):
+        kw.setdefault("wait", 2)
+        kw.setdefault("actor", "cli")
+        return rollback.rollback(at, db, **kw)
+
+    def test_take_a_moment_before_the_move_restores_exactly_the_old_servers_state_of_it(self):
+        t = self.old_history()
+        res = self.mv("take")
+        out = self.restore(res["bundle"], "new")
+        new_db, new_dir = out["db"], os.path.dirname(out["db"])
+        moved = os.path.basename(out["archive"])
+        self.assertTrue(moved.startswith("wal-archive.moved-"))
+        stamp = rollback._moved_time(out["archive"])
+        # a crossing rollback without --across-move is refused; the dry run shows crosses_move and the move's time
+        with self.assertRaisesRegex(rollback.RollbackError, "at or before the move to this server.*--across-move"):
+            self.rb(t, new_db)
+        self.assertEqual(self.titles(new_db), ["early-1", "early-2", "late-1"])
+        self.assertIsNone(store.fence_read(new_db))
+        dry = self.rb(t, new_db, dry_run=True)
+        self.assertEqual((dry["crosses_move"], dry["moved_at"], dry["archive"]),
+                         (True, wal_archive._iso(stamp), moved))
+        self.assertGreater(stamp, t)
+        self.assertEqual(dry["row_counts_live_vs_restored"]["tasks"], [3, 2])
+        # a moment in the fenced gap (after the fence, before the new server wrote anything) is the moved state
+        gap = datetime.now(UTC).replace(microsecond=0)
+        res_gap = self.rb(gap, new_db, dry_run=True)
+        self.assertEqual((res_gap["crosses_move"], res_gap["requested_at"], res_gap["at"]),
+                         (True, wal_archive._iso(gap), wal_archive.window(out["archive"])[1].strftime("%Y-%m-%dT%H:%M:%SZ")))
+        self.assertEqual(res_gap["row_counts_live_vs_restored"], {})
+        # --across-move: the old server's own restore of that moment, exactly
+        done = self.rb(t, new_db, across_move=True)
+        self.assertTrue(done["crosses_move"])
+        want = os.path.join(self.tmp, "old-at-t.db")
+        wal_archive.restore_to(self.archive, want, t)
+        self.assertEqual(self.titles(new_db), ["early-1", "early-2"])
+        self.assertEqual(self.tasks(new_db), self.tasks(want))
+        self.assertTrue(os.path.isdir(out["archive"]))                  # the moved lineage stays: a later rollback may use it
+        self.assertEqual(self.fail_mock.call_count, 0)
+
+    def test_the_new_servers_own_archive_is_no_crossing_and_the_moved_one_still_is(self):
+        t = self.old_history()
+        res = self.mv("take")
+        out = self.restore(res["bundle"], "new")
+        new_db, new_dir = out["db"], os.path.dirname(out["db"])
+        child = self.ls_on(new_db)
+        self.addCleanup(lambda: child.poll() is None and (child.terminate(), child.wait(30)))
+        own = os.path.join(new_dir, wal_archive.ARCHIVE_SUBDIR)
+        mine = rollback.pick(new_dir, wal_archive.window(own)[1])
+        self.assertEqual((mine.archive, mine.crosses_move, mine.moved), (own, False, None))
+        old = rollback.pick(new_dir, t)
+        self.assertEqual((old.archive, old.crosses_move), (out["archive"], True))
+        self.assertLess(wal_archive.window(out["archive"])[1], wal_archive.window(own)[0])
+
+    def test_leave_a_moment_before_the_restore_is_refused_naming_the_window(self):
+        t = self.old_history()
+        res = self.mv("leave")
+        self.assertIsNone(res["manifest"]["wal_archive"])
+        out = self.restore(res["bundle"], "fresh")
+        new_db, new_dir = out["db"], os.path.dirname(out["db"])
+        self.assertEqual(sorted(n for n in os.listdir(new_dir) if n.startswith("wal-archive")), [])
+        child = self.ls_on(new_db)                                       # the new server's runner starts its own archive
+        self.addCleanup(lambda: child.poll() is None and (child.terminate(), child.wait(30)))
+        lo = wal_archive.window(os.path.join(new_dir, wal_archive.ARCHIVE_SUBDIR))[0]
+        for across in (False, True):
+            with self.assertRaisesRegex(rollback.RollbackError,
+                                        rf"no WAL archive covers {t.strftime('%Y-%m-%dT%H:%M:%SZ')}: wal-archive: "
+                                        rf"{lo.strftime('%Y-%m-%dT%H:%M:%SZ')} \.\."):
+                self.rb(t, new_db, dry_run=True, across_move=across)
+        self.assertEqual(self.titles(new_db), ["early-1", "early-2", "late-1"])
+
+    def test_the_old_server_keeps_its_archive_when_it_left_the_history_behind(self):
+        self.old_history()
+        before = sorted(os.listdir(self.archive))
+        self.mv("leave")
+        self.assertEqual(sorted(os.listdir(self.archive)), before)
+        self.assertEqual(rollback.pick(self.tmp, wal_archive.window(self.archive)[1]).crosses_move, False)    # its own history
 
 
 if __name__ == "__main__":

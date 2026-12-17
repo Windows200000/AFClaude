@@ -32,10 +32,14 @@ copy a WAL frame before a checkpoint can drop it.
                   WAL cannot fill the disk, records the gap (runner_state `wal.gap`) and reports it: Litestream
                   finds the broken WAL on its next sync and takes a new snapshot, so the archive has a gap
                   between its last change and that snapshot (restoring into it gives the state before it)
+              then the kept archives beside the active one (`wal-archive.before|restored|moved-<utc>`: the history before
+              a rollback, a restore, a move) whose newest moment is older than `db_wal_retention_days` are removed
+              (prune_kept); one that can't be read or removed is a failed check (counted like the others, D-366)
   catch_up    (library, not a command) a move's step 6 (move.py, phase 5c B6): Litestream is run once more, as a child of
               the move, until a restore of the archive's newest moment equals the database, then stopped with SIGTERM
   wal-status  the archive's size, number of files and snapshots, the oldest restorable moment, the newest
-              replicated one, the WAL file, the retention setting and the last gap (JSON)
+              replicated one, the WAL file, the retention setting, the last gap and the kept archives with their
+              size and window (JSON)
 
 Known limits: the lag check reads the WAL file's mtime, which also moves when a large transaction spills pages to
 the WAL and rolls back (nothing to archive): a quiet database after that alerts until its next commit (rare, needs
@@ -54,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import glob
 import json
 import os
 import shutil
@@ -318,6 +323,54 @@ def _iso(dt: Optional[datetime]) -> Optional[str]:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ") if dt else None
 
 
+def kept_dirs(directory: str) -> list[str]:
+    """The kept archives beside the active one (`wal-archive.before|restored|moved-<utc>`), oldest name first. A
+    directory with another name is not ours (never listed, never removed)."""
+    return sorted(d for d in glob.glob(os.path.join(glob.escape(directory), ARCHIVE_SUBDIR + ".*"))
+                  if os.path.isdir(d) and backup.LINEAGE_RE.match(os.path.basename(d)))
+
+
+def kept_lineages(directory: str) -> list[dict[str, Any]]:
+    """What `wal-status` lists of each kept archive: {name, bytes, files, oldest, newest} (a lineage that can't be read:
+    oldest and newest None and `problem`)."""
+    out: list[dict[str, Any]] = []
+    for d in kept_dirs(directory):
+        size, files = _dir_size(d)
+        row: dict[str, Any] = {"name": os.path.basename(d), "bytes": size, "files": files, "oldest": None, "newest": None}
+        try:
+            lo, hi = window(d)
+            row.update(oldest=_iso(lo), newest=_iso(hi))
+        except WalArchiveError as e:
+            row["problem"] = str(e)
+        out.append(row)
+    return out
+
+
+def prune_kept(directory: str, now: datetime, retention_days: int) -> list[str]:
+    """Remove every kept archive whose newest moment is older than `retention_days` before `now`: the undo history a
+    rollback, a restore or a move left behind ages out like the active archive's (D-175, D-349; docs/phase5c_b6_plan.md
+    §5). -> the removed names. A kept archive that can't be read, or one that can't be removed, is a WalArchiveError
+    (D-235): the check fails and is counted (D-366); nothing is guessed about what is safe to delete."""
+    cutoff = now - timedelta(days=retention_days)
+    removed: list[str] = []
+    for d in kept_dirs(directory):
+        try:
+            _lo, hi = window(d)
+        except WalArchiveError as e:
+            raise WalArchiveError(f"the kept WAL archive {os.path.basename(d)} can't be read", f"{e}: look at it, then "
+                                  f"remove it by hand or fix it ({d})") from e
+        if hi >= cutoff:
+            continue
+        try:
+            shutil.rmtree(d)
+        except OSError as e:
+            raise WalArchiveError(f"the kept WAL archive {os.path.basename(d)} could not be removed",
+                                  f"{type(e).__name__}: {e} (its newest moment {_iso(hi)} is past the {retention_days} "
+                                  "day retention)") from e
+        removed.append(os.path.basename(d))
+    return removed
+
+
 def status(conn: Any, db: Optional[str] = None, archive: Optional[str] = None) -> dict[str, Any]:
     """What `wal-status` prints (F10 shows it next to the setting): the archive's size on disk, its files and
     snapshots, the oldest restorable moment (the oldest snapshot) and the newest replicated one, the WAL file and
@@ -329,7 +382,7 @@ def status(conn: Any, db: Optional[str] = None, archive: Optional[str] = None) -
     newest = max((f["created"] for f in files), default=None)
     size, n = _dir_size(archive) if os.path.isdir(archive) else (0, 0)
     gap = actions.runner_state_get(conn).get("wal", {}).get("gap")
-    return {"archive": archive, "archive_bytes": size, "archive_files": n, "snapshots": len(snaps),
+    return {"kept": kept_lineages(os.path.dirname(os.path.abspath(archive))), "archive": archive, "archive_bytes": size, "archive_files": n, "snapshots": len(snaps),
             "oldest_restorable": _iso(min(snaps, default=None)), "newest_replicated": _iso(newest),
             "retention_days": actions.get_setting(conn, "db_wal_retention_days"),
             "wal_bytes": _file_size(db + "-wal"), "wal_max_bytes": int(actions.get_setting(conn, "db_wal_max_mb")) * MB,
@@ -570,6 +623,7 @@ def check_job() -> str:
     try:
         try:
             res = check(conn)
+            pruned = prune_kept(data_dir(), store._utcnow(), int(actions.get_setting(conn, "db_wal_retention_days")))
         except WalArchiveError as e:
             note_failure(conn, e)
             raise runner_jobs.Reported(str(e)) from e
@@ -577,6 +631,8 @@ def check_job() -> str:
     finally:
         conn.close()
     line = f"wal {res['wal_bytes'] / MB:.1f} MB, archive lag {res['lag_s']:.0f} s, newest change {res['newest']}"
+    if pruned:
+        line += f"; removed kept undo history past the retention: {', '.join(pruned)}"
     if not res["judged"]:
         line += "; the lag check is not judged yet (the runner has just started)"
     if back:
