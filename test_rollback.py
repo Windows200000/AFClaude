@@ -595,14 +595,13 @@ class PickAcrossMove(Base):
                 rollback.rollback(self.at(5), self.db, dry_run=True)
         self.assertIsNone(store.fence_read(self.db))
 
-    def test_an_archive_with_no_snapshot_restores_nothing_and_is_not_kept(self):
+    def test_only_an_archive_with_no_file_at_all_counts_as_empty(self):
         d = os.path.join(self.tmp, "wal-archive")
-        for err, expect in ((wal_archive.WalArchiveError(wal_archive.NO_SNAPSHOT, "empty"), True),
-                            (wal_archive.WalArchiveError("the WAL archive could not be read", "damaged"), False)):
-            with mock.patch.object(wal_archive, "window", side_effect=err):
-                self.assertEqual(rollback._restores_nothing(d), expect)
-        with mock.patch.object(wal_archive, "window", return_value=(self.at(1), self.at(2))):
-            self.assertFalse(rollback._restores_nothing(d))
+        os.makedirs(os.path.join(d, "ltx", "0"))
+        self.assertTrue(rollback._restores_nothing(d))
+        with open(os.path.join(d, "ltx", "0", "x.ltx"), "wb") as fh:
+            fh.write(b"x")
+        self.assertFalse(rollback._restores_nothing(d))             # a file, snapshot or not: kept
 
     def test_the_cli_takes_across_move(self):
         with mock.patch.object(rollback, "rollback", return_value={"ok": 1}) as rb, mock.patch("sys.stdout"):
@@ -1044,6 +1043,30 @@ class WithArchive(Base):
         self.stop()                                             # the runner's exit takes its Litestream with it
         self.conn.close()
         return rollback.rollback(t, self.db, wait=1, **kw)
+
+    def swap_with_active(self, fill):
+        """A rollback to a moment of a kept copy while the active archive is `fill`'s: -> the result."""
+        t = self.history()
+        self.keep_a_copy("wal-archive.restored-20261201T101010Z")
+        shutil.rmtree(self.archive)
+        fill(self.archive)
+        self.conn.close()
+        return rollback.rollback(t, self.db, wait=1)
+
+    def test_the_swap_removes_an_active_archive_with_no_file_at_all(self):
+        res = self.swap_with_active(lambda d: os.makedirs(os.path.join(d, "ltx", "0")))
+        self.assertIsNone(res["kept_archive"])
+        self.assertEqual(sorted(n for n in os.listdir(self.tmp) if n.startswith("wal-archive")),
+                         ["wal-archive.restored-20261201T101010Z"])
+
+    def test_the_swap_keeps_an_active_archive_with_a_file_but_no_snapshot_as_before(self):
+        def fill(d):
+            os.makedirs(os.path.join(d, "ltx", "0"))
+            with open(os.path.join(d, "ltx", "0", "junk.ltx"), "wb") as fh:
+                fh.write(b"not a snapshot")
+        res = self.swap_with_active(fill)
+        self.assertTrue(res["kept_archive"].startswith("wal-archive.before-"))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, res["kept_archive"], "ltx", "0", "junk.ltx")))
 
     def test_a_dry_run_changes_nothing(self):
         t = self.history()

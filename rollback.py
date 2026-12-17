@@ -517,7 +517,7 @@ def _maintenance(db: str, directory: str, work: str, facts: dict[str, Any], wait
         kept_archive: Optional[str] = None
         if os.path.isdir(active):
             if _restores_nothing(active):
-                shutil.rmtree(active)             # no snapshot: a kept copy would only fail every wal_check (L5)
+                shutil.rmtree(active)             # no file at all: a kept copy would only fail every wal_check (L5)
             else:
                 os.rename(active, f"{active}.before-{tag}")
                 kept_archive = f"{wal_archive.ARCHIVE_SUBDIR}.before-{tag}"
@@ -537,13 +537,10 @@ def _maintenance(db: str, directory: str, work: str, facts: dict[str, Any], wait
 
 
 def _restores_nothing(archive: str) -> bool:
-    """An archive Litestream started and stopped before its first snapshot: no file, nothing to restore, nothing to keep.
-    One that can't be read for another reason is kept (it may hold history; wal_check then reports it)."""
-    try:
-        wal_archive.window(archive)
-    except wal_archive.WalArchiveError as e:
-        return e.subject == wal_archive.NO_SNAPSHOT
-    return False
+    """An archive directory that holds no file at all (empty, or only empty subdirectories: Litestream started and
+    stopped before it wrote anything): nothing to keep, a kept copy would only fail every wal_check (L5). Anything with
+    a file in it is kept as `before-`, snapshot or not: only what is certainly empty is ever deleted."""
+    return not any(files for _root, _dirs, files in os.walk(archive))
 
 
 def _counts_of(path: str) -> dict[str, int]:
