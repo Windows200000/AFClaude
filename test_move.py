@@ -1204,11 +1204,23 @@ class AcrossMove(LitestreamBase):
         self.assertGreater(stamp, t)
         self.assertEqual(dry["row_counts_live_vs_restored"]["tasks"], [3, 2])
         # a moment in the fenced gap (after the fence, before the new server wrote anything) is the moved state
-        gap = datetime.now(UTC).replace(microsecond=0)
+        moved_newest = wal_archive.window(out["archive"])[1]
+        gap = (moved_newest + timedelta(seconds=3)).replace(microsecond=0)
+        conn = store.connect(new_db)               # a restore that took a minute (this one is instant: no gap to ask for)
+        try:
+            conn.execute("UPDATE meta SET value=? WHERE key='restored_at'", (wal_archive._iso(moved_newest + timedelta(seconds=60)),))
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaisesRegex(rollback.RollbackError, "falls between the move to this server .* and its restore here"):
+            self.rb(gap, new_db)
         res_gap = self.rb(gap, new_db, dry_run=True)
         self.assertEqual((res_gap["crosses_move"], res_gap["requested_at"], res_gap["at"]),
-                         (True, wal_archive._iso(gap), wal_archive.window(out["archive"])[1].strftime("%Y-%m-%dT%H:%M:%SZ")))
+                         (True, wal_archive._iso(gap), wal_archive._iso(moved_newest)))
         self.assertEqual(res_gap["row_counts_live_vs_restored"], {})
+        after = (moved_newest + timedelta(seconds=120)).replace(microsecond=0)   # past the restore, no archive of this server: not the gap
+        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
+            self.rb(after, new_db, dry_run=True)
         # --across-move: the old server's own restore of that moment, exactly
         done = self.rb(t, new_db, across_move=True)
         self.assertTrue(done["crosses_move"])
@@ -1249,6 +1261,27 @@ class AcrossMove(LitestreamBase):
                                         rf"{lo.strftime('%Y-%m-%dT%H:%M:%SZ')} \.\."):
                 self.rb(t, new_db, dry_run=True, across_move=across)
         self.assertEqual(self.titles(new_db), ["early-1", "early-2", "late-1"])
+
+    def test_the_take_dry_run_with_an_archive_and_a_kept_lineage_changes_nothing(self):
+        self.old_history()
+        shutil.copytree(self.archive, os.path.join(self.tmp, "wal-archive.before-20261201T101010Z"))
+        self.conn.close()
+        c = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(c.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
+        finally:
+            c.close()
+
+        def state():
+            files = sorted((os.path.relpath(os.path.join(r, f), self.tmp), os.path.getsize(os.path.join(r, f)))
+                           for r, _d, fs in os.walk(self.tmp) for f in fs)
+            with open(self.db, "rb") as fh:
+                return files, hashlib.sha256(fh.read()).hexdigest()
+        before = state()
+        res = move.plan(self.out_dir, self.db, "take", alive=lambda n: False)
+        self.assertEqual(res["archive"]["kept"], ["wal-archive.before-20261201T101010Z"])
+        self.assertGreater(res["archive"]["files"], 2)
+        self.assertEqual(state(), before)
 
     def test_the_old_server_keeps_its_archive_when_it_left_the_history_behind(self):
         self.old_history()

@@ -477,6 +477,19 @@ class PruneKept(Base):
         self.assertEqual(self.names(), ["wal-archive", "wal-archive.before-20261205T000000Z", "wal-archive.notes"])
         self.assertEqual(wal_archive.prune_kept(self.tmp, self.NOW, 7), [])
 
+    def test_the_exact_cutoff_keeps_the_archive_and_one_second_before_it_removes_it(self):
+        self.kept("wal-archive.before-20261201T000000Z", 7)                  # newest == now - 7 days
+        self.assertEqual(wal_archive.prune_kept(self.tmp, self.NOW, 7), [])
+        self.assertEqual(wal_archive.prune_kept(self.tmp, self.NOW + timedelta(seconds=1), 7),
+                         ["wal-archive.before-20261201T000000Z"])
+
+    def test_an_out_of_range_retention_removes_nothing(self):
+        self.kept("wal-archive.moved-20261101T000000Z", 40)
+        for bad in (0, -3, 31, 7.5, "7", True, None):
+            with self.assertRaisesRegex(wal_archive.WalArchiveError, "retention is out of range"):
+                wal_archive.prune_kept(self.tmp, self.NOW, bad)
+        self.assertEqual(self.names(), ["wal-archive.moved-20261101T000000Z"])
+
     def test_a_removal_that_fails_is_an_error_naming_the_archive(self):
         self.kept("wal-archive.moved-20261201T000000Z", 8)
         with mock.patch.object(wal_archive.shutil, "rmtree", side_effect=PermissionError("read-only")):

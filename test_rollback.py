@@ -444,18 +444,28 @@ class Drain(Base):
 
 
 class PickAcrossMove(Base):
-    """pick / pick_lineage across a move (docs/phase5c_b6_plan.md §5): windows made up, the directories real, only
+    """pick across a move (docs/phase5c_b6_plan.md §5): windows made up, the directories real, only
     `wal_archive.window` is replaced (no Litestream needed)."""
     def setUp(self):
         super().setUp()
         self.windows = {}
-        p = mock.patch.object(wal_archive, "window", lambda d: self.windows[os.path.basename(d)])
+        p = mock.patch.object(wal_archive, "window", self.window)
         p.start()
         self.addCleanup(p.stop)
+
+    def window(self, d):
+        w = self.windows[os.path.basename(d)]
+        if isinstance(w, Exception):
+            raise w
+        return w
 
     def lineage(self, name, lo, hi):
         os.makedirs(os.path.join(self.tmp, name))
         self.windows[name] = (lo, hi)
+
+    def broken(self, name):
+        os.makedirs(os.path.join(self.tmp, name))
+        self.windows[name] = wal_archive.WalArchiveError("the WAL archive could not be read", "damaged")
 
     def at(self, day, hour=0, minute=0):
         return datetime(2026, 12, day, hour, minute, tzinfo=UTC)
@@ -473,7 +483,6 @@ class PickAcrossMove(Base):
         p = rollback.pick(self.tmp, self.at(5))
         self.assertEqual((os.path.basename(p.archive), p.at, p.crosses_move, p.moved),
                          ("wal-archive.moved-20261210T120000Z", self.at(5), True, self.at(10, 12)))
-        self.assertEqual(rollback.pick_lineage(self.tmp, self.at(5))[0], p.archive)
 
     def test_a_kept_lineage_older_than_the_moved_one_crosses_too(self):
         self.server_moved()
@@ -494,12 +503,71 @@ class PickAcrossMove(Base):
         self.assertEqual((os.path.basename(p.archive), p.at, p.crosses_move), ("wal-archive.moved-20261210T120000Z",
                                                                               self.at(10, 11, 59), True))
 
-    def test_the_gap_without_a_new_archive_runs_to_now_and_no_further(self):
+    def test_the_gap_without_a_new_archive_ends_at_the_restore_never_at_now(self):
         self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
-        now = self.at(10, 18)
-        self.assertEqual(rollback.pick(self.tmp, self.at(10, 17), now).at, self.at(10, 11, 59))
-        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
-            rollback.pick(self.tmp, self.at(10, 19), now)        # after now: not a moment
+        restored = self.at(10, 12, 5)
+        self.assertEqual(rollback.pick(self.tmp, self.at(10, 12, 1), restored).at, self.at(10, 11, 59))
+        for r in (restored, None):                         # after the restore (or no restore known): not the gap
+            with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
+                rollback.pick(self.tmp, self.at(10, 17), r)
+
+    def test_a_gap_moment_with_an_active_archive_that_cannot_be_read_is_refused(self):
+        self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
+        self.broken("wal-archive")
+        with self.assertRaisesRegex(rollback.RollbackError, "its archive can't be read: wal-archive: .*damaged"):
+            rollback.pick(self.tmp, self.at(13), self.at(10, 12, 5))
+        self.assertEqual(rollback.pick(self.tmp, self.at(5)).crosses_move, True)    # the moved lineage itself is fine
+
+    def test_a_gap_moment_counts_as_crossing_and_says_so(self):
+        self.server_moved()
+        p = rollback.pick(self.tmp, self.at(10, 12, 10))
+        self.assertEqual((p.gap, p.crosses_move, p.moved), (True, True, self.at(10, 12)))
+        self.assertFalse(rollback.pick(self.tmp, self.at(5)).gap)
+
+    def test_after_two_moves_the_move_to_this_server_is_the_latest(self):
+        self.lineage("wal-archive.moved-20261205T000000Z", self.at(1), self.at(4, 23, 59))
+        self.lineage("wal-archive.moved-20261210T120000Z", self.at(5, 0, 5), self.at(10, 11, 59))
+        self.assertEqual(rollback.pick(self.tmp, self.at(2)).moved, self.at(10, 12))
+        self.assertEqual(rollback.pick(self.tmp, self.at(7)).moved, self.at(10, 12))
+
+    def test_the_old_servers_lineages_cross_even_when_the_moved_one_cannot_be_read(self):
+        self.lineage("wal-archive.before-20261203T000000Z", self.at(1), self.at(3))
+        self.broken("wal-archive.moved-20261210T120000Z")
+        self.lineage("wal-archive", self.at(10, 12, 30), self.at(14))
+        p = rollback.pick(self.tmp, self.at(2))
+        self.assertEqual((p.crosses_move, p.moved), (True, self.at(10, 12)))
+        self.assertEqual(rollback.pick(self.tmp, self.at(13)).crosses_move, False)
+
+    def set_restored(self, kind, at):
+        self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('restored_from', ?), ('restored_at', ?)",
+                          (json.dumps({"kind": kind}), at))
+        self.conn.commit()
+
+    def test_the_restore_moment_bounds_the_gap_only_when_the_move_was_the_last_restore(self):
+        self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
+        self.set_restored("move", "2026-12-10T12:05:00.000Z")
+        live = rollback._live_facts(self.db)
+        self.assertEqual(rollback._move_restored_at(live), self.at(10, 12, 5))
+        self.set_restored("rollback", "2026-12-12T00:00:00.000Z")        # a later rollback here: no bound of the move's
+        self.assertIsNone(rollback._move_restored_at(rollback._live_facts(self.db)))
+
+    def test_a_gap_moment_is_refused_without_across_move_with_its_own_wording(self):
+        self.server_moved()
+        self.set_restored("move", "2026-12-10T12:05:00.000Z")
+        self.windows.pop("wal-archive.before-20261212T000000Z")
+        os.rmdir(os.path.join(self.tmp, "wal-archive.before-20261212T000000Z"))
+        self.windows.pop("wal-archive")
+        os.rmdir(os.path.join(self.tmp, "wal-archive"))
+        with mock.patch.object(wal_archive, "restore_to", side_effect=wal_archive.WalArchiveError("stop here")) as rt:
+            with self.assertRaisesRegex(rollback.RollbackError, "falls between the move to this server \\(2026-12-10T12:00:00Z\\) "
+                                        "and its restore here.*state the move carried \\(2026-12-10T11:59:00Z\\).*--across-move"):
+                rollback.rollback(self.at(10, 12, 2), self.db)
+            rt.assert_not_called()                                   # refused before any restore
+            with self.assertRaisesRegex(rollback.RollbackError, "stop here"):
+                rollback.rollback(self.at(10, 12, 2), self.db, across_move=True)
+            self.assertEqual(rt.call_args[0][2], self.at(10, 11, 59))       # the moved state, not the asked moment
+            with self.assertRaisesRegex(rollback.RollbackError, "stop here"):
+                rollback.rollback(self.at(10, 12, 2), self.db, dry_run=True)
 
     def test_no_moved_lineage_no_gap_rule_and_the_error_names_every_window(self):
         self.lineage("wal-archive", self.at(10, 12, 30), self.at(14))
@@ -526,6 +594,15 @@ class PickAcrossMove(Base):
             with self.assertRaisesRegex(rollback.RollbackError, "stop here"):
                 rollback.rollback(self.at(5), self.db, dry_run=True)
         self.assertIsNone(store.fence_read(self.db))
+
+    def test_an_archive_with_no_snapshot_restores_nothing_and_is_not_kept(self):
+        d = os.path.join(self.tmp, "wal-archive")
+        for err, expect in ((wal_archive.WalArchiveError(wal_archive.NO_SNAPSHOT, "empty"), True),
+                            (wal_archive.WalArchiveError("the WAL archive could not be read", "damaged"), False)):
+            with mock.patch.object(wal_archive, "window", side_effect=err):
+                self.assertEqual(rollback._restores_nothing(d), expect)
+        with mock.patch.object(wal_archive, "window", return_value=(self.at(1), self.at(2))):
+            self.assertFalse(rollback._restores_nothing(d))
 
     def test_the_cli_takes_across_move(self):
         with mock.patch.object(rollback, "rollback", return_value={"ok": 1}) as rb, mock.patch("sys.stdout"):
@@ -1033,9 +1110,8 @@ class WithArchive(Base):
         self.assertEqual(self.titles(latest), ["after-1", "after-2", "early-1", "early-2"])
         self.assertEqual(self.dump(latest), self.dump(self.db))
         # and a moment before the rollback is still reachable, from the kept archive
-        kept, _lo, _hi = rollback.pick_lineage(self.tmp, t)
-        self.assertEqual(os.path.basename(kept), res["kept_archive"])
-        self.assertEqual(rollback.pick_lineage(self.tmp, wal_archive.window(self.archive)[1])[0], self.archive)
+        self.assertEqual(os.path.basename(rollback.pick(self.tmp, t).archive), res["kept_archive"])
+        self.assertEqual(rollback.pick(self.tmp, wal_archive.window(self.archive)[1]).archive, self.archive)
 
     def test_a_moment_outside_every_archive_changes_nothing(self):
         self.history()

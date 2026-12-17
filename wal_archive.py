@@ -101,6 +101,7 @@ FAIL_STATE = "wal_check"                 # runner_state entry: {failures, since,
 ARCHIVE_SIZE_SUBJECT = "the WAL archive is over its size limit"
 DISK_SUBJECT = "the data volume is nearly full"
 FAIL_SUBJECT = "the continuous database backup keeps failing"      # stable subject of the one alert (owner_text.RULES)
+NO_SNAPSHOT = "the WAL archive holds no snapshot"
 SNAPSHOT_LEVEL = 9                       # Litestream's level of a full snapshot
 CATCH_UP_S = 120.0                       # a move's catch-up: how long Litestream gets to copy the last WAL frames
 STOP_WAIT_S = 30.0                       # ... and to end after SIGTERM (its last sync)
@@ -258,7 +259,7 @@ def window(archive: str) -> tuple[datetime, datetime]:
     files = ltx_files(archive)
     snaps = [f["created"] for f in files if f["level"] == SNAPSHOT_LEVEL]
     if not snaps:
-        raise WalArchiveError("the WAL archive holds no snapshot", f"nothing to restore from in {archive}")
+        raise WalArchiveError(NO_SNAPSHOT, f"nothing to restore from in {archive}")
     return min(snaps), max(f["created"] for f in files)
 
 
@@ -351,6 +352,12 @@ def prune_kept(directory: str, now: datetime, retention_days: int) -> list[str]:
     rollback, a restore or a move left behind ages out like the active archive's (D-175, D-349; docs/phase5c_b6_plan.md
     §5). -> the removed names. A kept archive that can't be read, or one that can't be removed, is a WalArchiveError
     (D-235): the check fails and is counted (D-366); nothing is guessed about what is safe to delete."""
+    bounds = actions.SETTINGS["db_wal_retention_days"].bounds
+    assert bounds is not None
+    low, high = int(bounds[0]), int(bounds[1])
+    if isinstance(retention_days, bool) or not isinstance(retention_days, int) or not low <= retention_days <= high:
+        raise WalArchiveError("the WAL retention is out of range, so no kept archive is removed",
+                              f"db_wal_retention_days is {retention_days!r}, allowed {low}..{high}: fix the setting")
     cutoff = now - timedelta(days=retention_days)
     removed: list[str] = []
     for d in kept_dirs(directory):
