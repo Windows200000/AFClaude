@@ -1258,5 +1258,187 @@ class AcrossMove(LitestreamBase):
         self.assertEqual(rollback.pick(self.tmp, wal_archive.window(self.archive)[1]).crosses_move, False)    # its own history
 
 
+REHEARSE = "AFCLAUDE_REHEARSE_BUNDLE"
+
+
+@unittest.skipUnless(os.environ.get(REHEARSE), f"opt-in: {REHEARSE} names a bundle made from a copy of the live data "
+                     "(backup.py create --with-wal-archive; see docs/phase5c_b6_plan.md §7.3)")
+@NEED_BIN
+class Rehearsal(LitestreamBase):
+    """The move rehearsal (docs/phase5c_b6_plan.md §7.3), driven in-process on scratch folders (set TMPDIR to a big
+    volume), once per choice: AFCLAUDE_REHEARSE_CHOICE=take|leave. The bundle is restored as the "old server" A, which
+    runs Litestream with scripted writes, moves (no_session_check: A's driven_sessions name real tmux sessions of the
+    host), is checked fenced, unfenced, and restored again as the "new server" B. The live data folder and containers
+    are never touched; notify.push is a recorder (a copy must never push); failstop.fail is the base class's mock.
+    The measurements go to AFCLAUDE_REHEARSE_REPORT (JSON) and stderr."""
+    WRITES = int(os.environ.get("AFCLAUDE_REHEARSE_WRITES", "12"))
+    EVERY_S = float(os.environ.get("AFCLAUDE_REHEARSE_EVERY_S", "10"))
+
+    def timed(self, what, fn, *a, **kw):
+        t0 = time.monotonic()
+        out = fn(*a, **kw)
+        self.m[what + "_s"] = round(time.monotonic() - t0, 1)
+        return out
+
+    def digests(self, db):
+        c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            return {t: table_digest(c, t) for t in backup._tables(c)}
+        finally:
+            c.close()
+
+    def test_rehearsal(self):
+        import notify
+        choice = os.environ.get("AFCLAUDE_REHEARSE_CHOICE", "take")
+        self.assertIn(choice, move.CHOICES)
+        pushes: list[str] = []
+        p = mock.patch.object(notify, "push", side_effect=lambda text: pushes.append(text))
+        p.start()
+        self.addCleanup(p.stop)
+        self.m = {"choice": choice}
+        bundle = os.environ[REHEARSE]
+        self.m["source_bundle_bytes"] = os.path.getsize(bundle)
+        # 1. the source, restored as the old server A (kept lineage restored-*: the live archive)
+        self.conn.close()
+        a_dir = os.path.join(self.tmp, "A")
+        a = self.timed("restore_source", backup.restore, bundle, a_dir)
+        self.db, self.archive = a["db"], os.path.join(a_dir, wal_archive.ARCHIVE_SUBDIR)
+        self.env["AFCLAUDE_DB"] = self.db
+        self.out_dir = os.path.join(self.tmp, "move-out")
+        self.m["live_archive_bytes"] = wal_archive._dir_size(a["archive"])[0]
+        if choice == "take":      # the old server's archive is the live-size one (its runner never stopped Litestream)
+            os.rename(a["archive"], self.archive)
+        self.conn = store.connect(self.db)
+        self.addCleanup(self.conn.close)
+        proj = self.conn.execute("SELECT name FROM projects LIMIT 1").fetchone()[0]
+        # 2. Litestream on A for a few minutes with scripted writes
+        def add(i):
+            actions.perform(self.conn, "task.add", {"title": f"rehearsal-{i}", "project": proj}, actor="cli", via="cli")
+        self.timed("litestream_start", self.start)
+        moment = None
+        for i in range(self.WRITES):
+            add(i)
+            if i == self.WRITES // 2:
+                self.synced()
+                time.sleep(2.2)
+                moment = datetime.now(UTC).replace(microsecond=0)
+                time.sleep(2.2)
+            time.sleep(self.EVERY_S)
+        self.synced()
+        self.stop()
+        add(99)                          # a frame the archive lacks: the catch-up has work to do
+        self.m["tasks_in_a_before_move"] = self.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+        self.conn.close()
+        # 3. the move
+        res = self.timed("move", self.mv, choice, no_session_check=True)
+        self.m["move_bundle_bytes"] = res["size"]
+        self.m["catch_up_s"] = (res["catch_up"] or {}).get("waited_s")
+        self.assertEqual(res["manifest"]["kind"], "move")
+        self.assertEqual(res["manifest"]["wal_archive"] is None, choice == "leave")
+        # 4. A: writes refused with the move wording, reads fine, fence-status 77; unfence restores the writes
+        conn = store.connect(self.db)
+        try:
+            with self.assertRaises(store.FenceActive) as cm:
+                add_row = actions.perform(conn, "task.add", {"title": "refused", "project": proj}, actor="cli", via="cli")
+            self.assertEqual(cm.exception.kind, "fence")
+            self.assertIn("moved", str(cm.exception).lower())
+            self.assertGreater(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
+        finally:
+            conn.close()
+        rc = subprocess.run([sys.executable, os.path.join(HERE, "store.py"), "fence-status"], capture_output=True,
+                            env=dict(os.environ, AFCLAUDE_DB=self.db)).returncode
+        self.assertEqual(rc, store.EXIT_MOVED)
+        a_digests = self.digests(self.db)
+        # 5. the new server B
+        v = self.timed("verify", backup.verify, res["bundle"])
+        self.assertEqual(v["row_counts"], res["manifest"]["row_counts"])
+        b_dir = os.path.join(self.tmp, "B")
+        b = self.timed("restore_move", backup.restore, res["bundle"], b_dir)
+        self.assertTrue(b["paused"])
+        self.assertTrue(os.path.isfile(os.path.join(b_dir, "master.key")))
+        conn = store.connect(b["db"])
+        try:
+            self.assertEqual(backup.row_counts(conn), res["manifest"]["row_counts"])
+            self.assertIn("moved from another server", actions.get_setting(conn, "automation_paused_reason"))
+            self.assertTrue(actions.get_setting(conn, "automation_paused"))
+            masterkey_ok = store.get_meta(conn, "master_key_check") is not None
+        finally:
+            conn.close()
+        self.assertTrue(masterkey_ok)
+        b_digests = self.digests(b["db"])
+        self.m["tables_differing_a_vs_b"] = sorted(t for t in set(a_digests) | set(b_digests) if a_digests.get(t) != b_digests.get(t))
+        self.assertLessEqual(set(self.m["tables_differing_a_vs_b"]), ALLOWED_DIFF, self.m["tables_differing_a_vs_b"])
+        moved = [n for n in os.listdir(b_dir) if n.startswith("wal-archive.")]
+        if choice == "take":
+            self.assertTrue(any(n.startswith("wal-archive.moved-") for n in moved), moved)
+            self.m["b_archive_bytes"] = sum(wal_archive._dir_size(os.path.join(b_dir, n))[0] for n in moved)
+            want = os.path.join(self.tmp, "a-at-moment.db")
+            wal_archive.restore_to(self.archive, want, moment)
+            with self.assertRaises(rollback.RollbackError):
+                self.rb(moment, b["db"])
+            dry = self.rb(moment, b["db"], dry_run=True)
+            self.assertTrue(dry["crosses_move"])
+            self.m["rollback_dry_run"] = {k: dry[k] for k in ("archive", "moved_at", "crosses_move")}
+            done = self.timed("rollback_across_move", self.rb, moment, b["db"], across_move=True)
+            got, ref = self.digests(b["db"]), self.digests(want)
+            for t in ("tasks", "task_events", "projects"):
+                self.assertEqual(got[t], ref[t], t)
+            self.m["rollback_equals_a_restore_of_the_moment"] = True
+            self.assertTrue(done["crosses_move"])
+        else:
+            self.assertEqual(moved, [])
+            self.m["b_archive_bytes"] = 0
+            child = self.ls_on_b(b["db"])
+            self.addCleanup(lambda: child.poll() is None and (child.terminate(), child.wait(30)))
+            with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
+                self.rb(moment, b["db"], dry_run=True, across_move=True)
+            self.m["leave_refuses_a_moment_before_the_restore"] = True
+        # 6. A: unfence gives its writes back
+        res_unf = move.unfence(self.db, confirmed=True, actor="cli")
+        self.assertEqual(res_unf["ended"]["kind"], "move")
+        conn = store.connect(self.db)
+        try:
+            actions.perform(conn, "task.add", {"title": "after unfence", "project": proj}, actor="cli", via="cli")
+        finally:
+            conn.close()
+        self.assertEqual(pushes, [])
+        self.m["pushes"] = len(pushes)
+        report = json.dumps(self.m, indent=2, sort_keys=True)
+        print("\nREHEARSAL " + report, file=sys.stderr)
+        if os.environ.get("AFCLAUDE_REHEARSE_REPORT"):
+            with open(os.environ["AFCLAUDE_REHEARSE_REPORT"], "w", encoding="utf-8") as fh:
+                fh.write(report + "\n")
+
+    def rb(self, at, db, **kw):
+        kw.setdefault("wait", 5)
+        kw.setdefault("actor", "cli")
+        return rollback.rollback(at, db, **kw)
+
+    def ls_on_b(self, db):
+        store.connect(db).close()
+        child = subprocess.Popen([sys.executable, os.path.join(HERE, "wal_archive.py"), "wal-run"],
+                                 env=dict(self.env, AFCLAUDE_DB=db), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        archive = os.path.join(os.path.dirname(db), wal_archive.ARCHIVE_SUBDIR)
+        self.wait_for(lambda: any(f["level"] == wal_archive.SNAPSHOT_LEVEL for f in wal_archive.ltx_files(archive)), "B's first snapshot", 120)
+        return child
+
+
+def table_digest(c, name):
+    h = hashlib.sha256()
+    try:
+        cur = c.execute(f'SELECT * FROM "{name}" ORDER BY rowid')
+    except sqlite3.OperationalError:                     # WITHOUT ROWID: the primary key orders it
+        pk = [r[1] for r in sorted((r for r in c.execute(f'PRAGMA table_info("{name}")') if r[5]), key=lambda r: r[5])]
+        cur = c.execute(f'SELECT * FROM "{name}" ORDER BY ' + ", ".join(f'"{x}"' for x in pk))
+    for row in cur:
+        h.update(repr(tuple(row)).encode("utf-8", "surrogatepass"))
+    return h.hexdigest()
+
+
+# the tables a move / restore writes itself (install.moved on A after the bundle, install.restored + the runner state on B)
+ALLOWED_DIFF = {"meta", "audit_log", "settings", "runner_state", "runner_jobs"}
+
+
 if __name__ == "__main__":
     unittest.main()
