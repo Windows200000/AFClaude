@@ -1344,6 +1344,35 @@ def record_typed(session_id, message, driver, category, prompt, actor):
         conn.close()
 
 
+def launch_place(session_id, cwd):
+    """Where the launch of `session_id` in `cwd` runs (phase 5d X1, actions.launch_plan): the working root, the
+    Claude config dir (a resumed session keeps the one its row names) and the cwd. WorkingRootUnset while no working
+    root is chosen, WorkingRootError for a launch that does not add up (D-235): nothing is started."""
+    import actions
+    import store
+    conn = store.connect()
+    try:
+        row = store.get_driven_session(conn, session_id)
+        return actions.launch_plan(conn, row["kind"] if row else None, os.path.normpath(cwd),
+                                   row_config_dir=row.get("config_dir") if row else None,
+                                   bridge_readers=txsource.bridge_on())
+    finally:
+        conn.close()
+
+
+def record_launch_place(session_id, place, actor):
+    """The config dir and cwd of this launch onto the session's row (actions driven.launched), before ka_resume.sh
+    runs: every launch writes both, so the readers and the export know which dir holds the session."""
+    import actions
+    import store
+    conn = store.connect()
+    try:
+        actions.perform(conn, "driven.launched", {"session_id": session_id, "config_dir": place.config_dir,
+                                                  "cwd": place.cwd}, actor=actor, via="runner")
+    finally:
+        conn.close()
+
+
 def fire(session_id, cwd, message, plan, new=False, name=None, model=None, category=remote_control.TASK_MANAGER,
          *, driver, prompt, actor=None):
     """The one state-changing action: hand over to ka_resume.sh (tmux, no --bg) under the
@@ -1365,6 +1394,8 @@ def fire(session_id, cwd, message, plan, new=False, name=None, model=None, categ
     tmux = tmux_name(session_id)
     launch = launch_for(session_id, name, model)
     remote = remote_control.launch_flags(category)
+    place = launch_place(session_id, cwd)                 # phase 5d X1: no working root, no start; the config dir
+    record_launch_place(session_id, place, actor)         # first: a failing write must not leave a typed message behind
     record_typed(session_id, message, driver, category, prompt, actor)
     if plan.startswith("take-over:"):
         pids = [int(x) for x in plan.split(":", 1)[1].split(",")]
@@ -1391,6 +1422,8 @@ def fire(session_id, cwd, message, plan, new=False, name=None, model=None, categ
     for k, v in launch.items():
         if v:
             cmd += [f"--{k}", v]
+    if place.config_arg:                                  # none = the default dir, as before 5d
+        cmd += ["--config-dir", place.config_arg]
     if new:
         cmd.append("--new")
     cmd += remote

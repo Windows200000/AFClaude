@@ -32,6 +32,12 @@ The mirror is bounded (prune_mirror, run from listing() at most once an hour): a
 longer has the file or when it was not brought up to date for MIRROR_KEEP_DAYS days; a reader that needs it
 again fetches it again.
 
+More than one Claude config dir (phase 5d X1, plan §3.1): the default dir (config_id()) plus every other dir a
+session row names (driven_sessions.config_dir, an absolute path that host.json's `config_dirs` maps to the kit's id).
+listing() / sessions_dir() cover all of them; each transcript path remembers the dir it was listed in (_rel_cfg) and is
+read from that one; the same path in two dirs raises (D-235), and a session whose row names a dir is looked up in that
+dir only. With no such row the behaviour is the single-dir one it always was.
+
 A transcript path a reader holds may be the host's own form (the DB keeps `sessions.path` that way, inbox verify
 entries stored before the switch too): refresh_path maps a path below the host's projects dir to its mirror and
 returns the local path to open; a transcript path that is neither raises (bridge mode never reads the mount).
@@ -60,6 +66,9 @@ GONE = "host_exec: denied (transcript-read: No such file or directory)"   # the 
 GONE_META = "host_exec: denied (subagent-meta: No such file or directory)"
 
 _listing: tuple[float, dict[str, tuple[int, float]]] | None = None
+_rel_cfg: dict[str, str] = {}                        # transcript path -> the kit's config id it was listed in
+_extra: tuple[float, dict[str, str]] | None = None   # {config dir path: kit id} of the non-default dirs in use
+EXTRA_TTL = 30.0             # seconds the set of other config dirs in use is reused
 _sessions_at: float | None = None
 _pruned_at: float | None = None
 
@@ -99,6 +108,60 @@ def use_bridge(projects_dir: Optional[str], default_dir: str) -> bool:
 def config_id() -> str:
     """The Claude config dir id on the host (`default` = ~/.claude; more ids come with 5d)."""
     return os.environ.get("AFCLAUDE_READ_CONFIG", "").strip() or "default"
+
+
+def extra_config_dirs() -> dict[str, str]:
+    """{absolute path: the kit's config id} of the config dirs other than the default that session rows name
+    (driven_sessions.config_dir), mapped through host.json's `config_dirs`. No such row: {} and no bridge call. A row
+    naming a dir host.json does not list raises TxError (D-235: its transcripts would go unread)."""
+    global _extra
+    if _extra is not None and time.monotonic() - _extra[0] <= EXTRA_TTL:
+        return _extra[1]
+    import store
+    conn = store.connect()
+    try:
+        paths = sorted(r[0] for r in conn.execute("SELECT DISTINCT config_dir FROM driven_sessions WHERE "
+                                                  "config_dir IS NOT NULL AND config_dir<>'default'"))
+    finally:
+        conn.close()
+    out: dict[str, str] = {}
+    if paths:
+        run: Callable[..., Any] = getattr(host, "host_config")
+        dirs = run().get("config_dirs") or {}
+        by_path = {str(v): str(k) for k, v in dirs.items()}
+        for path in paths:
+            if path not in by_path:
+                raise TxError(f"a session row names the config dir {path!r}, which host.json's config_dirs does not "
+                              "list: re-run the host kit install with it")
+            out[path] = by_path[path]
+    _extra = (time.monotonic(), out)
+    return out
+
+
+def config_ids() -> list[str]:
+    """Every kit config id the readers list: the default (config_id()) and the other dirs in use."""
+    return [config_id(), *sorted(set(extra_config_dirs().values()) - {config_id()})]
+
+
+def config_id_for_session(session_id: str) -> Optional[str]:
+    """The kit's config id of the dir the session's row names (the default id for `default`), or None when the
+    session has no row or no dir stored (a row from before 5d X1: searched in every dir)."""
+    import store
+    conn = store.connect()
+    try:
+        row = store.get_driven_session(conn, session_id)
+    finally:
+        conn.close()
+    cdir = row.get("config_dir") if row else None
+    if cdir is None:
+        return None
+    if cdir == "default":
+        return config_id()
+    ident = extra_config_dirs().get(cdir)
+    if ident is None:
+        raise TxError(f"session {session_id[:8]}'s row names the config dir {cdir!r}, which host.json's config_dirs "
+                      "does not list")
+    return ident
 
 
 def mirror_root() -> str:
@@ -152,15 +215,26 @@ def listing(max_age: float = LIST_TTL) -> dict[str, tuple[int, float]]:
     global _listing
     if _listing is not None and time.monotonic() - _listing[0] <= max_age:
         return _listing[1]
-    out = _call(["transcripts", config_id(), "--changed-since", "0", "--head", "0", "--tail", "0"])
-    if not isinstance(out, dict) or not isinstance(out.get("files"), list):
-        raise TxError("`transcripts` answered an unexpected shape")
-    if out.get("truncated"):
-        raise TxError("`transcripts` was cut off by a cap of the host kit (too many files): raise TX_MAX_FILES in "
-                      "docker/host-kit/host_exec.py, bump the kit version and re-run the install")
-    if out.get("errors"):
-        raise TxError(f"the host could not read part of the transcripts: {str(out['errors'])[:300]}")
-    files = {str(f["path"]): (int(f["size"]), float(f["mtime"])) for f in out["files"]}
+    files: dict[str, tuple[int, float]] = {}
+    where: dict[str, str] = {}
+    for ident in config_ids():
+        out = _call(["transcripts", ident, "--changed-since", "0", "--head", "0", "--tail", "0"])
+        if not isinstance(out, dict) or not isinstance(out.get("files"), list):
+            raise TxError("`transcripts` answered an unexpected shape")
+        if out.get("truncated"):
+            raise TxError("`transcripts` was cut off by a cap of the host kit (too many files): raise TX_MAX_FILES in "
+                          "docker/host-kit/host_exec.py, bump the kit version and re-run the install")
+        if out.get("errors"):
+            raise TxError(f"the host could not read part of the transcripts: {str(out['errors'])[:300]}")
+        for f in out["files"]:
+            rel = str(f["path"])
+            if rel in where:
+                raise TxError(f"the transcript {rel!r} is in two Claude config dirs ({where[rel]!r} and {ident!r}): "
+                              "a reader could not tell which one is the session's")
+            where[rel] = ident
+            files[rel] = (int(f["size"]), float(f["mtime"]))
+    _rel_cfg.clear()
+    _rel_cfg.update(where)
     _listing = (time.monotonic(), files)
     prune_mirror(files)
     return files
@@ -188,14 +262,24 @@ def read_scan_chunk(base: str, path: str, offset: int, size: int) -> bytes:
 
 def drop_listing() -> None:
     """Forget the cached listing (tests; a reader that must see a new file at once)."""
-    global _listing, _sessions_at, _pruned_at
+    global _listing, _sessions_at, _pruned_at, _extra
     _listing = None
+    _extra = None
+    _rel_cfg.clear()
     _sessions_at = None
     _pruned_at = None
 
 
+def _cfg_of(rel: str) -> str:
+    """The kit config id of the dir a transcript path was listed in; one not listed (yet) is looked for by a fresh
+    listing when other dirs are in use, else it is the default dir's (the host answers "gone" if it is not there)."""
+    if rel not in _rel_cfg and extra_config_dirs():
+        listing(0)
+    return _rel_cfg.get(rel, config_id())
+
+
 def _read_chunk(rel: str, offset: int, length: int) -> tuple[bytes, int, float]:
-    out = _call(["transcript-read", config_id(), rel, str(offset), str(length)])
+    out = _call(["transcript-read", _cfg_of(rel), rel, str(offset), str(length)])
     try:
         data = base64.b64decode(out["data"], validate=True)
         size, mtime = int(out["size"]), float(out["mtime"])
@@ -211,7 +295,7 @@ def read_meta(rel: str) -> dict[str, Any]:
     agent-<id>.meta.json) through the kit's `subagent-meta`. A missing file raises FileNotFoundError (the host's
     own answer); an unreadable, oversized or non-object one, or an answer of another shape, raises TxError."""
     try:
-        out = _call(["subagent-meta", config_id(), rel])
+        out = _call(["subagent-meta", _cfg_of(rel[:-len(".meta.json")] + ".jsonl"), rel])
     except ValueError as e:     # host.bridge_argv's refusal: an agent id outside [A-Za-z0-9_-] has no whitelisted shape
         raise TxError(f"`subagent-meta` has no host shape for {rel}: {e}") from None
     meta = out.get("meta") if isinstance(out, dict) else None
@@ -307,9 +391,14 @@ def host_projects_dir() -> str:
 def rel_of_host(path: str, host_projects: Optional[str] = None) -> Optional[str]:
     """The transcript path relative to the host's projects dir (`host_projects`, default host_projects_dir()),
     or None when `path` is not below it: the host form a stored path (sessions.path, an inbox verify entry) has."""
-    root = os.path.abspath(host_projects or host_projects_dir()) + os.sep
     p = os.path.abspath(path)
-    return p[len(root):].replace(os.sep, "/") if p.startswith(root) else None
+    roots = [os.path.abspath(host_projects or host_projects_dir())]
+    if host_projects is None or os.path.abspath(host_projects) == os.path.abspath(host_projects_dir()):
+        roots += [os.path.join(d, "projects") for d in sorted(extra_config_dirs())]   # the other dirs in use (5d X1)
+    for root in roots:
+        if p.startswith(root + os.sep):
+            return p[len(root) + 1:].replace(os.sep, "/")
+    return None
 
 
 def refresh_path(path: str, main_only: bool = False, host_projects: Optional[str] = None) -> str:
@@ -366,7 +455,10 @@ def session_mains(session_id: str) -> list[str]:
     """Relative paths of every main transcript <project dir>/<session id>.jsonl (a session whose cwd changed
     has one per project dir), sorted."""
     want = f"{session_id}.jsonl"
-    return sorted(r for r in listing() if r.count("/") == 1 and r.endswith("/" + want))
+    lst = listing()
+    only = config_id_for_session(session_id) if extra_config_dirs() else None     # the row's dir, when it names one
+    return sorted(r for r in lst if r.count("/") == 1 and r.endswith("/" + want)
+                  and (only is None or _rel_cfg.get(r) == only))
 
 
 def session_main(session_id: str) -> Optional[str]:
@@ -388,7 +480,9 @@ def session_subagent_rels(session_id: str) -> list[str]:
         p = r.split("/")
         return len(p) == 4 and p[1] == session_id and p[2] == "subagents" and not p[0].startswith(".") \
             and not p[3].startswith(".")
-    return sorted(r for r in listing() if hit(r))
+    lst = listing()
+    only = config_id_for_session(session_id) if extra_config_dirs() else None     # the row's dir, when it names one
+    return sorted(r for r in lst if hit(r) and (only is None or _rel_cfg.get(r) == only))
 
 
 def subagent_rels(main_path: str) -> list[str]:
@@ -418,15 +512,21 @@ def sessions_dir() -> str:
     path = os.path.join(mirror_root(), "sessions")
     if _sessions_at is not None and time.monotonic() - _sessions_at <= SESSIONS_TTL and os.path.isdir(path):
         return path
-    out = _call(["sessions", config_id()])
-    if not isinstance(out, dict) or not isinstance(out.get("files"), list):
-        raise TxError("`sessions` answered an unexpected shape")
-    if out.get("truncated"):
-        raise TxError("`sessions` was cut off by a cap of the host kit")
+    files: dict[str, dict[str, Any]] = {}
+    for ident in config_ids():
+        out = _call(["sessions", ident])
+        if not isinstance(out, dict) or not isinstance(out.get("files"), list):
+            raise TxError("`sessions` answered an unexpected shape")
+        if out.get("truncated"):
+            raise TxError("`sessions` was cut off by a cap of the host kit")
+        for f in out["files"]:
+            name = str(f.get("file", ""))
+            old = files.get(name)       # one pid, one file: a stale entry of another dir loses to the newer one
+            if old is None or float(f.get("mtime", 0)) >= float(old.get("mtime", 0)):
+                files[name] = f
     _private_dirs(path)
     keep = set()
-    for f in out["files"]:
-        name = str(f.get("file", ""))
+    for name, f in files.items():
         if "data" not in f or not name.endswith(".json") or "/" in name or name.startswith("."):
             continue
         tmp = os.path.join(path, "." + name + ".new")

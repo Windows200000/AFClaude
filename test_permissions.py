@@ -61,10 +61,10 @@ CLASSES = [
       "rule.remove setting.set setting.reset window.set prompt.set prompt.reset user.rename user.revoke "
       "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code decision.confirm install.unfenced"
       ).split(), OWNER_GLOBAL),
-    (("question.import setting.import install.stamp install.restored install.moved prompt.defaults_sync prompt_var.migrate "
+    (("question.import setting.import install.stamp install.legacy_root install.restored install.moved prompt.defaults_sync prompt_var.migrate "
       "decision.import decision.seed decision.activate_own").split(), DEPLOY),
     (["writers.set"], exp("AARRRRRRRRARR")),                          # owner and AFClaude's task-manager; no runner
-    (("request.start request.finish driven.set session.cleared handoff.consume inbox.triage inbox.triage_hold "
+    (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
       "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear "
       "notice.post_once").split(), INTERNAL),

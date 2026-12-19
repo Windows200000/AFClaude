@@ -57,6 +57,7 @@ import failstop  # noqa: E402
 import host  # noqa: E402  (untyped: looked up per call below, tests patch it)
 import remote_control  # noqa: E402
 import runner_state  # noqa: E402
+import workroot  # noqa: E402
 import store  # noqa: E402
 
 COMPONENT = "hostcheck"
@@ -449,9 +450,16 @@ def check_e2e(ctx: Ctx) -> Result:
         kill()      # a leftover of an interrupted check (the name is reserved: names.RESERVED)
     repo: Callable[[], str] = getattr(host, "repo_dir")
     res: Optional[Result] = None
+    try:        # a launch like any other: in the working root, with AFClaude's config dir (phase 5d X1)
+        place = actions.launch_plan(ctx.conn, None, None)       # cwd: the working root itself
+    except workroot.WorkingRootError as e:
+        return Result("fail", f"no session can start: {e}", "choose the working root (setup), or run the "
+                      "install.legacy_root step on an install that predates it")
+    where = ["--cwd", place.cwd] + (["--config-dir", place.config_arg] if place.config_arg else [])
     try:
         started = ctx.call([os.path.join(repo(), "ka_resume.sh"), "--session", str(uuid.uuid4()), "--tmux", name,
-                            "--message", msg, "--new", "--model", "haiku", "--effort", "low", "--no-remote-control"])
+                            "--message", msg, "--new", "--model", "haiku", "--effort", "low", "--no-remote-control",
+                            *where])
         if started.returncode != 0:
             res = Result("fail", f"ka_resume.sh did not start the session (rc {started.returncode}): "
                          f"{_first(started.stderr or started.stdout)}", "run the same by hand on the host")

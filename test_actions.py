@@ -590,7 +590,7 @@ class Autonomous(Base):
                   "question.decide", "question.answer",                        # phase 4b Q3: the owner's answer
                   # decision.confirm is not here: decision_autonomous refuses an autonomous session without an owner
                   # message naming the id (phase 4b Q2, owner_words.py), D-104/D-285
-                  "install.stamp", "install.restored",                          # phase 5c: backup.py
+                  "install.stamp", "install.restored", "install.legacy_root",    # phase 5c: backup.py; 5d X1
                   "install.moved", "install.unfenced",                          # phase 5c B6: move.py
                   "writers.set",                                                # K5 part 2b (D-344)
                   "grant.set", "grant.remove", "grant.sync_groups", "user.rename", "user.revoke",   # phase 5a A1
@@ -679,7 +679,9 @@ class SettingActions(Base):
                           "auth_remember_device_days": 7, "auth_reauth_window_min": 10,
                           "auth_max_sessions_per_user": 10,
                           "auth_login_rate": {"account_failures": 5, "ip_failures": 20, "window_min": 15},
-                          "roles_enforce": "shadow", "claude_plan": "unset"})
+                          "roles_enforce": "shadow", "claude_plan": "unset",
+                          "working_root": None, "working_root_origin": None, "claude_config_mode": "separate",
+                          "claude_transcript_retention_days": 90, "owner_session_continuation": True})
 
     def test_registry_metadata(self):
         """Every setting has a section, a type, a one-line explanation (D-075) and a default that
@@ -1207,6 +1209,7 @@ class EveryAction(Base):
             ("request.finish", {"request_id": 2, "status": "refused", "reason": "running"}),
             ("driven.set", {"session_id": SID, "kind": "review", "tmux": "afc-review"}),
             ("driven.set", {"session_id": "cccccccc-1111-4111-8111-cccccccccccc", "kind": "review", "tmux": "afc-r2"}),
+            ("driven.launched", {"session_id": SID, "config_dir": "default", "cwd": "/srv/work/p"}),    # 5d X1
             ("session.cleared", {"old_session": "cccccccc-1111-4111-8111-cccccccccccc",
                                  "new_session": "dddddddd-1111-4111-8111-dddddddddddd"}),
             ("handoff.write", {"session_id": SID, "body": {"summary": "s"}}),
@@ -1249,6 +1252,7 @@ class EveryAction(Base):
                                              "app_version": None, "schema_version": store.SCHEMA_VERSION,
                                              "bundle_sha256": "0" * 64, "kind": "backup"}}),
             ("install.stamp", {}),
+            ("install.legacy_root", {"root": "/srv/work"}),                  # 5d X1: the deploy step
             ("install.moved", {"bundle": "afclaude-move-x.tar.gz", "sha256": "a" * 64, "undo_history": "leave"}),
             ("install.unfenced", {}),
             ("writers.set", {"value": "host"}),     # a marked database (set below): the rollback changes it

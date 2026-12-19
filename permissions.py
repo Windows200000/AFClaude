@@ -536,6 +536,7 @@ MATRIX: dict[str, Perm] = {
                                    note="D-335: the project's manager pauses and resumes it, owners as always; "
                                         "D-283: its task-manager only clears"),
     "install.stamp": DEPLOY,
+    "install.legacy_root": DEPLOY,      # 5d X1: the deploy step that records this install's legacy working root
     "install.restored": DEPLOY,
     "install.moved": DEPLOY,
     "install.unfenced": OWNER,         # D-383: ends a move fence (two installs could drive one Claude login): a human owner only
@@ -560,6 +561,7 @@ MATRIX: dict[str, Perm] = {
     "request.wake": INTERNAL,             # A5: the inbox job wakes a task-manager for a proposal (D-194)
     # --- the runner's own bookkeeping
     "driven.set": INTERNAL,
+    "driven.launched": INTERNAL,
     "session.cleared": INTERNAL,
     "handoff.consume": INTERNAL,
     "inbox.triage": INTERNAL,

@@ -84,6 +84,7 @@ import roles  # noqa: E402  (pure: grants, effective roles, the last owner, cred
 import permissions  # noqa: E402  (the permission matrix and its check, phase 5a A3)
 import proposals  # noqa: E402  (pure: a proposal's summary line and vocabulary, phase 5a A4)
 import failstop  # noqa: E402  (stdlib only at import: the owner alert + pause for a failing roles diagnostic, D-235)
+import workroot  # noqa: E402  (pure: the working-root rules and the launch plan, phase 5d X1)
 
 # `proposal` (A4): a write applied from an approved proposal; only proposal.review sets it, no caller passes it.
 VIAS = ("cli", "mcp", "dashboard", "runner", "proposal")
@@ -1369,12 +1370,13 @@ class Setting:
     an enum. Every setting is owner-only to change (setting.set, actions with owner_only)."""
     def __init__(self, default: Any, check: SettingCheck, doc: str, *, section: str, kind: str,
                  important: bool = False, bounds: tuple[float, float] | None = None,
-                 choices: tuple[str, ...] | None = None) -> None:
+                 choices: tuple[str, ...] | None = None, readonly: bool = False) -> None:
         if section not in SECTIONS:
             raise ValueError(f"unknown section {section!r}")
         self._default = default
         self.check, self.doc, self.section, self.kind = check, doc, section, kind
         self.important, self.bounds, self.choices = important, bounds, choices
+        self.readonly = readonly      # written only by the action that owns it (setting.set refuses it)
 
     def default(self) -> Any:
         """The code default (a fresh copy: callers may change it)."""
@@ -1388,6 +1390,8 @@ class Setting:
             d["min"], d["max"] = self.bounds
         if self.choices is not None:
             d["choices"] = list(self.choices)
+        if self.readonly:
+            d["readonly"] = True
         return d
 
 
@@ -1415,6 +1419,53 @@ def _remote_control(category: str) -> Setting:
     return _flag(remote_control.DEFAULT, f"Remote Control (claude --remote-control, D-269) for "
                  f"{remote_control.CATEGORIES[category]}; applies at the session's next start or resume",
                  "automation")
+
+
+def _root_facts() -> dict[str, list[str]]:
+    """What the container knows of the host for workroot.check_root: the home dirs (this process's, the host's
+    AFCLAUDE_HOST_HOME), the data dir (this process's DB dir, the host path of the repo's data dir, AFCLAUDE_DATA)
+    and the other configured root (the machine identity's trust_root, today's launch root). The setup (X3) repeats
+    the checks on the host through the kit."""
+    home = [os.path.expanduser("~"), os.environ.get("AFCLAUDE_HOST_HOME", "").strip()]
+    data = [os.path.dirname(os.path.abspath(store.DB_PATH)), os.environ.get("AFCLAUDE_DATA", "").strip()]
+    try:
+        data.append(os.path.join(host.repo_dir(), "data"))
+    except host.HostRepoError as e:
+        raise ValueError(f"the data directory is unknown ({e})") from None
+    return {"home_dirs": [h for h in home if h.startswith("/")], "data_dirs": [d for d in data if d.startswith("/")],
+            "other_roots": [afclaude_config.trust_root()]}
+
+
+def _working_root(v: Any, conn: sqlite3.Connection | None = None) -> str | None:
+    """working_root (D-187: no default, None = not chosen): workroot.check_root's refusals; a root that is set stays
+    (changing it is a move with a path map, design 11.5), and the legacy one, recorded by install.legacy_root, is
+    accepted as the form only (it holds the repo and the data dir by design)."""
+    if v is None:
+        return None
+    saved = store.get_setting_row(conn, "working_root") if conn is not None else None
+    have = saved["value"] if saved else None
+    if have is not None and v != have:
+        raise ValueError(f"is already {have!r}: changing the working root is a move with a path map (design 11.5), "
+                         "not a setting change")
+    origin = store.get_setting_row(conn, "working_root_origin") if conn is not None else None
+    if have is not None and origin and origin["value"] == workroot.ORIGIN_LEGACY:
+        return workroot.check_root(v)
+    return workroot.check_root(v, **_root_facts())
+
+
+def _config_mode(v: Any, conn: sqlite3.Connection | None = None) -> str:
+    """claude_config_mode: separate | shared; `separate` is refused while the working root is the legacy one (the
+    legacy root is the root of the shared Claude dir; the move, 5e, changes both)."""
+    mode = _choice(workroot.MODES)(v, conn)
+    origin = store.get_setting_row(conn, "working_root_origin") if conn is not None else None
+    if mode == workroot.MODE_SEPARATE and origin and origin["value"] == workroot.ORIGIN_LEGACY:
+        raise ValueError("can't be `separate` while the working root is the legacy one (working_root_origin = legacy): "
+                         "the move to a dedicated root changes both")
+    return mode
+
+
+def _origin(v: Any, conn: sqlite3.Connection | None = None) -> str | None:
+    return None if v is None else _choice(workroot.ORIGINS)(v, conn)
 
 
 USAGE_MODELS = ("pacing", "linear")
@@ -1711,6 +1762,27 @@ SETTINGS: dict[str, Setting] = {
                            "limit, session length, available models); changing it later does not retune "
                            "those on its own, a measured value always wins where one exists",
                            section="host", kind="enum", choices=CLAUDE_PLANS),
+    "working_root": Setting(None, _working_root,
+                            "AFClaude's working folder on the host (D-187): every session it runs has its cwd under "
+                            "it. No default, chosen at setup or at a restore; no session starts while it is unset. "
+                            "An absolute, normalised path that is not `/`, a home dir, the data dir or inside "
+                            "another configured root; once set it changes only by a move (design 11.5)",
+                            section="host", kind="path"),
+    "working_root_origin": Setting(None, _origin, "How working_root was set: setup, restore, or legacy (this "
+                                   "install's own launch root, recorded by the deploy step until the move to a "
+                                   "dedicated root); read-only", section="host", kind="enum",
+                                   choices=workroot.ORIGINS, readonly=True),
+    "claude_config_mode": Setting(workroot.MODE_SEPARATE, _config_mode,
+                                  "Claude config dir of AFClaude's sessions (D-173): \"separate\" = its own dir "
+                                  "under the working root, \"shared\" = the default ~/.claude (the fallback, and "
+                                  "this install's mode until its move); applies at a session's next start",
+                                  section="host", kind="enum", choices=workroot.MODES),
+    "claude_transcript_retention_days": _int(90, 30, 3650, "Days Claude Code keeps AFClaude's transcripts "
+                                             "(cleanupPeriodDays of its own config dir's settings.json, default "
+                                             "30): long enough that a task-manager can always be resumed", "host"),
+    "owner_session_continuation": _flag(True, "The owner's approved stalled sessions keep being resumed with the "
+                                        "default Claude dir while AFClaude's sessions use their own (F2)",
+                                        "host"),
 }
 RUNNER_TIMEOUT = "runner_timeout_"
 
@@ -1744,6 +1816,24 @@ def effective_setting(conn: sqlite3.Connection | None, key: str) -> tuple[Any, s
         return spec.default(), f"invalid: {e}"
 
 
+LAUNCH_SETTINGS = ("working_root", "working_root_origin", "claude_config_mode", "owner_session_continuation")
+
+
+def launch_plan(conn: sqlite3.Connection, kind: str | None, cwd: str | None, *, row_config_dir: str | None = None,
+                bridge_readers: bool = True) -> workroot.LaunchPlan:
+    """Where a launch runs (workroot.launch_plan) from this database's settings: the working root, the Claude config
+    dir and the cwd. Every launch asks (keepalive.fire, the host check's end-to-end session): WorkingRootUnset
+    while no root is chosen, WorkingRootError for any other launch that does not add up, and for a saved
+    setting that fails its own check (never the code default in its place, D-235)."""
+    values: dict[str, Any] = {}
+    for k in LAUNCH_SETTINGS:
+        v, source = effective_setting(conn, k)
+        if source.startswith("invalid"):
+            raise workroot.WorkingRootError(f"the saved setting {k} is {source}")
+        values[k] = v
+    return workroot.launch_plan(values, kind, cwd, row_config_dir=row_config_dir, bridge_readers=bridge_readers)
+
+
 def settings(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     """{key: {value, default, source: db|default, version, updated_at, updated_by, section,
     type, important, doc, (min, max | choices)}}."""
@@ -1766,10 +1856,16 @@ def _setting_view(conn: sqlite3.Connection, key: str) -> dict[str, Any]:
 
 
 def _write_setting(conn: sqlite3.Connection, ctx: Ctx, key: str, value: Any, version: Any) -> Result:
-    """value None = reset to the default. -> Result."""
+    """value None = reset to the default. A read-only setting is refused (its own action writes it), a chosen working
+    root is not reset (a move), and the first choice of a working root writes its origin `setup` with it. -> Result."""
     spec = _setting_spec(key)
+    if spec.readonly:
+        raise ValueError(f"{key} is read-only: it is written by the action that owns it")
     row = store.get_setting_row(conn, key)
     _check_version(row, version, f"setting {key}")
+    if key == "working_root" and value is None and row is not None and row["value"] is not None:
+        raise ValueError("working_root: a chosen working root is not reset: changing it is a move with a path map "
+                         "(design 11.5)")
     if value is not None:
         try:
             value = spec.check(value, conn)
@@ -1779,6 +1875,8 @@ def _write_setting(conn: sqlite3.Connection, ctx: Ctx, key: str, value: Any, ver
     if old == value:
         return Result(_setting_view(conn, key), key, {"value": old}, {"value": value}, changed=False)
     store.put_setting(conn, key, value, ctx.actor)
+    if key == "working_root":                 # the setup's choice (a restore or the legacy step writes its own origin)
+        store.put_setting(conn, "working_root_origin", workroot.ORIGIN_SETUP, ctx.actor)
     return Result(_setting_view(conn, key), key, {"value": old}, {"value": value})
 
 
@@ -1818,6 +1916,9 @@ def setting_import(conn: sqlite3.Connection, ctx: Ctx, source: Any, values: Any,
     out_notes: dict[str, str] = dict(notes or {})
     for k, v in values.items():
         spec = SETTINGS[k]
+        if spec.readonly or k == "working_root":      # the working root has its own steps (setup, restore, the legacy step)
+            out_notes[k] = "not imported: read-only, written only by the action that owns it"
+            continue
         try:
             v = spec.check(v, conn)
         except ValueError as e:
@@ -1927,6 +2028,31 @@ def install_stamp(conn: sqlite3.Connection, ctx: Ctx) -> Result:
     store.set_meta(conn, "install_id", iid)
     store.set_meta(conn, "install_stamped_at", store.now_iso())
     return Result({"install_id": iid}, iid, {"install_id": None}, {"install_id": iid})
+
+
+LEGACY_ROOT_KEYS = ("working_root", "claude_config_mode", "working_root_origin")
+
+
+@action("install.legacy_root", "install", owner_only=True)
+def install_legacy_root(conn: sqlite3.Connection, ctx: Ctx, root: Any) -> Result:
+    """The deploy step of phase 5d X1 (docs/phase5d_plan.md §0): record this install's current launch root (what
+    ka_resume.sh and the host kit's root name today) as its working root, so D-187's "no default" is met by an
+    explicit value: working_root = `root`, claude_config_mode = shared, working_root_origin = legacy (the marker
+    that lets the legacy root through the launch check; the host check warns on it until the move replaces it).
+    A working root that setup or a restore chose is never overwritten (a Conflict); the same call again is a
+    no-op. -> the three values."""
+    root = workroot.check_root(root)
+    before = {k: get_setting(conn, k) for k in LEGACY_ROOT_KEYS}
+    if before["working_root"] is not None and (before["working_root"] != root
+                                                 or before["working_root_origin"] != workroot.ORIGIN_LEGACY):
+        raise Conflict(f"working_root is already {before['working_root']!r} (origin {before['working_root_origin']!r}): "
+                       "the legacy root is recorded only on an install that has none", current=before)
+    after = {"working_root": root, "claude_config_mode": workroot.MODE_SHARED,
+             "working_root_origin": workroot.ORIGIN_LEGACY}
+    for k, v in after.items():
+        if before[k] != v:
+            store.put_setting(conn, k, v, ctx.actor)
+    return Result(after, root, before, after, changed=before != after)
 
 
 @action("masterkey.check", "install")
@@ -2650,6 +2776,30 @@ def driven_set(conn: sqlite3.Connection, ctx: Ctx, session_id: Any, kind: Any = 
     return Result(after, sid, before, after)
 
 
+@action("driven.launched", "driven_session")
+def driven_launched(conn: sqlite3.Connection, ctx: Ctx, session_id: Any, config_dir: Any, cwd: Any) -> Result:
+    """The place of a launch (phase 5d X1): the Claude config dir (an absolute path, or `default` for ~/.claude) and the
+    working directory the session is started or continued with, written to its row by every launch before ka_resume.sh
+    runs (keepalive.fire). The row exists already (claim_tmux / the task-manager's start wrote it); any kind. A launch
+    that leaves them as they are is a no-op. The runners' step, not for MCP callers."""
+    _runner_only(ctx, "driven.launched")
+    sid = store._session_id(session_id)
+    before = store.get_driven_session(conn, sid)
+    if before is None:
+        raise ValueError(f"session {sid} has no driven_sessions row: its launcher stores it first")
+    cdir = store._text(config_dir, "config_dir", required=True)
+    if cdir != workroot.DEFAULT_DIR and (not cdir.startswith("/") or os.path.normpath(cdir) != cdir):
+        raise ValueError(f"config_dir must be an absolute, normalised path or {workroot.DEFAULT_DIR!r}, got {cdir!r}")
+    where = store._text(cwd, "cwd", required=True)
+    if not where.startswith("/") or os.path.normpath(where) != where:
+        raise ValueError(f"cwd must be an absolute, normalised path, got {where!r}")
+    fields = {"config_dir": cdir, "cwd": where}
+    if all(before.get(k) == v for k, v in fields.items()):
+        return Result(before, sid, before, before, changed=False)
+    after = store.upsert_driven_session(conn, sid, **fields)
+    return Result(after, sid, {k: before.get(k) for k in fields}, fields)
+
+
 def _driven_run(conn: sqlite3.Connection, before: store.Row | None, after: store.Row | None,
                 end_reason: str | None) -> None:
     """The run of a driven agent session (§3.8): opened when its row goes live, closed when it ends. The
@@ -2676,7 +2826,7 @@ def current_session(conn: sqlite3.Connection, sid: str) -> str:
 
 CLEARED_INBOX = ("pending", "noted", "delivered")   # still on their way to (or answered by) the session
 # the driven row's fields the new id takes over (the same process, tmux session and holder; started_at is the /clear's)
-CLEARED_COPY = ("kind", "tmux", "project_id", "task_id", "holder_kind", "rc_url", "last_seen")
+CLEARED_COPY = ("kind", "tmux", "project_id", "task_id", "holder_kind", "rc_url", "last_seen", "config_dir", "cwd")
 
 
 @action("session.cleared", "driven_session")

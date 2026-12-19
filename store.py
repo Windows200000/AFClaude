@@ -78,6 +78,8 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                write-once, with the protected floor (backup.py; actions.py's backup.* write).
                backup_problems (D-350, additive the same way, BACKUP_PROBLEMS_SCHEMA): the "a backup
                failed" state the dashboard banners read (backup.problem_set / problem_clear write).
+               Phase 5d X1 (COLUMNS, no version bump): driven_sessions.config_dir / cwd (the Claude
+               config dir and working directory of the session's launch, workroot.py).
                Phase 3b (COLUMNS, no version bump): driven_sessions.project_id (a task-manager
                row's project) and action_requests.run_id / updated_at (run-now, D-153); S1's
                driven_sessions backfill (`import-driven`) is retired since 3b S6.
@@ -381,7 +383,9 @@ CREATE TABLE IF NOT EXISTS driven_sessions (
     ended_at    TEXT,
     holder_kind TEXT,
     rc_url      TEXT,
-    project_id  INTEGER REFERENCES projects(id)
+    project_id  INTEGER REFERENCES projects(id),
+    config_dir  TEXT,                   -- the Claude config dir the launch used: an absolute path, or 'default' (~/.claude); phase 5d X1
+    cwd         TEXT                    -- the launch's working directory (an absolute host path); phase 5d X1
 );
 
 -- the dashboard's only way to ask for execution; the runner consumes them (phase 3b S5)
@@ -1244,7 +1248,9 @@ COLUMNS = {
     # (hand edits) and the DB (doc.append/doc.set) both changed since (actions.doc_sync).
     "docs": [("file_text", "TEXT")],
     # phase 3b S1 (docs/phase3b_plan.md §3.1): the project of a task-manager row; a request's run
-    "driven_sessions": [("project_id", "INTEGER REFERENCES projects(id)")],
+    # phase 5d X1 (docs/phase5d_plan.md §3.1): the config dir and cwd every launch writes (workroot.py, actions driven.launched);
+    # NULL on a row from before = launched in the default dir, cwd unknown
+    "driven_sessions": [("project_id", "INTEGER REFERENCES projects(id)"), ("config_dir", "TEXT"), ("cwd", "TEXT")],
     "action_requests": [("run_id", "INTEGER"), ("updated_at", "TEXT")],
     # D-244: a message whose triage call hit the account's usage limit waits until this time (the
     # limit's reset), then is triaged again; D-355: so does one whose triage failed for another cause that
@@ -4182,7 +4188,7 @@ def run_log(conn: sqlite3.Connection, component: str | None = None, limit: int =
 
 
 DRIVEN_FIELDS = ("tmux", "kind", "task_id", "started_at", "last_seen", "ended_at", "holder_kind", "rc_url",
-                 "project_id")
+                 "project_id", "config_dir", "cwd")
 
 
 def upsert_driven_session(conn: sqlite3.Connection, session_id: str, **fields: Any) -> Row | None:
