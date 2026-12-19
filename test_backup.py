@@ -262,7 +262,7 @@ class Refusals(Base):
 
     def test_manifest(self):
         for mutate, msg in ((lambda m: m.update(format="zip"), "not an afclaude-backup"),
-                            (lambda m: m.update(format_version=3), "format 1 or 2"),
+                            (lambda m: m.update(format_version=4), "format 1 or 2 or 3"),
                             (lambda m: m.pop("kind"), "exactly the keys"),
                             (lambda m: m.update(extra=1), "exactly the keys"),
                             (lambda m: m.update(kind="other"), "not supported"),
@@ -1114,7 +1114,7 @@ class Format2(Base):
 
     def test_an_unknown_kind_is_refused_at_create(self):
         with self.assertRaisesRegex(backup.BackupError, "unknown bundle kind"):
-            backup.create(self.out, self.src, kind="export")
+            backup.create(self.out, self.src, kind="rollback")
         self.assertFalse(os.path.exists(self.out) and os.listdir(self.out))
 
     def test_a_format_1_bundle_still_verifies_and_restores(self):

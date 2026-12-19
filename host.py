@@ -40,6 +40,9 @@ whitelist. So every host call is mapped onto one of those shapes here:
                                            switch's mirror, txsource.py; kit version 6)
   subagent-meta ID PATH                   (one subagent's agent-<id>.meta.json, parsed, <= 64 KB; usage_report's
                                            labels in bridge mode; kit version 8)
+  claude-export list|tar|version ...      (phase 5d X4, kit version 10 (docs/phase5d_x4_kit_claude_export.patch): the file listing and
+                                           the tar stream of a config dir, a root or one .claude.json that export.py reads)
+  claude-purge-dry-run ID PATH            (the same kit: `claude purge --dry-run` of one project path in a config dir, read-only)
   claude auth status | claude doctor | tmux-check | df | clock       (the host checks; kit version 2)
 
 Anything else raises ValueError instead of being sent: it would be denied anyway.
@@ -72,6 +75,7 @@ CONFIG_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}\Z")   # a Claude config dir's 
 DIGITS = re.compile(r"[0-9]{1,16}\Z")      # a number argument (str.isdigit() takes Unicode digits; host_exec.py UINT)
 TX_PATH = re.compile(r"^[A-Za-z0-9_.@+=-]+(/[A-Za-z0-9_.@+=-]+)*\.jsonl\Z")   # transcript-read path (host_exec.py TX_PATH)
 META_PATH = re.compile(r"^[A-Za-z0-9_.@+=-]+/[A-Za-z0-9_.@+=-]+/subagents/agent-[A-Za-z0-9_-]+\.meta\.json\Z")   # subagent-meta path (host_exec.py META_PATH)
+EXPORT_SCOPE = {"config": CONFIG_ID, "json": CONFIG_ID, "root": re.compile(r"[0-9]{1,2}\Z")}   # claude-export <scope> <ident> (host_exec.py)
 DOC_NAMES = ("PROGRESS.md", "GOALS.md", "EXCEPTIONS.md", "DECISIONS.md")   # doc-files read (host_exec.py DOC_NAMES)
 # The bridge of before the host kit (docker/host_exec.py, still the owner's authorized_keys line until the kit
 # is installed): these heads are what it knows. Everything else (and `claude auth|doctor`) needs the kit.
@@ -211,6 +215,12 @@ def _tx_opts(rest):
     return True
 
 
+def _export_prefix(p):
+    """A path prefix of claude-export list: relative, no `.`/`..`/empty part, no control character."""
+    return bool(p) and not p.startswith("/") and not {"", ".", ".."} & set(p.split("/")) \
+        and not any(ord(c) < 32 or c == "\x7f" for c in p)
+
+
 def bridge_argv(argv):
     """Map a host command onto host_exec.py's whitelisted shape, or raise ValueError."""
     argv = [str(a) for a in argv]
@@ -260,6 +270,13 @@ def bridge_argv(argv):
         return argv
     if head == "subagent-meta" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and META_PATH.match(rest[1]) \
             and not {".", ".."} & set(rest[1].split("/")):
+        return argv
+    if head == "claude-export" and (rest == ["version"] or (
+            len(rest) >= 3 and rest[0] in ("list", "tar") and rest[1] in EXPORT_SCOPE and EXPORT_SCOPE[rest[1]].match(rest[2])
+            and (rest[0] == "list" or len(rest) == 3) and all(_export_prefix(x) for x in rest[3:]))):
+        return argv
+    if head == "claude-purge-dry-run" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and rest[1].startswith("/") \
+            and "\0" not in rest[1] and not {".", ".."} & set(rest[1].split("/")):
         return argv
     if head == "doc-files" and len(rest) >= 3 and rest[0] == "read" and rest[1].startswith("/") \
             and set(rest[2:]) <= set(DOC_NAMES) and len(set(rest[2:])) == len(rest[2:]):

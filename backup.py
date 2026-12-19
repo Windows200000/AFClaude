@@ -17,6 +17,10 @@ the manifest's files):
     oldest_restorable, newest, kept} of the WAL archive's members, B5; `kept`: [{name, files, bytes, oldest, newest}] of
     the kept lineages (`wal-archive.before|restored|moved-<utc>`, the history before a rollback, a restore or a move)
     whose newest moment is still inside db_wal_retention_days, B6; each a member group of its own name);
+  - GUIDE.md and claude/config/..., claude/root/...: only in an export bundle (kind "export", format version 3, phase 5d
+    X4: export.py): the Claude data of the install (config dir and working root files) and the generated reinstate
+    guide, each in the manifest's files with its sha256, size and mtime, described by the manifest's `claude` section
+    (null in every other bundle; the key exists from format 3 on);
   - db/afclaude.db: a consistent snapshot of the database. It is taken with SQLite's online backup
     API in one step (one read transaction) from a read-only connection, so `create` never writes to
     the source; the copy is then checked (integrity_check), VACUUMed and switched to a rollback
@@ -96,8 +100,9 @@ import failstop  # noqa: E402  (stdlib only at import: the alert + pause of a fa
 
 FORMAT = "afclaude-backup"
 FORMAT_VERSION = 2                              # what `create` writes (B6: master key, kept lineages, kind move)
-READ_VERSIONS = (1, 2)                          # what verify and restore read
-KINDS = ("backup", "move")
+EXPORT_FORMAT_VERSION = 3                       # an export bundle (5d X4): format 2 + the `claude` manifest section and its members
+READ_VERSIONS = (1, 2, 3)                       # what verify and restore read
+KINDS = ("backup", "move", "export")
 MANIFEST = "manifest.json"
 DB_MEMBER = "db/afclaude.db"
 KEY_MEMBER = "keys/master.key"                  # the master key (format 2), as the file stores it: base64 + newline
@@ -108,6 +113,10 @@ ARCHIVE_DIR = "wal-archive"                     # the WAL archive's directory na
 LINEAGE = r"wal-archive(\.(?:before|restored|moved)-[0-9]{8}T[0-9]{6}(?:[0-9]{3})?Z)?"   # the active archive or a kept one
 LINEAGE_RE = re.compile(f"^{LINEAGE}$")
 ARCHIVE_NAME_RE = re.compile(rf"^{LINEAGE}(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$")      # a member of an archive: no `..`, no dot-file
+GUIDE_MEMBER = "GUIDE.md"                       # the generated reinstate guide of an export bundle (export.guide)
+CLAUDE_NAME_RE = re.compile(r"^claude/(config|root)(/[^/\x00]+)+$")    # a Claude data member; no `..`, no `.` segment (checked)
+CLAUDE_KEYS = ("mode", "old_config_dir", "old_root", "credentials", "claude_version", "files", "excluded",
+               "selection", "live_transcripts", "repos")
 ARCHIVE_KEYS_V1 = ("files", "bytes", "oldest_restorable", "newest")
 ARCHIVE_KEYS = ARCHIVE_KEYS_V1 + ("kept",)
 KEPT_KEYS = ("name", "files", "bytes", "oldest", "newest")
@@ -317,7 +326,8 @@ def _master_key_text(db_dir: str, check: str | None) -> tuple[str, bytes] | None
     return masterkey.key_id(key), (masterkey._b64(key) + "\n").encode("ascii")
 
 
-def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind: str = "backup") -> dict[str, Any]:
+def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind: str = "backup",
+           claude: Any = None) -> dict[str, Any]:
     """Write a bundle of the database `db` (default store.DB_PATH) into out_dir. -> {path, sha256,
     size, manifest}. Refuses a database without meta.install_id (`backup.py stamp` gives it one).
     with_archive: the WAL archive next to the database (<data dir>/wal-archive) goes in as the members
@@ -332,9 +342,14 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
     is the member keys/master.key, whatever the kind; a database with none has no key member.
     kind "move" (B6: the caller has fenced the install and caught the archive up): the bundle is named
     afclaude-move-..., and with an archive its newest moment must equal the snapshot (same rows: counts and
-    content_digest), else the move fails: the archive did not catch up, and the carried history would have a hole."""
+    content_digest), else the move fails: the archive did not catch up, and the carried history would have a hole.
+    kind "export" (5d X4, format 3): `claude` is the export.ClaudePart the caller staged (the Claude files read through
+    the host kit into a private directory, the manifest's `claude` section and its files); they go in as the members
+    claude/config/... and claude/root/..., plus GUIDE.md (export.guide of the finished manifest). Only an export has one."""
     if kind not in KINDS:
         raise BackupError(f"unknown bundle kind {kind!r}: one of {', '.join(KINDS)}")
+    if (kind == "export") != (claude is not None):
+        raise BackupError("an export bundle (kind export) needs its Claude part, and no other kind has one")
     db = os.path.abspath(db or store.DB_PATH)
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
@@ -366,6 +381,8 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
                 kf.write(key[1])
             files[KEY_MEMBER] = {"sha256": _sha256(key_path), "size": os.path.getsize(key_path)}
             master_key = {"key_id": key[0], "member": KEY_MEMBER, **files[KEY_MEMBER]}
+        if claude is not None:
+            files.update(claude.files)
         archive_files: list[tuple[str, str]] = []
         wal: dict[str, Any] | None = None
         if with_archive:
@@ -408,8 +425,16 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
             "format": FORMAT, "format_version": FORMAT_VERSION, "install_id": iid, "install_epoch": epoch,
             "app_version": actions._code_version(), "schema_version": int(raw_version), "created_at": created,
             "kind": kind, "row_counts": counts, "files": files, "master_key": master_key, "wal_archive": wal}
+        guide_path = os.path.join(work, GUIDE_MEMBER)
+        if claude is not None:
+            import export
+            manifest["format_version"] = EXPORT_FORMAT_VERSION
+            manifest["claude"] = claude.section
+            with _open_private(guide_path) as gf:
+                gf.write(export.guide(manifest).encode())
+            files[GUIDE_MEMBER] = {"sha256": _sha256(guide_path), "size": os.path.getsize(guide_path)}
         ts = created.replace("-", "").replace(":", "").replace(".", "")     # 20261022T031200123Z (ms)
-        final = os.path.join(out_dir, f"afclaude-{'move' if kind == 'move' else 'backup'}-{iid[:8]}-{ts}{SUFFIX}")
+        final = os.path.join(out_dir, f"afclaude-{kind}-{iid[:8]}-{ts}{SUFFIX}")
         if os.path.exists(final):
             raise BackupError(f"{final} already exists")
         partial = final + ".partial"
@@ -424,6 +449,11 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
             for name, path in archive_files:
                 with open(path, "rb") as src:
                     tar.addfile(_tarinfo(name, os.path.getsize(path), os.path.getmtime(path)), src)
+            if claude is not None:
+                for name, path in [(GUIDE_MEMBER, guide_path), *sorted(claude.paths.items())]:
+                    with open(path, "rb") as src:
+                        mtime = claude.files[name]["mtime"] if name in claude.files else os.path.getmtime(path)
+                        tar.addfile(_tarinfo(name, os.path.getsize(path), mtime), src)
         verify(partial)
         digest, size = _sha256(partial), os.path.getsize(partial)    # the same bytes: the rename is the last step that can fail
         os.rename(partial, final)
@@ -453,9 +483,17 @@ def _is_int(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def _claude_member(name: str) -> bool:
+    """A name of the Claude part: claude/config|root/<path>, every segment a real name (no `.`, `..`, no control character)."""
+    return bool(CLAUDE_NAME_RE.match(name)) and not any(
+        p in (".", "..") or any(ord(c) < 32 or c == "\x7f" for c in p) for p in name.split("/"))
+
+
 def _check_manifest(m: Any) -> dict[str, Any]:
-    if not isinstance(m, dict) or set(m) != set(MANIFEST_KEYS):
-        raise BackupError(f"the manifest must have exactly the keys {', '.join(MANIFEST_KEYS)}")
+    keys = set(MANIFEST_KEYS) | ({"claude"} if isinstance(m, dict) and m.get("format_version") == EXPORT_FORMAT_VERSION
+                                 else set())
+    if not isinstance(m, dict) or set(m) != keys:
+        raise BackupError(f"the manifest must have exactly the keys {', '.join(sorted(keys))}")
     if m["format"] != FORMAT or not _is_int(m["format_version"]) or m["format_version"] not in READ_VERSIONS:
         raise BackupError(f"not an {FORMAT} bundle of format {' or '.join(map(str, READ_VERSIONS))} "
                           f"(format {m['format']!r}, version {m['format_version']!r})")
@@ -466,7 +504,7 @@ def _check_manifest(m: Any) -> dict[str, Any]:
     for k in ("install_epoch", "schema_version"):
         if not _is_int(m[k]) or m[k] < 0:
             raise BackupError(f"manifest.{k} must be a non-negative integer")
-    if m["kind"] not in KINDS or (m["kind"] != "backup" and version < 2):
+    if m["kind"] not in KINDS or (m["kind"] != "backup" and version < 2) or (m["kind"] == "export") != (version == EXPORT_FORMAT_VERSION):
         raise BackupError(f"manifest.kind {m['kind']!r} is not supported by this code (format {version})")
     if m["app_version"] is not None and not isinstance(m["app_version"], str):
         raise BackupError("manifest.app_version must be a string or null")
@@ -481,16 +519,17 @@ def _check_manifest(m: Any) -> dict[str, Any]:
         raise BackupError(f"manifest.master_key and the {KEY_MEMBER} member must be both present or both absent")
     members: dict[str, list[int]] = {}           # lineage -> sizes of its files
     for n in files:
-        plain = n in (DB_MEMBER, KEY_MEMBER)
-        if not plain and not (isinstance(n, str) and ARCHIVE_NAME_RE.match(n) and ".." not in n.split("/")):
-            raise BackupError(f"manifest.files names {n!r}: only {DB_MEMBER}, {KEY_MEMBER} and wal-archive[.<kept>]/... "
-                              "are allowed")
+        plain = n in (DB_MEMBER, KEY_MEMBER) or (n == GUIDE_MEMBER and version == EXPORT_FORMAT_VERSION)
+        is_claude = isinstance(n, str) and version == EXPORT_FORMAT_VERSION and _claude_member(n)
+        if not plain and not is_claude and not (isinstance(n, str) and ARCHIVE_NAME_RE.match(n) and ".." not in n.split("/")):
+            raise BackupError(f"manifest.files names {n!r}: only {DB_MEMBER}, {KEY_MEMBER}, wal-archive[.<kept>]/... "
+                              f"and, in an export, {GUIDE_MEMBER} and claude/config|root/... are allowed")
         f = files[n]
-        keys = {"sha256", "size"} if plain else {"sha256", "size", "mtime"}     # an archive file is dated by its mtime
+        keys = {"sha256", "size"} if plain else {"sha256", "size", "mtime"}     # an archive or Claude file is dated by its mtime
         if (not isinstance(f, dict) or set(f) != keys or not isinstance(f["sha256"], str)
                 or len(f["sha256"]) != 64 or not _is_int(f["size"]) or ("mtime" in f and not _is_int(f["mtime"]))):
             raise BackupError(f"manifest.files[{n}] must be {{{', '.join(sorted(keys))}}}")
-        if not plain:
+        if not plain and not is_claude:
             members.setdefault(n.split("/")[0], []).append(f["size"])
     if mk is not None:
         if (version < 2 or not isinstance(mk, dict) or set(mk) != set(KEY_ENTRY_KEYS) or not isinstance(mk["key_id"], str)
@@ -499,6 +538,14 @@ def _check_manifest(m: Any) -> dict[str, Any]:
             raise BackupError("manifest.master_key must be {key_id, member, sha256, size} naming the key member "
                               f"({KEY_MEMBER}, at most {KEY_MAX} bytes) and match its entry in manifest.files "
                               "(format 2 only)")
+    if version == EXPORT_FORMAT_VERSION:
+        import export
+        try:
+            export.check_section(m["claude"], files)
+        except export.ExportError as e:
+            raise BackupError(f"manifest.claude: {e}") from e
+        if GUIDE_MEMBER not in files:
+            raise BackupError(f"an export bundle must list {GUIDE_MEMBER}")
     w = m["wal_archive"]
     if (w is None) != (not members):
         raise BackupError("manifest.wal_archive and the wal-archive/... members must be both present or both absent")
@@ -558,18 +605,23 @@ def _check_restore_key(into: str, check: str, bundle_key: bool) -> None:
 
 
 def _read(bundle: str, into: str, archives_into: str | None = None, key_into: str | None = None,
-          space_in: str | None = None) -> dict[str, Any]:
+          space_in: str | None = None, claude_into: str | None = None, allow_claude: bool = True) -> dict[str, Any]:
     """Check the bundle and extract its database to into/afclaude.db: exactly the members its manifest lists
     (regular files, fixed names: no path from the archive is ever used), a valid manifest, every member's size and
     sha256, the database's integrity, and its meta and row counts equal to the manifest. The WAL archive's members
     (`wal-archive[.<kept>]/...`, B5, B6) are checksummed too and written under archives_into/<lineage>/ when it is
     given, else only checked. The master key member (format 2) is checked against the database's master_key_check and
     written to the new file key_into when that is given. A format 2 bundle whose database has a master_key_check must
-    carry the key. `space_in`: a directory whose free space must hold every member (DiskSpaceError). -> the manifest."""
+    carry the key. `space_in`: a directory whose free space must hold every member (DiskSpaceError). An export bundle's
+    members (5d X4) are checksummed like the rest; its GUIDE.md must be what export.guide makes of the manifest, and
+    claude_into (when given) receives claude/... as <claude_into>/config|root/... with each file's mtime. `allow_claude`
+    False (restore, until the whitelisted restore of the Claude part exists, X5) refuses an export bundle before anything
+    is written: a restore that would silently drop the Claude data is not a restore (D-235, D-161). -> the manifest."""
     if not os.path.isfile(bundle):
         raise BackupError(f"no bundle at {bundle}")
     dst = os.path.join(into, DB_NAME)
     key_text = b""
+    guide_text = b""
     try:
         with tarfile.open(bundle, mode="r:gz") as tar:
             members = tar.getmembers()
@@ -587,6 +639,9 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                 manifest = _check_manifest(json.loads(mf.read().decode()))
             except (ValueError, UnicodeDecodeError) as e:
                 raise BackupError(f"the manifest is not valid JSON ({e})") from e
+            if manifest["kind"] == "export" and not allow_claude:
+                raise BackupError("this is an export bundle with a claude/ part: restoring it is not built yet (phase 5d "
+                                  "X5); `verify` checks it, `restore` takes backup and move bundles")
             if sorted(names) != sorted([MANIFEST, *manifest["files"]]):
                 raise BackupError(f"the bundle must hold exactly the files its manifest lists (and {MANIFEST}); it holds "
                                   f"{', '.join(repr(n) for n in names[:10])}")
@@ -604,7 +659,11 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                     raise BackupError(f"the member {name} can't be read")
                 src: IO[bytes] = member
                 target: str | None = dst if name == DB_MEMBER else None
-                if name not in (DB_MEMBER, KEY_MEMBER) and archives_into is not None:
+                if name.startswith("claude/") and claude_into is not None:
+                    target = os.path.join(claude_into, *name.split("/")[1:])
+                    os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+                elif name not in (DB_MEMBER, KEY_MEMBER, GUIDE_MEMBER) and not name.startswith("claude/") \
+                        and archives_into is not None:
                     target = os.path.join(archives_into, *name.split("/"))
                     os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
                     for part in range(1, len(name.split("/"))):      # makedirs' mode is for the last directory only
@@ -617,12 +676,14 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                         size += len(block)
                         if name == KEY_MEMBER:
                             key_text += block
+                        elif name == GUIDE_MEMBER:
+                            guide_text += block
                         if out is not None:
                             out.write(block)
                 finally:
                     if out is not None:
                         out.close()
-                if target is not None and name != DB_MEMBER:
+                if target is not None and name != DB_MEMBER and "mtime" in want:
                     os.utime(target, (want["mtime"], want["mtime"]))
                 if (h.hexdigest(), size) != (want["sha256"], want["size"]):
                     what = "the database" if name == DB_MEMBER else name
@@ -630,6 +691,10 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                                       "damaged or tampered")
     except (tarfile.TarError, EOFError, OSError) as e:
         raise BackupError(f"the bundle {bundle} can't be read ({e})") from e
+    if manifest["kind"] == "export":
+        import export
+        if guide_text.decode("utf-8", "replace") != export.guide(manifest):
+            raise BackupError(f"{GUIDE_MEMBER} in the bundle is not what its manifest generates: damaged or tampered")
     conn = sqlite3.connect(pathlib.Path(dst).as_uri() + "?mode=ro", uri=True)
     try:
         _check_integrity(conn, "the database in the bundle")
@@ -708,7 +773,7 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
         work = tempfile.mkdtemp(prefix=".restore-", dir=into)
         archives = os.path.join(work, "archives")
         key_work = os.path.join(work, KEY_FILE)
-        manifest = _read(bundle, work, archives_into=archives, key_into=key_work, space_in=into)
+        manifest = _read(bundle, work, archives_into=archives, key_into=key_work, space_in=into, allow_claude=False)
         if manifest["master_key"] is not None and os.path.lexists(key_target):
             raise BackupError(f"{into} already holds {KEY_FILE}: the bundle carries the install's key and a restore never "
                               "overwrites one; choose an empty data directory")

@@ -48,7 +48,7 @@ class Routes(unittest.TestCase):
     def test_the_planned_commands_are_the_plans_list(self):
         listed = set(afclaude.ROUTES) | set(afclaude.PLANNED) | {"hook"}
         self.assertEqual(listed, {"runner", "mcp", "web", "host", "key", "setup", "machine", "tasks", "hook", "keepalive",
-                                  "usage-report", "prompts", "workroot"})   # workroot: 5d X1
+                                  "usage-report", "prompts", "workroot", "export"})   # workroot: 5d X1, export: 5d X4
 
 
 class Command(unittest.TestCase):
