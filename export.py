@@ -254,6 +254,9 @@ class BridgeKit:
         except BaseException:
             proc.kill()
             proc.wait()
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
             raise
         finally:
             timer.cancel()
@@ -265,6 +268,10 @@ class BridgeKit:
                 shutil.rmtree(dest, ignore_errors=True)
                 raise ChangedUnderRead(str(e)) from e
             raise
+        finally:
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
         return got
 
     def purge_plan(self, config_id: str, path: str) -> str:
