@@ -1395,8 +1395,8 @@ def fire(session_id, cwd, message, plan, new=False, name=None, model=None, categ
     launch = launch_for(session_id, name, model)
     remote = remote_control.launch_flags(category)
     place = launch_place(session_id, cwd)                 # phase 5d X1: no working root, no start; the config dir
+    record_launch_place(session_id, place, actor)         # first: a failing write must not leave a typed message behind
     record_typed(session_id, message, driver, category, prompt, actor)
-    record_launch_place(session_id, place, actor)
     if plan.startswith("take-over:"):
         pids = [int(x) for x in plan.split(":", 1)[1].split(",")]
         for pid in pids:

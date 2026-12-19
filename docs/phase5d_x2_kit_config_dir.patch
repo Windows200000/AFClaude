@@ -1,0 +1,371 @@
+diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
+index 1a30843..687485e 100755
+--- a/docker/host-kit/host_exec.py
++++ b/docker/host-kit/host_exec.py
+@@ -20,7 +20,8 @@ the host (D-338): there is no command that changes it. Python 3.9 compatible (th
+ 
+ Allowed (exact shapes):
+   ka_resume.sh --session <uuid> --tmux <name> --message <text> [--cwd <dir under a root>] [--name <t>]
+-               [--model <m>] [--effort low|medium|high|xhigh|max] [--new] [--no-remote-control]
++               [--model <m>] [--effort low|medium|high|xhigh|max] [--config-dir <a host.json config_dirs path>]
++               [--new] [--no-remote-control]
+   claude agents --json [--all]
+   claude -p --no-session-persistence --permission-mode dontAsk /usage
+   claude -p --model haiku <only the flags usage_sampler.py / notify.py use>   (prompt on stdin)
+@@ -100,7 +101,7 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Tuple
+ # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
+ # host.json format. host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+ # the container's host check calls `kit-version` against it.
+-HOST_KIT_VERSION = "8"
++HOST_KIT_VERSION = "9"
+ CONFIG_FORMAT = 2
+ # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
+ COMMANDS = ("append-note", "claude", "claude-env", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
+@@ -475,7 +476,7 @@ def check_ka_resume(args: List[str]) -> List[str]:
+     """Deny a shape that is not ka_resume.sh's; -> the args with --cwd resolved (the path that was checked
+     is the one used) or, when the caller gave none, the first root (the script's own default before
+     host.json)."""
+-    allowed = {"--session", "--tmux", "--message", "--cwd", "--name", "--model", "--effort"}
++    allowed = {"--session", "--tmux", "--message", "--cwd", "--name", "--model", "--effort", "--config-dir"}
+     i = 0
+     seen: Dict[str, str] = {}
+     out: List[str] = []
+@@ -504,6 +505,12 @@ def check_ka_resume(args: List[str]) -> List[str]:
+         deny("model")
+     if "--name" in seen and not NAME.match(seen["--name"]):
+         deny("name")
++    # CLAUDE_CONFIG_DIR of the launched session (phase 5d X1): only a dir the owner's install listed in host.json (a
++    # path outside it would load another dir's settings and hooks); the default dir is no --config-dir at all
++    if "--config-dir" in seen and seen["--config-dir"] not in [d for _, d in cfg().config_dirs]:
++        deny("ka_resume config dir not in host.json")
++    if "--config-dir" in seen and os.path.realpath(seen["--config-dir"]) == os.path.realpath(os.path.join(HOME, ".claude")):
++        deny("ka_resume config dir is the default dir (pass no --config-dir)")
+     return out + ["--cwd", cwd]
+ 
+ 
+diff --git a/host.py b/host.py
+index 74c5c13..e332ba1 100644
+--- a/host.py
++++ b/host.py
+@@ -40,6 +40,8 @@ whitelist. So every host call is mapped onto one of those shapes here:
+                                            switch's mirror, txsource.py; kit version 6)
+   subagent-meta ID PATH                   (one subagent's agent-<id>.meta.json, parsed, <= 64 KB; usage_report's
+                                            labels in bridge mode; kit version 8)
++  ka_resume.sh ... --config-dir DIR       (the session's CLAUDE_CONFIG_DIR, only a dir host.json's config_dirs
++                                           lists; phase 5d X1, kit version 9)
+   claude auth status | claude doctor | tmux-check | df | clock       (the host checks; kit version 2)
+ 
+ Anything else raises ValueError instead of being sent: it would be denied anyway.
+@@ -96,7 +98,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
+                   "Afterwards reply with the tool's result word for word.\nBEGIN\n{text}\nEND")
+ # The host kit this code was written for (docker/host_exec.py's HOST_KIT_VERSION; test_host_kit.py compares
+ # them): a kit with another version is the first host check's fail, "re-run the host kit install".
+-HOST_KIT_VERSION = "8"
++HOST_KIT_VERSION = "9"
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
+ _snapshot = {"at": 0.0, "data": None}
+diff --git a/ka_resume.sh b/ka_resume.sh
+index 5f3cc4d..c04ec80 100755
+--- a/ka_resume.sh
++++ b/ka_resume.sh
+@@ -6,18 +6,20 @@
+ # (Remote-Control-visible unless --no-remote-control) whose env is exactly what this script sets.
+ #
+ #   ka_resume.sh --session <full-uuid> --tmux NAME --message <text> [--cwd DIR] [--name RC-NAME]
+-#                [--model M] [--effort E] [--new] [--no-remote-control]
++#                [--model M] [--effort E] [--config-dir DIR] [--new] [--no-remote-control]
+ #
+ # - tmux session already running  -> type the message into it (send-keys)
+ # - otherwise                      -> start `claude --resume <uuid> ... "<msg>"` in tmux
+ #   (--name: the Remote Control display name, default the tmux name;
+ #    --new: start a brand-new session with --session-id <uuid> instead of resuming; a tmux
+ #    session of that name already running is then an error, never typed into;
++#    --config-dir: the session's CLAUDE_CONFIG_DIR (an absolute path of an existing dir, passed through the env -i
++#    line below, and the dir whose .claude.json gets the trust mark); none = the default dir (~/.claude), phase 5d;
+ #    --no-remote-control: start it without --remote-control, the session category's setting,
+ #    D-269 / remote_control.py; a live tmux session keeps what it was started with)
+ set -euo pipefail
+ DIR="$(dirname "$(readlink -f "$0")")"
+-SID="" T="" MSG="" CWD=/mnt/BlockVolume/Claude NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control)
++SID="" T="" MSG="" CWD=/mnt/BlockVolume/Claude NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control) CFG=""
+ while [ $# -gt 0 ]; do
+   case "$1" in
+     --session) SID="$2"; shift 2;;
+@@ -27,6 +29,7 @@ while [ $# -gt 0 ]; do
+     --name) NAME="$2"; shift 2;;
+     --model) MODEL="$2"; shift 2;;
+     --effort) EFFORT="$2"; shift 2;;
++    --config-dir) CFG="$2"; shift 2;;
+     --new) NEW=1; shift;;
+     --no-remote-control) RC=(); shift;;
+     *) echo "unknown arg $1" >&2; exit 2;;
+@@ -48,6 +51,20 @@ if [ "$CWD_REAL" = "$DATA_REAL" ] || [[ "$CWD_REAL" == "$DATA_REAL"/* ]]; then
+   echo "--cwd $CWD is inside the container-writable data dir; refused" >&2; exit 2
+ fi
+ CWD="$CWD_REAL"
++# --config-dir: an absolute, existing dir, never inside the container-writable data dir (its settings.json hooks and
++# .claude.json would be read and run on the host); not ~-expanded by Claude Code, so only an absolute path is passed.
++if [ -n "$CFG" ]; then
++  [[ "$CFG" == /* ]] || { echo "--config-dir $CFG must be an absolute path" >&2; exit 2; }
++  [ -d "$CFG" ] || { echo "--config-dir $CFG is not a directory" >&2; exit 2; }
++  CFG="$(realpath -- "$CFG")"
++  # the default dir is "no --config-dir": with CLAUDE_CONFIG_DIR set Claude reads <dir>/.claude.json, not ~/.claude.json
++  if [ "$CFG" = "$(realpath -m -- "$HOME/.claude")" ]; then
++    echo "--config-dir $CFG is the default dir: pass no --config-dir for it" >&2; exit 2
++  fi
++  if [ "$CFG" = "$DATA_REAL" ] || [[ "$CFG" == "$DATA_REAL"/* ]]; then
++    echo "--config-dir $CFG is inside the container-writable data dir; refused" >&2; exit 2
++  fi
++fi
+ 
+ if tmux has-session -t "=$T" 2>/dev/null; then
+   if [ "$NEW" = 1 ]; then echo "tmux session $T already exists; a --new session is never typed into it" >&2; exit 1; fi
+@@ -61,15 +78,19 @@ if tmux has-session -t "=$T" 2>/dev/null; then
+ fi
+ 
+ # Unattended launches must never stop at the "trust this folder?" prompt. Mark the
+-# launch dir trusted in ~/.claude.json (per-path, no parent inheritance), but only
+-# inside the workspace root, so a stray cwd can't auto-trust an arbitrary folder.
++# launch dir trusted in the session's .claude.json (<--config-dir>/.claude.json, else ~/.claude.json;
++# per-path, no parent inheritance), but only inside the trust root (the working root, or the legacy
++# root of this install: the host kit's KA_TRUST_ROOT), so a stray cwd can't auto-trust an arbitrary folder.
+ TRUST_ROOT="${KA_TRUST_ROOT:-/mnt/BlockVolume/Claude}"
+-python3 - "$CWD" "$TRUST_ROOT" <<'PY' || echo "warning: could not mark $CWD trusted; launch may stop at the trust prompt" >&2
++if ! python3 - "$CWD" "$TRUST_ROOT" "$CFG" <<'PY'
+ import json, os, sys, tempfile
+ cwd, root = (os.path.realpath(p) for p in sys.argv[1:3])
++cfg = sys.argv[3]
+ if cwd != root and not cwd.startswith(root + os.sep):
+     sys.exit(f"{cwd} is outside {root}; not auto-trusting")
+-path = os.path.expanduser("~/.claude.json")
++path = os.path.join(cfg, ".claude.json") if cfg else os.path.expanduser("~/.claude.json")
++if not os.path.exists(path):
++    sys.exit(f"{path} does not exist: that Claude config dir is not set up yet (login first)")
+ data = json.load(open(path))
+ proj = data.setdefault("projects", {}).setdefault(cwd, {})
+ if proj.get("hasTrustDialogAccepted") is True:
+@@ -82,6 +103,11 @@ os.chmod(tmp, os.stat(path).st_mode & 0o777)
+ os.replace(tmp, path)
+ print(f"marked {cwd} trusted", file=sys.stderr)
+ PY
++then
++  # an own config dir that cannot be marked is not set up (no login, no .claude.json): nothing is started (D-235)
++  [ -z "$CFG" ] || { echo "error: could not mark $CWD trusted in $CFG/.claude.json; not started" >&2; exit 1; }
++  echo "warning: could not mark $CWD trusted; launch may stop at the trust prompt" >&2
++fi
+ 
+ if [ "$NEW" = 1 ]; then START=(--session-id "$SID"); else START=(--resume "$SID"); fi
+ # Permission mode for unattended runs: auto (classifier judges, nothing hangs) for
+@@ -106,6 +132,8 @@ mkdir -p "$RUN_DIR"
+   # project: unattended runs must not hang on a guard "ask"). The continue
+   # message tells the session to read the guard hooks and respect them anyway.
+   printf 'XDG_RUNTIME_DIR=%q PATH=%q CLAUDE_GUARD_DISABLE=1 ' "/run/user/$(id -u)" "$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin"
++  # env -i drops everything: the session's own config dir has to be named here (phase 5d X1)
++  [ -z "$CFG" ] || printf 'CLAUDE_CONFIG_DIR=%q ' "$CFG"
+   printf 'claude'
+   printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
+     --permission-mode "$MODE" "--allowedTools=$ALLOW" -- "$MSG"
+diff --git a/test_host_kit.py b/test_host_kit.py
+index 53beacd..e69ca6f 100644
+--- a/test_host_kit.py
++++ b/test_host_kit.py
+@@ -37,6 +37,9 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                 "8": {"whitelist": "e172cbbde6152b3c", "host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a652a724e2943e4a39e9b",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "5e1d35b7abc508288e439ba97d6009549700a8da71af72c7eeddd2c4e49328af",  # public-check: allow (sha256 pin)
++                      "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
++                "9": {"whitelist": "e172cbbde6152b3c", "host_exec.py": "89a0f8cbaba050edb88718a67e5c73b21cd844134123b02e0369f1039730addc",  # public-check: allow (sha256 pin)
++                      "ka_resume.sh": "8a44055167630a4e812317483b6ef33d6a2caafd1bf20ac625e46ac90b2aa241",  # public-check: allow (sha256 pin)
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
+ SID = "abcdef01-0000-4000-8000-000000000001"
+ 
+@@ -734,7 +737,7 @@ class InstallScript(unittest.TestCase):
+         # a newer kit is installed first; the next install's final check fails -> link and file as before
+         self.assertEqual(self.run_install().returncode, 0)
+         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
+-        self.patch_kit('HOST_KIT_VERSION = "8"', 'HOST_KIT_VERSION = "99"')
++        self.patch_kit('HOST_KIT_VERSION = "9"', 'HOST_KIT_VERSION = "99"')
+         # the stub ssh-keygen cannot read the key from authorized_keys: the line check fails
+         stub = os.path.join(self.tmp, "bin")
+         os.mkdir(stub)
+@@ -752,7 +755,7 @@ class InstallScript(unittest.TestCase):
+         the link are back, nothing is left over."""
+         self.assertEqual(self.run_install().returncode, 0)
+         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
+-        self.patch_kit('HOST_KIT_VERSION = "8"', 'HOST_KIT_VERSION = "99"')
++        self.patch_kit('HOST_KIT_VERSION = "9"', 'HOST_KIT_VERSION = "99"')
+         stub = os.path.join(self.tmp, "bin")
+         os.mkdir(stub)
+         real, once = shutil.which("mv"), os.path.join(self.tmp, "mv-failed")
+@@ -811,11 +814,11 @@ class InstallScript(unittest.TestCase):
+         with open(link) as fh:
+             self.assertEqual(fh.read(), "#!/bin/sh\necho mine\n")
+ 
+-    def test_upgrading_an_installed_kit_6_to_8(self):
+-        """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 8 beside it:
++    def test_upgrading_an_installed_kit_6_to_9(self):
++        """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 9 beside it:
+         host.json and the key line stay, version 6 stays as it was, `current` moves, the wrapper is installed and linked."""
+         kits = os.path.join(self.share, "host-kit")
+-        self.patch_kit('HOST_KIT_VERSION = "8"', 'HOST_KIT_VERSION = "6"')
++        self.patch_kit('HOST_KIT_VERSION = "9"', 'HOST_KIT_VERSION = "6"')
+         self.assertEqual(self.run_install().returncode, 0)
+         six = os.path.join(kits, "6")
+         os.unlink(os.path.join(six, "afclaude"))                           # kit 6 had no wrapper
+@@ -827,8 +830,8 @@ class InstallScript(unittest.TestCase):
+         shutil.copy(os.path.join(HERE, "docker", "host-kit", "host_exec.py"), os.path.join(self.src, "docker", "host-kit"))
+         r = self.run_install(args=["--data", self.data])                   # the install of the checkout with kit 8
+         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+-        self.assertEqual(os.readlink(os.path.join(kits, "current")), "8")
+-        self.assertEqual(sorted(os.listdir(os.path.join(kits, "8"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
++        self.assertEqual(os.readlink(os.path.join(kits, "current")), "9")
++        self.assertEqual(sorted(os.listdir(os.path.join(kits, "9"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
+         self.assertEqual({n: open(os.path.join(six, n), "rb").read() for n in os.listdir(six)}, before6)
+         with open(os.path.join(self.share, "host.json"), "rb") as fh:
+             self.assertEqual(fh.read(), conf)
+@@ -837,7 +840,7 @@ class InstallScript(unittest.TestCase):
+         cur = os.path.join(kits, "current", "host_exec.py")
+         env = {"SSH_ORIGINAL_COMMAND": "kit-version", "PATH": os.environ["PATH"], "HOME": self.home}
+         info = json.loads(subprocess.run([cur], env=env, capture_output=True, text=True, timeout=60).stdout)
+-        self.assertEqual((info["kit_version"], sorted(info["files"])), ("8", ["afclaude", "host_exec.py", "ka_resume.sh"]))
++        self.assertEqual((info["kit_version"], sorted(info["files"])), ("9", ["afclaude", "host_exec.py", "ka_resume.sh"]))
+ 
+     def test_a_failure_after_the_wrapper_link_is_made_puts_the_old_link_back(self):
+         """K5: the final check fails after the bin link was switched: it points where it did before (or is gone)."""
+--- a/test_workroot.py
++++ b/test_workroot.py
+@@ -276,6 +276,133 @@
+         self.assertIsNone(self.plan(claude_config_mode="shared", bridge_readers=False).config_arg)
+ 
+ 
++class KaResume(unittest.TestCase):
++    """A copy of ka_resume.sh with a stub tmux: the run script carries CLAUDE_CONFIG_DIR through env -i, and the trust
++    mark goes to that dir's .claude.json."""
++
++    def setUp(self):
++        self.d = os.path.realpath(tempfile.mkdtemp(prefix="ka-cfg-"))
++        self.addCleanup(shutil.rmtree, self.d, True)
++        shutil.copy(os.path.join(HERE, "ka_resume.sh"), self.d)
++        os.makedirs(os.path.join(self.d, "bin"))
++        tmux = os.path.join(self.d, "bin", "tmux")
++        with open(tmux, "w") as fh:
++            fh.write('#!/bin/sh\ncase "$1" in has-session) exit 1;; esac\nexit 0\n')
++        os.chmod(tmux, 0o755)
++        self.cwd = os.path.join(self.d, "root", "p")
++        self.cfg = os.path.join(self.d, "cfg")
++        os.makedirs(self.cwd)
++        os.makedirs(self.cfg)
++        for path in (os.path.join(self.d, ".claude.json"), os.path.join(self.cfg, ".claude.json")):
++            with open(path, "w") as fh:
++                json.dump({"projects": {}}, fh)
++
++    def run_ka(self, *extra):
++        env = dict(os.environ, PATH=os.path.join(self.d, "bin") + ":" + os.environ["PATH"], HOME=self.d,
++                   KA_TRUST_ROOT=os.path.join(self.d, "root"))
++        env.pop("CLAUDE_CONFIG_DIR", None)
++        return subprocess.run(["bash", os.path.join(self.d, "ka_resume.sh"), "--session", SID, "--tmux", "afc-cfg-test",
++                               "--message", "go", "--cwd", self.cwd, *extra], env=env, capture_output=True, text=True,
++                              timeout=60)
++
++    def script(self):
++        with open(os.path.join(self.d, "run", "afc-cfg-test.sh")) as fh:
++            return [ln for ln in fh.read().splitlines() if "env -i" in ln][0]
++
++    def trusted(self, path):
++        with open(path) as fh:
++            return json.load(fh)["projects"].get(self.cwd, {}).get("hasTrustDialogAccepted")
++
++    def test_the_config_dir_goes_through_the_env_i_line_and_trust_into_its_claude_json(self):
++        r = self.run_ka("--config-dir", self.cfg)
++        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
++        line = self.script()
++        self.assertIn(f"CLAUDE_CONFIG_DIR={self.cfg} ", line)
++        self.assertLess(line.index("env -i"), line.index("CLAUDE_CONFIG_DIR="))      # inside the env -i line
++        self.assertLess(line.index("CLAUDE_CONFIG_DIR="), line.index(" claude "))
++        self.assertIs(self.trusted(os.path.join(self.cfg, ".claude.json")), True)
++        self.assertIsNone(self.trusted(os.path.join(self.d, ".claude.json")))            # not the home's
++
++    def test_without_it_nothing_changes(self):
++        r = self.run_ka()
++        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
++        self.assertNotIn("CLAUDE_CONFIG_DIR", self.script())
++        self.assertIs(self.trusted(os.path.join(self.d, ".claude.json")), True)
++        self.assertIsNone(self.trusted(os.path.join(self.cfg, ".claude.json")))
++
++    def test_a_bad_config_dir_is_refused_before_anything_runs(self):
++        for bad, why in (("relative/cfg", "absolute"), (os.path.join(self.d, "missing"), "not a directory"),
++                         (os.path.join(self.d, "data"), "not a directory")):
++            r = self.run_ka("--config-dir", bad)
++            self.assertEqual(r.returncode, 2, bad)
++            self.assertIn(why, r.stderr)
++        inside = os.path.join(self.d, "data", "cfg")                          # the container-writable data dir
++        os.makedirs(inside)
++        r = self.run_ka("--config-dir", inside)
++        self.assertEqual(r.returncode, 2)
++        self.assertIn("data dir", r.stderr)
++        self.assertFalse(os.path.exists(os.path.join(self.d, "run", "afc-cfg-test.sh")))
++
++    def test_a_dir_without_a_claude_json_is_not_started(self):
++        os.unlink(os.path.join(self.cfg, ".claude.json"))
++        r = self.run_ka("--config-dir", self.cfg)
++        self.assertEqual(r.returncode, 1)
++        self.assertIn("not set up yet", r.stderr)
++        self.assertIn("not started", r.stderr)
++        self.assertFalse(os.path.exists(os.path.join(self.d, "run", "afc-cfg-test.sh")))
++
++    def test_the_default_dir_is_no_config_dir(self):
++        default = os.path.join(self.d, ".claude")
++        os.makedirs(default)
++        r = self.run_ka("--config-dir", default)
++        self.assertEqual(r.returncode, 2)
++        self.assertIn("default dir", r.stderr)
++
++    def test_without_the_flag_a_failed_trust_mark_is_still_a_warning(self):
++        os.unlink(os.path.join(self.d, ".claude.json"))
++        r = self.run_ka()
++        self.assertEqual(r.returncode, 0)
++        self.assertIn("could not mark", r.stderr)
++
++
++class HostKit(unittest.TestCase):
++    """The kit's whitelist takes --config-dir only for a dir host.json lists."""
++
++    def setUp(self):
++        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="kit-cfg-"))
++        self.addCleanup(shutil.rmtree, self.tmp, True)
++        self.root, self.data, self.cfg = (os.path.join(self.tmp, n) for n in ("root", "hostdata", "cfg"))
++        for d in (self.root, self.data, self.cfg):
++            os.mkdir(d)
++        self.hj = os.path.join(self.tmp, "host.json")
++        write_json(self.hj, good_config(self.root, self.data, config_dirs={"afclaude": self.cfg}))
++        self.he = load_he(self.hj)
++
++    def args(self, *extra):
++        return ["--session", SID, "--tmux", "afc-abcdef01", "--message", "go", "--cwd", self.root, *extra]
++
++    def test_a_listed_dir_goes_through(self):
++        out = self.he.check_ka_resume(self.args("--config-dir", self.cfg))
++        self.assertEqual(out[out.index("--config-dir") + 1], self.cfg)
++
++    def test_an_unlisted_dir_is_denied(self):
++        for bad in (os.path.join(self.tmp, "other"), self.cfg + "/", os.path.join(self.data, "cfg"), "~/x", "default"):
++            with self.assertRaises(SystemExit, msg=bad):
++                self.he.check_ka_resume(self.args("--config-dir", bad))
++
++    def test_the_default_dir_is_denied_even_when_listed(self):
++        he = load_he(self.hj, home=self.tmp)
++        default = os.path.join(self.tmp, ".claude")
++        os.mkdir(default)
++        write_json(self.hj, good_config(self.root, self.data, config_dirs={"afclaude": self.cfg, "owner": default}))
++        he = load_he(self.hj, home=self.tmp)
++        with self.assertRaises(SystemExit):
++            he.check_ka_resume(self.args("--config-dir", default))
++
++    def test_no_dir_is_still_fine(self):
++        self.he.check_ka_resume(self.args())
++
++
+ class Fire(DB):
+     """keepalive.fire with stubs: no start while the root is unset, the row's config_dir and cwd, the argument."""
+ 

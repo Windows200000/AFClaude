@@ -20,8 +20,7 @@ the host (D-338): there is no command that changes it. Python 3.9 compatible (th
 
 Allowed (exact shapes):
   ka_resume.sh --session <uuid> --tmux <name> --message <text> [--cwd <dir under a root>] [--name <t>]
-               [--model <m>] [--effort low|medium|high|xhigh|max] [--config-dir <a host.json config_dirs path>]
-               [--new] [--no-remote-control]
+               [--model <m>] [--effort low|medium|high|xhigh|max] [--new] [--no-remote-control]
   claude agents --json [--all]
   claude -p --no-session-persistence --permission-mode dontAsk /usage
   claude -p --model haiku <only the flags usage_sampler.py / notify.py use>   (prompt on stdin)
@@ -101,7 +100,7 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Tuple
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
 # host.json format. host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
-HOST_KIT_VERSION = "9"
+HOST_KIT_VERSION = "8"
 CONFIG_FORMAT = 2
 # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
 COMMANDS = ("append-note", "claude", "claude-env", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
@@ -476,7 +475,7 @@ def check_ka_resume(args: List[str]) -> List[str]:
     """Deny a shape that is not ka_resume.sh's; -> the args with --cwd resolved (the path that was checked
     is the one used) or, when the caller gave none, the first root (the script's own default before
     host.json)."""
-    allowed = {"--session", "--tmux", "--message", "--cwd", "--name", "--model", "--effort", "--config-dir"}
+    allowed = {"--session", "--tmux", "--message", "--cwd", "--name", "--model", "--effort"}
     i = 0
     seen: Dict[str, str] = {}
     out: List[str] = []
@@ -505,10 +504,6 @@ def check_ka_resume(args: List[str]) -> List[str]:
         deny("model")
     if "--name" in seen and not NAME.match(seen["--name"]):
         deny("name")
-    # CLAUDE_CONFIG_DIR of the launched session (phase 5d X1): only a dir the owner's install listed in host.json (a
-    # path outside it would load another dir's settings and hooks); the default dir is no --config-dir at all
-    if "--config-dir" in seen and seen["--config-dir"] not in [d for _, d in cfg().config_dirs]:
-        deny("ka_resume config dir not in host.json")
     return out + ["--cwd", cwd]
 
 

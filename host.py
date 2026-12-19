@@ -40,8 +40,6 @@ whitelist. So every host call is mapped onto one of those shapes here:
                                            switch's mirror, txsource.py; kit version 6)
   subagent-meta ID PATH                   (one subagent's agent-<id>.meta.json, parsed, <= 64 KB; usage_report's
                                            labels in bridge mode; kit version 8)
-  ka_resume.sh ... --config-dir DIR       (the session's CLAUDE_CONFIG_DIR, only a dir host.json's config_dirs
-                                           lists; phase 5d X1, kit version 9)
   claude auth status | claude doctor | tmux-check | df | clock       (the host checks; kit version 2)
 
 Anything else raises ValueError instead of being sent: it would be denied anyway.
@@ -98,7 +96,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
                   "Afterwards reply with the tool's result word for word.\nBEGIN\n{text}\nEND")
 # The host kit this code was written for (docker/host_exec.py's HOST_KIT_VERSION; test_host_kit.py compares
 # them): a kit with another version is the first host check's fail, "re-run the host kit install".
-HOST_KIT_VERSION = "9"
+HOST_KIT_VERSION = "8"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
 _snapshot = {"at": 0.0, "data": None}

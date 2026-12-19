@@ -118,6 +118,21 @@ class Settings(DB):
             self.do("setting.reset", key="working_root")
         self.assertEqual(actions.effective_setting(self.conn, "working_root"), (root, "db"))
 
+    def test_separate_is_refused_while_the_root_is_the_legacy_one(self):
+        self.do("install.legacy_root", root="/srv/workspace")
+        with self.assertRaisesRegex(ValueError, "legacy"):
+            self.do("setting.set", key="claude_config_mode", value="separate")
+        self.do("setting.set", key="claude_config_mode", value="shared")          # the same as now: fine
+
+    def test_import_respects_read_only_and_the_root(self):
+        r = self.do("setting.import", source="t", values={"working_root": "/srv/r", "working_root_origin": "legacy",
+                                                         "claude_transcript_retention_days": 60})
+        self.assertIsNone(self.setting("working_root"))
+        self.assertIsNone(self.setting("working_root_origin"))
+        self.assertEqual(self.setting("claude_transcript_retention_days"), 60)
+        self.assertIn("working_root", r["notes"])
+        self.assertIn("working_root_origin", r["notes"])
+
     def test_the_origin_is_read_only(self):
         for fn, kw in (("setting.set", {"value": "restore"}), ("setting.reset", {})):
             with self.assertRaisesRegex(ValueError, "read-only"):
@@ -198,6 +213,11 @@ class LegacyRoot(DB):
 
 
 class Plan(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.object(workroot, "SEPARATE_ENABLED", True)     # X2 flips it; the rules below are for then
+        p.start()
+        self.addCleanup(p.stop)
+
     V = {"working_root": "/srv/root", "working_root_origin": "setup", "claude_config_mode": "separate",
          "owner_session_continuation": True}
 
@@ -256,110 +276,6 @@ class Plan(unittest.TestCase):
         self.assertIsNone(self.plan(claude_config_mode="shared", bridge_readers=False).config_arg)
 
 
-class KaResume(unittest.TestCase):
-    """A copy of ka_resume.sh with a stub tmux: the run script carries CLAUDE_CONFIG_DIR through env -i, and the trust
-    mark goes to that dir's .claude.json."""
-
-    def setUp(self):
-        self.d = os.path.realpath(tempfile.mkdtemp(prefix="ka-cfg-"))
-        self.addCleanup(shutil.rmtree, self.d, True)
-        shutil.copy(os.path.join(HERE, "ka_resume.sh"), self.d)
-        os.makedirs(os.path.join(self.d, "bin"))
-        tmux = os.path.join(self.d, "bin", "tmux")
-        with open(tmux, "w") as fh:
-            fh.write('#!/bin/sh\ncase "$1" in has-session) exit 1;; esac\nexit 0\n')
-        os.chmod(tmux, 0o755)
-        self.cwd = os.path.join(self.d, "root", "p")
-        self.cfg = os.path.join(self.d, "cfg")
-        os.makedirs(self.cwd)
-        os.makedirs(self.cfg)
-        for path in (os.path.join(self.d, ".claude.json"), os.path.join(self.cfg, ".claude.json")):
-            with open(path, "w") as fh:
-                json.dump({"projects": {}}, fh)
-
-    def run_ka(self, *extra):
-        env = dict(os.environ, PATH=os.path.join(self.d, "bin") + ":" + os.environ["PATH"], HOME=self.d,
-                   KA_TRUST_ROOT=os.path.join(self.d, "root"))
-        env.pop("CLAUDE_CONFIG_DIR", None)
-        return subprocess.run(["bash", os.path.join(self.d, "ka_resume.sh"), "--session", SID, "--tmux", "afc-cfg-test",
-                               "--message", "go", "--cwd", self.cwd, *extra], env=env, capture_output=True, text=True,
-                              timeout=60)
-
-    def script(self):
-        with open(os.path.join(self.d, "run", "afc-cfg-test.sh")) as fh:
-            return [ln for ln in fh.read().splitlines() if "env -i" in ln][0]
-
-    def trusted(self, path):
-        with open(path) as fh:
-            return json.load(fh)["projects"].get(self.cwd, {}).get("hasTrustDialogAccepted")
-
-    def test_the_config_dir_goes_through_the_env_i_line_and_trust_into_its_claude_json(self):
-        r = self.run_ka("--config-dir", self.cfg)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        line = self.script()
-        self.assertIn(f"CLAUDE_CONFIG_DIR={self.cfg} ", line)
-        self.assertLess(line.index("env -i"), line.index("CLAUDE_CONFIG_DIR="))      # inside the env -i line
-        self.assertLess(line.index("CLAUDE_CONFIG_DIR="), line.index(" claude "))
-        self.assertIs(self.trusted(os.path.join(self.cfg, ".claude.json")), True)
-        self.assertIsNone(self.trusted(os.path.join(self.d, ".claude.json")))            # not the home's
-
-    def test_without_it_nothing_changes(self):
-        r = self.run_ka()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotIn("CLAUDE_CONFIG_DIR", self.script())
-        self.assertIs(self.trusted(os.path.join(self.d, ".claude.json")), True)
-        self.assertIsNone(self.trusted(os.path.join(self.cfg, ".claude.json")))
-
-    def test_a_bad_config_dir_is_refused_before_anything_runs(self):
-        for bad, why in (("relative/cfg", "absolute"), (os.path.join(self.d, "missing"), "not a directory"),
-                         (os.path.join(self.d, "data"), "not a directory")):
-            r = self.run_ka("--config-dir", bad)
-            self.assertEqual(r.returncode, 2, bad)
-            self.assertIn(why, r.stderr)
-        inside = os.path.join(self.d, "data", "cfg")                          # the container-writable data dir
-        os.makedirs(inside)
-        r = self.run_ka("--config-dir", inside)
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("data dir", r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.d, "run", "afc-cfg-test.sh")))
-
-    def test_a_dir_without_a_claude_json_warns_and_still_starts(self):
-        os.unlink(os.path.join(self.cfg, ".claude.json"))
-        r = self.run_ka("--config-dir", self.cfg)
-        self.assertEqual(r.returncode, 0)
-        self.assertIn("not set up yet", r.stderr)
-        self.assertIn("could not mark", r.stderr)
-
-
-class HostKit(unittest.TestCase):
-    """The kit's whitelist takes --config-dir only for a dir host.json lists."""
-
-    def setUp(self):
-        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="kit-cfg-"))
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.root, self.data, self.cfg = (os.path.join(self.tmp, n) for n in ("root", "hostdata", "cfg"))
-        for d in (self.root, self.data, self.cfg):
-            os.mkdir(d)
-        self.hj = os.path.join(self.tmp, "host.json")
-        write_json(self.hj, good_config(self.root, self.data, config_dirs={"afclaude": self.cfg}))
-        self.he = load_he(self.hj)
-
-    def args(self, *extra):
-        return ["--session", SID, "--tmux", "afc-abcdef01", "--message", "go", "--cwd", self.root, *extra]
-
-    def test_a_listed_dir_goes_through(self):
-        out = self.he.check_ka_resume(self.args("--config-dir", self.cfg))
-        self.assertEqual(out[out.index("--config-dir") + 1], self.cfg)
-
-    def test_an_unlisted_dir_is_denied(self):
-        for bad in (os.path.join(self.tmp, "other"), self.cfg + "/", os.path.join(self.data, "cfg"), "~/x", "default"):
-            with self.assertRaises(SystemExit, msg=bad):
-                self.he.check_ka_resume(self.args("--config-dir", bad))
-
-    def test_no_dir_is_still_fine(self):
-        self.he.check_ka_resume(self.args())
-
-
 class Fire(DB):
     """keepalive.fire with stubs: no start while the root is unset, the row's config_dir and cwd, the argument."""
 
@@ -408,6 +324,7 @@ class Fire(DB):
             self.fire()
         self.assertEqual(self.runs, [])
 
+    @mock.patch.object(workroot, "SEPARATE_ENABLED", True)
     def test_separate_mode_passes_the_config_dir_and_records_it(self):
         root = os.path.join(self.tmp, "root")
         self.do("setting.set", key="working_root", value=root)
@@ -420,12 +337,32 @@ class Fire(DB):
             self.fire()                                                         # a resume keeps what the row says
             self.assertEqual(self.launches()[-1][self.launches()[-1].index("--config-dir") + 1], want)
 
+    @mock.patch.object(workroot, "SEPARATE_ENABLED", True)
     def test_separate_mode_with_the_mounted_readers_is_refused(self):
         self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "root"))
         with mock.patch.object(txsource, "bridge_on", lambda: False), self.assertRaisesRegex(
                 workroot.WorkingRootError, "AFCLAUDE_READERS=bridge"):
             self.fire()
         self.assertEqual(self.runs, [])
+
+    def test_separate_mode_is_refused_until_the_kit_can_pass_the_dir(self):
+        """Kit 8 cannot pass --config-dir (X2): a separate-mode launch is refused with the reason, before anything is
+        recorded or sent."""
+        self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "root"))
+        with mock.patch.object(txsource, "bridge_on", lambda: True), self.assertRaisesRegex(
+                workroot.WorkingRootError, "not usable yet"):
+            self.fire()
+        self.assertEqual(self.runs, [])
+        self.assertEqual(self.row()["config_dir"], None)
+
+    def test_a_failing_launch_place_write_leaves_no_typed_message(self):
+        self.do("install.legacy_root", root=os.path.join(self.tmp, "root"))
+        with mock.patch.object(ka, "record_launch_place", side_effect=RuntimeError("db")), \
+                self.assertRaises(RuntimeError):
+            self.fire()
+        self.assertEqual(self.runs, [])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM typed_messages WHERE session_id=?",
+                                           (SID,)).fetchone()[0], 0)
 
     def test_the_owners_stalled_session_resumes_in_the_default_dir(self):
         self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "root"))
@@ -449,6 +386,7 @@ class Fire(DB):
         self.assertIn("config_dir", actions.CLEARED_COPY)
         self.assertIn("cwd", actions.CLEARED_COPY)
 
+    @mock.patch.object(workroot, "SEPARATE_ENABLED", True)
     def test_the_hostcheck_session_runs_in_the_root_with_the_dir(self):
         with self.assertRaises(workroot.WorkingRootUnset):
             actions.launch_plan(self.conn, None, None)

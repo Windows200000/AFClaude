@@ -6,20 +6,18 @@
 # (Remote-Control-visible unless --no-remote-control) whose env is exactly what this script sets.
 #
 #   ka_resume.sh --session <full-uuid> --tmux NAME --message <text> [--cwd DIR] [--name RC-NAME]
-#                [--model M] [--effort E] [--config-dir DIR] [--new] [--no-remote-control]
+#                [--model M] [--effort E] [--new] [--no-remote-control]
 #
 # - tmux session already running  -> type the message into it (send-keys)
 # - otherwise                      -> start `claude --resume <uuid> ... "<msg>"` in tmux
 #   (--name: the Remote Control display name, default the tmux name;
 #    --new: start a brand-new session with --session-id <uuid> instead of resuming; a tmux
 #    session of that name already running is then an error, never typed into;
-#    --config-dir: the session's CLAUDE_CONFIG_DIR (an absolute path of an existing dir, passed through the env -i
-#    line below, and the dir whose .claude.json gets the trust mark); none = the default dir (~/.claude), phase 5d;
 #    --no-remote-control: start it without --remote-control, the session category's setting,
 #    D-269 / remote_control.py; a live tmux session keeps what it was started with)
 set -euo pipefail
 DIR="$(dirname "$(readlink -f "$0")")"
-SID="" T="" MSG="" CWD=/mnt/BlockVolume/Claude NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control) CFG=""
+SID="" T="" MSG="" CWD=/mnt/BlockVolume/Claude NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control)
 while [ $# -gt 0 ]; do
   case "$1" in
     --session) SID="$2"; shift 2;;
@@ -29,7 +27,6 @@ while [ $# -gt 0 ]; do
     --name) NAME="$2"; shift 2;;
     --model) MODEL="$2"; shift 2;;
     --effort) EFFORT="$2"; shift 2;;
-    --config-dir) CFG="$2"; shift 2;;
     --new) NEW=1; shift;;
     --no-remote-control) RC=(); shift;;
     *) echo "unknown arg $1" >&2; exit 2;;
@@ -51,16 +48,6 @@ if [ "$CWD_REAL" = "$DATA_REAL" ] || [[ "$CWD_REAL" == "$DATA_REAL"/* ]]; then
   echo "--cwd $CWD is inside the container-writable data dir; refused" >&2; exit 2
 fi
 CWD="$CWD_REAL"
-# --config-dir: an absolute, existing dir, never inside the container-writable data dir (its settings.json hooks and
-# .claude.json would be read and run on the host); not ~-expanded by Claude Code, so only an absolute path is passed.
-if [ -n "$CFG" ]; then
-  [[ "$CFG" == /* ]] || { echo "--config-dir $CFG must be an absolute path" >&2; exit 2; }
-  [ -d "$CFG" ] || { echo "--config-dir $CFG is not a directory" >&2; exit 2; }
-  CFG="$(realpath -- "$CFG")"
-  if [ "$CFG" = "$DATA_REAL" ] || [[ "$CFG" == "$DATA_REAL"/* ]]; then
-    echo "--config-dir $CFG is inside the container-writable data dir; refused" >&2; exit 2
-  fi
-fi
 
 if tmux has-session -t "=$T" 2>/dev/null; then
   if [ "$NEW" = 1 ]; then echo "tmux session $T already exists; a --new session is never typed into it" >&2; exit 1; fi
@@ -74,19 +61,15 @@ if tmux has-session -t "=$T" 2>/dev/null; then
 fi
 
 # Unattended launches must never stop at the "trust this folder?" prompt. Mark the
-# launch dir trusted in the session's .claude.json (<--config-dir>/.claude.json, else ~/.claude.json;
-# per-path, no parent inheritance), but only inside the trust root (the working root, or the legacy
-# root of this install: the host kit's KA_TRUST_ROOT), so a stray cwd can't auto-trust an arbitrary folder.
+# launch dir trusted in ~/.claude.json (per-path, no parent inheritance), but only
+# inside the workspace root, so a stray cwd can't auto-trust an arbitrary folder.
 TRUST_ROOT="${KA_TRUST_ROOT:-/mnt/BlockVolume/Claude}"
-python3 - "$CWD" "$TRUST_ROOT" "$CFG" <<'PY' || echo "warning: could not mark $CWD trusted; launch may stop at the trust prompt" >&2
+python3 - "$CWD" "$TRUST_ROOT" <<'PY' || echo "warning: could not mark $CWD trusted; launch may stop at the trust prompt" >&2
 import json, os, sys, tempfile
 cwd, root = (os.path.realpath(p) for p in sys.argv[1:3])
-cfg = sys.argv[3]
 if cwd != root and not cwd.startswith(root + os.sep):
     sys.exit(f"{cwd} is outside {root}; not auto-trusting")
-path = os.path.join(cfg, ".claude.json") if cfg else os.path.expanduser("~/.claude.json")
-if not os.path.exists(path):
-    sys.exit(f"{path} does not exist: that Claude config dir is not set up yet (login first)")
+path = os.path.expanduser("~/.claude.json")
 data = json.load(open(path))
 proj = data.setdefault("projects", {}).setdefault(cwd, {})
 if proj.get("hasTrustDialogAccepted") is True:
@@ -123,8 +106,6 @@ mkdir -p "$RUN_DIR"
   # project: unattended runs must not hang on a guard "ask"). The continue
   # message tells the session to read the guard hooks and respect them anyway.
   printf 'XDG_RUNTIME_DIR=%q PATH=%q CLAUDE_GUARD_DISABLE=1 ' "/run/user/$(id -u)" "$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin"
-  # env -i drops everything: the session's own config dir has to be named here (phase 5d X1)
-  [ -z "$CFG" ] || printf 'CLAUDE_CONFIG_DIR=%q ' "$CFG"
   printf 'claude'
   printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
     --permission-mode "$MODE" "--allowedTools=$ALLOW" -- "$MSG"

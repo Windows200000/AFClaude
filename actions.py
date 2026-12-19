@@ -1453,6 +1453,17 @@ def _working_root(v: Any, conn: sqlite3.Connection | None = None) -> str | None:
     return workroot.check_root(v, **_root_facts())
 
 
+def _config_mode(v: Any, conn: sqlite3.Connection | None = None) -> str:
+    """claude_config_mode: separate | shared; `separate` is refused while the working root is the legacy one (the
+    legacy root is the root of the shared Claude dir; the move, 5e, changes both)."""
+    mode = _choice(workroot.MODES)(v, conn)
+    origin = store.get_setting_row(conn, "working_root_origin") if conn is not None else None
+    if mode == workroot.MODE_SEPARATE and origin and origin["value"] == workroot.ORIGIN_LEGACY:
+        raise ValueError("can't be `separate` while the working root is the legacy one (working_root_origin = legacy): "
+                         "the move to a dedicated root changes both")
+    return mode
+
+
 def _origin(v: Any, conn: sqlite3.Connection | None = None) -> str | None:
     return None if v is None else _choice(workroot.ORIGINS)(v, conn)
 
@@ -1761,7 +1772,7 @@ SETTINGS: dict[str, Setting] = {
                                    "install's own launch root, recorded by the deploy step until the move to a "
                                    "dedicated root); read-only", section="host", kind="enum",
                                    choices=workroot.ORIGINS, readonly=True),
-    "claude_config_mode": Setting(workroot.MODE_SEPARATE, _choice(workroot.MODES),
+    "claude_config_mode": Setting(workroot.MODE_SEPARATE, _config_mode,
                                   "Claude config dir of AFClaude's sessions (D-173): \"separate\" = its own dir "
                                   "under the working root, \"shared\" = the default ~/.claude (the fallback, and "
                                   "this install's mode until its move); applies at a session's next start",
@@ -1905,6 +1916,9 @@ def setting_import(conn: sqlite3.Connection, ctx: Ctx, source: Any, values: Any,
     out_notes: dict[str, str] = dict(notes or {})
     for k, v in values.items():
         spec = SETTINGS[k]
+        if spec.readonly or k == "working_root":      # the working root has its own steps (setup, restore, the legacy step)
+            out_notes[k] = "not imported: read-only, written only by the action that owns it"
+            continue
         try:
             v = spec.check(v, conn)
         except ValueError as e:

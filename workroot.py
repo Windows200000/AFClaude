@@ -34,6 +34,10 @@ ORIGINS = (ORIGIN_SETUP, ORIGIN_RESTORE, ORIGIN_LEGACY)
 DEFAULT_DIR = "default"                  # driven_sessions.config_dir of a launch in ~/.claude (the kit's id for it)
 CONFIG_SUBDIR = ".claude-afclaude"       # AFClaude's own config dir, <working root>/.claude-afclaude (plan §0)
 STALL_KIND = "stall"                     # the owner's approved stalled sessions: F2, resumed in the default dir
+# Separate mode needs the host kit to pass --config-dir (kit version 9, docs/phase5d_x2_kit_config_dir.patch, X2) and X0's
+# findings on where Claude keeps .claude.json under CLAUDE_CONFIG_DIR: until X2 flips this, no launch may use a config dir
+# other than the default one (the installed kit 8 cannot pass it and would start the session in the wrong dir).
+SEPARATE_ENABLED = False
 HOME_PATTERNS = (re.compile(r"^/home/[^/]+$"), re.compile(r"^/Users/[^/]+$"), re.compile(r"^/root$"))
 BAD_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -133,6 +137,9 @@ def launch_plan(values: Mapping[str, Any], kind: Optional[str], cwd: Optional[st
     else:
         config_dir = afclaude_config_dir(root)
     if config_dir != DEFAULT_DIR:
+        if not SEPARATE_ENABLED:
+            raise WorkingRootError(f"a separate Claude config dir ({config_dir!r}) is not usable yet: the host kit "
+                                   "cannot pass --config-dir before phase 5d X2 (claude_config_mode = shared)")
         if not os.path.isabs(config_dir) or os.path.normpath(config_dir) != config_dir:
             raise WorkingRootError(f"the config dir must be an absolute, normalised path (CLAUDE_CONFIG_DIR is "
                                    f"not ~-expanded), got {config_dir!r}")
