@@ -40,14 +40,16 @@ whitelist. So every host call is mapped onto one of those shapes here:
                                            switch's mirror, txsource.py; kit version 6)
   subagent-meta ID PATH                   (one subagent's agent-<id>.meta.json, parsed, <= 64 KB; usage_report's
                                            labels in bridge mode; kit version 8)
-  claude-export list|tar|version ...      (phase 5d X4, kit version 10 (docs/phase5d_x4_kit_claude_export.patch): the file listing and
-                                           the tar stream of a config dir, a root or one .claude.json that export.py reads)
-  claude-purge-dry-run ID PATH            (the same kit: `claude purge --dry-run` of one project path in a config dir, read-only)
   claude auth status | claude doctor | tmux-check | df | clock       (the host checks; kit version 2)
 
 Anything else raises ValueError instead of being sent: it would be denied anyway.
 Settings (env, set by docker/compose.yml): AFCLAUDE_BRIDGE_HOST, AFCLAUDE_BRIDGE_USER,
 AFCLAUDE_BRIDGE_KEY, AFCLAUDE_BRIDGE_KNOWN_HOSTS.
+
+The export's kit commands (phase 5d X4, kit version 10: docs/phase5d_x4_kit_claude_export.patch; export.py reads the Claude
+files with them):
+  claude-export list|tar SCOPE ID ... | version   (SCOPE config|json: ID a config id; root: ID the index of host.json's roots)
+  claude-purge-dry-run ID PATH            (`claude purge --dry-run` of one project path in a config dir, read-only)
 
 The code runs from /app in the image, so a path the HOST must understand (the project of "this
 checkout", the cwd of a launch, a path in a message to a session) is never the code's own directory:
