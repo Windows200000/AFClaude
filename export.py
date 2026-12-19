@@ -69,18 +69,22 @@ SHARED_CONFIG_FILES = ("settings.json", "CLAUDE.md")          # + hooks/ : what 
 SHARED_ROOT_PREFIXES = ("CLAUDE.md", ".claude")                # the root's CLAUDE.md and its .claude/settings.json + hooks/
 SHARED_ROOT_FILES = ("CLAUDE.md", ".claude/settings.json")
 SHARED_HOOK_DIRS = ("hooks", ".claude/hooks")
-AFCLAUDE_KINDS = ("task-manager", "review", "request")        # driven_sessions kinds that are AFClaude's own sessions
+AFCLAUDE_KINDS = ("task-manager", "review", "request", "own")   # driven_sessions kinds that are AFClaude's own sessions
+LEGACY_KINDS = ("keepalive", "task")                          # kinds of rows from before phase 3b: listed as skipped, not carried
 OWNER_KIND = "stall"                                          # the owner's stalled sessions AFClaude resumed: not AFClaude's
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 SCOPE_KINDS = ("config", "root", "json")
 LIVE_NOTE = ("copied as they were while the session ran: the last line of such a transcript may be mid-turn "
              "(a move exports after the save prompt and the pause, design §11.4, and has none)")
-FETCH_TRIES = 3             # a file that changes under the read fails the kit's call (it re-reads once itself): the whole call is repeated
 FETCH_TIMEOUT = 3600        # seconds one tar stream may take
 CALL_TIMEOUT = 120          # seconds a listing / purge call may take
 SPACE_FACTOR = 2.2          # the staged copy + the bundle (gzip-compressed, but the transcripts are mostly incompressible json)
 CHUNK = 1024 * 1024
 PURGE_ITEM = re.compile(r"^  ([a-z]+):\s+(\S.*)$")
+MEMORY_DIR = "memory/"
+HISTORY = "history.jsonl"
+NAME_MAX = 200              # Claude Code cuts a longer encoded project dir name at 200 characters and adds `-<hash>` (the hash is not reproduced:
+                            # a dir is matched by that prefix; not verified against a real long path, a mismatch stops the export, never passes it)
 PURGE_COUNT = re.compile(r"^Dry run: ([0-9]+) item\(s\) would be deleted\.$")
 PURGE_NONE = re.compile(r"^No Claude Code project data found for ")
 KIT_COMMANDS = ("claude-export", "claude-purge-dry-run")
@@ -124,6 +128,9 @@ EXCLUDES: tuple[Exclude, ...] = (
     Exclude("policy-limits*", "top", "cache: the organisation's policy limits, fetched again at start"),
     Exclude("stats-cache.json", "top", "cache: usage statistics cache"),
     Exclude("daemon.log", "top", "log: the daemon's log"),
+    Exclude("daemon", "top", "runtime: the background daemon's state and control key, bound to the old host"),
+    Exclude("bridge-spawn", "top", "runtime: Remote Control spawn state of the old host"),
+    Exclude("jobs", "top", "runtime: state of background jobs of running sessions"),
     Exclude("*.lock", "any", "runtime: lock files"),
 )
 FOREIGN_REASON = "not AFClaude's: a session of another user of the shared config dir (shared mode)"
@@ -234,13 +241,9 @@ class BridgeKit:
         return parse_listing(out.decode("utf-8", "replace"))
 
     def fetch(self, scope: Scope, paths: Sequence[str], dest: str) -> dict[str, Fetched]:
-        for attempt in range(FETCH_TRIES):
-            try:
-                return self._fetch_once(scope, paths, dest)
-            except ChangedUnderRead:
-                if attempt == FETCH_TRIES - 1:
-                    raise
-        raise AssertionError("unreachable")
+        """One tar stream. The kit re-reads a file that changed meanwhile once itself, then stops with its reason: no
+        second attempt here (D-235)."""
+        return self._fetch_once(scope, paths, dest)
 
     def _fetch_once(self, scope: Scope, paths: Sequence[str], dest: str) -> dict[str, Fetched]:
         proc = self._call(["claude-export", "tar", scope.kind, scope.ident])
@@ -251,6 +254,24 @@ class BridgeKit:
             proc.stdin.write(json.dumps(list(paths)).encode())
             proc.stdin.close()
             got = read_tar(proc.stdout, set(paths), dest)
+        except ExportError as tar_error:
+            # the kit may have stopped on its own reason (a denial ends the stream at a member boundary): that reason first
+            if proc.stdout is not None:
+                proc.stdout.close()
+            err = proc.stderr.read() if proc.stderr else b""
+            rc = proc.wait()
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+            if rc != 0 and b"denied" in err:
+                try:
+                    self._rc(rc, err, f"claude-export tar {scope.kind}")
+                except ExportError as e:
+                    if "changed during the read" in str(e):
+                        shutil.rmtree(dest, ignore_errors=True)
+                        raise ChangedUnderRead(str(e)) from e
+                    raise
+            raise tar_error
         except BaseException:
             proc.kill()
             proc.wait()
@@ -379,6 +400,12 @@ def gather_facts(conn: sqlite3.Connection) -> Facts:
                                        "the owner's own stalled session AFClaude resumed: not AFClaude's")
         elif r["kind"] in AFCLAUDE_KINDS:
             sessions[sid] = SessionRef(sid, r["kind"], r.get("cwd"), "driven")
+        elif r["kind"] in LEGACY_KINDS:
+            sessions[sid] = SessionRef(sid, r["kind"], r.get("cwd"), "driven", False,
+                                       f"a row of the legacy kind {r['kind']!r} (before phase 3b): not carried")
+        else:
+            raise ExportError(f"driven_sessions row {sid} has the kind {r['kind']!r}, which this export does not know "
+                              "(AFClaude's: " + ", ".join(AFCLAUDE_KINDS) + f"; the owner's: {OWNER_KIND}): extend export.py")
     projects = store.list_projects(conn)
     for p in store.manager_sessions(conn):
         sid = str(p["session"])
@@ -394,6 +421,13 @@ def gather_facts(conn: sqlite3.Connection) -> Facts:
 def encode_cwd(path: str) -> str:
     """How Claude Code names a project's directory under projects/ (every character but letters and digits becomes `-`)."""
     return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def dir_matches(name: str, path: str) -> bool:
+    """Is `name` (a dir under projects/) the project dir of `path`? Exactly its encoding, or (a long path) the encoding
+    cut at NAME_MAX followed by `-<hash>`."""
+    enc = encode_cwd(path)
+    return name == enc or (len(enc) > NAME_MAX and name.startswith(enc[:NAME_MAX] + "-"))
 
 
 def resolve_scopes(kit: Kit, facts: Facts) -> tuple[Scope, Scope, Scope, str]:
@@ -421,7 +455,7 @@ class Item:
     member: str                 # claude/config/<rel> | claude/root/<rel>
     scope: Scope
     path: str                   # relative to the scope's base
-    transform: bool = False     # .claude.json: rewritten (subset / account block)
+    transform: str = ""         # "claude_json": rewritten (subset / account block); "history": filtered to AFClaude's projects
 
 
 @dataclass
@@ -433,12 +467,17 @@ class Selection:
     foreign: dict[str, list[str]] = field(default_factory=dict)      # project dir -> foreign session ids (never copied)
     sessions: list[SessionRef] = field(default_factory=list)
     project_dirs: list[str] = field(default_factory=list)
+    memory_dirs: list[str] = field(default_factory=list)             # project dirs whose memory/ is AFClaude's (copied)
+    owner_memory: list[str] = field(default_factory=list)            # project dirs whose memory/ is the owner's (never copied)
+    af_paths: list[str] = field(default_factory=list)                # AFClaude's project paths: registered projects + included sessions' cwds (no root)
+    json_paths: list[str] = field(default_factory=list)              # af_paths + the cwds of included sessions (the root too: its trust entry)
     claimed: set[str] = field(default_factory=set)                   # config-relative files the selection (or a rule) accounts for
 
     def digest(self) -> str:
         body = {"mode": self.mode, "credentials": self.credentials, "items": sorted(i.member for i in self.items),
                 "sessions": [(s.session_id, s.included, s.project_dir) for s in self.sessions],
-                "project_dirs": self.project_dirs, "foreign": self.foreign}
+                "project_dirs": self.project_dirs, "foreign": self.foreign, "memory": self.memory_dirs,
+                "owner_memory": self.owner_memory}
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
 
     def listing_text(self) -> str:
@@ -449,7 +488,10 @@ class Selection:
             where = s.project_dir or "no transcript found on the host: nothing to copy"
             out.append(f"  {'copy' if s.included else 'SKIP'} {s.session_id} ({s.kind}, from {s.source}) {where}"
                        + ("" if s.included else f" -- {s.why}"))
-        out.append(f"Project dirs (their memory/ is copied): {', '.join(self.project_dirs) or 'none'}")
+        out.append(f"Project dirs touched: {', '.join(self.project_dirs) or 'none'}")
+        out.append(f"  memory/ copied (AFClaude's projects): {', '.join(self.memory_dirs) or 'none'}")
+        for d in self.owner_memory:
+            out.append(f"  memory/ NOT copied in {d}: not an AFClaude project (the owner's)")
         for d, sids in sorted(self.foreign.items()):
             out.append(f"  not copied: {len(sids)} other session(s) in {d} (not AFClaude's)")
         extras = sorted(i.member for i in self.items if "/projects/" not in i.member and "/file-history/" not in i.member
@@ -493,7 +535,7 @@ def select_separate(config: Listing, root: Listing, credentials: bool, config_id
             raise _refuse_link("config", e)
         sel.items.append(Item(f"claude/config/{e.path}", cscope, e.path))
         sel.claimed.add(e.path)
-    sel.items.append(Item(f"claude/config/{CLAUDE_JSON}", Scope("json", config_id), CLAUDE_JSON, True))
+    sel.items.append(Item(f"claude/config/{CLAUDE_JSON}", Scope("json", config_id), CLAUDE_JSON, "claude_json"))
     for e in root.entries:
         if e.path == "CLAUDE.md":
             if e.kind != "f":
@@ -520,6 +562,14 @@ def session_of(rel: str) -> Optional[str]:
     return None
 
 
+def ours_paths(facts: Facts, sessions: Sequence[SessionRef]) -> list[str]:
+    """AFClaude's project paths: the registered projects and the cwds of the included sessions. NOT the working root
+    itself (its own project data, memory/ included, is the owner's: AFClaude sessions that run in it share the dir with
+    the owner's), and not the cwd of a skipped session."""
+    paths = {*facts.project_paths, *(s.cwd for s in sessions if s.included and s.cwd)}
+    return sorted(p for p in paths if p != facts.root)
+
+
 def select_shared(config: Listing, root: Listing, facts: Facts, credentials: bool, config_id: str,
                   root_id: str, claude_json: dict[str, Any]) -> Selection:
     """Per AFClaude session and project dir out of the shared default dir (design §11.2/§11.5)."""
@@ -527,38 +577,47 @@ def select_shared(config: Listing, root: Listing, facts: Facts, credentials: boo
     cscope, rscope = Scope("config", config_id), Scope("root", root_id)
     for e in config.entries:
         if e.kind in ("l", "o") and exclusion(e.path) is None and (session_of(e.path) is not None
-                                                                   or e.path.startswith(("projects/", "file-history/"))):
+                                                                   or e.path.startswith(("projects/", "file-history/", "tasks/"))):
             raise _refuse_link("config", e)
     files = {e.path: e for e in config.entries if e.kind == "f"}
+    present = sorted({rel.split("/")[1] for rel in files if rel.startswith("projects/") and rel.count("/") >= 2})
     by_sid: dict[str, str] = {}                      # session id -> its project dir
     for rel in files:
         m = _PROJECT_FILE.match(rel)
         if m and rel.endswith(".jsonl") and m.group(2) == m.group(2).split("/")[0] \
                 and SESSION_ID.match(m.group(2)[:-6]):
             by_sid[m.group(2)[:-6]] = m.group(1)
-    paths = [facts.root, *facts.project_paths, *(s.cwd for s in sel.sessions if s.cwd)]
-    dirs: list[str] = []
+    sel.af_paths = ours_paths(facts, sel.sessions)
+    sel.json_paths = sorted({*sel.af_paths, *(s.cwd for s in sel.sessions if s.included and s.cwd)})
+    memory_dirs = sorted({d for p in sel.af_paths for d in present if dir_matches(d, p)})
+    dirs = set(memory_dirs)
     for s in sel.sessions:
         s.project_dir = by_sid.get(s.session_id)
-        if s.included and s.project_dir and s.project_dir not in dirs:
-            dirs.append(s.project_dir)
-    for p in paths:
-        enc = encode_cwd(p)
-        if any(r.startswith(f"projects/{enc}/") for r in files) and enc not in dirs:
-            dirs.append(enc)
-    sel.project_dirs = sorted(dirs)
+        if s.included and s.project_dir:
+            dirs.add(s.project_dir)
+    sel.project_dirs, sel.memory_dirs = sorted(dirs), memory_dirs
     chosen = {s.session_id for s in sel.sessions if s.included}
     for rel in sorted(files):
         m = _PROJECT_FILE.match(rel)
         sid = session_of(rel)
         in_dir = m is not None and m.group(1) in dirs
-        own = sid in chosen and (rel.startswith("file-history/") or in_dir)
-        if own or (in_dir and m is not None and m.group(2).startswith("memory/")):
+        own = sid in chosen and (rel.startswith(("file-history/", "tasks/")) or in_dir)
+        if own:
             why = exclusion(rel)
             if why is None:
                 sel.items.append(Item(f"claude/config/{rel}", cscope, rel))
             else:
                 _top_excluded(sel, rel, why)
+            sel.claimed.add(rel)
+        elif in_dir and m is not None and m.group(2).startswith(MEMORY_DIR):
+            if m.group(1) in memory_dirs:
+                why = exclusion(rel)
+                if why is None:
+                    sel.items.append(Item(f"claude/config/{rel}", cscope, rel))
+                else:
+                    _top_excluded(sel, rel, why)
+            elif m.group(1) not in sel.owner_memory:         # a dir AFClaude's sessions use but that is not an AFClaude project
+                sel.owner_memory.append(m.group(1))
             sel.claimed.add(rel)
         elif in_dir and m is not None and sid is not None:       # another session of the shared dir (FOREIGN_REASON)
             sel.foreign.setdefault(m.group(1), [])
@@ -572,11 +631,14 @@ def select_shared(config: Listing, root: Listing, facts: Facts, credentials: boo
         elif rel in files:
             sel.excluded.append({"path": rel, "reason": UNTICKED_REASON, "files": 1})
             sel.claimed.add(rel)
+    if HISTORY in files:      # the prompt history: only the lines typed in AFClaude's projects (the owner's others stay out)
+        sel.items.append(Item(f"claude/config/{HISTORY}", cscope, HISTORY, "history"))
+        sel.claimed.add(HISTORY)
     for rel in sorted(files):
         if rel.startswith(("hooks/",)) and exclusion(rel) is None:
             sel.items.append(Item(f"claude/config/{rel}", cscope, rel))
             sel.claimed.add(rel)
-    sel.items.append(Item(f"claude/config/{CLAUDE_JSON}", Scope("json", config_id), CLAUDE_JSON, True))
+    sel.items.append(Item(f"claude/config/{CLAUDE_JSON}", Scope("json", config_id), CLAUDE_JSON, "claude_json"))
     rfiles = {e.path: e for e in root.entries if e.kind == "f"}
     for rel in sorted(rfiles):
         if rel in SHARED_ROOT_FILES or rel.startswith(".claude/hooks/"):
@@ -588,8 +650,8 @@ def select_shared(config: Listing, root: Listing, facts: Facts, credentials: boo
 
 def transform_claude_json(data: dict[str, Any], mode: str, credentials: bool, afclaude_paths: Sequence[str]) -> dict[str, Any]:
     """The exported .claude.json. Separate mode: the whole file, minus the account block when credentials are unticked.
-    Shared mode: only mcpServers.afclaude, the project entries of AFClaude's paths (the working root, its subdirs, the
-    registered projects, the sessions' cwds), the onboarding flags and, with credentials, the account block."""
+    Shared mode: only mcpServers.afclaude, the project entries whose key is exactly one of AFClaude's paths (the registered
+    projects, the included sessions' cwds), the onboarding flags and, with credentials, the account block."""
     if mode == workroot.MODE_SEPARATE:
         return {k: v for k, v in data.items() if credentials or k not in ACCOUNT_KEYS}
     out: dict[str, Any] = {k: data[k] for k in KEEP_ONBOARDING if k in data}
@@ -598,13 +660,31 @@ def transform_claude_json(data: dict[str, Any], mode: str, credentials: bool, af
         out["mcpServers"] = {"afclaude": servers["afclaude"]}
     projects = data.get("projects")
     if isinstance(projects, dict):
-        keep = {p: v for p, v in projects.items()
-                if any(p == a or p.startswith(a.rstrip("/") + "/") for a in afclaude_paths)}
+        keep = {p: v for p, v in projects.items() if p in set(afclaude_paths)}      # exact keys: a prefix would take the owner's projects
         if keep:
             out["projects"] = keep
     if credentials:
         out.update({k: data[k] for k in ACCOUNT_KEYS if k in data})
     return out
+
+
+def filter_history(data: bytes, paths: Sequence[str]) -> bytes:
+    """history.jsonl in shared mode: only the lines typed in one of AFClaude's projects (`project` is exactly one of the
+    paths). A line that is not a JSON object stops the export: it can't be attributed (D-235)."""
+    keep = set(paths)
+    out: list[bytes] = []
+    for n, line in enumerate(data.split(b"\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line.decode())
+        except ValueError:
+            raise ExportError(f"{HISTORY} line {n} is not JSON: it can't be attributed to a project") from None
+        if not isinstance(obj, dict):
+            raise ExportError(f"{HISTORY} line {n} is not a JSON object")
+        if obj.get("project") in keep:
+            out.append(line)
+    return b"".join(x + b"\n" for x in out)
 
 
 def check_claude_json(data: bytes, credentials: bool) -> None:
@@ -648,18 +728,22 @@ def parse_purge(text: str) -> list[PurgeItem]:
         raise ExportError(f"`claude purge --dry-run` answered something this code does not read (count {count}, "
                           f"{len(items)} items): {text[:200]!r}")
     for it in items:
-        if it.kind not in ("dir", "file", "config"):
+        if it.kind not in ("dir", "file", "config", "filter"):
             raise ExportError(f"`claude purge --dry-run` lists an item of a kind this code does not know ({it.kind}: "
                               f"{it.target[:120]}): extend export.py")
     return items
 
 
-def cross_check(sel: Selection, config: Listing, items: Sequence[PurgeItem], bases: Sequence[str]) -> list[str]:
+def cross_check(sel: Selection, config: Listing, items: Sequence[PurgeItem], bases: Sequence[str],
+                expect_dir: Optional[str] = None) -> list[str]:
     """What the purge plan lists that the export neither carries nor deliberately leaves out. -> the problems, each
-    naming the item. `bases`: the host paths the config dir may be spelled as."""
+    naming the item. `bases`: the host paths the config dir may be spelled as. `expect_dir`: the project dir the plan
+    must list (a plan that names none was asked about a path in another form than Claude Code recorded: that would pass
+    the check trivially, so it is a problem)."""
     problems: list[str] = []
     selected = {i.path for i in sel.items if i.scope.kind == "config"}
     chosen = {s.session_id for s in sel.sessions if s.included}
+    listed_dirs: set[str] = set()
     for it in items:
         if it.kind == "config":
             continue            # the project's entry in .claude.json: the file is exported (rewritten as the mode says)
@@ -671,6 +755,11 @@ def cross_check(sel: Selection, config: Listing, items: Sequence[PurgeItem], bas
         if rel is None:
             problems.append(f"{it.target}: outside the config dir (purge would delete it, the export does not carry it)")
             continue
+        if it.kind == "filter":     # history.jsonl: the project's prompt lines (carried whole, or filtered, as the mode says)
+            if rel not in selected and exclusion(rel) is None:
+                problems.append(f"{rel}: `claude purge --dry-run` filters it, the export neither carries nor excludes it")
+            continue
+        listed_dirs.add(rel)
         under = [e for e in config.entries if e.kind != "d" and (e.path == rel or e.path.startswith(rel + "/"))] if rel else []
         for e in under:
             if e.path in selected or e.path in sel.claimed or exclusion(e.path) is not None:
@@ -679,26 +768,28 @@ def cross_check(sel: Selection, config: Listing, items: Sequence[PurgeItem], bas
             if sel.mode == workroot.MODE_SHARED and sid is not None and sid not in chosen:
                 continue            # another user's session of the shared dir: deliberately not exported (FOREIGN_REASON)
             problems.append(f"{e.path}: listed by `claude purge --dry-run` but neither in the export nor on the exclude list")
+    if expect_dir is not None and f"projects/{expect_dir}" not in listed_dirs:
+        problems.append(f"projects/{expect_dir}: `claude purge --dry-run` did not list it (the path was not in the form Claude "
+                        "Code recorded for it), the cross-check can't vouch for the dir")
     return problems
 
 
-def purge_paths(sel: Selection, facts: Facts, config: Listing, claude_json: dict[str, Any]) -> list[str]:
-    """The project paths to ask `claude purge --dry-run` about: one per project dir the selection touches (separate mode:
-    every project dir of the config dir). A dir whose path can't be found stops the export (the check can't run)."""
-    known = {encode_cwd(p): p for p in [facts.root, *facts.project_paths, *(s.cwd for s in sel.sessions if s.cwd),
-                                        *(claude_json.get("projects") or {})]}
+def purge_paths(sel: Selection, facts: Facts, config: Listing, claude_json: dict[str, Any]) -> list[tuple[str, str]]:
+    """[(project path, its dir)] to ask `claude purge --dry-run` about: one per project dir the selection touches (separate
+    mode: every project dir of the config dir). A dir whose path can't be found stops the export (the check can't run)."""
+    known = [facts.root, *facts.project_paths, *(s.cwd for s in sel.sessions if s.cwd), *(claude_json.get("projects") or {})]
     if sel.mode == workroot.MODE_SEPARATE:
-        dirs = sorted({e.path.split("/")[1] for e in config.entries if e.path.startswith("projects/") and e.path.count("/") >= 1
-                       and e.path != "projects"})
+        dirs = sorted({e.path.split("/")[1] for e in config.entries if e.path.startswith("projects/") and e.path != "projects"})
     else:
         dirs = list(sel.project_dirs)
-    out: list[str] = []
+    out: list[tuple[str, str]] = []
     for d in dirs:
-        if d not in known:
+        path = next((p for p in known if dir_matches(d, p)), None)
+        if path is None:
             raise ExportError(f"projects/{d}: no project path is known for this dir (not a driven session's cwd, a "
                               "registered project, the working root or a .claude.json project): the purge cross-check "
                               "can't run for it, the export stops")
-        out.append(known[d])
+        out.append((path, d))
     return out
 
 
@@ -726,7 +817,9 @@ def check_section(c: Any, files: dict[str, Any]) -> None:
     if not isinstance(c["selection"], dict) or not isinstance(c["live_transcripts"], dict):
         raise ExportError("selection and live_transcripts must be objects")
     members = {n for n in files if n.startswith("claude/")}
-    listed = {f.get("member") for f in c["files"]}
+    if not all(isinstance(f.get("member"), str) for f in c["files"]):
+        raise ExportError("every files entry must name its member")
+    listed = {f["member"] for f in c["files"]}
     if listed != members or len(listed) != len(c["files"]):
         raise ExportError("files must list every claude/ member of the bundle exactly once")
     for f in c["files"]:
@@ -795,8 +888,8 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
     # the cross-check (separate: every project dir; shared: the selection's)
     problems: list[str] = []
     bases = [b for b in (config.base, facts.config_dir if facts.config_dir != workroot.DEFAULT_DIR else "") if b]
-    for path in purge_paths(sel, facts, config, claude_json):
-        problems += cross_check(sel, config, parse_purge(kit.purge_plan(cid, path)), bases)
+    for path, pdir in purge_paths(sel, facts, config, claude_json):
+        problems += cross_check(sel, config, parse_purge(kit.purge_plan(cid, path)), bases, pdir)
     if problems:
         raise ExportError("the export does not carry everything `claude purge --dry-run` would delete (the export "
                           f"is extended, nothing is moved by hand): {'; '.join(sorted(set(problems))[:5])}"
@@ -813,8 +906,15 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
         if paths:
             for p, f in kit.fetch(scope, paths, os.path.join(stage, scope.kind)).items():
                 fetched[f"{'config' if scope.kind == 'config' else 'root'}/{p}"] = f
-    afpaths = [facts.root, *facts.project_paths, *(s.cwd for s in sel.sessions if s.cwd)]
-    newjson = transform_claude_json(claude_json, facts.mode, credentials, afpaths)
+    for it in sel.items:
+        if it.transform == "history":
+            f = fetched[it.member[len("claude/"):]]
+            with open(f.local, "rb") as fh:
+                body_h = filter_history(fh.read(), sel.af_paths)
+            with open(f.local, "wb") as fh:
+                fh.write(body_h)
+            fetched[it.member[len("claude/"):]] = Fetched(f.local, hashlib.sha256(body_h).hexdigest(), len(body_h), f.mtime)
+    newjson = transform_claude_json(claude_json, facts.mode, credentials, sel.json_paths)
     jlocal = os.path.join(stage, "claude.json.out")
     body = json.dumps(newjson, indent=2, sort_keys=True).encode()
     with os.fdopen(os.open(jlocal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:
@@ -828,7 +928,7 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
         files[it.member] = {"sha256": f.sha256, "size": f.size, "mtime": f.mtime}
         paths_out[it.member] = f.local
         rows.append({"member": it.member, "scope": it.scope.kind if it.scope.kind != "json" else "config", "path": it.path,
-                     "sha256": f.sha256, "size": f.size, "mtime": f.mtime, "rewritten": it.transform})
+                     "sha256": f.sha256, "size": f.size, "mtime": f.mtime, "rewritten": bool(it.transform)})
     chosen = [s for s in sel.sessions if s.included]
     liv = sorted(facts.live & {s for s in (session_of(i.path) for i in sel.items) if s})
     vwords = kit.claude_version().split()
@@ -865,7 +965,8 @@ def guide(manifest: dict[str, Any]) -> str:
     n_files = len(c["files"])
     total = sum(f["size"] for f in c["files"])
     creds = ("The bundle **contains the Claude login** (D-174): whoever has the bundle can use the Claude account. The old "
-             "host must stop using it (it is fenced by a move), and the bundle must be kept as private as the account."
+             "host must stop using it (it is fenced by a move). The bundle is **not password-protected yet** (D-381: the move "
+             "file's password comes before the move): keep it on the host it was made on, and as private as the account."
              if c["credentials"] else
              "The bundle holds **no credentials** (they were unticked): sign Claude in for the new config dir at step 6.")
     live = c["live_transcripts"]["sessions"]
@@ -894,14 +995,15 @@ def guide(manifest: dict[str, Any]) -> str:
               "2. **Deploy the containers** with the same `AFCLAUDE_PUBLIC_URL` (passkeys are bound to the domain; a new domain "
               "means registering passkeys again and updating the OIDC redirect URI) and `AFCLAUDE_DATA` pointing at a new, "
               "empty data directory.",
-              "3. **Restore the database**: `afclaude` setup with \"restore from a backup or export\" (or by hand before the "
-              "first start of the services: `python3 backup.py verify BUNDLE`, then `python3 backup.py restore BUNDLE --into "
-              "DATA_DIR`). `verify` checks every file of this bundle against the manifest, the Claude data included.",
+              "3. **Check the bundle** with `python3 backup.py verify BUNDLE` (every file against the manifest, the Claude data "
+              "included). Restoring an export bundle (`backup.py restore`, the setup's \"restore from a backup or export\") is "
+              "**not built yet** (phase 5d X5): it refuses until then.",
               "4. **Choose the working root** (no default). Transcripts are keyed by the encoded working directory: the same path "
               f"as before (`{c['old_root']}`) needs no path map; a new one needs the old-prefix to new-root map of the restore.",
-              "5. **Write the Claude part** to the host: the members `claude/config/...` go into the new config dir, "
-              "`claude/root/...` into the working root, through the host kit's whitelisted restore (the restore step of this "
-              "install; the files are listed with sha256 in the manifest).",
+              "5. **Write the Claude part** to the host (**not built yet**, phase 5d X5): the members `claude/config/...` go into "
+              "the new config dir, `claude/root/...` into the working root, through the host kit's whitelisted restore; the "
+              "files are listed with sha256 in the manifest. `plugins/` and `skills/` that `settings.json` enables are not in "
+              "the bundle: install them again.",
               ("6. **Credentials** are in the bundle: nothing to do, check with `claude auth status` for the new config dir."
                if c["credentials"] else
                "6. **Sign Claude in** for the new config dir (`claude auth login` with `CLAUDE_CONFIG_DIR` set to it): the "
@@ -980,7 +1082,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ap.add_argument("--shared-selection", action="store_true",
                         help="shared mode: print the session and project list for the owner to confirm; exports after a yes at the "
                              "prompt, or with --accept DIGEST")
-        ap.add_argument("--accept", metavar="DIGEST", help="with --shared-selection: the digest of the list the owner confirmed")
+        ap.add_argument("--accept", metavar="DIGEST", help="with --shared-selection: the digest of the list the owner confirmed (it "
+                        "covers every file path, so it only holds while no session writes: on a live install use the prompt; a move "
+                        "pauses first)")
         ap.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
         a = ap.parse_args(args)
 

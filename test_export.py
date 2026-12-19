@@ -32,6 +32,9 @@ SID_B = "bbbbbbbb-0000-4000-8000-00000000000b"      # an AFClaude session (drive
 SID_F = "ffffffff-0000-4000-8000-00000000000f"      # a foreign session in the same project dir
 SID_S = "55555555-0000-4000-8000-000000000005"      # the owner's stalled session
 SID_N = "99999999-0000-4000-8000-000000000009"      # an AFClaude session with no transcript on the host
+SID_O = "00000000-0000-4000-8000-0000000000a0"      # a driven session of kind `own` (AFClaude's)
+SID_R = "22222222-0000-4000-8000-000000000002"      # another session of the owner, in the root dir
+SID_L = "11111111-0000-4000-8000-0000000000a1"      # a row of a legacy kind
 ACCOUNT = {"oauthAccount": {"emailAddress": "someone@example.invalid"}, "userID": "u" * 8}
 
 
@@ -110,6 +113,8 @@ class StubKit:
         if os.path.isdir(os.path.join(base, "projects", enc)):
             items.append(("dir", f"{base}/projects/{enc}"))
             items.append(("config", f'projects["{path}"]'))
+        if items and os.path.exists(os.path.join(base, "history.jsonl")):
+            items.append(("filter", f"{base}/history.jsonl"))
         items += [(k, f"{base}/{p}" if not p.startswith("/") else p) for k, p in self.purge_extra]
         if not items:
             return f"No Claude Code project data found for {path} under {base}.\n"
@@ -160,6 +165,7 @@ class Fixture(unittest.TestCase):
         put(f"{d}/projects/{enc}/{SID_A}/subagents/agent-1.jsonl", "s")
         put(f"{d}/projects/{enc}/memory/MEMORY.md", "m")
         put(f"{d}/settings.json", '{"cleanupPeriodDays": 90}')
+        put(f"{d}/history.jsonl", '{"display":"a","project":"/x/one"}\n{"display":"b","project":"/x/two"}\n')
         put(f"{d}/hooks/guard.sh", "#!/bin/sh\n")
         put(f"{d}/file-history/{SID_A}/f1", "h")
         put(f"{d}/plans/p.md", "an unknown state dir goes along by default")
@@ -169,7 +175,8 @@ class Fixture(unittest.TestCase):
                                              "projects": {self.root: {"hasTrustDialogAccepted": True}}}))
         for ex in ("cache/c", "paste-cache/p", "image-cache/i", "shell-snapshots/s", "session-env/e/x", "debug/d", "backups/.claude.json.backup.1",
                    "statsig/s", "logs/l", "todos/t.json", "sessions/123.json", "remote-settings.json", "remote-settings.json.stamp",
-                   "policy-limits.json", "stats-cache.json", "daemon.log", "plugins/x.lock"):
+                   "policy-limits.json", "stats-cache.json", "daemon.log", "plugins/x.lock", "daemon/control.key", "bridge-spawn/b",
+                   "jobs/j.json"):
             put(f"{d}/{ex}", "junk")
         put(f"{self.root}/CLAUDE.md", "root rules")
         put(f"{self.root}/repo/big.txt", "a repo: never listed or copied")
@@ -209,6 +216,7 @@ class Separate(Fixture):
         self.assertIn("oauthAccount", json.loads(mem["claude/config/.claude.json"]))
         self.assertEqual(mem["claude/root/CLAUDE.md"], b"root rules")
         self.assertIn("claude/config/plans/p.md", mem)                       # new state goes along by default
+        self.assertEqual(mem["claude/config/history.jsonl"].count(b"\n"), 2)   # separate mode: the whole prompt history (D-392)
         self.assertIn("claude/config/projects/%s/memory/MEMORY.md" % export.encode_cwd(self.root), mem)
         self.assertFalse([n for n in mem if "/repo/" in n])                  # the root is not copied, only its CLAUDE.md
         self.assertEqual(c["repos"][0]["project"] if c["repos"] else None, None)   # no registered project here
@@ -219,7 +227,8 @@ class Separate(Fixture):
         r = self.make()
         mem = self.members(r["path"])
         for ex in ("cache/", "paste-cache/", "image-cache/", "shell-snapshots/", "session-env/", "debug/", "backups/", "statsig/",
-                   "logs/", "todos/", "sessions/", "remote-settings", "policy-limits", "stats-cache.json", "daemon.log", ".lock"):
+                   "logs/", "todos/", "sessions/", "remote-settings", "policy-limits", "stats-cache.json", "daemon.log", ".lock",
+                   "daemon/", "bridge-spawn/", "jobs/"):
             self.assertFalse([n for n in mem if ex in n], ex)
         excl = {e["path"]: e["reason"] for e in backup.verify(r["path"])["claude"]["excluded"]}
         for top in ("cache", "sessions", "todos", "remote-settings.json", "plugins/x.lock", "daemon.log"):
@@ -315,6 +324,56 @@ class Separate(Fixture):
                 backup.verify(bad)
             os.unlink(bad)
 
+    def repack(self, bundle: str, member: str, data: bytes, manifest_fix: Any = None) -> str:
+        """A copy of the bundle with one member replaced (manifest entries updated to match) and the manifest optionally changed."""
+        out = os.path.join(self.tmp, "repacked.tar.gz")
+        with tarfile.open(bundle, "r:gz") as src:
+            m = json.loads(src.extractfile(backup.MANIFEST).read())      # type: ignore[union-attr]
+            entry = {"sha256": sha(data), "size": len(data)}
+            m["files"][member].update(entry)
+            for f in m["claude"]["files"]:
+                if f["member"] == member:
+                    f.update(entry)
+            if manifest_fix:
+                manifest_fix(m)
+            with tarfile.open(out, "w:gz") as dst:
+                for mi in src.getmembers():
+                    body = src.extractfile(mi).read()      # type: ignore[union-attr]
+                    if mi.name == member:
+                        body = data
+                    if mi.name == backup.MANIFEST:
+                        body = json.dumps(m).encode()
+                    mi.size = len(body)
+                    dst.addfile(mi, io.BytesIO(body))
+        return out
+
+    def test_verify_refuses_an_account_block_in_the_claude_json_of_a_no_credentials_bundle(self) -> None:
+        r = self.make(credentials=False)
+        mem = self.members(r["path"])
+        cj = json.loads(mem["claude/config/.claude.json"])
+        cj.update(ACCOUNT)
+        bad = self.repack(r["path"], "claude/config/.claude.json", json.dumps(cj).encode())
+        with self.assertRaises(backup.BackupError) as cm:
+            backup.verify(bad)
+        self.assertIn("account block", str(cm.exception))
+        ok = self.make(credentials=True)
+        self.assertTrue(backup.verify(ok["path"]))
+
+    def test_a_malformed_claude_section_is_a_refusal_not_a_crash(self) -> None:
+        r = self.make()
+        for fix in (lambda m: m["claude"]["files"].__setitem__(0, {"member": ["x"]}),
+                    lambda m: m["claude"].update(files=[1]),
+                    lambda m: m["claude"].update(selection=[])):
+            bad = self.repack(r["path"], "GUIDE.md", self.members(r["path"])["GUIDE.md"], fix)
+            with self.assertRaises(backup.BackupError, msg=str(fix)):
+                backup.verify(bad)
+        self.assertRaises(export.ExportError, export.check_section, {"mode": "separate"}, {})
+
+    def test_an_edited_guide_with_a_matching_sha_still_verifies(self) -> None:
+        r = self.make()
+        edited = self.repack(r["path"], "GUIDE.md", b"# a later wording\n")
+        self.assertEqual(backup.verify(edited)["kind"], "export")         # the sha256 covers it; no regeneration (code may reword it later)
+
     def test_the_manifest_claude_section_must_match_the_files(self) -> None:
         m = backup.verify(self.make()["path"])
         files = m["files"]
@@ -330,7 +389,8 @@ class Separate(Fixture):
         r = self.make()
         m = backup.verify(r["path"])
         text = export.guide(m)
-        for needle in ("# Reinstate guide", "2.1.353", self.root, "contains the Claude login", "## Steps", "9. **The install starts paused**"):
+        for needle in ("# Reinstate guide", "2.1.353", self.root, "contains the Claude login", "## Steps", "9. **The install starts paused**",
+                       "not password-protected yet", "not built yet"):
             self.assertIn(needle, text)
         self.assertEqual(export.guide_of_bundle(r["path"]), text)
         with mock.patch("builtins.print") as pr:
@@ -357,6 +417,7 @@ class Shared(Fixture):
         self.setting("claude_config_mode", "shared")
         self.cdir = os.path.join(self.tmp, "home", ".claude")                  # the default dir
         self.proj = os.path.join(self.root, "work", "AFClaude")
+        self.owner_proj = os.path.join(self.root, "owner-proj")
         enc_root, enc_proj = export.encode_cwd(self.root), export.encode_cwd(self.proj)
         d = self.cdir
         put(f"{d}/projects/{enc_proj}/{SID_A}.jsonl", "a")
@@ -366,7 +427,7 @@ class Shared(Fixture):
         put(f"{d}/projects/{enc_proj}/{SID_F}/subagents/agent-2.jsonl", "FOREIGN-sub")
         put(f"{d}/projects/{enc_proj}/memory/MEMORY.md", "mem")
         put(f"{d}/projects/{enc_root}/{SID_B}.jsonl", "b")
-        put(f"{d}/projects/{enc_root}/{SID_S}.jsonl", "OWNER-STALLED")
+        put(f"{d}/projects/{enc_root}/{SID_R}.jsonl", "OWNER-STALLED")
         put(f"{d}/projects/-home-owner-private/{SID_F}.jsonl", "PRIVATE")
         put(f"{d}/file-history/{SID_A}/h1", "hist-a")
         put(f"{d}/file-history/{SID_F}/h2", "FOREIGN-hist")
@@ -374,13 +435,23 @@ class Shared(Fixture):
         put(f"{d}/settings.json", "{}")
         put(f"{d}/hooks/h.sh", "hook")
         put(f"{d}/.credentials.json", "creds")
-        put(f"{d}/history.jsonl", "the owner's prompt history")
+        enc_owner = export.encode_cwd(self.owner_proj)
+        put(f"{d}/projects/{enc_owner}/{SID_S}.jsonl", "OWNER-STALLED-2")
+        put(f"{d}/projects/{enc_owner}/memory/MEMORY.md", "OWNER-MEMORY-2")
+        put(f"{d}/projects/{enc_root}/memory/MEMORY.md", "OWNER-MEMORY-ROOT")
+        put(f"{d}/projects/{enc_proj}/{SID_O}.jsonl", "own-kind")
+        put(f"{d}/tasks/{SID_A}/1.json", "a-task")
+        put(f"{d}/tasks/{SID_F}/1.json", "FOREIGN-task")
+        put(f"{d}/history.jsonl", "".join(json.dumps({"display": t, "project": pr}) + "\n" for t, pr in (
+            ("af-prompt", self.proj), ("OWNER-ROOT-PROMPT", self.root), ("OWNER-PRIVATE-PROMPT", "/home/owner/private"),
+            ("OWNER-STALL-PROMPT", self.owner_proj))))
         put(f"{d}/plugins/p", "owner plugin")
         put(f"{self.tmp}/home/.claude.json", json.dumps({
             **ACCOUNT, "hasCompletedOnboarding": True, "theme": "dark", "numStartups": 5,
             "mcpServers": {"afclaude": {"command": "afclaude"}, "other": {"command": "other"}},
             "githubRepoPaths": {"acme/afclaude": [self.proj]},
             "projects": {self.proj: {"hasTrustDialogAccepted": True}, self.root: {"hasTrustDialogAccepted": True},
+                         self.root + "/other": {"allowedTools": ["OWNER"]}, self.owner_proj: {"allowedTools": ["OWNER"]},
                          "/home/owner/private": {"hasTrustDialogAccepted": True}}}))
         put(f"{self.root}/CLAUDE.md", "root rules")
         put(f"{self.root}/.claude/settings.json", "{}")
@@ -389,7 +460,9 @@ class Shared(Fixture):
         pid = self.sql(lambda c: store.add_project(c, "AFClaude", None, self.proj)["id"])
         self.sql(lambda c: c.execute("UPDATE projects SET manager_session=? WHERE id=?", (SID_A, pid)))
         self.sql(lambda c: store.upsert_driven_session(c, SID_B, kind="review", tmux="afc-b", config_dir="default", cwd=self.root))
-        self.sql(lambda c: store.upsert_driven_session(c, SID_S, kind="stall", tmux="afc-s", config_dir="default", cwd=self.root))
+        self.sql(lambda c: store.upsert_driven_session(c, SID_S, kind="stall", tmux="afc-s", config_dir="default", cwd=self.owner_proj))
+        self.sql(lambda c: store.upsert_driven_session(c, SID_O, kind="own", tmux="afc-o", config_dir="default", cwd=self.proj))
+        self.sql(lambda c: store.upsert_driven_session(c, SID_L, kind="keepalive", config_dir="default", cwd=self.proj))
         self.sql(lambda c: store.upsert_driven_session(c, SID_N, kind="request", tmux="afc-n", config_dir="default", cwd=self.proj))
 
     def kit(self, **kw: Any) -> StubKit:
@@ -409,6 +482,12 @@ class Shared(Fixture):
         text = out[0]
         return text, text.split("digest ")[1].split("\n")[0]
 
+    def test_an_unknown_driven_kind_stops_the_export(self) -> None:
+        self.sql(lambda c: c.execute("UPDATE driven_sessions SET kind='mystery' WHERE session_id=?", (SID_L,)))
+        with self.assertRaises(export.ExportError) as cm:
+            self.make(shared_selection=True, echo=lambda t: None)
+        self.assertIn("mystery", str(cm.exception))
+
     def test_without_the_flag_the_selection_is_shown_and_nothing_is_exported(self) -> None:
         out: list[str] = []
         with self.assertRaises(export.SelectionPending):
@@ -421,6 +500,9 @@ class Shared(Fixture):
         self.assertIn(SID_A, text)
         self.assertIn(SID_B, text)
         self.assertIn(f"SKIP {SID_S}", text)                   # the owner's stalled session
+        self.assertIn(f"SKIP {SID_L}", text)                   # a legacy kind: explicit, not silent
+        self.assertIn(f"copy {SID_O}", text)                   # kind own is AFClaude's
+        self.assertIn("memory/ NOT copied", text)
         self.assertIn("no transcript found", text)             # SID_N
         r = self.make(shared_selection=True, accept=digest, echo=lambda t: None)
         m = backup.verify(r["path"])
@@ -429,19 +511,23 @@ class Shared(Fixture):
         want = {f"claude/config/projects/{enc_proj}/{SID_A}.jsonl", f"claude/config/projects/{enc_proj}/{SID_A}/subagents/agent-1.jsonl",
                 f"claude/config/projects/{enc_proj}/{SID_A}/tool-results/t.txt", f"claude/config/projects/{enc_proj}/memory/MEMORY.md",
                 f"claude/config/projects/{enc_root}/{SID_B}.jsonl", f"claude/config/file-history/{SID_A}/h1",
+                f"claude/config/projects/{enc_proj}/{SID_O}.jsonl", f"claude/config/tasks/{SID_A}/1.json",
+                "claude/config/history.jsonl",
                 "claude/config/settings.json", "claude/config/hooks/h.sh", "claude/config/.credentials.json",
                 "claude/config/.claude.json", "claude/root/CLAUDE.md", "claude/root/.claude/settings.json",
                 "claude/root/.claude/hooks/guard.sh"}
         self.assertEqual({n for n in mem if n.startswith("claude/")}, want)
+        hist = mem["claude/config/history.jsonl"].decode().splitlines()
+        self.assertEqual([json.loads(x)["display"] for x in hist], ["af-prompt"])       # only AFClaude's project's lines (D-392)
         blob = b"".join(mem.values())
-        for secret in (b"FOREIGN", b"PRIVATE", b"OWNER-STALLED", b"prompt history", b"owner plugin", b"owner local", b"todo"):
+        for secret in (b"FOREIGN", b"PRIVATE", b"OWNER", b"owner plugin", b"owner local", b"todo"):
             self.assertNotIn(secret, blob, secret)
         sec = m["claude"]
         self.assertEqual(sec["mode"], "shared")
         self.assertEqual(sec["old_config_dir"], "default")
-        self.assertEqual({s["session_id"] for s in sec["selection"]["sessions"]}, {SID_A, SID_B, SID_N})
-        self.assertEqual(sec["selection"]["foreign_sessions"], 2)     # SID_F, and the owner's SID_S in the root dir
-        self.assertEqual(sec["selection"]["skipped_sessions"][0]["session_id"], SID_S)
+        self.assertEqual({s["session_id"] for s in sec["selection"]["sessions"]}, {SID_A, SID_B, SID_N, SID_O})
+        self.assertEqual(sec["selection"]["foreign_sessions"], 2)     # SID_F, and the owner's SID_R in the root dir
+        self.assertEqual({x["session_id"] for x in sec["selection"]["skipped_sessions"]}, {SID_S, SID_L})
         self.assertEqual(sec["repos"], [{"project": "AFClaude", "path": self.proj, "remote": "acme/afclaude"}])
         self.assertIn("acme/afclaude", export.guide(m))
 
@@ -450,7 +536,7 @@ class Shared(Fixture):
         mem = self.members(self.make(shared_selection=True, accept=digest, echo=lambda t: None)["path"])
         cj = json.loads(mem["claude/config/.claude.json"])
         self.assertEqual(cj["mcpServers"], {"afclaude": {"command": "afclaude"}})
-        self.assertEqual(set(cj["projects"]), {self.proj, self.root})
+        self.assertEqual(set(cj["projects"]), {self.proj, self.root})          # exact keys: not root/other, not the stalled cwd
         self.assertNotIn("numStartups", cj)
         self.assertIn("oauthAccount", cj)
         self.assertEqual(cj["theme"], "dark")
@@ -486,13 +572,13 @@ class Shared(Fixture):
         kit.purge_extra = [("dir", f"file-history/{SID_F}"), ("dir", f"todos")]
         _text, digest = self.sel_text()
         self.assertTrue(self.make(kit, shared_selection=True, accept=digest, echo=lambda t: None)["path"])
-        put(f"{self.cdir}/tasks/{SID_A}/t.json", "ours but not exported")
+        put(f"{self.cdir}/weird/{SID_A}/t.json", "ours but not exported")
         kit2 = self.kit()
-        kit2.purge_extra = [("dir", f"tasks/{SID_A}")]
+        kit2.purge_extra = [("dir", f"weird/{SID_A}")]
         _t2, d2 = self.sel_text()
         with self.assertRaises(export.ExportError) as cm:
             self.make(kit2, shared_selection=True, accept=d2, echo=lambda t: None)
-        self.assertIn(f"tasks/{SID_A}/t.json", str(cm.exception))
+        self.assertIn(f"weird/{SID_A}/t.json", str(cm.exception))
 
     def test_a_symlinked_transcript_stops_the_export(self) -> None:
         enc_proj = export.encode_cwd(self.proj)
@@ -504,12 +590,48 @@ class Shared(Fixture):
 
 
 class PurgeParsing(unittest.TestCase):
+    REAL = ("Purge plan for /p:\n\n  dir:    /c/projects/-p\n           project transcripts (.jsonl) and memory/\n"
+            "  config: projects[\"/p\"]\n           project entry in /c/.claude.json (trust, history, MCP servers)\n"
+            "  filter: /c/history.jsonl\n           1 prompt(s) typed in this project\n\nbackups/ may still contain this project entry\n\n"
+            "Dry run: 3 item(s) would be deleted.\n")        # Claude Code 2.1.353's dry run, as it is
+
+    def test_the_real_2_1_353_plan_with_its_history_filter(self) -> None:
+        items = export.parse_purge(self.REAL)
+        self.assertEqual([i.kind for i in items], ["dir", "config", "filter"])
+
+    def test_a_filter_item_needs_the_history_in_the_export_and_a_plan_must_list_the_dir(self) -> None:
+        sel = export.Selection("shared", True)
+        cfg = export.Listing("/c", [export.Entry("history.jsonl", "f", 1, 1), export.Entry("projects/-p/a.jsonl", "f", 1, 1)])
+        items = export.parse_purge(self.REAL)
+        self.assertTrue(any("history.jsonl" in p for p in export.cross_check(sel, cfg, items, ["/c"], "-p")))
+        sel.items.append(export.Item("claude/config/history.jsonl", export.Scope("config", "x"), "history.jsonl", "history"))
+        sel.items.append(export.Item("claude/config/projects/-p/a.jsonl", export.Scope("config", "x"), "projects/-p/a.jsonl"))
+        self.assertEqual(export.cross_check(sel, cfg, items, ["/c"], "-p"), [])
+        # a plan that names no dir (the path was in another form than Claude recorded) does not pass trivially
+        none = export.parse_purge("No Claude Code project data found for /p under /c.\n")
+        self.assertTrue(any("did not list" in p for p in export.cross_check(sel, cfg, none, ["/c"], "-p")))
+
+    def test_long_project_dirs_match_by_the_cut_prefix(self) -> None:
+        long = "/" + "/".join("seg" * 30 for _ in range(4))
+        enc = export.encode_cwd(long)
+        self.assertGreater(len(enc), 200)
+        self.assertTrue(export.dir_matches(enc[:200] + "-abc123", long))
+        self.assertFalse(export.dir_matches(enc[:199] + "-abc123", long))
+        self.assertTrue(export.dir_matches(export.encode_cwd("/a/b"), "/a/b"))
+        self.assertFalse(export.dir_matches("-a-b-c", "/a/b"))
+
     def test_items_and_counts(self) -> None:
         text = ("Purge plan for /p:\n\n  dir:    /c/projects/-p\n           project transcripts (.jsonl) and memory/\n"
                 "  config: projects[\"/p\"]\n           project entry in /c/.claude.json\n\nDry run: 2 item(s) would be deleted.\n")
         self.assertEqual(export.parse_purge(text), [export.PurgeItem("dir", "/c/projects/-p"),
                                                     export.PurgeItem("config", 'projects["/p"]')])
         self.assertEqual(export.parse_purge("No Claude Code project data found for /p under /c.\n"), [])
+
+    def test_history_lines_are_filtered_by_project_exactly(self) -> None:
+        data = b'{"project":"/a"}\n{"project":"/a/sub"}\n\n{"project":"/b"}\n'
+        self.assertEqual(export.filter_history(data, ["/a"]), b'{"project":"/a"}\n')
+        with self.assertRaises(export.ExportError):
+            export.filter_history(b"not json\n", ["/a"])
 
     def test_a_count_mismatch_or_an_unknown_kind_is_an_error(self) -> None:
         for text in ("  dir: /a\nDry run: 2 item(s) would be deleted.\n", "nothing useful\n",
@@ -541,27 +663,17 @@ class KitCalls(unittest.TestCase):
             with self.assertRaises(export.ExportError):
                 export.BridgeKit().listing(export.Scope("config", "default"))
 
-    def test_a_file_that_changes_under_the_kit_read_is_retried_then_fails(self) -> None:
+    def test_a_file_that_changes_under_the_kit_read_fails_the_export_with_the_kits_reason_and_is_not_retried(self) -> None:
         kit = export.BridgeKit()
         calls = []
 
         def once(scope: Any, paths: Any, dest: Any) -> dict[str, export.Fetched]:
             calls.append(1)
-            if len(calls) < 3:
-                raise export.ChangedUnderRead("claude-export: a.jsonl changed during the read")
-            return {}
+            raise export.ChangedUnderRead("claude-export: a.jsonl changed during the read")
         with mock.patch.object(kit, "_fetch_once", once):
-            self.assertEqual(kit.fetch(export.Scope("config", "x"), ["a"], "/d"), {})
-        self.assertEqual(len(calls), 3)
-        calls.clear()
-
-        def always(scope: Any, paths: Any, dest: Any) -> dict[str, export.Fetched]:
-            calls.append(1)
-            raise export.ChangedUnderRead("changed during the read")
-        with mock.patch.object(kit, "_fetch_once", always):
             with self.assertRaises(export.ChangedUnderRead):
                 kit.fetch(export.Scope("config", "x"), ["a"], "/d")
-        self.assertEqual(len(calls), export.FETCH_TRIES)
+        self.assertEqual(len(calls), 1)             # the kit re-reads once itself; no second stream from here (D-235)
 
     def test_the_tar_stream_is_checked_against_the_kits_hash(self) -> None:
         def stream(members: list[tuple[str, bytes, str]]) -> io.BytesIO:

@@ -113,6 +113,7 @@ ARCHIVE_DIR = "wal-archive"                     # the WAL archive's directory na
 LINEAGE = r"wal-archive(\.(?:before|restored|moved)-[0-9]{8}T[0-9]{6}(?:[0-9]{3})?Z)?"   # the active archive or a kept one
 LINEAGE_RE = re.compile(f"^{LINEAGE}$")
 ARCHIVE_NAME_RE = re.compile(rf"^{LINEAGE}(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$")      # a member of an archive: no `..`, no dot-file
+CLAUDE_JSON_MEMBER = "claude/config/.claude.json"
 GUIDE_MEMBER = "GUIDE.md"                       # the generated reinstate guide of an export bundle (export.guide)
 CLAUDE_NAME_RE = re.compile(r"^claude/(config|root)(/[^/\x00]+)+$")    # a Claude data member; no `..`, no `.` segment (checked)
 CLAUDE_KEYS = ("mode", "old_config_dir", "old_root", "credentials", "claude_version", "files", "excluded",
@@ -542,6 +543,8 @@ def _check_manifest(m: Any) -> dict[str, Any]:
         import export
         try:
             export.check_section(m["claude"], files)
+        except (TypeError, KeyError, AttributeError) as e:
+            raise BackupError(f"manifest.claude is malformed ({type(e).__name__}: {e})") from e
         except export.ExportError as e:
             raise BackupError(f"manifest.claude: {e}") from e
         if GUIDE_MEMBER not in files:
@@ -613,7 +616,7 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
     given, else only checked. The master key member (format 2) is checked against the database's master_key_check and
     written to the new file key_into when that is given. A format 2 bundle whose database has a master_key_check must
     carry the key. `space_in`: a directory whose free space must hold every member (DiskSpaceError). An export bundle's
-    members (5d X4) are checksummed like the rest; its GUIDE.md must be what export.guide makes of the manifest, and
+    members (5d X4) are checksummed like the rest; its claude/config/.claude.json must hold no account block when the manifest says no credentials (D-174), and
     claude_into (when given) receives claude/... as <claude_into>/config|root/... with each file's mtime. `allow_claude`
     False (restore, until the whitelisted restore of the Claude part exists, X5) refuses an export bundle before anything
     is written: a restore that would silently drop the Claude data is not a restore (D-235, D-161). -> the manifest."""
@@ -621,7 +624,7 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
         raise BackupError(f"no bundle at {bundle}")
     dst = os.path.join(into, DB_NAME)
     key_text = b""
-    guide_text = b""
+    cj_text = b""
     try:
         with tarfile.open(bundle, mode="r:gz") as tar:
             members = tar.getmembers()
@@ -676,8 +679,8 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                         size += len(block)
                         if name == KEY_MEMBER:
                             key_text += block
-                        elif name == GUIDE_MEMBER:
-                            guide_text += block
+                        elif name == CLAUDE_JSON_MEMBER:
+                            cj_text += block
                         if out is not None:
                             out.write(block)
                 finally:
@@ -691,10 +694,12 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                                       "damaged or tampered")
     except (tarfile.TarError, EOFError, OSError) as e:
         raise BackupError(f"the bundle {bundle} can't be read ({e})") from e
-    if manifest["kind"] == "export":
+    if manifest["kind"] == "export" and not manifest["claude"]["credentials"]:
         import export
-        if guide_text.decode("utf-8", "replace") != export.guide(manifest):
-            raise BackupError(f"{GUIDE_MEMBER} in the bundle is not what its manifest generates: damaged or tampered")
+        try:
+            export.check_claude_json(cj_text, False)
+        except export.ExportError as e:
+            raise BackupError(str(e)) from e
     conn = sqlite3.connect(pathlib.Path(dst).as_uri() + "?mode=ro", uri=True)
     try:
         _check_integrity(conn, "the database in the bundle")
