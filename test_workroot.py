@@ -1,0 +1,643 @@
+#!/usr/bin/env python3
+"""Tests for phase 5d X1 (docs/phase5d_plan.md §3.1): the working-root settings and their refusals, the launch plan,
+the legacy-root deploy step, the config dir through ka_resume.sh (env -i, trust), keepalive.fire (no start while no
+root, the row's config_dir and cwd), the host kit's --config-dir check, the readers over two config dirs, and a test
+that lists every ka_resume.sh call site so none misses the config dir.
+
+    python3 -m unittest test_workroot
+"""
+import ast
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+import testenv
+import actions
+import afclaude_config
+import hostcheck
+import keepalive as ka
+import store
+import txsource
+import workroot
+from test_host_kit import good_config, load_he, write_json
+from test_txsource import StubKit
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SID = "abcdef01-0000-4000-8000-000000000001"
+SID2 = "abcdef02-0000-4000-8000-000000000002"
+
+
+class DB(unittest.TestCase):
+    """A fresh DB per test (no settings or rows of another module), the real launch plan in place."""
+
+    def setUp(self):
+        testenv.fresh_db(self)
+        self.conn = store.connect()
+        self.addCleanup(self.conn.close)
+        p = mock.patch.object(actions, "launch_plan", testenv.real_launch_plan)
+        p.start()
+        self.addCleanup(p.stop)
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="workroot-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def do(self, name, **params):
+        return actions.perform(self.conn, name, params, actor="cli", via="cli")
+
+    def setting(self, key):
+        return actions.get_setting(self.conn, key)
+
+
+class CheckRoot(unittest.TestCase):
+    """The refusals of workroot.check_root, one by one."""
+
+    def refused(self, value, why, **facts):
+        with self.assertRaisesRegex(ValueError, why):
+            workroot.check_root(value, **facts)
+
+    def test_a_good_root_passes_unchanged(self):
+        self.assertEqual(workroot.check_root("/srv/afclaude-root", home_dirs=["/home/me"], data_dirs=["/srv/data"],
+                                             other_roots=["/srv/shared"]), "/srv/afclaude-root")
+
+    def test_every_refusal(self):
+        self.refused(None, "absolute path")
+        self.refused("", "absolute path")
+        self.refused("   ", "absolute path")
+        self.refused("relative/root", "absolute")
+        self.refused("~/work", r"a `~` is not expanded")
+        self.refused("/srv/a/../b", "normalised")
+        self.refused("/srv/a/", "normalised")
+        self.refused("/srv//a", "normalised")
+        self.refused("/srv/./a", "normalised")
+        self.refused("/", "must not be `/`")
+        self.refused("/srv/a\nb", "control characters")
+        self.refused("/home/me", "home directory", home_dirs=["/home/me"])
+        self.refused("/home/other", "home directory")                       # the pattern: /home/<one name>
+        self.refused("/root", "home directory")
+        self.refused("/srv/data", "data directory", data_dirs=["/srv/data"])
+        self.refused("/srv/data/sub/root", "data directory", data_dirs=["/srv/data"])
+        self.refused("/srv/shared/new", "another configured root", other_roots=["/srv/shared"])
+        self.refused("/srv/shared", "another configured root", other_roots=["/srv/shared"])
+
+    def test_a_sibling_with_a_common_prefix_is_not_inside(self):
+        self.assertEqual(workroot.check_root("/srv/data2", data_dirs=["/srv/data"]), "/srv/data2")
+        self.assertEqual(workroot.check_root("/srv/shared-new", other_roots=["/srv/shared"]), "/srv/shared-new")
+
+
+class Settings(DB):
+    def test_defaults(self):
+        self.assertIsNone(self.setting("working_root"))             # no default (D-187)
+        self.assertIsNone(self.setting("working_root_origin"))
+        self.assertEqual(self.setting("claude_config_mode"), "separate")
+        self.assertEqual(self.setting("claude_transcript_retention_days"), 90)
+        self.assertIs(self.setting("owner_session_continuation"), True)
+        for k in ("working_root", "working_root_origin", "claude_config_mode", "claude_transcript_retention_days",
+                  "owner_session_continuation", "claude_plan"):
+            self.assertEqual(actions.SETTINGS[k].section, "host", k)
+        self.assertTrue(actions.SETTINGS["working_root_origin"].readonly)
+
+    def test_the_root_goes_through_its_refusals(self):
+        for bad in ("/", "rel", "~/x", "/srv/../x", "/home/someone", os.path.expanduser("~"),
+                    os.path.join(HERE, "data"), os.path.join(HERE, "data", "inside"),
+                    os.path.join(afclaude_config.trust_root(), "new-root")):
+            with self.assertRaises(ValueError, msg=bad):
+                self.do("setting.set", key="working_root", value=bad)
+        self.assertIsNone(self.setting("working_root"))
+
+    def test_a_root_is_set_once_with_the_origin_setup_and_never_reset_or_changed(self):
+        root = os.path.join(self.tmp, "root")
+        self.do("setting.set", key="working_root", value=root)
+        self.assertEqual((self.setting("working_root"), self.setting("working_root_origin")), (root, "setup"))
+        self.do("setting.set", key="working_root", value=root)             # the same value: no change
+        with self.assertRaisesRegex(ValueError, "move"):
+            self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "other"))
+        with self.assertRaisesRegex(ValueError, "not reset"):
+            self.do("setting.reset", key="working_root")
+        self.assertEqual(actions.effective_setting(self.conn, "working_root"), (root, "db"))
+
+    def test_the_origin_is_read_only(self):
+        for fn, kw in (("setting.set", {"value": "restore"}), ("setting.reset", {})):
+            with self.assertRaisesRegex(ValueError, "read-only"):
+                self.do(fn, key="working_root_origin", **kw)
+        self.assertTrue(actions.settings(self.conn)["working_root_origin"]["readonly"])
+
+    def test_config_mode_retention_and_continuation(self):
+        with self.assertRaises(ValueError):
+            self.do("setting.set", key="claude_config_mode", value="both")
+        self.do("setting.set", key="claude_config_mode", value="shared")
+        for bad in (29, 3651, 90.5, True, "90"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.do("setting.set", key="claude_transcript_retention_days", value=bad)
+        for good in (30, 3650):
+            self.do("setting.set", key="claude_transcript_retention_days", value=good)
+        self.do("setting.set", key="owner_session_continuation", value=False)
+        self.assertIs(self.setting("owner_session_continuation"), False)
+
+
+class LegacyRoot(DB):
+    ROOT = "/srv/workspace"
+
+    def test_it_records_the_three_values_audited(self):
+        r = self.do("install.legacy_root", root=self.ROOT)
+        self.assertEqual((self.setting("working_root"), self.setting("claude_config_mode"),
+                          self.setting("working_root_origin")), (self.ROOT, "shared", "legacy"))
+        self.assertEqual(r["working_root"], self.ROOT)
+        rows = self.conn.execute("SELECT * FROM audit_log WHERE action='install.legacy_root'").fetchall()
+        self.assertEqual(len(rows), 1)
+
+    def test_the_same_call_again_changes_nothing(self):
+        self.do("install.legacy_root", root=self.ROOT)
+        n = self.conn.execute("SELECT count(*) FROM audit_log").fetchone()[0]
+        self.do("install.legacy_root", root=self.ROOT)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM audit_log").fetchone()[0], n)
+
+    def test_a_root_the_setup_chose_is_never_overwritten(self):
+        root = os.path.join(self.tmp, "chosen")
+        self.do("setting.set", key="working_root", value=root)
+        with self.assertRaises(actions.Conflict):
+            self.do("install.legacy_root", root=self.ROOT)
+        self.assertEqual((self.setting("working_root"), self.setting("working_root_origin")), (root, "setup"))
+
+    def test_another_root_over_a_legacy_one_is_refused(self):
+        self.do("install.legacy_root", root=self.ROOT)
+        with self.assertRaises(actions.Conflict):
+            self.do("install.legacy_root", root="/srv/elsewhere")
+
+    def test_the_form_is_checked(self):
+        for bad in ("rel", "~/x", "/", "/a/../b", None):
+            with self.assertRaises(ValueError, msg=bad):
+                self.do("install.legacy_root", root=bad)
+        self.assertIsNone(self.setting("working_root"))
+
+    def test_the_legacy_root_survives_the_runners_recheck(self):
+        """The root holds the repo and the data dir by design: effective_setting takes it with the marker only."""
+        root = os.path.dirname(HERE)
+        self.do("install.legacy_root", root=root)
+        self.assertEqual(actions.effective_setting(self.conn, "working_root"), (root, "db"))
+        store.put_setting(self.conn, "working_root_origin", "setup", "test")      # without the marker: refused
+        self.assertEqual(actions.effective_setting(self.conn, "working_root")[0], None)
+
+    def test_the_command_line_runs_the_action_on_the_given_db(self):
+        path = testenv.fresh_db(self)
+        out = workroot.legacy_root("/srv/workspace", db=path, actor="cli")
+        self.assertEqual(out["working_root"], "/srv/workspace")
+        conn = store.connect(path)
+        try:
+            self.assertEqual(actions.get_setting(conn, "working_root_origin"), "legacy")
+        finally:
+            conn.close()
+        self.assertEqual(workroot.main(["legacy-root", "--root", "relative", "--db", path]), 1)
+
+    def test_the_default_root_is_todays_launch_root(self):
+        self.assertEqual(workroot.legacy_default_root(), afclaude_config.trust_root())
+        with open(os.path.join(HERE, "ka_resume.sh")) as fh:
+            self.assertIn(f'KA_TRUST_ROOT:-{afclaude_config.LEGACY_TRUST_ROOT}}}', fh.read())
+
+
+class Plan(unittest.TestCase):
+    V = {"working_root": "/srv/root", "working_root_origin": "setup", "claude_config_mode": "separate",
+         "owner_session_continuation": True}
+
+    def plan(self, kind="task-manager", cwd="/srv/root/p", **over):
+        kw = {k: over.pop(k) for k in ("row_config_dir", "bridge_readers") if k in over}
+        return workroot.launch_plan(dict(self.V, **over), kind, cwd, **kw)
+
+    def test_separate_mode_uses_the_dir_under_the_root(self):
+        p = self.plan()
+        self.assertEqual((p.root, p.config_dir, p.config_arg, p.cwd),
+                         ("/srv/root", "/srv/root/.claude-afclaude", "/srv/root/.claude-afclaude", "/srv/root/p"))
+
+    def test_shared_mode_and_the_owners_stalled_sessions_use_the_default_dir(self):
+        self.assertEqual((self.plan(claude_config_mode="shared").config_dir,
+                          self.plan(claude_config_mode="shared").config_arg), ("default", None))
+        p = self.plan(kind="stall", cwd="/home/o/proj")             # outside the root: the owner's own session
+        self.assertEqual((p.config_dir, p.config_arg), ("default", None))
+
+    def test_a_stalled_session_is_not_resumed_when_the_owner_switched_it_off(self):
+        with self.assertRaisesRegex(workroot.WorkingRootError, "owner_session_continuation"):
+            self.plan(kind="stall", cwd="/home/o/proj", owner_session_continuation=False)
+
+    def test_no_root_no_start(self):
+        with self.assertRaises(workroot.WorkingRootUnset):
+            self.plan(working_root=None)
+        with self.assertRaises(workroot.WorkingRootUnset):
+            workroot.launch_plan({}, "review", "/srv/x")
+
+    def test_a_root_needs_its_origin_and_the_legacy_one_only_its_marker(self):
+        with self.assertRaisesRegex(workroot.WorkingRootError, "no origin"):
+            self.plan(working_root_origin=None)
+        with self.assertRaisesRegex(workroot.WorkingRootError, "no origin"):
+            self.plan(working_root_origin="made-up")
+        self.assertEqual(self.plan(working_root_origin="legacy", claude_config_mode="shared").config_dir, "default")
+        with self.assertRaisesRegex(workroot.WorkingRootError, "legacy working root goes with"):
+            self.plan(working_root_origin="legacy")                 # legacy with a separate config dir
+
+    def test_a_cwd_outside_the_root_is_refused_except_for_the_owners_sessions(self):
+        for kind in ("task-manager", "review", "request", None):
+            with self.assertRaisesRegex(workroot.WorkingRootError, "outside the working root", msg=str(kind)):
+                self.plan(kind=kind, cwd="/srv/rootx/p")
+        for bad in ("relative", "/srv/root/a/../b", "/srv/root/p/"):
+            with self.assertRaisesRegex(workroot.WorkingRootError, "absolute, normalised"):
+                self.plan(cwd=bad)
+
+    def test_a_resumed_session_keeps_the_dir_its_row_names(self):
+        self.assertEqual(self.plan(row_config_dir="default").config_dir, "default")
+        self.assertEqual(self.plan(claude_config_mode="shared", row_config_dir="/srv/other/cfg").config_dir,
+                         "/srv/other/cfg")
+        with self.assertRaisesRegex(workroot.WorkingRootError, "absolute, normalised"):
+            self.plan(row_config_dir="~/cfg")
+
+    def test_another_dir_needs_the_bridge_readers(self):
+        with self.assertRaisesRegex(workroot.WorkingRootError, "AFCLAUDE_READERS=bridge"):
+            self.plan(bridge_readers=False)
+        self.assertIsNone(self.plan(claude_config_mode="shared", bridge_readers=False).config_arg)
+
+
+class KaResume(unittest.TestCase):
+    """A copy of ka_resume.sh with a stub tmux: the run script carries CLAUDE_CONFIG_DIR through env -i, and the trust
+    mark goes to that dir's .claude.json."""
+
+    def setUp(self):
+        self.d = os.path.realpath(tempfile.mkdtemp(prefix="ka-cfg-"))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        shutil.copy(os.path.join(HERE, "ka_resume.sh"), self.d)
+        os.makedirs(os.path.join(self.d, "bin"))
+        tmux = os.path.join(self.d, "bin", "tmux")
+        with open(tmux, "w") as fh:
+            fh.write('#!/bin/sh\ncase "$1" in has-session) exit 1;; esac\nexit 0\n')
+        os.chmod(tmux, 0o755)
+        self.cwd = os.path.join(self.d, "root", "p")
+        self.cfg = os.path.join(self.d, "cfg")
+        os.makedirs(self.cwd)
+        os.makedirs(self.cfg)
+        for path in (os.path.join(self.d, ".claude.json"), os.path.join(self.cfg, ".claude.json")):
+            with open(path, "w") as fh:
+                json.dump({"projects": {}}, fh)
+
+    def run_ka(self, *extra):
+        env = dict(os.environ, PATH=os.path.join(self.d, "bin") + ":" + os.environ["PATH"], HOME=self.d,
+                   KA_TRUST_ROOT=os.path.join(self.d, "root"))
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        return subprocess.run(["bash", os.path.join(self.d, "ka_resume.sh"), "--session", SID, "--tmux", "afc-cfg-test",
+                               "--message", "go", "--cwd", self.cwd, *extra], env=env, capture_output=True, text=True,
+                              timeout=60)
+
+    def script(self):
+        with open(os.path.join(self.d, "run", "afc-cfg-test.sh")) as fh:
+            return [ln for ln in fh.read().splitlines() if "env -i" in ln][0]
+
+    def trusted(self, path):
+        with open(path) as fh:
+            return json.load(fh)["projects"].get(self.cwd, {}).get("hasTrustDialogAccepted")
+
+    def test_the_config_dir_goes_through_the_env_i_line_and_trust_into_its_claude_json(self):
+        r = self.run_ka("--config-dir", self.cfg)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        line = self.script()
+        self.assertIn(f"CLAUDE_CONFIG_DIR={self.cfg} ", line)
+        self.assertLess(line.index("env -i"), line.index("CLAUDE_CONFIG_DIR="))      # inside the env -i line
+        self.assertLess(line.index("CLAUDE_CONFIG_DIR="), line.index(" claude "))
+        self.assertIs(self.trusted(os.path.join(self.cfg, ".claude.json")), True)
+        self.assertIsNone(self.trusted(os.path.join(self.d, ".claude.json")))            # not the home's
+
+    def test_without_it_nothing_changes(self):
+        r = self.run_ka()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("CLAUDE_CONFIG_DIR", self.script())
+        self.assertIs(self.trusted(os.path.join(self.d, ".claude.json")), True)
+        self.assertIsNone(self.trusted(os.path.join(self.cfg, ".claude.json")))
+
+    def test_a_bad_config_dir_is_refused_before_anything_runs(self):
+        for bad, why in (("relative/cfg", "absolute"), (os.path.join(self.d, "missing"), "not a directory"),
+                         (os.path.join(self.d, "data"), "not a directory")):
+            r = self.run_ka("--config-dir", bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn(why, r.stderr)
+        inside = os.path.join(self.d, "data", "cfg")                          # the container-writable data dir
+        os.makedirs(inside)
+        r = self.run_ka("--config-dir", inside)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("data dir", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "run", "afc-cfg-test.sh")))
+
+    def test_a_dir_without_a_claude_json_warns_and_still_starts(self):
+        os.unlink(os.path.join(self.cfg, ".claude.json"))
+        r = self.run_ka("--config-dir", self.cfg)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("not set up yet", r.stderr)
+        self.assertIn("could not mark", r.stderr)
+
+
+class HostKit(unittest.TestCase):
+    """The kit's whitelist takes --config-dir only for a dir host.json lists."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="kit-cfg-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root, self.data, self.cfg = (os.path.join(self.tmp, n) for n in ("root", "hostdata", "cfg"))
+        for d in (self.root, self.data, self.cfg):
+            os.mkdir(d)
+        self.hj = os.path.join(self.tmp, "host.json")
+        write_json(self.hj, good_config(self.root, self.data, config_dirs={"afclaude": self.cfg}))
+        self.he = load_he(self.hj)
+
+    def args(self, *extra):
+        return ["--session", SID, "--tmux", "afc-abcdef01", "--message", "go", "--cwd", self.root, *extra]
+
+    def test_a_listed_dir_goes_through(self):
+        out = self.he.check_ka_resume(self.args("--config-dir", self.cfg))
+        self.assertEqual(out[out.index("--config-dir") + 1], self.cfg)
+
+    def test_an_unlisted_dir_is_denied(self):
+        for bad in (os.path.join(self.tmp, "other"), self.cfg + "/", os.path.join(self.data, "cfg"), "~/x", "default"):
+            with self.assertRaises(SystemExit, msg=bad):
+                self.he.check_ka_resume(self.args("--config-dir", bad))
+
+    def test_no_dir_is_still_fine(self):
+        self.he.check_ka_resume(self.args())
+
+
+class Fire(DB):
+    """keepalive.fire with stubs: no start while the root is unset, the row's config_dir and cwd, the argument."""
+
+    def setUp(self):
+        super().setUp()
+        self.runs = []
+        p = mock.patch.object(ka.host, "run_on_host", lambda argv, **k: self.runs.append(list(argv)) or
+                              subprocess.CompletedProcess(argv, 0, "started", ""))
+        p.start()
+        self.addCleanup(p.stop)
+        self.cwd = os.path.join(self.tmp, "root", "p")
+        testenv.tmux_row(SID, "afc-p-task-manager")
+
+    def fire(self, sid=SID, cwd=None):
+        return ka.fire(sid, cwd or self.cwd, "go", "resume", driver="auto", prompt="test")
+
+    def row(self, sid=SID):
+        return store.get_driven_session(self.conn, sid)
+
+    def launches(self):
+        return [r for r in self.runs if os.path.basename(r[0]) == "ka_resume.sh"]
+
+    def test_no_working_root_no_start_and_nothing_written(self):
+        with self.assertRaises(workroot.WorkingRootUnset):
+            self.fire()
+        self.assertEqual(self.runs, [])
+        self.assertEqual((self.row()["config_dir"], self.row()["cwd"]), (None, None))
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM typed_messages WHERE session_id=?",
+                                           (SID,)).fetchone()[0], 0)
+
+    def test_the_legacy_root_starts_in_the_default_dir_and_records_both(self):
+        root = os.path.join(self.tmp, "root")
+        self.do("install.legacy_root", root=root)
+        self.fire()
+        (argv,) = self.launches()
+        self.assertNotIn("--config-dir", argv)
+        self.assertEqual(argv[argv.index("--cwd") + 1], self.cwd)
+        self.assertEqual((self.row()["config_dir"], self.row()["cwd"]), ("default", self.cwd))
+
+    def test_the_legacy_root_only_with_its_marker(self):
+        root = os.path.join(self.tmp, "root")
+        self.do("install.legacy_root", root=root)
+        store.put_setting(self.conn, "working_root_origin", None, "test")        # the marker gone
+        self.conn.commit()
+        with self.assertRaises(workroot.WorkingRootError):
+            self.fire()
+        self.assertEqual(self.runs, [])
+
+    def test_separate_mode_passes_the_config_dir_and_records_it(self):
+        root = os.path.join(self.tmp, "root")
+        self.do("setting.set", key="working_root", value=root)
+        with mock.patch.object(txsource, "bridge_on", lambda: True):
+            self.fire()
+            (argv,) = self.launches()
+            want = os.path.join(root, ".claude-afclaude")
+            self.assertEqual(argv[argv.index("--config-dir") + 1], want)
+            self.assertEqual((self.row()["config_dir"], self.row()["cwd"]), (want, self.cwd))
+            self.fire()                                                         # a resume keeps what the row says
+            self.assertEqual(self.launches()[-1][self.launches()[-1].index("--config-dir") + 1], want)
+
+    def test_separate_mode_with_the_mounted_readers_is_refused(self):
+        self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "root"))
+        with mock.patch.object(txsource, "bridge_on", lambda: False), self.assertRaisesRegex(
+                workroot.WorkingRootError, "AFCLAUDE_READERS=bridge"):
+            self.fire()
+        self.assertEqual(self.runs, [])
+
+    def test_the_owners_stalled_session_resumes_in_the_default_dir(self):
+        self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "root"))
+        testenv.tmux_row(SID2, "afc-stall-x-abcd", kind="stall")
+        with mock.patch.object(txsource, "bridge_on", lambda: True):
+            self.fire(SID2, cwd="/home/owner/proj")
+        (argv,) = self.launches()
+        self.assertNotIn("--config-dir", argv)
+        self.assertEqual((self.row(SID2)["config_dir"], self.row(SID2)["cwd"]), ("default", "/home/owner/proj"))
+
+    def test_a_cwd_outside_the_root_starts_nothing(self):
+        self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "root"))
+        with mock.patch.object(txsource, "bridge_on", lambda: True), self.assertRaisesRegex(
+                workroot.WorkingRootError, "outside the working root"):
+            self.fire(cwd="/elsewhere/p")
+        self.assertEqual(self.runs, [])
+
+    def test_a_cleared_session_takes_the_dir_over(self):
+        self.do("install.legacy_root", root=os.path.join(self.tmp, "root"))
+        self.fire()
+        self.assertIn("config_dir", actions.CLEARED_COPY)
+        self.assertIn("cwd", actions.CLEARED_COPY)
+
+    def test_the_hostcheck_session_runs_in_the_root_with_the_dir(self):
+        with self.assertRaises(workroot.WorkingRootUnset):
+            actions.launch_plan(self.conn, None, None)
+        root = os.path.join(self.tmp, "root")
+        self.do("setting.set", key="working_root", value=root)
+        p = actions.launch_plan(self.conn, None, None)
+        self.assertEqual((p.cwd, p.config_dir), (root, os.path.join(root, ".claude-afclaude")))
+
+
+class Driven(DB):
+    def test_launched_writes_both_and_validates(self):
+        testenv.tmux_row(SID, "afc-p-task-manager")
+        r = actions.perform(self.conn, "driven.launched", {"session_id": SID, "config_dir": "/srv/c", "cwd": "/srv/w"},
+                            actor="runner:keepalive", via="runner")
+        self.assertEqual((r["config_dir"], r["cwd"]), ("/srv/c", "/srv/w"))
+        for params in ({"config_dir": "rel", "cwd": "/srv/w"}, {"config_dir": "/srv/c", "cwd": "w"},
+                       {"config_dir": "/srv/c/", "cwd": "/srv/w"}, {"config_dir": "~/c", "cwd": "/srv/w"}):
+            with self.assertRaises(ValueError, msg=str(params)):
+                actions.perform(self.conn, "driven.launched", dict(params, session_id=SID), actor="runner:keepalive",
+                                via="runner")
+        with self.assertRaisesRegex(ValueError, "no driven_sessions row"):
+            actions.perform(self.conn, "driven.launched", {"session_id": SID2, "config_dir": "default", "cwd": "/w"},
+                            actor="runner:keepalive", via="runner")
+        with self.assertRaises(actions.Forbidden):
+            actions.perform(self.conn, "driven.launched", {"session_id": SID, "config_dir": "default", "cwd": "/w"},
+                            actor="mcp", via="mcp")
+
+    def test_the_columns_are_added_to_an_older_database(self):
+        import sqlite3
+        path = os.path.join(self.tmp, "old.db")
+        c = store.connect(path, create=True)
+        c.close()
+        raw = sqlite3.connect(path)
+        # a driven_sessions table of before 5d X1 (this sqlite has no DROP COLUMN)
+        raw.execute("ALTER TABLE driven_sessions RENAME TO driven_sessions_new")
+        raw.execute("CREATE TABLE driven_sessions (session_id TEXT PRIMARY KEY, tmux TEXT, kind TEXT NOT NULL, "
+                    "task_id INTEGER, started_at TEXT NOT NULL, last_seen TEXT, ended_at TEXT, holder_kind TEXT, "
+                    "rc_url TEXT, project_id INTEGER REFERENCES projects(id))")
+        raw.execute("DROP TABLE driven_sessions_new")
+        raw.commit()
+        raw.close()
+        c = store.connect(path)
+        try:
+            cols = {r[1] for r in c.execute("PRAGMA table_info(driven_sessions)")}
+        finally:
+            c.close()
+        self.assertTrue({"config_dir", "cwd"} <= cols)
+
+
+class CallSites(unittest.TestCase):
+    """Every place that builds a ka_resume.sh command is known and carries the config dir: a new launch path has to
+    be added here on purpose, with its --config-dir (plan X1's risk: a launch that misses it starts in the wrong dir)."""
+    KNOWN = {("keepalive.py", "fire"), ("hostcheck.py", "check_e2e")}
+    NOT_LAUNCHES = {("host.py", "bridge_argv")}          # maps a command onto the kit's whitelist; starts nothing
+
+    def sites(self):
+        found = {}
+        for base in (HERE, os.path.join(HERE, "tools"), os.path.join(HERE, "dashboard")):
+            for name in sorted(os.listdir(base)):
+                if not name.endswith(".py") or name.startswith("test_"):
+                    continue
+                with open(os.path.join(base, name)) as fh:
+                    src = fh.read()
+                if "ka_resume" not in src.lower() and "KA_RESUME" not in src:
+                    continue
+                tree = ast.parse(src)
+                for fn in ast.walk(tree):
+                    if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        continue
+                    for node in ast.walk(fn):
+                        if isinstance(node, ast.List) and node.elts and self.is_ka(node.elts[0]):
+                            found.setdefault((os.path.relpath(os.path.join(base, name), HERE), fn.name),
+                                             ast.get_source_segment(src, fn))
+        return found
+
+    @staticmethod
+    def is_ka(node):
+        if isinstance(node, ast.Name):
+            return node.id == "KA_RESUME"
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, str) and node.value.endswith("ka_resume.sh")
+        return isinstance(node, ast.Call) and any(isinstance(a, ast.Constant) and a.value == "ka_resume.sh"
+                                                  for a in node.args)
+
+    def test_every_launch_path_is_known_and_carries_the_config_dir(self):
+        found = {k: v for k, v in self.sites().items() if k not in self.NOT_LAUNCHES}
+        self.assertEqual(set(found), self.KNOWN)
+        for site, src in found.items():
+            self.assertIn("--config-dir", src, site)
+            self.assertTrue("launch_place" in src or "launch_plan" in src, site)
+
+    def test_the_callers_of_fire_go_through_it(self):
+        """No module builds its own command: the callers of a launch all call keepalive.fire (which is a known site)."""
+        for name in ("dispatcher.py", "inbox_worker.py", "usage_review.py"):
+            with open(os.path.join(HERE, name)) as fh:
+                src = fh.read()
+            self.assertIn("ka.fire(", src, name)
+            self.assertNotIn("ka_resume.sh", "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("#")
+                                                       and '"""' not in ln and "ka_resume" in ln and "[" in ln), name)
+
+
+class Readers(StubKit):
+    """txsource over two config dirs: the default one and the one a session row names (host.json's config_dirs)."""
+    SESS = "dddddddd-0000-4000-8000-000000000001"
+    SESS2 = "dddddddd-0000-4000-8000-000000000002"
+
+    def setUp(self):
+        super().setUp()
+        testenv.fresh_db(self)
+        self.cfg = os.path.join(self.tmp, "afclaude-cfg")
+        self.cfg_projects = os.path.join(self.cfg, "projects")
+        self.cfg_sessions = os.path.join(self.cfg, "sessions")
+        os.makedirs(self.cfg_projects)
+        os.makedirs(self.cfg_sessions)
+        write_json(self.hj, good_config(self.root, self.data, config_dirs={"afclaude": self.cfg}))
+        self.cfg_tx = os.path.join(self.cfg_projects, "-w-x", self.SESS + ".jsonl")
+        os.makedirs(os.path.dirname(self.cfg_tx))
+        with open(self.cfg_tx, "w") as fh:
+            fh.write(json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n")
+        self.other = self.tx("eeeeeeee-0000-4000-8000-000000000001.jsonl", [{"type": "user"}])
+        testenv.tmux_row(self.SESS, "afc-x-review", kind="review")
+        txsource.drop_listing()
+
+    def name_dir(self, config_dir):
+        c = store.connect()
+        try:
+            with store.transaction(c):
+                store.upsert_driven_session(c, self.SESS, config_dir=config_dir)
+        finally:
+            c.close()
+        txsource.drop_listing()
+
+    def test_one_default_dir_is_what_it_always_was(self):
+        self.name_dir("default")
+        files = txsource.listing()
+        self.assertTrue(all(c[0] != "transcripts" or c[1] == "default" for c in self.calls))
+        self.assertNotIn("-w-x/" + self.SESS + ".jsonl", files)
+        self.assertIsNone(txsource.session_transcript(self.SESS))
+        self.assertEqual(txsource.config_id_for_session(self.SESS), "default")
+
+    def test_a_session_row_naming_a_dir_is_read_from_that_dir(self):
+        self.name_dir(self.cfg)
+        files = txsource.listing()
+        self.assertIn("-w-x/" + self.SESS + ".jsonl", files)
+        self.assertEqual({c[1] for c in self.calls if c[0] == "transcripts"}, {"default", "afclaude"})
+        local = txsource.session_transcript(self.SESS)
+        with open(local) as fh:
+            self.assertIn('"hi"', fh.read())
+        self.assertEqual([c[1] for c in self.reads()], ["afclaude"] * len(self.reads()))
+        self.assertEqual(txsource.config_id_for_session(self.SESS), "afclaude")
+        self.assertEqual(txsource.rel_of_host(os.path.join(self.cfg_projects, "-w-x", "a.jsonl")), "-w-x/a.jsonl")
+
+    def test_a_row_restricts_the_lookup_to_its_dir(self):
+        """Another session names the other dir (so it is listed), this one says `default`: its file in the other dir
+        is not its transcript."""
+        testenv.tmux_row(self.SESS2, "afc-y-review", kind="review")
+        c = store.connect()
+        try:
+            with store.transaction(c):
+                store.upsert_driven_session(c, self.SESS2, config_dir=self.cfg)
+                store.upsert_driven_session(c, self.SESS, config_dir="default")
+        finally:
+            c.close()
+        txsource.drop_listing()
+        self.assertIn("-w-x/" + self.SESS + ".jsonl", txsource.listing())
+        self.assertEqual(txsource.session_mains(self.SESS), [])
+
+    def test_a_dir_host_json_does_not_list_raises(self):
+        self.name_dir(os.path.join(self.tmp, "unlisted"))
+        with self.assertRaisesRegex(txsource.TxError, "does not list"):
+            txsource.listing()
+
+    def test_the_same_path_in_two_dirs_raises(self):
+        self.name_dir(self.cfg)
+        rel = os.path.relpath(self.other, self.projects)
+        dst = os.path.join(self.cfg_projects, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy(self.other, dst)
+        with self.assertRaisesRegex(txsource.TxError, "two Claude config dirs"):
+            txsource.listing()
+
+    def test_the_session_registries_of_both_dirs_are_mirrored(self):
+        self.name_dir(self.cfg)
+        for d, pid in ((self.sessions, "111"), (self.cfg_sessions, "222")):
+            with open(os.path.join(d, pid + ".json"), "w") as fh:
+                json.dump({"pid": int(pid), "sessionId": "s" + pid}, fh)
+        path = txsource.sessions_dir()
+        self.assertEqual(sorted(os.listdir(path)), ["111.json", "222.json"])
+
+
+if __name__ == "__main__":
+    unittest.main()

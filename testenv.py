@@ -145,6 +145,18 @@ import notify  # noqa: E402
 notify.push = lambda text: "test: push not sent"   # an alert (failstop.fail, keepalive.alert) never runs claude
 import hostcheck  # noqa: E402
 hostcheck.pre_start = lambda conn: None   # a window start in a test never runs the host checks over a bridge (test_hostcheck calls run_pre_start)
+
+
+def _launch_plan(conn, kind, cwd, *, row_config_dir=None, bridge_readers=True):
+    """The launch plan every test gets (actions.launch_plan replaced): any cwd is fine, the default Claude dir, no
+    working root needed. The rules themselves are tested in test_workroot, which puts the real function back
+    (real_launch_plan)."""
+    import workroot
+    return workroot.LaunchPlan("/", row_config_dir or workroot.DEFAULT_DIR, cwd or "/")
+
+
+real_launch_plan = actions.launch_plan
+actions.launch_plan = _launch_plan
 _conn = store.connect(DB, create=True)   # explicit, like a real install's setup: an empty DB, no
                                          # "no database" log line from the settings reads
 # the task-manager registry (phase 3b S3, projects.manager_session) holds the synthetic identity SID, as
