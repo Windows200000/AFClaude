@@ -921,6 +921,33 @@ class LastMile(unittest.TestCase):
         self.setcfg(last_mile_hours=0)
         self.assertEqual(ka.last_mile_hours(10), 0.0)
 
+    def test_decide_prints_the_pace(self):
+        """D-389: --decide (what the task-manager checks every ~30 min) prints the last stretch's pace with
+        how the typical run's rate is made up; outside the last stretch no pace line."""
+        import contextlib
+        import io
+        now = self.R - timedelta(hours=3, minutes=15)                    # 3 h to the aim (the reset - 15 min)
+
+        class FakeDT(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+
+        def run(u):
+            out = io.StringIO()
+            with mock.patch.object(ka, "fresh_usage", lambda n, force=False, display=False: u), \
+                    mock.patch.object(ka, "datetime", FakeDT), mock.patch.object(sys, "argv", ["keepalive.py", "--decide"]), \
+                    mock.patch.object(ka, "_fillup_ratio", return_value=0.1), \
+                    mock.patch.object(ka, "_fillup_rows", return_value=[{"start": "a", "rate_pct_per_h": 40}]), \
+                    contextlib.redirect_stdout(out):
+                ka.main()
+            return out.getvalue()
+        got = run(usage(93, self.R))
+        self.assertIn("last stretch (D-389): Pace: +6% (93% to 99%) by 18:44 CEST (3h00m) = 2.0 weekly %/h ~0.5x a "
+                      "typical run (4.0 weekly %/h = 40 session %/h, median of the last 1 runs, x ratio 0.1): "
+                      "a normal run's load.", got)
+        self.assertNotIn("last stretch (D-389)", run(usage(93, self.R + timedelta(days=2))))
+
     def test_budget_edges(self):
         u = usage(99, self.R)
         # before the last mile the old rules decide (here the reset-before-cutoff rule)

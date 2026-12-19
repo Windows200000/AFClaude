@@ -33,6 +33,18 @@ RUNNING = ka.running_session   # the real one (Base patches it)
 TMUX_LINE_MAX = ka.TMUX_LINE_MAX     # under tmux's 16 KiB command message (send-keys -l types the whole line)
 
 
+def _worst_last_stretch_pace():
+    """D-389: the longest pace sentence (on pace, with the load comparison and the session-window note)."""
+    u = {"weekly": {"percent": 80.0, "resets_at": NOW + timedelta(hours=9, minutes=59)},
+         "session": {"percent": 60.0, "resets_at": NOW + timedelta(hours=4, minutes=59)}}
+    rows = [{"start": f"2026-10-{d:02d}", "rate_pct_per_h": 55.5} for d in range(1, 11)]
+    with mock.patch.object(ka, "_fillup_ratio", return_value=0.123), mock.patch.object(ka, "_fillup_rows", return_value=rows):
+        return ka.last_stretch_pace_text(NOW, u)
+
+
+WORST_LAST_STRETCH_PACE = _worst_last_stretch_pace()
+
+
 class Args:
     arm = True
     now = False
@@ -494,11 +506,10 @@ class Prompts(unittest.TestCase):
         self.assertLess(len(first.encode()), TMUX_LINE_MAX)
 
     def test_a_last_stretch_first_start_leaves_room_for_a_description(self):
-        # D-368: the run-pace part of a first start is at its longest with the chain and the last-stretch
-        # text (keepalive.run_pace_text); a project description of at least 100 bytes still fits the line
-        pace = " ".join([ka.load_prompt("run_pace").format(end="00:00 CET", last_hour="00:00 CET"),
-                         ka.load_prompt("run_chain").format(next="00:00 CET", until="00:00 CET"),
-                         ka.load_prompt("run_last_stretch").format(target="99", stop_new="98")])
+        # D-368/D-389: the run-pace part of a first start is at its longest with the last-stretch text (in
+        # place of run_pace.md) and the chain (keepalive.run_pace_text); a 100-byte description still fits
+        pace = " ".join([ka.load_prompt("run_last_stretch").format(target="99", aim_min="15", pace=WORST_LAST_STRETCH_PACE),
+                         ka.load_prompt("run_chain").format(next="00:00 CET", until="00:00 CET")])
         first = ka.session_message("manager_first_start", project="x" * 64, path="/p", desc="d" * 100,
                                    progress="/p/PROGRESS.md", insert=pace, hooked=False, repo="/srv/another-project")
         self.assertLess(len(first.encode()), TMUX_LINE_MAX)
@@ -513,9 +524,8 @@ class FirstStartDescription(Base):
         return ka.first_start_message(name, path, desc, ka.run_pace_text("", {}, NOW, None) if insert is None else insert)
 
     def worst_pace(self):
-        return " ".join([ka.load_prompt("run_pace").format(end="00:00 CEST", last_hour="00:00 CEST"),
-                         ka.load_prompt("run_chain").format(next="00:00 CEST", until="00:00 CEST"),
-                         ka.load_prompt("run_last_stretch").format(target="99", stop_new="98")])
+        return " ".join([ka.load_prompt("run_last_stretch").format(target="99", aim_min="15", pace=WORST_LAST_STRETCH_PACE),
+                         ka.load_prompt("run_chain").format(next="00:00 CEST", until="00:00 CEST")])
 
     def test_a_long_description_is_saved(self):
         actions.perform(self.conn, "project.edit", {"project": "gamma", "description": "d" * 5000},

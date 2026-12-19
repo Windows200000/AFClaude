@@ -48,6 +48,7 @@ class Defaults(unittest.TestCase):
 
 class OwnerCheck(Env):
     KEY = "last-mile-2026-10-08T17:00:00+00:00-s1"
+    NAMES = Env.NAMES + ("_fillup_ratio", "_fillup_rows")
 
     def start(self, owner_check=True, args=Armed()):
         at = NIGHT + timedelta(days=1)
@@ -74,6 +75,24 @@ class OwnerCheck(Env):
         r, rec = self.start(owner_check=False)                # a normal start: skipped (handled) as before
         self.assertIsNone(r)
         self.assertEqual((rec["result"], rec["held"]), ("preflight-failed", True))
+
+    def test_the_slot_message_carries_the_pace(self):
+        """D-389 (as on 17.12.): a slot 4h50m before the reset with the week at 89%: the message names
+        +10% by the reset - 15 min (4h35m) = 2.2 weekly %/h and what that means for the load,
+        compared with a typical past run (here 30 session %/h x ratio 0.1 = 3 weekly %/h), and not the
+        old "no new worker load at 98%" nor run_pace.md's "fill this session window"."""
+        reset = ka.datetime.now(ka.UTC) + timedelta(hours=4, minutes=50, seconds=20)
+        self.usage = dict(self.usage, weekly={"percent": 89.0, "resets_at": reset},
+                          session={"percent": 5.0, "resets_at": reset})
+        ka._fillup_ratio, ka._fillup_rows = (lambda: 0.1), (lambda: [{"start": "a", "rate_pct_per_h": 30}])
+        r, rec = self.start(owner_check=False)
+        self.assertEqual(rec["result"], "continued-in-place")
+        msg = self.sent[-1][1]
+        self.assertIn(f"Pace: +10% (89% to 99%) by {ka._hm(reset - timedelta(minutes=15))} (4h35m) = "
+                      f"2.2 weekly %/h ~0.7x a typical run: a normal run's load.", msg)
+        self.assertIn("ahead, slow down", msg)
+        self.assertNotIn("worker load once", msg)
+        self.assertNotIn("fills this session window", msg)
 
     def test_normal_start_unchanged(self):
         calls = []

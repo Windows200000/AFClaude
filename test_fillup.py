@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -420,6 +421,76 @@ class StopSetting(unittest.TestCase):
             self.assertIn("≥90%", ka.session_message("continue", reason="r", progress="p"))
         finally:
             testenv.set_setting("session_stop_pct", None)
+
+
+class LastStretchPace(unittest.TestCase):
+    """D-389: the last stretch's pace: the weekly % still to fill, by the reset - 15 min, as weekly %/h,
+    compared with a typical past run (median session-%/h x ratio); and its wording (keepalive)."""
+    WRESET = datetime(2026, 12, 17, 17, 0, tzinfo=UTC)              # 18:00 Berlin, the 17.12. weekly reset
+
+    def pace(self, at, pct, **kw):
+        base = dict(now=at, weekly_pct=pct, weekly_reset=self.WRESET, target=99.0, ratio=0.1, rows=rows(40, 60, 50))
+        base.update(kw)
+        return fillup.last_stretch_pace(**base)
+
+    def test_the_17_12_case(self):
+        # 13:00, 89%: +10% by 17:45 (4.75 h) = 2.105 %/h; a typical run 50 x 0.1 = 5 %/h -> 0.42x
+        p = self.pace(self.WRESET - timedelta(hours=5), 89.0)
+        self.assertEqual((p["state"], p["fill"], p["aim"]), ("pace", 10.0, self.WRESET - timedelta(minutes=15)))
+        self.assertAlmostEqual(p["hours"], 4.75)
+        self.assertAlmostEqual(p["pace"], 10 / 4.75)
+        self.assertEqual((p["run_rate"], p["run_weekly"]), (50.0, 5.0))
+        self.assertAlmostEqual(p["load"], 10 / 4.75 / 5)
+        self.assertFalse(p["session_short"])
+        # 14:48 at 96%: +3% in 2h57m = 1.02 %/h, half of the start's pace: slow down, not stop
+        p = self.pace(self.WRESET - timedelta(hours=3, minutes=12), 96.0)
+        self.assertAlmostEqual(p["pace"], 3 / (2 + 57 / 60))
+        self.assertEqual(p["state"], "pace")
+
+    def test_reached_late_unknown(self):
+        p = self.pace(self.WRESET - timedelta(hours=2), 99.0)
+        self.assertEqual((p["state"], p["fill"], p["pace"]), ("reached", 0.0, 0.0))
+        self.assertEqual(self.pace(self.WRESET - timedelta(hours=2), 100.0)["state"], "reached")
+        p = self.pace(self.WRESET - timedelta(minutes=10), 97.0)       # past 17:45, 2% short
+        self.assertEqual((p["state"], p["fill"], p["pace"]), ("late", 2.0, None))
+        self.assertEqual(self.pace(self.WRESET - timedelta(minutes=15), 97.0)["state"], "late")   # the aim itself
+        self.assertEqual(self.pace(self.WRESET, 97.0, weekly_pct=None)["state"], "unknown")
+        self.assertEqual(self.pace(self.WRESET, 97.0, weekly_reset=None)["state"], "unknown")
+
+    def test_typical_run_and_session_window(self):
+        p = self.pace(self.WRESET - timedelta(hours=5), 89.0, rows=[])          # no runs: DEFAULT_RATE
+        self.assertEqual(p["run_weekly"], fillup.DEFAULT_RATE * 0.1)
+        self.assertIsNone(self.pace(self.WRESET - timedelta(hours=5), 89.0, ratio=0.0)["load"])
+        # 21 session %/h until a reset 4 h ahead = 84%: from 10% it ends at 94% (fits), from 20% at 104%
+        at = self.WRESET - timedelta(hours=5)
+        sr = at + timedelta(hours=4)
+        self.assertFalse(self.pace(at, 89.0, session_pct=10.0, session_reset=sr)["session_short"])
+        self.assertTrue(self.pace(at, 89.0, session_pct=20.0, session_reset=sr)["session_short"])
+        self.assertFalse(self.pace(at, 89.0, session_pct=20.0, session_reset=at)["session_short"])  # no live window
+
+    def test_wording(self):
+        u = {"weekly": {"percent": 89.0, "resets_at": self.WRESET}, "session": {"percent": 30.0, "resets_at": self.WRESET}}
+        with mock.patch.object(ka, "_fillup_ratio", return_value=0.1), \
+                mock.patch.object(ka, "_fillup_rows", return_value=rows(40, 60, 50)):
+            t = ka.last_stretch_pace_text(self.WRESET - timedelta(hours=5), u)
+            self.assertEqual(t, "Pace: +10% (89% to 99%) by 17:45 CET (4h45m) = 2.1 weekly %/h ~0.4x a typical run: "
+                                "one worker at a time, Sonnet, keep-warm turns. Session (30%, resets 18:00 CET) too "
+                                "small: full load short of its limit.")
+            t = ka.last_stretch_pace_text(self.WRESET - timedelta(hours=5), u, detail=True)
+            self.assertIn("~0.4x a typical run (5.0 weekly %/h = 50 session %/h, median of the last 3 runs, x ratio 0.1)", t)
+            u2 = dict(u, weekly={"percent": 80.0, "resets_at": self.WRESET}, session={})
+            self.assertIn("= 4.0 weekly %/h ~0.8x a typical run: a normal run's load.",
+                          ka.last_stretch_pace_text(self.WRESET - timedelta(hours=5), u2))
+            u3 = dict(u2, weekly={"percent": 60.0, "resets_at": self.WRESET})
+            self.assertIn("~1.6x a typical run: more parallel workers than a normal run.",
+                          ka.last_stretch_pace_text(self.WRESET - timedelta(hours=5), u3))
+            self.assertEqual(ka.last_stretch_pace_text(self.WRESET - timedelta(hours=1), dict(u, weekly={
+                "percent": 99.0, "resets_at": self.WRESET})),
+                "Pace: the week is at 99%, the target 99% is reached: no new work, stop cleanly.")
+            self.assertEqual(ka.last_stretch_pace_text(self.WRESET - timedelta(minutes=5), u),
+                             "Pace: behind, the target time 17:45 CET has passed with +10% left before the reset "
+                             "at 18:00 CET: full load until 99% or a session limit.")
+            self.assertIn("Pace: unknown", ka.last_stretch_pace_text(self.WRESET, {}))
 
 
 if __name__ == "__main__":

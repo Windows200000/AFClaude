@@ -2210,20 +2210,66 @@ def run_pace_text(sid, stall, now, u):
     live session window or now + one session length), and when the next start follows this run
     right away (fillup.chained), keep going about an hour into it (run_chain.md). In the last
     stretch (any start in it: a slot, its top-up, a window start, a fill-up, the message after a
-    mid-run compaction) run_last_stretch.md follows (D-368): fill the week to the target T, the
-    session stop doesn't apply, no new worker load from T - 1%."""
+    mid-run compaction) run_last_stretch.md takes run_pace.md's place (D-368, D-389): fill the week
+    to the target T just before the weekly reset, the session stop doesn't apply, and the week pace
+    (last_stretch_pace_text) throttles the load instead of filling the session window."""
     import fillup
     reset = ((u or {}).get("session") or {}).get("resets_at")
     claude_reset = reset if reset and reset > now else now + afclaude_config.SESSION_LENGTH
     end = stall.get("run_end") or claude_reset
-    text = load_prompt("run_pace").format(end=_hm(end), last_hour=_hm(end - fillup.CACHE_HOUR))
+    if in_last_mile(now, u or {"weekly": {}}):     # D-389: the week pace, instead of filling the window
+        t = afclaude_config.last_stretch_target()
+        text = load_prompt("run_last_stretch").format(
+            target=f"{t:g}", pace=last_stretch_pace_text(now, u),
+            aim_min=f"{fillup.PACE_AIM_BEFORE.total_seconds() / 60:.0f}")
+    else:
+        text = load_prompt("run_pace").format(end=_hm(end), last_hour=_hm(end - fillup.CACHE_HOUR))
     nxt = next_start_after(sid, now, u)
     if fillup.chained(run_end=end, claude_reset=claude_reset, next_start=nxt):
         text += " " + load_prompt("run_chain").format(next=_hm(nxt), until=_hm(nxt + fillup.CACHE_HOUR))
-    if in_last_mile(now, u or {"weekly": {}}):
-        t = afclaude_config.last_stretch_target()
-        text += " " + load_prompt("run_last_stretch").format(target=f"{t:g}", stop_new=f"{t - 1:g}")
     return text
+
+
+def _load_advice(load):
+    """What a pace of `load` x a typical past run's speed means for the worker load (D-389)."""
+    if load is None:
+        return "no run rate to compare"
+    if load < 0.5:
+        return "one worker at a time, Sonnet, keep-warm turns"
+    if load < 1.5:
+        return "a normal run's load"
+    return "more parallel workers than a normal run"
+
+
+def last_stretch_pace_text(now, u, detail=False):
+    """D-389: the last stretch's pace in one sentence (fillup.last_stretch_pace): the weekly % still
+    to fill, by when (the reset - fillup.PACE_AIM_BEFORE), the resulting weekly %/h and what that
+    means for the worker load, measured against a typical past run (the median session-%/h of the
+    recent runs x the session-to-week ratio; a failure to read either raises, D-235). The continue
+    message of a last-stretch start carries it, --decide with detail=True (how the typical run's
+    rate is made up; the continue message leaves that out for the tmux line, TMUX_LINE_MAX)."""
+    import fillup
+    w, s = (u or {}).get("weekly") or {}, (u or {}).get("session") or {}
+    t = afclaude_config.last_stretch_target()
+    p = fillup.last_stretch_pace(now=now, weekly_pct=w.get("percent"), weekly_reset=w.get("resets_at"),
+                                 target=t, ratio=_fillup_ratio(), rows=_fillup_rows(),
+                                 session_pct=s.get("percent"), session_reset=s.get("resets_at"))
+    if p["state"] == "unknown":
+        return "Pace: unknown (no weekly usage reading); check `keepalive.py --decide`."
+    if p["state"] == "reached":
+        return (f"Pace: the week is at {p['weekly_pct']:.0f}%, the target {t:g}% is reached: "
+                f"no new work, stop cleanly.")
+    if p["state"] == "late":
+        return (f"Pace: behind, the target time {_hm(p['aim'])} has passed with +{p['fill']:.0f}% left "
+                f"before the reset at {_hm(p['reset'])}: full load until {t:g}% or a session limit.")
+    mins = round(p["hours"] * 60)
+    how = (f" ({p['run_weekly']:.1f} weekly %/h = {p['run_rate']:.0f} session %/h, {p['rate_src']}, x ratio "
+           f"{p['ratio']:.3g})" if detail else "")
+    load = f" ~{p['load']:.1f}x a typical run{how}" if p["load"] is not None else ""
+    short = (f" Session ({float(s['percent']):.0f}%, resets {_hm(s['resets_at'])}) too small: full load short of "
+             f"its limit." if p["session_short"] else "")
+    return (f"Pace: +{p['fill']:.0f}% ({p['weekly_pct']:.0f}% to {t:g}%) by {_hm(p['aim'])} "
+            f"({mins // 60}h{mins % 60:02d}m) = {p['pace']:.1f} weekly %/h{load}: {_load_advice(p['load'])}.{short}")
 
 
 # ---------------------------------------------------------------- window-start ping (D-277)
@@ -5507,6 +5553,8 @@ def main():
                    if setting == "auto" else "last_mile_hours")
             print(f"last mile ({how}): {lm} before the weekly reset → opens {berlin(w['resets_at'] - lm)}"
                   if lm > timedelta(0) else "last mile: off")
+            if in_last_mile(now, u or {"weekly": {}}):     # D-389: the pace the task-manager steers by
+                print(f"last stretch (D-389): {last_stretch_pace_text(now, u, detail=True)}")
         for k, v in load_deferred().items():
             print(f"postponed window start {k}: recheck {v.get('recheck_at')}")
         if d.get("forecast_source"):
