@@ -377,10 +377,10 @@ index e69ca6f..3d1d127 100644
          shapes = ([["tmux", verb, *rest] for verb, rest in (
 diff --git a/test_host_kit_claude_export.py b/test_host_kit_claude_export.py
 new file mode 100644
-index 0000000..dd7dd5a
+index 0000000..fea43bd
 --- /dev/null
 +++ b/test_host_kit_claude_export.py
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,293 @@
 +#!/usr/bin/env python3
 +"""Offline tests for the host kit's export commands (phase 5d X4, kit version 10): docker/host-kit/host_exec.py's
 +`claude-export list|tar|version` and `claude-purge-dry-run`: path validation (inside the allowed config dir or root, no
@@ -397,6 +397,7 @@ index 0000000..dd7dd5a
 +import sys
 +import tarfile
 +import unittest
++from unittest import mock
 +
 +from test_host_kit import TempDir, load_he, run_exec, write_json, HERE  # noqa: E402
 +
@@ -623,6 +624,40 @@ index 0000000..dd7dd5a
 +    def test_the_claude_version(self):
 +        r = self.run_cmd("claude-export version")
 +        self.assertEqual((r.returncode, r.stdout), (0, b"9.9.9 (Claude Code)\n"))
++
++
++class Container(Export):
++    """export.py's BridgeKit (the container side, on the branch that carries this patch) against the real kit: the bridge
++    is replaced by a local `host_exec.py --run`."""
++
++    def test_the_container_side_reads_the_real_kit(self):
++        import shlex
++        import export
++        import host
++        put(f"{self.cfgdir}/projects/p/a.jsonl", "abc")
++        put(f"{self.cfgdir}/b", "bee")
++        os.symlink("/etc", f"{self.cfgdir}/ln")
++        proj = os.path.join(self.root, "proj")
++        os.makedirs(proj)
++        env = dict(AFCLAUDE_HOST_JSON=self.hj, AFCLAUDE_HOST_EXEC_LOG=os.devnull, HOME=self.home)
++        he_path = os.path.join(HERE, "docker", "host-kit", "host_exec.py")
++        with mock.patch.dict(os.environ, env), mock.patch.object(host, "in_container", lambda: True), \
++                mock.patch.object(host, "ssh_argv", lambda remote, multiplex=True: [sys.executable, he_path, "--run", shlex.join(remote)]):
++            kit = export.BridgeKit()
++            kit.check()
++            lst = kit.listing(export.Scope("config", "afc"))
++            self.assertEqual({e.path: e.kind for e in lst.entries},
++                             {"projects": "d", "projects/p": "d", "projects/p/a.jsonl": "f", "b": "f", "ln": "l"})
++            dest = os.path.join(self.tmp, "dest")
++            got = kit.fetch(export.Scope("config", "afc"), ["projects/p/a.jsonl", "b"], dest)
++            self.assertEqual({k: (open(v.local, "rb").read(), v.sha256) for k, v in got.items()},
++                             {"projects/p/a.jsonl": (b"abc", hashlib.sha256(b"abc").hexdigest()),
++                              "b": (b"bee", hashlib.sha256(b"bee").hexdigest())})
++            with self.assertRaises(export.ExportError):
++                kit.fetch(export.Scope("config", "afc"), ["ln"], os.path.join(self.tmp, "dest2"))
++            self.assertIn("purge --dry-run", kit.purge_plan("afc", proj))
++            self.assertEqual(kit.claude_version(), "9.9.9 (Claude Code)")
++            self.assertEqual(kit.host_config()["config_dirs"], {"afc": self.cfgdir})
 +
 +
 +class Pins(Export):
