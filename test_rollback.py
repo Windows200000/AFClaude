@@ -530,18 +530,19 @@ class PickAcrossMove(Base):
 
     def test_the_gap_without_a_new_archive_ends_at_the_restore_never_at_now(self):
         self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
-        restored = [self.at(10, 12, 5)]
+        restored = [rollback.MoveRestore(self.at(10, 12), self.at(10, 12, 5))]
         self.assertEqual(rollback.pick(self.tmp, self.at(10, 12, 1), restored).at, self.at(10, 11, 59))
         for r in (restored, []):                           # after the restore (or no restore known): not the gap
             with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
                 rollback.pick(self.tmp, self.at(10, 17), r)
 
-    def test_a_restore_before_the_lineages_move_time_does_not_bound_its_gap(self):
+    def test_a_restore_of_an_older_bundle_does_not_bound_its_gap(self):
         self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
-        earlier = [self.at(8, 12), self.at(10, 12, 5)]     # an older move's restore here, then this lineage's
+        old = rollback.MoveRestore(self.at(8, 11), self.at(8, 12))        # an older move's restore here, then this lineage's
+        earlier = [old, rollback.MoveRestore(self.at(10, 12), self.at(10, 12, 5))]
         self.assertEqual(rollback.pick(self.tmp, self.at(10, 12, 1), earlier).at, self.at(10, 11, 59))
         with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
-            rollback.pick(self.tmp, self.at(10, 12, 1), [self.at(8, 12)])     # only a restore from before: no bound
+            rollback.pick(self.tmp, self.at(10, 12, 1), [old])     # only another bundle's restore: no bound
 
     def test_a_gap_moment_with_an_active_archive_that_cannot_be_read_is_refused(self):
         self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
@@ -570,31 +571,66 @@ class PickAcrossMove(Base):
         self.assertEqual((p.crosses_move, p.moved), (True, self.at(10, 12)))
         self.assertEqual(rollback.pick(self.tmp, self.at(13)).crosses_move, False)
 
-    def restored(self, kind, at):
-        """An install.restored row as backup.restore writes it (ts is the real clock: the audit log is append-only)."""
+    def restored(self, kind, at, bundle="2026-12-10T12:00:00.000Z"):
+        """An install.restored row as backup.restore writes it: ts is this server's clock, restored_from.created_at
+        the bundle's time (the name of the moved lineage)."""
         self.conn.execute("INSERT INTO audit_log(ts, actor, via, action, target_type, target_id, after) VALUES (?, 'cli', 'cli', "
-                          "'install.restored', 'install', '', ?)", (at, json.dumps({"restored_from": {"kind": kind}})))
+                          "'install.restored', 'install', '', ?)",
+                          (at, json.dumps({"restored_from": {"kind": kind, "created_at": bundle}})))
         self.conn.commit()
+
+    def real_restore(self, kind, bundle, ts):
+        """The real action on this database, this server's clock at `ts` (aware UTC)."""
+        src = {"install_id": store.get_meta(self.conn, "install_id"), "install_epoch": 0, "app_version": None,
+               "schema_version": store.SCHEMA_VERSION, "bundle_sha256": "0" * 64, "kind": kind, "created_at": bundle}
+        with mock.patch.object(store, "_utcnow", return_value=ts):
+            actions.perform(self.conn, "install.restored", {"source": src}, actor="cli", via="cli")
 
     def test_the_move_restores_come_from_the_audit_log_and_a_later_rollback_leaves_them(self):
         self.restored("move", "2026-12-10T12:05:00.000Z")
         self.restored("rollback", "2026-12-12T00:00:00.000Z")            # a later rollback here: not a move restore
-        self.restored("move", "2026-12-13T08:00:00.000Z")
-        self.assertEqual(rollback._live_facts(self.db)["move_restores"], [self.at(10, 12, 5), self.at(13, 8)])
+        self.restored("move", "2026-12-13T08:00:00.000Z", bundle="2026-12-13T07:00:00.250Z")
+        self.assertEqual(rollback._live_facts(self.db)["move_restores"],
+                         [rollback.MoveRestore(self.at(10, 12), self.at(10, 12, 5)),
+                          rollback.MoveRestore(self.at(13, 7).replace(microsecond=250000), self.at(13, 8))])
 
     def test_a_later_rollback_restore_does_not_unbound_the_moves_gap(self):
         """Through the real action: meta.restored_from/at is overwritten by the later rollback, the audit log is not."""
-        src = {"install_id": store.get_meta(self.conn, "install_id"), "install_epoch": 0, "app_version": None,
-               "schema_version": store.SCHEMA_VERSION, "bundle_sha256": "0" * 64}
         for kind in ("move", "rollback"):
-            actions.perform(self.conn, "install.restored", {"source": dict(src, kind=kind, created_at="2026-12-10T12:00:00.000Z")},
-                            actor="cli", via="cli")
+            self.real_restore(kind, "2026-12-10T12:00:00.000Z", self.at(10, 12, 5))
         self.assertEqual(json.loads(store.get_meta(self.conn, "restored_from"))["kind"], "rollback")
         restores = rollback._live_facts(self.db)["move_restores"]
         self.assertEqual(len(restores), 1)
-        self.lineage("wal-archive.moved-20261210T120000Z", self.at(3), self.at(10, 11, 59))
-        self.assertTrue(rollback.pick(self.tmp, self.at(10, 12, 1), [restores[0] + timedelta(seconds=5)]).gap)
-        self.assertTrue(rollback.pick(self.tmp, self.at(10, 12, 1), [self.at(10, 12, 5)]).gap)
+        self.lineage("wal-archive.moved-20261210T120000000Z", self.at(3), self.at(10, 11, 59))
+        self.assertTrue(rollback.pick(self.tmp, self.at(10, 12, 1), restores).gap)
+        self.assertFalse(rollback.pick(self.tmp, self.at(10, 12, 1), restores).at == self.at(10, 12, 1))   # resolves to the newest
+        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):         # past the restore: not the gap
+            rollback.pick(self.tmp, self.at(10, 12, 6), restores)
+
+    def test_a_skewed_clock_on_the_new_server_still_ends_the_gap_at_the_real_restore(self):
+        """F1: this server's clock is an hour behind the old one's, so its restore row is stamped before the bundle
+        time: the row is matched by its bundle, not by comparing the two clocks."""
+        self.real_restore("move", "2026-12-10T12:00:00.250Z", self.at(10, 11, 5))
+        name = "wal-archive.moved-20261210T120000250Z"
+        self.lineage(name, self.at(3), self.at(10, 10))
+        restores = rollback._live_facts(self.db)["move_restores"]
+        self.assertEqual(restores[0].at, self.at(10, 11, 5))
+        self.assertEqual(restores[0].bundle, rollback._moved_time(os.path.join(self.tmp, name)))   # the same moment, to the ms
+        gap = rollback.pick(self.tmp, self.at(10, 10, 30), restores)       # after the newest moment, before the restore
+        self.assertEqual((gap.gap, gap.crosses_move, gap.at), (True, True, self.at(10, 10)))
+        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):       # past the restore: not the gap
+            rollback.pick(self.tmp, self.at(10, 11, 30), restores)
+
+    def test_a_restore_of_another_bundle_does_not_end_the_gap(self):
+        self.real_restore("move", "2026-12-09T08:00:00.000Z", self.at(10, 12, 30))     # an earlier move's bundle
+        self.lineage("wal-archive.moved-20261210T120000000Z", self.at(3), self.at(10, 11, 59))
+        with self.assertRaisesRegex(rollback.RollbackError, "no WAL archive covers"):
+            rollback.pick(self.tmp, self.at(10, 12, 1), rollback._live_facts(self.db)["move_restores"])
+
+    def test_a_row_without_a_readable_bundle_time_is_an_error(self):
+        self.restored("move", "2026-12-10T12:05:00.000Z", bundle="yesterday")
+        with self.assertRaisesRegex(rollback.RollbackError, "install.restored row of the audit log can't be read"):
+            rollback._live_facts(self.db)
 
     def test_an_unreadable_install_restored_row_is_an_error(self):
         self.conn.execute("INSERT INTO audit_log(ts, actor, via, action, target_type, target_id, after) VALUES "

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -270,24 +271,36 @@ class PaceText(unittest.TestCase):
         self.assertIn("next start at 06:30 CEST", t)
 
     def test_last_stretch_sentence(self):
-        """D-368: a start inside the last stretch is told to fill the week to the target, that the
-        session stop doesn't apply there, and to stop new worker load at the target - 1%; outside
-        the last stretch nothing of it."""
+        """D-368/D-389: a start inside the last stretch is told to fill the week to the target just before
+        the reset, that the session stop doesn't apply there, the week pace (in place of run_pace.md's
+        "fill this session window") and how to steer by it; no "no new worker load" rule; outside the
+        last stretch nothing of it."""
         reset = NIGHT + timedelta(hours=3)                             # inside the 5-h last stretch
         u = {"session": {"percent": 0, "resets_at": None}, "weekly": {"percent": 90.0, "resets_at": reset}}
-        t = ka.run_pace_text(SID, {"run_end": S2}, NIGHT, u)
-        self.assertIn("fill the week to 99% weekly usage", t)
-        self.assertIn("night session stop doesn't apply", t)
-        self.assertIn("once usage shows 98%", t)
-        self.assertIn("take backlog or review work", t)
-        testenv.set_setting("last_stretch_target_pct", 100)
-        try:
-            self.assertIn("once usage shows 99%", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, u))
-        finally:
-            testenv.clear_settings()
+        with mock.patch.object(ka, "_fillup_ratio", return_value=0.1), \
+                mock.patch.object(ka, "_fillup_rows", return_value=[{"start": "a", "rate_pct_per_h": 50}]):
+            t = ka.run_pace_text(SID, {"run_end": S2}, NIGHT, u)
+            self.assertIn("fill the week to 99% just before the weekly reset", t)
+            self.assertIn("night session stop doesn't apply", t)
+            self.assertIn("the week pace replaces filling the window", t)
+            # +9% by 01:45 (the reset 02:00 - 15 min), 2h45m from 23:00: 3.3 %/h, a typical run 50 x 0.1 = 5 %/h
+            self.assertIn("Pace: +9% (90% to 99%) by 01:45 CEST (2h45m) = 3.3 weekly %/h ~0.7x a typical run: "
+                          "a normal run's load.", t)
+            self.assertIn("ahead, slow down", t)
+            self.assertIn("don't stop", t)
+            self.assertIn("behind, add work (backlog, reviews)", t)
+            self.assertIn("Not at 99% over ~15 min before the reset", t)
+            self.assertNotIn("finish only within its last hour", t)       # run_pace.md: not in the last stretch
+            self.assertNotIn("worker load once", t)
+            testenv.set_setting("last_stretch_target_pct", 100)
+            try:
+                self.assertIn("Pace: +10% (90% to 100%)", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, u))
+            finally:
+                testenv.clear_settings()
         far = dict(u, weekly={"percent": 90.0, "resets_at": reset + timedelta(days=3)})
-        self.assertNotIn("Last stretch (D-368)", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, far))
-        self.assertNotIn("Last stretch (D-368)", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, {"session": {}}))
+        self.assertNotIn("Last stretch (D-368", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, far))
+        self.assertIn("finish only within its last hour", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, far))
+        self.assertNotIn("Last stretch (D-368", ka.run_pace_text(SID, {"run_end": S2}, NIGHT, {"session": {}}))
 
     def test_continue_messages_carry_it(self):
         pace = ka.run_pace_text(SID, {"run_end": S2}, NIGHT, {"session": {}})

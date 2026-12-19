@@ -753,6 +753,31 @@ class Refusals(MoveBase):
         res = self.mv(force=True)
         self.assertTrue(os.path.isfile(res["bundle"]))
 
+    def test_the_guard_and_the_plan_both_follow_the_windows_saved_in_the_db_read_once(self):
+        """F6: a window start 20 minutes ahead is saved in the --db (the code defaults have none then); move's guard,
+        plan's window_start_near and its next_window_start all see it, and each entry point reads the settings once."""
+        now = datetime(2026, 12, 19, 22, 10, tzinfo=UTC)
+        start = now + timedelta(minutes=20)
+        store.put_setting(self.conn, "window_tz", "UTC")
+        store.put_setting(self.conn, "session_hours", 5)
+        store.put_setting(self.conn, "window_days", {d: {"start": "22:30", "n": 1, "group": "weekly"} for d in actions.DAYS})
+        self.conn.commit()
+        self.near_patch.stop()                                   # the real guard
+        self.addCleanup(self.near_patch.start)
+        with mock.patch.object(rollback, "schedule_of", wraps=rollback.schedule_of) as so, \
+                mock.patch.object(store, "_utcnow", return_value=now):
+            res = move.plan(self.out, self.db, "leave", alive=lambda n: False)
+            self.assertEqual(so.call_count, 1)
+            self.assertEqual((res["next_window_start"], res["window_start_near"]), (wal_archive._iso(start),) * 2)
+            so.reset_mock()
+            with self.assertRaisesRegex(move.MoveError, "session-window start is at 2026-12-19T22:30:00Z"):
+                self.mv()
+            self.assertEqual(so.call_count, 1)
+        self.assert_unchanged()
+        with mock.patch.object(rollback, "schedule_of", wraps=rollback.schedule_of) as so:
+            self.assertTrue(os.path.isfile(self.mv(force=True)["bundle"]))       # forced: the drain's re-check is skipped
+            self.assertEqual(so.call_count, 1)
+
     def test_no_database_and_no_install_id(self):
         with self.assertRaisesRegex(move.MoveError, "no database"):
             move.move(self.out, os.path.join(self.tmp, "nope.db"), "leave", actor="cli")
@@ -1188,7 +1213,11 @@ class AcrossMove(LitestreamBase):
     def test_take_a_moment_before_the_move_restores_exactly_the_old_servers_state_of_it(self):
         t = self.old_history()
         res = self.mv("take")
-        out = self.restore(res["bundle"], "new")
+        # a restore that took a minute (the real one is instant: no gap to ask for): the real install.restored row of
+        # backup.restore, stamped by a new-server clock a minute after the moved lineage's newest moment
+        moved_newest = wal_archive.window(self.archive)[1]
+        with mock.patch.object(store, "_utcnow", return_value=moved_newest + timedelta(seconds=60)):
+            out = self.restore(res["bundle"], "new")
         new_db, new_dir = out["db"], os.path.dirname(out["db"])
         moved = os.path.basename(out["archive"])
         self.assertTrue(moved.startswith("wal-archive.moved-"))
@@ -1204,12 +1233,10 @@ class AcrossMove(LitestreamBase):
         self.assertGreater(stamp, t)
         self.assertEqual(dry["row_counts_live_vs_restored"]["tasks"], [3, 2])
         # a moment in the fenced gap (after the fence, before the new server wrote anything) is the moved state
-        moved_newest = wal_archive.window(out["archive"])[1]
+        self.assertEqual(wal_archive.window(out["archive"])[1], moved_newest)
         gap = (moved_newest + timedelta(seconds=3)).replace(microsecond=0)
-        # a restore that took a minute (this one is instant: no gap to ask for): the audit log's restore time is set
-        patch = mock.patch.object(rollback, "_move_restores", return_value=[moved_newest + timedelta(seconds=60)])
-        patch.start()
-        self.addCleanup(patch.stop)
+        restores = rollback._live_facts(new_db, read_only=True)["move_restores"]       # from the audit log, not mocked
+        self.assertEqual([(r.bundle, r.at) for r in restores], [(stamp, moved_newest + timedelta(seconds=60))])
         with self.assertRaisesRegex(rollback.RollbackError, "falls between the move to this server .* and its restore here"):
             self.rb(gap, new_db)
         res_gap = self.rb(gap, new_db, dry_run=True)

@@ -184,10 +184,21 @@ def live_sessions(conn: Any, alive: Callable[[str], bool] = driven.tmux_alive) -
     return out
 
 
+def _windows(db: str, cfg: Optional[schedule.Config]) -> schedule.Config:
+    """The install's session windows: `cfg` when given, else the ones saved in `db` (not the code defaults), read once
+    by the entry point (plan, move) and used for every check of that call."""
+    if cfg is not None:
+        return cfg
+    if not os.path.isfile(db):
+        raise MoveError(f"no database at {db}")
+    return rollback.schedule_of(db)
+
+
 def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, dry_run: bool,
-               cfg: Optional[schedule.Config], actor: Optional[str] = None) -> dict[str, Any]:
-    """Step 0: every refusal that changes nothing. -> the facts (also what the dry run prints). `actor`: whose
-    permission for install.moved is checked first (D-383); None (the dry run) checks none."""
+               cfg: schedule.Config, actor: Optional[str] = None) -> dict[str, Any]:
+    """Step 0: every refusal that changes nothing. -> the facts (also what the dry run prints). `cfg`: the install's
+    session windows, resolved once by the entry point (plan, move). `actor`: whose permission for install.moved is
+    checked first (D-383); None (the dry run) checks none."""
     directory = rollback.data_dir(db)
     if rollback.inside_service():
         raise MoveError("this is a service container (runner, web or mcp): the service exits on the move fence, the "
@@ -221,7 +232,7 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
     live = rollback._live_facts(db, read_only=dry_run)
     if not live["install_id"]:
         raise MoveError(f"the database {db} has no install_id: give it one first with `python3 backup.py stamp`")
-    near = rollback.window_start_near(cfg=cfg if cfg is not None else rollback.schedule_of(db))
+    near = rollback.window_start_near(cfg=cfg)
     if near is not None and not force and not dry_run:
         raise MoveError(rollback._near_message(near))
     take = undo_history == "take"
@@ -257,6 +268,7 @@ def plan(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
     """The dry run: the facts and the plan of `move`, nothing changed: the database is opened read-only throughout
     (rollback._open), so even its journal mode stays (a bridge that can't answer is told, not refused)."""
     db = os.path.abspath(db or store.DB_PATH)
+    cfg = _windows(db, cfg)
     facts = _preflight(os.path.abspath(out_dir), db, undo_history, force, True, cfg)
     directory = rollback.data_dir(db)
     conn = rollback._open(db, True)
@@ -342,8 +354,8 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
     out_dir = os.path.abspath(out_dir)
     directory = rollback.data_dir(db)
     actor = actor or identity.cli_actor(db)
+    cfg = _windows(db, cfg)
     facts = _preflight(out_dir, db, undo_history, force, False, cfg, actor)
-    cfg = cfg if cfg is not None else rollback.schedule_of(db)      # the install's own windows, not the code defaults
     take = undo_history == "take"
     token: Optional[str] = None
     bundle: Optional[str] = None
