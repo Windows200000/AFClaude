@@ -42,6 +42,12 @@ chained() says whether the next start follows a run immediately (D-274's "2 runs
 it is due within CHAIN_GAP of the run's end and the session window the run uses resets by then, so
 the run is told to keep going about an hour into it (the prompt cache stays warm) and that start
 continues the run at once instead of starting late (keepalive.run_timing).
+
+Last-stretch pace (D-389, owner: "pace ursepd correctly to reach 99% just b4 weekly reset"):
+last_stretch_pace() turns the weekly % still to fill (the week target - weekly %) and the time to
+the weekly reset - PACE_AIM_BEFORE into weekly %/h, and compares it with a typical past run (the
+same median rate x the session-to-week ratio); keepalive.last_stretch_pace_text words it for the
+continue message and --decide, and the task-manager throttles its worker load by it.
 """
 from __future__ import annotations
 
@@ -63,6 +69,11 @@ KEY_PREFIX = "fillup-"
 TEST_PREFIX = "fillup-test-"
 CHAIN_GAP = timedelta(minutes=15)       # D-274: a start this close to a run's end follows it immediately
 CACHE_HOUR = timedelta(hours=1)         # the prompt cache's lifetime: a chained run goes on this long
+# D-389: the last stretch aims to reach the week target this long before the weekly reset: the
+# task-manager steers every ~30 min on a whole-% weekly meter, and the work in flight after its last
+# check still lands; 15 min absorbs that without missing the target, and is "just before" the reset
+PACE_AIM_BEFORE = timedelta(minutes=15)
+SESSION_RESERVE = 5.0                   # D-309: session % kept for the task-manager's keep-warm turns
 _BUDGET_RE = re.compile(r"budget for this run \+?(?:about \+)?([\d.]+)")
 
 
@@ -269,6 +280,40 @@ def run_start(*, now: datetime, window_start: datetime, window_end: datetime, se
             "resets_inside": resets_inside,
             "reason": (f"~{remaining:.0f}% ({src}) at {rate:.1f} %/h ({rate_src}) = {t.total_seconds() / 60:.0f} min"
                        f" x {factor:g} before the session window's end")}
+
+
+def last_stretch_pace(*, now: datetime, weekly_pct: Optional[float], weekly_reset: Optional[datetime],
+                      target: float, ratio: float, rows: Sequence[Any], session_pct: Optional[float] = None,
+                      session_reset: Optional[datetime] = None) -> dict[str, Any]:
+    """D-389 (pure): the pace of the last stretch, so the week reaches its target (D-368) just
+    before the weekly reset: fill = target - weekly %, aim = the reset - PACE_AIM_BEFORE, pace =
+    fill / the hours to the aim (weekly %/h). load = pace / a typical past run's weekly %/h
+    (fill_rate's median session-%/h x the session-to-week ratio). state: "pace", "reached" (the
+    week is at the target), "late" (the aim has passed, the target not reached: full load), or
+    "unknown" (no weekly reading). session_short: the live session window can't hold the pace up
+    to its own reset or the aim without going past 100 - SESSION_RESERVE (D-204/D-309)."""
+    rate, rate_src = fill_rate(rows)
+    run_weekly = rate * ratio
+    p: dict[str, Any] = {"state": "unknown", "target": float(target), "weekly_pct": weekly_pct,
+                         "reset": weekly_reset, "aim": None, "fill": None, "hours": None, "pace": None,
+                         "run_rate": rate, "rate_src": rate_src, "ratio": ratio, "run_weekly": run_weekly,
+                         "load": None, "session_short": False}
+    if weekly_pct is None or weekly_reset is None:
+        return p
+    fill = max(float(target) - float(weekly_pct), 0.0)
+    aim = weekly_reset - PACE_AIM_BEFORE
+    hours = (aim - now).total_seconds() / 3600
+    p.update(aim=aim, fill=fill, hours=hours)
+    if fill <= 0:
+        return dict(p, state="reached", pace=0.0, load=0.0)
+    if hours <= 0:
+        return dict(p, state="late")
+    pace = fill / hours
+    p.update(state="pace", pace=pace, load=pace / run_weekly if run_weekly > 0 else None)
+    if session_pct is not None and session_reset is not None and session_reset > now and ratio > 0:
+        until = (min(session_reset, aim) - now).total_seconds() / 3600
+        p["session_short"] = float(session_pct) + pace / ratio * until > 100.0 - SESSION_RESERVE
+    return p
 
 
 def chained(*, run_end: datetime, claude_reset: datetime, next_start: Optional[datetime]) -> bool:
