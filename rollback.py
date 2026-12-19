@@ -13,7 +13,8 @@ from a bundle's restore, `wal-archive.moved-<utc>` from a move bundle); the firs
 is Litestream's finest level (5 minutes; the newest archive file at or before the moment).
 Across a move (docs/phase5c_b6_plan.md §5, D-388): a moment between the move and the restore on the new server (the
 fenced gap: no write happened) resolves to the moved lineage's newest moment; the gap ends at the next lineage's
-oldest moment or this server's restore of the move bundle (the audit log's install.restored, kind move), never at now. That moment and any moment from before the
+oldest moment or this server's restore of that very bundle (the audit log's install.restored, kind move, matched by
+its restored_from.created_at = the lineage's name time, no clock comparison), never at now. That moment and any moment from before the
 move (a moved lineage, or a kept one older than it) are refused without `--across-move`: the first drops what this
 server wrote since, the second brings back the OLD server's state of that time; `--dry-run` shows `crosses_move`
 and the move's time. An unreadable active archive makes a gap moment an error.
@@ -161,12 +162,14 @@ def _moved_time(archive: str) -> Optional[datetime]:
     return datetime.strptime(m.group(1) + (m.group(2) or "000"), "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc)
 
 
-def pick(directory: str, at: datetime, restores: Sequence[datetime] = ()) -> Pick:
+def pick(directory: str, at: datetime, restores: Sequence[MoveRestore] = ()) -> Pick:
     """The first archive whose window holds `at`; RollbackError names every window when none does. Rules for a move
     (docs/phase5c_b6_plan.md §5, D-388): the fenced gap is the span after a moved lineage's newest moment and before
     the next lineage's oldest moment or, with none, before this server's restore of that move's bundle (the first of
-    `restores` at or after the lineage's move time: the move restores in the live database's audit log, which a later
-    rollback's overwritten meta.restored_at can't change; never "now"); no write happened
+    `restores` made from that very bundle: the lineage's name is the bundle's created_at and so is the restore row's
+    restored_from.created_at, the same string cut down, so they match exactly and no two servers' clocks are compared;
+    the move restores in the live database's audit log, which a later rollback's overwritten meta.restored_at can't
+    change; never "now"); no write happened
     in it, so a gap moment resolves to the moved lineage's newest moment. `crosses_move` is true for a moved lineage,
     a gap moment and a lineage that ended no later than a moved lineage's time (its name: the bundle time, after
     the moved newest and before anything on this server), so the old server's kept lineages cross even when the
@@ -203,7 +206,7 @@ def pick(directory: str, at: datetime, restores: Sequence[datetime] = ()) -> Pic
                                 f"{wal_archive.ARCHIVE_SUBDIR}: {unreadable[wal_archive.ARCHIVE_SUBDIR]}")
         moved = _moved_time(d)
         assert moved is not None
-        ends = [lo2 for _d2, lo2, _h in windows if lo2 > hi] + [r for r in restores if r >= moved][:1]
+        ends = [lo2 for _d2, lo2, _h in windows if lo2 > hi] + [r.at for r in restores if r.bundle == moved][:1]
         if ends and at < min(ends):
             return found(d, lo, hi, hi, gap=True)
     raise RollbackError(f"no WAL archive covers {wal_archive._iso(at)}: " + ("; ".join(seen) or f"none in {directory}"))
@@ -311,16 +314,33 @@ def repending(live_db: str, restored_db: str) -> dict[str, int]:
     return out
 
 
-def _move_restores(conn: sqlite3.Connection) -> list[datetime]:
-    """When this install restored a move bundle (install.restored with kind move in the audit log), oldest first. The
-    audit log is append-only, so a later rollback or restore here (which overwrites meta.restored_at) leaves them."""
-    out: list[datetime] = []
+class MoveRestore(NamedTuple):
+    """One move restore of the audit log: `bundle` is the move bundle's time (restored_from.created_at), `at` the time
+    of the restore on this server's clock (the audit row's ts)."""
+    bundle: datetime
+    at: datetime
+
+
+def _bundle_time(text: str) -> datetime:
+    """A bundle's created_at (store.now_iso: milliseconds, Z) -> aware UTC with the milliseconds kept: the value the
+    kept lineage's name carries (backup.restore strips -:. from the same string; _moved_time reads it back)."""
+    return datetime.fromisoformat(text.strip().replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def _move_restores(conn: sqlite3.Connection) -> list[MoveRestore]:
+    """The move restores this install made (install.restored with kind move in the audit log), oldest first. A later
+    rollback or restore here (which overwrites meta.restored_at) leaves them. The audit log is not append-only for
+    ever: a rollback --across-move to a moment before the move's restore replaces the whole database, audit rows
+    included, so the row is gone and pick finds no end for the moved lineage's gap (it refuses a moment after the
+    moved newest: "no archive covers", never a guess). A move bundle restored with `--at` records that moment as created_at, not
+    the bundle's, so its row matches no lineage (the same refusal)."""
+    out: list[MoveRestore] = []
     for row in conn.execute("SELECT ts, after FROM audit_log WHERE action='install.restored' ORDER BY id"):
         try:
-            kind = json.loads(row["after"] or "{}")["restored_from"]["kind"]
-            if kind == "move":
-                out.append(parse_at(row["ts"]))
-        except (ValueError, KeyError, TypeError, RollbackError) as e:
+            src = json.loads(row["after"] or "{}")["restored_from"]
+            if src["kind"] == "move":
+                out.append(MoveRestore(_bundle_time(src["created_at"]), parse_at(row["ts"])))
+        except (ValueError, KeyError, TypeError, AttributeError, RollbackError) as e:
             raise RollbackError(f"an install.restored row of the audit log can't be read ({e}): look at it") from e
     return out
 
