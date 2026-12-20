@@ -64,6 +64,8 @@ CREDENTIALS_FILE = ".credentials.json"
 # The account block of .claude.json: who the login is. Left out of the copy with --no-credentials (D-174), together with
 # CREDENTIALS_FILE.
 ACCOUNT_KEYS = ("oauthAccount", "userID", "primaryApiKey", "customApiKeyResponses", "managedSettingsNoticeSeenOrg")
+TRUST_KEYS = ("hasTrustDialogAccepted", "hasCompletedProjectOnboarding", "projectOnboardingSeenCount",
+              "hasClaudeMdExternalIncludesApproved", "hasClaudeMdExternalIncludesWarningShown")   # the only keys of the root's entry carried
 KEEP_ONBOARDING = ("hasCompletedOnboarding", "theme", "lastOnboardingVersion")   # shared mode: no theme picker on the new host
 SHARED_CONFIG_FILES = ("settings.json", "CLAUDE.md")          # + hooks/ : what AFClaude's sessions run under
 SHARED_ROOT_PREFIXES = ("CLAUDE.md", ".claude")                # the root's CLAUDE.md and its .claude/settings.json + hooks/
@@ -211,7 +213,10 @@ class BridgeKit:
             text = err.decode("utf-8", "replace").strip()[:300]
             if rc == 126 and "not whitelisted" in text:
                 raise KitUnavailable(f"{KIT_MISSING}: {what}")
-            raise ExportError(f"{what} failed on the host, rc {rc}: {text}")
+            hint = (" (a shared-mode export needs host.json's claude_config_mode shared: run "
+                    "`docker/install_host_bridge.sh --root DIR --claude-config-mode shared` again on the host)"
+                    if "claude_config_mode" in text else "")
+            raise ExportError(f"{what} failed on the host, rc {rc}: {text}{hint}")
 
     def _run(self, remote: list[str], what: str) -> bytes:
         proc = self._call(remote)
@@ -470,7 +475,8 @@ class Selection:
     memory_dirs: list[str] = field(default_factory=list)             # project dirs whose memory/ is AFClaude's (copied)
     owner_memory: list[str] = field(default_factory=list)            # project dirs whose memory/ is the owner's (never copied)
     af_paths: list[str] = field(default_factory=list)                # AFClaude's project paths: registered projects + included sessions' cwds (no root)
-    json_paths: list[str] = field(default_factory=list)              # af_paths + the cwds of included sessions (the root too: its trust entry)
+    json_paths: list[str] = field(default_factory=list)              # af_paths + the cwds of included sessions (not the root)
+    trust_paths: list[str] = field(default_factory=list)             # the root, when an included session runs in it: only its TRUST_KEYS
     claimed: set[str] = field(default_factory=set)                   # config-relative files the selection (or a rule) accounts for
 
     def digest(self) -> str:
@@ -588,7 +594,9 @@ def select_shared(config: Listing, root: Listing, facts: Facts, credentials: boo
                 and SESSION_ID.match(m.group(2)[:-6]):
             by_sid[m.group(2)[:-6]] = m.group(1)
     sel.af_paths = ours_paths(facts, sel.sessions)
-    sel.json_paths = sorted({*sel.af_paths, *(s.cwd for s in sel.sessions if s.included and s.cwd)})
+    cwds = {s.cwd for s in sel.sessions if s.included and s.cwd}
+    sel.json_paths = sorted({*sel.af_paths, *cwds} - {facts.root})
+    sel.trust_paths = [facts.root] if facts.root in cwds else []
     memory_dirs = sorted({d for p in sel.af_paths for d in present if dir_matches(d, p)})
     dirs = set(memory_dirs)
     for s in sel.sessions:
@@ -648,10 +656,11 @@ def select_shared(config: Listing, root: Listing, facts: Facts, credentials: boo
 
 # ------------------------------------------------------------------ .claude.json
 
-def transform_claude_json(data: dict[str, Any], mode: str, credentials: bool, afclaude_paths: Sequence[str]) -> dict[str, Any]:
+def transform_claude_json(data: dict[str, Any], mode: str, credentials: bool, afclaude_paths: Sequence[str],
+                          trust_only: Sequence[str] = ()) -> dict[str, Any]:
     """The exported .claude.json. Separate mode: the whole file, minus the account block when credentials are unticked.
     Shared mode: only mcpServers.afclaude, the project entries whose key is exactly one of AFClaude's paths (the registered
-    projects, the included sessions' cwds), the onboarding flags and, with credentials, the account block."""
+    projects, the included sessions' cwds), the working root's trust flags only (`trust_only`), the onboarding flags and, with credentials, the account block."""
     if mode == workroot.MODE_SEPARATE:
         return {k: v for k, v in data.items() if credentials or k not in ACCOUNT_KEYS}
     out: dict[str, Any] = {k: data[k] for k in KEEP_ONBOARDING if k in data}
@@ -661,6 +670,10 @@ def transform_claude_json(data: dict[str, Any], mode: str, credentials: bool, af
     projects = data.get("projects")
     if isinstance(projects, dict):
         keep = {p: v for p, v in projects.items() if p in set(afclaude_paths)}      # exact keys: a prefix would take the owner's projects
+        for p in trust_only:        # the working root: its trust flags only, the rest of its entry (tools, MCP, last session) is the owner's
+            entry = projects.get(p)
+            if isinstance(entry, dict) and any(k in entry for k in TRUST_KEYS):
+                keep[p] = {k: entry[k] for k in TRUST_KEYS if k in entry}
         if keep:
             out["projects"] = keep
     if credentials:
@@ -914,7 +927,7 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
             with open(f.local, "wb") as fh:
                 fh.write(body_h)
             fetched[it.member[len("claude/"):]] = Fetched(f.local, hashlib.sha256(body_h).hexdigest(), len(body_h), f.mtime)
-    newjson = transform_claude_json(claude_json, facts.mode, credentials, sel.json_paths)
+    newjson = transform_claude_json(claude_json, facts.mode, credentials, sel.json_paths, sel.trust_paths)
     jlocal = os.path.join(stage, "claude.json.out")
     body = json.dumps(newjson, indent=2, sort_keys=True).encode()
     with os.fdopen(os.open(jlocal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:

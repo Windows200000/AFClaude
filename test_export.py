@@ -450,7 +450,7 @@ class Shared(Fixture):
             **ACCOUNT, "hasCompletedOnboarding": True, "theme": "dark", "numStartups": 5,
             "mcpServers": {"afclaude": {"command": "afclaude"}, "other": {"command": "other"}},
             "githubRepoPaths": {"acme/afclaude": [self.proj]},
-            "projects": {self.proj: {"hasTrustDialogAccepted": True}, self.root: {"hasTrustDialogAccepted": True},
+            "projects": {self.proj: {"hasTrustDialogAccepted": True}, self.root: {"hasTrustDialogAccepted": True, "allowedTools": ["OWNER-ROOT-TOOL"], "lastSessionId": "OWNER-LAST"},
                          self.root + "/other": {"allowedTools": ["OWNER"]}, self.owner_proj: {"allowedTools": ["OWNER"]},
                          "/home/owner/private": {"hasTrustDialogAccepted": True}}}))
         put(f"{self.root}/CLAUDE.md", "root rules")
@@ -537,6 +537,7 @@ class Shared(Fixture):
         cj = json.loads(mem["claude/config/.claude.json"])
         self.assertEqual(cj["mcpServers"], {"afclaude": {"command": "afclaude"}})
         self.assertEqual(set(cj["projects"]), {self.proj, self.root})          # exact keys: not root/other, not the stalled cwd
+        self.assertEqual(cj["projects"][self.root], {"hasTrustDialogAccepted": True})   # the root: trust flags only (D-392)
         self.assertNotIn("numStartups", cj)
         self.assertIn("oauthAccount", cj)
         self.assertEqual(cj["theme"], "dark")
@@ -649,6 +650,11 @@ class KitCalls(unittest.TestCase):
             self.assertIn("kit command not available, host bridge reinstall needed", str(cm.exception))
         with mock.patch.object(host, "check_kit", return_value={"kit_version": "10", "commands": list(export.KIT_COMMANDS)}):
             export.BridgeKit().check()
+
+    def test_a_gate_denial_names_the_install_line_for_shared_mode(self) -> None:
+        with self.assertRaises(export.ExportError) as cm:
+            export.BridgeKit._rc(126, b"host_exec: denied (claude-export: the default config dir is exported only while host.json says claude_config_mode shared)", "x")
+        self.assertIn("--claude-config-mode shared", str(cm.exception))
 
     def test_a_denied_call_names_the_reinstall(self) -> None:
         with self.assertRaises(export.KitUnavailable) as cm:
