@@ -1,8 +1,8 @@
 diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
-index 687485e..f48373d 100755
+index 687485e..dec89ed 100755
 --- a/docker/host-kit/host_exec.py
 +++ b/docker/host-kit/host_exec.py
-@@ -67,6 +67,21 @@ Allowed (exact shapes):
+@@ -67,6 +67,25 @@ Allowed (exact shapes):
    doc-files read <dir> <name>...
                             JSON {name: text|null} of PROGRESS.md / GOALS.md / EXCEPTIONS.md / DECISIONS.md in
                             a directory at or under an allowed root or the repo (regular files, <= 1 MB)
@@ -11,7 +11,10 @@ index 687485e..f48373d 100755
 +                           f|d|l|o, "s": size, "m": mtime[, "to": link target]} per entry below the dir (or below the
 +                           prefixes), then {"end": <entries>}; links are listed, never followed. <scope>: `config`
 +                           (<id> a config-dir id), `root` (<id> an index of host.json's roots) or `json` (<id> a
-+                           config-dir id: only the file `.claude.json`, which for `default` lives in $HOME)
++                           config-dir id: only the file `.claude.json`, which for `default` lives in $HOME). The `root`
++                           scope lists and reads only CLAUDE.md, .claude/settings.json and .claude/hooks/** (a root list
++                           needs prefixes); `default` (config and json) is open only while the owner-written host.json
++                           says "claude_config_mode": "shared"
 +  claude-export tar <scope> <id>
 +                           stdin: a JSON list of paths relative to the scope's dir; stdout: a pax tar of those
 +                           regular files, each with its sha256 in the header AFCLAUDE.sha256. Every path is walked from
@@ -20,11 +23,12 @@ index 687485e..f48373d 100755
 +  claude-export version    the output of `claude --version`
 +  claude-purge-dry-run <config-id> <path>
 +                           `claude purge --dry-run <path>` with CLAUDE_CONFIG_DIR of that config dir (nothing is
-+                           deleted; <path> at or below an allowed root, resolved): the export's cross-check
++                           deleted; <path> normalised, at or below an allowed root, passed as given: Claude Code finds the
++                           project by the path it recorded): the export's cross-check
    claude auth status       the login state (the host check); claude doctor: the settings check
    tmux-check               creates and kills the tmux session afc-check (the host check)
    df                       JSON of the free space under the Claude dir and the repo
-@@ -96,15 +111,15 @@ import subprocess
+@@ -96,15 +115,15 @@ import subprocess
  import sys
  import tempfile
  import time
@@ -43,7 +47,7 @@ index 687485e..f48373d 100755
              "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
              "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-rename", "transcript-read",
              "transcripts", "usage-cache")
-@@ -171,6 +186,206 @@ UINT = re.compile(r"[0-9]{1,16}\Z")                         # a number argument
+@@ -171,6 +190,234 @@ UINT = re.compile(r"[0-9]{1,16}\Z")                         # a number argument
  CHECK_SESSION = "afc-check"                                 # tmux-check's session; names.py never generates it (reserved there)
  CHECK_TIMEOUT = 60                                          # seconds the check commands may run (exit 124)
  MAX_ROOTS = 8
@@ -66,6 +70,8 @@ index 687485e..f48373d 100755
 +    container-writable data directory; anything else is a denial."""
 +    if scope not in EXPORT_SCOPES:
 +        deny("claude-export: scope")
++    if ident == "default" and scope in ("config", "json") and cfg().config_mode != "shared":
++        deny("claude-export: the default config dir is exported only while host.json says claude_config_mode shared")
 +    if scope == "root":
 +        if not UINT.match(ident) or int(ident) >= len(cfg().roots):
 +            deny("claude-export: root index")
@@ -82,6 +88,20 @@ index 687485e..f48373d 100755
 +    return real
 +
 +
++ROOT_FILES = ("CLAUDE.md", ".claude/settings.json")          # the root scope reads these and ROOT_HOOKS/**, nothing else
++ROOT_HOOKS = ".claude/hooks"
++
++
++def root_file_ok(rel: str) -> bool:
++    return rel in ROOT_FILES or rel.startswith(ROOT_HOOKS + "/")
++
++
++def root_walk_ok(rel: str) -> bool:
++    """Is `rel` (a file or a directory) inside what the root scope lists: a ROOT_FILES file, `.claude` and `.claude/hooks`
++    themselves (to reach them), and everything below `.claude/hooks`?"""
++    return root_file_ok(rel) or rel in (".claude", ROOT_HOOKS)
++
++
 +def export_rel(rel: object, scope: str) -> str:
 +    """A path of a claude-export request: relative, normalised ('/'-separated, no `.`/`..`/empty part, no NUL), valid UTF-8;
 +    in the json scope only `.claude.json`. Else a denial."""
@@ -95,6 +115,8 @@ index 687485e..f48373d 100755
 +        deny("claude-export: path is not UTF-8")
 +    if scope == "json" and rel != CLAUDE_JSON:
 +        deny("claude-export: the json scope reads .claude.json only")
++    if scope == "root" and not root_walk_ok(rel):
++        deny("claude-export: the root scope reads CLAUDE.md, .claude/settings.json and .claude/hooks/ only")
 +    return rel
 +
 +
@@ -120,6 +142,8 @@ index 687485e..f48373d 100755
 +    if len(args) < 2:
 +        deny("claude-export list needs <scope> <id>")
 +    scope, base = args[0], export_base(args[0], args[1])
++    if scope == "root" and not args[2:]:
++        deny("claude-export: a root listing needs prefixes (CLAUDE.md, .claude)")
 +    prefixes = [export_rel(p, scope) for p in args[2:]] if args[2:] else ([CLAUDE_JSON] if scope == "json" else [""])
 +    out = sys.stdout
 +    out.write(json.dumps({"base": base}) + "\n")
@@ -140,6 +164,8 @@ index 687485e..f48373d 100755
 +                if rel in seen:
 +                    continue
 +                seen.add(rel)
++                if scope == "root" and rel and not root_walk_ok(rel):
++                    continue                  # inside a prefix but outside what the root scope lists (.claude/other)
 +                if rel:
 +                    e = export_entry(path, rel)
 +                    count += 1
@@ -152,8 +178,12 @@ index 687485e..f48373d 100755
 +                    out.write(json.dumps(e) + "\n")
 +                    if e["t"] != "d":
 +                        continue
-+                with os.scandir(path) as it:
-+                    names = sorted(x.name for x in it)
++                dfd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)   # a dir swapped for a link meanwhile: refused
++                try:
++                    with os.scandir(dfd) as it:
++                        names = sorted(x.name for x in it)
++                finally:
++                    os.close(dfd)
 +                todo.extend(reversed([(os.path.join(path, n), (rel + "/" + n) if rel else n) for n in names]))
 +        except OSError as e:
 +            deny(f"claude-export list: {e.strerror}")
@@ -232,6 +262,8 @@ index 687485e..f48373d 100755
 +    if not isinstance(paths, list) or not 1 <= len(paths) <= EXPORT_PATHS_MAX or len(set(map(str, paths))) != len(paths):
 +        deny("claude-export tar: the request must be a list of 1.." + str(EXPORT_PATHS_MAX) + " different paths")
 +    rels = [export_rel(p, scope) for p in paths]
++    if scope == "root" and not all(root_file_ok(r) for r in rels):
++        deny("claude-export: the root scope's files are CLAUDE.md, .claude/settings.json and .claude/hooks/**")
 +    total = 0
 +    sys.stdout.flush()
 +    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as tar:
@@ -250,7 +282,57 @@ index 687485e..f48373d 100755
  
  
  def whitelist_hash() -> str:
-@@ -1000,6 +1215,29 @@ def main() -> int:
+@@ -213,6 +460,7 @@ class Config(NamedTuple):
+     claude: str          # the Claude binary
+     data: str            # the data directory the container mounts read-write: nothing above is allowed inside it
+     config_dirs: Tuple[Tuple[str, str], ...] = ()   # optional: (id, Claude config dir) beyond `default` (~/.claude)
++    config_mode: str = "separate"   # optional `claude_config_mode`: "shared" opens the export of the default config dir (D-165, D-338)
+ 
+ 
+ class ConfigError(Exception):
+@@ -229,14 +477,20 @@ def _abs_path(v: Any, what: str) -> str:
+ 
+ def parse_config(text: str) -> Config:
+     """host.json's text -> Config, or ConfigError. These keys: format (CONFIG_FORMAT), roots (1..MAX_ROOTS
+-    absolute paths), repo, claude, data (absolute paths), and optionally config_dirs ({id: absolute path})."""
++    absolute paths), repo, claude, data (absolute paths), and optionally config_dirs ({id: absolute path}) and
++    claude_config_mode ("shared"|"separate", written by the owner only: claude-export reads the default config dir
++    and ~/.claude.json only while it says shared)."""
+     try:
+         d = json.loads(text)
+     except ValueError as e:
+         raise ConfigError(f"not JSON: {e}")
+     base = {"format", "roots", "repo", "claude", "data"}
+-    if not isinstance(d, dict) or not base <= set(d) <= base | {"config_dirs"}:
+-        raise ConfigError("must be an object with the keys format, roots, repo, claude, data (and optionally config_dirs)")
++    if not isinstance(d, dict) or not base <= set(d) <= base | {"config_dirs", "claude_config_mode"}:
++        raise ConfigError("must be an object with the keys format, roots, repo, claude, data (and optionally config_dirs, "
++                          "claude_config_mode)")
++    mode = d.get("claude_config_mode", "separate")
++    if mode not in ("shared", "separate"):
++        raise ConfigError("claude_config_mode must be shared or separate")
+     if d["format"] != CONFIG_FORMAT or isinstance(d["format"], bool):
+         raise ConfigError(f"format {d['format']!r}, this kit reads {CONFIG_FORMAT}")
+     roots = d["roots"]
+@@ -249,7 +503,7 @@ def parse_config(text: str) -> Config:
+                           "'default') to absolute paths")
+     return Config([_abs_path(r, "a root") for r in roots], _abs_path(d["repo"], "repo"),
+                   _abs_path(d["claude"], "claude"), _abs_path(d["data"], "data"),
+-                  tuple((k, _abs_path(v, f"config dir {k}")) for k, v in sorted(dirs.items())))
++                  tuple((k, _abs_path(v, f"config dir {k}")) for k, v in sorted(dirs.items())), mode)
+ 
+ 
+ def inside(real: str, base: str) -> bool:
+@@ -293,6 +547,8 @@ def config_text(cfg: Config) -> str:
+                          "data": cfg.data}
+     if cfg.config_dirs:
+         d["config_dirs"] = dict(cfg.config_dirs)
++    if cfg.config_mode != "separate":
++        d["claude_config_mode"] = cfg.config_mode
+     return json.dumps(d, indent=2) + "\n"
+ 
+ 
+@@ -1000,6 +1256,29 @@ def main() -> int:
          emit(doc_files_json(args))
          log(f"OK doc-files {' '.join(args[2:])}")
          return 0
@@ -271,16 +353,16 @@ index 687485e..f48373d 100755
 +        log("OK claude-export version")
 +        return 0
 +    elif head == "claude-purge-dry-run" and len(args) == 2 and CONFIG_ID.match(args[0]):
-+        project = under_roots(args[1])
-+        if project is None:
-+            deny("claude-purge-dry-run: path not at or below an allowed root")
++        project = args[1]
++        if under_roots(project) is None or os.path.normpath(project) != project:
++            deny("claude-purge-dry-run: path not at or below an allowed root, or not normalised")
 +        if args[0] != "default":
 +            ENV["CLAUDE_CONFIG_DIR"] = config_dir(args[0])
 +        cmd = [config.claude, "purge", "--dry-run", project]
      elif head == "df" and not args:
          emit(df_json())
          log("OK df")
-@@ -1021,7 +1259,8 @@ def main() -> int:
+@@ -1021,7 +1300,8 @@ def main() -> int:
          deny("not whitelisted")
      log(f"OK {shlex.join(cmd)[:300]}")
      run_cwd = root if head == "ka_resume.sh" else safe_cwd()     # (ka_resume.sh moves to its own --cwd)
@@ -304,7 +386,7 @@ index dbc2162..563409d 100644
  SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
  _snapshot = {"at": 0.0, "data": None}
 diff --git a/test_host_kit.py b/test_host_kit.py
-index e69ca6f..3d1d127 100644
+index e69ca6f..3bd0af3 100644
 --- a/test_host_kit.py
 +++ b/test_host_kit.py
 @@ -40,7 +40,10 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
@@ -313,7 +395,7 @@ index e69ca6f..3d1d127 100644
                        "ka_resume.sh": "8a44055167630a4e812317483b6ef33d6a2caafd1bf20ac625e46ac90b2aa241",  # public-check: allow (sha256 pin)
 -                      "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 +                      "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-+                "10": {"whitelist": "b1f343db9203383d", "host_exec.py": "80206bae6298617d262c26b6e70961d3348f0f7923c1dbb0eb987cabb77a65d7",  # public-check: allow (sha256 pin)
++                "10": {"whitelist": "b1f343db9203383d", "host_exec.py": "0b47a2833b762c3c6f7d8860cf709faa79afe6c7d341d6505f852066076fab62",  # public-check: allow (sha256 pin)
 +                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
 +                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
  SID = "abcdef01-0000-4000-8000-000000000001"
@@ -377,10 +459,10 @@ index e69ca6f..3d1d127 100644
          shapes = ([["tmux", verb, *rest] for verb, rest in (
 diff --git a/test_host_kit_claude_export.py b/test_host_kit_claude_export.py
 new file mode 100644
-index 0000000..fea43bd
+index 0000000..19440cf
 --- /dev/null
 +++ b/test_host_kit_claude_export.py
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,353 @@
 +#!/usr/bin/env python3
 +"""Offline tests for the host kit's export commands (phase 5d X4, kit version 10): docker/host-kit/host_exec.py's
 +`claude-export list|tar|version` and `claude-purge-dry-run`: path validation (inside the allowed config dir or root, no
@@ -420,7 +502,7 @@ index 0000000..fea43bd
 +        os.chmod(self.claude, 0o755)
 +        os.makedirs(os.path.join(self.home, ".claude"))
 +        os.makedirs(self.cfgdir)
-+        write_json(self.hj, self.config(config_dirs={"afc": self.cfgdir}, claude=self.claude))
++        write_json(self.hj, self.config(config_dirs={"afc": self.cfgdir}, claude=self.claude, claude_config_mode="shared"))
 +
 +    def run_cmd(self, command, stdin=b""):
 +        return run_exec(command, self.hj, stdin=stdin, home=self.home)
@@ -461,12 +543,16 @@ index 0000000..fea43bd
 +        put(f"{self.home}/.claude/settings.json", "{}")
 +        put(f"{self.root}/CLAUDE.md", "rules")
 +        put(f"{self.root}/repo/big", "x")
++        put(f"{self.root}/.claude/settings.json", "{}")
++        put(f"{self.root}/.claude/settings.local.json", "owner local")
++        put(f"{self.root}/.claude/hooks/guard.sh", "g")
++        put(f"{self.root}/.env", "SECRET")
 +        _b, ents = self.listing("claude-export list config default")
 +        self.assertEqual(set(ents), {"settings.json"})
 +        _b, ents = self.listing("claude-export list root 0 CLAUDE.md .claude")
-+        self.assertEqual(set(ents), {"CLAUDE.md"})                     # the prefixes limit the walk
-+        _b, ents = self.listing("claude-export list root 0")
-+        self.assertIn("repo/big", ents)
++        self.assertEqual(set(ents), {"CLAUDE.md", ".claude", ".claude/settings.json", ".claude/hooks", ".claude/hooks/guard.sh"})
++        self.assertNotIn(".claude/settings.local.json", ents)          # only what the root scope may read
++        self.assertEqual(self.run_cmd("claude-export list root 0").returncode, 126)          # a root listing needs prefixes
 +
 +    def test_the_json_scope_is_the_one_file_and_default_lives_in_home(self):
 +        put(f"{self.home}/.claude.json", "{}")
@@ -479,6 +565,37 @@ index 0000000..fea43bd
 +        self.assertEqual(self.run_cmd("claude-export list json afc settings.json").returncode, 126)
 +        os.unlink(f"{self.home}/.claude.json")
 +        self.assertEqual(self.listing("claude-export list json default")[1], {})
++
++    def test_the_root_scope_reads_nothing_but_the_claude_files(self):
++        put(f"{self.root}/.env", "SECRET")
++        put(f"{self.root}/repo/big", "x")
++        put(f"{self.root}/.claude/settings.local.json", "owner local")
++        put(f"{self.root}/.claude/hooks/guard.sh", "g")
++        put(f"{self.root}/CLAUDE.md", "rules")
++        for cmd in ("claude-export list root 0 .env", "claude-export list root 0 repo", "claude-export list root 0 .claude/settings.local.json",
++                    "claude-export list root 0 .claude/other", "claude-export list root 0 .."):
++            self.assertEqual(self.run_cmd(cmd).returncode, 126, cmd)
++        for paths in ([".env"], ["repo/big"], [".claude/settings.local.json"], [".claude"], [".claude/hooks"], ["CLAUDE.md", ".env"]):
++            r, got = self.tar("root", "0", paths)
++            self.assertEqual(r.returncode, 126, paths)
++            self.assertNotIn(b"SECRET", r.stdout)
++        r, got = self.tar("root", "0", ["CLAUDE.md", ".claude/hooks/guard.sh"])
++        self.assertEqual((r.returncode, sorted(got)), (0, [".claude/hooks/guard.sh", "CLAUDE.md"]))
++
++    def test_the_default_config_dir_is_open_only_while_host_json_says_shared(self):
++        put(f"{self.home}/.claude/settings.json", "{}")
++        put(f"{self.home}/.claude.json", "{}")
++        write_json(self.hj, self.config(config_dirs={"afc": self.cfgdir}, claude=self.claude))             # no mode: separate
++        for cmd in ("claude-export list config default", "claude-export list json default"):
++            r = self.run_cmd(cmd)
++            self.assertEqual(r.returncode, 126, cmd)
++            self.assertIn(b"claude_config_mode shared", r.stderr)
++        self.assertEqual(self.run_cmd("claude-export tar json default", b'[".claude.json"]').returncode, 126)
++        self.assertEqual(self.run_cmd("claude-export list config afc").returncode, 0)                      # a listed dir is fine
++        write_json(self.hj, self.config(config_dirs={"afc": self.cfgdir}, claude=self.claude, claude_config_mode="shared"))
++        self.assertEqual(self.run_cmd("claude-export list config default").returncode, 0)
++        write_json(self.hj, self.config(claude=self.claude, claude_config_mode="both"))
++        self.assertEqual(self.run_cmd("kit-version").returncode, 126)                                      # a bad mode refuses everything
 +
 +    def test_refusals(self):
 +        for cmd in ("claude-export list config nope", "claude-export list root 7", "claude-export list etc x",
@@ -602,7 +719,7 @@ index 0000000..fea43bd
 +        os.makedirs(proj)
 +        r = self.run_cmd(f"claude-purge-dry-run afc {proj}")
 +        self.assertEqual(r.returncode, 0, r.stderr)
-+        self.assertEqual(r.stdout.decode().splitlines(), [f"args: purge --dry-run {os.path.realpath(proj)}", f"cfg: {self.cfgdir}"])
++        self.assertEqual(r.stdout.decode().splitlines(), [f"args: purge --dry-run {proj}", f"cfg: {self.cfgdir}"])
 +        r = self.run_cmd(f"claude-purge-dry-run default {proj}")
 +        self.assertIn(b"cfg: unset", r.stdout)
 +
@@ -611,7 +728,8 @@ index 0000000..fea43bd
 +        os.makedirs(outside)
 +        os.symlink(outside, f"{self.root}/escape")
 +        for cmd in (f"claude-purge-dry-run afc {outside}", f"claude-purge-dry-run afc {self.root}/escape",
-+                    f"claude-purge-dry-run afc {self.data}", "claude-purge-dry-run afc rel", f"claude-purge-dry-run nope {self.root}",
++                    f"claude-purge-dry-run afc {self.data}", "claude-purge-dry-run afc rel", f"claude-purge-dry-run afc {self.root}/a/../b",
++                    f"claude-purge-dry-run afc {self.root}/", f"claude-purge-dry-run nope {self.root}",
 +                    f"claude-purge-dry-run afc {self.root} extra", "claude-purge-dry-run afc"):
 +            r = self.run_cmd(cmd)
 +            self.assertEqual(r.returncode, 126, (cmd, r.stdout, r.stderr))
@@ -658,6 +776,30 @@ index 0000000..fea43bd
 +            self.assertIn("purge --dry-run", kit.purge_plan("afc", proj))
 +            self.assertEqual(kit.claude_version(), "9.9.9 (Claude Code)")
 +            self.assertEqual(kit.host_config()["config_dirs"], {"afc": self.cfgdir})
++
++
++    def test_a_file_changing_under_the_kit_reaches_the_owner_as_the_kits_reason(self):
++        """The kit stops the stream at a member boundary: export.py must report the kit's own reason, not "damaged"."""
++        import shlex
++        import export
++        import host
++        put(f"{self.cfgdir}/a", "fine")
++        put(f"{self.cfgdir}/t.jsonl", "one")
++        wrapper = os.path.join(self.tmp, "wrap2.py")
++        he_path = os.path.join(HERE, "docker", "host-kit", "host_exec.py")
++        put(wrapper, f"import importlib.util, os, sys\nspec = importlib.util.spec_from_file_location('he', {he_path!r})\n"
++                     "he = importlib.util.module_from_spec(spec); spec.loader.exec_module(he)\n"
++                     "def grow(b, rel):\n    if rel == 't.jsonl':\n        open(os.path.join(b, rel), 'ab').write(b'+')\n"
++                     "he.EXPORT_AFTER_READ = grow\n"
++                     "os.environ['SSH_ORIGINAL_COMMAND'] = sys.argv[1]\n"
++                     "sys.exit(he.main())\n")
++        env = dict(AFCLAUDE_HOST_JSON=self.hj, AFCLAUDE_HOST_EXEC_LOG=os.devnull, HOME=self.home)
++        with mock.patch.dict(os.environ, env), mock.patch.object(host, "in_container", lambda: True), \
++                mock.patch.object(host, "ssh_argv", lambda remote, multiplex=True: [sys.executable, wrapper, shlex.join(remote)]):
++            with self.assertRaises(export.ChangedUnderRead) as cm:
++                export.BridgeKit().fetch(export.Scope("config", "afc"), ["a", "t.jsonl"], os.path.join(self.tmp, "d3"))
++        self.assertIn("changed during the read", str(cm.exception))
++        self.assertIn("t.jsonl", str(cm.exception))
 +
 +
 +class Pins(Export):
