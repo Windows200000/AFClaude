@@ -11,6 +11,7 @@ which module does what.
     afclaude keepalive --decide|--run-stopped|... | usage-report | prompts ...   the keep-alive, usage report and prompt CLIs (keepalive.py, usage_report.py, prompts.py)
     afclaude hook session-rules|decisions|identity ...           the session hooks (keepalive.py, decisions.py, identity_hook.py)
     afclaude host check [name ...] [--blocking] | status          the host checks (hostcheck.py; K6)
+    afclaude export --out DIR [--no-credentials] [--shared-selection] | guide BUNDLE   the export bundle with the Claude data (export.py; 5d X4)
     afclaude workroot legacy-root [--root DIR]                    the working-root deploy step (workroot.py; 5d X1)
     afclaude key|setup                                           not built yet (K4, 5d/6a): refused with a message
 
@@ -49,6 +50,7 @@ ROUTES: dict[str, Route] = {
     "usage-report": Route("usage_report.py", help="the usage report (usage_report.py)"),
     "prompts": Route("prompts.py", help="the prompt store: vars | override | ... (prompts.py)"),
     "host": Route("hostcheck.py", help="host check [name ...] [--blocking]: validate the host setup (hostcheck.py); status"),
+    "export": Route("export.py", help="--out DIR [--no-credentials] [--shared-selection [--accept DIGEST]] | guide BUNDLE: the export bundle (5d X4)"),
     "workroot": Route("workroot.py", help="legacy-root [--root DIR]: record this install's launch root as its working root (5d X1)"),
 }
 # `afclaude hook <name>`: the session hooks the repo's .claude/settings.json runs (K5 moves them here).
