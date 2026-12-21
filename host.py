@@ -40,6 +40,9 @@ whitelist. So every host call is mapped onto one of those shapes here:
                                            switch's mirror, txsource.py; kit version 6)
   subagent-meta ID PATH                   (one subagent's agent-<id>.meta.json, parsed, <= 64 KB; usage_report's
                                            labels in bridge mode; kit version 8)
+  claude-config apply|auth-status ID      (AFClaude's own config dir: the spec on stdin writes the template files and
+                                           key-level merges, claudehome.py; the login state of that dir; phase 5d X2, kit
+                                           version 9 (docs/phase5d_x2_kit_config_dir.patch))
   claude auth status | claude doctor | tmux-check | df | clock       (the host checks; kit version 2)
 
 Anything else raises ValueError instead of being sent: it would be denied anyway.
@@ -277,6 +280,8 @@ def bridge_argv(argv):
             len(rest) >= 3 and rest[0] in ("list", "tar") and rest[1] in EXPORT_SCOPE and EXPORT_SCOPE[rest[1]].match(rest[2])
             and (rest[0] == "list" or len(rest) == 3) and all(_export_prefix(x) for x in rest[3:]))):
         return argv
+    if head == "claude-config" and len(rest) == 2 and rest[0] in ("apply", "auth-status") and CONFIG_ID.match(rest[1]):
+        return argv                       # apply: the spec on stdin (claudehome.py, phase 5d X2, kit version 9)
     if head == "claude-purge-dry-run" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and rest[1].startswith("/") \
             and "\0" not in rest[1] and not {".", ".."} & set(rest[1].split("/")):
         return argv

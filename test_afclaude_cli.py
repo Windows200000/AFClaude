@@ -35,9 +35,11 @@ class Routes(unittest.TestCase):
         self.assertEqual(afclaude.resolve(["hook", "decisions", "--part", "1", "--of", "3"]),
                          [py, os.path.join(HERE, "decisions.py"), "hook", "--part", "1", "--of", "3"])
         self.assertEqual(afclaude.resolve(["hook", "identity", "bash"]), [py, os.path.join(HERE, "identity_hook.py"), "bash"])
+        self.assertEqual(afclaude.resolve(["hook", "delegation-reminder"]), [py, os.path.join(HERE, "hooks", "delegation_reminder.py")])
+        self.assertEqual(afclaude.resolve(["setup", "--reapply"]), [py, os.path.join(HERE, "claudehome.py"), "setup", "--reapply"])
 
     def test_the_planned_commands_and_unknown_ones_are_refused(self):
-        for cmd in ("key", "setup"):
+        for cmd in ("key",):
             with self.assertRaises(SystemExit) as cm:
                 afclaude.resolve([cmd, "x"])
             self.assertIn("not built yet", str(cm.exception.code))
@@ -48,7 +50,7 @@ class Routes(unittest.TestCase):
     def test_the_planned_commands_are_the_plans_list(self):
         listed = set(afclaude.ROUTES) | set(afclaude.PLANNED) | {"hook"}
         self.assertEqual(listed, {"runner", "mcp", "web", "host", "key", "setup", "machine", "tasks", "hook", "keepalive",
-                                  "usage-report", "prompts", "workroot", "export"})   # workroot: 5d X1, export: 5d X4
+                                  "usage-report", "prompts", "workroot", "export"})   # workroot: 5d X1, export: 5d X4, setup: 5d X2 (--reapply)
 
 
 class Command(unittest.TestCase):

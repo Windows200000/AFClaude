@@ -13,7 +13,8 @@ which module does what.
     afclaude host check [name ...] [--blocking] | status          the host checks (hostcheck.py; K6)
     afclaude export --out DIR [--no-credentials] [--shared-selection] | guide BUNDLE   the export bundle with the Claude data (export.py; 5d X4)
     afclaude workroot legacy-root [--root DIR]                    the working-root deploy step (workroot.py; 5d X1)
-    afclaude key|setup                                           not built yet (K4, 5d/6a): refused with a message
+    afclaude setup --reapply                                      write AFClaude's own Claude config dir again from the templates, between runs (claudehome.py; 5d X2)
+    afclaude key|setup                                           not built yet (K4, 5d/6a; setup without --reapply is X3): refused with a message
 
 The command finds the modules next to this file (the symlink /usr/local/bin/afclaude is followed) and
 replaces itself with the module's own process (os.execv): the same argv, exit code, signals and
@@ -52,17 +53,18 @@ ROUTES: dict[str, Route] = {
     "host": Route("hostcheck.py", help="host check [name ...] [--blocking]: validate the host setup (hostcheck.py); status"),
     "export": Route("export.py", help="--out DIR [--no-credentials] [--shared-selection [--accept DIGEST]] | guide BUNDLE: the export bundle (5d X4)"),
     "workroot": Route("workroot.py", help="legacy-root [--root DIR]: record this install's launch root as its working root (5d X1)"),
+    "setup": Route("claudehome.py", ("setup",), help="--reapply [--force]: provision AFClaude's own Claude config dir again (5d X2); the rest of the setup is X3"),
 }
 # `afclaude hook <name>`: the session hooks the repo's .claude/settings.json runs (K5 moves them here).
 HOOKS: dict[str, Route] = {
     "session-rules": Route("keepalive.py", ("--session-rules",), help="the standing rules for a session start: manager | afclaude"),
     "decisions": Route("decisions.py", ("hook",), help="the decisions TLDR for a session start: --part N --of M"),
     "identity": Route("identity_hook.py", help="the identity stamp for a tool call: mcp | bash"),
+    "delegation-reminder": Route("hooks/delegation_reminder.py", help="the manager's delegation reminder for a prompt (UserPromptSubmit; AFClaude's own Claude dir, 5d X2)"),
 }
 # Named in the plan, not built yet: refused loudly instead of doing something else (D-235).
 PLANNED: dict[str, str] = {
     "key": "phase 5b K4 (the services call masterkey.ensure(); a key command comes with the setup)",
-    "setup": "phase 5d / 6a (the setup wizard)",
 }
 
 
