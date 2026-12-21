@@ -18,7 +18,13 @@ yet) to the project's task-manager as soon as the owner types a prompt: the same
 (inbox.notes_insert), marked included by the same audited action (inbox.include), so no later message repeats
 them. A prompt that is itself an AFClaude message (the keep-alive's start, compaction or "now" message, which
 carries the notes and marks them after it went out; owner_words.KEEPALIVE_PREFIXES) gets none, or the notes
-would come twice. A failure is a line in the context, nothing is marked, the prompt still goes through.
+would come twice (a long one arrives as a paste: unwrapped first); a slash command, "!" or "#" line gets none either
+(it never reaches the model). If the sender marked them in between, inbox.include leaves them out and the hook adds
+nothing; the sender's own include of ids the hook took is a no-op too. A failure is a line in the context, nothing is
+marked, the prompt still goes through. Limits: the hook is killed at its 5 s timeout (a kill after the marking would
+lose the notes: every DB wait is BUSY s, normally far less); only a task-manager whose cwd is in AFCLAUDE_DIRS gets
+it (as the run notice); the notes are keyed by the session's current id (a /clear the keep-alive has not recorded yet
+delays them to its next message).
 """
 import json
 import os
@@ -48,6 +54,7 @@ BUSY_NOTE = "AFClaude: the run-summary notice waits for the next call (the datab
 # the repo's modules
 NOTED_SQL = "SELECT 1 FROM inbox_messages WHERE status = 'noted' AND session_id = ? LIMIT 1"
 INBOX_BUSY_NOTE = "AFClaude: the owner's noted inbox messages wait for the next prompt (the database was busy)"
+LOCAL_PREFIXES = ("/", "!", "#")    # a slash command, bash mode, a memory note: no model turn (D-235: never marked unseen)
 INBOX_ACTOR = "runner:hook"        # the harness's hook, not the agent (as tasks.py run-hook)
 
 
@@ -106,7 +113,11 @@ def inbox_notice(session, prompt):
     import inbox
     import owner_words
     import store
-    if (prompt or "").lstrip().startswith(owner_words.KEEPALIVE_PREFIXES):   # it carries the notes itself
+    # the keep-alive's text arrives as a paste for a long one (owner_words.unwrap_paste, as prompt_kind): it carries
+    # the notes itself; a local command, a bash line or a memory note never reaches the model, so they would be
+    # marked included unseen
+    text = owner_words.unwrap_paste(prompt or "").lstrip()
+    if text.startswith(owner_words.KEEPALIVE_PREFIXES) or text.startswith(LOCAL_PREFIXES):
         return ""
     with store.quick_waits(BUSY):
         conn = store.connect(db)
@@ -116,9 +127,9 @@ def inbox_notice(session, prompt):
             text, ids = inbox.notes_insert(conn, session)
             if not ids:
                 return ""
-            actions.perform(conn, "inbox.include", {"message_ids": ids, "by": "the owner's prompt (hook)"},
-                            actor=INBOX_ACTOR, via="runner")
-            return text
+            marked = actions.perform(conn, "inbox.include", {"message_ids": ids, "by": "the owner's prompt (hook)"},
+                                     actor=INBOX_ACTOR, via="runner")
+            return text if marked else ""      # none left to mark: a keep-alive message took them first
         finally:
             conn.close()
 

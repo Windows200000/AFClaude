@@ -313,6 +313,48 @@ class InboxPrompt(Delivery):
             self.assertEqual(self.prompt(text=text)[0], reminder.REMINDER)
         self.assertEqual(self.status(mid), "noted")                                           # left to the keep-alive
 
+    def test_a_pasted_keep_alive_message_gets_none_and_a_pasted_owner_text_does(self):
+        mid = self.note("noted")
+        wrapped = '\n\n<pasted_content id="8342">\n[keep-alive] This session was cleared ...\n</pasted_content id="8342">\n'
+        self.assertEqual(self.prompt(text=wrapped)[0], reminder.REMINDER)
+        self.assertEqual(self.status(mid), "noted")
+        owner = '\n\n<pasted_content id="9">\nA long owner text\n</pasted_content id="9">\n'
+        self.assertIn("noted", self.prompt(text=owner)[0])
+        self.assertEqual(self.status(mid), "included")
+
+    def test_a_local_command_a_bash_line_and_a_memory_note_get_none(self):
+        mid = self.note("noted")
+        for text in ("/model", "!ls", "# remember this", "  /cost"):
+            self.assertEqual(self.prompt(text=text)[0], reminder.REMINDER)
+        self.assertEqual(self.status(mid), "noted")
+        self.assertIn("noted", self.prompt()[0])
+
+    def test_the_sender_including_first_makes_the_hook_add_nothing(self):
+        import inbox
+        mid = self.note("race")
+        real = inbox.notes_insert
+
+        def first(conn, session):               # the keep-alive built its message, then included them before the hook did
+            out = real(conn, session)
+            actions.perform(conn, "inbox.include", {"message_ids": out[1], "by": "start"}, actor="runner:keepalive",
+                            via="runner")
+            return out
+        with mock.patch.object(inbox, "notes_insert", side_effect=first):
+            self.assertEqual(self.prompt()[0], reminder.REMINDER)
+        self.assertEqual(store.get_inbox(self.conn, mid)["included_by"], "start")
+
+    def test_the_hook_including_first_leaves_the_sender_no_error_and_a_real_failure_still_raises(self):
+        mid = self.note("race")
+        self.assertIn("race", self.prompt()[0])
+        r = actions.perform(self.conn, "inbox.include", {"message_ids": [mid], "by": "start"}, actor="runner:keepalive",
+                            via="runner")
+        self.assertEqual(r, [])                                                              # done, not an error
+        self.assertEqual(store.get_inbox(self.conn, mid)["included_by"], "the owner's prompt (hook)")
+        pending = self.note("not noted", verdict="now")
+        with self.assertRaises(store.InvalidTransition):
+            actions.perform(self.conn, "inbox.include", {"message_ids": [pending], "by": "start"},
+                            actor="runner:keepalive", via="runner")
+
     def test_held_and_now_messages_are_not_touched(self):
         now = self.note("urgent", verdict="now")                                               # pending, waits for delivery
         self.assertEqual(self.prompt()[0], reminder.REMINDER)
