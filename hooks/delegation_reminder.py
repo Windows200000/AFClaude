@@ -12,6 +12,19 @@ Phase 5a A5 (docs/phase5a_plan.md §3.8): it also carries the one-line notice of
 delivered yet (delivery.notice_for_session), once, to the project's task-manager only. No run waiting is one
 read-only query on the database (stdlib sqlite3, no repo import); the repo's modules load only when one waits.
 A failure of that part is a line in the context and on stderr (D-235), the reminder itself still goes out.
+
+D-393: the same hook also carries the owner's inbox messages noted for this session (triaged "note", not included
+yet) to the project's task-manager as soon as the owner types a prompt: the same line as the keep-alive's insert
+(inbox.notes_insert), marked included by the same audited action (inbox.include), so no later message repeats
+them. A prompt that is itself an AFClaude message (the keep-alive's start, compaction or "now" message, which
+carries the notes and marks them after it went out; owner_words.KEEPALIVE_PREFIXES) gets none, or the notes
+would come twice (a long one arrives as a paste: unwrapped first); a slash command, "!" or "#" line gets none either
+(it never reaches the model). If the sender marked them in between, inbox.include leaves them out and the hook adds
+nothing; the sender's own include of ids the hook took is a no-op too. A failure is a line in the context, nothing is
+marked, the prompt still goes through. Limits: the hook is killed at its 5 s timeout (a kill after the marking would
+lose the notes: every DB wait is BUSY s, normally far less); only a task-manager whose cwd is in AFCLAUDE_DIRS gets
+it (as the run notice); the notes are keyed by the session's current id (a /clear the keep-alive has not recorded yet
+delays them to its next message).
 """
 import json
 import os
@@ -37,6 +50,12 @@ WAITING_SQL = ("SELECT 1 FROM agent_runs r JOIN projects p ON p.id = r.project_i
                "AND r.delivered_at IS NULL AND r.ended_at IS NOT NULL LIMIT 1")
 BUSY = 1.0      # seconds a DB lock is waited for, one try: the hook's timeout is 5 s (store.quick_waits)
 BUSY_NOTE = "AFClaude: the run-summary notice waits for the next call (the database was busy)"
+# D-393: a noted, not yet included inbox message of this session; the cheap check that keeps every other prompt off
+# the repo's modules
+NOTED_SQL = "SELECT 1 FROM inbox_messages WHERE status = 'noted' AND session_id = ? LIMIT 1"
+INBOX_BUSY_NOTE = "AFClaude: the owner's noted inbox messages wait for the next prompt (the database was busy)"
+LOCAL_PREFIXES = ("/", "!", "#")    # a slash command, bash mode, a memory note: no model turn (D-235: never marked unseen)
+INBOX_ACTOR = "runner:hook"        # the harness's hook, not the agent (as tasks.py run-hook)
 
 
 def run_notice(session):
@@ -44,10 +63,8 @@ def run_notice(session):
     there is an error in the live checkout (D-235); in another checkout (a worktree, .git is no directory) there
     is nothing to deliver. Every DB wait is BUSY s with no retry, so the hook ends well inside its timeout and
     the notice is claimed only once its text is built (delivery.notice_for_session)."""
-    db = os.environ.get("AFCLAUDE_DB") or os.path.join(REPO, "data", "afclaude.db")
-    if not session:
-        return ""
-    if not os.path.isfile(db) and not os.path.isdir(os.path.join(REPO, ".git")):
+    db = db_path()
+    if not session or db is None:
         return ""
     ro = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=BUSY)
     try:
@@ -63,6 +80,56 @@ def run_notice(session):
         conn = store.connect(db)
         try:
             return delivery.notice_for_session(conn, session)
+        finally:
+            conn.close()
+
+
+def db_path():
+    """The database file, or None in another checkout (a worktree: .git is no directory) with no DB: there is
+    nothing to deliver there. A DB missing in the live checkout is an error (D-235), raised by the caller's connect."""
+    db = os.environ.get("AFCLAUDE_DB") or os.path.join(REPO, "data", "afclaude.db")
+    if not os.path.isfile(db) and not os.path.isdir(os.path.join(REPO, ".git")):
+        return None
+    return db
+
+
+def inbox_notice(session, prompt):
+    """D-393: the owner's noted inbox messages for this session as the keep-alive's notes insert, if it is a
+    task-manager and `prompt` is not an AFClaude message itself, else ''; the messages are marked included
+    (inbox.include, audited) once the text is built, last, so a failure marks nothing. One read-only query
+    when nothing is noted; every DB wait is BUSY s with no retry (the hook's timeout is 5 s)."""
+    db = db_path()
+    if not session or db is None:
+        return ""
+    ro = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=BUSY)
+    try:
+        noted = ro.execute(NOTED_SQL, (session,)).fetchone()
+    finally:
+        ro.close()
+    if noted is None:
+        return ""
+    sys.path.insert(0, REPO)
+    import actions
+    import inbox
+    import owner_words
+    import store
+    # the keep-alive's text arrives as a paste for a long one (owner_words.unwrap_paste, as prompt_kind): it carries
+    # the notes itself; a local command, a bash line or a memory note never reaches the model, so they would be
+    # marked included unseen
+    text = owner_words.unwrap_paste(prompt or "").lstrip()
+    if text.startswith(owner_words.KEEPALIVE_PREFIXES) or text.startswith(LOCAL_PREFIXES):
+        return ""
+    with store.quick_waits(BUSY):
+        conn = store.connect(db)
+        try:
+            if store.manager_project(conn, session) is None:      # a worker or other session: nothing
+                return ""
+            text, ids = inbox.notes_insert(conn, session)
+            if not ids:
+                return ""
+            marked = actions.perform(conn, "inbox.include", {"message_ids": ids, "by": "the owner's prompt (hook)"},
+                                     actor=INBOX_ACTOR, via="runner")
+            return text if marked else ""      # none left to mark: a keep-alive message took them first
         finally:
             conn.close()
 
@@ -95,6 +162,13 @@ def main():
             print(notice, file=sys.stderr)
         if notice:
             context += "\n" + notice
+        try:
+            notes = inbox_notice(data.get("session_id"), data.get("prompt"))
+        except Exception as e:      # noqa: BLE001 - shown, not swallowed (D-234, D-235, D-393); the prompt still goes through
+            notes = INBOX_BUSY_NOTE if busy(e) else f"AFClaude: the noted inbox messages failed: {type(e).__name__}: {e}"
+            print(notes, file=sys.stderr)
+        if notes:
+            context += "\n" + notes
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                  "additionalContext": context}}))
     return 0
