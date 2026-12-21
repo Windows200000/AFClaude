@@ -272,8 +272,11 @@ class Actions(DB):
             self.run_("inbox.triage", message_id=m["id"], verdict="note", reason="r")
         out = self.run_("inbox.include", message_ids=[a["id"], b["id"]], by="window-start-x")
         self.assertEqual([(m["status"], m["included_by"]) for m in out], [("included", "window-start-x")] * 2)
+        self.assertEqual(self.run_("inbox.include", message_ids=[a["id"]], by="again"), [])   # D-393: done already, no error
+        self.assertEqual(self.row(a["id"])["included_by"], "window-start-x")
+        c = self.post("pending")                                                     # any other state still raises
         with self.assertRaises(store.InvalidTransition):
-            self.run_("inbox.include", message_ids=[a["id"]], by="again")
+            self.run_("inbox.include", message_ids=[c["id"]], by="again")
 
     def test_triage_hold_then_triage_or_fail_or_retry(self):
         """D-244: a triage held at a usage limit: pending, untriaged, retry_after set; the triage

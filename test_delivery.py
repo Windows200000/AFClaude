@@ -251,6 +251,143 @@ class Notice(Delivery):
             self.assertEqual(reminder.run_notice(self.tm_session), "")
 
 
+class InboxPrompt(Delivery):
+    """D-393: the owner's noted inbox messages reach the task-manager with its next prompt, once."""
+
+    def setUp(self):
+        super().setUp()
+        self.env = mock.patch.dict(os.environ, {"AFCLAUDE_DB": self.db, "CLAUDE_GUARD_DISABLE": "1"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def note(self, text, verdict="note", session=None):
+        m = actions.perform(self.conn, "inbox.post", {"text": text, "session_id": session or self.tm_session},
+                            actor="owner", via="dashboard")
+        actions.perform(self.conn, "inbox.triage", {"message_id": m["id"], "verdict": verdict, "reason": "t"},
+                        actor="runner:inbox", via="runner")
+        return m["id"]
+
+    def status(self, mid):
+        return store.get_inbox(self.conn, mid)["status"]
+
+    def prompt(self, session=None, text="what is the state?"):
+        payload = json.dumps({"session_id": session or self.tm_session, "cwd": HERE, "prompt": text})
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(reminder.main(), 0)
+        return json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"], err.getvalue()
+
+    def test_a_noted_message_comes_with_the_next_prompt_once_and_is_marked_included(self):
+        a, b = self.note("Goal for later: a dark mode."), self.note("Second note")
+        ctx, _ = self.prompt()
+        self.assertIn(reminder.REMINDER, ctx)
+        self.assertIn(f'#{a} (', ctx)
+        self.assertIn("Goal for later: a dark mode.", ctx)
+        self.assertLess(ctx.index(f"#{a} ("), ctx.index(f"#{b} ("))                          # oldest first
+        self.assertIn("python3 tasks.py inbox reply", ctx)                                    # the keep-alive's wording
+        self.assertEqual((self.status(a), self.status(b)), ("included", "included"))
+        self.assertEqual(store.get_inbox(self.conn, a)["included_by"], "the owner's prompt (hook)")
+        self.assertEqual(self.prompt()[0], reminder.REMINDER)                                 # the second prompt: nothing
+        audit = self.conn.execute("SELECT actor, via FROM audit_log WHERE action='inbox.include'").fetchall()
+        self.assertEqual([(r["actor"], r["via"]) for r in audit], [("runner:hook", "runner")])
+
+    def test_it_is_the_keep_alives_line(self):
+        import inbox
+        self.note("Same wording please")
+        want, _ = inbox.notes_insert(self.conn, self.tm_session)
+        self.assertIn(want, self.prompt()[0])
+
+    def test_another_session_and_a_worker_get_nothing_and_nothing_is_marked(self):
+        mid = self.note("Only for alpha's task-manager")
+        for sid in (self.sess["B"], self.sess["AG"]):
+            self.assertEqual(self.prompt(sid)[0], reminder.REMINDER)
+        self.assertEqual(self.status(mid), "noted")
+        w = self.note("addressed to a driven session", session=self.sess["AG"])                # not a task-manager
+        self.assertEqual(self.prompt(self.sess["AG"])[0], reminder.REMINDER)
+        self.assertEqual(self.status(w), "noted")
+
+    def test_an_afclaude_message_gets_none_so_the_keep_alives_own_notes_are_not_doubled(self):
+        mid = self.note("noted")
+        for text in ("[keep-alive] A new run starts", "[AFClaude inbox #9] The owner wrote this", "/clear"):
+            self.assertEqual(self.prompt(text=text)[0], reminder.REMINDER)
+        self.assertEqual(self.status(mid), "noted")                                           # left to the keep-alive
+
+    def test_a_pasted_keep_alive_message_gets_none_and_a_pasted_owner_text_does(self):
+        mid = self.note("noted")
+        wrapped = '\n\n<pasted_content id="8342">\n[keep-alive] This session was cleared ...\n</pasted_content id="8342">\n'
+        self.assertEqual(self.prompt(text=wrapped)[0], reminder.REMINDER)
+        self.assertEqual(self.status(mid), "noted")
+        owner = '\n\n<pasted_content id="9">\nA long owner text\n</pasted_content id="9">\n'
+        self.assertIn("noted", self.prompt(text=owner)[0])
+        self.assertEqual(self.status(mid), "included")
+
+    def test_a_local_command_a_bash_line_and_a_memory_note_get_none(self):
+        mid = self.note("noted")
+        for text in ("/model", "!ls", "# remember this", "  /cost"):
+            self.assertEqual(self.prompt(text=text)[0], reminder.REMINDER)
+        self.assertEqual(self.status(mid), "noted")
+        self.assertIn("noted", self.prompt()[0])
+
+    def test_the_sender_including_first_makes_the_hook_add_nothing(self):
+        import inbox
+        mid = self.note("race")
+        real = inbox.notes_insert
+
+        def first(conn, session):               # the keep-alive built its message, then included them before the hook did
+            out = real(conn, session)
+            actions.perform(conn, "inbox.include", {"message_ids": out[1], "by": "start"}, actor="runner:keepalive",
+                            via="runner")
+            return out
+        with mock.patch.object(inbox, "notes_insert", side_effect=first):
+            self.assertEqual(self.prompt()[0], reminder.REMINDER)
+        self.assertEqual(store.get_inbox(self.conn, mid)["included_by"], "start")
+
+    def test_the_hook_including_first_leaves_the_sender_no_error_and_a_real_failure_still_raises(self):
+        mid = self.note("race")
+        self.assertIn("race", self.prompt()[0])
+        r = actions.perform(self.conn, "inbox.include", {"message_ids": [mid], "by": "start"}, actor="runner:keepalive",
+                            via="runner")
+        self.assertEqual(r, [])                                                              # done, not an error
+        self.assertEqual(store.get_inbox(self.conn, mid)["included_by"], "the owner's prompt (hook)")
+        pending = self.note("not noted", verdict="now")
+        with self.assertRaises(store.InvalidTransition):
+            actions.perform(self.conn, "inbox.include", {"message_ids": [pending], "by": "start"},
+                            actor="runner:keepalive", via="runner")
+
+    def test_held_and_now_messages_are_not_touched(self):
+        now = self.note("urgent", verdict="now")                                               # pending, waits for delivery
+        self.assertEqual(self.prompt()[0], reminder.REMINDER)
+        self.assertEqual(self.status(now), "pending")
+        done = self.note("later")
+        self.assertNotIn("urgent", self.prompt()[0])
+        self.assertEqual((self.status(now), self.status(done)), ("pending", "included"))
+
+    def test_nothing_noted_does_not_load_the_repo_modules(self):
+        with mock.patch.object(store, "connect", side_effect=AssertionError("connected")):
+            self.assertEqual(reminder.inbox_notice(self.tm_session, "hi"), "")
+            self.assertEqual(reminder.inbox_notice(None, "hi"), "")
+
+    def test_a_db_error_is_a_line_in_the_context_and_nothing_is_marked(self):
+        mid = self.note("keep me")
+        with mock.patch.object(actions, "perform", side_effect=RuntimeError("disk full")):
+            ctx, err = self.prompt()
+        self.assertIn(reminder.REMINDER, ctx)
+        self.assertIn("the noted inbox messages failed: RuntimeError: disk full", ctx)
+        self.assertNotIn("keep me", ctx)                                                      # shown but not marked would repeat
+        self.assertIn("disk full", err)
+        self.assertEqual(self.status(mid), "noted")
+        self.assertIn("keep me", self.prompt()[0])                                            # the next prompt delivers it
+
+    def test_a_locked_db_is_a_short_note(self):
+        mid = self.note("keep me")
+        locked = store.DBUnavailable("database locked: database is locked", "locked", "transient")
+        with mock.patch.object(reminder, "inbox_notice", side_effect=locked):
+            ctx, _ = self.prompt()
+        self.assertEqual(ctx, reminder.REMINDER + "\n" + reminder.INBOX_BUSY_NOTE)
+        self.assertEqual(self.status(mid), "noted")
+
+
 class Bounded(Delivery):
     """The A5 review round: short DB waits in the hooks, the claim last, driven sessions' own runs, the backfill."""
 
