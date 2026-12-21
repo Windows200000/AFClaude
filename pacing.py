@@ -91,7 +91,7 @@ import usage_stale
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = store.data_dir()     # AFCLAUDE_DATA, no default (D-180): importing this module needs it
+DATA_DIR = store.import_dir()     # AFCLAUDE_DATA, no default (D-180): importing this module needs it
 SAMPLES_FILE = os.path.join(DATA_DIR, "samples.jsonl")
 FORECAST_LOG = os.path.join(DATA_DIR, "forecast_log.jsonl")
 FIRE_FILES = [  # (path, group, time field): AFClaude's own fires (start of an autonomous run)

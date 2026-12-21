@@ -85,9 +85,20 @@ def save_choice(env_file: str, folder: str) -> None:
         out.append(line)
     if not seen:
         out.append(f"{VAR}={folder}")
-    fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(out) + "\n")
+    try:
+        mode = os.stat(env_file).st_mode & 0o777          # an existing file keeps its mode
+    except FileNotFoundError:
+        mode = 0o600
+    tmp = f"{env_file}.setup-{os.getpid()}"                # written whole, then put in place: a crash keeps the old file
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(out) + "\n")
+        os.replace(tmp, env_file)
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def run(ask: Callable[[str], str] = input, out: Callable[[str], None] = print, *, env_file: str | None = None,

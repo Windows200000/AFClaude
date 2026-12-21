@@ -247,6 +247,27 @@ class HostEntryPoints(unittest.TestCase):
             r = self.run_entry(code, argv, payload, clean_env(AFCLAUDE_DIRS=code))
             self.assertIn(MESSAGE, r.stdout + r.stderr, name)
 
+    def worktree(self):
+        code, data = farm(self, env_line=False)
+        os.rmdir(os.path.join(code, ".git"))
+        with open(os.path.join(code, ".git"), "w") as fh:
+            fh.write("gitdir: /main/.git/worktrees/wt\n")
+        return code
+
+    def test_the_settings_hooks_in_a_worktree_say_could_not_be_built_without_a_traceback(self):
+        code = self.worktree()
+        for argv, payload in (HOST_ENTRIES["keepalive.py"], HOST_ENTRIES["decisions.py"]):
+            r = self.run_entry(code, argv, payload, clean_env())
+            self.assertEqual(r.returncode, 0, r.stderr[-300:])
+            self.assertIn("could not be built" if "keepalive" in argv[0] else "could NOT be built", r.stdout)
+            self.assertNotIn("Traceback", r.stderr)
+
+    def test_worker_wait_in_a_worktree_gets_its_own_exit_code(self):
+        code = self.worktree()
+        r = subprocess.run([PY, "tasks.py", "worker", "wait", "x"], cwd=code, env=clean_env(), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("from the main checkout /main", r.stderr)
+
     def test_a_worktree_still_gets_its_local_answer(self):
         code, data = farm(self, env_line=False)
         os.rmdir(os.path.join(code, ".git"))
@@ -348,6 +369,19 @@ class Setup(unittest.TestCase):
         self.assertNotEqual(os.environ.get("AFCLAUDE_DATA"), folder)
         self.assertEqual(datadir.data_dir({}, self.env_file), folder)
         self.assertTrue(any("paused" in o for o in self.out))
+
+    def test_the_env_file_is_replaced_whole_and_keeps_its_mode(self):
+        with open(self.env_file, "w") as fh:
+            fh.write("A=1\n")
+        os.chmod(self.env_file, 0o640)
+        setup_cli.save_choice(self.env_file, os.path.join(self.d, "d"))
+        self.assertEqual(oct(os.stat(self.env_file).st_mode & 0o777), "0o640")
+        self.assertEqual(os.listdir(self.d), ["env"])                       # no temp file left
+        with mock.patch.object(os, "replace", side_effect=OSError("disk")), self.assertRaises(OSError):
+            setup_cli.save_choice(self.env_file, os.path.join(self.d, "d"))
+        self.assertEqual(os.listdir(self.d), ["env"])
+        with open(self.env_file) as fh:
+            self.assertIn("A=1", fh.read())
 
     def test_a_failed_restore_saves_nothing_and_says_why(self):
         folder, bundle = os.path.join(self.d, "r"), os.path.join(self.d, "b.tar")

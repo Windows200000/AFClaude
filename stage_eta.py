@@ -102,7 +102,7 @@ MAX_WEEKS = 26              # horizon: a stage beyond it is "?" (unknown)
 STAGE_SHARE_WINDOW = timedelta(days=14)   # trailing window the stage share is measured over (D-264)
 MIN_SHARE_SESSIONS = 2.0    # --share: below this much measured runs+design usage, the number isn't meaningful
 EPS = 1e-9
-DATA_DIR = store.data_dir()     # AFCLAUDE_DATA, no default (D-180): importing this module needs it
+DATA_DIR = store.import_dir()     # AFCLAUDE_DATA, no default (D-180): importing this module needs it
 LOG_FILE = os.path.join(DATA_DIR, "stage_eta_log.jsonl")
 RUNS_FILE = os.path.join(DATA_DIR, "afclaude_runs.jsonl")
 OPEN = ("pending", "in_progress", "blocked")

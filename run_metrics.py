@@ -61,7 +61,7 @@ import usage_stale
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = store.data_dir()     # AFCLAUDE_DATA, no default (D-180): importing this module needs it
+DATA_DIR = store.import_dir()     # AFCLAUDE_DATA, no default (D-180): importing this module needs it
 RUNS_FILE = os.path.join(DATA_DIR, "afclaude_runs.jsonl")
 SAMPLES_FILE = os.path.join(DATA_DIR, "samples.jsonl")
 RUN_USAGE_FILE = os.path.join(DATA_DIR, "run_usage.jsonl")     # watcher readings during runs, never pruned

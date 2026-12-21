@@ -39,7 +39,7 @@ import store
 
 UTC = timezone.utc
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = store.data_dir()     # AFCLAUDE_DATA, no default (D-180): importing this module needs it
+DATA_DIR = store.import_dir()     # AFCLAUDE_DATA, no default (D-180): importing this module needs it
 USER_MODEL_FILE = os.path.join(DATA_DIR, "user_model.json")
 SAMPLES_FILE = os.path.join(DATA_DIR, "samples.jsonl")
 # where AFClaude's own fires are recorded (their typed-in prompts are not user activity)

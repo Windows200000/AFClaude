@@ -160,7 +160,7 @@ from types import FrameType
 from typing import Any, Literal, TypeVar, overload
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from datadir import DataDirError as DataDirError, ENV_FILE as ENV_FILE, data_dir as data_dir   # noqa: E402  (AFCLAUDE_DATA, no default: D-180)
+from datadir import DataDirError as DataDirError, ENV_FILE as ENV_FILE, data_dir as data_dir, import_dir as import_dir   # noqa: E402  (AFCLAUDE_DATA, no default: D-180)
 
 
 def current_db() -> str:

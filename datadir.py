@@ -52,3 +52,17 @@ def data_dir(environ: Mapping[str, str] | None = None, env_file: str | None = No
     if not os.path.isabs(v):
         raise DataDirError(f"AFCLAUDE_DATA must be an absolute path, not {v!r} (from {where})")
     return os.path.normpath(v)
+
+
+def import_dir(environ: Mapping[str, str] | None = None, env_file: str | None = None) -> str:
+    """`data_dir()` for a module that needs a path when it is imported. A linked git worktree (its .git is a file) has
+    no data folder by design: there the paths point at its own unused `data/`, so importing works and the hook or
+    command that runs (a SessionStart hook in a worker's session) says "could not be built" itself, because everything
+    that opens the database still raises DataDirError. Everywhere else (the live checkout, a copy, the image) an
+    unset folder is the same error as `data_dir()`."""
+    try:
+        return data_dir(environ, env_file)
+    except DataDirError:
+        if os.path.isfile(os.path.join(HERE, ".git")):
+            return os.path.join(HERE, "data")
+        raise

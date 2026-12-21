@@ -55,7 +55,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py handoff show [--session S] [--all] [--json]   the latest hand-off (--all: recent ones)
     tasks.py worker hold ID... | go ID...|--all | wait [ID] [--max S] | list
                                            hold background workers' reports across the hand-off + /clear
-                                           (D-340, worker_hold.py): wait exits 0 = report now, 3 = still held
+                                           (D-340, worker_hold.py): wait exits 0 = report now, 3 = still held, 4 = run from a worktree (use the main checkout)
     tasks.py proposals [--project P] [--all | --status S] [--shadow] [--show ID]   agents' proposals for the
                                            task-manager (phase 5a A4, D-182): the open ones (proposed +
                                            postponed); --all: every one incl. the decided; --shadow: also the
@@ -482,7 +482,7 @@ def db_file(args) -> str | None:
         return None
 
 
-def linked_worktree_without_db(args) -> str | None:
+def linked_worktree_without_db(args, dir_only: bool = False) -> str | None:
     """The main checkout's path when this tasks.py runs from a linked git worktree (its .git is a file naming the
     main repo's git dir) and the DB it would open doesn't exist; else None. A worktree has no data/ and no DB by
     design, so a "database missing" there is the wrong place, not a lost volume: the command fails locally and
@@ -491,7 +491,9 @@ def linked_worktree_without_db(args) -> str | None:
     worktree pointed at an existing DB (--db / AFCLAUDE_DB)."""
     git = os.path.join(HERE, ".git")
     db = db_file(args)
-    if not os.path.isfile(git) or (db and os.path.isfile(db)):
+    if dir_only and db:             # `worker`: only the holds' folder (next to the DB) matters, not the file
+        db = db if os.path.isdir(os.path.dirname(os.path.abspath(db))) else None
+    if not os.path.isfile(git) or (db and (dir_only or os.path.isfile(db))):
         return None
     try:
         with open(git, encoding="utf-8") as f:
@@ -1911,6 +1913,11 @@ def main(argv=None):
 def _entry(argv=None):
     args = parser().parse_args(argv)
     if args.cmd == "worker":   # no connection: a waiting worker holds none
+        main_checkout = linked_worktree_without_db(args, dir_only=True)
+        if main_checkout is not None:       # the holds are in the main checkout's data folder, not here: say so, don't guess
+            print(f"error: no AFClaude data folder here: run `tasks.py worker {args.worker_cmd}` from the main checkout "
+                  f"{main_checkout} (this is a git worktree: it has no data/)", file=sys.stderr)
+            return worker_hold.EXIT_WRONG_CHECKOUT
         return worker_hold.cli(args, args.db or store.DB_PATH)
     if args.cmd == "run-hook" and hook_is_inert(args):
         return print("no run: this checkout is not the live install (no database): nothing recorded") or 0
