@@ -307,7 +307,7 @@ class Refusals(Base):
 
     def test_a_failed_verify_leaves_no_partial(self):
         orig = backup.verify
-        backup.verify = lambda b: (_ for _ in ()).throw(backup.BackupError("boom"))
+        backup.verify = lambda b, *_: (_ for _ in ()).throw(backup.BackupError("boom"))
         try:
             with self.assertRaisesRegex(backup.BackupError, "boom"):
                 backup.create(os.path.join(self.tmp, "o5"), self.src)
@@ -528,8 +528,8 @@ class Scheduled(Base):
         first = [self.fake("weekly", 1), self.fake("daily", 2), self.fake("daily", 3), self.fake("daily", 4)]
         before = (self.files(), [r["id"] for r in self.rows()])
         real = backup.verify
-        for stage, patched in (("the partial", lambda b: real(b) if not b.endswith(".partial") else self.boom()),
-                               ("the finished file", lambda b: self.boom() if b.endswith(".tar.gz") else real(b))):
+        for stage, patched in (("the partial", lambda b, *_: real(b) if not b.endswith(".partial") else self.boom()),
+                               ("the finished file", lambda b, *_: self.boom() if b.endswith(".tar.gz") else real(b))):
             with self.subTest(stage=stage):
                 with mock.patch.object(backup, "verify", patched):
                     with self.assertRaisesRegex(backup.BackupError, "boom"):

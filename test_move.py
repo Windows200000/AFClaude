@@ -970,8 +970,8 @@ class Failures(MoveBase):
     def test_a_killed_move_after_create_started_leaves_the_partial_out_of_the_way_l5(self):
         real = backup.verify
 
-        def die(path):
-            real(path)
+        def die(path, *a):
+            real(path, *a)
             raise KeyboardInterrupt                      # between the archive/tar write and the rename
         with mock.patch.object(backup, "verify", die):
             with self.assertRaises(KeyboardInterrupt):
