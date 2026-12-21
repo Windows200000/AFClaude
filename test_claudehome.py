@@ -92,6 +92,7 @@ class ApplyStub(StubKit):
             cur.setdefault("projects", {}).setdefault(p, {}).update(e)
         put(cj, json.dumps(cur, indent=2) + "\n")
         res[".claude.json"] = "updated"
+        sums[".claude.json"] = sha(open(cj, "rb").read())      # the real kit reports it too
         write(self.roots[spec["root"]["index"]], "CLAUDE.md", spec["root"]["files"]["CLAUDE.md"].encode(), "root/CLAUDE.md")
         out = {"config": config_id, "results": res, "sha256": sums}
         return self.answer_edit(out) if self.answer_edit else out

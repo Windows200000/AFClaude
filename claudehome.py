@@ -374,8 +374,8 @@ def provision(conn: sqlite3.Connection, kit: ConfigKit, *, hooks_root_index: Opt
     answer = kit.apply(pl.config_id, spec)
     results, sums = answer.get("results"), answer.get("sha256")
     if answer.get("config") != pl.config_id or not isinstance(results, dict) or not isinstance(sums, dict) \
-            or set(sums) != set(want) or any(sums[k] != want[k] for k in want) \
-            or not set(want) | {".claude.json"} >= set(results) or not set(want) <= set(results):
+            or not set(want) <= set(sums) <= set(want) | {".claude.json"} or any(sums[k] != want[k] for k in want) \
+            or not set(want) <= set(results) <= set(want) | {".claude.json"}:
         raise ClaudeHomeError(f"the host kit's answer does not match the spec it was given (wrote {sorted(results or {})}, "
                               f"checksums {sums}): the config dir {pl.config_dir} may be half written; nothing was recorded")
     if previous is not None and previous["spec_sha256"] == spec_sha256(spec) and previous["files"] == want \
@@ -403,7 +403,7 @@ def _fetch_sha(kit: export.Kit, scope: export.Scope, rel: str, stage: str) -> Op
     present = {e.path for e in kit.listing(scope, (rel,)).files()}
     if rel not in present:
         return None
-    return kit.fetch(scope, [rel], os.path.join(stage, "f"))[rel].sha256
+    return kit.fetch(scope, [rel], tempfile.mkdtemp(dir=stage))[rel].sha256         # one directory per fetch: the kit names members by number
 
 
 def check(conn: sqlite3.Connection, kit: export.Kit, templates: Optional[Templates] = None) -> list[Finding]:
@@ -447,7 +447,7 @@ def check(conn: sqlite3.Connection, kit: export.Kit, templates: Optional[Templat
                 out.append(Finding(f"template {path}", "warn", f"the template {path} changed since it was applied: "
                                                                "afclaude setup --reapply"))
         if any(f.name == "settings.json" and f.level != "fail" for f in out):
-            got = kit.fetch(cscope, ["settings.json"], os.path.join(stage, "s"))["settings.json"]
+            got = kit.fetch(cscope, ["settings.json"], tempfile.mkdtemp(dir=stage))["settings.json"]
             with open(got.local, encoding="utf-8") as fh:
                 days = json.load(fh).get("cleanupPeriodDays")
             if isinstance(days, bool) or not isinstance(days, int):
