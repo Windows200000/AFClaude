@@ -72,6 +72,7 @@ clear_problem with its own source and kind).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import fcntl
 import glob
@@ -88,19 +89,20 @@ import sys
 import tarfile
 import tempfile
 from datetime import datetime, timedelta, timezone
-from typing import IO, Any, Callable, Optional
+from typing import IO, Any, Callable, Iterator, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import actions  # noqa: E402
+import bundle_crypt  # noqa: E402  (stdlib at import: `cryptography` is loaded when an envelope is made or opened)
 import identity  # noqa: E402  (the default actor: who runs this)
 import store  # noqa: E402
 import failstop  # noqa: E402  (stdlib only at import: the alert + pause of a failed scheduled backup)
 
 FORMAT = "afclaude-backup"
 FORMAT_VERSION = 2                              # what `create` writes (B6: master key, kept lineages, kind move)
-EXPORT_FORMAT_VERSION = 3                       # an export bundle (5d X4): format 2 + the `claude` manifest section and its members
+EXPORT_FORMAT_VERSION = 3                       # a bundle with a Claude part (5d X4 export; 5e E2 move --with-claude): format 2 + the `claude` manifest section and its members
 READ_VERSIONS = (1, 2, 3)                       # what verify and restore read
 KINDS = ("backup", "move", "export")
 MANIFEST = "manifest.json"
@@ -124,6 +126,7 @@ KEPT_KEYS = ("name", "files", "bytes", "oldest", "newest")
 KEY_ENTRY_KEYS = ("key_id", "member", "sha256", "size")
 ARCHIVE_COPY_TRIES = 3                          # Litestream deletes files it compacted: a copy that meets one starts again
 SUFFIX = ".tar.gz"
+ENC_SUFFIX = ".enc"                 # the password envelope around the tar.gz (bundle_crypt, 5e E2): afclaude-move-....tar.gz.enc
 DB_NAME = "afclaude.db"
 MANIFEST_MAX = 1024 * 1024          # bytes: a manifest is a few kB; anything larger is not ours
 CHUNK = 1024 * 1024
@@ -328,7 +331,7 @@ def _master_key_text(db_dir: str, check: str | None) -> tuple[str, bytes] | None
 
 
 def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind: str = "backup",
-           claude: Any = None) -> dict[str, Any]:
+           claude: Any = None, password: bytes | None = None) -> dict[str, Any]:
     """Write a bundle of the database `db` (default store.DB_PATH) into out_dir. -> {path, sha256,
     size, manifest}. Refuses a database without meta.install_id (`backup.py stamp` gives it one).
     with_archive: the WAL archive next to the database (<data dir>/wal-archive) goes in as the members
@@ -346,11 +349,28 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
     content_digest), else the move fails: the archive did not catch up, and the carried history would have a hole.
     kind "export" (5d X4, format 3): `claude` is the export.ClaudePart the caller staged (the Claude files read through
     the host kit into a private directory, the manifest's `claude` section and its files); they go in as the members
-    claude/config/... and claude/root/..., plus GUIDE.md (export.guide of the finished manifest). Only an export has one."""
+    claude/config/... and claude/root/..., plus GUIDE.md (export.guide of the finished manifest). An export always has one.
+    kind "move" may carry the same Claude part (5e E2, `move --with-claude`: format 3, no GUIDE.md) and then needs a
+    password: a move file with the Claude login and transcripts is never written in the clear (D-381).
+    `password` (bytes; export and move only, D-287: a daily bundle stays plain): the finished tar.gz is written inside the
+    bundle_crypt envelope as <name>.tar.gz.enc (the tar is streamed into it: no plain copy on disk), and verified by opening
+    it again with the password. The password is never recorded: not in the manifest, the result or any message."""
     if kind not in KINDS:
         raise BackupError(f"unknown bundle kind {kind!r}: one of {', '.join(KINDS)}")
-    if (kind == "export") != (claude is not None):
-        raise BackupError("an export bundle (kind export) needs its Claude part, and no other kind has one")
+    if password is not None:
+        try:
+            bundle_crypt.check_password_text(password)
+        except bundle_crypt.CryptError as e:
+            raise BackupError(str(e)) from e
+    if kind == "export" and claude is None:
+        raise BackupError("an export bundle (kind export) needs its Claude part")
+    if kind == "backup" and claude is not None:
+        raise BackupError("only an export or a move bundle has a Claude part")
+    if password is not None and kind == "backup":
+        raise BackupError("a daily bundle is not password-protected (D-287): only a move file or an export is")
+    if kind == "move" and claude is not None and password is None:
+        raise BackupError("a move file with the Claude part (login, transcripts, settings) is protected with a password "
+                          "(D-381): none was given")
     db = os.path.abspath(db or store.DB_PATH)
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
@@ -431,35 +451,40 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
             import export
             manifest["format_version"] = EXPORT_FORMAT_VERSION
             manifest["claude"] = claude.section
-            with _open_private(guide_path) as gf:
-                gf.write(export.guide(manifest).encode())
-            files[GUIDE_MEMBER] = {"sha256": _sha256(guide_path), "size": os.path.getsize(guide_path)}
+            if kind == "export":
+                with _open_private(guide_path) as gf:
+                    gf.write(export.guide(manifest).encode())
+                files[GUIDE_MEMBER] = {"sha256": _sha256(guide_path), "size": os.path.getsize(guide_path)}
         ts = created.replace("-", "").replace(":", "").replace(".", "")     # 20261022T031200123Z (ms)
-        final = os.path.join(out_dir, f"afclaude-{kind}-{iid[:8]}-{ts}{SUFFIX}")
+        final = os.path.join(out_dir, f"afclaude-{kind}-{iid[:8]}-{ts}{SUFFIX}{ENC_SUFFIX if password is not None else ''}")
         if os.path.exists(final):
             raise BackupError(f"{final} already exists")
         partial = final + ".partial"
         body = json.dumps(manifest, indent=2, sort_keys=True).encode()
-        with _open_private(partial) as fh, tarfile.open(fileobj=fh, mode="w:gz", compresslevel=6) as tar:
-            tar.addfile(_tarinfo(MANIFEST, len(body), os.path.getmtime(copy)), io.BytesIO(body))
-            with open(copy, "rb") as src:
-                tar.addfile(_tarinfo(DB_MEMBER, os.path.getsize(copy), os.path.getmtime(copy)), src)
-            if key is not None:
-                with open(key_path, "rb") as src:
-                    tar.addfile(_tarinfo(KEY_MEMBER, os.path.getsize(key_path), os.path.getmtime(key_path)), src)
-            for name, path in archive_files:
-                with open(path, "rb") as src:
-                    tar.addfile(_tarinfo(name, os.path.getsize(path), os.path.getmtime(path)), src)
-            if claude is not None:
-                for name, path in [(GUIDE_MEMBER, guide_path), *sorted(claude.paths.items())]:
+        with _open_private(partial) as fh:
+            writer = None if password is None else bundle_crypt.EncryptWriter(fh, password)
+            with tarfile.open(fileobj=fh if writer is None else writer, mode="w:gz", compresslevel=6) as tar:
+                tar.addfile(_tarinfo(MANIFEST, len(body), os.path.getmtime(copy)), io.BytesIO(body))
+                with open(copy, "rb") as src:
+                    tar.addfile(_tarinfo(DB_MEMBER, os.path.getsize(copy), os.path.getmtime(copy)), src)
+                if key is not None:
+                    with open(key_path, "rb") as src:
+                        tar.addfile(_tarinfo(KEY_MEMBER, os.path.getsize(key_path), os.path.getmtime(key_path)), src)
+                for name, path in archive_files:
                     with open(path, "rb") as src:
-                        mtime = claude.files[name]["mtime"] if name in claude.files else os.path.getmtime(path)
-                        tar.addfile(_tarinfo(name, os.path.getsize(path), mtime), src)
-        verify(partial)
+                        tar.addfile(_tarinfo(name, os.path.getsize(path), os.path.getmtime(path)), src)
+                if claude is not None:
+                    for name, path in [*([(GUIDE_MEMBER, guide_path)] if kind == "export" else []), *sorted(claude.paths.items())]:
+                        with open(path, "rb") as src:
+                            mtime = claude.files[name]["mtime"] if name in claude.files else os.path.getmtime(path)
+                            tar.addfile(_tarinfo(name, os.path.getsize(path), mtime), src)
+            if writer is not None:
+                writer.finish()          # the chunk that ends the envelope
+        verify(partial, password)
         digest, size = _sha256(partial), os.path.getsize(partial)    # the same bytes: the rename is the last step that can fail
         os.rename(partial, final)
         partial = None
-        return {"path": final, "sha256": digest, "size": size, "manifest": manifest}
+        return {"path": final, "sha256": digest, "size": size, "manifest": manifest, "encrypted": password is not None}
     finally:
         shutil.rmtree(work, ignore_errors=True)
         if partial is not None and os.path.exists(partial):
@@ -505,7 +530,9 @@ def _check_manifest(m: Any) -> dict[str, Any]:
     for k in ("install_epoch", "schema_version"):
         if not _is_int(m[k]) or m[k] < 0:
             raise BackupError(f"manifest.{k} must be a non-negative integer")
-    if m["kind"] not in KINDS or (m["kind"] != "backup" and version < 2) or (m["kind"] == "export") != (version == EXPORT_FORMAT_VERSION):
+    # a Claude part (format 3) belongs to an export (always) and to a move file made with --with-claude (5e E2)
+    if (m["kind"] not in KINDS or (m["kind"] != "backup" and version < 2) or (m["kind"] == "export" and version != EXPORT_FORMAT_VERSION)
+            or (m["kind"] == "backup" and version == EXPORT_FORMAT_VERSION)):
         raise BackupError(f"manifest.kind {m['kind']!r} is not supported by this code (format {version})")
     if m["app_version"] is not None and not isinstance(m["app_version"], str):
         raise BackupError("manifest.app_version must be a string or null")
@@ -520,11 +547,11 @@ def _check_manifest(m: Any) -> dict[str, Any]:
         raise BackupError(f"manifest.master_key and the {KEY_MEMBER} member must be both present or both absent")
     members: dict[str, list[int]] = {}           # lineage -> sizes of its files
     for n in files:
-        plain = n in (DB_MEMBER, KEY_MEMBER) or (n == GUIDE_MEMBER and version == EXPORT_FORMAT_VERSION)
+        plain = n in (DB_MEMBER, KEY_MEMBER) or (n == GUIDE_MEMBER and m["kind"] == "export")
         is_claude = isinstance(n, str) and version == EXPORT_FORMAT_VERSION and _claude_member(n)
         if not plain and not is_claude and not (isinstance(n, str) and ARCHIVE_NAME_RE.match(n) and ".." not in n.split("/")):
             raise BackupError(f"manifest.files names {n!r}: only {DB_MEMBER}, {KEY_MEMBER}, wal-archive[.<kept>]/... "
-                              f"and, in an export, {GUIDE_MEMBER} and claude/config|root/... are allowed")
+                              f"and, in an export, {GUIDE_MEMBER}, and in a format 3 bundle claude/config|root/... are allowed")
         f = files[n]
         keys = {"sha256", "size"} if plain else {"sha256", "size", "mtime"}     # an archive or Claude file is dated by its mtime
         if (not isinstance(f, dict) or set(f) != keys or not isinstance(f["sha256"], str)
@@ -547,8 +574,8 @@ def _check_manifest(m: Any) -> dict[str, Any]:
             raise BackupError(f"manifest.claude is malformed ({type(e).__name__}: {e})") from e
         except export.ExportError as e:
             raise BackupError(f"manifest.claude: {e}") from e
-        if GUIDE_MEMBER not in files:
-            raise BackupError(f"an export bundle must list {GUIDE_MEMBER}")
+        if (GUIDE_MEMBER in files) != (m["kind"] == "export"):
+            raise BackupError(f"an export bundle must list {GUIDE_MEMBER}, and no other bundle may")
     w = m["wal_archive"]
     if (w is None) != (not members):
         raise BackupError("manifest.wal_archive and the wal-archive/... members must be both present or both absent")
@@ -607,8 +634,33 @@ def _check_restore_key(into: str, check: str, bundle_key: bool) -> None:
                           f"{KEY_FILE}) does not match the restored database's master_key_check: it would not start{hint}")
 
 
+@contextlib.contextmanager
+def _open_tar(bundle: str, password: bytes | None) -> Iterator[tarfile.TarFile]:
+    """The bundle as a tar: the file itself, or, for a password-protected one (bundle_crypt's envelope: found by its magic,
+    not by the name), the decrypting reader over it after every chunk was authenticated (a wrong password, a changed, cut
+    or added byte is a BackupError here, before any member is read). A password for a plain bundle is refused: the caller
+    thinks the file is protected."""
+    if not bundle_crypt.is_encrypted(bundle):
+        if password is not None:
+            raise BackupError(f"a password was given but {bundle} is not password-protected: it is a plain bundle")
+        with tarfile.open(bundle, mode="r:gz") as tar:
+            yield tar
+        return
+    if password is None:
+        raise BackupError(f"{bundle} is password-protected: give its password (--password-file FILE, or type it at a terminal)")
+    with open(bundle, "rb") as fh:
+        try:
+            reader = bundle_crypt.DecryptReader(fh, password, os.path.basename(bundle))
+            reader.verify_all()
+        except bundle_crypt.CryptError as e:
+            raise BackupError(str(e)) from e
+        with tarfile.open(fileobj=reader, mode="r:gz") as tar:
+            yield tar
+
+
 def _read(bundle: str, into: str, archives_into: str | None = None, key_into: str | None = None,
-          space_in: str | None = None, claude_into: str | None = None, allow_claude: bool = True) -> dict[str, Any]:
+          space_in: str | None = None, claude_into: str | None = None, allow_claude: bool = True,
+          password: bytes | None = None) -> dict[str, Any]:
     """Check the bundle and extract its database to into/afclaude.db: exactly the members its manifest lists
     (regular files, fixed names: no path from the archive is ever used), a valid manifest, every member's size and
     sha256, the database's integrity, and its meta and row counts equal to the manifest. The WAL archive's members
@@ -618,15 +670,16 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
     carry the key. `space_in`: a directory whose free space must hold every member (DiskSpaceError). An export bundle's
     members (5d X4) are checksummed like the rest; its claude/config/.claude.json must hold no account block when the manifest says no credentials (D-174), and
     claude_into (when given) receives claude/... as <claude_into>/config|root/... with each file's mtime. `allow_claude`
-    False (restore, until the whitelisted restore of the Claude part exists, X5) refuses an export bundle before anything
-    is written: a restore that would silently drop the Claude data is not a restore (D-235, D-161). -> the manifest."""
+    False (restore without a `claude_into`, until the whitelisted restore of the Claude part exists, X5) refuses a bundle with
+    a Claude part before anything is written: a restore that would silently drop the Claude data is not a restore (D-235,
+    D-161). `password`: the key of a bundle_crypt envelope (_open_tar). -> the manifest."""
     if not os.path.isfile(bundle):
         raise BackupError(f"no bundle at {bundle}")
     dst = os.path.join(into, DB_NAME)
     key_text = b""
     cj_text = b""
     try:
-        with tarfile.open(bundle, mode="r:gz") as tar:
+        with _open_tar(bundle, password) as tar:
             members = tar.getmembers()
             names = [mi.name for mi in members]
             by_name = {mi.name: mi for mi in members}
@@ -642,9 +695,10 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                 manifest = _check_manifest(json.loads(mf.read().decode()))
             except (ValueError, UnicodeDecodeError) as e:
                 raise BackupError(f"the manifest is not valid JSON ({e})") from e
-            if manifest["kind"] == "export" and not allow_claude:
-                raise BackupError("this is an export bundle with a claude/ part: restoring it is not built yet (phase 5d "
-                                  "X5); `verify` checks it, `restore` takes backup and move bundles")
+            if "claude" in manifest and not allow_claude:
+                raise BackupError(f"this is {'an export' if manifest['kind'] == 'export' else 'a move'} bundle with a claude/ part: "
+                                  "restoring that part is not built yet (phase 5d X5; `restore --claude-into DIR` only stages "
+                                  "it); `verify` checks it")
             if sorted(names) != sorted([MANIFEST, *manifest["files"]]):
                 raise BackupError(f"the bundle must hold exactly the files its manifest lists (and {MANIFEST}); it holds "
                                   f"{', '.join(repr(n) for n in names[:10])}")
@@ -692,9 +746,11 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                     what = "the database" if name == DB_MEMBER else name
                     raise BackupError(f"{what} in the bundle does not match its manifest (sha256/size): "
                                       "damaged or tampered")
+    except bundle_crypt.CryptError as e:
+        raise BackupError(str(e)) from e
     except (tarfile.TarError, EOFError, OSError) as e:
         raise BackupError(f"the bundle {bundle} can't be read ({e})") from e
-    if manifest["kind"] == "export" and not manifest["claude"]["credentials"]:
+    if "claude" in manifest and not manifest["claude"]["credentials"]:
         import export
         try:
             export.check_claude_json(cj_text, False)
@@ -725,17 +781,18 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
     return manifest
 
 
-def verify(bundle: str) -> dict[str, Any]:
-    """Every check a restore makes, into a temporary directory that is removed. -> the manifest."""
+def verify(bundle: str, password: bytes | None = None) -> dict[str, Any]:
+    """Every check a restore makes, into a temporary directory that is removed. `password`: of a password-protected
+    bundle (bundle_crypt). -> the manifest."""
     work = tempfile.mkdtemp(prefix="afclaude-verify-")
     try:
-        return _read(os.path.abspath(bundle), work)
+        return _read(os.path.abspath(bundle), work, password=password)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
 def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli",
-            at: Optional[datetime] = None) -> dict[str, Any]:
+            at: Optional[datetime] = None, password: bytes | None = None, claude_into: str | None = None) -> dict[str, Any]:
     """Restore the bundle as into/afclaude.db (design §11.3): refuses when into already holds a
     database or runs a service (the runner's and the web service's lock files are taken for the span, rollback.hold_locks:
     a service started meanwhile finds its lock taken); checks everything (_read, free space included); refuses a schema
@@ -752,7 +809,10 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
     backup), the kept lineages under their own names (all private), where `rollback --at` finds them (the new install's
     own archive starts empty: Litestream does not continue another database's archive).
     -> {db, manifest, install_epoch, paused, reason, at, archive (the active one's new directory or None), kept (the
-    kept lineages' directories), master_key (its id or None)}. `actor`: default this process's principal."""
+    kept lineages' directories), master_key (its id or None)}. `actor`: default this process's principal.
+    `password`: of a password-protected bundle (bundle_crypt; the move file, 5e E2). A bundle with a Claude part (export, or
+    a move made with --with-claude) is refused unless `claude_into` is given: a new or empty directory the part is staged
+    in as config/... and root/... (the whitelisted restore onto the host is phase 5d X5)."""
     import rollback          # (rollback imports this module)
     bundle, into = os.path.abspath(bundle), os.path.abspath(into)
     actor = actor or identity.cli_actor()
@@ -773,12 +833,18 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
                           f"folder no service uses; stop it first ({e})") from e
     work: str | None = None
     key_target = os.path.join(into, KEY_FILE)
-    key_made = linked = False
+    key_made = linked = claude_made = ok = False
     try:
         work = tempfile.mkdtemp(prefix=".restore-", dir=into)
         archives = os.path.join(work, "archives")
         key_work = os.path.join(work, KEY_FILE)
-        manifest = _read(bundle, work, archives_into=archives, key_into=key_work, space_in=into, allow_claude=False)
+        if claude_into is not None:
+            claude_into = os.path.abspath(claude_into)
+            claude_made = not os.path.lexists(claude_into)
+            if not claude_made and (not os.path.isdir(claude_into) or os.listdir(claude_into)):
+                raise BackupError(f"{claude_into} is not an empty directory: a restore never writes into one that holds files")
+        manifest = _read(bundle, work, archives_into=archives, key_into=key_work, space_in=into, allow_claude=claude_into is not None,
+                         claude_into=claude_into, password=password)
         if manifest["master_key"] is not None and os.path.lexists(key_target):
             raise BackupError(f"{into} already holds {KEY_FILE}: the bundle carries the install's key and a restore never "
                               "overwrites one; choose an empty data directory")
@@ -852,6 +918,7 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
         placed = {n: os.path.join(into, f) for n, f in lineages.items()}
         for n, path in placed.items():
             os.rename(os.path.join(archives, n), path)
+        ok = True
         return {"db": target, "manifest": manifest, "install_epoch": res["install_epoch"],
                 "paused": res["paused"], "reason": res["reason"], "at": moment, "archive": placed.get(ARCHIVE_DIR),
                 "kept": sorted(p for n, p in placed.items() if n != ARCHIVE_DIR),
@@ -859,6 +926,8 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
+        if claude_made and not ok and claude_into is not None:
+            shutil.rmtree(claude_into, ignore_errors=True)        # the staged Claude part of a restore that did not finish
         _remove_made(made)
         for fd in locks:
             os.close(fd)
@@ -1158,6 +1227,17 @@ def daily_job() -> str:
     return line
 
 
+def bundle_password(bundle: str, password_file: str | None) -> bytes | None:
+    """The password for `verify`/`restore` of `bundle`: None for a plain bundle (a file given for one is read, so that
+    _open_tar refuses it), else the file's or the one typed at a terminal. Never in argv or the environment (D-381)."""
+    if password_file is None and not bundle_crypt.is_encrypted(bundle):
+        return None
+    try:
+        return bundle_crypt.password_for(password_file, False, f"{os.path.basename(bundle)}")
+    except bundle_crypt.CryptError as e:
+        raise BackupError(str(e)) from e
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args and args[0].startswith("wal-"):
@@ -1179,9 +1259,18 @@ def main(argv: Optional[list[str]] = None) -> int:
                    help="also put the WAL archive in the bundle (about a week of changes: big; not for daily bundles)")
     v = sub.add_parser("verify", help="check a bundle as a restore would, writing nothing")
     v.add_argument("bundle")
+    v.add_argument("--password-file", default=None, metavar="FILE",
+                   help="a password-protected bundle (the move file): the file holding its password (mode 600); without it "
+                        "the password is asked at a terminal")
     r = sub.add_parser("restore", help="restore a bundle as DIR/afclaude.db (DIR must not hold a database)")
     r.add_argument("bundle")
     r.add_argument("--into", required=True, metavar="DIR")
+    r.add_argument("--password-file", default=None, metavar="FILE",
+                   help="a password-protected bundle (the move file): the file holding its password (mode 600); without it "
+                        "the password is asked at a terminal")
+    r.add_argument("--claude-into", default=None, metavar="DIR",
+                   help="a bundle with a Claude part: stage it in this new or empty directory (restoring it onto the host is "
+                        "phase 5d X5); without this a bundle with a Claude part is refused")
     r.add_argument("--at", default=None, metavar="MOMENT",
                    help="the moment inside the bundle's WAL archive, ISO 8601 with a time zone (default: the bundle's own time)")
     s = sub.add_parser("stamp", help="give a database that predates the install marker its install_id")
@@ -1196,13 +1285,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         if a.cmd == "create":
             out: Any = create(a.out, a.db, a.with_wal_archive)
         elif a.cmd == "verify":
+            pw = bundle_password(a.bundle, a.password_file)
             if os.path.dirname(os.path.abspath(a.bundle)) == backup_dir():     # a bundle of ours: a bad one counts
-                out = _reported("verify", lambda: verify(a.bundle), actor=identity.cli_actor(), via="cli")
+                out = _reported("verify", lambda: verify(a.bundle, pw), actor=identity.cli_actor(), via="cli")
             else:
-                out = verify(a.bundle)
+                out = verify(a.bundle, pw)
         elif a.cmd == "restore":
             import rollback
-            out = restore(a.bundle, a.into, at=rollback.parse_at(a.at) if a.at else None)
+            out = restore(a.bundle, a.into, at=rollback.parse_at(a.at) if a.at else None,
+                          password=bundle_password(a.bundle, a.password_file), claude_into=a.claude_into)
         elif a.cmd == "run":
             out = _reported("manual" if a.manual else "scheduled", lambda: run_scheduled(manual=a.manual),
                             actor=identity.cli_actor(), via="cli", clears=True)

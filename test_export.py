@@ -390,8 +390,9 @@ class Separate(Fixture):
         m = backup.verify(r["path"])
         text = export.guide(m)
         for needle in ("# Reinstate guide", "2.1.353", self.root, "contains the Claude login", "## Steps", "9. **The install starts paused**",
-                       "not password-protected yet", "not built yet"):
-            self.assertIn(needle, text)
+                       "a bundle whose name ends in `.enc` is password-protected", "not built yet"):
+            self.assertIn(needle, text.replace("A bundle", "a bundle"))
+        self.assertNotIn("not password-protected yet", text)
         self.assertEqual(export.guide_of_bundle(r["path"]), text)
         with mock.patch("builtins.print") as pr:
             self.assertEqual(export.main(["guide", r["path"]]), 0)
@@ -409,11 +410,17 @@ class Separate(Fixture):
             backup.create(os.path.join(self.tmp, "plain2"), self.db, kind="export")
 
 
-class Shared(Fixture):
-    """The shared default dir: the owner's sessions and AFClaude's side by side."""
+class SharedLayout:
+    """The shared default dir's fixture (a mixin: needs tmp, root, db, sql() and setting() of the class it is mixed into;
+    test_move_claude.py builds the same layout under a move)."""
+    tmp: str
+    root: str
+    db: str
+    cdir: str
+    sql: Any
+    setting: Any
 
-    def setUp(self) -> None:
-        super().setUp()
+    def build_shared(self) -> None:
         self.setting("claude_config_mode", "shared")
         self.cdir = os.path.join(self.tmp, "home", ".claude")                  # the default dir
         self.proj = os.path.join(self.root, "work", "AFClaude")
@@ -465,7 +472,7 @@ class Shared(Fixture):
         self.sql(lambda c: store.upsert_driven_session(c, SID_L, kind="keepalive", config_dir="default", cwd=self.proj))
         self.sql(lambda c: store.upsert_driven_session(c, SID_N, kind="request", tmux="afc-n", config_dir="default", cwd=self.proj))
 
-    def kit(self, **kw: Any) -> StubKit:
+    def shared_kit(self, **kw: Any) -> StubKit:
         # the shared dir's .claude.json lives beside the dir: the stub's json scope reads <config>/../.claude.json
         k = StubKit(self.cdir, self.root, shared=True, **kw)
         base = k._base
@@ -475,12 +482,28 @@ class Shared(Fixture):
         k._base = b          # type: ignore[method-assign]
         return k
 
+
+
+class SharedFixture(SharedLayout, Fixture):
+    """The shared default dir under the export's Fixture."""
+
+    def setUp(self) -> None:
+        Fixture.setUp(self)
+        self.build_shared()
+
+    def kit(self, **kw: Any) -> StubKit:
+        return self.shared_kit(**kw)
+
     def sel_text(self, **kw: Any) -> tuple[str, str]:
         out: list[str] = []
         with self.assertRaises(export.SelectionPending):
             self.make(shared_selection=True, echo=out.append, **kw)
         text = out[0]
         return text, text.split("digest ")[1].split("\n")[0]
+
+
+class Shared(SharedFixture):
+    """The shared default dir: the owner's sessions and AFClaude's side by side."""
 
     def test_an_unknown_driven_kind_stops_the_export(self) -> None:
         self.sql(lambda c: c.execute("UPDATE driven_sessions SET kind='mystery' WHERE session_id=?", (SID_L,)))
