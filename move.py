@@ -11,8 +11,17 @@ One command makes the old install read-only for good and writes a move bundle in
 can land between the bundle and the fence and two installs never drive the same Claude account and repos. The bundle
 is the one `backup.create(kind="move")` writes (format 2: snapshot, master key, with "take" the WAL archive and the
 kept lineages inside the retention); restoring it on the new server is `backup.py restore` (backup.restore, brief 1).
-Until 5d's export (X4) the bundle holds AFClaude's own data only (DB, undo history, master key): the Claude
-credentials, transcripts and settings are not in it, and the result says so.
+Without `--with-claude` the bundle holds AFClaude's own data only (DB, undo history, master key): the Claude
+credentials, transcripts and settings are not in it, and the result says so. With `--with-claude [--no-credentials]`
+(phase 5e E2, docs/phase5e_plan.md §3.2; D-381, D-397, D-392) the move file also carries the Claude part (export.py's
+selection): shared mode needs the owner's confirmation of the list BEFORE the fence (`--accept-selection DIGEST`, `--confirmed-selection
+FILE` with the superset rule of export.compare_selection, or the terminal prompt; refused otherwise, nothing changed), the
+part is read through the host kit right after the archive catch-up (step 6a: the drained, fenced install can no longer
+write, so the transcripts, hand-offs and the DB snapshot belong to one moment; a failure follows the rule of steps 4-7),
+and the file is written inside the password envelope (bundle_crypt.py, `<name>.tar.gz.enc`): the password is typed twice at
+a terminal or read from `--password-file` (never argv or env); without one the move is refused. The audit row of
+install.moved records the confirmed and the carried selection digest. `--destination DIR` (a move to a new data folder on
+this host) puts the folder in the fence's words.
 
 The undo history (D-375: the user decides whether the last `db_wal_retention_days` of the WAL archive come along;
 D-379): at a terminal without `--undo-history` one question names the archive's size, window and the extra free
@@ -36,6 +45,7 @@ The sequence (everything that can fail without harm runs before the fence):
   5. the writers are gone (rollback.hold_locks) and one BEGIN IMMEDIATE (released at once) shows an in-flight write ended;
   6. "take": the archive is caught up (wal_archive.catch_up: Litestream once more until it has every WAL frame, then
      SIGTERM), phase `archived`;
+  6a. `--with-claude`: the Claude part is read (export.build_part) with the selection confirmed in step 0;
   7. the bundle (backup.create kind "move": snapshot, key, archive + its newest moment checked against the snapshot,
      `.partial`, own verify, rename), phase `bundled`;
   8. record (action install.moved on the old DB only, after the bundle; audited), phase `moved`; this process stops
@@ -323,6 +333,11 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
     if check is not None:
         backup._master_key_text(directory, check)     # unreadable key / no `cryptography`: before the fence
     looked: Optional[dict[str, Any]] = None
+    if password is not None:
+        try:
+            bundle_crypt.check_password_text(password)         # before the fence, not at the bundle step
+        except bundle_crypt.CryptError as e:
+            raise MoveError(str(e)) from e
     if claude is not None:
         if password is None and not dry_run:
             raise MoveError("a move file with the Claude part is protected with a password (D-381): none was given. Type it at "

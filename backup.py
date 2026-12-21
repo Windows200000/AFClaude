@@ -30,8 +30,10 @@ Fail fast (D-235): every check that fails raises BackupError and leaves nothing 
 complete: `create` writes <name>.partial, verifies it like a restore would and only then renames it;
 `restore` never overwrites a database and moves the restored file into place only after every check
 and the audited install.restored action (install_epoch + 1, restored_from, and a paused install when
-restore_starts_paused is on, D-173; always for a move bundle). The bundle is not encrypted (D-287): it holds the whole
-database (and the master key), so it is written mode 0600. A restore also refuses to run while a service holds the
+restore_starts_paused is on, D-173; always for a move bundle). A daily bundle is not encrypted (D-287): it holds the whole
+database (and the master key), so it is written mode 0600. A move file with the Claude part, and an export on request, is
+written inside the password envelope of bundle_crypt.py (`<name>.tar.gz.enc`, 5e E2, D-381): `verify` and `restore` find it
+by its magic, need the password (a 0600 file, or typed at a terminal) and authenticate every chunk before reading a member. A restore also refuses to run while a service holds the
 data folder's runner or web lock, and writes the bundle's master key to <into>/master.key (0600, never over an
 existing file). A move bundle's archive is checked against the snapshot (same rows: row counts and content_digest)
 because the move fenced the install first, so the carried history ends exactly at the moved state.
@@ -55,12 +57,13 @@ Litestream WAL archive check (5c B4) reports into the same table as source `wal_
 clear_problem with its own source and kind).
 
     python3 backup.py create --out DIR [--db PATH] [--with-wal-archive]   # -> the bundle path and its manifest (JSON)
-    python3 backup.py verify BUNDLE                    # every check of a restore, nothing written
-    python3 backup.py restore BUNDLE --into DIR [--at MOMENT]   # DIR/afclaude.db; DIR must not hold a database
+    python3 backup.py verify BUNDLE [--password-file FILE]      # every check of a restore, nothing written
+    python3 backup.py restore BUNDLE --into DIR [--at MOMENT] [--password-file FILE] [--claude-into DIR]   # DIR/afclaude.db; DIR must not hold a database
     python3 backup.py rollback --at MOMENT [--dry-run] # the live database back to a moment (rollback.py, B5)
     python3 backup.py maintenance status|end           # the write fence a rollback holds (rollback.py)
     python3 backup.py create --move --out DIR --undo-history take|leave [--dry-run] [--force]
                        [--live-sessions-saved | --no-session-check]   # move this install: fence + move bundle (move.py, B6)
+                       [--with-claude [--no-credentials]] [--password-file FILE] [--destination DIR]   # + the Claude part, protected (5e E2)
     python3 backup.py unfence --new-server-not-running   # undo an aborted move (move.py)
     python3 backup.py stamp [--db PATH]                # one-off: give an old database its install_id
     python3 backup.py run [--manual]                   # one scheduled-style backup now (--manual: tier manual, no prune)

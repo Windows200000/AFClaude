@@ -32,11 +32,14 @@ from unittest import mock
 
 import actions
 import backup
+import bundle_crypt
+import export
 import failstop
 import move
 import rollback
 import runner
 import store
+import test_export as te
 import test_rollback as tr
 import wal_archive
 
@@ -1317,6 +1320,7 @@ class AcrossMove(LitestreamBase):
 
 
 REHEARSE = "AFCLAUDE_REHEARSE_BUNDLE"
+REHEARSE_CLAUDE = "AFCLAUDE_REHEARSE_CLAUDE"      # E2: the move also carries the Claude part (fixture config dirs) and its password
 
 
 @unittest.skipUnless(os.environ.get(REHEARSE), f"opt-in: {REHEARSE} names a bundle made from a copy of the live data "
@@ -1328,7 +1332,11 @@ class Rehearsal(LitestreamBase):
     runs Litestream with scripted writes, moves (no_session_check: A's driven_sessions name real tmux sessions of the
     host), is checked fenced, unfenced, and restored again as the "new server" B. The live data folder and containers
     are never touched; notify.push is a recorder (a copy must never push); failstop.fail is the base class's mock.
-    The measurements go to AFCLAUDE_REHEARSE_REPORT (JSON) and stderr."""
+    The measurements go to AFCLAUDE_REHEARSE_REPORT (JSON) and stderr. With AFCLAUDE_REHEARSE_CLAUDE=1 (5e E2) the move also
+    carries the Claude part: fixture config dirs in the export's shared layout (the stub kit over temp dirs, a project of its
+    own) are read after the fence, the file is password-protected (a private password file as the same-host move makes it,
+    D-397, deleted when the move is done), verified and restored with the password (and refused with a wrong or no one), and
+    the staged Claude part is checked."""
     WRITES = int(os.environ.get("AFCLAUDE_REHEARSE_WRITES", "12"))
     EVERY_S = float(os.environ.get("AFCLAUDE_REHEARSE_EVERY_S", "10"))
 
@@ -1353,7 +1361,8 @@ class Rehearsal(LitestreamBase):
         p = mock.patch.object(notify, "push", side_effect=lambda text: pushes.append(text))
         p.start()
         self.addCleanup(p.stop)
-        self.m = {"choice": choice}
+        claude = bool(os.environ.get(REHEARSE_CLAUDE))
+        self.m = {"choice": choice, "with_claude": claude}
         bundle = os.environ[REHEARSE]
         self.m["source_bundle_bytes"] = os.path.getsize(bundle)
         # 1. the source, restored as the old server A (kept lineage restored-*: the live archive)
@@ -1366,6 +1375,18 @@ class Rehearsal(LitestreamBase):
         self.m["live_archive_bytes"] = wal_archive._dir_size(a["archive"])[0]
         if choice == "take":      # the old server's archive is the live-size one (its runner never stopped Litestream)
             os.rename(a["archive"], self.archive)
+        mv_kw: dict = {}
+        if claude:         # E2: fixture config dirs (the export's shared layout) under the scratch copy, the same-host password file (D-397)
+            lay = LayoutAdapter(self.tmp, self.db)
+            lay.build_shared()
+            kit = lay.shared_kit()
+            look = move._look_at_claude(move.ClaudeOpts(kit=kit), self.db, True)
+            self.pwfile = os.path.join(self.tmp, "move.pw")
+            bundle_crypt.write_password_file(self.pwfile, bundle_crypt.new_password())
+            self.password = bundle_crypt.read_password_file(self.pwfile)
+            mv_kw = {"claude": move.ClaudeOpts(kit=kit, accept=look["digest"]), "password": self.password,
+                     "destination": os.path.join(self.tmp, "B")}
+            self.m["claude_files"] = len(look["summary"]["extras"])
         self.conn = store.connect(self.db)
         self.addCleanup(self.conn.close)
         proj = self.conn.execute("SELECT name FROM projects LIMIT 1").fetchone()[0]
@@ -1388,8 +1409,12 @@ class Rehearsal(LitestreamBase):
         self.m["tasks_in_a_before_move"] = self.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
         self.conn.close()
         # 3. the move
-        res = self.timed("move", self.mv, choice, no_session_check=True)
+        res = self.timed("move", self.mv, choice, no_session_check=True, **mv_kw)
         self.m["move_bundle_bytes"] = res["size"]
+        if claude:
+            self.assertTrue(res["bundle"].endswith(".tar.gz.enc"))
+            self.assertEqual((res["manifest"]["format_version"], res["manifest"]["claude"]["mode"]), (3, "shared"))
+            self.assertIn("this host", store.fence_message(store.fence_read(self.db)))
         self.m["catch_up_s"] = (res["catch_up"] or {}).get("waited_s")
         self.assertEqual(res["manifest"]["kind"], "move")
         self.assertEqual(res["manifest"]["wal_archive"] is None, choice == "leave")
@@ -1408,10 +1433,22 @@ class Rehearsal(LitestreamBase):
         self.assertEqual(rc, store.EXIT_MOVED)
         a_digests = self.digests(self.db)
         # 5. the new server B
-        v = self.timed("verify", backup.verify, res["bundle"])
+        pw = self.password if claude else None
+        if claude:
+            with self.assertRaisesRegex(backup.BackupError, "wrong password"):
+                backup.verify(res["bundle"], b"not the password at all")
+            with self.assertRaisesRegex(backup.BackupError, "password-protected"):
+                backup.verify(res["bundle"])
+        v = self.timed("verify", backup.verify, res["bundle"], pw)
         self.assertEqual(v["row_counts"], res["manifest"]["row_counts"])
         b_dir = os.path.join(self.tmp, "B")
-        b = self.timed("restore_move", backup.restore, res["bundle"], b_dir)
+        staged = os.path.join(self.tmp, "B-claude")
+        b = self.timed("restore_move", backup.restore, res["bundle"], b_dir, password=pw, claude_into=staged if claude else None)
+        if claude:
+            self.assertTrue(os.path.isfile(os.path.join(staged, "config", ".credentials.json")))
+            self.assertTrue(os.path.isfile(os.path.join(staged, "root", "CLAUDE.md")))
+            self.m["claude_staged_files"] = sum(len(fs) for _d, _n, fs in os.walk(staged))
+            os.remove(self.pwfile)            # the same-host move is done: the password file goes (D-397)
         self.assertTrue(b["paused"])
         self.assertTrue(os.path.isfile(os.path.join(b_dir, "master.key")))
         conn = store.connect(b["db"])
@@ -1480,6 +1517,30 @@ class Rehearsal(LitestreamBase):
         archive = os.path.join(os.path.dirname(db), wal_archive.ARCHIVE_SUBDIR)
         self.wait_for(lambda: any(f["level"] == wal_archive.SNAPSHOT_LEVEL for f in wal_archive.ltx_files(archive)), "B's first snapshot", 120)
         return child
+
+
+class LayoutAdapter(te.SharedLayout):
+    """The export test's shared-mode fixture layout (config dir, root, driven sessions) built under the rehearsal's scratch copy;
+    its own project name, so the live copy's AFClaude project is left alone."""
+    project_name = "E2Fixture"
+
+    def __init__(self, tmp, db):
+        self.tmp, self.db = tmp, db
+        self.root = os.path.join(tmp, "workroot")
+        os.makedirs(self.root)
+        self.setting("working_root", self.root)
+
+    def sql(self, fn):
+        conn = store.connect(self.db)
+        try:
+            r = fn(conn)
+            conn.commit()
+            return r
+        finally:
+            conn.close()
+
+    def setting(self, key, value):
+        self.sql(lambda c: actions.perform(c, "setting.set", {"key": key, "value": value}, actor="cli", via="cli"))
 
 
 def table_digest(c, name):

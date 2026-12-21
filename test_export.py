@@ -419,6 +419,7 @@ class SharedLayout:
     cdir: str
     sql: Any
     setting: Any
+    project_name = "AFClaude"
 
     def build_shared(self) -> None:
         self.setting("claude_config_mode", "shared")
@@ -464,7 +465,7 @@ class SharedLayout:
         put(f"{self.root}/.claude/settings.json", "{}")
         put(f"{self.root}/.claude/hooks/guard.sh", "guard")
         put(f"{self.root}/.claude/settings.local.json", "owner local")
-        pid = self.sql(lambda c: store.add_project(c, "AFClaude", None, self.proj)["id"])
+        pid = self.sql(lambda c: store.add_project(c, self.project_name, None, self.proj)["id"])
         self.sql(lambda c: c.execute("UPDATE projects SET manager_session=? WHERE id=?", (SID_A, pid)))
         self.sql(lambda c: store.upsert_driven_session(c, SID_B, kind="review", tmux="afc-b", config_dir="default", cwd=self.root))
         self.sql(lambda c: store.upsert_driven_session(c, SID_S, kind="stall", tmux="afc-s", config_dir="default", cwd=self.owner_proj))
