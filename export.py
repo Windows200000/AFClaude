@@ -1098,7 +1098,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ap.add_argument("--accept", metavar="DIGEST", help="with --shared-selection: the digest of the list the owner confirmed (it "
                         "covers every file path, so it only holds while no session writes: on a live install use the prompt; a move "
                         "pauses first)")
-        ap.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+        ap.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
         a = ap.parse_args(args)
 
         def ask(text: str) -> bool:

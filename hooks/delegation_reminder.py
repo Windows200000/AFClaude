@@ -44,8 +44,15 @@ def run_notice(session):
     there is an error in the live checkout (D-235); in another checkout (a worktree, .git is no directory) there
     is nothing to deliver. Every DB wait is BUSY s with no retry, so the hook ends well inside its timeout and
     the notice is claimed only once its text is built (delivery.notice_for_session)."""
-    db = os.environ.get("AFCLAUDE_DB") or os.path.join(REPO, "data", "afclaude.db")
     if not session:
+        return ""
+    sys.path.insert(0, REPO)
+    import datadir     # stdlib only: the fast path still imports no other repo module
+    try:
+        db = os.environ.get("AFCLAUDE_DB") or os.path.join(datadir.data_dir(), "afclaude.db")   # no default (D-180)
+    except datadir.DataDirError:
+        if os.path.isdir(os.path.join(REPO, ".git")):
+            raise                   # the live checkout without its data directory is an error, shown by main()
         return ""
     if not os.path.isfile(db) and not os.path.isdir(os.path.join(REPO, ".git")):
         return ""

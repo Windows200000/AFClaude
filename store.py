@@ -160,7 +160,32 @@ from types import FrameType
 from typing import Any, Literal, TypeVar, overload
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("AFCLAUDE_DB", os.path.join(HERE, "data", "afclaude.db"))
+from datadir import DataDirError as DataDirError, ENV_FILE as ENV_FILE, data_dir as data_dir   # noqa: E402  (AFCLAUDE_DATA, no default: D-180)
+
+
+def current_db() -> str:
+    """The database file: $AFCLAUDE_DB (an explicit file, a test's or a one-off's), else AFCLAUDE_DATA/afclaude.db.
+    A value assigned to `store.DB_PATH` (tests pin a temp DB that way) wins. DataDirError when none is set."""
+    pinned = globals().get("DB_PATH")
+    if isinstance(pinned, str) and pinned:
+        return pinned
+    return os.environ.get("AFCLAUDE_DB") or os.path.join(data_dir(), "afclaude.db")
+
+
+def _is_current_db(db: str) -> bool:
+    """True when `db` is the database this process would open by default (False when there is none to name)."""
+    try:
+        return db == current_db()
+    except DataDirError:
+        return False
+
+
+def __getattr__(name: str) -> str:
+    """`store.DB_PATH` is resolved when it is read, not when the module is imported: importing store is harmless
+    without AFCLAUDE_DATA (a git worktree's tasks.py, a hook) and only the use of the path fails, clearly."""
+    if name == "DB_PATH":
+        return current_db()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 SCHEMA_VERSION = 5
 
 Row = dict[str, Any]        # a table row as a dict (what the read functions return)
@@ -1527,7 +1552,7 @@ def keep_wal_on_close(conn: sqlite3.Connection) -> None:
 
 def _connect(path: str | None, create: bool, enforce_writers: bool) -> sqlite3.Connection:
     """connect(); enforce_writers=False is only for the explicit host rollback (`store.py writers host`)."""
-    db = path or DB_PATH
+    db = path or current_db()
     if not create and not os.path.isfile(db):
         raise DBUnavailable(f"the database {db} does not exist: nothing creates it implicitly "
                             "(a lost or mis-mounted data directory must not come back as a fresh, "
@@ -1760,7 +1785,7 @@ class FenceActive(DBError):
 
 
 def fence_file(db: str | None = None) -> str:
-    return os.path.abspath(db or DB_PATH) + FENCE_SUFFIX
+    return os.path.abspath(db or current_db()) + FENCE_SUFFIX
 
 
 def fence_read(db: str | None = None) -> dict[str, Any] | None:
@@ -1930,7 +1955,7 @@ def fence_alert_if_stale(f: Mapping[str, Any], db: str | None = None) -> str | N
         return None
     age = fence_age_s(f, db)
     return _alert(fallback_path(db), "AFClaude: the database has been in maintenance for too long",
-                  f"The maintenance fence of {os.path.abspath(db or DB_PATH)} was taken at {f.get('since') or '?'} "
+                  f"The maintenance fence of {os.path.abspath(db or current_db())} was taken at {f.get('since') or '?'} "
                   f"({f.get('reason') or 'no reason given'}; phase {f.get('phase') or '?'}; "
                   f"{'age unknown' if age is None else f'{age / 60:.0f} min ago'}) and still stands: every AFClaude "
                   "service exits at its start until it ends. A rollback that was killed leaves it. Look with "
@@ -2002,7 +2027,7 @@ def _refuse_writes(conn: sqlite3.Connection, db: str) -> None:
     conn.set_authorizer(_foreign_writer_authorizer)
     if isinstance(conn, TimedConnection):
         conn._refuse = True
-        conn._refuse_msg = WRITERS_REFUSAL.format(rollback=WRITERS_ROLLBACK + ("" if db == DB_PATH else f" --db {db}"))
+        conn._refuse_msg = WRITERS_REFUSAL.format(rollback=WRITERS_ROLLBACK + ("" if _is_current_db(db) else f" --db {db}"))
 
 
 def pending_migrations(version: int) -> list[int]:
@@ -2106,7 +2131,7 @@ def check_writable(conn: sqlite3.Connection, tables: Iterable[str] = ()) -> None
                 init(conn)
         if conn._enforce_writers and not conn._refuse and not in_container() and writers_mark(conn) == WRITERS_CONTAINER:
             # a connection opened before `writers container` was set (a long-lived host process): refuse from now on
-            db = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "") or DB_PATH
+            db = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "") or current_db()
             _refuse_writes(conn, db)
         if conn._refuse:
             raise WriterRefused(conn._refuse_msg)
@@ -2178,7 +2203,7 @@ def migrate(path: str | None = None) -> dict[str, Any]:
     transaction each, foreign keys off, foreign_key_check before the commit), then the
     additive part (init). Refuses a database newer than this code (SchemaTooNew).
     -> {db, from, to, steps, backup}."""
-    path = path or DB_PATH
+    path = path or current_db()
     if not os.path.isfile(path):
         raise NotFound(f"no database at {path}")
     fence_check(path)
@@ -6179,7 +6204,7 @@ def health(path: str | None = None) -> DBError | None:
     gets one re-check after MISSING_RECHECK_DELAY before being reported: a one-off open
     failure (e.g. a momentary mount hiccup) must not by itself page the owner (D-171 addendum,
     "only if trying again doesn't fix it")."""
-    path = os.path.abspath(path or DB_PATH)
+    path = os.path.abspath(path or current_db())
     if not os.path.isfile(path):
         _sleep(MISSING_RECHECK_DELAY)
         if not os.path.isfile(path):
@@ -6246,7 +6271,7 @@ def _detached(e: DBError) -> DBError:
 
 def fallback_path(db_path: str | None = None) -> str:
     """ALERTS.fallback.md next to the database (data/, the data volume)."""
-    return os.path.join(os.path.dirname(os.path.abspath(db_path or DB_PATH)), FALLBACK_NAME)
+    return os.path.join(os.path.dirname(os.path.abspath(db_path or current_db())), FALLBACK_NAME)
 
 
 def _spare_dir() -> str:
@@ -6433,7 +6458,7 @@ def alert_refused_write(actor: str, action: str, where: str | None, db_path: str
                 "moved to the container's command.\n"
                 f"Technical detail: actor {actor}, action {action}; the database is marked "
                 f"meta.{WRITERS_KEY}={WRITERS_CONTAINER}. Rollback if needed (usable while the container is "
-                f"down): `{WRITERS_ROLLBACK} --db {db_path or DB_PATH}`.")
+                f"down): `{WRITERS_ROLLBACK} --db {db_path or current_db()}`.")
         token = _REFUSED_ALERTING.set(True)          # the alert's own notes are refused too: no loop
         try:
             sent = _notify(REFUSED_ALERT_SUBJECT, body)
@@ -6562,7 +6587,7 @@ def db_gate(component: str, db_path: str | None = None) -> DBError | None:
     """For the runners, before any autonomous start: None = the DB is healthy, go on; else the
     problem: pause (start nothing). The owner is alerted once per episode; the first healthy
     check after an alerted episode closes it with an alert that automation resumes. Never raises."""
-    path = db_path or DB_PATH
+    path = db_path or current_db()
     try:
         problem = health(path)
         fb = fallback_path(path)
@@ -6587,53 +6612,64 @@ def db_gate(component: str, db_path: str | None = None) -> DBError | None:
 
 # ---------------------------------------------------------------- CLI: the explicit migrate/init steps
 
+EXIT_NO_DATA_DIR = 78       # EX_CONFIG, as service.py's refusals
+
+
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except DataDirError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return EXIT_NO_DATA_DIR
+
+
+def _main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="AFClaude store maintenance.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("init", help="create a new database (the explicit act connect() itself never "
                                     "performs: a first install, or a deliberate reset of a lost one)")
-    i.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    i.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     fs = sub.add_parser("fence-status", help="the maintenance fence: exit 0 none, 76 a rollback's, 77 a move's "
                                              "(this install moved to another server); prints it (the entrypoint)")
-    fs.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    fs.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     m = sub.add_parser("migrate", help="back up the database, then run the migrations this code needs "
                                        "(the non-additive ones only run here)")
-    m.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    m.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     t = sub.add_parser("import-telemetry", help="import the legacy data/ usage telemetry files of the kinds not "
                                                  "imported yet into the DB (idempotent, the files are not changed; "
                                                  "telemetry.py)")
-    t.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    t.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     t.add_argument("--data-dir", default=None, help="the files' directory (default: the database's)")
     t.add_argument("--catch-up", action="store_true", help="re-import the append-only kinds already imported "
                                                            "(rows the DB has are skipped)")
     rs = sub.add_parser("import-state", help="import the legacy runner state files, scheduled jobs and own "
                                              "sessions not imported yet, and sync the logs into the DB "
                                              "(idempotent, the files are not changed; runner_state.py)")
-    rs.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    rs.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     rs.add_argument("--data-dir", default=None, help="the files' directory (default: the database's)")
     dc = sub.add_parser("import-docs", help="import the project docs (PROGRESS.md, GOALS.md, EXCEPTIONS.md, "
                                             "ALERTS.md, data/reviews/*.md) into the DB (idempotent, the files "
                                             "are not changed; project_docs.py)")
-    dc.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    dc.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     dc.add_argument("--repo", default=None, help="the project's directory holding the files (default: this repo)")
     dc.add_argument("--reviews-dir", default=None, help="the review reports (default: <the database's dir>/reviews)")
     pl = sub.add_parser("prune-logs", help="delete app_log rows past their retention (log_retention_days / "
                                            "log_retention_overrides, actions.SETTINGS); batched and audited "
                                            "(actor runner:retention); meant to run once a day from cron")
-    pl.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    pl.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     pl.add_argument("--dry-run", action="store_true", help="count what is due, change nothing")
     pl.add_argument("--batch-size", type=int, default=1000, help="rows per DELETE statement (default 1000)")
     pp = sub.add_parser("import-prompts", help="import prompts/*.md (except README.md) into prompt_defaults, "
                                                "the code's current defaults (D-227; idempotent, the files are "
                                                "not changed); run at every container start/deploy "
                                                "(docker/entrypoint.sh), audited as prompt.defaults_sync")
-    pp.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    pp.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     pp.add_argument("--dry-run", action="store_true", help="report what would change, write nothing")
     wr = sub.add_parser("writers", help="who may write the database (meta.writers, K5 part 2b): `show`, or `host` = "
                                          "the rollback of `container` (the one write the host may do on a "
                                          "container-marked database, usable while the container is down; audited)")
     wr.add_argument("value", choices=("show", WRITERS_HOST))
-    wr.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    wr.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     args = ap.parse_args(argv)
     if args.cmd == "writers":
         import importlib
@@ -6732,7 +6768,7 @@ def main(argv: list[str] | None = None) -> int:
         print(fence_message(f))
         return fence_exit_code(f)
     if args.cmd == "init":
-        db = args.db or DB_PATH
+        db = args.db or current_db()
         existed = os.path.isfile(db)
         try:
             connect(db, create=True).close()
@@ -6742,7 +6778,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"db": os.path.abspath(db), "schema_version": SCHEMA_VERSION,
                           "created": not existed}, ensure_ascii=False))
         return 0
-    db = os.path.abspath(args.db or DB_PATH)
+    db = os.path.abspath(args.db or current_db())
     try:
         r = migrate(db)
     except NotFound as e:       # no database yet (a first install): nothing to migrate, not a failure

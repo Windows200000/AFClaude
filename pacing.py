@@ -84,13 +84,14 @@ import afclaude_config
 import limit_ratio
 import schedule
 import runner_state
+import store
 import telemetry
 import usage_stale
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.environ.get("AFCLAUDE_DATA_DIR", os.path.join(HERE, "data"))
+DATA_DIR = store.data_dir()     # AFCLAUDE_DATA, no default (D-180): importing this module needs it
 SAMPLES_FILE = os.path.join(DATA_DIR, "samples.jsonl")
 FORECAST_LOG = os.path.join(DATA_DIR, "forecast_log.jsonl")
 FIRE_FILES = [  # (path, group, time field): AFClaude's own fires (start of an autonomous run)

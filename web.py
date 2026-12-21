@@ -54,7 +54,7 @@ import inbox_api  # noqa: E402
 import service  # noqa: E402
 import store  # noqa: E402
 
-DATA = os.environ.get("AFCLAUDE_DATA_DIR") or os.path.join(HERE, "data")
+DATA = store.data_dir()       # AFCLAUDE_DATA, no default (D-180)
 SOCKET = os.environ.get("AFCLAUDE_INBOX_SOCKET") or os.path.join(DATA, "api", "inbox.sock")
 LOCK = os.path.join(DATA, ".web.lock")
 LOG = os.path.join(DATA, "inbox_api.log")      # --supervised only (the old child's log)
