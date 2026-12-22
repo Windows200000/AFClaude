@@ -147,16 +147,13 @@ class FullRun(Fixture):
         self.assertIn("host.json still does not list", str(cm.exception))
         self.assertEqual(setupstate.next_step(self.state()), "provision")
 
-    def test_shared_mode_provisions_nothing_and_checks_the_default_login(self) -> None:
-        self.answers = [self.root, "shared", "pro", "yes-not-asked-here"]
-        self.answers = [self.root, "shared", "pro", "later", ""]
-        setup_steps.run(self.env())
-        self.assertIsNone(actions.claude_config_record(self.conn))
-        self.assertEqual(self.setting("claude_config_mode"), "shared")
-        rec = self.state()
-        self.assertEqual(rec["steps"]["provision"]["detail"]["config_dir"], "default")
-        self.assertEqual(rec["steps"]["machine"]["detail"], {"registered": False, "deferred": True})
-        self.assertTrue(setupstate.finished(rec))
+    def test_shared_mode_is_refused_for_a_new_install(self) -> None:
+        self.answers = [self.root, "shared", "shared", "shared"]
+        with self.assertRaises(setup_steps.StepError):
+            setup_steps.run(self.env())
+        self.assertEqual(sum("shared is not offered" in s for s in self.said), 3)
+        self.assertEqual(setupstate.next_step(self.state()), "config_mode")
+        self.assertEqual(self.setting("claude_config_mode"), "separate")
 
     def test_a_login_that_never_comes_stops_at_the_login(self) -> None:
         self.answers = [self.root, "", "team"]
@@ -347,6 +344,31 @@ class Gate(Fixture):
         with self.assertRaises(actions.Conflict):
             actions.perform(self.conn, "install.working_root", {"root": self.root, "origin": "setup"}, actor="cli", via="cli")
         self.assertEqual(self.setting("working_root"), self.owner)
+
+    def test_a_damaged_record_does_not_block_a_legacy_install(self) -> None:
+        actions.perform(self.conn, "install.legacy_root", {"root": self.owner}, actor="cli", via="cli")
+        store.set_meta(self.conn, setupstate.META_KEY, "{garbage")
+        store.set_meta(self.conn, "install_epoch", "not-a-number")
+        testenv.real_launch_plan(self.conn, None, None)                    # no record read for the legacy origin
+
+    def test_the_setup_refuses_a_legacy_install_before_any_write(self) -> None:
+        actions.perform(self.conn, "install.legacy_root", {"root": self.owner}, actor="cli", via="cli")
+        with self.assertRaises(setup_steps.StepError) as cm:
+            setup_steps.run(self.env())
+        self.assertIn("predates the setup", str(cm.exception))
+        self.assertIsNone(store.get_meta(self.conn, setupstate.META_KEY))
+        self.assertEqual(self.prompts, [])
+
+    def test_only_the_owner_runs_the_setup_actions(self) -> None:
+        import permissions
+        sid = "abcdef01-0000-4000-8000-000000000001"
+        for actor in ("runner:keepalive", f"task-manager:{sid}", f"agent:{sid}"):
+            for name, params in (("install.setup_step", {"step": "data_dir"}),
+                                 ("install.working_root", {"root": self.root, "origin": "setup"})):
+                v = permissions.check(self.conn, name, params, actor, sid)
+                self.assertNotEqual(v.outcome, "allowed", f"{actor} {name}")
+        self.assertIs(permissions.MATRIX["install.setup_step"], permissions.OWNER)
+        self.assertIs(permissions.MATRIX["install.working_root"], permissions.OWNER)
 
     def test_a_root_without_a_finished_setup_starts_nothing(self) -> None:
         actions.perform(self.conn, "install.working_root", {"root": self.root, "origin": "setup"}, actor="cli", via="cli")

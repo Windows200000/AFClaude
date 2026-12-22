@@ -1834,6 +1834,8 @@ def launch_plan(conn: sqlite3.Connection, kind: str | None, cwd: str | None, *, 
             raise workroot.WorkingRootError(f"the saved setting {k} is {source}")
         values[k] = v
     place = workroot.launch_plan(values, kind, cwd, row_config_dir=row_config_dir, bridge_readers=bridge_readers)
+    if values["working_root_origin"] == workroot.ORIGIN_LEGACY:
+        return place                    # an install that predates the setup: no record read, so a damaged one can't block it
     why = setupstate.gate(setup_state(conn), values["working_root_origin"])
     if why is not None:                 # phase 5d X3: a new or restored install starts nothing before its setup is done
         raise workroot.SetupUnfinished(why)

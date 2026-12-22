@@ -179,6 +179,9 @@ def step_config_mode(env: Env) -> dict[str, Any]:
             raise ValueError(f"answer separate or shared, not {answer!r}")
         if mode == workroot.MODE_SEPARATE and not workroot.SEPARATE_ENABLED:
             raise ValueError("separate is not usable yet")
+        if mode == workroot.MODE_SHARED:        # ka_resume.sh marks trust only under the legacy trust root: a session in a new root would stop at the trust prompt
+            raise ValueError("shared is not offered for a new or restored install yet (the launch marks trust only under the "
+                             "legacy trust root; host check X7 / the move 5e lift this): choose separate")
         env.perform("setting.set", {"key": "claude_config_mode", "value": mode})
         return mode
     mode: str = _answer(env, "Config mode [separate/shared, Enter = separate]: ", check, "the config mode")
@@ -395,6 +398,10 @@ STEP_FUNCS: dict[str, Callable[[Env], dict[str, Any]]] = {
 def begin(env: Env) -> dict[str, Any]:
     """Record the host-side part (the data folder is where this database is; new or restore from the database's own
     restore mark) when it is not there yet. -> the state."""
+    if env.setting("working_root_origin") == workroot.ORIGIN_LEGACY:
+        raise StepError(f"this install predates the setup: its working folder {env.setting('working_root')} is the legacy "
+                        "root, recorded by the deploy step, and it keeps running as it is until its move (phase 5e); "
+                        "nothing was changed")
     rec = actions.setup_state(env.conn)
     if "data_dir" not in rec["steps"]:
         env.perform("install.setup_step", {"step": "data_dir", "detail": {}})
