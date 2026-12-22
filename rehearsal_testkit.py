@@ -29,6 +29,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,6 +44,7 @@ MISSING_SESSION = "00000000-0000-4000-8000-000000000000"      # the lookup's neg
 FREE_FLOOR = 10 * 1024 ** 3                # the run's peak (~8 GB) plus room for the others on the volume
 STEP_TIMEOUT = 3600
 PLAN = "team"                              # any plan: the answers must name one (D-229)
+SHARED_DAYS = 14                           # the throwaway host.json's end date of `shared`, as the install writes it (D-416)
 
 
 class RehearsalError(RuntimeError):
@@ -278,7 +280,8 @@ class Stage:
         os.symlink(host.HOST_KIT_VERSION, KIT)
         conf = {"format": 2, "roots": [self.workspace(), NEW_ROOT], "repo": self.checkout, "repos": [self.new_checkout()],
                 "claude": f"{self.home}/.local/bin/claude", "data": os.path.join(self.checkout, "data"), "data_dirs": [NEW_DATA],
-                "config_dirs": {"afc": workroot.afclaude_config_dir(NEW_ROOT)}, "claude_config_mode": "shared"}
+                "config_dirs": {"afc": workroot.afclaude_config_dir(NEW_ROOT)}, "claude_config_mode": "shared",
+                "claude_config_shared_until": (datetime.now(timezone.utc) + timedelta(days=SHARED_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")}
         path = RUN + "/kit/afclaude/host.json"
         with open(path, "w") as fh:
             json.dump(conf, fh, indent=2)
