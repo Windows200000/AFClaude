@@ -289,10 +289,15 @@ PHASE_RE = re.compile(r"^Dashboard\s+(\d+)([a-z]?)\s*:?\s*(.*)$", re.I)
 def _stage(t, eta=None):
     out = {"id": t.get("id"), "seq": t.get("stage_seq"), "status": t.get("status"),
            "priority": t.get("priority"), "title": (t.get("title") or "")[:140]}
+    if t.get("status") == "finishing":      # D-394: what the last piece waits for
+        out["waits_for"] = (t.get("waits_for") or "")[:200]
     e = stage_eta.group_eta(eta, [t.get("id")]) if eta else None
     if e is not None:
         out.update(eta=e["eta"], eta_days=e["eta_days"], eta_sessions=e["sessions"])
     return out
+
+
+COUNTS_DONE = ("done", "finishing")   # D-395: a finishing stage counts as done in every "x of y" stage count
 
 
 def _phase_status(steps):
@@ -300,9 +305,11 @@ def _phase_status(steps):
     sts = [s["status"] for s in steps]
     if all(s == "done" for s in sts):
         return "done"
+    if all(s in COUNTS_DONE for s in sts):     # D-394: built, only last pieces left that wait on something
+        return "finishing"
     if "blocked" in sts:
         return "blocked"
-    if "in_progress" in sts or "done" in sts:
+    if "in_progress" in sts or any(s in COUNTS_DONE for s in sts):
         return "in_progress"
     return "pending"
 
@@ -314,7 +321,9 @@ def build_stages(tasks, eta=None):
     phases: one entry per phase number N, ordered by N, with its steps (8a..8d
     are steps of phase 8). Cancelled steps are dropped from phases (they were
     superseded); a phase with only cancelled steps disappears. Exactly one
-    phase (the first one not done) is marked current. others: everything else,
+    phase (the first one neither done nor finishing) is marked current. finishing (D-394) is a stage
+    built but for a last piece that waits on something (its "waits_for" says what); a phase of only
+    done and finishing steps is "finishing", and a finishing step counts as done in "done"/"total" (D-395). others: everything else,
     in stage order, cancelled ones included (the page greys them).
 
     eta = a stage_eta.predict() result: every open stage gets its cumulative ETA (eta "~3 d" |
@@ -336,12 +345,12 @@ def build_stages(tasks, eta=None):
     for n in sorted(groups):
         steps = sorted(groups[n], key=lambda s: (s["key"], s["seq"] or 0))
         ph = {"n": n, "status": _phase_status(steps), "current": False,
-              "done": sum(s["status"] == "done" for s in steps), "total": len(steps), "steps": steps}
+              "done": sum(s["status"] in COUNTS_DONE for s in steps), "total": len(steps), "steps": steps}
         e = stage_eta.group_eta(eta, [s["id"] for s in steps]) if eta else None
         if e is not None:
             ph.update(eta=e["eta"], eta_days=e["eta_days"], eta_sessions=e["sessions"])
         phases.append(ph)
-    cur = next((p for p in phases if p["status"] != "done"), None)
+    cur = next((p for p in phases if p["status"] not in COUNTS_DONE), None)   # D-394: a finishing phase isn't built on
     if cur:
         cur["current"] = True
     return {"phases": phases, "others": others}

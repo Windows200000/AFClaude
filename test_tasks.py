@@ -145,6 +145,71 @@ class Lifecycle(Base):
         self.assertIsNotNone(t["done_at"])
         self.assertEqual(self.events(t["id"]), ["created", "started", "done"])
 
+    def test_finishing_waits_resume_and_done(self):
+        """D-394: in_progress -> finishing (the reason required), still open, never the next ready task,
+        `start` takes it up again (reason cleared), `finish` closes it."""
+        t = store.add_task(self.conn, "x", project="/p")
+        with self.assertRaises(store.InvalidTransition):
+            store.finishing_task(self.conn, t["id"], "a night")         # pending: not started yet
+        store.start_task(self.conn, t["id"], SID)
+        for bad in (None, "  ", 5):
+            with self.assertRaises(ValueError):
+                store.finishing_task(self.conn, t["id"], bad)
+        t = store.finishing_task(self.conn, t["id"], "  three nights with the stricter role rules ")
+        self.assertEqual((t["status"], t["waits_for"]), ("finishing", "three nights with the stricter role rules"))
+        self.assertIn("finishing", store.OPEN_STATUSES)
+        self.assertEqual([r["id"] for r in store.list_tasks(self.conn, status=list(store.OPEN_STATUSES))], [t["id"]])
+        self.assertIsNone(store.next_ready_task(self.conn))             # not picked as the next to start
+        self.assertEqual(store.list_projects(self.conn)[0]["open"], 1)
+        with self.assertRaises(store.InvalidTransition):
+            store.finishing_task(self.conn, t["id"], "again")           # only from in_progress
+        t = store.start_task(self.conn, t["id"], SID2)                   # resumed (any session)
+        self.assertEqual((t["status"], t["waits_for"], t["assigned_session"]), ("in_progress", None, SID2))
+        store.finishing_task(self.conn, t["id"], "your helper reinstall")
+        t = store.finish_task(self.conn, t["id"], "all in")
+        self.assertEqual((t["status"], t["waits_for"]), ("done", None))
+        self.assertEqual(self.events(t["id"]), ["created", "started", "finishing", "started", "finishing", "done"])
+        ev = [e for e in store.task_events(self.conn, t["id"]) if e["event"] == "finishing"]
+        self.assertEqual(ev[0]["detail"], {"from": "in_progress", "waits_for": "three nights with the stricter role rules"})
+
+    def test_finishing_cancel_and_reopen(self):
+        a = store.add_task(self.conn, "a")
+        store.start_task(self.conn, a["id"], SID)
+        store.finishing_task(self.conn, a["id"], "x")
+        t = store.reopen_task(self.conn, a["id"], "more to do")
+        self.assertEqual((t["status"], t["waits_for"]), ("pending", None))
+        store.start_task(self.conn, a["id"], SID)
+        store.finishing_task(self.conn, a["id"], "x")
+        self.assertEqual(store.cancel_task(self.conn, a["id"])["status"], "cancelled")
+        with self.assertRaises(store.InvalidTransition):
+            store.finishing_task(self.conn, a["id"], "y")
+
+    def test_finishing_can_be_blocked_for_the_owner(self):
+        t = store.add_task(self.conn, "x")
+        store.start_task(self.conn, t["id"], SID)
+        store.finishing_task(self.conn, t["id"], "a night")
+        t = store.block_task(self.conn, t["id"], "Which way?")
+        self.assertEqual((t["status"], t["blocked_question"], t["waits_for"]), ("blocked", "Which way?", None))
+
+    def test_an_agent_taking_up_a_finishing_stage_keeps_its_assignment(self):
+        import actions
+        t = store.add_task(self.conn, "x", project="/p")["id"]
+        store.start_task(self.conn, t, SID)
+        store.finishing_task(self.conn, t, "a night")
+        r = actions.perform(self.conn, "task.update", {"task_id": t, "status": "in_progress", "session": SID2},
+                            actor=f"agent:{SID}:a1", via="mcp")
+        self.assertEqual((r["status"], r["assigned_session"]), ("in_progress", SID))
+        store.finishing_task(self.conn, t, "again")
+        r = actions.perform(self.conn, "task.update", {"task_id": t, "status": "in_progress", "session": SID2},
+                            actor="cli", via="cli")          # the task-manager / a human may hand it on
+        self.assertEqual(r["assigned_session"], SID2)
+
+    def test_set_project_priority_covers_finishing(self):
+        t = store.add_task(self.conn, "x", project="/p")
+        store.start_task(self.conn, t["id"], SID)
+        store.finishing_task(self.conn, t["id"], "w")
+        self.assertEqual(store.set_project_priority(self.conn, "p", "low")["changed"], [t["id"]])
+
     def test_invalid_transitions(self):
         t = store.add_task(self.conn, "x")
         with self.assertRaises(store.InvalidTransition):
@@ -648,6 +713,30 @@ class Migration(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_waits_for_column_is_added_to_an_old_database(self):
+        """D-394: tasks.waits_for arrives by the additive COLUMNS step: no data change, no CHECK on status."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.db")
+            orig = store.COLUMNS["tasks"]
+            store.COLUMNS["tasks"] = [col for col in orig if col[0] != "waits_for"]   # a database from before
+            try:
+                c = store.connect(path, create=True)
+                t = store.add_task(c, "old stage", project="/p")
+                c.execute("UPDATE tasks SET status='in_progress' WHERE id=?", (t["id"],))
+                c.commit()
+                self.assertNotIn("waits_for", {r[1] for r in c.execute("PRAGMA table_info(tasks)")})
+                c.close()
+            finally:
+                store.COLUMNS["tasks"] = orig
+            c = store.connect(path)
+            try:
+                self.assertIn("waits_for", {r[1] for r in c.execute("PRAGMA table_info(tasks)")})
+                row = store.get_task(c, t["id"])
+                self.assertEqual((row["status"], row["waits_for"]), ("in_progress", None))
+                self.assertEqual(store.finishing_task(c, t["id"], "w")["status"], "finishing")
+            finally:
+                c.close()
+
     def test_columns_migration_applies_to_new_tables(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "t.db")
@@ -886,6 +975,28 @@ class CLI(Base):
         self.assertIn("Write the MCP server", out)
         rc, out, _ = self.run_cli("inbox", "--no-scan")
         self.assertIn("nothing needs your input", out)
+
+    def test_finishing_cli(self):
+        rc, out, _ = self.run_cli("add", "Stage", "--project", "/p/AFClaude", "--json")
+        tid = str(json.loads(out)["id"])
+        rc, _, err = self.run_cli("finishing", tid, "a night")           # not started
+        self.assertNotEqual(rc, 0)
+        self.run_cli("start", tid, "--session", SID)
+        rc, out, _ = self.run_cli("finishing", tid, "three nights with the stricter role rules")
+        self.assertEqual(rc, 0)
+        self.assertIn("finishing", out)
+        self.assertIn("waits for: three nights with the stricter role rules", out)
+        rc, out, _ = self.run_cli("list")                                  # still open
+        self.assertIn("finishing", out)
+        rc, out, _ = self.run_cli("order")                                 # not in the run queue
+        self.assertNotIn("Stage", out)
+        rc, out, _ = self.run_cli("show", tid)
+        self.assertIn("waits for: three nights", out)
+        self.assertIn("waits_for: three nights", out)                      # the history line
+        self.assertEqual(self.run_cli("start", tid, "--session", SID)[0], 0)
+        self.run_cli("finishing", tid, "x")
+        rc, out, _ = self.run_cli("done", tid, "ok")
+        self.assertIn("done", out)
 
     def test_projects_and_order(self):
         for args in (("add", "A1", "--project", "A"), ("add", "B1", "--project", "B"),

@@ -181,12 +181,17 @@ class Tasks(Env):
         self.assertEqual((ans["status"], ans["question"], ans["answer"]), ("pending", "Which port?", "8765"))
         u = run(ms.afclaude_update_task(b["id"], status="in_progress"))
         self.assertEqual(u["status"], "in_progress")
+        u = run(ms.afclaude_update_task(b["id"], status="finishing", note="three nights"))   # D-394
+        self.assertEqual((u["status"], u["waits_for"]), ("finishing", "three nights"))
+        self.assertEqual(run(ms.afclaude_list_tasks())["total"], 4)                           # still open
+        u = run(ms.afclaude_update_task(b["id"], status="in_progress"))                       # resumed
+        self.assertNotIn("waits_for", u)
         u = run(ms.afclaude_update_task(b["id"], status="done", note="shipped"))
         self.assertEqual(u["status"], "done")
         self.assertEqual(run(ms.afclaude_list_tasks(status="done"))["total"], 1)
         self.assertEqual(run(ms.afclaude_list_tasks(status="all"))["total"], 4)
         g = run(ms.afclaude_get_task(b["id"]))
-        self.assertEqual([e["event"] for e in g["history"]], ["created", "blocked", "answered", "started", "done"])
+        self.assertEqual([e["event"] for e in g["history"]], ["created", "blocked", "answered", "started", "finishing", "started", "done"])
         self.assertEqual((g["result"], g["answer"], g["assigned_session"]), ("shipped", "8765", CALLER))
         self.assertRegex(g["created"], r"^\d{4}-\d\d-\d\d \d\d:\d\d CES?T$")       # Berlin time
         u = run(ms.afclaude_update_task(b["id"], status="pending", note="again"))      # reopen

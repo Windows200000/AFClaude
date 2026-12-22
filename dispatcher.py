@@ -310,8 +310,8 @@ def reply_after(sid, since):
 
 
 def task_of(conn, sid):
-    """The open AFClaude task this session works on (in_progress / blocked), or None."""
-    return next((t for t in store.list_tasks(conn, status=["in_progress", "blocked"])
+    """The open AFClaude task this session works on (in_progress / finishing / blocked), or None."""
+    return next((t for t in store.list_tasks(conn, status=["in_progress", "finishing", "blocked"])
                  if t["assigned_session"] == sid), None)
 
 
