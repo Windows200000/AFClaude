@@ -4875,19 +4875,20 @@ def latest_run_record(sid, st, now):
                        and parse_ts(v.get("at")) == fire), None)
 
 
-def chat_run_waits(sid, path, sc, st, now):
+def chat_run_waits(sid, path, st, now):
     """D-417: the session's latest run was ordered in chat and is only paused: no clean stop and no /clear at a
     run's end since, and something of its own is still open (chat_run.waits: a timer until the next session
     window, a long test run). It is quiet for more than RUN_IDLE, so run_active says None, but its hand-off +
     /clear is a mid-run one: on 22.12. at 19:12 a paused run was told that no run is going on, and what it did
     afterwards would have counted as no run until the owner wrote again (chat_run.last). A session limit is no
-    stop: its own timer goes on after the reset (D-402). Not once the session worked past the run's cap: what
-    goes on then is a run of its own (note_chat_run). A fired run is told to stop with --run-stopped, so its
-    quiet end stays one (D-224)."""
+    stop: its own timer goes on after the reset (D-402). Also past the record's 5 h, for as long as something is
+    open: a run with timers of its own goes on over several session windows, and only the next launch of a turn
+    of its own gets it a new record (note_chat_run). A fired run is told to stop with --run-stopped, so its quiet
+    end stays one (D-224)."""
     import chat_run
     import run_metrics
     fire, rec = latest_run_record(sid, st, now)
-    if not chat_run.is_chat(rec) or not sc.requests or sc.requests[-1].ts > fire + afclaude_config.SESSION_LENGTH:
+    if not chat_run.is_chat(rec):
         return False
     _, stops, _, comps = run_marks(session_chain(sid, st), st)
     if any(fire <= t <= now for t in stops + comps):
@@ -5049,7 +5050,7 @@ def compaction_plan(sid, now, args):
         note_auto_compactions(sid, sc, now)
     state = ct.context_state(sc, model, now, threshold)
     st = load_state()
-    using = run_active(sid, now, st) is not None or (state["above"] and chat_run_waits(sid, path, sc, st, now))
+    using = run_active(sid, now, st) is not None or (state["above"] and chat_run_waits(sid, path, st, now))
     mid = ct.mid_run_hold(sc, now, threshold) if using and state["above"] else ct.MID_RUN_UNCHECKED
     d = ct.decide(now, state, run_using=using, run_ended=not using and run_ended(sid, sc, st, now),
                   busy=compaction_busy_reason(path, now, subagents=not using, sid=sid, st=st), mid_run_hold=mid)

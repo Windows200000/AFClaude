@@ -964,13 +964,13 @@ class RunStartedInChat(Env):
                 self.assertEqual(ka.run_active(NEW, datetime.now(UTC)), self.asked)
 
     def test_a_run_that_is_over_is_told_so(self):
-        """The timer ended, or the task-manager ran --run-stopped with one still open, or the session worked on past
-        the run's cap without a new record: the run-end message as before."""
+        """The timer ended, or the task-manager ran --run-stopped with one still open, or nothing is open past the
+        run's 5 h: the run-end message as before."""
         for case in ("timer ended", "stopped", "past the cap"):
             with self.subTest(case=case):
                 self.tearDown()
                 self.setUp()
-                self.paused_run(stopped=case == "timer ended")
+                self.paused_run(stopped=case != "stopped")
                 if case == "stopped":
                     ka.mark_run_stopped(SID, self.ago(20))
                 elif case == "past the cap":
@@ -981,6 +981,39 @@ class RunStartedInChat(Env):
                 d, rec = self.compact()
                 self.assertEqual((d.due, d.trigger), (True, "run-end"), d.reason)
                 self.assertIn("No run is going on now", self.sent[-1][1])
+
+    def past_the_cap(self, *entries, writing=False):
+        """The recorded run's 5 h ended 20 min ago; `entries` happened since its order. writing: worker a3 still is."""
+        self.write([owner(self.ago(320)), assistant(self.ago(319), ctx=60_000)] +
+                   sorted(entries, key=lambda e: e["timestamp"]))
+        sub = os.path.join(self.path[:-len(".jsonl")], "subagents")
+        os.makedirs(sub, exist_ok=True)
+        open(os.path.join(sub, "agent-a3.jsonl"), "w").close()
+        for f, m in ((self.path, 2), (os.path.join(sub, "agent-a3.jsonl"), 0 if writing else 60)):
+            os.utime(f, (self.ago(m).timestamp(),) * 2)
+        ka.save_state({"handled": {"chat-run-x": {
+            "at": self.ago(320).isoformat(), "result": "continued-in-place", "kind": "chat", "prompt": "chat",
+            "session": SID, "reason": "started in chat by the owner", "run_end": self.ago(20).isoformat()}}, "fires": {}})
+        self.assertEqual(list(self.watch()), ["chat-run-x"])            # no launch since the cap: no new record yet
+
+    def test_a_run_goes_on_past_its_5_hours_while_something_is_open(self):
+        """A run with timers of its own goes on over several session windows (D-402)."""
+        old, last = assistant(self.ago(59), ctx=150_000), assistant(self.ago(2), ctx=156_000)
+        timer = entry("user", self.ago(60), toolUseResult={"backgroundTaskId": "t1"}, message={
+            "role": "user", "content": [{"type": "tool_result", "tool_use_id": "ut1", "content": "started"}]})
+        for case, entries, writing in (
+                ("its timer is open, the last worker reports", [self.launch(100, "a1"), timer, old, self.report(3, "a1"), last], False),
+                ("a worker reports, the other one works", [self.launch(100, "a1"), self.launch(60, "a3"), old,
+                                                           self.report(3, "a1"), last], True),
+                ("a worker works, no turn since", [self.launch(60, "a3"), assistant(self.ago(21), ctx=156_000)], True)):
+            with self.subTest(case=case):
+                self.tearDown()
+                self.setUp()
+                self.past_the_cap(*entries, writing=writing)
+                d, _ = self.compact()
+                self.assertEqual((d.due, d.trigger), (True, "mid-run"), d.reason)
+                self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_chat_run")
+                self.assertNotIn("No run is going on", self.sent[-1][1])
 
     def test_a_fired_run_with_a_timer_left_ends_as_before(self):
         """D-224: a fired run says itself that it stops; its quiet end stays an end."""
