@@ -609,7 +609,8 @@ class Cutover:
                 f"--add-repo {shlex.quote(self.new_checkout())} --claude-config-mode shared")
 
     def narrow_line(self) -> str:
-        """The owner's line right after the move (D-416): the default Claude folder closed, the old data folder and checkout off the kit's list."""
+        """The owner's line right after the move (D-416): the export of the default Claude folder closed, the old data folder and
+        checkout off the kit's list."""
         return (f"{shlex.quote(os.path.join(self.new_checkout(), 'docker', 'install_host_bridge.sh'))} --data {shlex.quote(self.new_data)} "
                 f"--drop-data {shlex.quote(self.old_data())} --drop-repo {shlex.quote(self.old)} --claude-config-mode separate")
 
@@ -1594,7 +1595,8 @@ class Cutover:
         for n in self.notes:
             self.out(f"  !! {n}")
         self.out("  Right after you resumed the new copy (from then on there is no way back to the old one), run this once on the server. It ends "
-                 f"AFClaude's access to your default Claude folder and to the old folders:\n  {self.narrow_line()}")
+                 "the export of your default Claude folder (login, settings, memory notes) and AFClaude's access to the old folders; the "
+                 f"conversations stay readable for the dashboard:\n  {self.narrow_line()}")
         self.out(f"  Move file: {self.state.get('bundle')} (holds the login if carried: delete it after the first good night, plan §3.9)")
 
     # --- status, rollback, clean -------------------------------------------------------------------------------
@@ -1926,7 +1928,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         c.out(f"D-396 names {d} and {w}; the preflight needs the two folders you chose recorded: plan --save --new-data DIR --new-root DIR (D-187)")
         c.out(f"the owner's install line (once, before the dress rehearsal; complete as it is, the rest is taken from the install that is there):\n  {c.install_line()}")
         c.out("after it host.json lists the workspace folder and the new one, the old and the new data folder and checkout, and the container can read "
-              "your whole default Claude folder, login included: the move needs it. That ends by itself 14 days after the install, or with the narrowing "
+              "your whole default Claude folder, login included: the move needs it. The conversations stay readable for the dashboard; the rest (login, settings, "
+              "memory notes) closes by itself 14 days after the install, or with the narrowing "
               f"line right after the move: {c.narrow_line()}")
         c.out("answers recorded: " + json.dumps(c.answers(), sort_keys=True))
         c.out(f"disk: peak about {PEAK_BYTES / 1024 ** 3:.0f} GB on the volume of the new folders; the old folders stay untouched")

@@ -270,8 +270,8 @@ def not_restored(members: Sequence[str]) -> dict[str, Any]:
 def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropped: list[str], credentials: bool = True,
                     roots: Sequence[str] = (), data_dirs: Sequence[str] = ()) -> bytes:
     """`.claude.json` reduced to the allowlist of state keys (JSON_KEYS; the login keys with `credentials`; per project the trust and
-    last-session keys; the trust mark only for a path at or below one of the kit's `roots` and in none of its `data_dirs`: the
-    kit refuses the others) with the `projects` keys and every path-like value mapped (the trust marks and the repo paths follow the new
+    last-session keys; the trust mark only for a path at or below one of the kit's `roots` and in none of its `data_dirs`, both with
+    links followed, as the kit judges it: it refuses the others) with the `projects` keys and every path-like value mapped (the trust marks and the repo paths follow the new
     places); a key that two old paths map to is an error. Every other key (hooks, helpers, MCP servers, allow rules, caches,
     primaryApiKey, customApiKeyResponses, a login the bundle does not carry) is dropped and listed in `dropped`; `claude-config apply`
     sets AFClaude's own MCP entry. The file is rewritten as JSON (Claude Code rewrites it anyway)."""
@@ -385,8 +385,13 @@ class ClaudeRestore:
             raise RestoreError(str(e)) from e
         import setup_steps
         self.install_line = setup_steps.install_line(self.root, self.config_dir, conf)
-        roots = self.roots = [r for r in (conf.get("roots") or []) if isinstance(r, str)]
-        self.data_dirs = [d for d in (conf.get("data"), *(conf.get("data_dirs") or [])) if isinstance(d, str)]
+        roots = [r for r in (conf.get("roots") or []) if isinstance(r, str)]
+        # the trust marks: the kit follows links in the roots and data folders, and only the host can (never resolved here)
+        res = conf.get("resolved")
+        if not isinstance(res, dict) or not all(isinstance(res.get(k), list) and res[k] and all(isinstance(p, str) for p in res[k])
+                                                for k in ("roots", "data")):
+            raise RestoreError(f"the host kit does not say where its folders lead (host-config `resolved`): {export.KIT_MISSING}")
+        self.roots, self.data_dirs = res["roots"], res["data"]
         # the old install is on this host when the bundle's host identity (the export recorded the hash of /etc/machine-id) is this host's,
         # or the bundle records none (D-401, fail-fast: unknown counts as the same host), or the kit lists the old workspace beside the
         # new folder (D-400): only then must the new folder keep clear of it; on another server the same folder layout is fine (the kit

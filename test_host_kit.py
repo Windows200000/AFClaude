@@ -56,7 +56,7 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "ka_resume.sh": "0dac95895ffdc8890911a2d9219fdbcf59282b24d1ddba5ca4eac22b34d219ea",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
                 # 14 = 13 + claude-verify and --no-tools (X6), the model settings, the model probe, autoContinueAtUsageLimit (D-407, D-408)
-                "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "c2d07add093847fdab6077ad44fc5170b618f484880617dc089080b4d036358c",  # public-check: allow (sha256 pin)
+                "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "c23772230907f5eb6cea7a785c60b033a815f2a014dde01c4c2c7cbb1024a98b",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "80f940efbbab8de342404e4e7f034eff7d0e7425a52e0a8c890561b607d50539",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
@@ -755,6 +755,7 @@ class InstallScript(unittest.TestCase):
         until = self.host_json()["claude_config_shared_until"]
         self.assertTrue(shared_until(days - 0.01) < until <= shared_until(days), until)
         self.assertIn(f"login included, until {until}", r.stdout)
+        self.assertIn("then its export ends (login, settings, memory notes); the conversations and the list of running sessions there stay readable", r.stdout)
 
     def test_shared_ends_by_itself_and_the_days_can_be_changed(self):
         """D-416: `shared` always gets an end date, 14 days by default, 1 to 60 by option; printed."""
@@ -783,6 +784,7 @@ class InstallScript(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.host_json(), old)
         self.assertIn("stays closed: claude_config_mode shared has no end date", r.stdout)
+        self.assertIn("the conversations and the list of running sessions there stay readable", r.stdout)
         r = self.run_install("--claude-config-mode", "shared", args=["--data", self.data])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assert_ends_in(14, r)
@@ -951,7 +953,8 @@ class InstallScript(unittest.TestCase):
     def test_the_host_side_scripts_run_python_isolated(self):
         """Every python3 with a program from stdin or -c in a script that runs on the host has -I (tools/test_compact_live.sh's own
         checkout imports excepted); every python3 of the installer has it."""
-        for rel in ("docker/install_host_bridge.sh", "ka_resume.sh", "trust_dirs.sh", "tools/rollback_rehearsal.sh", "tools/test_compact_live.sh"):
+        for rel in ("docker/install_host_bridge.sh", "ka_resume.sh", "trust_dirs.sh", "tools/rollback_rehearsal.sh", "tools/test_compact_live.sh",
+                    "test_e2e_tmux.sh"):
             with open(os.path.join(HERE, rel)) as fh:
                 lines = [x for x in fh.read().splitlines() if not x.lstrip().startswith("#")]
             bad = [x for x in lines if re.search(r"\bpython3 (- |-c )", x) and 'cd "$REPO" && ' not in x]
@@ -1401,6 +1404,29 @@ class InstallScript(unittest.TestCase):
         self.assertEqual(self.lines(), before)
         r = self.run_install()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_failed_first_install_leaves_no_ssh_folder_and_no_empty_authorized_keys(self):
+        stub = os.path.join(self.tmp, "bin")
+        os.mkdir(stub)
+        write_json(os.path.join(stub, "ssh-keygen"),
+                   f'#!/bin/sh\ncase "$2" in *authorized_keys) exit 1;; esac\nexec {shutil.which("ssh-keygen")} "$@"\n', 0o755)
+        ssh = os.path.dirname(self.ak)
+        for why, there in (("no ~/.ssh", None), ("no authorized_keys", []), ("an empty authorized_keys of the owner", ["authorized_keys"])):
+            with self.subTest(why):
+                shutil.rmtree(ssh, ignore_errors=True)
+                if there is not None:
+                    os.mkdir(ssh, 0o700)
+                for name in there or []:
+                    write_json(os.path.join(ssh, name), "")
+                r = self.run_install(path=stub)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("back as they were", r.stderr)
+                left = None if not os.path.exists(ssh) else [f for f in os.listdir(ssh) if ".bak-afclaude-" not in f or not there]
+                self.assertEqual(left, there)
+        shutil.rmtree(ssh, ignore_errors=True)
+        r = self.run_install()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.lines()), 1)
 
     def test_what_could_not_be_put_back_is_named_and_not_called_undone(self):
         self.assertEqual(self.run_install().returncode, 0)

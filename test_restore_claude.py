@@ -18,7 +18,7 @@ import subprocess
 import tarfile
 import sys
 import unittest
-from typing import Any, Sequence
+from typing import Any, Optional, Sequence
 from unittest import mock
 
 import actions
@@ -50,6 +50,7 @@ class StubRestoreKit:
         self.cdir = os.path.join(root, ".claude-afclaude")
         self.have_command, self.listed = have_command, listed
         self.calls: list[list[restore_claude.Member]] = []
+        self.resolved: Optional[dict[str, Any]] = None
 
     def check(self) -> None:
         if not self.have_command:
@@ -57,7 +58,8 @@ class StubRestoreKit:
 
     def host_config(self) -> dict[str, Any]:
         return {"roots": ([self.root] if self.listed else ["/elsewhere"]) + self.other_roots,
-                "config_dirs": {self.cid: self.cdir} if self.listed else {}, "data": self.data}
+                "config_dirs": {self.cid: self.cdir} if self.listed else {}, "data": self.data,
+                "resolved": self.resolved or {"roots": [self.root, *self.other_roots], "data": [self.data]}}
 
     def host_id(self) -> str:
         return self.host
@@ -331,6 +333,49 @@ class SeparateRoundTrip(Restoring):
             ["cachedGrowthBookFeatures", "someFutureKey", "apiKeyHelper", "projects[*].exampleFiles", "projects[*].lastCost",
              "projects[*].hasClaudeMdExternalIncludesApproved", "projects[/srv/elsewhere].hasTrustDialogAccepted"]))
         self.assertEqual(got["projects"]["/srv/elsewhere"], {"lastSessionId": "x"})
+
+    def test_trust_marks_are_judged_with_links_followed_as_the_kit_does(self) -> None:
+        """A root or data folder of host.json that is a link: the kit's own answer decides, for this side and for the kit alike."""
+        import test_host_kit
+        real, link = os.path.join(self.tmp, "real"), os.path.join(self.tmp, "link")
+        for d in ("w/p", "w/data/x", "d"):
+            os.makedirs(os.path.join(real, d))
+        os.symlink(os.path.join(real, "w"), link)
+        os.symlink(os.path.join(real, "w", "data"), os.path.join(self.tmp, "dlink"))
+        hj = os.path.join(self.tmp, "kit-host.json")
+        test_host_kit.write_json(hj, test_host_kit.good_config(link, os.path.join(self.tmp, "dlink"), repo=os.path.join(real, "d")))
+        he = test_host_kit.load_he(hj)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "host-config get"}), mock.patch.object(he, "log", lambda *a: None), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(he.main(), 0)
+        res = json.loads(out.getvalue())["resolved"]
+        self.assertEqual(res, {"roots": [os.path.join(real, "w")], "data": [os.path.join(real, "w", "data")]})
+        for path, ok in ((f"{link}/p", False), (link, False), (f"{real}/w/p", True), (f"{real}/w", True), (f"{real}/w/data/x", False),
+                         (f"{self.tmp}/dlink/x", False), (f"{real}/d", False)):
+            dropped: list[str] = []
+            body = json.dumps({"projects": {path: {"hasTrustDialogAccepted": True}}}).encode()
+            restore_claude.map_claude_json(body, pathmap.PathMap(), [], dropped, roots=res["roots"], data_dirs=res["data"])
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    he.restore_json_check(body, True)
+                kit = True
+            except SystemExit:
+                kit = False
+            self.assertEqual((not dropped, kit), (ok, ok), path)
+
+    def test_the_preflight_takes_the_resolved_folders_and_stops_without_them(self) -> None:
+        bundle = self.make()["path"]
+        bads: list[dict[str, Any]] = [{"roots": ["/x"]}, {"roots": [], "data": ["/d"]}, {"roots": "x", "data": ["/d"]}]
+        for bad in bads:
+            kit = StubRestoreKit(self.new_root)
+            kit.resolved = bad
+            with self.assertRaisesRegex(restore_claude.RestoreError, "resolved"):
+                self.restore(bundle, kit=kit)
+        kit = StubRestoreKit(self.new_root)
+        kit.resolved = {"roots": ["/elsewhere"], "data": ["/data"]}
+        res = self.restore(bundle, kit=kit)
+        self.assertIn(f"projects[{self.new_root}].hasTrustDialogAccepted", res["claude"]["claude_json_dropped"])
 
     def test_the_login_is_restored_only_when_the_bundle_carries_the_credentials(self) -> None:
         kit = StubRestoreKit(self.new_root)
@@ -723,8 +768,7 @@ class ThroughTheRealKit(Restoring):
                 pass
 
             def host_config(self) -> dict[str, Any]:
-                with open(hj) as fh:
-                    return dict(json.load(fh))
+                return dict(json.loads(self._run(["host-config", "get"], "host-config get")))      # with the folders the kit resolves
         return ExecKit()
 
     def test_round_trip_and_a_second_restore_into_the_same_dir_is_refused(self) -> None:
