@@ -8,7 +8,6 @@ templates, the spec, one apply twice (idempotent), the guard-hook copies with ch
 guard, the login line and the wait. Temp DBs and directories only; no process is signalled."""
 import testenv  # noqa: F401  (first: a temp DB, no live settings)
 
-import base64
 import json
 import os
 import re
@@ -80,8 +79,12 @@ class ApplyStub(StubKit):
             sums[key] = sha(data)
         for name, text in spec["config_files"].items():
             write(self.config, name, text.encode(), name)
-        for name, b64 in spec["hooks"].items():
-            write(self.config, f"hooks/{name}", base64.b64decode(b64), f"hooks/{name}", 0o755)
+        for name, ref in spec["hooks"].items():          # the kit reads the owner's original itself and checks the sha256
+            assert set(ref) == {"root", "sha256"}, ref
+            with open(os.path.join(self.roots[ref["root"]], ".claude", "hooks", name), "rb") as fh:
+                data = fh.read()
+            assert sha(data) == ref["sha256"], name
+            write(self.config, f"hooks/{name}", data, f"hooks/{name}", 0o755)
         cj = os.path.join(self.config, ".claude.json")
         cur = json.load(open(cj)) if os.path.exists(cj) else {}
         want = spec["claude_json"]
@@ -224,12 +227,21 @@ class Provision(Fixture):
         for rule in tpl.settings["permissions"]["allow"]:
             self.assertIn(f"`{rule}`", readme, rule)
         self.assertEqual(set(tpl.settings), {"permissions", "hooks", "cleanupPeriodDays"})
+        # session-rules is not in the user-level template until the repo's own hooks use the identical command (K5 2b)
+        self.assertEqual(set(tpl.settings["hooks"]), {"UserPromptSubmit"})
+        self.assertEqual(cmds, ["afclaude hook delegation-reminder"])
 
     def test_the_spec_has_whole_files_for_templates_hooks_and_the_root_file_only(self) -> None:
         self.provision()
         (spec,) = self.kit.applied
         self.assertEqual(set(spec), {"version", "config_files", "hooks", "claude_json", "root"})
         self.assertEqual(set(spec["config_files"]), {"settings.json", "CLAUDE.md"})
+        # no script bytes leave the container: a hook is {root, sha256} of the owner's original, which the kit reads itself
+        self.assertEqual(spec["hooks"], {"guard-destructive-bash.sh": {"root": 1, "sha256": sha(GUARD_BASH)},
+                                         "guard-sensitive-edit.sh": {"root": 1, "sha256": sha(GUARD_EDIT)}})
+        blob = json.dumps(spec)
+        for data in (GUARD_BASH, GUARD_EDIT):
+            self.assertNotIn(data.decode().splitlines()[1], blob)
         self.assertEqual(set(spec["claude_json"]), {"hasCompletedOnboarding", "theme", "mcpServers", "projects"})
         self.assertEqual(set(spec["root"]["files"]), {"CLAUDE.md"})
         self.assertEqual(json.loads(spec["config_files"]["settings.json"])["permissions"]["allow"][0], "mcp__afclaude")
@@ -382,6 +394,12 @@ class Templates(unittest.TestCase):
         tpl = claudehome.load_templates()
         self.assertTrue(tpl.user_md.startswith(claudehome.MARKER) and tpl.root_md.startswith(claudehome.MARKER))
         self.assertIn("autonomous", tpl.user_md)
+        # D-103: the owner's carve-out, quoted and scoped to that one rule; it does not lift rules of other CLAUDE.md files
+        self.assertIn('this doesn\'t apply to you, as long as it\'s happening on the server you\'re on and in the directory or '
+                      'subdirectory you were explicitely told to work in', " ".join(tpl.user_md.split()))
+        self.assertIn("never apply any changes without asking", " ".join(tpl.user_md.split()))
+        self.assertIn("lifts: that one rule", tpl.user_md.replace("\n", " "))
+        self.assertIn("project's own `CLAUDE.md`, still applies", tpl.user_md.replace("\n", " "))
         d = tempfile.mkdtemp(prefix="tpl-")
         self.addCleanup(shutil.rmtree, d, True)
         shutil.copytree(claudehome.TEMPLATE_DIR, os.path.join(d, "t"))

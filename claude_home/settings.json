@@ -10,19 +10,14 @@
     ]
   },
   "hooks": {
-    "SessionStart": [
-      {
-        "matcher": "startup|resume|compact|clear",
-        "hooks": [
-          {"type": "command", "command": "afclaude hook session-rules manager", "timeout": 30},
-          {"type": "command", "command": "afclaude hook session-rules afclaude", "timeout": 30}
-        ]
-      }
-    ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          {"type": "command", "command": "afclaude hook delegation-reminder", "timeout": 5}
+          {
+            "type": "command",
+            "command": "afclaude hook delegation-reminder",
+            "timeout": 5
+          }
         ]
       }
     ]

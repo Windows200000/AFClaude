@@ -11,7 +11,8 @@ nothing is written to the host except through the host kit's one command `claude
                        guard hooks, named by the session's own CLAUDE_CONFIG_DIR (no host path in the file)
   discover_guard_hooks()  the owner's PreToolUse hooks (D-296), read through the kit's `claude-export` from the root that holds
                        the owner's `.claude/settings.json`, byte for byte, each with its sha256 and source path
-  build_spec()         the JSON the kit applies: whole files only for the templates, the hook copies and the root's CLAUDE.md;
+  build_spec()         the JSON the kit applies: whole files only for the templates and the root's CLAUDE.md, and hook references
+                       ({root, sha256}: the KIT copies the owner's original itself, no script bytes leave the container);
                        key-level merges of the config's .claude.json (onboarding, theme, the afclaude MCP entry, trust of the
                        root and each project folder); nothing else
   provision()          one apply, the answer checked against the spec (every path, every sha256), then the record in
@@ -28,7 +29,6 @@ An older host kit (no `claude-config`) stops every call with "kit command not av
 from __future__ import annotations
 
 import argparse
-import base64
 import hashlib
 import json
 import os
@@ -40,7 +40,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 
@@ -158,7 +158,8 @@ def load_templates(directory: str = TEMPLATE_DIR) -> Templates:
 
 @dataclass(frozen=True)
 class GuardHook:
-    """One of the owner's hook scripts, copied (D-296). `source`: the path on the host it was read from."""
+    """One of the owner's hook scripts, copied by the kit (D-296): only its checksum is kept here, never its bytes. `source`:
+    the path on the host it was read from."""
     name: str
     source: str
     sha256: str
@@ -167,7 +168,6 @@ class GuardHook:
     interpreter: str
     timeout: int
     status: Optional[str]
-    data: bytes = field(repr=False, compare=False, default=b"")
 
     def command(self) -> str:
         return f'{self.interpreter} "$CLAUDE_CONFIG_DIR/hooks/{self.name}"'
@@ -199,13 +199,15 @@ def sha(data: bytes) -> str:
 
 
 def build_spec(tpl: Templates, *, root_index: int, root: str, retention_days: int, hooks: Sequence[GuardHook],
-               project_paths: Sequence[str]) -> dict[str, Any]:
-    """The `claude-config apply` spec (kit: docker/host-kit/host_exec.py): see the module doc."""
+               hooks_root_index: int, project_paths: Sequence[str]) -> dict[str, Any]:
+    """The `claude-config apply` spec (kit: docker/host-kit/host_exec.py): see the module doc. A guard hook is a reference
+    ({root: index of host.json's roots, sha256}), never its bytes: the kit reads the owner's original itself and checks the
+    checksum, so the container cannot put a script of its own on the host."""
     trusted = {p: {"hasTrustDialogAccepted": True} for p in [root, *sorted(set(project_paths))]}
     return {
         "version": SPEC_VERSION,
         "config_files": {"settings.json": render_settings(tpl, retention_days, hooks), "CLAUDE.md": tpl.user_md},
-        "hooks": {h.name: base64.b64encode(h.data).decode() for h in sorted(hooks, key=lambda x: x.name)},
+        "hooks": {h.name: {"root": hooks_root_index, "sha256": h.sha256} for h in sorted(hooks, key=lambda x: x.name)},
         "claude_json": {"hasCompletedOnboarding": True, "theme": THEME, "mcpServers": {"afclaude": dict(MCP_AFCLAUDE)},
                         "projects": trusted},
         "root": {"index": root_index, "files": {"CLAUDE.md": tpl.root_md}},
@@ -219,7 +221,7 @@ def spec_sha256(spec: Mapping[str, Any]) -> str:
 def expected_files(spec: Mapping[str, Any]) -> dict[str, str]:
     """{path as the kit reports it: sha256} of every whole file the spec writes (`.claude.json` is merged, not whole)."""
     out = {n: sha(t.encode("utf-8")) for n, t in spec["config_files"].items()}
-    out.update({f"hooks/{n}": sha(base64.b64decode(b)) for n, b in spec["hooks"].items()})
+    out.update({f"hooks/{n}": ref["sha256"] for n, ref in spec["hooks"].items()})
     out["root/CLAUDE.md"] = sha(spec["root"]["files"]["CLAUDE.md"].encode("utf-8"))
     return out
 
@@ -296,7 +298,7 @@ def discover_guard_hooks(kit: export.Kit, root_index: int) -> list[GuardHook]:
             if sha(data) != files[rel].sha256 or not data:
                 raise ClaudeHomeError(f"the owner's hook {rel} is empty or changed while it was read")
             out.append(GuardHook(os.path.basename(rel), os.path.join(listing.base, rel), sha(data), event, matcher, interp,
-                                 timeout, status, data))
+                                 timeout, status))
         return out
     finally:
         shutil.rmtree(stage, ignore_errors=True)
@@ -369,7 +371,7 @@ def provision(conn: sqlite3.Connection, kit: ConfigKit, *, hooks_root_index: Opt
     tpl = templates or load_templates()
     retention = actions.get_setting(conn, "claude_transcript_retention_days")
     spec = build_spec(tpl, root_index=pl.root_index, root=pl.root, retention_days=retention, hooks=guard_hooks,
-                      project_paths=project_paths(conn, pl.root))
+                      hooks_root_index=hooks_idx, project_paths=project_paths(conn, pl.root))
     want = expected_files(spec)
     answer = kit.apply(pl.config_id, spec)
     results, sums = answer.get("results"), answer.get("sha256")

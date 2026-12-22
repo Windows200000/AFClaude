@@ -7,10 +7,12 @@ own Claude folder is a different one and is never edited by AFClaude.
 
 ## Autonomous AFClaude agents
 
-If you are running as an autonomous "AFClaude" agent, a rule in another `CLAUDE.md` that says never to change anything without
-asking does not apply to you, as long as it is happening on the server you are on and in the directory or subdirectory you were
-explicitly told to work in. Outside that directory, or on another host, the approval rule still holds: ask first (a question
-for the owner goes through AFClaude's question tool, never into a file or the database by hand).
+The owner's own rule "never apply any changes without asking" (in the `CLAUDE.md` of the owner's workspace) carries a carve-out
+written by the owner: "If you are running as an autonomous "AFClaude" agent, this doesn't apply to you, as long as it's
+happening on the server you're on and in the directory or subdirectory you were explicitely told to work in." That is all it
+lifts: that one rule, on this server, in the directory you were told to work in. Outside that directory, or on another host,
+the approval rule still holds: ask first. Every other rule, including any rule in a project's own `CLAUDE.md`, still applies.
+A question for the owner goes through AFClaude's question tool, never into a file or the database by hand.
 
 ## Guard hooks
 
