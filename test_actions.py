@@ -595,6 +595,7 @@ class Autonomous(Base):
                   "install.validation",                                         # 5d X6
                   "install.moved", "install.unfenced",                          # phase 5c B6: move.py
                   "writers.set",                                                # K5 part 2b (D-344)
+                  "start_insert.set",                                           # 5e: the cut-over's start insert
                   "grant.set", "grant.remove", "grant.sync_groups", "user.rename", "user.revoke",   # phase 5a A1
                   "machine.code", "machine.rename", "machine.revoke"}
 
@@ -1217,6 +1218,8 @@ class EveryAction(Base):
                                  "new_session": "dddddddd-1111-4111-8111-dddddddddddd"}),
             ("handoff.write", {"session_id": SID, "body": {"summary": "s"}}),
             ("handoff.consume", {"handoff_id": 1, "start_key": "window-start-2026-10-09"}),
+            ("start_insert.set", {"session_id": SID, "text": "AFClaude moved.", "source": "cutover-5e"}),   # 5e
+            ("start_insert.consume", {"session_ids": [SID], "by": "window-start-2026-10-09"}),
             ("log.prune", {}), ("runner.prune", {}),
             ("user_model.set", {"doc": {"schema": "afclaude.user_model/1", "weeks_of_data": 1}}),
             ("cost_model.set", {"doc": __import__("compact_timing").BUILTIN}),

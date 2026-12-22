@@ -66,11 +66,11 @@ CLASSES = [
     (("question.import setting.import install.stamp install.legacy_root install.claude_config install.restored install.moved prompt.defaults_sync prompt_var.migrate "
       "decision.import decision.seed decision.activate_own").split(), DEPLOY),
     (["install.validation"], OWNER_RUNNER),                            # 5d X6: the owner and a runner
-    (["writers.set"], exp("AARRRRRRRRARR")),                          # owner and AFClaude's task-manager; no runner
+    (["writers.set", "start_insert.set"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
     (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
       "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear "
-      "notice.post_once").split(), INTERNAL),
+      "notice.post_once start_insert.consume").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
       "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
       "decision.add decision.edit decision.delete decision.expire decision.keywords decision.topics "

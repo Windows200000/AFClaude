@@ -1148,6 +1148,17 @@ def run(conn, args):
         else:
             r = act(conn, "writers.set", value=args.value)
             dump(r) if args.json else print(f"writers: {r['writers']}")
+    elif c == "start-insert":
+        if args.start_insert_cmd == "add":
+            r = act(conn, "start_insert.set", session_id=args.session, text=args.text, source=args.source)
+            dump(r) if args.json else print(f"start insert for {r['session_id'][:8]} set ({len(r['text'])} characters, "
+                                            f"source {r['source']}): it goes into the session's next run start, once")
+        else:
+            rec = actions.start_insert_get(conn, args.session)
+            dump(rec) if args.json else print("no start insert" if rec is None else
+                                              f"{rec['source']}, set {rec['created_at']}, "
+                                              f"{'consumed ' + rec['consumed_at'] if rec['consumed_at'] else 'superseded ' + rec['superseded_at'] if rec.get('superseded_at') else 'not consumed yet'}:"
+                                              f"\n{rec['text']}")
     elif c == "whoami":
         w = who(conn)
         dump(w.as_dict()) if args.json else print(
@@ -1686,6 +1697,15 @@ def parser():
                                                      "(the rollback); no value = show")
     p.add_argument("value", nargs="?", choices=(store.WRITERS_CONTAINER, store.WRITERS_HOST),
                    help="container (run it inside the container: through the host wrapper) | host")
+    p = sub.add_parser("start-insert", help="a one-time system line for a session's next run start (5e, the cut-over's "
+                                            "new paths; marked as AFClaude's, not the owner's): add | show")
+    sis = p.add_subparsers(dest="start_insert_cmd", required=True)
+    q = sis.add_parser("add", parents=[js], help="set (or replace) the session's start insert, unconsumed")
+    q.add_argument("--session", required=True, help="the full session id")
+    q.add_argument("--text", required=True, help="the line")
+    q.add_argument("--source", required=True, help="who writes it, a short name (e.g. cutover-5e)")
+    q = sis.add_parser("show", parents=[js], help="the session's start insert and whether it went out")
+    q.add_argument("--session", required=True, help="the full session id")
     p = sub.add_parser("doc", help="project docs in the DB: progress, goals, exceptions, alerts, reviews")
     ds = p.add_subparsers(dest="doc_cmd", required=True)
     q = ds.add_parser("list", parents=[js], help="the project's docs")
