@@ -916,8 +916,8 @@ async def afclaude_review(id: int, decision: Literal["approve", "edit", "reject"
     return out(r)
 
 
-@tool("Run now, no window/budget gate: work (target: project), continue (target: stalled session) or review. "
-      "Sprint (D-403, owner): sprint_start (target project; mode week-full|extra-reset) / sprint_stop.")
+@tool("Run now, no window/budget gate: work (project), continue (stalled session), review, "
+      "sprint_start (project, mode week-full|extra-reset) / sprint_stop")
 async def afclaude_request(kind: Literal["work", "continue", "review", "sprint_start", "sprint_stop"],
                            target: Optional[str] = None, mode: Optional[str] = None,
                            ctx: Optional[Context] = None) -> str:

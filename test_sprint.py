@@ -174,8 +174,12 @@ class Requests(Base):
         r = self.do("request.add", kind="sprint_start", target="alpha", mode="extra-reset", stop_pct=88)
         self.assertEqual((r["kind"], r["target"], json.loads(r["params"])),
                          ("sprint_start", "1", {"mode": "extra-reset", "stop_pct": 88.0}))
-        again = self.do("request.add", kind="sprint_start", target="alpha")
+        again = self.do("request.add", kind="sprint_start", target="alpha", mode="extra-reset", stop_pct=88)
         self.assertEqual(again["id"], r["id"])                       # one open request per (kind, project)
+        with self.assertRaisesRegex(store.InvalidTransition, "already queued"):    # other values: refused, not ignored
+            self.do("request.add", kind="sprint_start", target="alpha", mode="week-full")
+        with self.assertRaisesRegex(store.InvalidTransition, "already queued"):
+            self.do("request.add", kind="sprint_start", target="alpha")
         d = self.do("request.add", kind="sprint_start", target="gamma")
         self.assertEqual(json.loads(d["params"]), {"mode": "week-full", "stop_pct": None})   # the setting's default
         s = self.do("request.add", kind="sprint_stop", target="alpha", reason="enough")
@@ -214,7 +218,13 @@ class Handlers(Base):
         s = store.open_sprint(self.conn)
         self.assertEqual((s["project_id"], s["mode"], s["stop_pct"], s["session_id"], s["started_by"]),
                          (1, "extra_reset", 90.0, SID_A, "runner:request"))
-        again, _ = self.decide("sprint_start", target="gamma")
+        with self.assertRaisesRegex(store.InvalidTransition, "one sprint at a time"):    # refused when asked
+            self.do("request.add", kind="sprint_start", target="gamma", mode="week-full")
+        # a request queued before the sprint opened is refused by the handler (the race)
+        stale = store.add_request(self.conn, "owner", "sprint_start", "2", {"mode": "week-full", "stop_pct": None})
+        self.conn.commit()
+        run_now.run(str(stale["id"]), now=NOW)
+        again = store.get_request(self.conn, stale["id"])
         self.assertEqual(again["status"], "refused")
         self.assertIn("one sprint at a time", json.loads(again["result"])["reason"])
         wrong, _ = self.decide("sprint_stop", target="gamma")

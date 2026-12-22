@@ -2923,7 +2923,14 @@ def request_add(conn: sqlite3.Connection, ctx: Ctx, kind: Any, target: Any = Non
     may_request(conn, ctx, kind, target)
     open_ = store.open_request(conn, kind, target)
     if open_:
+        if kind == "sprint_start" and json.loads(open_["params"] or "{}") != params:
+            raise store.InvalidTransition(f"a sprint start for this project is already queued (request #{open_['id']}, "
+                                          f"{open_['params']}): not changed to {json.dumps(params)}; wait for it")
         return Result(open_, open_["id"], open_, open_, changed=False)
+    if kind == "sprint_start" and store.open_sprint(conn) is not None:
+        cur = store.open_sprint(conn) or {}
+        raise store.InvalidTransition(f"sprint #{cur.get('id')} is already {cur.get('status')} "
+                                      f"({cur.get('mode')}): one sprint at a time")
     r = store.add_request(conn, ctx.actor, kind, target, params)
     return Result(r, r["id"], None, r)
 
