@@ -75,7 +75,7 @@ details.card > summary .mut { flex: none; margin-left: 0; font-size: 12px; }
 .bar { height: 6px; background: #2a2a2a; border-radius: 3px; margin: 6px 0 4px; overflow: hidden; }
 .bar > div { height: 100%; background: #7e22ce; }
 .bar > div.hi { background: #ef4444; }
-.ok { color: #22c55e; } .warn { color: #f59e0b; } .bad { color: #ef4444; }
+.ok { color: #22c55e; } .warn { color: #f59e0b; } .bad { color: #ef4444; } .fin { color: #38bdf8; }
 pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
 pre { background: #161616; border: 1px solid rgba(255,255,255,.08); border-radius: 6px; padding: 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
 code { background: #2a2a2a; border-radius: 4px; padding: 0 4px; word-break: break-word; }
@@ -122,6 +122,7 @@ button.chip { flex: 1 1 0; min-width: 0; padding: 4px 0 3px; border-radius: 6px;
 button.chip small { display: block; font-size: 10px; font-weight: 400; opacity: .85; }
 button.chip.done { background: rgba(34,197,94,.18); border-color: rgba(34,197,94,.45); color: #22c55e; }
 button.chip.in_progress { background: rgba(245,158,11,.18); border-color: rgba(245,158,11,.5); color: #f59e0b; }
+button.chip.finishing { background: rgba(56,189,248,.16); border-color: rgba(56,189,248,.45); color: #38bdf8; }
 button.chip.blocked { background: rgba(239,68,68,.18); border-color: rgba(239,68,68,.5); color: #ef4444; }
 button.chip.cur { box-shadow: 0 0 0 2px #a855f7; color: #fff; }
 button.chip.sel { border-color: #a855f7; }
@@ -135,6 +136,10 @@ button.chip.preview { outline: 1px solid #ec4899; outline-offset: 2px; }
 .stages .cancelled { color: #6b7280; }
 .stages .cancelled .t { text-decoration: line-through; }
 .stages .in_progress .t { color: #fff; font-weight: 600; }
+/* D-394: a finishing stage: built, its last piece waits on something (shown under it); counts as done (D-395) */
+.stages li.finishing, .ph-detail .steps li.finishing { flex-wrap: wrap; }
+.stages .finishing .t, .ph-detail .finishing .t { color: #9ca3af; }
+.waits { flex-basis: 100%; padding-left: 22px; font-size: 12px; color: #38bdf8; }
 .eta { margin-left: auto; padding-left: 8px; color: #9ca3af; font-size: 12px; white-space: nowrap; cursor: help; }
 button.chip small.eta-c { color: #c4b5fd; }
 .eta-h { cursor: help; }
@@ -528,8 +533,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   }
 
   var ST_ICON = { "done": '<span class="ok">✓</span>', "in_progress": '<span class="warn">◐</span>',
-    "pending": "○", "blocked": '<span class="bad">✗</span>', "cancelled": "–" };
-  var ST_TEXT = { "done": "done", "in_progress": "in progress", "pending": "pending", "blocked": "blocked", "cancelled": "cancelled" };
+    "finishing": '<span class="fin">◕</span>', "pending": "○", "blocked": '<span class="bad">✗</span>', "cancelled": "–" };
+  var ST_TEXT = { "done": "done", "in_progress": "in progress", "finishing": "finishing", "pending": "pending", "blocked": "blocked", "cancelled": "cancelled" };
   var phaseSel = null;   // phase number the viewer tapped (default: the current one)
 
   var etaTip = "";      // D-213: the assumptions behind the stage ETAs (stages.eta.text)
@@ -539,7 +544,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   }
   function stageLi(t, label) {
     return '<li class="' + esc(t.status) + '" title="' + esc(ST_TEXT[t.status] || t.status) + '">' +
-      '<span class="tick">' + (ST_ICON[t.status] || "○") + '</span><span class="t">' + label + "</span>" + etaSpan(t) + "</li>";
+      '<span class="tick">' + (ST_ICON[t.status] || "○") + '</span><span class="t">' + label + "</span>" + etaSpan(t) +
+      (t.status === "finishing" ? '<span class="waits">waits for: ' + esc(t.waits_for || "(not said)") + "</span>" : "") + "</li>";
   }
   function renderPhases(s) {
     var st = s.stages || {}, ph = st.phases || [], others = st.others || [], el = $("phases");
@@ -547,7 +553,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     if (!ph.length && !others.length) { el.innerHTML = ""; return; }
     var cur = null, done = 0, eta = st.eta || null;
     etaTip = eta ? (eta.text || "") : "";
-    ph.forEach(function (p) { if (p.current) cur = p; if (p.status === "done") done++; });
+    ph.forEach(function (p) { if (p.current) cur = p; if (p.status === "done" || p.status === "finishing") done++; });   // D-395
     var sel = null;
     ph.forEach(function (p) { if (p.n === phaseSel) sel = p; });
     sel = sel || cur || ph[ph.length - 1];
@@ -565,7 +571,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       out.push('<div class="strip">' + ph.map(function (p) {
         var isPreview = previewPhase && p.n === previewPhase.n;
         var tip = "Phase " + p.n + " · " + (ST_TEXT[p.status] || p.status) + " · " +
-          p.steps.map(function (x) { return x.key + ": " + x.title; }).join(" | ") +
+          p.steps.map(function (x) { return x.key + ": " + x.title + (x.status === "finishing" ? " (waits for: " + (x.waits_for || "?") + ")" : ""); }).join(" | ") +
           (isPreview ? " · owner preview possible from here (D-211)" : "") +
           (p.eta ? " · ETA " + p.eta + " (cumulative, " + p.eta_sessions + " session windows) · " + etaTip : "");
         return '<button type="button" class="chip ' + esc(p.status) + (p.current ? " cur" : "") + (p === sel ? " sel" : "") +

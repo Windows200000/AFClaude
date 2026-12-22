@@ -143,6 +143,13 @@ class PickProject(Base):
         self.task("beta", status="blocked")
         self.assertEqual(self.names(), ["alpha", "beta"])
 
+    def test_finishing_stages_are_not_ready(self):
+        """D-394: a finishing stage waits on something: it makes no project ready to start."""
+        self.task("beta", status="finishing")
+        self.assertEqual(self.names(), ["alpha", "beta"])
+        self.task("gamma", status="finishing")      # no session and nothing ready: skipped, not started for
+        self.assertEqual([c["name"] for c in store.pick_project(self.conn)["candidates"]], ["alpha", "beta"])
+
     def test_a_paused_project_is_skipped(self):
         self.task("alpha")
         self.pause("alpha")

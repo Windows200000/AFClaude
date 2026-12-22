@@ -105,6 +105,8 @@ EPS = 1e-9
 DATA_DIR = store.import_dir()     # AFCLAUDE_DATA, no default (D-180): importing this module needs it
 LOG_FILE = os.path.join(DATA_DIR, "stage_eta_log.jsonl")
 RUNS_FILE = os.path.join(DATA_DIR, "afclaude_runs.jsonl")
+# D-394/D-395: a finishing stage counts as done here: it is not remaining work, so it is left out of OPEN
+# (no estimate, no ETA of its own, not in a phase's ETA)
 OPEN = ("pending", "in_progress", "blocked")
 KINDS = ("task",)           # questions and backlog projects are not worked as stages
 
@@ -552,12 +554,15 @@ def open_stages(conn: sqlite3.Connection) -> list[Stage]:
 
 
 def done_stages(conn: sqlite3.Connection) -> list[tuple[int, datetime, datetime]]:
-    """(id, first started, done) of every finished stage that has both times."""
-    rows = conn.execute("SELECT t.id, t.done_at, MIN(e.ts) FROM tasks t JOIN task_events e ON e.task_id = t.id "
+    """(id, first started, done) of every finished stage that has both times. A stage that went finishing
+    (D-394/D-395) ends at its last finishing event: the wait after it is no work (a resume in between counts)."""
+    rows = conn.execute("SELECT t.id, t.done_at, MIN(e.ts), "
+                        "(SELECT MAX(f.ts) FROM task_events f WHERE f.task_id = t.id AND f.event = 'finishing') "
+                        "FROM tasks t JOIN task_events e ON e.task_id = t.id "
                         "AND e.event = 'started' WHERE t.status = 'done' AND t.kind = 'task' GROUP BY t.id")
     out = []
-    for tid, d, s in rows:
-        a, b = _ts(s), _ts(d)
+    for tid, d, s, fin in rows:
+        a, b = _ts(s), _ts(fin) or _ts(d)
         if a is not None and b is not None:
             out.append((int(tid), a, b))
     return out
@@ -569,14 +574,17 @@ def active_stage_windows(conn: sqlite3.Connection, now: datetime) -> list[tuple[
     (D-264): it overlaps these against the runs+design-chat intervals history_default() also uses,
     since there is no clean per-stage time log (D-213's own note: most stages have no started/done
     events at all)."""
-    rows = conn.execute("SELECT t.id, t.status, t.done_at, MIN(e.ts) FROM tasks t JOIN task_events e "
+    rows = conn.execute("SELECT t.id, t.status, t.done_at, MIN(e.ts), "
+                        "(SELECT MAX(f.ts) FROM task_events f WHERE f.task_id = t.id AND f.event = 'finishing') "
+                        "FROM tasks t JOIN task_events e "
                         "ON e.task_id = t.id AND e.event = 'started' WHERE t.kind = 'task' GROUP BY t.id")
     out = []
-    for _tid, status, d, s in rows:
+    for _tid, status, d, s, fin in rows:
         a = _ts(s)
         if a is None:
             continue
-        b = _ts(d) if status == "done" else now
+        # a finishing stage (D-394) is built: its window ends when it went finishing, the wait after is no work
+        b = _ts(d) if status == "done" else (_ts(fin) if status == "finishing" else None) or now
         if b is not None and b > a:
             out.append((a, b))
     return out

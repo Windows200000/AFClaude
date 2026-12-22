@@ -146,6 +146,7 @@ def task_brief(t: Mapping[str, Any]) -> dict[str, Any]:
                     "project": t["project"], "stage": t["stage_seq"],
                     "kind": t["kind"] if t["kind"] != "task" else None,
                     "estimated_sessions": t.get("estimated_sessions"),
+                    "waits_for": t.get("waits_for"),
                     "options": t.get("options"), "decision": t.get("decision_id"),
                     "question": t["blocked_question"] if t["status"] == "blocked" else None,
                     "updated": bt(t["updated_at"])})
@@ -375,8 +376,8 @@ async def afclaude_add_task(title: str, description: str = "", priority: Priorit
     return out(dict(task_brief(t), project_source=source))
 
 
-@tool("List AFClaude tasks in execution order. status: open (default: pending/in_progress/blocked), ready (the "
-      "run queue), all, or one status. project: name, directory, or '.' (caller's project).", read_only=True)
+@tool("List AFClaude tasks in execution order. status: open (default: pending/in_progress/finishing/blocked), "
+      "ready (the run queue), all, or one status. project: name, directory, or '.' (caller's project).", read_only=True)
 async def afclaude_list_tasks(status: str = "open", project: Optional[str] = None, limit: int = 20,
                               ctx: Optional[Context] = None) -> str:
     st = {"open": list(store.OPEN_STATUSES), "ready": "pending", "all": None}.get(status, status)
@@ -406,13 +407,13 @@ async def afclaude_get_task(id: int) -> str:
 
 @tool("Change an AFClaude task. Fields: title, description, priority, project (moves it to the end of that "
       "project), stage (position in its project, 1 = first). status: done (note = summary), cancelled (note = "
-      "reason), pending (reopen), in_progress, blocked (note = the question for the user). estimated_sessions: "
-      "how many full session windows the stage still needs (the stage ETA, D-213). One call is atomic.")
+      "reason), pending (reopen), in_progress, finishing (note = what its last piece waits for), "
+      "blocked (note = the question for the user). estimated_sessions: how many full session windows the stage still needs (the stage ETA, D-213). One call is atomic.")
 async def afclaude_update_task(id: int, title: Optional[str] = None, description: Optional[str] = None,
                                priority: Optional[Priority] = None, project: Optional[str] = None,
                                stage: Optional[int] = None,
-                               status: Optional[Literal["pending", "in_progress", "blocked", "done",
-                                                        "cancelled"]] = None,
+                               status: Optional[Literal["pending", "in_progress", "finishing", "blocked",
+                                                        "done", "cancelled"]] = None,
                                note: Optional[str] = None, estimated_sessions: Optional[float] = None,
                                ctx: Optional[Context] = None) -> str:
     fields: dict[str, str | float | None] = {k: v for k, v in (("title", title), ("description", description),

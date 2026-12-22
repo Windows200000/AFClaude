@@ -193,6 +193,51 @@ class NoProgressLogOnThePage(unittest.TestCase):
             self.assertNotIn(part, page)
 
 
+class FinishingStages(unittest.TestCase):
+    """D-394 / D-395: a finishing stage shows its own state and what it waits for, counts as done in x/y."""
+
+    @staticmethod
+    def F(seq, title, waits="three nights"):
+        return dict(T(seq, title, "finishing"), waits_for=waits)
+
+    def test_phase_counts_and_status(self):
+        out = qv.build_stages([
+            T(1, "Dashboard 1: a", "done"),
+            T(2, "Dashboard 2: b", "done"), self.F(3, "Dashboard 2b: c"),
+            T(4, "Dashboard 3: d", "done"), self.F(5, "Dashboard 3b: e"), T(6, "Dashboard 3c: f", "in_progress"),
+            self.F(7, "Dashboard 4: g"),
+            T(8, "Dashboard 5: h"),
+            self.F(9, "Dashboard 6: i"), T(10, "Dashboard 6b: j"),
+        ])
+        ph = {p["n"]: p for p in out["phases"]}
+        self.assertEqual(ph[2]["status"], "finishing")                      # all done or finishing
+        self.assertEqual((ph[2]["done"], ph[2]["total"]), (2, 2))           # D-395
+        self.assertEqual(ph[3]["status"], "in_progress")
+        self.assertEqual((ph[3]["done"], ph[3]["total"]), (2, 3))
+        self.assertEqual(ph[4]["status"], "finishing")
+        self.assertEqual(ph[6]["status"], "in_progress")                    # a finishing step and a pending one
+        fin = next(s for s in ph[2]["steps"] if s["status"] == "finishing")
+        self.assertEqual(fin["waits_for"], "three nights")
+        self.assertNotIn("waits_for", ph[2]["steps"][0])
+        self.assertEqual([p["n"] for p in out["phases"] if p["current"]], [3])   # first one still being built
+
+    def test_current_skips_finishing_phases_and_none_when_all_done_or_finishing(self):
+        out = qv.build_stages([T(1, "Dashboard 1: a", "done"), self.F(2, "Dashboard 2: b")])
+        self.assertEqual([p["current"] for p in out["phases"]], [False, False])
+        out = qv.build_stages([self.F(1, "Dashboard 1: a"), T(2, "Dashboard 2: b")])
+        self.assertEqual([p["current"] for p in out["phases"]], [False, True])
+
+    def test_other_stage_carries_waits_for_and_page_shows_it(self):
+        out = qv.build_stages([self.F(1, "A plain stage", waits="your helper reinstall")])
+        self.assertEqual((out["others"][0]["status"], out["others"][0]["waits_for"]),
+                         ("finishing", "your helper reinstall"))
+        with open(qv.PAGE, encoding="utf-8") as fh:
+            page = fh.read()
+        for needle in ("button.chip.finishing", '"finishing": "finishing"', "waits for: ",
+                       'p.status === "done" || p.status === "finishing"'):
+            self.assertIn(needle, page)
+
+
 class PreviewMarker(unittest.TestCase):
     """D-211: status.json carries preview_from (the step key from which a non-blocking owner
     preview build is possible); the page outlines the chip of the phase containing that step."""

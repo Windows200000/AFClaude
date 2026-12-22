@@ -310,13 +310,55 @@ def tearDownModule():
     conn = store.connect(store.DB_PATH)
     try:
         ids = [r["id"] for r in conn.execute(
-            "SELECT t.id FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.status IN (?, ?, ?) "
+            "SELECT t.id FROM tasks t JOIN projects p ON p.id = t.project_id "
+            f"WHERE t.status IN ({', '.join('?' for _ in store.OPEN_STATUSES)}) "
             "AND (p.name LIKE 'Share%' OR p.name LIKE 'ETA%' OR p.name = ?)",
             (*store.OPEN_STATUSES, qv.STAGES_PROJECT))]
         for tid in ids:
             actions.perform(conn, "task.cancel", {"task_id": tid, "reason": "test cleanup"}, actor="cli", via="cli")
     finally:
         conn.close()
+
+
+class FinishingDoneStages(unittest.TestCase):
+    """D-394: done_stages() (history default, --score) ends a stage at its last finishing event."""
+
+    def test_the_wait_after_finishing_is_not_work(self):
+        with tempfile.TemporaryDirectory() as d:
+            conn = store.connect(os.path.join(d, "t.db"), create=True)
+            try:
+                a = store.add_task(conn, "one", project="/p")["id"]
+                b = store.add_task(conn, "two", project="/p")["id"]
+                for t in (a, b):
+                    store.start_task(conn, t, "s")
+                store.finishing_task(conn, a, "three nights")
+                store.finish_task(conn, a, "ok")
+                store.finish_task(conn, b, "ok")
+                ev = {e["event"]: se._ts(e["ts"]) for e in store.task_events(conn, a)}
+                conn.execute("UPDATE tasks SET done_at = '2999-01-01T00:00:00.000Z' WHERE id = ?", (a,))   # a long wait
+                conn.commit()
+                got = {i: (s, e) for i, s, e in se.done_stages(conn)}
+                self.assertEqual(got[a], (ev["started"], ev["finishing"]))
+                self.assertEqual(got[b][1], se._ts(store.get_task(conn, b)["done_at"]))   # no finishing: as before
+            finally:
+                conn.close()
+
+
+class FinishingWindow(unittest.TestCase):
+    """D-394: active_stage_windows() (own DB: GatherShare's setUp starts a stage in the shared one each test)."""
+
+    def test_a_finishing_stage_window_ends_when_it_went_finishing(self):
+        with tempfile.TemporaryDirectory() as d:        # its own DB: the shared one holds the other tests' stages
+            conn = store.connect(os.path.join(d, "t.db"), create=True)
+            try:
+                t = store.add_task(conn, "Dashboard 1: one", project="/p")["id"]
+                store.start_task(conn, t, "s")
+                store.finishing_task(conn, t, "a long wait")
+                ev = {e["event"]: se._ts(e["ts"]) for e in store.task_events(conn, t)}
+                (a, b), = se.active_stage_windows(conn, ev["finishing"] + timedelta(days=9))
+                self.assertEqual((a, b), (ev["started"], ev["finishing"]))   # not up to now: the wait is no work
+            finally:
+                conn.close()
 
 
 class GatherShare(unittest.TestCase):
@@ -408,6 +450,21 @@ class StoreAndDashboard(unittest.TestCase):
         self.assertEqual(next(s for s in se.open_stages(self.conn) if s.id == self.t2).estimated, 3.0)
         self.act("task.finish", task_id=self.t1)
         self.assertNotIn(self.t1, [s.id for s in se.open_stages(self.conn)])
+
+    def test_finishing_counts_as_done_for_the_remaining_work(self):
+        """D-394/D-395: a finishing stage is not open work for the estimate (no ETA of its own)."""
+        with tempfile.TemporaryDirectory() as d:        # its own DB: a started stage in the shared one shifts other tests
+            conn = store.connect(os.path.join(d, "t.db"), create=True)
+            try:
+                a = store.add_task(conn, "Dashboard 1: one", project="/p")["id"]
+                b = store.add_task(conn, "Dashboard 2: two", project="/p")["id"]
+                store.start_task(conn, a, "s")
+                self.assertEqual([x.id for x in se.open_stages(conn)], [a, b])
+                store.finishing_task(conn, a, "three nights")
+                self.assertEqual([x.id for x in se.open_stages(conn)], [b])
+                self.assertNotIn("finishing", se.OPEN)
+            finally:
+                conn.close()
 
     def test_dashboard_block(self):
         self.act("task.finish", task_id=self.t1)

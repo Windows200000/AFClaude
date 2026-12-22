@@ -505,6 +505,7 @@ MATRIX: dict[str, Perm] = {
     "task.block": _proj("task", agent="direct_if", agent_if="assigned_task"),
     "task.answer": _proj("task", agent="refuse"),
     "task.start": _proj("task", agent="direct_if", agent_if="start_pending"),
+    "task.finishing": _proj("task", agent="direct_if", agent_if="assigned_task"),    # D-394, like task.finish
     "task.finish": _proj("task", agent="direct_if", agent_if="assigned_task"),
     "task.update": _proj("task", agent="direct_if", agent_if="assigned_task"),
     # --- questions (D-196: editors and up answer, viewers read)

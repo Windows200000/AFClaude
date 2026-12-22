@@ -19,6 +19,9 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                Later column (COLUMNS, no version bump): tasks.estimated_sessions
                (D-213: how many full session windows the stage still needs, set by
                the task-manager or the stage-ETA review; NULL = stage_eta.py's default).
+               Later column (COLUMNS, no version bump): tasks.waits_for (D-394: what a `finishing`
+               stage's last piece waits for; NULL otherwise). The status needs no migration: the
+               status column has no CHECK, values are validated in Python (TASK_STATUSES).
                Later columns (COLUMNS, no version bump): projects.manager_model and
                projects.manager_effort (D-260: the task-manager session's launch; NULL = the
                default; manager_launch.py, set only by actions.project.manager_launch).
@@ -211,7 +214,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     stage_seq          INTEGER,         -- order within the project, 1 = first (NULL without a project)
     project            TEXT,            -- legacy v2 free text, kept only as the migration's source
     priority           TEXT NOT NULL DEFAULT 'high',     -- high|medium|low
-    status             TEXT NOT NULL DEFAULT 'pending',  -- pending|in_progress|blocked|done|cancelled
+    status             TEXT NOT NULL DEFAULT 'pending',  -- pending|in_progress|finishing|blocked|done|cancelled
     kind               TEXT NOT NULL DEFAULT 'task',     -- task|backlog_project|question
     created_at         TEXT NOT NULL,
     updated_at         TEXT NOT NULL,
@@ -1246,7 +1249,9 @@ COLUMNS = {
     "tasks": [VERSION_COL, ("estimated_sessions", "REAL"), ("options", "TEXT"), ("decision_id", "TEXT"),
               # phase 5a A1 (§3.2): who blocked it when an agent did, and when its task-manager forwarded the
               # question to the human inbox (A4 uses them; NULL everywhere until then)
-              ("blocked_by", "TEXT"), ("forwarded_at", "TEXT")],
+              ("blocked_by", "TEXT"), ("forwarded_at", "TEXT"),
+              # D-394: what a `finishing` stage's last piece waits for (a short plain phrase; NULL otherwise)
+              ("waits_for", "TEXT")],
     "task_events": [],
     # phase 5a A2 (§3.1): the Claude session behind a machine, task-manager or agent actor (NULL for the host,
     # runners, people and every row before this column). `origin` (A4): JSON {"proposal": id, "agent": actor}
@@ -2449,11 +2454,14 @@ def counts(conn: sqlite3.Connection) -> dict[str, int]:
 # Execution order (list_tasks, next_ready_task): priority level first (all high
 # stages, then all medium, then all low); within a level by project rank, then
 # stage_seq. Tasks without a project come after every project of their level.
-# Only pending tasks are ready; blocked/in_progress/done ones are skipped (they
+# Only pending tasks are ready; blocked/in_progress/finishing/done ones are skipped (they
 # do not hold back the later stages of their project).
+# finishing (D-394): built, only a last piece is left that waits on something (tasks.waits_for says what);
+# still open for the task-manager, but never picked as the next thing to start, and a done stage in
+# every x-of-y stage count (D-395).
 
-TASK_STATUSES = ("pending", "in_progress", "blocked", "done", "cancelled")
-OPEN_STATUSES = ("pending", "in_progress", "blocked")
+TASK_STATUSES = ("pending", "in_progress", "finishing", "blocked", "done", "cancelled")
+OPEN_STATUSES = ("pending", "in_progress", "finishing", "blocked")
 TASK_KINDS = ("task", "backlog_project")       # what add_task / update_task accept
 QUESTION_KIND = "question"   # v4: a manager question (ask_question), born blocked, closed by its answer
 ALL_TASK_KINDS = TASK_KINDS + (QUESTION_KIND,)
@@ -2782,7 +2790,8 @@ def start_manager(conn: sqlite3.Connection) -> Row:
 
 
 # Phase 3b S4: the open work a start picks a project by. A pending stage is ready; an in_progress one
-# is the task-manager's unfinished work (a run that ended mid-stage). blocked waits for the owner.
+# is the task-manager's unfinished work (a run that ended mid-stage). blocked waits for the owner; so does
+# a finishing one (D-394: its last piece waits on something), it makes no project ready to start.
 READY_STATUSES = ("pending", "in_progress")
 
 
@@ -3152,7 +3161,7 @@ def move_stage(conn: sqlite3.Connection, task_id: int, new_seq: object) -> Row:
         return _task_row(conn, task_id)
 
 
-_VERB = {"blocked": "block", "answered": "answer", "started": "start", "done": "finish",
+_VERB = {"blocked": "block", "answered": "answer", "started": "start", "finishing": "mark finishing", "done": "finish",
          "cancelled": "cancel", "reopened": "reopen"}
 NOW = object()   # placeholder for "the event timestamp" in _transition fields
 
@@ -3182,9 +3191,9 @@ def block_task(conn: sqlite3.Connection, task_id: int, question: object, blocked
     that blocked it (phase 5a A4): the question reaches the human inbox only once the agent's task-manager
     forwards it (forward_task); NULL = a human or the task-manager itself (straight to the inbox)."""
     q = _text(question, "question", required=True)
-    return _transition(conn, task_id, ("pending", "in_progress"), "blocked", "blocked", {"question": q},
+    return _transition(conn, task_id, ("pending", "in_progress", "finishing"), "blocked", "blocked", {"question": q},
                        blocked_question=q, blocked_at=NOW, answer=None, answered_at=None,
-                       blocked_by=blocked_by, forwarded_at=None)
+                       blocked_by=blocked_by, forwarded_at=None, waits_for=None)
 
 
 def forward_task(conn: sqlite3.Connection, task_id: int) -> Row:
@@ -3287,8 +3296,8 @@ def reword_question(conn: sqlite3.Connection, task_id: int, title: str, question
 
 
 def start_task(conn: sqlite3.Connection, task_id: int, session: object) -> Row:
-    """Claim a pending task for a session. Starting it again for the same
-    session is a no-op; any other state raises InvalidTransition."""
+    """Claim a pending task for a session, or take a finishing one up again (D-394). Starting it again
+    for the same session is a no-op; any other state raises InvalidTransition."""
     session = _text(session, "session")
     with transaction(conn):
         t = _task_row(conn, task_id)
@@ -3296,24 +3305,33 @@ def start_task(conn: sqlite3.Connection, task_id: int, session: object) -> Row:
             raise InvalidTransition(f"task #{task_id} is a question: answer it, it doesn't run")
         if t["status"] == "in_progress" and t["assigned_session"] == session:
             return t
-        return _transition(conn, task_id, ("pending",), "in_progress", "started", {"session": session},
-                           assigned_session=session)
+        return _transition(conn, task_id, ("pending", "finishing"), "in_progress", "started", {"session": session},
+                           assigned_session=session, waits_for=None)    # D-394: from finishing = resumed
+
+
+def finishing_task(conn: sqlite3.Connection, task_id: int, waits_for: object) -> Row:
+    """D-394: in_progress -> finishing: the stage is built and only a last piece is left, which waits on
+    `waits_for` (a short plain phrase, e.g. "three nights with the stricter role rules"; required). It
+    stays open, counts as done in the stage count (D-395) and is not started again until `start_task`
+    takes it up; `finish_task` closes it."""
+    w = _text(waits_for, "waits_for", required=True)
+    return _transition(conn, task_id, ("in_progress",), "finishing", "finishing", {"waits_for": w}, waits_for=w)
 
 
 def finish_task(conn: sqlite3.Connection, task_id: int, summary: object = None) -> Row:
     s = _text(summary, "summary")
-    return _transition(conn, task_id, ("pending", "in_progress"), "done", "done", {"summary": s},
-                       result_summary=s, done_at=NOW)
+    return _transition(conn, task_id, ("pending", "in_progress", "finishing"), "done", "done", {"summary": s},
+                       result_summary=s, done_at=NOW, waits_for=None)
 
 
 def cancel_task(conn: sqlite3.Connection, task_id: int, reason: object = None) -> Row:
     r = _text(reason, "reason")
-    return _transition(conn, task_id, ("pending", "in_progress", "blocked"), "cancelled", "cancelled",
-                       {"reason": r} if r else None, done_at=NOW)
+    return _transition(conn, task_id, ("pending", "in_progress", "finishing", "blocked"), "cancelled", "cancelled",
+                       {"reason": r} if r else None, done_at=NOW, waits_for=None)
 
 
 def reopen_task(conn: sqlite3.Connection, task_id: int, reason: object = None) -> Row:
-    """Back to pending from done/cancelled, or from in_progress (a run died). A
+    """Back to pending from done/cancelled, or from in_progress/finishing (a run died). A
     question goes back to blocked (asked again, the old answer cleared)."""
     r = _text(reason, "reason")
     with transaction(conn):
@@ -3324,8 +3342,8 @@ def reopen_task(conn: sqlite3.Connection, task_id: int, reason: object = None) -
             return _transition(conn, task_id, ("done", "cancelled"), "blocked", "reopened",
                                {"reason": r} if r else None, done_at=None, answer=None, answered_at=None,
                                blocked_at=NOW)
-        return _transition(conn, task_id, ("in_progress", "done", "cancelled"), "pending", "reopened",
-                           {"reason": r} if r else None, done_at=None)
+        return _transition(conn, task_id, ("in_progress", "finishing", "done", "cancelled"), "pending", "reopened",
+                           {"reason": r} if r else None, done_at=None, waits_for=None)
 
 
 # ---- stalled-session decisions
