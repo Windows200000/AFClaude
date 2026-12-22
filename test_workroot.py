@@ -22,6 +22,7 @@ import hostcheck
 import keepalive as ka
 import store
 import txsource
+import setupstate
 import workroot
 from test_host_kit import good_config, load_he, write_json
 from test_txsource import StubKit
@@ -58,6 +59,11 @@ class DB(unittest.TestCase):
 
     def setting(self, key):
         return actions.get_setting(self.conn, key)
+
+    def setup_done(self):
+        """The setup of this install is finished (5d X3: a root the setup chose starts no session before): every step recorded."""
+        for step in setupstate.STEPS:
+            self.do("install.setup_step", step=step, detail={"mode": "new"} if step == "install_mode" else {})
 
 
 class CheckRoot(unittest.TestCase):
@@ -343,6 +349,7 @@ class Fire(DB):
     def test_separate_mode_passes_the_config_dir_and_records_it(self):
         root = os.path.join(self.tmp, "root")
         self.do("setting.set", key="working_root", value=root)
+        self.setup_done()
         with mock.patch.object(txsource, "bridge_on", lambda: True):
             self.fire()
             (argv,) = self.launches()
@@ -385,6 +392,7 @@ class Fire(DB):
 
     def test_the_owners_stalled_session_resumes_in_the_default_dir(self):
         self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "root"))
+        self.setup_done()
         testenv.tmux_row(SID2, "afc-stall-x-abcd", kind="stall")
         with mock.patch.object(txsource, "bridge_on", lambda: True):
             self.fire(SID2, cwd="/home/owner/proj")
@@ -411,6 +419,7 @@ class Fire(DB):
             actions.launch_plan(self.conn, None, None)
         root = os.path.join(self.tmp, "root")
         self.do("setting.set", key="working_root", value=root)
+        self.setup_done()
         p = actions.launch_plan(self.conn, None, None)
         self.assertEqual((p.cwd, p.config_dir), (root, os.path.join(root, ".claude-afclaude")))
 

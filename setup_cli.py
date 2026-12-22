@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
-"""`afclaude setup`, the data-folder part (phase 5c B7, docs/phase5c_plan.md §5; D-180, D-187). 5d's X3 adds the
-steps after it (host checks, working root, Claude plan, ...) to the same command.
+"""`afclaude setup` (phase 5c B7, docs/phase5c_plan.md §5, the data-folder part; phase 5d X3, docs/phase5d_plan.md §3.3,
+the rest; D-180, D-187, D-398). Two parts of one command, told apart by where it runs:
+
+  on the host         the data folder and new install or restore (below), before any container exists; once the folder
+                      holds a database it points to the second part
+  in the container    everything after it (setup_steps.py: host checks, working root, config mode, Claude plan, provision
+                      AFClaude's Claude folder, the owner's sign-in, trust and permissions, this host as a machine, the time
+                      zone), through the host wrapper (`afclaude setup`): the bridge to the host kit is only there. The state
+                      of each step is in meta.setup_state; an interrupted setup resumes where it stopped.
 
 The data folder is the one place that holds the database, the master key and the logs. It has no default: this is
 where the owner chooses it, before any container exists, together with the one decision that belongs to it, a new
@@ -101,15 +108,38 @@ def save_choice(env_file: str, folder: str) -> None:
         raise
 
 
+def run_install(ask: Callable[[str], str] = input, out: Callable[[str], None] = print, *, db: str | None = None,
+                kit: Any = None, **overrides: Any) -> int:
+    """The part after the data folder (setup_steps.py), in the container: opens the database the runner made, resumes the
+    setup where it stopped. `kit`: the host kit (default: the bridge's); `overrides`: setup_steps.Env fields (tests)."""
+    import claudehome
+    import identity
+    import setup_steps
+    import store
+    path = db or store.current_db()
+    if not os.path.isfile(path):
+        raise SetupError(f"no database at {path}: start the containers first (the runner creates it); then run this again")
+    conn = store.connect(path)
+    try:
+        senv = setup_steps.Env(conn=conn, kit=kit if kit is not None else claudehome.BridgeConfigKit(),
+                               actor=identity.cli_actor(db), ask=ask, out=out, **overrides)
+        try:
+            return setup_steps.run(senv)
+        except setup_steps.StepError as e:
+            raise SetupError(str(e)) from e
+    finally:
+        conn.close()
+
+
 def run(ask: Callable[[str], str] = input, out: Callable[[str], None] = print, *, env_file: str | None = None,
         environ: Mapping[str, str] | None = None, restore: Callable[[str, str], dict[str, Any]] | None = None) -> int:
     """The interactive setup. `ask` and `out` are the prompt and the output (tests pass scripted ones), `restore`
-    is B1's restore. -> the exit status; a refusal raises SetupError."""
+    is B1's restore. In the container: the steps after the data folder (run_install). -> the exit status; a refusal
+    raises SetupError."""
     env = os.environ if environ is None else environ
     efile = env_file or datadir.ENV_FILE
     if env.get("AFCLAUDE_IN_CONTAINER"):
-        raise SetupError("the data folder is a host folder: run `python3 afclaude.py setup` on the host, from the "
-                         "checkout, before the containers exist (in a container it is already a mount)")
+        return run_install(ask, out)
     if env.get("AFCLAUDE_DB"):
         raise SetupError("AFCLAUDE_DB is set: it would point the restore at another database; unset it for the setup")
     try:
@@ -119,7 +149,9 @@ def run(ask: Callable[[str], str] = input, out: Callable[[str], None] = print, *
     if chosen is not None:
         out(f"The data folder is already chosen: {chosen} (it is chosen once)")
         if holds_database(chosen):
-            out("It holds a database: this part of the setup is done.")
+            out("It holds a database: this part of the setup is done. Continue with `afclaude setup` through the host wrapper "
+                "(it runs the rest in the container: host checks, working folder, Claude plan, sign-in, ...; it resumes "
+                "where an earlier run stopped).")
             return 0
         folder = chosen
     else:
@@ -166,13 +198,15 @@ def run(ask: Callable[[str], str] = input, out: Callable[[str], None] = print, *
         os.makedirs(folder, mode=0o700, exist_ok=True)
     save_choice(efile, folder)
     out(f"Saved {VAR}={folder} in {efile}.")
-    out("Next: start the containers (tools/deploy.py, or docker compose -f docker/compose.services.yml up -d --build). "
-        "The steps after this one (host checks, working folder, Claude plan, sign-in) are not built yet (phase 5d X3).")
+    out("Next: start the containers (tools/deploy.py, or docker compose -f docker/compose.services.yml up -d --build), "
+        "then run `afclaude setup` again through the host wrapper: the rest (host checks, working folder, Claude plan, "
+        "sign-in, ...) runs in the container and resumes where it stopped.")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="afclaude setup: the data folder (phase 5c B7).")
+    ap = argparse.ArgumentParser(description="afclaude setup: the data folder (phase 5c B7, on the host) and the rest "
+                                 "(phase 5d X3, in the container).")
     ap.add_argument("--env-file", default=None, help="the environment file to save AFCLAUDE_DATA in (default: docker/.env)")
     a = ap.parse_args(argv)
     try:

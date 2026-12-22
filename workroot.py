@@ -51,6 +51,10 @@ class WorkingRootUnset(WorkingRootError):
     """No working root is chosen: a new install starts no session until the setup chose one (D-187)."""
 
 
+class SetupUnfinished(WorkingRootError):
+    """The setup of a new or restored install is not finished (setupstate.gate): no session starts before it is done."""
+
+
 def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
