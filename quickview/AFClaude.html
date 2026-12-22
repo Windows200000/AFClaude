@@ -723,13 +723,16 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   var authHtml = "", inputHtml = "", inputCount = 0, threads = [], notices = [], questions = [], threadErr = "", threadKey = null;
   var qDraft = {};     // typed answers / notes by field key, kept over a repaint (a poll must not eat them)
   var cardOpen = {};   // D-324: the owner's open / closed choice for a card in the message area, kept over a repaint
+  // how many replies a card shows, sent with Dismiss: a reply it did not show stays in view (D-409)
+  function replyCount(rows) {
+    return rows.reduce(function (a, r) { return a + (r.replies || []).length; }, 0);
+  }
   // D-409: a notice takes a reply like an answered thread: its own thread (n.thread) stays inside the card, the reply
   // field posts with `notice`, and the card stays until the owner dismisses it
   function noticeItem(n) {
     var src = (n.source && n.source.indexOf("/review:") >= 0 ? "review" : "notice") + (n.project ? " · " + esc(n.project) : "") + " · " +
       esc(n.updated_berlin || n.posted_berlin);
-    var t = n.thread, wait = t && t.waiting,
-      seen = t ? t.rows.reduce(function (a, r) { return a + (r.replies || []).length; }, 0) : 0;   // sent with Dismiss
+    var t = n.thread, wait = t && t.waiting, seen = t ? replyCount(t.rows) : 0;
     return '<div class="item ntc' + (wait ? " wait" : "") + '"><div class="src">' + src + "</div><strong>" + esc(n.title) + "</strong>" + md(n.text) +
       (t ? t.rows.map(msgItem).join("") : "") +
       '<div class="thr-reply">' + draft("r" + n.id, 2, "Your reply to this notice") +
@@ -748,7 +751,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       '<div class="thr-reply">' + draft("t" + t.id, 2, "Your reply in this thread") +
       '<button type="button" data-thread="' + t.id + '">Send</button></div>' +
       '<div class="thr-end"><span class="t"></span>' + (t.answered === false ? "" : '<button type="button" data-dismiss="' + t.id +
-      '" data-tip="Last activity ' + esc(t.activity_berlin) + '">Dismiss</button>') + "</div>";
+      '" data-seen="' + replyCount(t.rows) + '" data-tip="Last activity ' + esc(t.activity_berlin) + '">Dismiss</button>') + "</div>";
   }
   function cardItem(t) {   // a thread in the message area: collapsed after ui_chat_reset_hours of quiet (t.collapsed)
     var open = cardOpen[t.id] != null ? cardOpen[t.id] : !t.collapsed;
@@ -819,9 +822,10 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       b.addEventListener("click", function () {
         var id = Number(b.getAttribute(attr));
         b.disabled = true;
-        var seen = b.getAttribute("data-seen");       // a notice card: a reply it did not show stays in view (D-409)
-        api(path(id), seen === null ? {} : { seen: Number(seen) }).then(function () {
-          drop(id);
+        var seen = b.getAttribute("data-seen");
+        api(path(id), seen === null ? {} : { seen: Number(seen) }).then(function (r) {
+          if (r.kept) b.disabled = false;             // a newer reply: the thread stays, the look below shows it
+          else drop(id);
           pollMessages(false);
           if ($("past-box").open) loadPast();
         }).catch(function (e) {
