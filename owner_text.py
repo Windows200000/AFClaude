@@ -213,6 +213,7 @@ JOBS = {
     "last_stretch": "the last work session before your usage resets",
     "deferred_start": "a postponed start of a work session",
     "fillup": "an extra work session to use spare usage",
+    "sprint": "the non-stop work to use up your weekly usage",
     "compaction": "the tidy-up of a long task-manager session",
     "inbox": "the handling of your messages",
     "inbox_verify": "the check that your messages arrived",
