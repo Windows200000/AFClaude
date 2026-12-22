@@ -5168,7 +5168,8 @@ def _compact_now(sid, path, d, rec, head):
 # An act types only into an idle session (send_to_idle, checked again right before it types) and reads the usage live
 # first (never blind). A failed
 # attempt, or one with no reply, is a counted one (sprint.TRIES, on record before the message is typed): then the
-# sprint fails: row -> failed, alert, the project paused (D-235/D-282). While paused nothing is sent; an open sprint
+# sprint fails: row -> failed, alert, the project paused (D-235/D-282); the week-full message is only given up, with an
+# alert. While paused nothing is sent; an open sprint
 # goes on once the pause is cleared. No open sprint: one DB read per tick, nothing else (none while
 # actions.SPRINT_READY is off: then an open row is not driven either).
 # The end of a sprint (§3.6, D-404): every live reading of the job goes through the end rules (_sprint_rules, on the
@@ -5647,6 +5648,17 @@ def _sprint_waits(row, sid, act, why, now):
               f"due since {berlin(act.at)}, but {why}; it is sent as soon as that ends")
 
 
+def _sprint_untold(row, sid, key, n, error):
+    """The week-full message is given up after its tries: an alert, no failure (D-415 names only the start, resume and
+    keep-warm messages; the owner has the notice). The sprint waits on, its checks still see the extra reset."""
+    import sprint
+    alert(f"sprint #{row['id']}: {sid[:8]} was not told that the week is full",
+          f"{n} attempts failed, the last one: {error}. The sprint still waits for the extra reset, reads the usage every "
+          f"{sprint.CHECK_EVERY.total_seconds() / 60:.0f} min and resumes the session once the reset is used.")
+    _sprint_note(row["id"], told=True, **{"try": None})
+    return None, f"sprint {key}: given up after {n} attempts ({error}); the checks go on"
+
+
 def _act_sprint(sid, now, args, key):
     """The sprint job's act: re-planned first, then sent, or for a `check` only the usage read (the section comment)."""
     import sprint
@@ -5667,6 +5679,8 @@ def _act_sprint(sid, now, args, key):
     n, not_before = sprint.next_try(tried or None, key, bool(tried) and _keepalive_landed(sid, tried.at), VERIFY_TIMEOUT)
     if not_before is not None and not_before > now:
         return not_before, f"sprint {key}: attempt {n} waits for its reply until {berlin(not_before)}"
+    if act.kind == "week_full" and n >= sprint.TRIES:       # cut off after its last message, or a check came first
+        return _sprint_untold(row, sid, key, n, "no reply")
     last = n + 1 >= sprint.TRIES
     silent = []                             # why there is no message after all: the act is done with
 
@@ -5696,7 +5710,8 @@ def _act_sprint(sid, now, args, key):
                 silent.append("the session is at its limit")
                 return ""
         else:
-            r, again = _sprint_usage(row, sid, act, now, last)
+            # an unread usage is no reason to pause for the week-full message: that is the checks' to count
+            r, again = _sprint_usage(row, sid, act, now, last and act.kind != "week_full")
             if r is None:
                 return again
 
@@ -5746,6 +5761,8 @@ def _act_sprint(sid, now, args, key):
     if again is None or again.key != key:                   # it stopped on a limit notice, or it did go on
         return None, f"sprint {key}: {error}, but the plan moved on ({again.key if again else 'none'})"
     log(f"ERROR: sprint {key}: attempt {n + 1} of {sprint.TRIES} failed: {error}")
+    if last and act.kind == "week_full":
+        return _sprint_untold(row, sid, key, n + 1, error)
     if last:
         fail_sprint(row, sid, f"{act.kind} given up after {n + 1} attempts", f"{error} ({key})")
         return None, f"sprint {key}: failed ({error})"

@@ -1262,6 +1262,25 @@ class EndModes(EndModesWorld):
         self.run_until(at(80))
         self.assertEqual(len(self.typed), n)                # answered: once is enough
 
+    def test_a_week_full_message_that_is_never_answered_ends_no_sprint(self):
+        """D-415 names the start, resume and keep-warm messages: this one is given up with an alert, and the checks go on."""
+        for mode in ("silent", "fail", "lost"):
+            with self.subTest(mode):
+                self.setUp()
+                self.fill("extra-reset")
+                self.mode = mode
+                self.run_until(at(75))
+                self.assertEqual([k for k, _ in self.kinds()], ["sprint_week_full"] * sprint.TRIES)
+                self.assertEqual((self.row()["status"], len(self.alerts)), ("waiting_extra_reset", 1))
+                self.assertIn("was not told that the week is full", self.alerts[0][1])
+                self.assertFalse(failstop.paused(session=SID)["paused"])
+                self.mode = "reply"
+                self.typed.clear()
+                self.week = 2.0
+                self.run_until(at(90))
+                self.assertEqual([k for k, _ in self.kinds()], ["sprint_resume"])
+                self.assertEqual((self.row()["status"], len(self.alerts)), ("open", 1))
+
     def test_checks_that_fail_end_the_sprint_after_three_tries(self):
         """D-415: 8 min apart, then failed, alert and pause."""
         self.fill("extra-reset")
