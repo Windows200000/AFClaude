@@ -24,9 +24,12 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py block ID "question"           -> blocked, waits for the user
     tasks.py answer ID "answer"            -> pending again, for the next pass
     tasks.py start ID [--session S]        -> in_progress
-    tasks.py done ID ["summary"]
+    tasks.py finishing ID "waits for ..."  in_progress -> finishing (D-394): built, only a last piece is
+                                           left and it waits on that; counts as done in the stage count
+                                           (D-395); `start ID` takes it up again
+    tasks.py done ID ["summary"]           (also closes a finishing stage)
     tasks.py cancel ID ["reason"]
-    tasks.py reopen ID ["reason"]          done/cancelled/in_progress -> pending
+    tasks.py reopen ID ["reason"]          done/cancelled/in_progress/finishing -> pending
     tasks.py decide SESSION continue|ignore|clear [--note N]   (current stall only)
     tasks.py rule add session|project MATCH continue|ignore [--note N]
     tasks.py rule list | rule rm ID
@@ -250,7 +253,7 @@ def event_text(e):
         return (f"prio {d.get('priority')}, {d.get('kind')}" + (f", project {d['project']}" if d.get("project") else "")
                 + (f", by {d['created_by_session'][:8]}" if d.get("created_by_session") else ""))
     parts = [f"from {d['from']}"] if d.get("from") else []
-    for k in ("question", "answer", "session", "summary", "reason"):
+    for k in ("question", "answer", "session", "summary", "reason", "waits_for"):
         if d.get(k):
             parts.append(f"{k}: {cut(d[k], 70)}")
     return "; ".join(parts)
@@ -266,6 +269,8 @@ def print_task(t, events):
     print(f"  created {berlin(t['created_at'])}{by}, updated {berlin(t['updated_at'])}")
     if t["assigned_session"]:
         print(f"  session {t['assigned_session']}")
+    if t.get("waits_for"):
+        print(f"  waits for: {t['waits_for']}")
     if t["blocked_question"]:
         print(f"  question ({berlin(t['blocked_at'])}): {t['blocked_question']}")
     if t["answer"]:
@@ -827,7 +832,8 @@ def task_out(args, t):
         dump(t)
     else:
         where = f"  {t['project']} stage {t['stage_seq']}" if t["project_id"] else ""
-        print(f"#{t['id']}  {t['status']}  {t['priority']}{where}  {t['title']}")
+        waits = f"  (waits for: {t['waits_for']})" if t.get("waits_for") else ""
+        print(f"#{t['id']}  {t['status']}  {t['priority']}{where}  {t['title']}{waits}")
 
 
 def project_ref(p):
@@ -1160,6 +1166,8 @@ def run(conn, args):
         task_out(args, act(conn, "task.answer", task_id=args.id, answer=args.answer))
     elif c == "start":
         task_out(args, act(conn, "task.start", task_id=args.id, session=args.session))
+    elif c == "finishing":
+        task_out(args, act(conn, "task.finishing", task_id=args.id, waits_for=args.waits_for))
     elif c == "done":
         task_out(args, act(conn, "task.finish", task_id=args.id, summary=args.summary))
     elif c == "cancel":
@@ -1565,9 +1573,12 @@ def parser():
     p = sub.add_parser("answer", parents=[js], help="answer a blocked task -> pending")
     p.add_argument("id", type=int)
     p.add_argument("answer")
-    p = sub.add_parser("start", parents=[js], help="pending -> in_progress")
+    p = sub.add_parser("start", parents=[js], help="pending or finishing -> in_progress")
     p.add_argument("id", type=int)
     p.add_argument("--session")
+    p = sub.add_parser("finishing", parents=[js], help="in_progress -> finishing: only a last piece is left (D-394)")
+    p.add_argument("id", type=int)
+    p.add_argument("waits_for", help="what the last piece waits for, a short plain phrase")
     for name, arg in (("done", "summary"), ("cancel", "reason"), ("reopen", "reason")):
         p = sub.add_parser(name, parents=[js], help=f"{name} a task")
         p.add_argument("id", type=int)

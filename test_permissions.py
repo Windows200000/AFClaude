@@ -69,7 +69,7 @@ CLASSES = [
       "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear "
       "notice.post_once").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
-      "task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
+      "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
       "decision.add decision.edit decision.delete decision.expire decision.keywords decision.topics "
       "decision.link").split(), PROJECT_WRITE),
     (["task.start"], TASK_START),

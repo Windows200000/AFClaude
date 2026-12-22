@@ -995,6 +995,12 @@ def task_start(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, session: Any = 
     return _task_change(conn, task_id, version, lambda: store.start_task(conn, task_id, session))
 
 
+@action("task.finishing", "task")
+def task_finishing(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, waits_for: Any, version: Any = None) -> Result:
+    """in_progress -> finishing (D-394): the stage is built, its last piece waits for `waits_for`."""
+    return _task_change(conn, task_id, version, lambda: store.finishing_task(conn, task_id, waits_for))
+
+
 @action("task.finish", "task")
 def task_finish(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, summary: Any = None, version: Any = None) -> Result:
     return _task_change(conn, task_id, version, lambda: store.finish_task(conn, task_id, summary))
@@ -1017,7 +1023,8 @@ def task_update(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, fields: Any = 
     """Several changes to one task at once (the MCP tool afclaude_update_task): fields
     (as task.edit), then stage (position in its project), then status: done (note =
     summary), cancelled (note = reason), blocked (note = the question), in_progress
-    (session), pending (reopen; a blocked task must be answered instead)."""
+    (session; also takes a finishing stage up again), finishing (note = what the last piece waits for,
+    D-394), pending (reopen; a blocked task must be answered instead)."""
     if fields is not None and not isinstance(fields, dict):
         raise ValueError("fields must be an object")
 
@@ -1038,6 +1045,8 @@ def task_update(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, fields: Any = 
                 store.block_task(conn, task_id, note)
             elif status == "in_progress":
                 store.start_task(conn, task_id, session)
+            elif status == "finishing":
+                store.finishing_task(conn, task_id, note)
             elif status == "pending":
                 if cur["status"] == "blocked":
                     raise store.InvalidTransition(f"task #{task_id} is blocked; answer it with afclaude_answer_task")
