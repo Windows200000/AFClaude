@@ -285,6 +285,15 @@ class World(unittest.TestCase):
             return None
         return self.usage()
 
+    def cache_of_age(self, minutes, until):
+        """The live reading leaves the cache as it was, `minutes` old, until `until`."""
+        real = self.fresh
+
+        def fresh(now, force=False, display=False):
+            u = real(now, force, display)
+            return dict(u, fetched_at=self.now - minutes * MIN) if self.now < until else u
+        return mock.patch.object(ka, "fresh_usage", fresh)
+
     def fire(self, sid, cwd, msg, plan, driver="auto", prompt=None):
         self.typed.append((self.now, prompt, msg))
         if self.mode == "fail":
@@ -756,6 +765,24 @@ class Job(World):
         self.assertEqual([d for _, d in self.reads], [True, True, False])
         self.assertEqual(self.row()["status"], "failed")
         self.assertTrue(self.alerts)
+
+    def test_an_old_cache_is_no_live_reading(self):
+        """fresh_usage takes a cache of up to 10 min when the refresh failed: refused, a counted attempt."""
+        self.open()
+        with self.cache_of_age(9, at(300)):
+            self.run_until(at(60))
+        self.assertEqual((self.typed, len(self.reads), self.row()["status"], len(self.alerts)), ([], 3, "failed", 1))
+        self.assertIn("could not be read", self.row()["end_reason"])
+
+    def test_a_cache_too_young_to_be_renewed_is_waited_for(self):
+        """The sampler was just here (claude keeps a cache under a minute old): again a minute later, no attempt."""
+        self.open()
+        with self.cache_of_age(0.5, at(43)):
+            self.run_until(at(43))
+            self.assertEqual((self.typed, len(self.reads)), ([], 3))
+            self.assertNotIn("try", ka._sprint_parts(self.row()["id"]))
+            self.run_until(at(50))
+        self.assertEqual((self.kinds(), self.row()["status"], self.alerts), ([("sprint_ping", at(43))], "open", []))
 
     def test_a_reset_that_slips_is_waited_for(self):
         self.open()
@@ -1292,6 +1319,20 @@ class EndModes(EndModesWorld):
         self.assertEqual((self.row()["status"], len(self.reads) - n), ("failed", 3))
         self.assertTrue(failstop.paused(session=SID)["paused"])
         self.assertGreaterEqual(len(self.alerts), 1)
+
+    def test_a_check_takes_no_reading_from_before_it(self):
+        """Too young to be renewed: again a minute later, never counted. Older: the refresh failed, counted."""
+        for age, status, reads in ((0.5, "waiting_extra_reset", 20), (9, "failed", 3)):
+            with self.subTest(age):
+                self.setUp()
+                self.fill("extra-reset")
+                self.run_until(at(40))
+                self.reads.clear()
+                with self.cache_of_age(age, at(300)), mock.patch.object(ka, "read_usage_cache", lambda: None):
+                    self.run_until(at(65))
+                self.assertEqual(self.row()["status"], status)
+                (self.assertGreaterEqual if age < 1 else self.assertEqual)(len(self.reads), reads)
+                self.assertEqual("look" in ka._sprint_parts(self.row()["id"]), age > 1)
 
     def test_one_failed_check_is_tried_again(self):
         self.fill("extra-reset")

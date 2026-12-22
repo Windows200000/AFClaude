@@ -5431,11 +5431,17 @@ def _keepalive_landed(sid, since):
 def _sprint_live(now, last, session=True):
     """The live usage reading of an act (D-235: never blind): a sprint.Reading with its week's meter, and the session's
     unless not `session`. A failed one raises; `last`: the act's last attempt, whose failed reading is reported by
-    fresh_usage itself (alert, automation paused)."""
+    fresh_usage itself (alert, automation paused). One fetched before the act began is refused (fresh_usage takes a cache
+    of up to USAGE_MAX_AGE when the refresh failed): NotNow while it is so young that claude doesn't renew it yet
+    (REFRESH_OK_AGE; the sampler was just here), which counts as no attempt; else the refresh failed."""
     import sprint
     u = fresh_usage(now, force=True, display=not last)
     if u is None:
         raise RuntimeError("the usage could not be read")
+    if u["fetched_at"] < now:
+        if now - u["fetched_at"] <= REFRESH_OK_AGE:
+            raise NotNow("the usage was read just before and is not renewed yet", now + SPRINT_BUSY_RECHECK)
+        raise RuntimeError(f"the usage could not be read: /usage left the reading of {berlin(u['fetched_at'])}")
     r = sprint.reading_from_usage(u, now)
     if r.week_pct is None or (session and r.session_pct is None):
         raise SprintMeterMissing(f"the usage reading lacks a meter (session {r.session_pct}, week {r.week_pct})")
@@ -5731,6 +5737,8 @@ def _act_sprint(sid, now, args, key):
         if isinstance(res, datetime):
             return res, f"sprint {key}: at a limit, again at {berlin(res)}"
         error = res
+    except NotNow as e:                     # a check's reading (send_to_idle takes a message's)
+        return e.args[1], f"sprint {key}: waits, {e.args[0]}; again at {berlin(e.args[1])}"
     except SprintMoved as e:
         return None, f"sprint {key}: planned anew ({e})"
     except SprintOver as e:
