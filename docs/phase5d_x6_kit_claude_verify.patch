@@ -1,5 +1,5 @@
 diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
-index 35842b3..360de4a 100755
+index 35842b3..f135263 100755
 --- a/docker/host-kit/host_exec.py
 +++ b/docker/host-kit/host_exec.py
 @@ -121,6 +121,14 @@ Allowed (exact shapes):
@@ -30,6 +30,37 @@ index 35842b3..360de4a 100755
              "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
              "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-rename", "transcript-read",
              "transcripts", "usage-cache")
+@@ -1256,23 +1264,23 @@ MCP_AFCLAUDE = {"type": "stdio", "command": "afclaude", "args": ["mcp", "stdio"]
+ THEME = re.compile(r"^[a-z][a-z-]{0,31}\Z")
+ 
+ 
+-def config_apply_target(ident: str) -> str:
++def config_apply_target(ident: str, who: str = "claude-config apply") -> str:
+     """The resolved dir of the config id `apply` writes: a host.json config_dirs entry (never `default`: the owner's
+     own ~/.claude is not edited), not the default dir by another name, not inside the data directory, at or below an
+     allowed root. The dir itself may be missing (apply makes it)."""
+     if ident == "default":
+-        deny("claude-config apply: the default config dir is never written")
++        deny(f"{who}: the default config dir is never written")
+     real = os.path.realpath(config_dir(ident))
+     if real in (os.path.realpath(os.path.join(HOME, ".claude")), os.path.realpath(HOME)):
+-        deny("claude-config apply: the default config dir is never written")
++        deny(f"{who}: the default config dir is never written")
+     if inside(real, os.path.realpath(cfg().data)):
+-        deny("claude-config apply: inside the data directory")
++        deny(f"{who}: inside the data directory")
+     if root_of(real) is None:
+-        deny("claude-config apply: the config dir is not at or below an allowed root")
++        deny(f"{who}: the config dir is not at or below an allowed root")
+     if ".claude" in real.split(os.sep):
+-        deny("claude-config apply: a path with a .claude component is a project's (or the root's) own settings dir, not AFClaude's config dir")
++        deny(f"{who}: a path with a .claude component is a project's (or the root's) own settings dir, not AFClaude's config dir")
+     if os.path.dirname(real) not in [os.path.realpath(r) for r in cfg().roots]:
+-        deny("claude-config apply: the config dir must be directly inside a root (<root>/.claude-afclaude)")
++        deny(f"{who}: the config dir must be directly inside a root (<root>/.claude-afclaude)")
+     return real
+ 
+ 
 @@ -1761,28 +1769,28 @@ class _Made:
          return left
  
@@ -65,7 +96,7 @@ index 35842b3..360de4a 100755
                   f"{', '.join(RESTORE_CONFIG_FILES)})")
      return parts[0], parts[1:]
  
-@@ -1930,6 +1938,101 @@ def claude_restore(args: List[str], stream: Any) -> str:
+@@ -1930,6 +1938,105 @@ def claude_restore(args: List[str], stream: Any) -> str:
      return json.dumps({"config": args[0], "root": idx, "files": files}, sort_keys=True) + "\n"
  
  
@@ -82,10 +113,12 @@ index 35842b3..360de4a 100755
 +        for part in parts[:-1]:
 +            cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
 +            fds.append(cur)
++        if not stat.S_ISREG(os.stat(parts[-1], dir_fd=cur, follow_symlinks=False).st_mode):      # before any open: a device or fifo is never opened
++            return "bad", "not a regular file"
 +        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
 +        fds.append(fd)
 +        before = os.fstat(fd)
-+        if not stat.S_ISREG(before.st_mode):
++        if not stat.S_ISREG(before.st_mode):          # swapped between the stat and the open
 +            return "bad", "not a regular file"
 +        h, size = hashlib.sha256(), 0
 +        while True:
@@ -115,7 +148,7 @@ index 35842b3..360de4a 100755
 +    Only findings and counts leave the host, never a file's content. A config dir that is not there is a denial."""
 +    if len(args) != 2 or not CONFIG_ID.match(args[0]) or not UINT.match(args[1]):
 +        deny("claude-verify: shape")
-+    target = config_apply_target(args[0])
++    target = config_apply_target(args[0], "claude-verify")
 +    idx = int(args[1])
 +    if idx >= len(cfg().roots):
 +        deny("claude-verify: root index")
@@ -126,6 +159,8 @@ index 35842b3..360de4a 100755
 +        deny("claude-verify: the config dir must lie directly in the root of that index")
 +    if not os.path.isdir(target) or os.path.islink(target):
 +        deny("claude-verify: the config dir does not exist")
++    if len(request) > EXPORT_STDIN_MAX:
++        deny(f"claude-verify: the request is over {EXPORT_STDIN_MAX} bytes")
 +    try:
 +        want = json.loads(request.decode("utf-8"))
 +    except (ValueError, UnicodeDecodeError):
@@ -167,7 +202,7 @@ index 35842b3..360de4a 100755
  def main() -> int:
      config = cfg()          # first: no host.json (or a malformed one) refuses every command
      raw = os.environ.get("SSH_ORIGINAL_COMMAND", "")
-@@ -2095,6 +2198,10 @@ def main() -> int:
+@@ -2095,6 +2202,10 @@ def main() -> int:
          emit(claude_restore(args, sys.stdin.buffer))
          log(f"OK claude-restore {' '.join(args)}")
          return 0
@@ -209,7 +244,7 @@ index ba8ca43..dbbbfcc 100644
              and rest[2:] in ([], ["credentials"]):
          return argv                       # the mapped members as a tar on stdin (restore_claude.py, phase 5d X5, kit version 12)
 diff --git a/test_host_kit.py b/test_host_kit.py
-index eeb376f..1ced2ed 100644
+index eeb376f..9e506eb 100644
 --- a/test_host_kit.py
 +++ b/test_host_kit.py
 @@ -48,6 +48,9 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
@@ -218,7 +253,7 @@ index eeb376f..1ced2ed 100644
                  "12": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "72d5834a425f89e14c7c70377386b502311ac6933fc8a18df2151240e539d7eb",  # public-check: allow (sha256 pin)
 +                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
 +                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-+                "13": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "287e62977ba85aa0804c01fb85b99f3894bda329d4b83109296053054b2361ab",  # public-check: allow (sha256 pin)
++                "13": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "4019c753b1e27974c05fd96ae44c1a3688b5ea4cdbf57e6818b7d426fbdea9ee",  # public-check: allow (sha256 pin)
                         "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
                         "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
  SID = "abcdef01-0000-4000-8000-000000000001"
@@ -280,10 +315,10 @@ index eeb376f..1ced2ed 100644
          shapes = ([["tmux", verb, *rest] for verb, rest in (
 diff --git a/test_host_kit_claude_verify.py b/test_host_kit_claude_verify.py
 new file mode 100644
-index 0000000..bcc590b
+index 0000000..20bb11d
 --- /dev/null
 +++ b/test_host_kit_claude_verify.py
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,174 @@
 +#!/usr/bin/env python3
 +"""Offline tests for the host kit's `claude-verify` (phase 5d X6, kit version 13): a read-only check that the files a restore wrote are
 +there with their checksums, confined like `claude-restore` (same member allowlist, O_NOFOLLOW from the resolved base), and nothing
@@ -393,6 +428,15 @@ index 0000000..bcc590b
 +        a = self.answer(self.verify())
 +        self.assertEqual(a["bad_count"], 1)
 +
++    def test_a_fifo_is_bad_and_never_opened(self):
++        os.unlink(os.path.join(self.cdir, "history.jsonl"))
++        os.mkfifo(os.path.join(self.cdir, "history.jsonl"))
++        a = self.answer(self.verify())
++        self.assertEqual((a["bad_count"], a["bad"][0]["why"]), (1, "not a regular file"))
++
++    def test_a_request_over_the_size_limit_is_denied_by_size(self):
++        self.assert_denied(self.verify(raw=b" " * (64 * 1024 * 1024 + 1)), "bytes")
++
 +    def test_a_directory_in_place_of_a_file_is_bad(self):
 +        os.unlink(os.path.join(self.cdir, "history.jsonl"))
 +        os.mkdir(os.path.join(self.cdir, "history.jsonl"))
@@ -424,7 +468,7 @@ index 0000000..bcc590b
 +        self.assertFalse(os.path.lexists(self.cdir))
 +
 +    def test_the_default_config_dir_is_never_read(self):
-+        self.assert_denied(self.verify(cmd="claude-verify default 0"), "never")
++        self.assert_denied(self.verify(cmd="claude-verify default 0"), "claude-verify: the default config dir is never")
 +
 +    def test_an_unknown_config_id_is_a_denial(self):
 +        self.assert_denied(self.verify(cmd="claude-verify nope 0"))

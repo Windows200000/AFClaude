@@ -690,6 +690,21 @@ def check_e2e(ctx: Ctx) -> Result:
     """On demand: a Haiku session in the tmux session afc-check-e2e: start it (ka_resume.sh --new), wait for its
     reply to a prompt with a computed answer, kill it. The session is killed in every case (a kill gets its own
     short budget) and a session that is still there afterwards is a fail."""
+    try:        # a launch like any other: in the working root, with AFClaude's config dir (phase 5d X1)
+        place = actions.launch_plan(ctx.conn, None, None)       # cwd: the working root itself
+    except workroot.WorkingRootError as e:
+        fix = ("run `afclaude setup` in the container to finish the setup" if isinstance(e, workroot.SetupUnfinished)
+               else "choose the working root: `afclaude setup` in the container (an install that predates the setup: "
+                    "the install.legacy_root step)")
+        return Result("fail", f"no session can start: {e}", fix)
+    return haiku_turn(ctx, str(uuid.uuid4()), place.cwd, place.config_arg, new=True)
+
+
+def haiku_turn(ctx: Ctx, session_id: str, cwd: str, config_arg: Optional[str], *, new: bool) -> Result:
+    """One Haiku turn in the tmux session afc-check-e2e (check_e2e's body; X6's `--resume-turn` calls it with `new=False` for a
+    restored task-manager's session id): start it in `cwd` with the config dir `config_arg` (ka_resume.sh; `new` = a fresh
+    session, else `--resume`), wait for its reply to a prompt with a computed answer, kill it. Killed in every case (a kill
+    gets its own short budget); a session still there afterwards is a fail."""
     import random
     name = E2E_TMUX
     a, b = random.randint(100, 499), random.randint(100, 499)
@@ -710,18 +725,11 @@ def check_e2e(ctx: Ctx) -> Result:
         kill()      # a leftover of an interrupted check (the name is reserved: names.RESERVED)
     repo: Callable[[], str] = getattr(host, "repo_dir")
     res: Optional[Result] = None
-    try:        # a launch like any other: in the working root, with AFClaude's config dir (phase 5d X1)
-        place = actions.launch_plan(ctx.conn, None, None)       # cwd: the working root itself
-    except workroot.WorkingRootError as e:
-        fix = ("run `afclaude setup` in the container to finish the setup" if isinstance(e, workroot.SetupUnfinished)
-               else "choose the working root: `afclaude setup` in the container (an install that predates the setup: "
-                    "the install.legacy_root step)")
-        return Result("fail", f"no session can start: {e}", fix)
-    where = ["--cwd", place.cwd] + (["--config-dir", place.config_arg] if place.config_arg else [])
+    where = ["--cwd", cwd] + (["--config-dir", config_arg] if config_arg else [])
     try:
-        started = ctx.call([os.path.join(repo(), "ka_resume.sh"), "--session", str(uuid.uuid4()), "--tmux", name,
-                            "--message", msg, "--new", "--model", "haiku", "--effort", "low", "--no-remote-control",
-                            *where])
+        started = ctx.call([os.path.join(repo(), "ka_resume.sh"), "--session", session_id, "--tmux", name,
+                            "--message", msg, *(["--new"] if new else []), "--model", "haiku", "--effort", "low",
+                            "--no-remote-control", *where])
         if started.returncode != 0:
             res = Result("fail", f"ka_resume.sh did not start the session (rc {started.returncode}): "
                          f"{_first(started.stderr or started.stdout)}", "run the same by hand on the host")

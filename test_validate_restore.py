@@ -69,6 +69,9 @@ class StubProbes(vr.Probes):
         self.transcripts: dict[str, str | None] = {SID_TM: "/mirror/p1/tm.jsonl"}
         self.launch = f"{NEW}/p1"
         self.recorded: str | None = f"{NEW}/p1"
+        self.exists = True
+        self.turn: tuple[bool, str] = (True, "a Haiku session started in tmux, replied and was killed")
+        self.turns: list[tuple[str, str, str]] = []
 
     def host_checks(self, conn: Any, names: list[str]) -> list[hostcheck.Outcome]:
         return [outcome(n, *self.checks.get(n, ("ok", "fine"))) for n in names]
@@ -84,8 +87,15 @@ class StubProbes(vr.Probes):
     def transcript(self, session_id: str) -> str | None:
         return self.transcripts.get(session_id)
 
-    def launch_cwd(self, path: str) -> str:
+    def launch_cwd(self, session_id: str, path: str) -> str:
         return self.launch
+
+    def cwd_exists(self, cwd: str) -> bool:
+        return self.exists
+
+    def resume_turn(self, conn: Any, session_id: str, cwd: str, config_dir: str) -> tuple[bool, str]:
+        self.turns.append((session_id, cwd, config_dir))
+        return self.turn
 
     def recorded_cwd(self, path: str) -> str | None:
         return self.recorded
@@ -252,13 +262,48 @@ class PartB(Restored):
         self.probes.transcripts = {}
         self.assertIn("no transcript with that id", self.failed(self.run_part("b"))[8])
 
-    def test_a_launch_cwd_outside_the_new_root_fails_item_8(self) -> None:
+    def test_a_launch_cwd_from_the_transcript_fails_item_8(self) -> None:
         self.conn.execute("UPDATE driven_sessions SET config_dir=?", (CDIR,))
         self.conn.commit()
         self.probes.launch, self.probes.recorded = f"{OLD}/p1", f"{OLD}/p1"
         d = self.failed(self.run_part("b"))[8]
-        self.assertIn("would launch it in /old/ws/p1", d)
-        self.assertIn("not under the new root", d)
+        self.assertIn("would launch it in /old/ws/p1, not in its row's mapped cwd /srv/newroot/p1", d)
+        self.assertIn("must come from the row", d)
+
+    def test_the_repo_fallback_is_a_failure_even_though_it_may_lie_under_the_root(self) -> None:
+        self.conn.execute("UPDATE driven_sessions SET config_dir=?", (CDIR,))
+        self.conn.commit()
+        self.probes.launch = f"{NEW}/afclaude-checkout"             # a repo under the new root: still not this task-manager's cwd
+        self.assertIn("not in its row's mapped cwd", self.failed(self.run_part("b"))[8])
+
+    def test_a_row_cwd_outside_the_new_root_or_empty_fails_item_8(self) -> None:
+        self.conn.execute("UPDATE driven_sessions SET config_dir=?, cwd=?", (CDIR, "/elsewhere/p1"))
+        self.conn.commit()
+        self.assertIn("is not under the new root", self.failed(self.run_part("b"))[8])
+        self.conn.execute("UPDATE driven_sessions SET cwd=NULL")
+        self.conn.commit()
+        self.assertIn("row cwd is empty", self.failed(self.run_part("b"))[8])
+
+    def test_a_launch_cwd_that_does_not_exist_fails_item_8(self) -> None:
+        self.conn.execute("UPDATE driven_sessions SET config_dir=?", (CDIR,))
+        self.conn.commit()
+        self.probes.exists = False
+        self.assertIn("does not exist", self.failed(self.run_part("b"))[8])
+
+    def test_resume_turn_runs_per_task_manager_in_the_launch_cwd_and_fails_item_8(self) -> None:
+        self.conn.execute("UPDATE driven_sessions SET config_dir=?", (CDIR,))
+        self.conn.commit()
+        self.assertEqual(self.failed(self.run_part("b", resume_turn=True)), {})
+        self.assertEqual(self.probes.turns, [(SID_TM, f"{NEW}/p1", CDIR)])
+        self.probes.turns.clear()
+        self.run_part("b")
+        self.assertEqual(self.probes.turns, [])                     # never without the flag
+        self.probes.turn = (False, "no reply within 150 s")
+        self.assertIn("the --resume turn failed: no reply within 150 s", self.failed(self.run_part("b", resume_turn=True))[8])
+
+    def test_resume_turn_belongs_to_part_b(self) -> None:
+        with self.assertRaises(vr.ValidateError):
+            self.run_part("a", resume_turn=True)
 
     def test_readers_not_in_bridge_mode_fail_item_8(self) -> None:
         self.probes.bridge = False
@@ -321,6 +366,28 @@ class Record(Restored):
             actions.perform(self.conn, "automation.set", {"paused": False, "force": True}, actor="cli", via="cli", autonomous=True)
         actions.perform(self.conn, "automation.set", {"paused": False, "force": True}, actor="cli", via="cli")
         self.assertFalse(actions.get_setting(self.conn, "automation_paused"))
+
+    def test_force_counts_for_the_principal_not_for_the_autonomy_flag(self) -> None:
+        actions.perform(self.conn, "automation.set", {"paused": True, "reason": "restored"}, actor="cli", via="cli")
+        for actor in ("agent:abc", "task-manager:abc", "runner:x"):
+            with self.assertRaises(ValueError, msg=actor):
+                actions.perform(self.conn, "automation.set", {"paused": False, "force": True}, actor=actor, via="cli")
+        self.assertTrue(actions.get_setting(self.conn, "automation_paused"))
+
+    def test_force_lifts_a_damaged_record_with_a_message_and_plain_resume_does_not(self) -> None:
+        actions.perform(self.conn, "automation.set", {"paused": True, "reason": "restored"}, actor="cli", via="cli")
+        store.set_meta(self.conn, "restore_validation", "{not json")
+        self.conn.commit()
+        with self.assertRaises(ValueError) as cm:
+            actions.perform(self.conn, "automation.set", {"paused": False}, actor="cli", via="cli")
+        self.assertIn("automation stays paused", str(cm.exception))
+        self.assertIn("--force-unvalidated", str(cm.exception))
+        with self.assertRaises(ValueError):
+            actions.perform(self.conn, "automation.set", {"paused": False, "force": True}, actor="agent:abc", via="cli")
+        actions.perform(self.conn, "automation.set", {"paused": False, "force": True}, actor="cli", via="cli")
+        self.assertFalse(actions.get_setting(self.conn, "automation_paused"))
+        row = self.conn.execute("SELECT * FROM audit_log WHERE action='automation.set' ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertIn("forced_unvalidated", str(tuple(row)))
 
     def test_an_install_without_a_restore_record_resumes_as_before(self) -> None:
         self.conn.execute("DELETE FROM meta WHERE key='restore_record'")
@@ -394,6 +461,30 @@ class Cli(Restored):
         rc, out, err = self.main("--part", "a", "--json")
         self.assertEqual((rc, out), (2, ""))
         self.assertIn("nothing to validate", err)
+
+    def test_a_result_that_is_proposed_or_refused_exits_2(self) -> None:
+        for exc in (actions.Proposed(1, None, "a proposal"), actions.Forbidden("not the owner")):
+            with mock.patch.object(actions, "perform", side_effect=exc):
+                rc, out, err = self.main("--part", "a", "--json")
+            self.assertEqual((rc, out), (2, ""))
+            self.assertIn("was not recorded", err)
+
+    def test_the_actor_is_the_real_principal_not_a_hard_coded_cli(self) -> None:
+        seen: list[str] = []
+        real = actions.perform
+
+        def spy(conn: Any, name: str, params: Any, **kw: Any) -> Any:
+            seen.append(kw["actor"])
+            return real(conn, name, params, **kw)
+        with mock.patch.object(vr.identity, "cli_actor", lambda *a, **k: "user:7"), mock.patch.object(actions, "perform", spy):
+            self.main("--part", "a", "--json")
+        self.assertEqual(seen, ["user:7"])
+
+    def test_resume_turn_is_part_b_only(self) -> None:
+        rc, out, err = self.main("--part", "a", "--json", "--resume-turn")
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("part b", err)
+        self.assertIn("--resume-turn", self.main("--help")[1])
 
     def test_status(self) -> None:
         rc, out, _ = self.main("--status")

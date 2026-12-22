@@ -492,6 +492,7 @@ def _proj(scope: str = "project_strict", human: roles.Role = "editor", **kw: Any
 OWNER = Perm()                                                       # global, owner only: nobody else
 DEPLOY = Perm(task_manager="self_project", runner=True, note="a deploy step (D-106)")
 INTERNAL = Perm(human=None, runner=True, note="a runner's own step")
+OWNER_RUNNER = Perm(runner=True, note="the owner and a runner: no task-manager, no agent")
 
 MATRIX: dict[str, Perm] = {
     # --- tasks (project of the task; a task with no project is global)
@@ -543,7 +544,7 @@ MATRIX: dict[str, Perm] = {
     "install.working_root": OWNER,      # 5d X3: the working root the setup chose (origin setup | restore)
     "install.path_map": OWNER,          # 5d X5: the restore into a new working root maps the database's paths
     "install.restored": DEPLOY,
-    "install.validation": DEPLOY,       # 5d X6: the post-restore validation's result (the CLI; the runner records part c)
+    "install.validation": OWNER_RUNNER,   # 5d X6: the post-restore validation's result: the owner's CLI (the cut-over driver), the runner records part c
     "install.moved": DEPLOY,
     "install.unfenced": OWNER,         # D-383: ends a move fence (two installs could drive one Claude login): a human owner only
     "writers.set": Perm(task_manager="self_project",

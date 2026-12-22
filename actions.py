@@ -1965,14 +1965,27 @@ def automation_set(conn: sqlite3.Connection, ctx: Ctx, paused: Any, reason: Any 
     `reason` (why: a runner's failure, D-234/D-235; None keeps the current one); a resume clears
     it. One audit row with both values. A restored install (meta.restore_record) is not resumed before its post-restore
     validation passed parts a and b (validation_pending; phase 5d X6, docs/phase5d_plan.md §3.6): refused with the pending
-    items named, unless the owner passes `force` (a person's CLI or dashboard call, never an agent's).
+    items named, unless a person (host owner, user or machine user: the actor's principal, not the autonomy flag) passes `force`,
+    which also lifts a damaged restore or validation record (named in the audit row).
     -> the automation_paused view + "reason"."""
     p = _bool(paused)
+    override: str | None = None            # what a person's `force` lifted: the audit row says so
     if not p and store.get_meta(conn, RESTORE_RECORD_META) is not None and _bool(get_setting(conn, "automation_paused")):
-        pending = validation_pending(conn)
-        if pending is not None and not (_bool(force) and not (ctx.autonomous or is_autonomous(conn, ctx))):
-            raise ValueError(f"automation stays paused: {pending}. The owner can lift it anyway with "
-                             "`tasks.py automation resume --force-unvalidated`")
+        # `force` counts for a person (the host owner, a user, a machine user), never for an agent: the actor's principal decides
+        forced = _bool(force) and not ctx.autonomous and roles.parse_actor(ctx.actor).kind in ("host", "user", "machine")
+        try:
+            pending = validation_pending(conn)
+        except ValueError as e:            # a damaged record: the plain resume stops on it (D-235), the owner's override is let through
+            if not forced:
+                raise ValueError(f"automation stays paused: {e}. The owner can lift it anyway with "
+                                 "`tasks.py automation resume --force-unvalidated`") from e
+            pending = f"the restore or validation record is damaged ({e})"
+        if pending is not None:
+            if not forced:
+                raise ValueError(f"automation stays paused: {pending}. The owner can lift it anyway with "
+                                 "`tasks.py automation resume --force-unvalidated`")
+            override = pending
+            logging.getLogger(__name__).warning("automation resumed with --force-unvalidated: %s", pending)
     r = (_reason(reason) if reason is not None else None) if p else ""
     keys = ("automation_paused", "automation_paused_reason")
     rows = {k: store.get_setting_row(conn, k) for k in keys}
@@ -1983,8 +1996,10 @@ def automation_set(conn: sqlite3.Connection, ctx: Ctx, paused: Any, reason: Any 
         if new[k] != old[k]:
             store.put_setting(conn, k, new[k], ctx.actor)
     view = dict(_setting_view(conn, "automation_paused"), reason=get_setting(conn, "automation_paused_reason"))
-    return Result(view, "automation_paused", {"value": old["automation_paused"], "reason": old["automation_paused_reason"]},
-                  {"value": new["automation_paused"], "reason": new["automation_paused_reason"]})
+    after: dict[str, Any] = {"value": new["automation_paused"], "reason": new["automation_paused_reason"]}
+    if override is not None:
+        after["forced_unvalidated"] = override[:300]
+    return Result(view, "automation_paused", {"value": old["automation_paused"], "reason": old["automation_paused_reason"]}, after)
 
 
 @action("automation.set_project", "project", owner_only=True)

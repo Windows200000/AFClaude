@@ -34,6 +34,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Optional, Protocol
@@ -44,6 +45,7 @@ import export
 import failstop
 import host
 import hostcheck
+import identity
 import store
 import workroot
 
@@ -57,6 +59,7 @@ KIT_COMMAND = "claude-verify"
 VERIFY_TIMEOUT = 1800.0            # seconds the kit may take to read and hash the restored files (D-234: a timeout is a failed item)
 LIST_MAX = 5                       # names shown per finding in an item's detail
 DISPATCH_TIMEOUT = 300.0
+RESUME_TURN_BUDGET = 420.0         # seconds one task-manager's --resume turn may take (hostcheck.E2E_WAIT plus the start and the kill)
 FIRST_CONTINUE_PENDING = ("not recorded yet: the runner writes item 9 at the first continue after the owner resumed the install "
                           "(install.validation, part c)")
 
@@ -152,11 +155,32 @@ class Probes:
         path = ka.transcript_path(session_id)
         return str(path) if path else None
 
-    def launch_cwd(self, path: str) -> str:
-        """The cwd the runner launches the session with: keepalive.session_cwd(transcript path) (the transcript's last recorded
-        cwd while it exists, else the host repo)."""
+    def launch_cwd(self, session_id: str, path: str) -> str:
+        """The cwd the runner launches the session with. Today keepalive.session_cwd(transcript path): the transcript's last
+        recorded cwd while the container sees that directory, else the host repo. Item 8 requires it to EQUAL the session row's
+        mapped cwd and never to be that repo fallback: until the runner takes the launch cwd from the row
+        (driven_sessions.cwd, as the path map rewrote it) this fails for every restored task-manager, on purpose."""
         ka: Any = importlib.import_module("keepalive")
         return str(ka.session_cwd(path))
+
+    def cwd_exists(self, cwd: str) -> bool:
+        """The directory exists as the runner can tell: the container sees it (a host path at or under the repo, or a mounted one).
+        A host directory the container cannot see is not found: the runner step that settles how it checks one belongs with the
+        launch-cwd change (docs/phase5d_plan.md X6)."""
+        return os.path.isdir(host.local_path(cwd))
+
+    def resume_turn(self, conn: sqlite3.Connection, session_id: str, cwd: str, config_dir: str) -> tuple[bool, str]:
+        """`--resume-turn`: one real Haiku turn of `claude --resume <session id>` in tmux (ka_resume.sh through the kit, the e2e check's
+        session name; the kit offers no private tmux socket), started with `cwd` and the new config dir; the reply seen, the session
+        killed. -> (ok, detail). A rehearsal only: the turn is appended to the transcript."""
+        ctx = hostcheck.Ctx(conn=conn)
+        ctx.budget = RESUME_TURN_BUDGET
+        ctx.deadline = time.monotonic() + RESUME_TURN_BUDGET
+        try:
+            res = hostcheck.haiku_turn(ctx, session_id, cwd, config_dir, new=False)
+        except subprocess.TimeoutExpired:
+            return False, f"no answer within {RESUME_TURN_BUDGET:g} s"
+        return res.status == "ok", res.detail
 
     def recorded_cwd(self, path: str) -> Optional[str]:
         ka: Any = importlib.import_module("keepalive")
@@ -171,6 +195,7 @@ class Run:
     probes: Probes
     record: dict[str, Any]
     file_record: Optional[dict[str, Any]] = None        # the setup's `restore_record` as given with --restore-record
+    resume_turn: bool = False                            # part b: one real Haiku --resume turn per task-manager (a rehearsal only)
 
 
 # ------------------------------------------------------------------ part a
@@ -318,6 +343,10 @@ def item_e2e(r: Run) -> Item:
 
 
 def item_resume_lookup(r: Run) -> Item:
+    """Per task-manager: its row names the new config dir and a cwd under the new root (as the path map wrote it), its transcript is
+    found by id, and the launch cwd the runner would use equals that row cwd and exists: a launch cwd that differs (the transcript's old
+    path, or the repo the runner falls back to) fails, whatever else it is under. With `--resume-turn` one real Haiku `--resume`
+    of the session in that cwd answers too."""
     conn = r.conn
     root, cdir = str(r.record.get("new_root") or ""), str(r.record.get("new_config_dir") or "")
     tms = store.manager_sessions(conn)
@@ -330,22 +359,36 @@ def item_resume_lookup(r: Run) -> Item:
     notes: list[str] = []
     for t in tms:
         sid, who = str(t["session"]), f"{t['name']} ({str(t['session'])[:8]})"
-        row = conn.execute("SELECT config_dir FROM driven_sessions WHERE session_id=?", (sid,)).fetchone()
+        row = conn.execute("SELECT config_dir, cwd FROM driven_sessions WHERE session_id=?", (sid,)).fetchone()
         if row is None or row[0] != cdir:
             bad.append(f"{who}: its driven_sessions row names {row[0] if row else 'no row'}, not the new config dir")
+            continue
+        row_cwd = str(row[1] or "")
+        if not row_cwd or not _under(row_cwd, root):
+            bad.append(f"{who}: its driven_sessions row cwd {row_cwd or 'is empty'} is not under the new root {root}")
             continue
         path = r.probes.transcript(sid)
         if path is None:
             bad.append(f"{who}: no transcript with that id under the new config dir (the real --resume would fall to the "
                        "hand-off path, design §11.3 step 9)")
             continue
-        launch, recorded = r.probes.launch_cwd(path), r.probes.recorded_cwd(path)
-        if not _under(launch, root):
-            why = (f"the transcript's last cwd is {recorded}" if recorded else "the transcript records no cwd") + \
-                f"; the runner would launch it in {launch}, not under the new root {root}"
-            bad.append(f"{who}: {why}")
+        launch = r.probes.launch_cwd(sid, path)
+        if launch != row_cwd:
+            recorded = r.probes.recorded_cwd(path)
+            bad.append(f"{who}: the runner would launch it in {launch}, not in its row's mapped cwd {row_cwd}"
+                       + (f" (the transcript's last cwd is {recorded})" if recorded else "") + ": the launch cwd must come from the row")
             continue
-        notes.append(f"{who}: transcript found, launch cwd {launch}")
+        if not r.probes.cwd_exists(launch):
+            bad.append(f"{who}: the launch cwd {launch} does not exist (or is not visible to the runner)")
+            continue
+        note = f"{who}: transcript found, launch cwd {launch} = the row's"
+        if r.resume_turn:
+            ok, detail = r.probes.resume_turn(conn, sid, launch, cdir)
+            if not ok:
+                bad.append(f"{who}: the --resume turn failed: {detail}")
+                continue
+            note += f", one Haiku --resume turn answered ({detail})"
+        notes.append(note)
     if bad:
         return _item(8, False, "; ".join(bad))
     return _item(8, True, "; ".join(notes))
@@ -369,16 +412,18 @@ CHECKS: dict[int, Callable[[Run], Item]] = {1: item_bundle, 2: item_database, 3:
 
 
 def run_part(conn: sqlite3.Connection, part: str, *, kit: Optional[VerifyKit] = None, probes: Optional[Probes] = None,
-             file_record: Optional[dict[str, Any]] = None) -> list[Item]:
+             file_record: Optional[dict[str, Any]] = None, resume_turn: bool = False) -> list[Item]:
     """The items of `part` on this install; every item runs (no stopping at the first failure), an item that raises is a failed
     item naming the exception. ValidateError when there is no restore record."""
     if part not in PARTS:
         raise ValidateError(f"part must be one of {', '.join(PARTS)}")
+    if resume_turn and part != "b":
+        raise ValidateError("--resume-turn belongs to part b")
     record = actions.restore_record(conn)
     if record is None:
         raise ValidateError("this install has no restore record (meta.restore_record): it was not restored with a Claude part, "
                             "there is nothing to validate (setup, then `afclaude restore --working-root`)")
-    run = Run(conn, kit or BridgeVerifyKit(), probes or Probes(), record, file_record)
+    run = Run(conn, kit or BridgeVerifyKit(), probes or Probes(), record, file_record, resume_turn)
     out: list[Item] = []
     for n in PART_ITEMS[part]:
         try:
@@ -388,12 +433,14 @@ def run_part(conn: sqlite3.Connection, part: str, *, kit: Optional[VerifyKit] = 
     return out
 
 
-def record_part(conn: sqlite3.Connection, part: str, items: Sequence[Item], *, actor: str = "cli", via: str = "cli",
+def record_part(conn: sqlite3.Connection, part: str, items: Sequence[Item], *, actor: Optional[str] = None, via: str = "cli",
                 alert: Optional[Callable[..., Any]] = None) -> None:
     """Store the result (audited) and, for a failed item, keep the install paused with the item named: failstop.fail (alert, error
     log, the install-wide pause with the reason) once for the first failed item of this part."""
     ok = all(i.ok for i in items)
-    actions.perform(conn, "install.validation", {"part": part, "ok": ok, "items": [i.to_json() for i in items]}, actor=actor, via=via)
+    # the real principal, not a hard-coded `cli`: a task-manager or agent running this is refused or turned into a proposal (roles on)
+    actions.perform(conn, "install.validation", {"part": part, "ok": ok, "items": [i.to_json() for i in items]},
+                    actor=actor or identity.cli_actor(), via=via)
     if ok:
         return
     failed = [i for i in items if not i.ok]
@@ -456,6 +503,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--json", action="store_true", help='print {"part", "ok", "items": [{"item", "name", "ok", "detail"}]}')
     ap.add_argument("--restore-record", metavar="PATH", help="the setup's restore record as JSON (or setup's whole stdout): must be "
                     "this database's own record")
+    ap.add_argument("--resume-turn", action="store_true", help="part b, a rehearsal only: one real Haiku `--resume` turn per task-manager "
+                    "(it adds to the transcript the real continue resumes: the real run never passes it)")
     ap.add_argument("--status", action="store_true", help="print the stored validation result and exit")
     args = ap.parse_args(argv)
     if not args.status and args.part is None:
@@ -467,12 +516,16 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 0
         try:
             file_record = _read_record(args.restore_record) if args.restore_record else None
-            items = run_part(conn, args.part, file_record=file_record)
+            items = run_part(conn, args.part, file_record=file_record, resume_turn=args.resume_turn)
         except ValidateError as e:
             print(f"afclaude validate: {e}", file=sys.stderr)
             return 2
         if args.part != "c":              # part c is the runner's record: reading it stores nothing
-            record_part(conn, args.part, items)
+            try:
+                record_part(conn, args.part, items)
+            except (actions.Proposed, actions.Forbidden) as e:      # not the owner: nothing was recorded, nothing was validated (D-235)
+                print(f"afclaude validate: the result was not recorded ({type(e).__name__}): {e}", file=sys.stderr)
+                return 2
     finally:
         conn.close()
     print(json.dumps(report(args.part, items)) if args.json else render(args.part, items))
