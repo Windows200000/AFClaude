@@ -143,6 +143,7 @@ def prompt_kind(e: Mapping[str, Any], text: str) -> str:
 def owner_prompt(e: Mapping[str, Any]) -> Optional[str]:
     """The text of a transcript entry that is an owner prompt, else None (a sidechain, a tool result, a
     keep-alive or inbox message, a peer message and an interrupt marker are not)."""
+    e = queued_prompt(e) or e                    # typed while a turn was running
     if e.get("type") != "user" or e.get("isSidechain"):
         return None
     text = prompt_text(e)
