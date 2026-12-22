@@ -415,6 +415,11 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     }
     var nr = k.next_run || {};   // D-166: when the next run takes place, not the budget rule
     if (nr.error) out.push(tile("Holding until", "–", '<div class="mut">' + esc(nr.error) + "</div>"));
+    else if (nr.kind === "sprint") {   // D-403: an open sprint and its next act
+      var sp = nr.sprint || {};
+      out.push(tile("Sprint", esc(sp.next || "?"), '<div class="mut"><strong>' + esc(sp.project || "?") + "</strong>: " +
+        esc(sp.mode || "?") + '</div><div class="mut">' + esc(nr.reason || "?") + "</div>"));
+    }
     else if (nr.kind) {
       // D-200: the main line assumes no more usage; the forecast-based expectation is secondary
       var ex = nr.expected, exTxt = "";

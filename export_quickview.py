@@ -842,8 +842,9 @@ def runner_state(now):
     """What the runner is doing for this manager session (D-202): a run going (the fire time), a
     pending postponed session-window start (its recheck) and, in the last stretch, whether the
     current slot already ran (keepalive.last_mile_next_slot(), D-204) and whether a top-up can still
-    follow it (keepalive.last_stretch_topup_at(), D-368). Read-only; unknown -> None."""
-    out = {"active": None, "deferred": None, "slot_next": None, "topup_at": None}
+    follow it (keepalive.last_stretch_topup_at(), D-368). Read-only; unknown -> None. sprint = the open sprint
+    (sprint_view()); not caught: a page that can't tell would show a night start while a sprint runs."""
+    out = {"active": None, "deferred": None, "slot_next": None, "topup_at": None, "sprint": sprint_view(now)}
     own = self_session()[0]
     try:
         out["active"] = ka.run_active(own, now)
@@ -865,6 +866,67 @@ def runner_state(now):
     return out
 
 
+# the planned act by its key's tag (sprint.next_act: "sprint:<id>[:<tag>...]", no tag = the start)
+SPRINT_ACTS = {"": "start", "s": "start", "r": "resume", "p": "keep-warm", "c": "usage check", "w": "final message"}
+SPRINT_MODES = {"week_full": "until your week is full",
+                "extra_reset": "until your week is full, then once more after your extra reset"}
+
+
+def _sprint_time(at, now):
+    """14:42, or with the day when it isn't today (Berlin)."""
+    t = at.astimezone(ka.BERLIN)
+    return t.strftime("%H:%M" if t.date() == now.astimezone(ka.BERLIN).date() else "%a %H:%M")
+
+
+def _sprint_next(row, act, paused, now):
+    """The sprint's next act in words and its time. -> (text, datetime or None)."""
+    waiting = row["status"] == "waiting_extra_reset"
+    if paused:
+        return "paused", None
+    tag = (act["key"].split(":") + [""])[2] if act else None
+    at = ka.parse_ts(act["at"]) if act else None
+    if waiting:        # the 5-minute usage reads are no news; the keep-warm is
+        keep = f", keep-warm {_sprint_time(at, now)}" if tag == "p" else ""
+        return "waiting for your extra reset" + keep, at if keep else None
+    if act is None:    # nothing to send: a turn is running (or the runner has not planned the next act yet)
+        return "working", None
+    what = SPRINT_ACTS[tag]
+    return (f"{what} now", at) if at <= now else (f"{what} {_sprint_time(at, now)}", at)
+
+
+def sprint_view(now):
+    """The open sprint as the pages show it (sprint plan §3.7), or None: {status, project, mode, end, next, at}, the
+    words plain. Read-only: the act is the one the runner's plan stored (keepalive.plan_sprint_act), never planned
+    here (planning writes the sprint's record)."""
+    import actions
+    import failstop
+    conn = store.connect()
+    try:
+        row = store.open_sprint(conn)
+        if row is None:
+            return None
+        name = next(p["name"] for p in store.list_projects(conn) if p["id"] == row["project_id"])
+        sid = next((t["session"] for t in store.task_managers(conn) if t["project_id"] == row["project_id"]), None)
+        target = actions.get_setting(conn, "last_stretch_target_pct")
+    finally:
+        conn.close()
+    act = sid and (ka.load_watch().get("acts") or {}).get(ka.act_name("sprint", sid))
+    if act and act["key"].split(":")[:2] != ["sprint", str(row["id"])]:      # left over from an earlier sprint
+        act = None
+    ps = failstop.pauses()
+    paused = bool(ps["install"]["paused"]) or any(p["name"] == name for p in ps["projects"])
+    text, at = _sprint_next(row, act, paused, now)
+    reset = ka.parse_ts(row["weekly_reset_at"])
+    reset = f"the weekly reset {_sprint_time(reset, now)}" if reset else "the weekly reset"
+    mode, end = SPRINT_MODES[row["mode"]], f"ends when your week is {target:g}% full, or at {reset}"
+    if row["mode"] == "extra_reset":
+        if row["extra_reset_at"]:
+            mode = "filling your week again after the extra reset"
+        else:
+            end = f"ends after your extra reset and a second full week, or at {reset}"
+    return {"status": row["status"], "project": name, "mode": mode, "end": end, "next": text, "at": at}
+
+
 def next_run_block(u, now, decision=None):
     """pacing.next_run(): when the next autonomous run takes place (D-166: the page shows this,
     not the budget rule): Berlin time, kind, a one-line reason. Only what the runner will
@@ -878,7 +940,7 @@ def next_run_block(u, now, decision=None):
         return {"error": f"{type(e).__name__}: {e}"}
     r = lambda x: round(x, 1) if isinstance(x, (int, float)) else None   # noqa: E731
     e = d.get("expected") or {}
-    return {"at_berlin": bstr(d.get("at")), "kind": d.get("kind"), "label": d.get("label"),
+    return {**({"sprint": d["sprint"]} if d.get("sprint") else {}), "at_berlin": bstr(d.get("at")), "kind": d.get("kind"), "label": d.get("label"),
             "reason": d.get("reason"), "predicted_end": r(d.get("predicted_end")),
             "threshold": r(d.get("threshold")), "last_stretch_berlin": bstr(d.get("last_stretch_at")),
             "expected": {"at_berlin": bstr(e.get("at")), "kind": e.get("kind"), "label": e.get("label"),
