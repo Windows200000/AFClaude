@@ -233,17 +233,23 @@ def expected_files(spec: Mapping[str, Any]) -> dict[str, str]:
 # guard hooks are registered once, in the config dir's settings.json, from the copies in its hooks/ (D-296): a carried
 # `.claude/settings.json` (a second registration of them) or `.claude/hooks/` file is never restored into the new root.
 SPEC_OWNED_ROOT = ("claude/root/CLAUDE.md", "claude/root/.claude/settings.json", "claude/root/.claude/hooks/")
+# A shared-mode bundle's `claude/config/` part is the owner's user-level dir (design 11.5: settings, CLAUDE.md, hooks of what
+# AFClaude's sessions ran under): AFClaude's own config dir gets its own settings, CLAUDE.md and hook copies from the spec, and
+# `claude-config apply` refuses a CLAUDE.md without its marker line, so these are never restored from a shared-mode bundle.
+SHARED_OWNED_CONFIG = ("claude/config/settings.json", "claude/config/CLAUDE.md", "claude/config/hooks/")
 CARRIED_JSON = "claude/config/.claude.json"
 
 
-def spec_owned(member: str) -> bool:
-    """Is the bundle member one the spec owns on the new side (never restored, listed as a difference)?"""
-    return any(member == p or (p.endswith("/") and member.startswith(p)) for p in SPEC_OWNED_ROOT)
+def spec_owned(member: str, shared: bool = False) -> bool:
+    """Is the bundle member one the spec owns on the new side (never restored, listed as a difference)? `shared`: the bundle was
+    made in shared mode (its config part is the owner's)."""
+    owned = SPEC_OWNED_ROOT + (SHARED_OWNED_CONFIG if shared else ())
+    return any(member == p or (p.endswith("/") and member.startswith(p)) for p in owned)
 
 
-def restorable(members: Sequence[str]) -> tuple[list[str], list[str]]:
+def restorable(members: Sequence[str], shared: bool = False) -> tuple[list[str], list[str]]:
     """(the members a restore writes, the members the spec owns): X5's claude-restore writes the first list only."""
-    return [m for m in members if not spec_owned(m)], [m for m in members if spec_owned(m)]
+    return [m for m in members if not spec_owned(m, shared)], [m for m in members if spec_owned(m, shared)]
 
 
 def carried_differences(spec: Mapping[str, Any], carried: Mapping[str, bytes]) -> list[str]:
@@ -256,6 +262,9 @@ def carried_differences(spec: Mapping[str, Any], carried: Mapping[str, bytes]) -
     for m in sorted(carried):
         if m == "claude/root/CLAUDE.md" and carried[m] != want_md:
             out.append(f"{m}: carried sha256 {sha(carried[m])[:12]}, the template's {sha(want_md)[:12]}: the template is written")
+        elif m.startswith("claude/config/") and m != CARRIED_JSON and spec_owned(m, True):
+            out.append(f"{m}: carried (sha256 {sha(carried[m])[:12]}), not restored: the owner's own file; AFClaude's config dir "
+                       "gets its settings, CLAUDE.md and guard-hook copies from the spec")
         elif m != "claude/root/CLAUDE.md" and spec_owned(m):
             out.append(f"{m}: carried (sha256 {sha(carried[m])[:12]}), not restored: the guard hooks are registered once, in "
                        "the config dir's settings.json")

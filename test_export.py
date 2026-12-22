@@ -35,6 +35,7 @@ SID_N = "99999999-0000-4000-8000-000000000009"      # an AFClaude session with n
 SID_O = "00000000-0000-4000-8000-0000000000a0"      # a driven session of kind `own` (AFClaude's)
 SID_R = "22222222-0000-4000-8000-000000000002"      # another session of the owner, in the root dir
 SID_L = "11111111-0000-4000-8000-0000000000a1"      # a row of a legacy kind
+HOST_A = hashlib.sha256(b"host-a").hexdigest()       # the stub kit's host identity (kit 12: the hash of the machine id)
 ACCOUNT = {"oauthAccount": {"emailAddress": "someone@example.invalid"}, "userID": "u" * 8}
 
 
@@ -126,6 +127,9 @@ class StubKit:
     def claude_version(self) -> str:
         return self.version
 
+    def host_id(self) -> str:
+        return HOST_A
+
 
 class Fixture(unittest.TestCase):
     def setUp(self) -> None:
@@ -196,6 +200,17 @@ class Separate(Fixture):
     def setUp(self) -> None:
         super().setUp()
         self.separate_dir()
+
+    def test_the_api_keys_are_never_exported_even_with_the_credentials(self) -> None:
+        """D-401: primaryApiKey and customApiKeyResponses stay on the host; the login (oauthAccount) still goes with the tick."""
+        put(f"{self.cdir}/.claude.json", json.dumps({**ACCOUNT, "primaryApiKey": "sk-x", "customApiKeyResponses": {"approved": ["x"]},
+                                                     "projects": {self.root: {"hasTrustDialogAccepted": True}}}))
+        for creds in (True, False):
+            cj = json.loads(self.members(self.make(credentials=creds)["path"])["claude/config/.claude.json"])
+            self.assertFalse({"primaryApiKey", "customApiKeyResponses"} & set(cj), creds)
+            self.assertEqual("oauthAccount" in cj, creds)
+        data = {**ACCOUNT, "primaryApiKey": "sk-x", "customApiKeyResponses": {}}
+        self.assertFalse({"primaryApiKey", "customApiKeyResponses"} & set(export.transform_claude_json(data, "shared", True, [], [])))
 
     def test_export_with_credentials_verifies_and_the_manifest_is_complete(self) -> None:
         kit = self.kit()

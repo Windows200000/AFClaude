@@ -278,7 +278,8 @@ def _live_facts(db: str, read_only: bool = False) -> dict[str, Any]:
     try:
         return {"install_id": store.get_meta(conn, "install_id"), "install_epoch": actions.install_epoch(conn),
                 "schema_version": store.get_meta(conn, "schema_version"), "row_counts": backup.row_counts(conn),
-                "move_restores": _move_restores(conn)}
+                "move_restores": _move_restores(conn),
+                "host": {k: actions.get_setting(conn, k) for k in ("working_root", "claude_config_mode")}}
     finally:
         conn.close()
 
@@ -393,7 +394,7 @@ def prepare(db: str, at: datetime, work: str, read_only: bool = False, across_mo
     again = repending(db, restored)
     facts = {"at": wal_archive._iso(at), "archive": os.path.basename(archive), "pending_again": again, "archive_window":
              [wal_archive._iso(lo), wal_archive._iso(hi)], "install_id": iid, "schema_version": int(raw),
-             "live_epoch": live["install_epoch"], "row_counts_live_vs_restored": _diff(live["row_counts"], counts),
+             "live_epoch": live["install_epoch"], "live_host": live["host"], "row_counts_live_vs_restored": _diff(live["row_counts"], counts),
              "crosses_move": picked.crosses_move, "moved_at": wal_archive._iso(picked.moved)}
     if at != requested:     # the fenced gap of a move: no write happened, the state is the moved lineage's newest
         facts["requested_at"] = wal_archive._iso(requested)
@@ -602,7 +603,8 @@ def _restored(db: str, facts: dict[str, Any], actor: str) -> dict[str, Any]:
         source = {"install_id": facts["install_id"], "install_epoch": facts["live_epoch"],
                   "created_at": facts["at"], "app_version": actions._code_version(),
                   "schema_version": facts["schema_version"], "bundle_sha256": backup._sha256(db), "kind": "rollback"}
-        res: dict[str, Any] = actions.perform(conn, "install.restored", {"source": source}, actor=actor, via="cli")
+        res: dict[str, Any] = actions.perform(conn, "install.restored", {"source": source, "live_host": None if facts.get("crosses_move") else facts.get("live_host")},
+                                              actor=actor, via="cli")
         settle_runner(conn, f"ended by a rollback to {facts['at']}: its process belongs to the install before it", actor)
         return res
     finally:

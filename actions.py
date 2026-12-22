@@ -87,6 +87,7 @@ import failstop  # noqa: E402  (stdlib only at import: the owner alert + pause f
 import workroot  # noqa: E402  (pure: the working-root rules and the launch plan, phase 5d X1)
 import plans  # noqa: E402  (pure: the per-plan defaults, phase 5d X3)
 import setupstate  # noqa: E402  (pure: the setup steps and the record meta.setup_state, phase 5d X3)
+import pathmap  # noqa: E402  (pure: the restore's old-to-new path map, phase 5d X5)
 
 # `proposal` (A4): a write applied from an approved proposal; only proposal.review sets it, no caller passes it.
 VIAS = ("cli", "mcp", "dashboard", "runner", "proposal")
@@ -2187,6 +2188,119 @@ def install_working_root(conn: sqlite3.Connection, ctx: Ctx, root: Any, origin: 
     return Result(after, root, before, after, changed=before != after)
 
 
+PATH_MAP_AFCLAUDE_KINDS = ("task-manager", "review", "request", "own")     # driven_sessions kinds that are AFClaude's own (export.AFCLAUDE_KINDS)
+PATH_MAP_LIST_MAX = 200
+RESTORE_RECORD_META = "restore_record"
+
+
+def restore_record(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """meta.restore_record (phase 5d X5): what the path-map restore of this install mapped, kept and could not map; None for an
+    install that was not restored with a Claude part. A value that is not a JSON object is a ValueError (D-235)."""
+    raw = store.get_meta(conn, RESTORE_RECORD_META)
+    if raw is None:
+        return None
+    try:
+        rec = json.loads(raw)
+    except ValueError:
+        rec = None
+    if not isinstance(rec, dict):
+        raise ValueError(f"meta.{RESTORE_RECORD_META} is not the record install.path_map writes")
+    return rec
+
+
+@action("install.path_map", "install", owner_only=True)
+def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any, new_root: Any, new_config_dir: Any,
+                     claude: Any = None, same_host: Any = True) -> Result:
+    """The DB side of a restore into a new working root (phase 5d X5, docs/phase5d_plan.md §3.5; D-187, D-165): `map`
+    (pathmap.PathMap.to_json) is applied to projects.path, driven_sessions.cwd, the prompt variables' values and the settings'
+    values; the config dir of AFClaude's own session kinds becomes `new_config_dir` (a `stall` row, the owner's, keeps its own);
+    working_root = `new_root` (origin `restore`, claude_config_mode `separate`); meta.restore_record keeps the report: every
+    mapped table, every path-like value no pair covers and every one kept on purpose, never silently (D-235), plus `claude`
+    (restore_claude.py's part: the renamed project dirs, rewritten files with both checksums, spec-owned members not written,
+    the carried differences). The new root must pass the working root's own checks and, when the bundle's old install is on this
+    host (`same_host`, D-400: the caller checked host.json), may not be, hold or lie inside `old_root`. Rows of `sessions`
+    (the transcript index), `scheduled_jobs.cmd` and `standing_rules.match` that name an old path are listed in `kept` (derived or
+    the owner's own); `scheduled_jobs.cwd` is mapped.
+    -> {mapped, unmapped, kept, working_root}."""
+    for k, v in (("old_root", old_root), ("new_root", new_root), ("new_config_dir", new_config_dir)):
+        if not isinstance(v, str) or not v.startswith("/"):
+            raise ValueError(f"{k} must be an absolute path")
+    pm = pathmap.PathMap.from_json(map)
+    if not isinstance(same_host, bool):
+        raise ValueError("same_host must be true or false")
+    why = pathmap.new_root_refusal(old_root, new_root, same_host)
+    if why:
+        raise ValueError(why)
+    if new_config_dir != workroot.afclaude_config_dir(new_root):
+        raise ValueError(f"the config dir must be {workroot.afclaude_config_dir(new_root)} (derived from the working root)")
+    _working_root(new_root)
+    if claude is not None and not isinstance(claude, dict):
+        raise ValueError("claude must be an object")
+    before = {k: get_setting(conn, k) for k in ("working_root", "working_root_origin", "claude_config_mode")}
+    unmapped: list[str] = []
+    kept: list[str] = []
+    mapped: dict[str, Any] = {"projects": 0, "driven_sessions": 0, "prompt_vars": 0, "settings": []}
+    for r in conn.execute("SELECT id, name, path FROM projects WHERE path IS NOT NULL").fetchall():
+        new = pm.walk(r["path"], f"projects.path of {r['name']}", unmapped)
+        if new != r["path"]:
+            conn.execute("UPDATE projects SET path=? WHERE id=?", (new, r["id"]))
+            mapped["projects"] += 1
+    for r in conn.execute("SELECT session_id, kind, cwd, config_dir FROM driven_sessions").fetchall():
+        sid = str(r["session_id"])[:8]
+        if r["kind"] not in PATH_MAP_AFCLAUDE_KINDS:
+            if r["cwd"] or r["config_dir"] not in (None, workroot.DEFAULT_DIR):
+                kept.append(f"driven_sessions {sid} ({r['kind']}): not AFClaude's own session, cwd and config dir stay")
+            continue
+        cwd = pm.walk(r["cwd"], f"driven_sessions.cwd of {sid}", unmapped) if r["cwd"] else r["cwd"]
+        if (cwd, r["config_dir"]) != (r["cwd"], new_config_dir):
+            conn.execute("UPDATE driven_sessions SET cwd=?, config_dir=? WHERE session_id=?", (cwd, new_config_dir, r["session_id"]))
+            mapped["driven_sessions"] += 1
+    for r in conn.execute("SELECT project_id, name, value FROM prompt_vars WHERE value IS NOT NULL").fetchall():
+        new = pm.walk(r["value"], f"prompt_vars {r['name']} of project {r['project_id']}", unmapped)
+        if new != r["value"]:
+            conn.execute("UPDATE prompt_vars SET value=? WHERE project_id=? AND name=?", (new, r["project_id"], r["name"]))
+            mapped["prompt_vars"] += 1
+    for r in conn.execute("SELECT id, cwd FROM scheduled_jobs WHERE cwd IS NOT NULL").fetchall():
+        new = pm.walk(r["cwd"], f"scheduled_jobs.cwd of job {r['id']}", unmapped)
+        if new != r["cwd"]:
+            conn.execute("UPDATE scheduled_jobs SET cwd=? WHERE id=?", (new, r["id"]))
+            mapped["scheduled_jobs"] = mapped.get("scheduled_jobs", 0) + 1
+    olds = pm.olds()
+    for table, cols, why_kept in (("sessions", ("path", "project_dir", "cwd"), "the transcript index: rebuilt by the scan of the new config dir"),
+                                  ("scheduled_jobs", ("cmd",), "a pending job's command line is not rewritten: look at it"),
+                                  ("standing_rules", ("match",), "the owner's own rule: kept as it is")):
+        for col in cols:
+            n = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE " + " OR ".join([f"instr({col}, ?) > 0"] * len(olds)),
+                             tuple(olds)).fetchone()[0] if olds else 0
+            if n:
+                kept.append(f"{table}.{col}: {n} row(s) name an old path; {why_kept}")
+    own = ("working_root", "working_root_origin", "claude_config_mode")
+    for r in conn.execute("SELECT key, value FROM settings").fetchall():
+        if r["key"] in own:
+            continue
+        try:
+            value = json.loads(r["value"])
+        except ValueError:
+            raise ValueError(f"setting {r['key']} is not JSON: not mapped") from None
+        new = pm.walk(value, f"setting {r['key']}", unmapped)
+        if new != value:
+            conn.execute("UPDATE settings SET value=?, updated_at=?, updated_by=? WHERE key=?",
+                         (json.dumps(new, ensure_ascii=False), store.now_iso(), ctx.actor, r["key"]))
+            mapped["settings"].append(r["key"])
+    after = {"working_root": new_root, "working_root_origin": workroot.ORIGIN_RESTORE,
+             "claude_config_mode": workroot.MODE_SEPARATE}
+    for k, v in after.items():
+        if before[k] != v:
+            store.put_setting(conn, k, v, ctx.actor)
+    record = {"old_root": old_root, "new_root": new_root, "new_config_dir": new_config_dir, "map": pm.to_json(),
+              "mapped": mapped, "unmapped": unmapped[:PATH_MAP_LIST_MAX], "unmapped_count": len(unmapped),
+              "kept": kept[:PATH_MAP_LIST_MAX], "kept_count": len(kept), "claude": claude or {},
+              "recorded_at": store.now_iso()}
+    store.set_meta(conn, RESTORE_RECORD_META, json.dumps(record, sort_keys=True))
+    return Result({"mapped": mapped, "unmapped": unmapped, "kept": kept, "working_root": new_root}, "path_map",
+                  before, dict(after, mapped=mapped, unmapped=len(unmapped), kept=len(kept)))
+
+
 @action("masterkey.check", "install")
 def masterkey_check(conn: sqlite3.Connection, ctx: Ctx, value: str, key_id: str) -> Result:
     """Write meta.master_key_check on the first use of a master key (masterkey.py, phase 5b K3; the
@@ -2218,14 +2332,21 @@ def writers_set(conn: sqlite3.Connection, ctx: Ctx, value: Any) -> Result:
 
 
 @action("install.restored", "install", owner_only=True)
-def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any) -> Result:
+def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any, live_host: Any = None) -> Result:
     """Mark this (just restored) database as a restore of `source` (backup.py restore, design
     §11.3): install_epoch + 1, meta.restored_from / restored_at, and, when restore_starts_paused
     is on (D-173, read from this database), or the source is a rollback or a move (always), automation paused with the
     reason "restored from a backup of <time>: check and resume" (a pause the backup already carried is kept; a move
     bundle's own pause, set by the move, is not: "moved from another server (bundle of <time>): check the host setup,
     then resume").
-    -> {install_id, install_epoch, restored_from, paused, reason}."""
+    A rollback that does not cross a move (rollback.py passes `live_host` only then) keeps a finished or half-done setup (phase 5d X5, the X3 review note): the epoch bump alone would make
+    meta.setup_state count as none and the owner would answer root, mode, plan and sign-in again, for a database that
+    is the same install's on the same host with the same folders. `live_host` (rollback.py: the live database's
+    working_root and claude_config_mode) must equal the restored database's own values, and the record must be valid for
+    the restored database's epoch; then it is stamped with the new epoch (a rollback across a move, or any other change of
+    root or mode, drops it: the setup runs again). A restore or a move never keeps it: its host side is new (validation
+    X6 comes on top of the setup, it does not replace it).
+    -> {install_id, install_epoch, restored_from, paused, reason, setup_kept}."""
     src = _restore_source(source)
     iid = store.get_meta(conn, "install_id")
     if iid != src["install_id"]:
@@ -2247,9 +2368,21 @@ def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any) -> Result:
             why = f"{why}; paused at backup time: {reason}"
         reason = automation_set(conn, ctx, True, why[:REASON_MAX]).result["reason"]
         paused = True
-    out = {"install_id": iid, "install_epoch": epoch, "restored_from": src, "paused": paused, "reason": reason}
+    setup_kept = False
+    if src["kind"] == "rollback" and isinstance(live_host, dict):
+        try:
+            rec = setupstate.parse(store.get_meta(conn, setupstate.META_KEY), iid, old_epoch)    # valid for the restored epoch, else empty
+        except setupstate.SetupStateError as e:      # a rollback must not fail after the swap over a record the epoch bump drops anyway
+            logging.getLogger(__name__).warning("rollback: meta.setup_state is damaged (%s): not kept, the setup runs again", e)
+            rec = setupstate.empty(iid, old_epoch)
+        same = live_host == {k: get_setting(conn, k) for k in ("working_root", "claude_config_mode")}
+        if rec["steps"] and same:
+            store.set_meta(conn, setupstate.META_KEY, json.dumps(dict(rec, install_epoch=epoch)))
+            setup_kept = True
+    out = {"install_id": iid, "install_epoch": epoch, "restored_from": src, "paused": paused, "reason": reason,
+           "setup_kept": setup_kept}
     return Result(out, iid, {"install_epoch": old_epoch, "restored_from": old_from},
-                  {"install_epoch": epoch, "restored_from": src, "paused": paused})
+                  {"install_epoch": epoch, "restored_from": src, "paused": paused, "setup_kept": setup_kept})
 
 
 MOVED_META = ("moved_at", "moved_bundle", "moved_bundle_sha256", "moved_undo_history")
