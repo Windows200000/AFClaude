@@ -72,6 +72,7 @@ import models  # noqa: E402  (model ids and their versions)
 import owner_words  # noqa: E402  (the prefix list and the owner-prompt rule)
 import store  # noqa: E402
 import txsource  # noqa: E402  (AFCLAUDE_READERS=bridge: the transcripts through the host kit)
+import worker_carry  # noqa: E402  (D-340: a carried worker's copy is not counted again)
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -85,7 +86,7 @@ SEND_MARGIN = timedelta(minutes=3)  # the save prompt must go out at least this 
 RUN_END_SLACK = timedelta(seconds=5)
 CLEAR_MARK = "<command-name>/clear</command-name>"   # the first user entry of a transcript after /clear
 SAVE_READS = 3                      # the save turn reads the whole context about this often (02.11.: ~3 of ~228k)
-MID_RUN_GAP = timedelta(minutes=60)          # D-307 (c): no mid-run compaction this soon after the last one
+MID_RUN_GAP = timedelta(minutes=20)          # D-418: no mid-run clear this soon after the last /clear
 MID_RUN_OWNER_QUIET = timedelta(minutes=10)  # ... nor this soon after the owner's last message
 MID_RUN_UNCHECKED = "no mid-run compaction checked"   # decide()'s default: a run holds it
 INBOX_PREFIX = owner_words.INBOX_PREFIX      # the owner's dashboard message delivered into the session
@@ -346,6 +347,8 @@ class Scan:
     requests: list[Request] = field(default_factory=list)
     prompts: list[Prompt] = field(default_factory=list)
     compactions: list[datetime] = field(default_factory=list)   # resets: compact_boundary and /clear times
+    clears: list[datetime] = field(default_factory=list)        # ... of them the /clear ones
+    autos: list[tuple[datetime, int]] = field(default_factory=list)   # ... Claude Code's own: (time, tokens before)
 
 
 def request_of(e: Mapping[str, Any]) -> Optional[tuple[str, Request]]:
@@ -384,6 +387,7 @@ def scan(path: str) -> Scan:
     for e in _iter_entries(path):
         if e.get("isSidechain"):
             continue
+        e = owner_words.queued_prompt(e) or e       # typed while a turn was running
         t = e.get("type")
         if t == "assistant":
             got = request_of(e)
@@ -398,15 +402,21 @@ def scan(path: str) -> Scan:
             raw = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
             if ts is not None and isinstance(raw, str) and raw.lstrip().startswith(CLEAR_MARK):
                 out.compactions.append(ts)
+                out.clears.append(ts)
             if text is not None and ts is not None and not text.startswith("[Request interrupted"):
                 out.prompts.append(Prompt(ts, prompt_kind(e, text)))
         elif t == "system" and e.get("subtype") == "compact_boundary":
             ts = _ts(e.get("timestamp"))
             if ts:
                 out.compactions.append(ts)
+                meta = e.get("compactMetadata")
+                if isinstance(meta, dict) and meta.get("trigger") == "auto":
+                    out.autos.append((ts, _int(meta.get("preTokens"))))
     out.requests = sorted(reqs.values(), key=lambda r: r.ts)
     out.prompts.sort(key=lambda p: p.ts)
     out.compactions.sort()
+    out.clears.sort()
+    out.autos.sort()
     return out
 
 
@@ -510,17 +520,17 @@ def decide(now: datetime, state: Mapping[str, Any], *, run_using: bool, run_ende
 
 
 def mid_run_hold(s: Scan, now: datetime, threshold: int) -> Optional[str]:
-    """D-307: why the session may not be compacted mid-run now, else None. The loop guards: not
-    within MID_RUN_GAP of its last reset (the transcript's compact_boundary, or the /clear entry a
-    cleared session's new transcript starts with, D-328: scan counts both), and only once
-    the context has grown past the threshold anew (a request after that compaction was below it;
-    a compaction that left it above would otherwise repeat); and not while the owner chats (their
-    typed or dashboard message within MID_RUN_OWNER_QUIET: the owner holds the conversation)."""
+    """D-307: why the session may not be cleared mid-run now, else None. The loop guards: not within
+    MID_RUN_GAP of the /clear its transcript starts with (D-328, D-418: a compaction by Claude Code
+    itself doesn't count, the next one would only come before our clear again), and only once the
+    context has grown past the threshold anew since its last reset of any kind (a request after it
+    was below; a reset that left it above would otherwise repeat); and not while the owner chats
+    (their typed or dashboard message within MID_RUN_OWNER_QUIET: the owner holds the conversation)."""
+    if s.clears and now - s.clears[-1] < MID_RUN_GAP:
+        return (f"cleared at {s.clears[-1].astimezone(BERLIN):%H:%M}, not again before "
+                f"{(s.clears[-1] + MID_RUN_GAP).astimezone(BERLIN):%H:%M}")
     if s.compactions:
         last = s.compactions[-1]
-        if now - last < MID_RUN_GAP:
-            return (f"compacted at {last.astimezone(BERLIN):%H:%M}, not again before "
-                    f"{(last + MID_RUN_GAP).astimezone(BERLIN):%H:%M}")
         if not any(r.ts > last and r.context < threshold for r in s.requests):
             return (f"the context has not been below the threshold since the compaction at "
                     f"{last.astimezone(BERLIN):%H:%M}")
@@ -668,6 +678,8 @@ def all_requests(projects_dir: str, since: datetime) -> list[Request]:
         reqs: dict[str, Request] = {}
         try:
             for e in _iter_entries(path):
+                if worker_carry.carried_line(path, e):     # a carried worker's copy: counted where written
+                    continue
                 got = request_of(e)
                 if got and got[1].ts >= since:
                     key, r = got

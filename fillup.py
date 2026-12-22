@@ -56,6 +56,8 @@ import statistics
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+import chat_run
+
 UTC = timezone.utc
 DEFAULT_RATE = 60.0                     # session-%/h without run data
 RECENT_RUNS = 10                        # the rate is the median over this many recent runs with a rate
@@ -138,11 +140,13 @@ def run_budget(rec: Mapping[str, Any]) -> Optional[float]:
 
 def window_run(handled: Mapping[str, Any], reset: datetime,
                length: timedelta = SESSION_LENGTH) -> Optional[tuple[str, dict[str, Any]]]:
-    """The latest real fire (not a fill-up) inside the session window that resets at `reset`."""
+    """The latest real fire (not a fill-up, nor a run started in chat: docs/chat_run_plan.md step 3) inside
+    the session window that resets at `reset`."""
     best: Optional[tuple[str, dict[str, Any]]] = None
     best_at: Optional[datetime] = None
     for k, rec in handled.items():
-        if not isinstance(rec, dict) or k.startswith(KEY_PREFIX) or rec.get("result") not in RUN_RESULTS:
+        if (not isinstance(rec, dict) or k.startswith(KEY_PREFIX) or rec.get("result") not in RUN_RESULTS
+                or chat_run.is_chat(rec)):
             continue
         at = _ts(rec.get("at"))
         if at is None or not reset - length - FIRE_SLACK <= at < reset:

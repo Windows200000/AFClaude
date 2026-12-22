@@ -43,6 +43,12 @@ def pasted(text, pid="ab12"):
     return f'\n\n<pasted_content id="{pid}">\n{text}\n</pasted_content id="{pid}">\n'
 
 
+def queued(text, *, kind="human", uuid="u1", ts=AT, side=False):
+    """What Claude Code stores for a message typed while a turn is running: an attachment, no user entry."""
+    return {"type": "attachment", "uuid": uuid, "timestamp": ts, "isSidechain": side,
+            "attachment": {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": kind}, "prompt": text}}
+
+
 def typed_entry(text, **kw):
     e = entry(pasted(text), **kw)
     e.update({"promptSource": "typed", "turnOrigin": "human", "userType": "external", "entrypoint": "cli"})
@@ -127,6 +133,16 @@ class Lookup(Env):
         self.assertEqual(ev.at, datetime(2026, 10, 23, 14, 19, tzinfo=timezone.utc))   # the message's time
         self.assertEqual(ev.label, f"chat {SID} 23.10. 16:19")
         self.assertEqual(self.find("Recording questions", ref=f"chat:{SID}:abc").ref, ev.ref)
+
+    def test_a_message_typed_during_a_turn_matches(self):
+        words = "the exact words that are quoted"
+        self.transcript(queued(words, uuid="a", kind="task-notification"), queued(words, uuid="b", kind="peer"),
+                        queued(words, uuid="c", side=True), queued("[keep-alive] " + words, uuid="d"),
+                        queued("[AFClaude inbox #3] The owner wrote this: " + words, uuid="e"))
+        with self.assertRaisesRegex(owner_words.OwnerWordsError, "none of the owner's messages"):
+            self.find(words)
+        self.transcript(queued(words, uuid="z"))
+        self.assertEqual(self.find(words).ref, f"chat:{SID}:z")
 
     def test_what_is_not_an_owner_prompt_is_refused(self):
         words = "the exact words that are quoted"

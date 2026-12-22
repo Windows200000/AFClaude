@@ -51,6 +51,7 @@ import keepalive as ka  # noqa: E402  (usage cache, PROJECTS_DIR, berlin/parse_t
 import telemetry  # noqa: E402  (phase 2c: --record also writes the DB table usage_reports)
 import identity  # noqa: E402  (the actor of its records: who runs it)
 import txsource  # noqa: E402  (AFCLAUDE_READERS=bridge: the transcripts through the host kit)
+import worker_carry  # noqa: E402  (D-340: a carried worker's copy is not counted again)
 
 UTC = timezone.utc
 BERLIN = ka.BERLIN
@@ -167,6 +168,8 @@ def scan(paths, since=None):
                             e = json.loads(raw)
                         except (json.JSONDecodeError, UnicodeDecodeError):
                             continue
+                        if worker_carry.carried_line(path, e):
+                            continue
                         ts = parse_ts(e.get("timestamp"))
                         if ts and (since is None or ts > since):
                             if first_ts is None or ts < first_ts:
@@ -177,6 +180,8 @@ def scan(paths, since=None):
                 try:
                     e = json.loads(raw)
                 except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if worker_carry.carried_line(path, e):     # a carried worker's copy: counted where written
                     continue
                 ts = parse_ts(e.get("timestamp"))
                 if since is not None and ts is not None and ts <= since:

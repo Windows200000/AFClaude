@@ -678,7 +678,7 @@ class CompactMidRun(Env):
         self.make_old()
         d2, rec2 = self.compact()
         self.assertFalse(d2.due)
-        self.assertIn("no mid-run compaction: compacted at", d2.reason)
+        self.assertIn("no mid-run compaction: cleared at", d2.reason)
         self.assertEqual((self.sent, rec2), ([], None))
 
     def test_a_fill_up_run_keeps_its_rule(self):
@@ -726,6 +726,335 @@ class CompactMidRun(Env):
             ka.verify_reply = old
         self.assertEqual((st["handled"]["k"]["prompt"], st["handled"]["k"]["run_end"]),
                          ("last_mile", self.run_end.isoformat()))
+
+
+class RunStartedInChat(Env):
+    """D-417: a run the owner ordered in chat (22.12.: four compactions by Claude Code itself, because the
+    hand-off + /clear was held with "a subagent is working"). The watch pass writes its record
+    (note_chat_run, chat_run.py); from then on it is a run: cleared mid-run at the threshold, with every
+    guard of a fired one, and a text that says it has no budget."""
+    def setUp(self):
+        super().setUp()
+        self.usage["session"]["resets_at"] = self.reset = (self.now + timedelta(hours=2)).replace(microsecond=0)
+
+        def no_budget(*a, **k):
+            raise AssertionError("a run started in chat has no budget to evaluate")
+        ka.budget_eval = no_budget
+        self.asked = self.ago(100)
+        self.chat()
+
+    def ago(self, minutes):
+        return self.now - timedelta(minutes=minutes)
+
+    def launch(self, minutes, tid):
+        return entry("user", self.ago(minutes), toolUseResult={"status": "async_launched", "agentId": tid},
+                     message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "u" + tid,
+                                                           "content": "started"}]})
+
+    def report(self, minutes, tid):
+        return entry("user", self.ago(minutes), origin={"kind": "task-notification"}, message={
+            "role": "user", "content": f"<task-notification>\n<task-id>{tid}</task-id></task-notification>"})
+
+    def auto(self, minutes, tokens=168_000):
+        return entry("system", self.ago(minutes), subtype="compact_boundary",
+                     compactMetadata={"trigger": "auto", "preTokens": tokens})
+
+    def chat(self, ctx=155_000, extra=(), text="owner: build the next step"):
+        """The owner ordered work 100 min ago; one worker after another reports and the next is started;
+        the last turn ended 2 min ago with a context of ctx, its worker is writing now."""
+        self.write(sorted([owner(self.asked, text), assistant(self.ago(99), ctx=60_000), self.launch(98, "a1"),
+                           self.report(60, "a1"), assistant(self.ago(59), ctx=110_000), self.launch(58, "a2"),
+                           self.report(4, "a2"), self.launch(3, "a3"),
+                           assistant(self.ago(2), ctx=ctx, write=4000)] + list(extra), key=lambda e: e["timestamp"]))
+        self.make_old()
+        sub = os.path.join(self.path[:-len(".jsonl")], "subagents")
+        os.makedirs(sub, exist_ok=True)
+        open(os.path.join(sub, "agent-a3.jsonl"), "w").close()
+
+    def watch(self, now=None):
+        """The watch pass -> the records of runs started in chat, by key."""
+        ka.watch_pass(self.live, now or datetime.now(UTC), ka.load_state())
+        return {k: v for k, v in ka.load_state().get("handled", {}).items() if v.get("kind") == "chat"}
+
+    def test_the_run_of_22_12_is_cleared_mid_run(self):
+        d, rec = self.compact()                                          # before: an idle chat with a subagent
+        self.assertFalse(d.due)
+        self.assertIn("a subagent is working", d.reason)
+        self.assertIsNone(ka.run_active(SID, datetime.now(UTC)))
+        (key, r), = self.watch().items()
+        self.assertEqual(key, f"chat-run-{self.asked.isoformat()}-{SID[:8]}")
+        self.assertEqual((r["at"], r["result"], r["prompt"], r["session"], r["run_end"], r["reason"]),
+                         (self.asked.isoformat(), "continued-in-place", "chat", SID, self.reset.isoformat(),
+                          "started in chat by the owner"))
+        self.assertEqual(ka.run_active(SID, datetime.now(UTC)), self.asked)
+        self.assertIn(f"{SID[:8]} is in a run since", self.progress())
+        d, rec = self.compact()
+        self.assertEqual((d.due, d.trigger), (True, "mid-run"), d.reason)
+        self.assertEqual(rec["status"], "compacted", rec.get("error"))
+        after = self.sent[-1][1]
+        self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_chat_run")
+        for part in ("What is open of this run goes on (D-307/D-328, D-417)", "Go on only with work the owner ordered",
+                     "If nothing is open, or everything waits for the owner's answer, start nothing", "passed 150k tokens",
+                     "not started by the keep-alive (started in chat by the owner)",
+                     f"it counts since {ka._hm(self.asked)} and has no budget of its own",
+                     f"which ends at {ka._hm(self.reset)}", "workers and timers it lists", "--run-stopped"):
+            self.assertIn(part, after)
+        self.assertNotIn("budget for this run", after)
+        self.assertNotIn("READY", after)
+        # the run goes on under the new id, and the same record is its run
+        self.assertEqual(ka.run_active(NEW, datetime.now(UTC)), self.asked)
+        self.assertEqual(list(self.watch()), [key])
+        self.assertFalse(self.paused()["paused"])
+        self.assertEqual(self.alerts, [])
+
+    def test_no_fire_is_counted_and_nothing_is_typed(self):
+        ka.save_state({"handled": {}, "fires": {"2026-12-22": 1}})
+        self.assertEqual(len(self.watch()), 1)
+        self.assertEqual((ka.load_state()["fires"], self.sent), ({"2026-12-22": 1}, []))
+
+    def test_a_second_look_or_a_restart_writes_nothing_new(self):
+        first = self.watch()
+        self.assertEqual(self.watch(datetime.now(UTC) + timedelta(minutes=1)), first)
+        self.assertEqual(self.progress().count("is in a run since"), 1)
+
+    def test_a_chat_without_a_run_is_left_alone(self):
+        for case in ([owner(self.ago(9)), self.launch(8, "a1"), self.report(3, "a1"), assistant(self.ago(2), ctx=160_000)],
+                     [owner(self.ago(9)), assistant(self.ago(2), ctx=160_000)]):
+            self.write(case)
+            self.assertEqual(self.watch(), {})
+
+    def test_the_guards_of_a_fired_run_hold_it_too(self):
+        self.watch()
+        for extra, why in (([owner(self.ago(3.5), "owner: how far is it?")], "the owner wrote"),
+                           ([owner(self.ago(3.5), "[AFClaude inbox #3] The owner wrote this")], "the owner wrote")):
+            self.chat(extra=extra)
+            d, rec = self.compact()
+            self.assertIn(why, d.reason)
+        self.chat(ctx=140_000)
+        self.assertIn("below the threshold 150k", self.compact()[0].reason)
+        self.chat()
+        for name, value in (("typing", "the owner is typing"), ("soon", "a start is due")):
+            setattr(self, name, value)
+            self.assertIn(value, self.compact()[0].reason)
+            setattr(self, name, None)
+        self.assertEqual(self.sent, [])
+
+    def test_only_our_own_clear_starts_the_gap(self):
+        """D-418: a compaction by Claude Code 12 min ago doesn't hold ours; a /clear 12 min ago does. Either
+        way the context must have been below the threshold since."""
+        below = assistant(self.ago(11), ctx=40_000)
+        clear = entry("user", self.ago(12), message={"role": "user", "content": CLEAR})
+        self.watch()
+        self.chat(extra=[clear, below])
+        self.assertIn("no mid-run compaction: cleared at", self.compact()[0].reason)
+        self.chat(extra=[self.auto(12)])
+        self.assertIn("has not been below the threshold since the compaction", self.compact()[0].reason)
+        self.chat(extra=[dict(clear, timestamp=self.auto(21)["timestamp"]), dict(below, timestamp=self.auto(20)["timestamp"])])
+        self.assertIsNone(ct.mid_run_hold(ct.scan(self.path), self.now, 150_000))
+        self.chat(extra=[self.auto(12), below])
+        d, rec = self.compact()
+        self.assertEqual((d.due, rec["status"]), (True, "compacted"), d.reason)
+
+    def test_a_compaction_by_claude_code_gets_one_progress_line(self):
+        self.compact()                                                   # held: "a subagent is working"
+        self.chat(ctx=90_000, extra=[self.auto(12), assistant(self.ago(11), ctx=40_000)])
+        for _ in range(3):
+            self.compact()
+        line = f"Claude Code compacted the session itself at {ka.berlin(self.ago(12))} (168k tokens)"
+        self.assertEqual(self.progress().count(line), 1)
+        self.assertIn(f"last check: compaction of {SID[:8]}: context 155k, threshold 150k: a subagent is working",
+                      self.progress())
+        conn = store.connect()
+        try:
+            rows = [r for r in store.run_log(conn, "compaction", 100) if r["decision"] == "AUTO"]
+        finally:
+            conn.close()
+        self.assertEqual(len([r for r in rows if self.ago(12).isoformat() in r["reason"]]), 1)
+        self.assertEqual((self.alerts, self.paused()["paused"]), ([], False))
+
+    def test_late_reports_after_the_clean_stop_start_nothing(self):
+        """Brief (b): the run ended with --run-stopped; a late report's turn launches one more worker."""
+        self.watch()
+        ka.mark_run_stopped(SID, self.ago(5))
+        self.assertIsNone(ka.run_active(SID, datetime.now(UTC)))
+        self.assertEqual(len(self.watch()), 1)                           # the stopped run's own record only
+        self.assertIsNone(ka.run_active(SID, datetime.now(UTC)))
+
+    def test_nothing_is_written_while_or_after_the_hand_off_runs(self):
+        """Brief (b): the save prompt's turn, the /clear and the READY turn of a run-end clear."""
+        for status, extra in (("running", {}), ("compacted", {"done_at": self.ago(3.5).isoformat()})):
+            ka.save_state({"handled": {}, "fires": {}, "compactions": {"k": dict(
+                {"at": self.ago(5).isoformat(), "status": status, "trigger": "run-end", "session": SID,
+                 "steps": {"save": {"sent_at": self.ago(5).isoformat()}}}, **extra)}})
+            self.assertEqual(self.watch(), {})
+        # a mid-run flow past the run's cap: not while it runs
+        ka.save_state({"handled": {}, "fires": {}, "compactions": {"k": {
+            "at": self.ago(5).isoformat(), "status": "running", "trigger": "mid-run", "session": SID}}})
+        self.assertEqual(self.watch(), {})
+
+    def test_after_a_limit_or_the_cap_the_work_that_goes_on_is_a_new_run(self):
+        fired = {"window-start-x": {"at": self.ago(200).isoformat(), "result": "continued-in-place", "session": SID,
+                                    "prompt": "continue", "reason": "GO"}}
+        for state in ({"handled": fired, "limit_hits": {"u": self.ago(70).isoformat()}},
+                      {"handled": {"window-start-x": dict(fired["window-start-x"], at=self.ago(370).isoformat())}}):
+            testenv.clear_settings()
+            ka.save_state(dict(state, fires={}))
+            self.assertEqual([(r["at"], r["reason"]) for r in self.watch().values()],
+                             [(self.ago(60).isoformat(), "went on by itself after the last run's end")])
+
+    def test_a_start_at_the_same_moment_wins(self):
+        """The state is read again right before the write: a start stored meanwhile leaves no record."""
+        import run_metrics
+        real = run_metrics.main_work
+
+        def racing(*a):
+            ka.save_state({"handled": {"window-start-x": {
+                "at": self.ago(1).isoformat(), "result": "continued-in-place", "session": SID}}, "fires": {}})
+            return real(*a)
+        with mock.patch.object(run_metrics, "main_work", racing):
+            self.assertEqual(self.watch(), {})
+        self.assertEqual(ka.run_active(SID, datetime.now(UTC)), self.ago(1))
+
+    def test_a_failed_write_is_no_run(self):
+        """§7.8: the DB failure is alerted by save_state; the next pass writes the record."""
+        with mock.patch.object(ka, "save_state", lambda st, path=None: False):
+            self.assertEqual(self.watch(), {})
+        self.assertNotIn("is in a run since", self.progress())
+        self.assertEqual(len(self.watch()), 1)
+
+    def test_no_clear_right_after_a_message_typed_during_a_turn(self):
+        """The owner wrote 2.5 min ago, while the turn that ended 2 min ago was running (D-307: 10 min of quiet)."""
+        self.watch()
+        self.chat(extra=[{"type": "attachment", "timestamp": self.ago(2.5).isoformat(), "attachment": {
+            "type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"},
+            "prompt": [{"type": "text", "text": "wait, why did you do that?"}]}}])
+        d, _ = self.compact()
+        self.assertFalse(d.due)
+        self.assertRegex(d.reason, r"the owner wrote \d min ago")
+
+    def test_a_subagent_file_that_vanishes_does_not_stop_the_pass(self):
+        """Claude Code cleans it up between the look for it and its time."""
+        gone, real = os.path.join(self.path[:-len(".jsonl")], "subagents", "agent-gone.jsonl"), ka.file_mtime
+        open(gone, "w").close()
+
+        def mtime(f):
+            if f == gone:
+                raise FileNotFoundError(f)
+            return real(f)
+        with mock.patch.object(ka, "file_mtime", side_effect=mtime):
+            self.assertEqual(len(self.watch()), 1)
+            self.assertEqual(ka.run_active(SID, datetime.now(UTC)), self.asked)
+
+    def paused_run(self, command="until [ $(date +%d%H%M) -ge 222150 ]; do sleep 30; done; echo go on", stopped=False):
+        """The case of 22.12. 19:12: the recorded run stands at its session stop, its workers have reported, and since
+        20 min only a background command of the session's own is open."""
+        self.watch()
+        use = assistant(self.ago(21), stop="tool_use", content=[
+            {"type": "tool_use", "id": "ut1", "name": "Bash", "input": {"command": command, "run_in_background": True}}])
+        started = entry("user", self.ago(20.9), toolUseResult={"backgroundTaskId": "t1"}, message={
+            "role": "user", "content": [{"type": "tool_result", "tool_use_id": "ut1", "content": "started"}]})
+        end = [self.report(20.5, "t1")] if stopped else []
+        self.write([owner(self.asked), assistant(self.ago(99), ctx=60_000), self.launch(98, "a1"), self.report(23, "a1"),
+                    assistant(self.ago(22), ctx=155_000), use, started] + end + [assistant(self.ago(20), ctx=156_000)])
+        for f in [self.path, os.path.join(self.path[:-len(".jsonl")], "subagents", "agent-a3.jsonl")]:
+            os.utime(f, (self.ago(20).timestamp(),) * 2)
+        self.assertIsNone(ka.run_active(SID, datetime.now(UTC)))         # quiet for more than RUN_IDLE
+
+    def test_a_run_that_waits_for_its_timer_is_not_told_it_is_over(self):
+        for command in (None, "python3 -m unittest > suite.log"):        # a timer; a long test run of its own
+            with self.subTest(command=command):
+                self.tearDown()
+                self.setUp()
+                self.paused_run(*filter(None, [command]))
+                d, rec = self.compact()
+                self.assertEqual((d.due, d.trigger), (True, "mid-run"), d.reason)
+                self.assertEqual(rec["status"], "compacted", rec.get("error"))
+                after = self.sent[-1][1]
+                self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_chat_run")
+                self.assertIn("If the run was only waiting", after)
+                self.assertNotIn("No run is going on", after)
+                self.assertNotIn("READY", after)
+                # what its timer starts afterwards belongs to the run, without a new message of the owner
+                self.assertEqual(ka.run_active(NEW, datetime.now(UTC)), self.asked)
+
+    def test_a_run_that_is_over_is_told_so(self):
+        """The timer ended, or the task-manager ran --run-stopped with one still open, or nothing is open past the
+        run's 5 h: the run-end message as before."""
+        for case in ("timer ended", "stopped", "past the cap"):
+            with self.subTest(case=case):
+                self.tearDown()
+                self.setUp()
+                self.paused_run(stopped=case != "stopped")
+                if case == "stopped":
+                    ka.mark_run_stopped(SID, self.ago(20))
+                elif case == "past the cap":
+                    st = ka.load_state()
+                    (rec,) = st["handled"].values()
+                    rec["at"] = self.ago(330).isoformat()
+                    ka.save_state(st)
+                d, rec = self.compact()
+                self.assertEqual((d.due, d.trigger), (True, "run-end"), d.reason)
+                self.assertIn("No run is going on now", self.sent[-1][1])
+
+    def past_the_cap(self, *entries, writing=False):
+        """The recorded run's 5 h ended 20 min ago; `entries` happened since its order. writing: worker a3 still is."""
+        self.write([owner(self.ago(320)), assistant(self.ago(319), ctx=60_000)] +
+                   sorted(entries, key=lambda e: e["timestamp"]))
+        sub = os.path.join(self.path[:-len(".jsonl")], "subagents")
+        os.makedirs(sub, exist_ok=True)
+        open(os.path.join(sub, "agent-a3.jsonl"), "w").close()
+        for f, m in ((self.path, 2), (os.path.join(sub, "agent-a3.jsonl"), 0 if writing else 60)):
+            os.utime(f, (self.ago(m).timestamp(),) * 2)
+        ka.save_state({"handled": {"chat-run-x": {
+            "at": self.ago(320).isoformat(), "result": "continued-in-place", "kind": "chat", "prompt": "chat",
+            "session": SID, "reason": "started in chat by the owner", "run_end": self.ago(20).isoformat()}}, "fires": {}})
+        self.assertEqual(list(self.watch()), ["chat-run-x"])            # no launch since the cap: no new record yet
+
+    def test_a_run_goes_on_past_its_5_hours_while_something_is_open(self):
+        """A run with timers of its own goes on over several session windows (D-402)."""
+        old, last = assistant(self.ago(59), ctx=150_000), assistant(self.ago(2), ctx=156_000)
+        timer = entry("user", self.ago(60), toolUseResult={"backgroundTaskId": "t1"}, message={
+            "role": "user", "content": [{"type": "tool_result", "tool_use_id": "ut1", "content": "started"}]})
+        for case, entries, writing in (
+                ("its timer is open, the last worker reports", [self.launch(100, "a1"), timer, old, self.report(3, "a1"), last], False),
+                ("a worker reports, the other one works", [self.launch(100, "a1"), self.launch(60, "a3"), old,
+                                                           self.report(3, "a1"), last], True),
+                ("a worker works, no turn since", [self.launch(60, "a3"), assistant(self.ago(21), ctx=156_000)], True)):
+            with self.subTest(case=case):
+                self.tearDown()
+                self.setUp()
+                self.past_the_cap(*entries, writing=writing)
+                d, _ = self.compact()
+                self.assertEqual((d.due, d.trigger), (True, "mid-run"), d.reason)
+                self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_chat_run")
+                self.assertNotIn("No run is going on", self.sent[-1][1])
+
+    def test_a_fired_run_with_a_timer_left_ends_as_before(self):
+        """D-224: a fired run says itself that it stops; its quiet end stays an end."""
+        self.paused_run()
+        st = ka.load_state()
+        (rec,) = st["handled"].values()
+        del rec["kind"]
+        ka.save_state(st)
+        self.assertEqual(self.compact()[0].trigger, "run-end")
+
+    def test_the_bookings_leave_it_out(self):
+        """Step 1 of docs/chat_run_plan.md: no run row, no fire of the usage model or the split, no fill-up."""
+        import pacing
+        import run_metrics
+        import usage_model
+        (key, rec), = self.watch().items()
+        fired = dict(rec, at=self.ago(90).isoformat())                   # the same as a fired run's: counted
+        del fired["kind"]
+        handled = {key: rec, "window-start-x": fired}
+        path = os.path.join(self.tmp.name, "fires.json")
+        with open(path, "w") as fh:
+            json.dump({"handled": handled}, fh)
+        self.assertEqual([f["key"] for f in run_metrics.fires_from_states([{"handled": handled}])], ["window-start-x"])
+        self.assertEqual(pacing.fire_times([(path, "handled", "at")]), [self.ago(90)])
+        self.assertEqual(usage_model.fire_times([path]), [self.ago(90)])
+        self.assertEqual(fillup.window_run(handled, self.reset)[0], "window-start-x")
+        self.assertIsNone(fillup.window_run({key: rec}, self.reset))
 
 
 class SaveResend(Env):
@@ -1474,6 +1803,14 @@ class CompactWhenIdleRunner(ThroughTheRunner, CompactWhenIdle):
 
 class CompactAtRunEndRunner(ThroughTheRunner, CompactAtRunEnd):
     pass
+
+
+class RunStartedInChatRunner(ThroughTheRunner, RunStartedInChat):
+    def watch(self, now=None):
+        """The runner's `watch` job (a fresh process) instead of watch_pass alone."""
+        res = testenv.runner_pass(ka, "watch", now=now or datetime.now(UTC), session=self.live)
+        self.assertEqual(res["status"], "ok")
+        return {k: v for k, v in ka.load_state().get("handled", {}).items() if v.get("kind") == "chat"}
 
 
 class CompactionFailuresRunner(ThroughTheRunner, CompactionFailures):
