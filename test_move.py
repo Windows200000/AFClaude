@@ -32,11 +32,14 @@ from unittest import mock
 
 import actions
 import backup
+import bundle_crypt
+import export
 import failstop
 import move
 import rollback
 import runner
 import store
+import test_export as te
 import test_rollback as tr
 import wal_archive
 
@@ -54,11 +57,14 @@ class MoveBase(tr.Base):
         self.fail_mock = self.fail.start()
         self.addCleanup(self.fail.stop)
         self.addCleanup(store._FENCE_HELD.clear)
+        self.pwf = os.path.join(self.tmp, "move.pw")         # every move file is password-protected (D-381): the CLI tests' file
+        bundle_crypt.write_password_file(self.pwf, testenv.MOVE_PW.decode())
 
     def mv(self, choice="leave", **kw):
         kw.setdefault("alive", lambda name: False)
         kw.setdefault("wait", 2)
         kw.setdefault("actor", "cli")
+        kw.setdefault("password", testenv.MOVE_PW)
         return move.move(self.out, self.db, choice, **kw)
 
     def setting(self, key):
@@ -296,7 +302,7 @@ class Fence(MoveBase):
         for fn in (lambda: self.mv(), ):
             with self.assertRaisesRegex(move.MoveError, "already moved.*unfence"):
                 fn()
-        self.assertEqual(len([n for n in os.listdir(self.out) if n.endswith(".tar.gz")]), 1)   # no second bundle
+        self.assertEqual(len([n for n in os.listdir(self.out) if n.endswith(".tar.gz.enc")]), 1)   # no second bundle
         self.assertIsNone(store.fence_read(self.db))
 
     def test_unfence_refuses_while_a_move_holds_the_locks_l3(self):
@@ -316,7 +322,7 @@ class Fence(MoveBase):
         err = io.StringIO()
         with mock.patch.object(move, "move", side_effect=wal_archive.WalArchiveError("litestream is missing")), \
                 mock.patch("sys.stderr", err):
-            code = move.main(["create", "--move", "--out", self.out, "--db", self.db, "--undo-history", "leave"])
+            code = move.main(["create", "--move", "--out", self.out, "--db", self.db, "--undo-history", "leave", "--password-file", self.pwf])
         self.assertEqual(code, 1)
         self.assertEqual(err.getvalue().strip(), "error: litestream is missing")
 
@@ -583,7 +589,7 @@ class NoWriteLost(MoveBase):
         self.assertEqual(len(fenced), 1, lines[-3:])
         self.assertTrue(fenced[0].endswith("True"))                              # the move wording's kind
         self.assertEqual(int(fenced[0].split()[1]), committed[-1] + 1)           # the very next write failed
-        with tarfile.open(res["bundle"]) as tar:
+        with backup._open_tar(res["bundle"], testenv.MOVE_PW) as tar:
             member = tar.extractfile(backup.DB_MEMBER)
             copy = os.path.join(self.tmp, "from-bundle.db")
             with open(copy, "wb") as fh:
@@ -630,7 +636,7 @@ class Choice(MoveBase):
     def test_without_a_terminal_and_without_the_flag_the_move_is_refused_naming_both_values(self):
         err = io.StringIO()
         with mock.patch.object(sys, "stdin", io.StringIO("")), mock.patch.object(sys, "stderr", err):
-            rc = move.main(["create", "--move", "--out", self.out, "--db", self.db])
+            rc = move.main(["create", "--move", "--out", self.out, "--db", self.db, "--password-file", self.pwf])
         self.assertEqual(rc, 1)
         self.assertIn("take", err.getvalue())
         self.assertIn("leave", err.getvalue())
@@ -647,7 +653,7 @@ class Choice(MoveBase):
         res = self.mv("leave")
         self.assertIsNone(res["manifest"]["wal_archive"])
         self.assertEqual(res["manifest"]["kind"], "move")
-        with tarfile.open(res["bundle"]) as tar:
+        with backup._open_tar(res["bundle"], testenv.MOVE_PW) as tar:
             self.assertFalse([n for n in tar.getnames() if n.startswith("wal-archive")])
         self.assertTrue(os.path.isfile(os.path.join(archive, "keep-me")))      # still there on the old server
         self.assertEqual(self.meta("moved_undo_history"), "leave")
@@ -680,7 +686,7 @@ class Choice(MoveBase):
         out = io.StringIO()
         with mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stdin", io.StringIO("")):
             rc = move.main(["create", "--move", "--out", self.out, "--db", self.db, "--undo-history", "leave",
-                            "--no-session-check"])
+                            "--no-session-check", "--password-file", self.pwf])
         self.assertEqual(rc, 0)
         res = json.loads(out.getvalue())
         self.assertTrue(os.path.isfile(res["bundle"]))
@@ -853,7 +859,7 @@ class Refusals(MoveBase):
         with mock.patch.dict(sys.modules, {"masterkey": None}), mock.patch("builtins.__import__", no_crypto):
             err = io.StringIO()
             with mock.patch.object(sys, "stderr", err):
-                rc = move.main(["create", "--move", "--out", self.out, "--db", self.db, "--undo-history", "leave"])
+                rc = move.main(["create", "--move", "--out", self.out, "--db", self.db, "--undo-history", "leave", "--password-file", self.pwf])
         self.assertEqual(rc, 1)
         self.assertEqual(err.getvalue().count("\n"), 1)
         self.assertRegex(err.getvalue(), r"^error: .*cryptography.*(container|venv)")
@@ -919,7 +925,7 @@ class Failures(MoveBase):
                 self.mv()
         f = store.fence_read(self.db)
         self.assertEqual((f["kind"], f["phase"]), ("move", "bundled"))
-        bundles = [n for n in os.listdir(self.out) if n.endswith(".tar.gz")]
+        bundles = [n for n in os.listdir(self.out) if n.endswith(".tar.gz.enc")]
         self.assertEqual(len(bundles), 1)
         self.assertEqual(self.fail_mock.call_count, 1)
         self.assertIn(bundles[0], self.fail_mock.call_args[0][2])
@@ -943,7 +949,7 @@ class Failures(MoveBase):
                 self.mv()
             except KeyboardInterrupt:
                 pass
-        bundles = [n for n in os.listdir(self.out) if n.endswith(".tar.gz")]
+        bundles = [n for n in os.listdir(self.out) if n.endswith(".tar.gz.enc")]
         self.assertFalse([c for c in calls if c.endswith(backup.SUFFIX)])         # hashed before the rename
         self.assertEqual(len(bundles), 1)                                          # the move finished
         self.assertEqual(store.fence_read(self.db)["kind"], "move")
@@ -957,7 +963,7 @@ class Failures(MoveBase):
         with mock.patch.object(backup, "create", late):
             with self.assertRaises(KeyboardInterrupt):
                 self.mv()
-        bundles = [n for n in os.listdir(self.out) if n.endswith(".tar.gz")]
+        bundles = [n for n in os.listdir(self.out) if n.endswith(".tar.gz.enc")]
         self.assertEqual(len(bundles), 1)
         self.assertIsNotNone(store.fence_read(self.db))                            # the bundle exists: the fence STAYS
         self.assertIn("STAYS", self.fail_mock.call_args[0][2])
@@ -967,8 +973,8 @@ class Failures(MoveBase):
     def test_a_killed_move_after_create_started_leaves_the_partial_out_of_the_way_l5(self):
         real = backup.verify
 
-        def die(path):
-            real(path)
+        def die(path, *a):
+            real(path, *a)
             raise KeyboardInterrupt                      # between the archive/tar write and the rename
         with mock.patch.object(backup, "verify", die):
             with self.assertRaises(KeyboardInterrupt):
@@ -1058,10 +1064,11 @@ class LitestreamBase(MoveBase):
         kw.setdefault("alive", lambda name: False)
         kw.setdefault("wait", 5)
         kw.setdefault("actor", "cli")
+        kw.setdefault("password", testenv.MOVE_PW)
         return move.move(self.out_dir, self.db, choice, **kw)
 
     def restore(self, bundle, name="into"):
-        return backup.restore(bundle, os.path.join(self.tmp, name))
+        return backup.restore(bundle, os.path.join(self.tmp, name), password=testenv.MOVE_PW)
 
 
 class WithLitestream(LitestreamBase):
@@ -1096,7 +1103,8 @@ class WithLitestream(LitestreamBase):
                 mock.patch("builtins.input", return_value=""), mock.patch.object(sys, "stderr", io.StringIO()), \
                 mock.patch.object(move, "move", wraps=move.move) as m:
             stdin.isatty.return_value = True
-            rc = move.main(["create", "--move", "--out", self.out_dir, "--db", self.db, "--no-session-check", "--wait", "5"])
+            rc = move.main(["create", "--move", "--out", self.out_dir, "--db", self.db, "--no-session-check", "--wait", "5",
+                            "--password-file", self.pwf])
         self.assertEqual(rc, 0)
         self.assertEqual(m.call_args[0][2], "take")
         self.assertIsNotNone(json.loads(out.getvalue())["manifest"]["wal_archive"])
@@ -1317,6 +1325,7 @@ class AcrossMove(LitestreamBase):
 
 
 REHEARSE = "AFCLAUDE_REHEARSE_BUNDLE"
+REHEARSE_CLAUDE = "AFCLAUDE_REHEARSE_CLAUDE"      # E2: the move also carries the Claude part (fixture config dirs) and its password
 
 
 @unittest.skipUnless(os.environ.get(REHEARSE), f"opt-in: {REHEARSE} names a bundle made from a copy of the live data "
@@ -1328,7 +1337,11 @@ class Rehearsal(LitestreamBase):
     runs Litestream with scripted writes, moves (no_session_check: A's driven_sessions name real tmux sessions of the
     host), is checked fenced, unfenced, and restored again as the "new server" B. The live data folder and containers
     are never touched; notify.push is a recorder (a copy must never push); failstop.fail is the base class's mock.
-    The measurements go to AFCLAUDE_REHEARSE_REPORT (JSON) and stderr."""
+    The measurements go to AFCLAUDE_REHEARSE_REPORT (JSON) and stderr. With AFCLAUDE_REHEARSE_CLAUDE=1 (5e E2) the move also
+    carries the Claude part: fixture config dirs in the export's shared layout (the stub kit over temp dirs, a project of its
+    own) are read after the fence, the file is password-protected (a private password file as the same-host move makes it,
+    D-397, deleted when the move is done), verified and restored with the password (and refused with a wrong or no one), and
+    the staged Claude part is checked."""
     WRITES = int(os.environ.get("AFCLAUDE_REHEARSE_WRITES", "12"))
     EVERY_S = float(os.environ.get("AFCLAUDE_REHEARSE_EVERY_S", "10"))
 
@@ -1353,7 +1366,8 @@ class Rehearsal(LitestreamBase):
         p = mock.patch.object(notify, "push", side_effect=lambda text: pushes.append(text))
         p.start()
         self.addCleanup(p.stop)
-        self.m = {"choice": choice}
+        claude = bool(os.environ.get(REHEARSE_CLAUDE))
+        self.m = {"choice": choice, "with_claude": claude}
         bundle = os.environ[REHEARSE]
         self.m["source_bundle_bytes"] = os.path.getsize(bundle)
         # 1. the source, restored as the old server A (kept lineage restored-*: the live archive)
@@ -1366,6 +1380,18 @@ class Rehearsal(LitestreamBase):
         self.m["live_archive_bytes"] = wal_archive._dir_size(a["archive"])[0]
         if choice == "take":      # the old server's archive is the live-size one (its runner never stopped Litestream)
             os.rename(a["archive"], self.archive)
+        self.pwfile = os.path.join(self.tmp, "same-host.pw")      # every move file is password-protected (D-381); the same-host
+        bundle_crypt.write_password_file(self.pwfile, bundle_crypt.new_password())     # move picks its own and deletes it (D-397)
+        self.password = bundle_crypt.read_password_file(self.pwfile)
+        mv_kw: dict = {"password": self.password}
+        if claude:         # E2: fixture config dirs (the export's shared layout) under the scratch copy, the same-host password file (D-397)
+            lay = LayoutAdapter(self.tmp, self.db)
+            lay.build_shared()
+            kit = lay.shared_kit()
+            look = move._look_at_claude(move.ClaudeOpts(kit=kit), self.db, True)
+            mv_kw = {"claude": move.ClaudeOpts(kit=kit, accept=look["digest"]), "password": self.password,
+                     "destination": os.path.join(self.tmp, "B")}
+            self.m["claude_files"] = len(look["summary"]["extras"])
         self.conn = store.connect(self.db)
         self.addCleanup(self.conn.close)
         proj = self.conn.execute("SELECT name FROM projects LIMIT 1").fetchone()[0]
@@ -1388,8 +1414,12 @@ class Rehearsal(LitestreamBase):
         self.m["tasks_in_a_before_move"] = self.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
         self.conn.close()
         # 3. the move
-        res = self.timed("move", self.mv, choice, no_session_check=True)
+        res = self.timed("move", self.mv, choice, no_session_check=True, **mv_kw)
         self.m["move_bundle_bytes"] = res["size"]
+        if claude:
+            self.assertTrue(res["bundle"].endswith(".tar.gz.enc"))
+            self.assertEqual((res["manifest"]["format_version"], res["manifest"]["claude"]["mode"]), (3, "shared"))
+            self.assertIn("this host", store.fence_message(store.fence_read(self.db)))
         self.m["catch_up_s"] = (res["catch_up"] or {}).get("waited_s")
         self.assertEqual(res["manifest"]["kind"], "move")
         self.assertEqual(res["manifest"]["wal_archive"] is None, choice == "leave")
@@ -1408,10 +1438,21 @@ class Rehearsal(LitestreamBase):
         self.assertEqual(rc, store.EXIT_MOVED)
         a_digests = self.digests(self.db)
         # 5. the new server B
-        v = self.timed("verify", backup.verify, res["bundle"])
+        pw = self.password
+        with self.assertRaisesRegex(backup.BackupError, "wrong password"):
+            backup.verify(res["bundle"], b"not the password at all")
+        with self.assertRaisesRegex(backup.BackupError, "password-protected"):
+            backup.verify(res["bundle"])
+        v = self.timed("verify", backup.verify, res["bundle"], pw)
         self.assertEqual(v["row_counts"], res["manifest"]["row_counts"])
         b_dir = os.path.join(self.tmp, "B")
-        b = self.timed("restore_move", backup.restore, res["bundle"], b_dir)
+        staged = os.path.join(self.tmp, "B-claude")
+        b = self.timed("restore_move", backup.restore, res["bundle"], b_dir, password=pw, claude_into=staged if claude else None)
+        if claude:
+            self.assertTrue(os.path.isfile(os.path.join(staged, "config", ".credentials.json")))
+            self.assertTrue(os.path.isfile(os.path.join(staged, "root", "CLAUDE.md")))
+            self.m["claude_staged_files"] = sum(len(fs) for _d, _n, fs in os.walk(staged))
+        os.remove(self.pwfile)            # the same-host move is done: the password file goes (D-397)
         self.assertTrue(b["paused"])
         self.assertTrue(os.path.isfile(os.path.join(b_dir, "master.key")))
         conn = store.connect(b["db"])
@@ -1480,6 +1521,30 @@ class Rehearsal(LitestreamBase):
         archive = os.path.join(os.path.dirname(db), wal_archive.ARCHIVE_SUBDIR)
         self.wait_for(lambda: any(f["level"] == wal_archive.SNAPSHOT_LEVEL for f in wal_archive.ltx_files(archive)), "B's first snapshot", 120)
         return child
+
+
+class LayoutAdapter(te.SharedLayout):
+    """The export test's shared-mode fixture layout (config dir, root, driven sessions) built under the rehearsal's scratch copy;
+    its own project name, so the live copy's AFClaude project is left alone."""
+    project_name = "E2Fixture"
+
+    def __init__(self, tmp, db):
+        self.tmp, self.db = tmp, db
+        self.root = os.path.join(tmp, "workroot")
+        os.makedirs(self.root)
+        self.setting("working_root", self.root)
+
+    def sql(self, fn):
+        conn = store.connect(self.db)
+        try:
+            r = fn(conn)
+            conn.commit()
+            return r
+        finally:
+            conn.close()
+
+    def setting(self, key, value):
+        self.sql(lambda c: actions.perform(c, "setting.set", {"key": key, "value": value}, actor="cli", via="cli"))
 
 
 def table_digest(c, name):

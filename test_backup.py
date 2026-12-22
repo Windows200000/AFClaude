@@ -307,7 +307,7 @@ class Refusals(Base):
 
     def test_a_failed_verify_leaves_no_partial(self):
         orig = backup.verify
-        backup.verify = lambda b: (_ for _ in ()).throw(backup.BackupError("boom"))
+        backup.verify = lambda b, *_: (_ for _ in ()).throw(backup.BackupError("boom"))
         try:
             with self.assertRaisesRegex(backup.BackupError, "boom"):
                 backup.create(os.path.join(self.tmp, "o5"), self.src)
@@ -528,8 +528,8 @@ class Scheduled(Base):
         first = [self.fake("weekly", 1), self.fake("daily", 2), self.fake("daily", 3), self.fake("daily", 4)]
         before = (self.files(), [r["id"] for r in self.rows()])
         real = backup.verify
-        for stage, patched in (("the partial", lambda b: real(b) if not b.endswith(".partial") else self.boom()),
-                               ("the finished file", lambda b: self.boom() if b.endswith(".tar.gz") else real(b))):
+        for stage, patched in (("the partial", lambda b, *_: real(b) if not b.endswith(".partial") else self.boom()),
+                               ("the finished file", lambda b, *_: self.boom() if b.endswith(".tar.gz") else real(b))):
             with self.subTest(stage=stage):
                 with mock.patch.object(backup, "verify", patched):
                     with self.assertRaisesRegex(backup.BackupError, "boom"):
@@ -1031,13 +1031,13 @@ class Format2(Base):
     def test_a_move_bundle_is_named_and_restores_paused_whatever_restore_starts_paused_says(self):
         self.do(self.src, "setting.set", key="restore_starts_paused", value=False)
         self.do(self.src, "automation.set", paused=True, reason="moving to another server (D-161)")
-        res = backup.create(self.out, self.src, kind="move")
-        self.assertRegex(os.path.basename(res["path"]), r"^afclaude-move-[0-9a-f]{8}-\d{8}T\d{9}Z\.tar\.gz$")
+        res = backup.create(self.out, self.src, kind="move", password=testenv.MOVE_PW)
+        self.assertRegex(os.path.basename(res["path"]), r"^afclaude-move-[0-9a-f]{8}-\d{8}T\d{9}Z\.tar\.gz\.enc$")
         self.assertEqual(res["manifest"]["kind"], "move")
         self.assertIsNone(res["manifest"]["wal_archive"])
-        self.assertEqual(backup.verify(res["path"])["kind"], "move")
+        self.assertEqual(backup.verify(res["path"], testenv.MOVE_PW)["kind"], "move")
         into = os.path.join(self.tmp, "new")
-        r = backup.restore(res["path"], into)
+        r = backup.restore(res["path"], into, password=testenv.MOVE_PW)
         self.assertTrue(r["paused"])
         self.assertRegex(r["reason"], r"^moved from another server \(bundle of .*\): check the host setup, then resume")
         self.assertNotIn("paused at backup time", r["reason"])
@@ -1057,8 +1057,8 @@ class Format2(Base):
                 datetime(2026, 1, 1, tzinfo=timezone.utc)))
         finally:
             conn.close()
-        path = backup.create(self.out, self.src, kind="move")["path"]
-        r = backup.restore(path, os.path.join(self.tmp, "new"))
+        path = backup.create(self.out, self.src, kind="move", password=testenv.MOVE_PW)["path"]
+        r = backup.restore(path, os.path.join(self.tmp, "new"), password=testenv.MOVE_PW)
         conn = store.connect(r["db"])
         try:
             self.assertEqual(store.running_runs(conn), [])

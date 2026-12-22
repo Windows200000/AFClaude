@@ -1838,12 +1838,15 @@ def fence_exit(db: str | None = None) -> int:
 
 def fence_message(f: Mapping[str, Any]) -> str:
     if fence_kind(f) == "move":
+        dest = f.get("destination")
+        where = f"to {dest} on this host" if isinstance(dest, str) and dest else "to another server"
         if f.get("phase") == "moved":
-            head = f"this install moved to another server on {f.get('since') or '?'}"
+            head = f"this install moved {where} on {f.get('since') or '?'}"
         else:
-            head = (f"this install is being moved to another server (since {f.get('since') or '?'}, "
+            head = (f"this install is being moved {where} (since {f.get('since') or '?'}, "
                     f"phase {f.get('phase') or '?'})")
-        return (f"{head}: it is read-only for good, reads go on, every write is refused; work on the new server "
+        return (f"{head}: it is read-only for good, reads go on, every write is refused; work on the new "
+                f"{'install' if isinstance(dest, str) and dest else 'server'} "
                 "(`python3 backup.py maintenance status` shows this fence; a move that was aborted is undone with "
                 "`python3 backup.py unfence --new-server-not-running`, only when the new server never ran)")
     return (f"the database is in maintenance ({f.get('reason') or 'no reason given'}; since {f.get('since') or '?'}, "
@@ -1859,15 +1862,20 @@ def fence_check(db: str | None = None) -> None:
         raise FenceActive(fence_message(f), moved=fence_kind(f) == "move")
 
 
-def fence_acquire(db: str | None, reason: str, kind: str = "rollback") -> str:
+def fence_acquire(db: str | None, reason: str, kind: str = "rollback", destination: str | None = None) -> str:
     """Take the fence of `db` for this process: the file is made whole and linked into place (one atomic step: a
-    second taker fails). kind: "rollback" (default) or "move" (B6: it never goes stale). -> the token. FenceActive
+    second taker fails). kind: "rollback" (default) or "move" (B6: it never goes stale). `destination` (a move to a
+    data folder on this host, 5e): where the install went, named in the words of the fence. -> the token. FenceActive
     when one stands already (another maintenance, or a stale one)."""
     if kind not in FENCE_KINDS:
         raise ValueError(f"fence kind must be one of {', '.join(FENCE_KINDS)}, got {kind!r}")
     path = fence_file(db)
     token = uuid.uuid4().hex
     doc = {"reason": reason, "since": now_iso(), "token": token, "pid": os.getpid(), "phase": "fenced", "kind": kind}
+    if destination is not None:
+        if kind != "move" or not destination or len(destination) > 500 or any(ord(c) < 32 for c in destination):
+            raise ValueError("a fence's destination is a path (one line) and only a move has one")
+        doc["destination"] = destination
     tmp = f"{path}.{token}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, sort_keys=True)

@@ -2245,11 +2245,13 @@ MOVE_UNDO_HISTORY = ("take", "leave")
 
 @action("install.moved", "install", owner_only=True)
 def install_moved(conn: sqlite3.Connection, ctx: Ctx, bundle: Any, sha256: Any, undo_history: Any,
-                  sessions_confirmed: Any = None, session_check: Any = "checked") -> Result:
+                  sessions_confirmed: Any = None, session_check: Any = "checked", selection: Any = None) -> Result:
     """Record on the OLD database that this install moved to another server (move.py, phase 5c B6, D-379): meta.moved_at,
     moved_bundle (the file name), moved_bundle_sha256 and moved_undo_history. Written by the move itself, as the holder
     of its fence, after the bundle exists; the bundle does not hold it. The audit params name the live sessions the
-    user confirmed saved (`sessions_confirmed`) or the skipped check (`session_check` "skipped"). -> {moved_at, bundle}."""
+    user confirmed saved (`sessions_confirmed`) or the skipped check (`session_check` "skipped"). `selection` (a move
+    with the Claude part, 5e E2): {mode, confirmed, current, rule, credentials}, the digest of the list the owner confirmed,
+    the digest of what was carried and how the second was accepted: the audit row only. -> {moved_at, bundle}."""
     if not isinstance(bundle, str) or not bundle or "/" in bundle or len(bundle) > 300:
         raise ValueError("bundle must be the bundle's file name")
     if not isinstance(sha256, str) or not re.match(r"^[0-9a-f]{64}$", sha256):
@@ -2261,6 +2263,9 @@ def install_moved(conn: sqlite3.Connection, ctx: Ctx, bundle: Any, sha256: Any, 
     if sessions_confirmed is not None and (not isinstance(sessions_confirmed, list)
                                            or not all(isinstance(n, str) for n in sessions_confirmed)):
         raise ValueError("sessions_confirmed must be a list of session names")
+    if selection is not None and (not isinstance(selection, dict) or not all(
+            isinstance(k, str) and isinstance(v, (str, bool, type(None))) for k, v in selection.items())):
+        raise ValueError("selection must map names to text, a boolean or null")
     if store.get_meta(conn, "moved_at") is not None:
         raise Conflict(f"this install already moved (meta.moved_at {store.get_meta(conn, 'moved_at')}): "
                        "`python3 backup.py unfence --new-server-not-running` first")
@@ -2268,7 +2273,7 @@ def install_moved(conn: sqlite3.Connection, ctx: Ctx, bundle: Any, sha256: Any, 
     after = {"moved_at": at, "moved_bundle": bundle, "moved_bundle_sha256": sha256, "moved_undo_history": undo_history}
     for k, v in after.items():
         store.set_meta(conn, k, v)
-    audited = dict(after, session_check=session_check, sessions_confirmed=sessions_confirmed)     # the audit row only
+    audited = dict(after, session_check=session_check, sessions_confirmed=sessions_confirmed, selection=selection)     # the audit row only
     return Result({"moved_at": at, "bundle": bundle}, bundle, {k: None for k in audited}, audited)
 
 
