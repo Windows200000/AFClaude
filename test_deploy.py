@@ -296,6 +296,22 @@ class ThreeServicesTest(unittest.TestCase):
                 self.assertFalse(deploy.check_mcp_profile("services", mode=broken))
             self.assertIn("unusable", out.call_args[0][0])
 
+    def test_check_quickview_env_needs_the_same_data_folder_as_docker_env(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch("builtins.print") as out:
+            qv = os.path.join(d, "qv.env")
+            self.assertTrue(deploy.check_quickview_env(qv, "/srv/data"))            # no quickview here
+            with open(qv, "w") as fh:
+                fh.write("AFCLAUDE_QUICKVIEW_HOST=x\n")
+            self.assertFalse(deploy.check_quickview_env(qv, "/srv/data"))
+            self.assertIn("not set", out.call_args[0][0])
+            with open(qv, "w") as fh:
+                fh.write("AFCLAUDE_DATA=/srv/other\n")
+            self.assertFalse(deploy.check_quickview_env(qv, "/srv/data"))
+            with open(qv, "w") as fh:
+                fh.write("AFCLAUDE_DATA=/srv/data/\n")
+            self.assertTrue(deploy.check_quickview_env(qv, "/srv/data"))
+
     def test_check_data_refuses_unset_and_a_directory_without_a_database(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d, mock.patch("builtins.print") as out:

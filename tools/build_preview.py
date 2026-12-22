@@ -12,7 +12,7 @@ line or touches the crontab.
 Publishes dashboard/web/dist-preview/ into export_quickview.OUT/<PREVIEW_SUBDIR>/, next to
 status.json -- the same directory export_quickview.py's write_atomic/publish_page already use, so
 quickview/nginx.conf's existing `location /afclaude/` serves it too, at
-/afclaude/<PREVIEW_SUBDIR>/, once ovm3 has a matching /private proxy rule (D-253's pattern for
+/afclaude/<PREVIEW_SUBDIR>/, once the website host has a matching /private proxy rule (D-253's pattern for
 /private/AFClaude.html; not set up by this script -- see README "Quickview status page" and this
 script's own notice). export_quickview.preview_block() reports what is published in status.json.
 
@@ -21,7 +21,7 @@ not changed since the last successful publish: a sha256 over every file in dashb
 package.json and package-lock.json, stored in preview_meta.json next to the published files.
 
 Behind the preview_publish_enabled setting (default off, D-235): off, this does nothing at all
-(printed, exit 0) -- the owner opts in once ovm3's proxy exists. On a new version it posts one
+(printed, exit 0) -- the owner opts in once the website host's proxy exists. On a new version it posts one
 dashboard notice (D-306) through actions.py (notice.post); re-running after nothing changed posts
 nothing (the source-hash gate above already skipped the work).
 
@@ -164,11 +164,11 @@ def post_notice(version):
     """D-211/D-306: one dashboard notice per newly published version. Best-effort: the preview is
     already published on disk by the time this runs, so a DB hiccup here is logged, not raised."""
     title = f"Dashboard preview built ({version}, D-211)"
-    text = (f"A new owner preview build of the dashboard UI is published on ovm1 at "
+    text = (f"A new owner preview build of the dashboard UI is published on this host at "
             f"`/afclaude/{qv.PREVIEW_SUBDIR}/` behind the quickview's key (version `{version}`). "
             f"Disconnected from the backend: dummy fixture data only, `connect-src 'none'`.\n\n"
             f"Not reachable yet as `/private/{qv.PREVIEW_SUBDIR}/` on the website host: that needs "
-            f"one more nginx location on ovm3 proxying `/private/{qv.PREVIEW_SUBDIR}/` to this "
+            f"one more nginx location on the website host proxying `/private/{qv.PREVIEW_SUBDIR}/` to this "
             f"export's `/afclaude/{qv.PREVIEW_SUBDIR}/` and adding the quickview key header "
             f"server-side, the same way `/private/AFClaude.html` already proxies to "
             f"`/afclaude/AFClaude.html` (D-253). Once that exists this notice's link will work for "

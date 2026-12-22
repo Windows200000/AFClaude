@@ -1,5 +1,5 @@
 diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
-index be18aca..9bba331 100755
+index be18aca..2369a97 100755
 --- a/docker/host-kit/host_exec.py
 +++ b/docker/host-kit/host_exec.py
 @@ -138,7 +138,7 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
@@ -11,7 +11,7 @@ index be18aca..9bba331 100755
  CONFIG_FORMAT = 2
  # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
  COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
-@@ -257,13 +257,26 @@ ROOT_FILES = ("CLAUDE.md", ".claude/settings.json")          # the root scope re
+@@ -257,13 +257,31 @@ ROOT_FILES = ("CLAUDE.md", ".claude/settings.json")          # the root scope re
  ROOT_HOOKS = ".claude/hooks"
  
  
@@ -20,12 +20,17 @@ index be18aca..9bba331 100755
 +
 +
 +def project_local_ok(rel: str) -> bool:
-+    """A project directory's local file: `<dir>/.../BACKLOG.md`, or `backlog` (below a first directory) itself or anything
-+    in it. No hidden component, so `.git/` and `.claude/` of a project are never reached through it."""
++    """A project directory's local file: the project directory is one or two components below the root (`<project>` after the
++    move, `work/<project>` in the legacy workspace), and in it `BACKLOG.md` itself, or `backlog` and anything in it. No hidden
++    component, so `.git/` and `.claude/` of a project are never reached through it."""
 +    parts = rel.split("/")
-+    if len(parts) < 2 or any(p.startswith(".") for p in parts):
++    if any(p.startswith(".") for p in parts):
 +        return False
-+    return parts[-1] in PROJECT_LOCAL_FILES or any(p in PROJECT_LOCAL_DIRS for p in parts[1:])
++    for depth in (1, 2):
++        rest = parts[depth:]
++        if rest and (rest == list(PROJECT_LOCAL_FILES) or rest[0] in PROJECT_LOCAL_DIRS):
++            return True
++    return False
 +
 +
  def root_file_ok(rel: str) -> bool:
@@ -40,7 +45,7 @@ index be18aca..9bba331 100755
      return root_file_ok(rel) or rel in (".claude", ROOT_HOOKS)
  
  
-@@ -281,7 +294,7 @@ def export_rel(rel: object, scope: str) -> str:
+@@ -281,7 +299,7 @@ def export_rel(rel: object, scope: str) -> str:
      if scope == "json" and rel != CLAUDE_JSON:
          deny("claude-export: the json scope reads .claude.json only")
      if scope == "root" and not root_walk_ok(rel):
@@ -49,6 +54,15 @@ index be18aca..9bba331 100755
      return rel
  
  
+@@ -428,7 +446,7 @@ def export_tar(args: List[str], request: bytes) -> None:
+         deny("claude-export tar: the request must be a list of 1.." + str(EXPORT_PATHS_MAX) + " different paths")
+     rels = [export_rel(p, scope) for p in paths]
+     if scope == "root" and not all(root_file_ok(r) for r in rels):
+-        deny("claude-export: the root scope's files are CLAUDE.md, .claude/settings.json and .claude/hooks/**")
++        deny("claude-export: the root scope's files are CLAUDE.md, .claude/settings.json, .claude/hooks/** and a project's BACKLOG.md / backlog/**")
+     total = 0
+     sys.stdout.flush()
+     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as tar:
 diff --git a/host.py b/host.py
 index 6df6a9a..c835838 100644
 --- a/host.py
@@ -63,7 +77,7 @@ index 6df6a9a..c835838 100644
  SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
  _snapshot = {"at": 0.0, "data": None}
 diff --git a/test_host_kit.py b/test_host_kit.py
-index 41dc4b8..1f9aaa3 100644
+index 41dc4b8..3ce181f 100644
 --- a/test_host_kit.py
 +++ b/test_host_kit.py
 @@ -42,6 +42,9 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
@@ -72,7 +86,7 @@ index 41dc4b8..1f9aaa3 100644
                  "10": {"whitelist": "f016cd284829d2a4", "host_exec.py": "561e32a7223e92d156c107dfe2583df900d924e877e46ced5792461fa6a6f846",  # public-check: allow (sha256 pin)
 +                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
 +                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-+                "11": {"whitelist": "f016cd284829d2a4", "host_exec.py": "ca7844078ef6798f54abc887526d44e2e195aad0d45457d4055901e8ca29cbb5",  # public-check: allow (sha256 pin)
++                "11": {"whitelist": "f016cd284829d2a4", "host_exec.py": "28ccbd580748cb8d1211978cb0a88e62c1eeeab6a02cafa82ddcce0aa0995269",  # public-check: allow (sha256 pin)
                         "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
                         "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
  SID = "abcdef01-0000-4000-8000-000000000001"
@@ -124,10 +138,10 @@ index 41dc4b8..1f9aaa3 100644
      def test_a_failure_after_the_wrapper_link_is_made_puts_the_old_link_back(self):
          """K5: the final check fails after the bin link was switched: it points where it did before (or is gone)."""
 diff --git a/test_host_kit_claude_export.py b/test_host_kit_claude_export.py
-index ab620ab..dbfb4c6 100644
+index ab620ab..3671c09 100644
 --- a/test_host_kit_claude_export.py
 +++ b/test_host_kit_claude_export.py
-@@ -89,6 +89,23 @@ class List(Export):
+@@ -89,6 +89,26 @@ class List(Export):
          self.assertNotIn(".claude/settings.local.json", ents)          # only what the root scope may read
          self.assertEqual(self.run_cmd("claude-export list root 0").returncode, 126)          # a root listing needs prefixes
  
@@ -140,12 +154,15 @@ index ab620ab..dbfb4c6 100644
 +        put(f"{self.root}/work/proj/docker/.env", "SECRET")
 +        put(f"{self.root}/work/proj/.git/config", "g")
 +        put(f"{self.root}/BACKLOG.md", "the root has none: no project there")
++        put(f"{self.root}/work/proj/sub/BACKLOG.md", "too deep")
++        put(f"{self.root}/proj2/BACKLOG.md", "a project one level below the root")
 +        _b, ents = self.listing("claude-export list root 0 work/proj/BACKLOG.md work/proj/backlog")
 +        self.assertEqual(set(ents), {"work/proj/BACKLOG.md", "work/proj/backlog", "work/proj/backlog/note.md",
 +                                     "work/proj/backlog/deep", "work/proj/backlog/deep/more.md"})
++        self.assertEqual(set(self.listing("claude-export list root 0 proj2/BACKLOG.md")[1]), {"proj2/BACKLOG.md"})
 +        for cmd in ("claude-export list root 0 work/proj/docker/.env", "claude-export list root 0 work/proj/.git",
 +                    "claude-export list root 0 work/proj", "claude-export list root 0 BACKLOG.md",
-+                    "claude-export list root 0 work/proj/.hidden/backlog"):
++                    "claude-export list root 0 work/proj/.hidden/backlog", "claude-export list root 0 work/proj/sub/BACKLOG.md"):
 +            self.assertEqual(self.run_cmd(cmd).returncode, 126, cmd)
 +
      def test_the_json_scope_is_the_one_file_and_default_lives_in_home(self):

@@ -63,8 +63,22 @@ OUT = os.environ.get("QUICKVIEW_DIR", os.path.join(datadir.import_dir(), "quickv
 PAGE = os.environ.get("QUICKVIEW_PAGE", os.path.join(HERE, "quickview", "AFClaude.html"))
 USAGE_REVIEW_STATE_FILE = os.path.join(datadir.import_dir(), "usage_review_state.json")
 AT_SPOOL_DIR = os.path.join(datadir.import_dir(), "at_spool")   # legacy (frozen): jobs the at-shim adopts
-DESIGN_DOC = os.environ.get("QUICKVIEW_DESIGN_DOC", os.path.expanduser(
-    "~/.claude/projects/-mnt-BlockVolume-Claude/memory/task_manager_mcp_plan.md"))
+
+
+def design_doc():
+    """The design memo's file: $QUICKVIEW_DESIGN_DOC, else task_manager_mcp_plan.md in the memory folder of the working root's
+    project in the default Claude dir (the folder name is the root with every non-alphanumeric character as `-`, derived
+    from the working_root setting: phase 5e G3, no host detail in the code); None while no working root is chosen."""
+    env = os.environ.get("QUICKVIEW_DESIGN_DOC")
+    if env:
+        return env
+    root = afclaude_config.setting("working_root")
+    if not isinstance(root, str) or not root:
+        return None
+    return os.path.expanduser(os.path.join("~/.claude/projects", re.sub(r"[^A-Za-z0-9]", "-", root), "memory",
+                                           "task_manager_mcp_plan.md"))
+
+
 # The task-store project whose stages the Progress section shows as a phase strip.
 STAGES_PROJECT = os.environ.get("QUICKVIEW_STAGES_PROJECT", "AFClaude")
 # This manager's own session/tmux: the task-manager of the project STAGES_PROJECT in the registry
@@ -107,7 +121,7 @@ def self_session():
 PREVIEW_FROM = os.environ.get("QUICKVIEW_PREVIEW_FROM", "6a")
 # D-211: the owner preview build's own /private sub-path, published by tools/build_preview.py
 # (host-only, D-292) into OUT/PREVIEW_SUBDIR/ -- next to status.json, so quickview/nginx.conf's
-# existing `location /afclaude/` already serves it once ovm3 has a matching /private proxy
+# existing `location /afclaude/` already serves it once the website host has a matching /private proxy
 # (D-253's pattern; not set up by this code, see README "Quickview status page").
 PREVIEW_SUBDIR = os.environ.get("QUICKVIEW_PREVIEW_SUBDIR", "AFClaude-preview")
 UTC = timezone.utc
@@ -120,7 +134,6 @@ DOCS = [  # (published name, source, title)
     ("EXCEPTIONS.md", os.path.join(HERE, "EXCEPTIONS.md"), "Rule exceptions"),
     ("BACKLOG.md", os.path.join(HERE, "BACKLOG.md"), "Future projects (backlog)"),
     ("README.md", os.path.join(HERE, "README.md"), "README"),
-    ("design-task-manager.md", DESIGN_DOC, "Design doc: task manager / MCP plan"),
 ]
 # published name -> the project doc it shows (the DB's text; the file only if the DB has none)
 DB_DOCS = {"PROGRESS.md": "progress", "GOALS.md": "goals", "ALERTS.md": "alerts", "EXCEPTIONS.md": "exceptions"}
@@ -133,7 +146,10 @@ def all_docs():
     subdir except runtime/vendored ones; prompts/ is published separately), so new
     documents surface automatically (owner's rule, 30.09.)."""
     out = list(DOCS)
-    known = {os.path.realpath(src) for _, src, _ in DOCS}
+    design = design_doc()
+    if design:
+        out.append(("design-task-manager.md", design, "Design doc: task manager / MCP plan"))
+    known = {os.path.realpath(src) for _, src, _ in out}
     for src in sorted(glob.glob(os.path.join(HERE, "**", "*.md"), recursive=True)):
         rel = os.path.relpath(src, HERE)
         if rel.split(os.sep)[0] in EXCLUDE_DIRS or os.path.realpath(src) in known or rel in RETIRED_DOCS:
@@ -220,7 +236,7 @@ def read_page():
 
 
 def publish_page(page=None):
-    """D-253: write the (stamped) page to OUT/AFClaude.html, so ovm3 proxies the current page instead
+    """D-253: write the (stamped) page to OUT/AFClaude.html, so the website host proxies the current page instead
     of a copy made by hand."""
     if page is None:
         page = read_page()[0]

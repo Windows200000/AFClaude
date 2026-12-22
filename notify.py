@@ -33,7 +33,7 @@ import owner_text  # noqa: E402  (D-345/D-347: the push says plain words, not th
 import project_docs  # noqa: E402  (the alert into the DB: doc.append)
 ACTOR = "runner:notify"
 BERLIN = ZoneInfo("Europe/Berlin")
-ENV = {"HOME": os.path.expanduser("~"), "USER": "opc", "PATH": os.path.expanduser("~/.local/bin") + ":/usr/bin:/bin",
+ENV = {"HOME": os.path.expanduser("~"), "USER": host.login_name(), "PATH": os.path.expanduser("~/.local/bin") + ":/usr/bin:/bin",
        "LANG": "C.UTF-8"}
 
 
