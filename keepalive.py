@@ -3272,7 +3272,9 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
     postponed = proposals_postponed(project["project_id"], cwd) if project else None
     msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(stall.get("insert"), pace), held),
                                                             postponed), insert), notes), tasks))
-    if len(msg.encode()) > TMUX_LINE_MAX:   # tmux would refuse the line: abort the start before anything goes out (D-235)
+    if plan == "send-keys" and len(msg.encode()) > TMUX_LINE_MAX:
+        # typed into the running session: tmux would refuse the line, so abort the start before anything goes out
+        # (D-235); a resume plan passes the message as an argument and has no such limit (kept as it was)
         raise ValueError(f"the continue of {sid[:8]} is {len(msg.encode())} bytes, over the {TMUX_LINE_MAX} tmux can type "
                          "in one line (the held messages, the notes, the start insert or the nightly tasks are too long)")
     # no compaction at a start any more (D-238): the watcher compacts when a run ends or the session

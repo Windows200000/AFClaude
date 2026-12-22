@@ -276,6 +276,27 @@ class InStarts(tc.Env):
         self.assertTrue(self.alerts)
         self.assertEqual(ka.start_insert_for(SID), "x" * actions.START_INSERT_TEXT_MAX)
 
+    def test_an_oversized_resume_start_still_goes_out(self):
+        """Only send-keys types the line through tmux; a resume start passes it as an argument (no limit)."""
+        put(text="x" * actions.START_INSERT_TEXT_MAX)
+        ka.preflight = lambda sid: (True, [], "resume")
+        old = ka.TMUX_LINE_MAX
+        ka.TMUX_LINE_MAX = 3000
+        self.addCleanup(setattr, ka, "TMUX_LINE_MAX", old)
+        rec = self.start()
+        self.assertEqual(self.sent[0][0], "resume")
+        self.assertGreater(len(self.sent[0][1].encode()), 3000)
+        self.assertEqual(rec["start_insert"], [SID])
+
+    def test_a_real_size_resume_start_over_the_tmux_line_goes_out(self):
+        """The same at the real limit: a start over 15000 bytes on the resume plan is sent as before."""
+        ka.preflight = lambda sid: (True, [], "resume")
+        old = ka.start_insert_line
+        ka.start_insert_line = lambda sid: ("y" * (ka.TMUX_LINE_MAX + 1), [])
+        self.addCleanup(setattr, ka, "start_insert_line", old)
+        self.start()
+        self.assertGreater(len(self.sent[0][1].encode()), ka.TMUX_LINE_MAX)
+
     def link(self):
         """NEW was cleared into SID (the "cleared" link of the keep-alive state)."""
         conn = store.connect()
