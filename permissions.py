@@ -537,6 +537,7 @@ MATRIX: dict[str, Perm] = {
                                         "D-283: its task-manager only clears"),
     "install.stamp": DEPLOY,
     "install.legacy_root": DEPLOY,      # 5d X1: the deploy step that records this install's legacy working root
+    "install.claude_config": DEPLOY,    # 5d X2: records what the provisioning of AFClaude's own Claude config dir applied
     "install.restored": DEPLOY,
     "install.moved": DEPLOY,
     "install.unfenced": OWNER,         # D-383: ends a move fence (two installs could drive one Claude login): a human owner only

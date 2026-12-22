@@ -34,10 +34,11 @@ ORIGINS = (ORIGIN_SETUP, ORIGIN_RESTORE, ORIGIN_LEGACY)
 DEFAULT_DIR = "default"                  # driven_sessions.config_dir of a launch in ~/.claude (the kit's id for it)
 CONFIG_SUBDIR = ".claude-afclaude"       # AFClaude's own config dir, <working root>/.claude-afclaude (plan §0)
 STALL_KIND = "stall"                     # the owner's approved stalled sessions: F2, resumed in the default dir
-# Separate mode needs the host kit to pass --config-dir (kit version 9, docs/phase5d_x2_kit_config_dir.patch, X2) and X0's
-# findings on where Claude keeps .claude.json under CLAUDE_CONFIG_DIR: until X2 flips this, no launch may use a config dir
-# other than the default one (the installed kit 8 cannot pass it and would start the session in the wrong dir).
-SEPARATE_ENABLED = False
+# Separate mode needs the host kit to pass --config-dir (kit version 9, docs/phase5d_x2_kit_config_dir.patch) and X0's
+# findings on where Claude keeps .claude.json under CLAUDE_CONFIG_DIR (it is in the dir; X2 flipped this on). A kit that
+# cannot pass --config-dir (kit 8) denies the call (host_exec.py's argument check) and keepalive.fire's alert applies; the
+# `separate` setting stays refused while the working root is the legacy one, so no live launch is affected until 5e.
+SEPARATE_ENABLED = True
 HOME_PATTERNS = (re.compile(r"^/home/[^/]+$"), re.compile(r"^/Users/[^/]+$"), re.compile(r"^/root$"))
 BAD_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 

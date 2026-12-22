@@ -345,9 +345,13 @@ class Fire(DB):
             self.fire()
         self.assertEqual(self.runs, [])
 
-    def test_separate_mode_is_refused_until_the_kit_can_pass_the_dir(self):
-        """Kit 8 cannot pass --config-dir (X2): a separate-mode launch is refused with the reason, before anything is
-        recorded or sent."""
+    def test_separate_mode_is_on_since_x2(self):
+        self.assertIs(workroot.SEPARATE_ENABLED, True)
+
+    @mock.patch.object(workroot, "SEPARATE_ENABLED", False)
+    def test_separate_mode_is_refused_while_the_switch_is_off(self):
+        """The kill switch (off before X2: kit 8 could not pass --config-dir): a separate-mode launch is refused with the
+        reason, before anything is recorded or sent."""
         self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "root"))
         with mock.patch.object(txsource, "bridge_on", lambda: True), self.assertRaisesRegex(
                 workroot.WorkingRootError, "not usable yet"):

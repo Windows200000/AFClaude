@@ -590,7 +590,7 @@ class Autonomous(Base):
                   "question.decide", "question.answer",                        # phase 4b Q3: the owner's answer
                   # decision.confirm is not here: decision_autonomous refuses an autonomous session without an owner
                   # message naming the id (phase 4b Q2, owner_words.py), D-104/D-285
-                  "install.stamp", "install.restored", "install.legacy_root",    # phase 5c: backup.py; 5d X1
+                  "install.stamp", "install.restored", "install.legacy_root", "install.claude_config",   # phase 5c: backup.py; 5d X1, X2
                   "install.moved", "install.unfenced",                          # phase 5c B6: move.py
                   "writers.set",                                                # K5 part 2b (D-344)
                   "grant.set", "grant.remove", "grant.sync_groups", "user.rename", "user.revoke",   # phase 5a A1
@@ -1253,6 +1253,11 @@ class EveryAction(Base):
                                              "bundle_sha256": "0" * 64, "kind": "backup"}}),
             ("install.stamp", {}),
             ("install.legacy_root", {"root": "/srv/work"}),                  # 5d X1: the deploy step
+            ("install.claude_config", {"record": {                           # 5d X2: what the config dir provisioning applied
+                "applied_at": "2026-12-21T10:00:00Z", "config_dir": "/srv/work/.claude-afclaude", "config_id": "afclaude",
+                "root": "/srv/work", "root_index": 0, "spec_sha256": "b" * 64, "files": {"settings.json": "c" * 64},
+                "hooks_root_index": 1, "hooks": [{"name": "guard.sh", "source": "/srv/o/.claude/hooks/guard.sh",
+                                                  "sha256": "d" * 64, "copied_at": "2026-12-21T10:00:00Z"}]}}),
             ("install.moved", {"bundle": "afclaude-move-x.tar.gz", "sha256": "a" * 64, "undo_history": "leave"}),
             ("install.unfenced", {}),
             ("writers.set", {"value": "host"}),     # a marked database (set below): the rollback changes it

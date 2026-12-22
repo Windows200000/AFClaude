@@ -14,6 +14,7 @@ which module does what.
     afclaude export --out DIR [--no-credentials] [--shared-selection] | guide BUNDLE   the export bundle with the Claude data (export.py; 5d X4)
     afclaude workroot legacy-root [--root DIR]                    the working-root deploy step (workroot.py; 5d X1)
     afclaude setup [--env-file FILE]                              the data folder: choose it, new install or restore (setup_cli.py; 5c B7; on the host, not in a container)
+    afclaude setup --reapply [--force] [--hooks-root N]           write AFClaude's own Claude config dir again from the templates, between runs (claudehome.py; 5d X2)
     afclaude key                                                 not built yet (K4, 5d/6a): refused with a message
 
 The command finds the modules next to this file (the symlink /usr/local/bin/afclaude is followed) and
@@ -60,6 +61,7 @@ HOOKS: dict[str, Route] = {
     "session-rules": Route("keepalive.py", ("--session-rules",), help="the standing rules for a session start: manager | afclaude"),
     "decisions": Route("decisions.py", ("hook",), help="the decisions TLDR for a session start: --part N --of M"),
     "identity": Route("identity_hook.py", help="the identity stamp for a tool call: mcp | bash"),
+    "delegation-reminder": Route("hooks/delegation_reminder.py", help="the manager's delegation reminder for a prompt (UserPromptSubmit; AFClaude's own Claude dir, 5d X2)"),
 }
 # Named in the plan, not built yet: refused loudly instead of doing something else (D-235).
 PLANNED: dict[str, str] = {
@@ -87,6 +89,8 @@ def resolve(argv: Sequence[str]) -> list[str]:
         if not rest or rest[0] not in HOOKS:
             raise SystemExit(f"afclaude hook: expected one of {', '.join(HOOKS)}, got {rest[0] if rest else 'nothing'}")
         route, rest = HOOKS[rest[0]], rest[1:]
+    if cmd == "setup" and "--reapply" in rest:      # 5d X2: the config dir's re-apply runs in the container, the data-folder step (B7) on the host
+        route, rest = Route("claudehome.py", ("setup",)), rest
     if cmd in PLANNED:
         raise SystemExit(f"afclaude {cmd}: not built yet ({PLANNED[cmd]})")
     if route is None:

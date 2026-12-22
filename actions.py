@@ -2055,6 +2055,67 @@ def install_legacy_root(conn: sqlite3.Connection, ctx: Ctx, root: Any) -> Result
     return Result(after, root, before, after, changed=before != after)
 
 
+CLAUDE_CONFIG_META = "claude_config"
+CLAUDE_CONFIG_KEYS = ("applied_at", "config_dir", "config_id", "root", "root_index", "spec_sha256", "files", "hooks",
+                      "hooks_root_index")
+CLAUDE_CONFIG_HOOK_KEYS = ("name", "source", "sha256", "copied_at")
+_SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
+
+
+def claude_config_record(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """meta.claude_config (phase 5d X2): what the last provisioning of AFClaude's own Claude config dir applied (the
+    sha256 of every file it wrote, the copies of the owner's guard hooks with their source and checksum); None before
+    the first. A value that is not that object is a ValueError (D-235), never an empty answer."""
+    raw = store.get_meta(conn, CLAUDE_CONFIG_META)
+    if raw is None:
+        return None
+    try:
+        rec = json.loads(raw)
+    except ValueError:
+        rec = None
+    if not isinstance(rec, dict) or set(rec) != set(CLAUDE_CONFIG_KEYS):
+        raise ValueError(f"meta.{CLAUDE_CONFIG_META} is not the record install.claude_config writes")
+    return rec
+
+
+def _claude_config_record(rec: Any) -> dict[str, Any]:
+    if not isinstance(rec, dict) or set(rec) != set(CLAUDE_CONFIG_KEYS):
+        raise ValueError(f"record must be an object with exactly {', '.join(CLAUDE_CONFIG_KEYS)}")
+    for k in ("applied_at", "config_dir", "config_id", "root"):
+        if not isinstance(rec[k], str) or not rec[k] or len(rec[k]) > 4096:
+            raise ValueError(f"record.{k} must be a non-empty string")
+    for k in ("root_index", "hooks_root_index"):
+        if isinstance(rec[k], bool) or not isinstance(rec[k], int) or rec[k] < 0:
+            raise ValueError(f"record.{k} must be a non-negative integer")
+    if not isinstance(rec["spec_sha256"], str) or not _SHA256.match(rec["spec_sha256"]):
+        raise ValueError("record.spec_sha256 must be a sha256 hex digest")
+    files = rec["files"]
+    if not isinstance(files, dict) or not files or not all(
+            isinstance(k, str) and k and isinstance(v, str) and _SHA256.match(v) for k, v in files.items()):
+        raise ValueError("record.files must map each written path to its sha256")
+    hooks = rec["hooks"]
+    if not isinstance(hooks, list) or not hooks:
+        raise ValueError("record.hooks must list the copied guard hooks (D-296)")
+    for h in hooks:
+        if not isinstance(h, dict) or set(h) != set(CLAUDE_CONFIG_HOOK_KEYS) or not all(
+                isinstance(h[k], str) and h[k] for k in CLAUDE_CONFIG_HOOK_KEYS) or not _SHA256.match(h["sha256"]):
+            raise ValueError(f"every hook needs exactly {', '.join(CLAUDE_CONFIG_HOOK_KEYS)} (sha256 a digest)")
+    return dict(rec)
+
+
+@action("install.claude_config", "install", owner_only=True)
+def install_claude_config(conn: sqlite3.Connection, ctx: Ctx, record: Any) -> Result:
+    """Record what the provisioning of AFClaude's own Claude config dir applied (claudehome.py, phase 5d X2, D-296): the
+    spec's checksum, every file's sha256 and each copied guard hook with its source path, checksum and copy time, in
+    meta.claude_config; the host check compares the owner's originals and the files on the host with it (drift = warn).
+    The same record again is a no-op. -> the record."""
+    rec = _claude_config_record(record)
+    before = claude_config_record(conn)
+    if before != rec:
+        store.set_meta(conn, CLAUDE_CONFIG_META, json.dumps(rec, sort_keys=True))
+    return Result(rec, CLAUDE_CONFIG_META, before, rec, changed=before != rec)
+
+
 @action("masterkey.check", "install")
 def masterkey_check(conn: sqlite3.Connection, ctx: Ctx, value: str, key_id: str) -> Result:
     """Write meta.master_key_check on the first use of a master key (masterkey.py, phase 5b K3; the
