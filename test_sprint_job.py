@@ -1388,6 +1388,37 @@ class EndModes(EndModesWorld):
         self.run_until(at(50))
         self.assertEqual([k for k, _ in self.kinds()], ["sprint_resume"])
 
+    def at_its_stop(self, t):
+        """week-full mode: the session idles at its stop until `t`, then its window is reset; -> what is typed after."""
+        self.open("week-full")
+        self.session = 94.0
+        self.run_until(t)
+        self.typed.clear()
+        self.session, self.reset = 0.0, t + timedelta(hours=5)
+        self.cache = None                                   # the sampler reads it now
+        self.run_until(RESET + 30 * MIN)
+        self.assertEqual((self.row()["status"], self.alerts), ("open", []))
+        return self.kinds()
+
+    def test_a_session_reset_a_few_minutes_early_is_resumed(self):
+        """The sampler reads the new window before the old one's reset time: the resume stays due."""
+        for early in (1, 4, 5):
+            with self.subTest(early):
+                self.setUp()
+                self.assertEqual(self.at_its_stop(RESET - early * MIN), [("sprint_resume", RESET + 2 * MIN)])
+
+    def test_a_session_meter_missing_over_an_early_reset_hides_nothing(self):
+        real, t = self.usage, at(150)
+
+        def usage():
+            u = real()
+            if t <= self.now < t + 20 * MIN:
+                u.pop("session")
+            return u
+        with mock.patch.object(self, "usage", usage):
+            kinds = self.at_its_stop(t)
+        self.assertEqual(kinds[0][0], "sprint_resume")
+
     def test_a_limit_lifted_early_without_an_end_rule(self):
         """week-full mode, the session at its limit: an extra reset is more room, and the resume comes at once."""
         self.open("week-full")

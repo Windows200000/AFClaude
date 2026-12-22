@@ -311,7 +311,9 @@ def early_reset(rec: Record, cur: Reading) -> bool:
 
 def learn(rec: Record, cur: Reading) -> Record:
     """The record after a usage reading. A limit or a window that was reset early is over at once: the resume is due
-    from the reading on."""
+    from the reading on. A reading without the session % keeps the last known one: a drop shows after it, too."""
+    if cur.session_pct is None and rec.last is not None:
+        cur = replace(cur, session_pct=rec.last.session_pct)
     if early_reset(rec, cur):
         return replace(lift(rec, cur.at), last=cur)
     return replace(rec, last=cur)
@@ -346,7 +348,8 @@ def observe(rec: Record, seen: Seen, now: datetime) -> Record:
             and cached.session_pct is not None and cached.session_pct >= 100 and (cached.week_pct or 0) < 100
             and now < _minute(cached.session_reset) < until):
         until = _minute(cached.session_reset)   # still full, but to an earlier time than the notice said
-    settled = window is None or window > now or (rec.sent is not None and rec.sent >= window)
+    # in its last RESET_SLACK a window stays too: a cache that shows the next one means that it was reset a little early
+    settled = window is None or window - RESET_SLACK > now or (rec.sent is not None and rec.sent >= window)
     if until is not None and (until > now or window is None):
         window = until
     elif settled and seen.cached_reset is not None and seen.cached_reset > now:
