@@ -630,6 +630,23 @@ class Shared(SharedFixture):
             self.make(shared_selection=True, accept=digest, echo=lambda t: None)
         self.assertIn("escape", str(cm.exception))
 
+    def test_a_link_among_the_owners_own_sessions_does_not_stop_the_shared_export(self) -> None:
+        # Claude Code links a subagent's transcript into another session's folder itself; in a session that is not carried it says nothing
+        _text, digest = self.sel_text()
+        foreign = f"{self.cdir}/projects/-home-someone-else/{SID_A[:-1]}f/subagents"
+        os.makedirs(foreign)
+        os.symlink("/etc/passwd", f"{foreign}/agent-a1.jsonl")
+        os.symlink("/etc", f"{self.cdir}/projects/-linked-elsewhere")
+        self.make(shared_selection=True, accept=digest, echo=lambda t: None)
+
+    def test_an_afclaude_project_dir_that_is_a_link_stops_the_export(self) -> None:
+        enc_proj = export.encode_cwd(self.proj)
+        _text, digest = self.sel_text()
+        os.rename(f"{self.cdir}/projects/{enc_proj}", f"{self.tmp}/moved-away")
+        os.symlink(f"{self.tmp}/moved-away", f"{self.cdir}/projects/{enc_proj}")
+        with self.assertRaisesRegex(export.ExportError, "symlink"):
+            self.make(shared_selection=True, accept=digest, echo=lambda t: None)
+
     # ---- phase 5e G2: the gitignored files AFClaude reads per project (project_docs.PROJECT_LOCAL_*) go along, in both modes
     def local_files(self) -> None:
         put(f"{self.proj}/BACKLOG.md", "future projects")

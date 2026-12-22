@@ -632,15 +632,24 @@ def ours_paths(facts: Facts, sessions: Sequence[SessionRef]) -> list[str]:
     return sorted(p for p in paths if p != facts.root)
 
 
+def _link_carried(rel: str, chosen: set[str], dirs: set[str], paths: set[str]) -> bool:
+    """Shared mode: is this link or special file of the config dir where a carried file would be (a chosen session's, or in a
+    project dir of AFClaude's)? A link that is such a dir itself counts too: what lies behind it is not listed."""
+    parts, sid = rel.split("/"), session_of(rel)
+    if sid is not None:
+        return sid in chosen
+    if len(parts) < 2:
+        return False
+    if parts[0] in ("file-history", "tasks"):
+        return parts[1] in chosen
+    return parts[0] == "projects" and (parts[1] in dirs or any(dir_matches(parts[1], p) for p in paths))
+
+
 def select_shared(config: Listing, root: Listing, facts: Facts, credentials: bool, config_id: str,
                   root_id: str, claude_json: dict[str, Any], local: Sequence[str] = ()) -> Selection:
     """Per AFClaude session and project dir out of the shared default dir (design §11.2/§11.5)."""
     sel = Selection(workroot.MODE_SHARED, credentials, sessions=[SessionRef(**s.__dict__) for s in facts.sessions])
     cscope, rscope = Scope("config", config_id), Scope("root", root_id)
-    for e in config.entries:
-        if e.kind in ("l", "o") and exclusion(e.path) is None and (session_of(e.path) is not None
-                                                                   or e.path.startswith(("projects/", "file-history/", "tasks/"))):
-            raise _refuse_link("config", e)
     files = {e.path: e for e in config.entries if e.kind == "f"}
     present = sorted({rel.split("/")[1] for rel in files if rel.startswith("projects/") and rel.count("/") >= 2})
     by_sid: dict[str, str] = {}                      # session id -> its project dir
@@ -661,6 +670,9 @@ def select_shared(config: Listing, root: Listing, facts: Facts, credentials: boo
             dirs.add(s.project_dir)
     sel.project_dirs, sel.memory_dirs = sorted(dirs), memory_dirs
     chosen = {s.session_id for s in sel.sessions if s.included}
+    for e in config.entries:       # only a link that stands for something carried: the owner's other sessions are none of AFClaude's
+        if e.kind in ("l", "o") and exclusion(e.path) is None and _link_carried(e.path, chosen, dirs, {*sel.af_paths, *cwds}):
+            raise _refuse_link("config", e)
     for rel in sorted(files):
         m = _PROJECT_FILE.match(rel)
         sid = session_of(rel)
