@@ -61,14 +61,7 @@ def _run_checks(conn: sqlite3.Connection, names: list[str]) -> list[hostcheck.Ou
 
 
 def machine_registered(conn: sqlite3.Connection) -> bool:
-    """Does this host have a machine user with a token (5a)? Inside the container the host's name is what the host wrapper
-    passes (identity.HOST_VAR); without it any unrevoked machine user holding an unrevoked token counts (a new install has
-    only this host's)."""
-    name = os.environ.get(identity.HOST_VAR)
-    if name:
-        return bool(store.host_machine_users(conn, name))
-    return conn.execute("SELECT 1 FROM users u JOIN machine_tokens t ON t.user_id=u.id AND t.revoked_at IS NULL "
-                        "WHERE u.kind='machine' AND u.revoked_at IS NULL LIMIT 1").fetchone() is not None
+    return identity.machine_registered(conn)
 
 
 @dataclass
@@ -130,17 +123,7 @@ def step_host_checks(env: Env) -> dict[str, Any]:
 # ------------------------------------------------------------------ working_root
 
 def _ancestor_refusals(root: str, conf: Mapping[str, Any]) -> None:
-    """What workroot.check_root can't know in the container, from the installed host.json: the root is not an ancestor of
-    the data folder, the repo or another root (X1 review, note 8: `/home` or `/mnt` would hold them), nor inside the repo
-    or the data folder or another root (a root inside the data folder is the container's to write)."""
-    others = [p for p in [conf.get("data"), conf.get("repo"), *(r for r in (conf.get("roots") or []) if r != root)]
-              if isinstance(p, str) and p]       # the root itself may be listed already (the installer ran before)
-    for p in others:
-        if p == root or p.startswith(root.rstrip("/") + "/"):
-            raise ValueError(f"must not be, or hold, {p!r} (the data folder, AFClaude's checkout or another root of the "
-                             "host kit): its sessions and files would not be separable")
-        if root.startswith(p.rstrip("/") + "/"):
-            raise ValueError(f"must not be inside {p!r} (the data folder, AFClaude's checkout or another root of the host kit)")
+    workroot.check_ancestors(root, conf)
 
 
 def step_working_root(env: Env) -> dict[str, Any]:
@@ -179,9 +162,8 @@ def step_config_mode(env: Env) -> dict[str, Any]:
             raise ValueError(f"answer separate or shared, not {answer!r}")
         if mode == workroot.MODE_SEPARATE and not workroot.SEPARATE_ENABLED:
             raise ValueError("separate is not usable yet")
-        if mode == workroot.MODE_SHARED:        # ka_resume.sh marks trust only under the legacy trust root: a session in a new root would stop at the trust prompt
-            raise ValueError("shared is not offered for a new or restored install yet (the launch marks trust only under the "
-                             "legacy trust root; host check X7 / the move 5e lift this): choose separate")
+        # shared in a new root is safe: the kit hands ka_resume.sh the host.json root of the launch's cwd as its trust root
+        # (host_exec.py KA_TRUST_ROOT), and the provision step requires the working root in host.json (X7 lifted the refusal)
         env.perform("setting.set", {"key": "claude_config_mode", "value": mode})
         return mode
     mode: str = _answer(env, "Config mode [separate/shared, Enter = separate]: ", check, "the config mode")
@@ -214,6 +196,9 @@ def install_line(root: str, config_dir: Optional[str], conf: Mapping[str, Any]) 
     data = conf.get("data")
     if isinstance(data, str) and data:
         parts.append(f"--data {shlex.quote(data)}")
+    claude = conf.get("claude")
+    if isinstance(claude, str) and claude:
+        parts.append(f"--claude {shlex.quote(claude)}")
     if config_dir is not None:
         parts.append(f"--claude-config-dir {shlex.quote(config_dir)}")
     return " ".join(parts)
@@ -256,7 +241,8 @@ def step_provision(env: Env) -> dict[str, Any]:
         tries += 1
         env.out("The host kit's host.json must list the working folder" + (" and AFClaude's own Claude folder" if cdir else "")
                 + ". Only the installer writes it (D-338). On the host, as yourself (delete host.json first if it exists: the "
-                "installer keeps an existing one):\n  " + install_line(root, cdir, conf))
+                "installer keeps an existing one; add the --from and --bin you gave it before; --claude-config-dir needs the host kit "
+                "of this checkout, version 9 or later):\n  " + install_line(root, cdir, conf))
         env.ask("Press Enter when it is done: ")
         conf = env.kit.host_config()
     env.kit.check()
@@ -306,7 +292,8 @@ def step_login(env: Env) -> dict[str, Any]:
 
 def step_trust(env: Env) -> dict[str, Any]:
     if env.setting("claude_config_mode") != workroot.MODE_SEPARATE:
-        env.out("Shared mode: trust and permissions are your default Claude folder's and the host kit's trust root.")
+        env.out("Shared mode: permissions are your default Claude folder's; every launch marks its folder trusted there, inside the "
+                "working folder (the host kit's root of the launch).")
         return {"mode": workroot.MODE_SHARED, "accepted": True}
     try:
         findings = claudehome.check(env.conn, env.kit)

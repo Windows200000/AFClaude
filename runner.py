@@ -270,8 +270,9 @@ JOBS: dict[str, Job] = {j.name: j for j in (
         what="proposal alert (proposal_alert_hours): open agent proposals nobody reviewed"),
     # phase 5b K6 (§3.6): the host checks (hostcheck.py), hourly and also while paused (they are read-only and
     # the pause is lifted only after they pass); a failing blocking check pauses through failstop itself
-    Job("host_check", 10, every=60 * MIN, offset=25 * MIN,
-        what="host checks (hostcheck.py): bridge, host kit, tmux, Claude login, MCP, usage, doctor, disk, clock"),
+    Job("host_check", 15, every=60 * MIN, offset=25 * MIN,
+        what="host checks (hostcheck.py): bridge, host kit, tmux, Claude login, MCP, usage, doctor, disk, clock, working "
+             "root, Claude config dir, machine user"),
     Job("usage_review", 30, every=60 * MIN, paused="handler", what="usage-model review"),
     Job("window_start", 95, window_start=True, paused="handler", on_interrupt="fail", session=True,
         what="window-start"),
