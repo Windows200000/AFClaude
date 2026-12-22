@@ -936,7 +936,7 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
             rollback.settle_runner(conn, (f"moved here from another server (bundle of {moment}): its process belongs to "
                                           "the install before the move" if manifest["kind"] == "move" else
                                           f"restored from a backup (bundle of {moment}): its processes belong to the "
-                                          "install that was backed up"), actor, via=via)
+                                          "install that was backed up"), actor, via=via, state_actor=identity.runner_actor("restore"))
             claude_record = (claude.prepare(conn, manifest, claude_into, actor=actor, via=via) if claude is not None else None)
             check = _meta(conn, "master_key_check")
             conn.execute("PRAGMA journal_mode=DELETE")       # fold the WAL in: one file to move

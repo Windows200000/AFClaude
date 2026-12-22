@@ -542,6 +542,7 @@ MATRIX: dict[str, Perm] = {
     "install.setup_step": OWNER,        # 5d X3: one step of the setup done (the CLI and the wizard)
     "install.working_root": OWNER,      # 5d X3: the working root the setup chose (origin setup | restore)
     "install.path_map": OWNER,          # 5d X5: the restore into a new working root maps the database's paths
+    "install.setup_setting": OWNER,     # 5d X3b: the Claude plan / time zone of the setup's answers file
     "install.restored": DEPLOY,
     "install.moved": DEPLOY,
     "install.unfenced": OWNER,         # D-383: ends a move fence (two installs could drive one Claude login): a human owner only

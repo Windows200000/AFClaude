@@ -50,6 +50,10 @@ HOST_CHECKS = ("bridge", "kit", "tmux", "claude", "claude_version", "disk", "clo
 LOGIN_TIMEOUT = claudehome.LOGIN_TIMEOUT
 LOGIN_POLL = claudehome.LOGIN_POLL
 Checks = Callable[[sqlite3.Connection, list[str]], list[hostcheck.Outcome]]
+# the questions the steps ask: named, because the answers mode (setup_answers.py, X3b) answers exactly these from its file
+PROMPT_WORKING_ROOT = "Working folder on this host (an absolute path; there is no default): "
+PROMPT_CONFIG_MODE = "Config mode [separate/shared, Enter = separate]: "
+PROMPT_CLAUDE_PLAN = "Claude plan: "
 
 
 class StepError(RuntimeError):
@@ -145,7 +149,7 @@ def step_working_root(env: Env) -> dict[str, Any]:
         env.perform("install.working_root", {"root": answer, "origin": origin})
         return answer
     origin = workroot.ORIGIN_RESTORE if mode == "restore" else workroot.ORIGIN_SETUP
-    root: str = _answer(env, "Working folder on this host (an absolute path; there is no default): ", check, "the working folder")
+    root: str = _answer(env, PROMPT_WORKING_ROOT, check, "the working folder")
     env.out(f"Working folder: {root}")
     return {"root": root, "origin": origin}
 
@@ -166,7 +170,7 @@ def step_config_mode(env: Env) -> dict[str, Any]:
         # (host_exec.py KA_TRUST_ROOT), and the provision step requires the working root in host.json (X7 lifted the refusal)
         env.perform("setting.set", {"key": "claude_config_mode", "value": mode})
         return mode
-    mode: str = _answer(env, "Config mode [separate/shared, Enter = separate]: ", check, "the config mode")
+    mode: str = _answer(env, PROMPT_CONFIG_MODE, check, "the config mode")
     return {"mode": mode}
 
 
@@ -178,7 +182,7 @@ def step_claude_plan(env: Env) -> dict[str, Any]:
         plans.defaults(plan)                                  # ValueError for an empty or unknown answer
         env.perform("setting.set", {"key": "claude_plan", "value": plan})
         return plan
-    plan: str = _answer(env, "Claude plan: ", check, "the Claude plan")
+    plan: str = _answer(env, PROMPT_CLAUDE_PLAN, check, "the Claude plan")
     env.out(plans.describe(plan))
     d = plans.defaults(plan)
     return {"plan": plan, "defaults": {"weekly_limit": d.weekly_limit, "session_hours": d.session_hours, "models": list(d.models)}}
