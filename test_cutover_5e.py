@@ -1459,7 +1459,10 @@ class UsedByTheDriverTest(Base):
         self.addCleanup(conn.close)
         actions.perform(conn, "doc.sync", {"project": "AFClaude", "name": "progress", "text": "- from the clone\n"},
                         actor="runner:import", via="runner")
-        self.assertEqual(self.make().resumed_reason(), "", self.text())
+        looks = self.make()
+        looks.derive()
+        looks.state = looks.load_state()
+        self.assertEqual(looks.resumed_reason(), "", self.text())
         actions.perform(conn, "task.add", {"title": "the owner's", "project": "AFClaude"}, actor="cli", via="cli")
         self.assertEqual(self.make().rollback(), 1)
         self.assertIn("writes since the restore: task.add", self.text())
@@ -1500,6 +1503,41 @@ class UsedByTheDriverTest(Base):
         self.lines.clear()
         self.assertTrue(c.state["fenced"], self.text())                            # the failure came after the fence
         self.assertEqual(self.make().rollback(), 0, self.text())
+
+    def import_a_doc(self):
+        conn = store.connect(self.db)
+        self.addCleanup(conn.close)
+        actions.perform(conn, "doc.sync", {"project": "AFClaude", "name": "progress", "text": "- from the clone\n"},
+                        actor="runner:import", via="runner")
+
+    def test_rollback_and_clean_after_the_runner_imported_the_docs_of_an_unchanged_clone(self):
+        self.go_failing_at("validate --part b")
+        self.import_a_doc()
+        self.assertEqual(self.make().rollback(), 0, self.text())
+        self.fenced = False                                         # the unfence, which only the real command does
+        self.assertEqual(self.make(apply=True).clean(), 0, self.text())
+        self.assertEqual(os.listdir(self.new_root), [])
+
+    def test_an_owner_edit_of_an_imported_doc_is_a_clear_refusal_of_rollback_and_of_clean(self):
+        self.go_failing_at("validate --part b")
+        self.import_a_doc()
+        self.run.git["status"] = " M PROGRESS.md\n"
+        self.assertEqual(self.make().rollback(), 1)
+        self.assertIn("doc files were changed in its folders and imported: AFClaude", self.text())
+        self.run.git["status"] = ""
+        state = os.path.join(self.rundir, "state.json")
+        with open(state) as fh:
+            doc = json.load(fh)
+        del doc["resumed"]                                          # the latch of the refusal above: clean must look itself
+        doc["rolled_back"] = True
+        with open(state, "w") as fh:
+            json.dump(doc, fh)
+        self.fenced = False
+        self.run.git["status"] = " M PROGRESS.md\n"
+        self.lines.clear()
+        self.assertEqual(self.make(apply=True).clean(), 1)
+        self.assertIn("doc files were changed", self.text())
+        self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
 
     def test_a_database_only_the_container_writes_still_gets_its_first_start(self):
         """The real deploy.main on a real DB marked writers=container, before any runner container exists."""
@@ -1549,7 +1587,7 @@ class UsedByTheDriverTest(Base):
 
         def why():
             c = self.make(run=subprocess.run)
-            c.facts["projects"] = [{"name": "AFClaude", "slug": "AFClaude", "sha": sha}]
+            c.state = {"projects": [{"name": "AFClaude", "slug": "AFClaude", "sha": sha}]}
             return c.resumed_reason()
         self.assertEqual(why(), "")
         with open(os.path.join(dest, "code.py"), "a") as fh:            # not a doc file

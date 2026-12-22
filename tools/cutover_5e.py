@@ -480,6 +480,14 @@ class Cutover:
     def projects(self) -> List[dict[str, Any]]:
         return list(self.facts.get("projects", []))
 
+    def cloned_projects(self) -> List[dict[str, Any]]:
+        """The projects as the run recorded them, with the commit each clone is made at (derive()'s list, all that rollback and clean have in
+        memory, names none)."""
+        rows = self.state.get("projects")
+        if not rows:
+            raise CutoverError(f"{self.run_path(STATE_FILE)} records no projects: the new checkouts cannot be compared with what the run cloned")
+        return list(rows)
+
     def aff_project(self) -> Optional[dict[str, Any]]:
         for p in self.projects():
             if os.path.normpath(p["old_path"]) == self.old:
@@ -1664,7 +1672,7 @@ class Cutover:
         An import from an unchanged checkout only took in what the old checkout has too: a rollback loses nothing. A folder git cannot read
         raises (D-235)."""
         changed: List[str] = []
-        for p in self.projects():
+        for p in self.cloned_projects():
             dest = os.path.join(self.new_root, str(p["slug"]))
             if self.git_out(dest, "rev-parse", "HEAD") != p["sha"] or self.git_out(dest, "status", "--porcelain", "--ignored", "--", *DOC_FILES):
                 changed.append(str(p["slug"]))
