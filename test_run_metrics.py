@@ -587,7 +587,7 @@ class Hooks(unittest.TestCase):
         old = {n: getattr(ka, n) for n in names}
         with tempfile.TemporaryDirectory() as d:
             ka.STATE_FILE, ka.PROGRESS_FILE, ka.PROJECTS_DIR = os.path.join(d, "st.json"), os.path.join(d, "P.md"), d
-            _write(os.path.join(d, "-proj", f"{SID}.jsonl"), [{"type": "user", "timestamp": F.isoformat(),
+            _write(os.path.join(d, "-proj", f"{SID}.jsonl"), [{"type": "user", "timestamp": F.isoformat(), "cwd": d,
                                                                "message": {"role": "user", "content": "x"}}])
             ka.preflight = lambda sid: (True, [], "send-keys")
             ka.fire = lambda *a, **k: (0, "sent-keys", "")

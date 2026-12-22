@@ -279,6 +279,12 @@ def is_afclaude_cwd(cwd):
 
 
 def session_cwd(conn, sid):
+    """The cwd to continue `sid` in. A driven_sessions row with a cwd decides (5e, X6 review: a move or restore
+    rewrites it, the transcript keeps its old cwd): ka.launch_cwd, which raises LaunchCwdError when that
+    directory is gone (D-235). Without one, as before: the transcript's last cwd or the sessions row's,
+    whichever the runner sees, else None (not resumable)."""
+    if (store.get_driven_session(conn, sid) or {}).get("cwd"):
+        return ka.launch_cwd(conn, sid)
     path = ka.transcript_path(sid)
     cands = [(ka.last_message(path) or {}).get("cwd") if path else None,
              (store.get_session(conn, sid) or {}).get("cwd")]
@@ -405,7 +411,14 @@ class Pass:
             self.skip(label, f"{action}: {detail}")
             # the usage reading failed: fresh_usage alerted and paused already
             return ("failed" if action == "USAGE_FAILED" else "refused"), f"{action}: {detail}"
-        cwd = session_cwd(self.conn, sid)
+        try:
+            cwd = session_cwd(self.conn, sid)
+        except ka.LaunchCwdError as e:   # its row names a directory that is gone: an error (D-235), alerted, paused
+            if self.arm:
+                self.st["handled"][key] = {"at": store.iso(self.now), "result": "cwd-error", "error": str(e)[:300]}
+                self.alert_once(f"cwd:{key}", f"dispatcher did NOT continue {sid[:8]}: no launch cwd", str(e)[:500])
+            self.skip(label, f"no launch cwd: {e}"[:300])
+            return "failed", f"no launch cwd: {e}"[:300]
         if not cwd:
             self.skip(label, "no existing working directory recorded; not resumable")
             return "refused", "no existing working directory recorded; not resumable"

@@ -3247,7 +3247,7 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
     budget = stall.get("budget") or budget_headroom(usage_cache_checked(), datetime.now(UTC))[1]
 
     path = transcript_path(sid)
-    cwd = session_cwd(path)
+    cwd = launch_cwd(None, sid, path)   # 5e: the row's (mapped) cwd; none that exists raises (the start aborts)
     # 3b S4: AFClaude's task-manager (this checkout) gets the hook pointer and this PROGRESS.md; another
     # project's gets the guard rule and the command that prints its rules (manager_project.md with its own values, P3) and its own PROGRESS.md
     own = not cwd or rules_hooked(cwd)
@@ -3708,11 +3708,56 @@ def release_lock(fh):
             fh.close()
 
 
-def session_cwd(path):
-    """The session's last recorded cwd (a host path) if it still exists (it can have been renamed/deleted;
-    in the container only the repo's own directory can be looked at), else the host repo."""
-    return next((c for c in ((last_message(path) or {}).get("cwd") if path else None, host.repo_dir())
-                 if c and os.path.isdir(host.local_path(c))), host.repo_dir())
+class LaunchCwdError(RuntimeError):
+    """A session has no launch cwd that exists on the host (5e, X6 review): an error (D-235), never the
+    repo in its place."""
+
+
+def check_host_dir(path):
+    """Raise LaunchCwdError unless the host directory `path` exists. On the host, and in the container for
+    a path at or under the repo (host.local_path), the directory is looked at; any other path in the
+    container is asked of the kit with its read-only `doc-files read <dir> PROGRESS.md` (D-338: no new host
+    command, nothing written), which resolves the directory under the allowed roots and denies one that is
+    not a directory, outside the roots or in the data directory. A denial and a failed bridge call both
+    raise: a launch there could not work either way (ka_resume.sh takes only a cwd under the root)."""
+    p = os.path.normpath(path)
+    repo = host.repo_dir()
+    if not host.in_container() or p == repo or p.startswith(repo + os.sep):
+        if not os.path.isdir(host.local_path(p)):
+            raise LaunchCwdError(f"{p} is not an existing directory")
+        return
+    try:
+        txsource.read_docs(p, ("PROGRESS.md",))
+    except txsource.TxError as e:
+        raise LaunchCwdError(f"{p} is not an existing directory under the kit's roots ({e})") from None
+
+
+def launch_cwd(conn, session_id, path=None):
+    """The cwd a launch of `session_id` runs in (5e, X6 review): its driven_sessions row's cwd (every launch
+    writes it, phase 5d X1; a move or restore rewrites it through the path map, while the transcript keeps
+    its old cwd, X0); only a row without one (or no row) takes the transcript's last recorded cwd (`path`,
+    default transcript_path). It must exist on the host (check_host_dir). Neither, or a missing directory:
+    LaunchCwdError (D-235), never the repo instead. `conn` None: a connection of its own."""
+    import store
+    own = conn is None
+    conn = store.connect() if own else conn
+    try:
+        row = store.get_driven_session(conn, session_id)
+    finally:
+        if own:
+            conn.close()
+    cwd, src = (row or {}).get("cwd"), "its driven_sessions row"
+    if not cwd:
+        path = path if path is not None else transcript_path(session_id)
+        cwd, src = (last_message(path) or {}).get("cwd") if path else None, "its transcript"
+    if not cwd:
+        raise LaunchCwdError(f"session {session_id[:8]} has no launch cwd: none on its driven_sessions row "
+                             "and none recorded in a transcript")
+    try:
+        check_host_dir(cwd)
+    except LaunchCwdError as e:
+        raise LaunchCwdError(f"session {session_id[:8]}: the launch cwd from {src}: {e}") from None
+    return cwd
 
 
 def session_idle(path, now=None):
@@ -4988,7 +5033,7 @@ def _compact_now(sid, path, d, rec, head):
     "session", the new one as "new_session"; post_tokens: the new session's first turn). A failure:
     _compaction_failed."""
     import failstop
-    cwd = session_cwd(path)
+    cwd = launch_cwd(None, sid, path)   # 5e: the row's (mapped) cwd, which fire() writes back onto the row
     log(head + f"COMPACTING ({d.trigger}: {d.reason}): hand-off + /clear")
     record_compaction(sid, d.key, dict(rec, status="running"))
     held, proj = {}, None
