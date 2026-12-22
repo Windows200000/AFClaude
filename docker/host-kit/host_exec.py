@@ -114,8 +114,8 @@ KA_REPO use it, none given = `repo`; D-406):
                            root of that index; the dir must be missing or empty) and takes STATE only: projects/<encoded dir>/ with
                            *.jsonl transcripts, memory/*.md and <session>/subagents|tool-results/** data files (.jsonl .json .txt .md .log .csv; no CLAUDE.md or AGENTS.md anywhere),
                            file-history/<session id>/<name>, tasks/<session id>/<name or .highwatermark>, todos/<name>.json (exactly
-                           that deep, plain names, nothing hidden), history.jsonl and a .claude.json of known state keys (an allowlist; per-project only the trust and
-                           last-session keys; mcpServers absent or exactly the afclaude stdio entry). The login (.credentials.json and
+                           that deep, plain names, nothing hidden), history.jsonl and a .claude.json of known state keys (an allowlist; per-project only the trust mark (for
+                           a path at or below a root) and last-session keys; mcpServers absent or exactly the afclaude stdio entry). The login (.credentials.json and
                            the .claude.json keys oauthAccount, userID, managedSettingsNoticeSeenOrg) only when the third argument
                            `credentials` is given (the bundle's manifest says they were included, D-174/D-401); primaryApiKey and
                            customApiKeyResponses never. settings*.json, CLAUDE.md, hooks/, agents/, skills/, plugins/, commands/ and
@@ -1505,6 +1505,13 @@ def check_settings(text: str, hook_meta: Dict[str, Tuple[str, Set[Optional[str]]
                     deny(f"claude-config apply: hook command {cmd[:80]!r} is not one that {event} may run")
 
 
+def trust_path_ok(path: str, roots: List[str]) -> bool:
+    """May a .claude.json from the container mark `path` as trusted: absolute, normalised, at or below one of the (resolved)
+    `roots`, not inside the data directory."""
+    return path.startswith("/") and os.path.normpath(path) == path and "\0" not in path \
+        and any(inside(path, r) for r in roots) and not in_data(os.path.realpath(path))
+
+
 def merge_claude_json(old: Dict[str, Any], want: Dict[str, Any], roots: List[str]) -> Dict[str, Any]:
     """The key-level merge into a config dir's .claude.json: hasCompletedOnboarding true; theme only when the file has
     none; mcpServers.afclaude exactly MCP_AFCLAUDE; projects[<path>].hasTrustDialogAccepted true for absolute paths at or
@@ -1531,8 +1538,7 @@ def merge_claude_json(old: Dict[str, Any], want: Dict[str, Any], roots: List[str
         for path, entry in _json_obj(want["projects"], "projects").items():
             if _json_obj(entry, "a projects entry") != {"hasTrustDialogAccepted": True}:
                 deny("claude-config apply: a projects entry may hold only hasTrustDialogAccepted true")
-            if not path.startswith("/") or os.path.normpath(path) != path or "\0" in path or not any(
-                    inside(path, os.path.realpath(r)) for r in roots) or in_data(os.path.realpath(path)):
+            if not trust_path_ok(path, [os.path.realpath(r) for r in roots]):
                 deny("claude-config apply: a trusted path must be at or below an allowed root, normalised")
             cur = dict(_json_obj(projects.get(path, {}), "a projects entry in the file"))
             cur["hasTrustDialogAccepted"] = True
@@ -1775,7 +1781,8 @@ RESTORE_JSON_KEYS = ("hasCompletedOnboarding", "lastOnboardingVersion", "theme",
 RESTORE_JSON_LOGIN_KEYS = ("oauthAccount", "userID", "managedSettingsNoticeSeenOrg")           # the login: with `credentials` only
 RESTORE_JSON_NEVER = ("primaryApiKey", "customApiKeyResponses")                                  # never restored (D-401)
 RESTORE_JSON_PROJECT_KEYS = ("hasTrustDialogAccepted", "hasCompletedProjectOnboarding", "projectOnboardingSeenCount",
-                             "hasClaudeMdExternalIncludesApproved", "hasClaudeMdExternalIncludesWarningShown", "lastSessionId")
+                             "hasClaudeMdExternalIncludesWarningShown", "lastSessionId")
+RESTORE_JSON_TRUST = "hasTrustDialogAccepted"                # only for a path trust_path_ok lets `claude-config apply` mark too
 CRED_FLAG = "credentials"           # the optional third argument of claude-restore: the bundle's manifest says the login was included
 CRED_FILE = ".credentials.json"
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")           # a file or session directory name below projects/<dir>/
@@ -1787,7 +1794,8 @@ TASKS_MARK = ".highwatermark"                                       # the one hi
 def restore_json_check(data: bytes, credentials: bool) -> None:
     """The carried .claude.json holds only allowlisted state keys (the login keys only with `credentials`, primaryApiKey and
     customApiKeyResponses never), mcpServers absent or exactly {afclaude: MCP_AFCLAUDE}, and per project only the trust and
-    last-session keys. Else a denial."""
+    last-session keys, the trust mark only for a path at or below an allowed root (trust_path_ok). Else a denial."""
+    roots = [os.path.realpath(r) for r in cfg().roots]
     try:
         doc = json.loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
@@ -1813,6 +1821,8 @@ def restore_json_check(data: bytes, credentials: bool) -> None:
         bad = [k for k in entry if k not in RESTORE_JSON_PROJECT_KEYS]
         if bad:
             deny(f"claude-restore: .claude.json projects[...] key {str(bad[0])[:40]!r} is not a known state key")
+        if RESTORE_JSON_TRUST in entry and not trust_path_ok(path, roots):
+            deny(f"claude-restore: .claude.json trusts {path[:80]!r}, which is not at or below an allowed root")
 
 
 DATA_SUFFIXES = (".jsonl", ".json", ".txt", ".md", ".log", ".csv")     # session data files: never a script, a settings file's name is no suffix here

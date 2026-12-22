@@ -55,7 +55,8 @@ JSON_KEYS = ("hasCompletedOnboarding", "lastOnboardingVersion", "theme", "numSta
 JSON_LOGIN_KEYS = ("oauthAccount", "userID", "managedSettingsNoticeSeenOrg")
 JSON_NEVER = ("primaryApiKey", "customApiKeyResponses")
 JSON_PROJECT_KEYS = ("hasTrustDialogAccepted", "hasCompletedProjectOnboarding", "projectOnboardingSeenCount",
-                     "hasClaudeMdExternalIncludesApproved", "hasClaudeMdExternalIncludesWarningShown", "lastSessionId")
+                     "hasClaudeMdExternalIncludesWarningShown", "lastSessionId")
+JSON_TRUST = "hasTrustDialogAccepted"           # kept only for a path at or below one of the host kit's roots (the kit's trust_path_ok)
 PROJECT_DIR_RE = re.compile(r"^-[A-Za-z0-9-]+\Z")        # an encoded project dir; mirrors the kit's PROJECT_DIR / SAFE_NAME
 DATA_SUFFIXES = (".jsonl", ".json", ".txt", ".md", ".log", ".csv")        # the kit's DATA_SUFFIXES
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
@@ -266,9 +267,11 @@ def not_restored(members: Sequence[str]) -> dict[str, Any]:
                       "anything else), D-400"}
 
 
-def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropped: list[str], credentials: bool = True) -> bytes:
+def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropped: list[str], credentials: bool = True,
+                    roots: Sequence[str] = (), data_dirs: Sequence[str] = ()) -> bytes:
     """`.claude.json` reduced to the allowlist of state keys (JSON_KEYS; the login keys with `credentials`; per project the trust and
-    last-session keys) with the `projects` keys and every path-like value mapped (the trust marks and the repo paths follow the new
+    last-session keys; the trust mark only for a path at or below one of the kit's `roots` and in none of its `data_dirs`: the
+    kit refuses the others) with the `projects` keys and every path-like value mapped (the trust marks and the repo paths follow the new
     places); a key that two old paths map to is an error. Every other key (hooks, helpers, MCP servers, allow rules, caches,
     primaryApiKey, customApiKeyResponses, a login the bundle does not carry) is dropped and listed in `dropped`; `claude-config apply`
     sets AFClaude's own MCP entry. The file is rewritten as JSON (Claude Code rewrites it anyway)."""
@@ -295,6 +298,10 @@ def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropp
                 if isinstance(entry, dict):
                     seen_project_keys |= {x for x in entry if x not in JSON_PROJECT_KEYS}
                     entry = {x: y for x, y in entry.items() if x in JSON_PROJECT_KEYS}
+                    if JSON_TRUST in entry and (os.path.normpath(new) != new or not any(pathmap._under(new, r) for r in roots)
+                                                or any(pathmap._under(new, d) for d in data_dirs)):
+                        del entry[JSON_TRUST]
+                        dropped.append(f"projects[{new}].{JSON_TRUST}")
                 projs[new] = pm.walk(entry, f".claude.json projects[{path}]", unmapped)
             out[k] = projs
         elif k == "projects":
@@ -354,6 +361,8 @@ class ClaudeRestore:
         self.config_id = ""
         self.root_index = -1
         self.install_line = ""
+        self.roots: list[str] = []
+        self.data_dirs: list[str] = []
         self.old_root = ""
         self.same_host = True
         self.credentials = False
@@ -376,7 +385,8 @@ class ClaudeRestore:
             raise RestoreError(str(e)) from e
         import setup_steps
         self.install_line = setup_steps.install_line(self.root, self.config_dir, conf)
-        roots = [r for r in (conf.get("roots") or []) if isinstance(r, str)]
+        roots = self.roots = [r for r in (conf.get("roots") or []) if isinstance(r, str)]
+        self.data_dirs = [d for d in (conf.get("data"), *(conf.get("data_dirs") or [])) if isinstance(d, str)]
         # the old install is on this host when the bundle's host identity (the export recorded the hash of /etc/machine-id) is this host's,
         # or the bundle records none (D-401, fail-fast: unknown counts as the same host), or the kit lists the old workspace beside the
         # new folder (D-400): only then must the new folder keep clear of it; on another server the same folder layout is fine (the kit
@@ -437,7 +447,7 @@ class ClaudeRestore:
             if m == CLAUDE_JSON:
                 path = os.path.join(stage, MAPPED_DIR, "claude.json")
                 with open(staged(m), "rb") as fh, open(path, "wb") as fo:
-                    fo.write(map_claude_json(fh.read(), pm, unmapped, dropped, self.credentials))
+                    fo.write(map_claude_json(fh.read(), pm, unmapped, dropped, self.credentials, self.roots, self.data_dirs))
             elif m == HISTORY:
                 path = os.path.join(stage, MAPPED_DIR, "history.jsonl")
                 map_history(staged(m), path, pm, unmapped)

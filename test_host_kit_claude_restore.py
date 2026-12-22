@@ -70,7 +70,7 @@ class Restore(TempDir):
 
 class Writes(Restore):
     def test_a_restore_writes_config_and_a_projects_local_files(self):
-        r = self.run_cmd([("config/projects/-x/a.jsonl", b'{"a":1}\n', 1700000000), ("config/.claude.json", b'{"projects": {"/x": {"hasTrustDialogAccepted": true}}, "mcpServers": {}}', 1700000001),
+        r = self.run_cmd([("config/projects/-x/a.jsonl", b'{"a":1}\n', 1700000000), ("config/.claude.json", json.dumps({"projects": {self.proj: {"hasTrustDialogAccepted": True}}, "mcpServers": {}}).encode(), 1700000001),
                           ("root/alpha/BACKLOG.md", b"# b\n", 1700000002), ("root/alpha/backlog/n/x.md", b"x", 1700000003)])
         self.assertEqual(r.returncode, 0, r.stderr)
         ans = json.loads(r.stdout)
@@ -246,7 +246,8 @@ class Allowlist(Restore):
         r = self.run_cmd([("config/.claude.json", b"not json", 1)])
         self.assertEqual(r.returncode, 126)
         ok = {"mcpServers": {"afclaude": {"type": "stdio", "command": "afclaude", "args": ["mcp", "stdio"], "env": {}}},
-              "projects": {"/p": {"hasTrustDialogAccepted": True}}, "numStartups": 3}
+              "projects": {self.root: {"hasTrustDialogAccepted": True}, self.proj: {"hasTrustDialogAccepted": True}, "/p": {"lastSessionId": "x"}},
+              "numStartups": 3}
         self.assertEqual(self.run_cmd([("config/.claude.json", json.dumps(ok).encode(), 1)]).returncode, 0)
 
     def test_the_login_is_restored_only_with_the_credentials_argument(self):
@@ -276,6 +277,16 @@ class Allowlist(Restore):
             r = self.run_cmd([("config/.claude.json", json.dumps(doc).encode(), 1)])
             self.assert_denied(r, "known state key" if "mcpServers" not in doc else "mcpServers")
             self.assert_untouched()
+
+    def test_a_trust_mark_is_restored_only_for_a_path_at_or_below_a_root(self):
+        """Kit 14 review F4: as `claude-config apply`; any other path was accepted, and hasClaudeMdExternalIncludesApproved for every path."""
+        for path in ("/", "/p", os.path.expanduser("~"), self.tmp, self.data, os.path.join(self.data, "x"), self.root + "/../x", self.root + "/", "alpha", self.root + "-x"):
+            r = self.run_cmd([("config/.claude.json", json.dumps({"projects": {path: {"hasTrustDialogAccepted": True}}}).encode(), 1)])
+            self.assert_denied(r, "not at or below an allowed root")
+            self.assert_untouched()
+        doc = {"projects": {self.root: {"hasClaudeMdExternalIncludesApproved": True}}}
+        self.assert_denied(self.run_cmd([("config/.claude.json", json.dumps(doc).encode(), 1)]), "known state key")
+        self.assert_untouched()
 
     def test_a_backlog_takes_only_markdown_notes(self):
         """D-401: pytest imports a conftest.py or __init__.py it finds in the clone, so backlog/** takes *.md only."""

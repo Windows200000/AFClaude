@@ -309,7 +309,8 @@ class SeparateRoundTrip(Restoring):
             cj = json.load(fh)
         cj.update({"primaryApiKey": "sk-x", "customApiKeyResponses": {"approved": ["x"]}, "cachedGrowthBookFeatures": {"a": 1},
                    "someFutureKey": 3, "apiKeyHelper": "/x"})
-        cj["projects"][self.root].update({"lastCost": 1, "exampleFiles": ["a"]})
+        cj["projects"][self.root].update({"lastCost": 1, "exampleFiles": ["a"], "hasClaudeMdExternalIncludesApproved": True})
+        cj["projects"]["/srv/elsewhere"] = {"hasTrustDialogAccepted": True, "lastSessionId": "x"}      # the kit refuses this trust mark
         put(f"{self.cdir}/.claude.json", json.dumps(cj))
         bundle = self.make()["path"]
         with tarfile.open(bundle, "r:gz") as tar:                      # the export already left the API keys out
@@ -327,8 +328,9 @@ class SeparateRoundTrip(Restoring):
         self.assertEqual(got["oauthAccount"], {"emailAddress": "someone@example.invalid"})
         self.assertEqual(got["projects"][self.new_root], {"hasTrustDialogAccepted": True})
         self.assertEqual(sorted(res["claude"]["claude_json_dropped"]), sorted(
-            ["cachedGrowthBookFeatures", "someFutureKey", "apiKeyHelper", "projects[*].exampleFiles",
-             "projects[*].lastCost"]))
+            ["cachedGrowthBookFeatures", "someFutureKey", "apiKeyHelper", "projects[*].exampleFiles", "projects[*].lastCost",
+             "projects[*].hasClaudeMdExternalIncludesApproved", "projects[/srv/elsewhere].hasTrustDialogAccepted"]))
+        self.assertEqual(got["projects"]["/srv/elsewhere"], {"lastSessionId": "x"})
 
     def test_the_login_is_restored_only_when_the_bundle_carries_the_credentials(self) -> None:
         kit = StubRestoreKit(self.new_root)
