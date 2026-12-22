@@ -29,7 +29,8 @@
 #               Not given: an existing host.json is kept as it is, a new one gets `separate`.
 #               While it is `shared` the container can read that whole folder, the login in it included. So it ends by itself (D-416):
 #               every run with `shared` writes an end date into host.json (claude_config_shared_until) and prints it; after it, or with a
-#               missing or broken date, the kit refuses the folder
+#               missing or broken date, the kit refuses its export (login, settings, memory notes, purge list). The conversations and the
+#               list of running sessions there stay readable for the dashboard, in either mode
 #     --claude-config-days  how long `shared` lasts from this run on, 1 to 60 days (default 14)
 #     --claude-config-dir  AFClaude's own Claude config dir (phase 5d X2; <working root>/.claude-afclaude): written into host.json
 #               as config_dirs `afclaude` (a new file, or an existing one: its other keys stay). It must be below one of the
@@ -242,7 +243,7 @@ VDIR="$KITS/$VERSION"
 KEYDIR="$BASE/bridge-key"; KEY="$KEYDIR/host_bridge_ed25519"   # host-only: the container never sees this directory
 DATA_KEY="$DATA/bridge/host_bridge_ed25519"                   # the copy the container uses
 BIN_LINK="$BINDIR/afclaude"; PREV_BIN=""; BIN_SWITCHED=0   # the wrapper link in <bin>
-STAGE=""; PUBTMP=""; NEWAK=""; PREV_LINK=""; AK_SAVED=""; HJ_SAVED=""; HJ_MADE=0; MADE=(); NEWLOG="$BASE/host_exec.log"; [ ! -e "$NEWLOG" ] || NEWLOG=""; AK_TOUCHED=0; LINK_SWITCHED=0; DONE=0
+STAGE=""; PUBTMP=""; NEWAK=""; PREV_LINK=""; AK_SAVED=""; HJ_SAVED=""; HJ_MADE=0; AK_MADE=0; MADE=(); NEWLOG="$BASE/host_exec.log"; [ ! -e "$NEWLOG" ] || NEWLOG=""; AK_TOUCHED=0; LINK_SWITCHED=0; DONE=0
 
 mkd() {   # mkdir -p "$1"; a run that does not finish takes the folders made here away again, when nothing is in them (cleanup)
   local d="$1" new=()
@@ -279,6 +280,8 @@ cleanup() {   # EXIT: temp files go; a run that did not finish undoes what it ch
       printf '  %s\n' "${lost[@]}" >&2
     fi
   fi
+  # an authorized_keys this run made goes when it is empty again, with its (empty) backup; ~/.ssh is in MADE
+  [ "$AK_MADE" = 0 ] || [ -s "$AK" ] || rm -f "$AK" ${AK_SAVED:+"$AK_SAVED"}
   [ -z "$NEWLOG" ] || rm -f "$NEWLOG"                     # the kit's log, when only this run's self-tests are in it
   for d in ${MADE[@]+"${MADE[@]}"}; do [ ! -d "$d" ] || rmdir -- "$d" 2>/dev/null; done      # (one with something in it stays)
 }
@@ -478,10 +481,14 @@ if [ -n "$STAGE" ]; then mv -T "$STAGE" "$VDIR"; STAGE=""; fi
 # 5. authorized_keys line, then the current link; from here on any failure (set -e, a check, a signal) goes
 # through cleanup(), which puts both back. The backup comes first, with a timestamp (the last KEEP_BACKUPS stay)
 [ -L "$KITS/current" ] && PREV_LINK="$(readlink "$KITS/current")"
-mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"; touch "$AK"; chmod 600 "$AK"
+mkd "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+[ -e "$AK" ] || [ -L "$AK" ] || AK_MADE=1
+touch "$AK"; chmod 600 "$AK"
 TS="$(date +%Y%m%d-%H%M%S)"
-AK_SAVED="$AK.bak-afclaude-$TS-$$"; cp -p "$AK" "$AK_SAVED"
-[ "$HOSTJSON_KEPT" = 0 ] || { HJ_SAVED="$HOSTJSON.bak-afclaude-$TS-$$"; cp -p "$HOSTJSON" "$HJ_SAVED"; }
+SUF="$TS-$$"      # a run that replaces another kit version names it: that backup is the way back, prune keeps the newest one
+[ -z "$PREV_LINK" ] || [ "$PREV_LINK" = "$VERSION" ] || [[ ! "$PREV_LINK" =~ ^[0-9A-Za-z._-]+$ ]] || SUF="$SUF-kit$PREV_LINK"
+AK_SAVED="$AK.bak-afclaude-$SUF"; cp -p "$AK" "$AK_SAVED"
+[ "$HOSTJSON_KEPT" = 0 ] || { HJ_SAVED="$HOSTJSON.bak-afclaude-$SUF"; cp -p "$HOSTJSON" "$HJ_SAVED"; }
 AK_TOUCHED=1
 NEWAK="$(mktemp "$AK.XXXXXX")"
 LINE="command=\"$KITS/current/host_exec.py\",from=\"$FROM\",restrict $PUBLINE"
@@ -528,28 +535,38 @@ fi
 SHARED_LINE="$(python3 -I "$KITS/current/host_exec.py" --shared-line "$HOSTJSON")" || die "the kit can't read $HOSTJSON"
 DONE=1
 
-prune() {   # $1: a file, $2: this run's backup of it ("" if none): the newest KEEP_BACKUPS stay, this run's always. By the time in the
-  # name (cp -p gives a backup the date of the file it copies); only names this script writes are looked at
-  local b n=0
+own_backups() {   # $1: a file; this script's backups of it, the newest first by the time in the name (cp -p gives a backup the date of
+  # the file it copies)
+  printf '%s\n' "$1".bak-afclaude-* | LC_ALL=C grep -aE '\.bak-afclaude-[0-9]{8}-[0-9]{6}-[0-9]+(-kit[0-9A-Za-z._-]+)?$' | LC_ALL=C sort -r || true
+}
+
+prune() {   # $1: a file, $2: this run's backup of it ("" if none): the newest KEEP_BACKUPS stay, this run's always, and the newest one from
+  # before a change of the kit version (`-kit<old version>`, the way back) on top of them
+  local b n=0 kit=0
   [ -z "$2" ] || n=1
+  [[ "$2" != *-kit* ]] || kit=1
   while IFS= read -r b; do
     [ "$b" != "$2" ] || continue
+    if [ "$kit" = 0 ] && [[ "${b##*/}" == *-kit* ]]; then kit=1; continue; fi
     n=$((n + 1))
     [ "$n" -le "$KEEP_BACKUPS" ] || rm -f -- "$b"
-  done < <(printf '%s\n' "$1".bak-afclaude-* | LC_ALL=C grep -aE '\.bak-afclaude-[0-9]{8}-[0-9]{6}-[0-9]+$' | LC_ALL=C sort -r)
+  done < <(own_backups "$1")
 }
 prune "$AK" "$AK_SAVED"
 prune "$HOSTJSON" "$HJ_SAVED"
 
 echo
 echo "host kit $VERSION installed: $VDIR (current -> $VERSION)"
-echo "  authorized_keys: $AK (backup of the state before: $AK_SAVED; the last $KEEP_BACKUPS stay)"
+echo "  authorized_keys: $AK (backup of the state before: $AK_SAVED; the last $KEEP_BACKUPS stay, and the one from before the last kit version)"
 echo "  host wrapper: $BIN_LINK -> $KITS/current/afclaude (the \`afclaude\` command; $BINDIR must be on PATH)"
 echo "  bridge key for the container: $DATA_KEY (a copy of the host-only $KEY; compose still mounts the old key until the deploy that switches it)"
 [ -z "$SHARED_LINE" ] || echo "  shared mode: $SHARED_LINE"
-if [ -n "$HJ_SAVED" ] && [ -n "$PREV_LINK" ] && [ "$PREV_LINK" != "$VERSION" ]; then
-  echo "  the way back to kit $PREV_LINK (host.json as it was, then the link):"
-  echo "    cp -p $HJ_SAVED $HOSTJSON && ln -sfn $PREV_LINK $KITS/current"
+# the way back: host.json from before the last change of the kit version, also on a re-run (this run's own backup is this kit's then)
+WAY="$(own_backups "$HOSTJSON" | LC_ALL=C grep -a -m1 -e '-kit[0-9A-Za-z._-]*$' || true)"
+WAY_KIT="${WAY##*-kit}"
+if [ -n "$WAY" ] && [ "$WAY_KIT" != "$VERSION" ] && [ -d "$KITS/$WAY_KIT" ]; then
+  echo "  the way back to kit $WAY_KIT (host.json as it was, then the link):"
+  echo "    cp -p $WAY $HOSTJSON && ln -sfn $WAY_KIT $KITS/current"
 fi
 OLD="$(LC_ALL=C grep -ac ' afclaude-host-bridge$' "$AK" || true)"
 if [ "$OLD" != 0 ]; then

@@ -49,8 +49,10 @@ KA_REPO use it, none given = `repo`; D-406):
   kit-version              JSON {kit_version, whitelist_hash, commands, config_format, files}: the caller
                            compares kit_version and the sha256 of each kit file (`files`) with its own
                            (a mismatch = re-run the install)
-  host-config get          the host.json content (JSON) and `claude_config_shared`: {"open": <the default Claude folder can be read
-                           now>, "why": <the reason when not>}; read-only, the install is its only writer
+  host-config get          the host.json content (JSON) and `claude_config_shared`: {"open": <the default Claude folder can be
+                           exported now>, "why": <the reason when not>}, and `resolved`: {"roots", "data"}, the allowed roots and
+                           every data folder with links followed, as the trust marks are judged; read-only, the install is its
+                           only writer
   transcripts <config-dir-id> --changed-since <epoch> [--head N] [--tail N]
                            JSON: every transcript (*.jsonl, recursive) under <config dir>/projects changed
                            since then: path, size, mtime, and the projected first/last entries (the fields
@@ -275,8 +277,9 @@ def shared_until_text(days: int) -> str:
 
 
 def not_shared_why(c: "Config") -> str:
-    """Why the default Claude dir is closed now, or "" while it is open: host.json says claude_config_mode shared and its end date is
-    ahead, by SHARED_DAYS_MAX days at most. A missing, malformed or too distant date counts as passed (D-416)."""
+    """Why the default Claude dir is closed to the export commands now, or "" while it is open: host.json says claude_config_mode
+    shared and its end date is ahead, by SHARED_DAYS_MAX days at most. A missing, malformed or too distant date counts as passed
+    (D-416). The dashboard's reads (transcripts, transcript-read, subagent-meta, sessions) don't ask this: open in either mode."""
     if c.config_mode != "shared":
         return "the default config dir is exported only while host.json says claude_config_mode shared"
     raw, how = c.shared_until, "; the owner's install sets a new one (--claude-config-mode shared)"
@@ -301,8 +304,10 @@ def shared_line(c: "Config") -> str:
     if c.config_mode != "shared":
         return ""
     why = not_shared_why(c)
-    return f"the default Claude folder (login included) stays closed: {why}" if why else \
-        f"the container can read your default Claude folder, login included, until {c.shared_until} (UTC); after that the kit refuses it"
+    rest = "the conversations and the list of running sessions there stay readable for the dashboard, in either mode"
+    return f"the export of your default Claude folder (login, settings, memory notes) stays closed: {why}; {rest}" if why else \
+        f"the container can read your whole default Claude folder, login included, until {c.shared_until} (UTC); then its export ends " \
+        f"(login, settings, memory notes); {rest}"
 
 
 def default_dir_gate(real_config_dir: str) -> None:
@@ -2413,7 +2418,9 @@ def main() -> int:
         return 0
     elif head == "host-config" and args == ["get"]:
         why = not_shared_why(config)
-        emit(json.dumps({**json.loads(config_text(config)), "claude_config_shared": {"open": not why, "why": why}}, indent=2) + "\n")
+        resolved = {"roots": [os.path.realpath(r) for r in config.roots], "data": [os.path.realpath(d) for d in data_folders(config)]}
+        emit(json.dumps({**json.loads(config_text(config)), "claude_config_shared": {"open": not why, "why": why}, "resolved": resolved},
+                        indent=2) + "\n")
         log("OK host-config get")
         return 0
     else:
@@ -2564,7 +2571,7 @@ def install_args(argv: List[str]) -> int:
       --set-config-mode <host.json> shared|separate [N]   (rewrites an existing host.json with that claude_config_mode, for
                                                 `shared` with a new end date N days ahead, and every other key as it is; the
                                                 install's `--claude-config-mode` and `--claude-config-days`)
-      --shared-line <host.json>                 (one line for the owner: until when the default Claude folder can be read, or why it
+      --shared-line <host.json>                 (one line for the owner: until when the default Claude folder can be exported, or why it
                                                 can't; nothing for `separate`)
       --edit-config <host.json> [--dry-run] [--add-root DIR]... [--add-data DIR]... [--add-config-dir ID=DIR]...
                                                 [--drop-data DIR]... [--add-repo DIR]... [--drop-repo DIR]...

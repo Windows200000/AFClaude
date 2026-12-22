@@ -547,6 +547,29 @@ class Install(thk.InstallScript):
         self.assertEqual((self.conf_text(), self.lines()), (before, lines))
         self.assertEqual(os.readlink(os.path.join(self.share, "host-kit", "current")), "8")
 
+    def test_the_backup_from_before_the_kit_change_outlives_the_re_runs_and_its_line_is_printed_again(self):
+        self.patch_kit(f'HOST_KIT_VERSION = "{KIT}"', 'HOST_KIT_VERSION = "8"')
+        self.assertEqual(self.run_install().returncode, 0)
+        before = self.conf_text()
+        self.patch_kit('HOST_KIT_VERSION = "8"', f'HOST_KIT_VERSION = "{KIT}"')
+        r = self.run_install(*self.move, args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cmd = r.stdout.split("the way back to kit 8", 1)[1].splitlines()[1]
+        self.assertRegex(cmd, r"host\.json\.bak-afclaude-\d{8}-\d{6}-\d+-kit8 ")
+        hj = os.path.join(self.share, "host.json")
+        for top in (hj, self.ak):
+            for i in range(12):                                    # twelve later runs, and an older kit change
+                thk.write_json(f"{top}.bak-afclaude-299901{i + 1:02d}-000000-7", "{}")
+            thk.write_json(f"{top}.bak-afclaude-20200101-000000-7-kit7", "{}")
+        r = self.run_install(args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.split("the way back to kit 8", 1)[1].splitlines()[1], cmd)
+        for top in (hj, self.ak):
+            ours = [f for f in os.listdir(os.path.dirname(top)) if f.startswith(os.path.basename(top) + ".bak-afclaude-")]
+            self.assertEqual((len(ours), [f[-5:] for f in ours if "-kit" in f]), (11, ["-kit8"]))
+        subprocess.run(["bash", "-c", cmd], check=True, timeout=60)
+        self.assertEqual(self.conf_text(), before)
+
     def test_the_narrowing_drops_the_old_folder_and_leaves_its_key_and_files(self):
         self.assertEqual(self.run_install(*self.move).returncode, 0)
         marker = os.path.join(self.data, "keep-me")
