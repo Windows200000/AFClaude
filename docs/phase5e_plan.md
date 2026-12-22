@@ -234,11 +234,10 @@ Peak during the cut-over: the move file ~1.4 GB plus its staging (X4's factor 2.
 
 ### 7.1 The host kit install (kit 14, once)
 
-**Run** (as the user AFClaude runs under, in the current checkout, not during a run). `python3 tools/cutover_5e.py plan` prints this line with the real folders; copy it from there:
+**Run** (as the user AFClaude runs under, in the current checkout, not during a run). `python3 tools/cutover_5e.py plan` prints this line with the real folders. It cannot know `--from` and `--bin`: give the same as at the first install (`--from` is the `from=` value in the `afclaude-host-bridge-kit` line of `~/.ssh/authorized_keys`; left out, the defaults are written):
 
 ```
-docker/install_host_bridge.sh --data <old data> --from <network of the first install> \
-  --root <workspace root> --bin <folder of the afclaude command> --claude <claude binary> \
+docker/install_host_bridge.sh --data <old data> --from <network> --bin <folder of the afclaude command> \
   --add-root <new root> --add-data <new data> --add-config-dir afc=<new root>/.claude-afclaude \
   --add-repo <new checkout> --claude-config-mode shared
 ```
