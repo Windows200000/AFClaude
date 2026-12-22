@@ -1458,6 +1458,18 @@ class UsedByTheDriverTest(Base):
         self.assertEqual(self.make().rollback(), 1)
         self.assertIn("writes since the restore: task.add", self.text())
 
+    def test_a_rollback_after_the_services_start_takes_the_new_side_down_and_opens_the_old_one(self):
+        """services_up (the real deploy.main, docker stubbed) and then the whole rollback, in that order of commands."""
+        self.go_failing_at("validate --part b")
+        started = len(self.run.calls)
+        driver = self.make()
+        self.assertEqual(driver.rollback(), 0, self.text())
+        lines = [" ".join(argv) for argv, _kw in self.run.calls[started:]]
+        at = [next(n for n, ln in enumerate(lines) if all(w in ln.split() for w in words.split()))
+              for words in ("name=^afclaude-runner$", "down", "backup.py unfence --new-server-not-running", "up -d")]
+        self.assertEqual(at, sorted(at), lines)      # the new containers are looked for and removed, then the fence ends, then the old ones start
+        self.assertTrue(driver.state["rolled_back"])
+
     def test_a_database_only_the_container_writes_still_gets_its_first_start(self):
         """The real deploy.main on a real DB marked writers=container, before any runner container exists."""
         self.make_new_db()
