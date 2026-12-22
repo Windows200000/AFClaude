@@ -660,12 +660,12 @@ class Snapshot(unittest.TestCase):
         new = self.snap(containers={"afclaude": {"id": "bbb", "image": "i2", "status": "running",
                                                  "started_at": "t2", "restarts": 0}},
                         images={"afclaude-manager:latest": "i2"}, host_crontab="0 * * * * x # AFClaude",
-                        at_jobs=["7 Wed Oct 15 a opc"], scheduled_jobs={"j1": "started 2026-10-20 x"})
+                        at_jobs=["7 Wed Oct 15 a someone"], scheduled_jobs={"j1": "started 2026-10-20 x"})
         out = cm.compare_snapshots(self.snap(), new)
         self.assertIn("~ afclaude: id aaa -> bbb; image i1 -> i2; started_at t1 -> t2", out)
         self.assertIn("~ afclaude-manager:latest: i1 -> i2", out)
         self.assertIn("+ 0 * * * * x # AFClaude", out)
-        self.assertIn("+ 7 Wed Oct 15 a opc", out)
+        self.assertIn("+ 7 Wed Oct 15 a someone", out)
         self.assertIn("~ j1: pending 2026-10-20 x -> started 2026-10-20 x", out)
 
     def test_take_snapshot_read_only_and_failing_source(self):

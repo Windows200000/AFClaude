@@ -170,7 +170,8 @@ def launch_plan(values: Mapping[str, Any], kind: Optional[str], cwd: Optional[st
 
 
 def legacy_default_root() -> str:
-    """Today's launch root: what ka_resume.sh and the kit's host.json root name (afclaude_config.trust_root())."""
+    """Today's launch root: what the kit's host.json root names (afclaude_config.trust_root(): the local file's, else the
+    working_root setting; a ConfigError when neither is there: `legacy-root` then needs --root)."""
     import afclaude_config
     return afclaude_config.trust_root()
 

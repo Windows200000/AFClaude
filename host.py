@@ -63,6 +63,7 @@ that read a file or run a stored command inside the container.
 """
 import hashlib
 import json
+import pwd
 import os
 import re
 import shlex
@@ -179,6 +180,21 @@ def to_local(text: str) -> str:
     return re.sub(re.escape(repo_dir()) + r"(?![\w.-])", lambda m: HERE, text)
 
 
+def login_name():
+    """The host account this process's calls run as: AFCLAUDE_BRIDGE_USER (docker/.env: the account the host kit is installed
+    for) in a container, else this process's own account. Never a name baked into the code (phase 5e G3)."""
+    return os.environ.get("AFCLAUDE_BRIDGE_USER") or pwd.getpwuid(os.getuid()).pw_name
+
+
+def bridge_user():
+    """The account the bridge's ssh logs in as: AFCLAUDE_BRIDGE_USER, required (compose names it from docker/.env, no
+    default: D-235)."""
+    user = os.environ.get("AFCLAUDE_BRIDGE_USER", "").strip()
+    if not user:
+        raise HostRepoError("AFCLAUDE_BRIDGE_USER (the host account the kit is installed for, docker/.env) is not set")
+    return user
+
+
 def ssh_argv(remote, multiplex=True):
     """The ssh command that asks the host's host_exec.py to run `remote` (an argv list).
     sshd hands the joined string to the forced command as $SSH_ORIGINAL_COMMAND,
@@ -197,7 +213,7 @@ def ssh_argv(remote, multiplex=True):
             "-o", "UserKnownHostsFile=" + e("AFCLAUDE_BRIDGE_KNOWN_HOSTS", os.path.expanduser("~/.ssh/known_hosts")),
             "-o", "HostKeyAlias=afclaude-host", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30",
             *control,
-            f"{e('AFCLAUDE_BRIDGE_USER', 'opc')}@{e('AFCLAUDE_BRIDGE_HOST', 'host.docker.internal')}",
+            f"{bridge_user()}@{e('AFCLAUDE_BRIDGE_HOST', 'host.docker.internal')}",
             "--", shlex.join(remote)]
 
 

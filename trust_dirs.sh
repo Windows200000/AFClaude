@@ -4,22 +4,22 @@
 # Meant to be run by the USER (the auto-mode classifier won't let a Claude session
 # edit its own config).
 #
-#   ./trust_dirs.sh              # the default AFClaude folders below
+#   ./trust_dirs.sh              # the default folders below: this checkout and its probe/
 #   ./trust_dirs.sh DIR [DIR..]  # specific folders
 #
 # <repo>/data is deliberately not in the defaults: the container writes it (a .claude/settings.json
 # there would run on the host in a session started in it).
-# Only folders inside /mnt/BlockVolume/Claude (override: KA_TRUST_ROOT). Missing
+# Only folders inside the working root (KA_TRUST_ROOT, required: the working_root setting, `afclaude setup`; phase 5e G3: no
+# path is baked in). Missing
 # folders are created. Writes atomically and keeps a backup (~/.claude.json.bak-trust).
 # Note: a running Claude process may later rewrite ~/.claude.json from its in-memory
 # copy and drop the flag; the script re-reads and reports, so just run it again if a
 # folder shows up as missing.
 set -euo pipefail
-ROOT="${KA_TRUST_ROOT:-/mnt/BlockVolume/Claude}"
-W="$ROOT/work"
+ROOT="${KA_TRUST_ROOT:?set KA_TRUST_ROOT to the working root (the working_root setting)}"
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
 if [ $# -eq 0 ]; then
-  set -- "$W/AFClaude" "$W/AFClaude/probe" "$W/AFClaude-poc" \
-         "$W/spending-categorizer-report-generator" "$W/microslop-goolag-extension"
+  set -- "$HERE" "$HERE/probe"
 fi
 mkdir -p "$@"
 cp -p ~/.claude.json ~/.claude.json.bak-trust

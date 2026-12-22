@@ -76,13 +76,14 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import datadir  # noqa: E402  (AFCLAUDE_DATA, no default: phase 5e G1, the data folder is not next to the code)
 import usage_stale  # noqa: E402  (stale rows: their meters are ignored)
 import telemetry  # noqa: E402  (phase 2c: the telemetry is in the DB only, D-161)
 import identity  # noqa: E402  (the actor of its records: who runs it)
 import usage_split  # noqa: E402  (goal 12 S3: the per-category sums of a window's samples)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(HERE, "data")
+DATA = datadir.import_dir()     # AFCLAUDE_DATA, no default (D-180; 5e G1)
 SAMPLES = os.path.join(DATA, "samples.jsonl")
 
 UTC = timezone.utc

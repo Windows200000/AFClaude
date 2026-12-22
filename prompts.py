@@ -75,7 +75,7 @@ import string
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -91,6 +91,7 @@ class Prompt:
     system: tuple[str, ...] = ()     # filled by the sender
     project: tuple[str, ...] = ()    # PROJECT_VARS names: the project's values
     used_by: str = ""                # who sends it (F8 shows it, D-111)
+    derived: tuple[str, ...] = ()    # DERIVED names: filled by code from the settings when the prompt is rendered, never by a sender
 
 
 @dataclass(frozen=True)
@@ -139,7 +140,7 @@ PROMPTS: dict[str, Prompt] = {
     "afk_rules": Prompt(used_by="standing rule: unattended runs, the hook part afclaude"),
     "session_rules": Prompt(("part", "what"), used_by="SessionStart hook header (keepalive --session-rules)"),
     "rules_pointer": Prompt(used_by="session messages to a hooked session (D-225)"),
-    "usage_review": Prompt(("date", "since"), used_by="monthly nightly task brief; one-off usage review"),
+    "usage_review": Prompt(("date", "since"), derived=("memo_dir",), used_by="monthly nightly task brief; one-off usage review"),
     "stage_eta_review": Prompt(("date",), used_by="monthly nightly task brief"),
     "stage_eta_review_once": Prompt(("date", "report"), used_by="one-off ETA review; nightly task brief"),
     "stage_eta_review_once_after_usage": Prompt(("report",), used_by="the chained one-off ETA review"),
@@ -421,9 +422,25 @@ def placeholders(text: str) -> set[str] | None:
         return None
 
 
+def memo_dir() -> str:
+    """The memory folder (with a trailing slash) of the task-manager's project, AFClaude, in the config dir its sessions run
+    in: the working root's own dir when claude_config_mode is separate, else the default dir. The project's folder name is
+    its path with every character but letters and digits as `-` (Claude Code's own naming). Phase 5e G3: nothing of the
+    host is in the prompt file; after the move the folder follows the settings and the new clone."""
+    import afclaude_config
+    import workroot
+    root = afclaude_config.setting("working_root")
+    sep = afclaude_config.setting("claude_config_mode") == workroot.MODE_SEPARATE and isinstance(root, str) and root
+    base = workroot.afclaude_config_dir(str(root)) if sep else "~/.claude"
+    return f"{base}/projects/{re.sub(r'[^A-Za-z0-9]', '-', host.repo_dir())}/memory/"
+
+
+DERIVED: dict[str, Callable[[], str]] = {"memo_dir": memo_dir}
+
+
 def variables(name: str) -> set[str]:
     spec = PROMPTS[check_name(name)]
-    return set(spec.system) | set(spec.project)
+    return set(spec.system) | set(spec.project) | set(spec.derived)
 
 
 def _render(name: str, project_values: Optional[Mapping[str, str]], system: Mapping[str, object],
@@ -433,6 +450,7 @@ def _render(name: str, project_values: Optional[Mapping[str, str]], system: Mapp
     if missing or unknown:
         raise ValueError(f"prompt {name}: missing variable(s) {sorted(missing)}, unknown {sorted(unknown)}")
     values: dict[str, object] = dict(system)
+    values.update({v: DERIVED[v]() for v in spec.derived})
     body = _text(name, ov)
     for v in spec.project:
         given = (project_values or {}).get(v)

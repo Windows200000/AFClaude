@@ -101,7 +101,7 @@ ACTOR_RE = re.compile(r"^(owner|cli|dispatcher|keepalive|setup|runner(:[a-z0-9_-
                       r"|task-manager:[A-Za-z0-9._-]{1,64}|agent:[A-Za-z0-9._-]{1,64}(:[A-Za-z0-9._-]{1,64})?)$")
 KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,128}$")
 IDEMPOTENCY_TTL = timedelta(days=7)
-OWN_LIST = os.environ.get("AFCLAUDE_OWN_LIST", os.path.join(HERE, "data", "own_sessions.txt"))
+OWN_LIST = os.environ.get("AFCLAUDE_OWN_LIST") or None   # a side list file (tests); None = the live list, the DB (runner_state.own_sessions)
 PROMPTS_DIR = os.path.join(HERE, "prompts")
 PROMPT_MAX = 16 * 1024
 # §6.3 size limits, for writes from the dashboard (the CLI and MCP keep their old behaviour)
@@ -1437,7 +1437,7 @@ def _remote_control(category: str) -> Setting:
 def _root_facts() -> dict[str, list[str]]:
     """What the container knows of the host for workroot.check_root: the home dirs (this process's, the host's
     AFCLAUDE_HOST_HOME), the data dir (this process's DB dir, the host path of the repo's data dir)
-    and the other configured root (the machine identity's trust_root, today's launch root). The setup (X3) repeats
+    and the other configured root (the machine identity file's trust_root, when it sets one). The setup (X3) repeats
     the checks on the host through the kit."""
     home = [os.path.expanduser("~"), os.environ.get("AFCLAUDE_HOST_HOME", "").strip()]
     data = [os.path.dirname(os.path.abspath(store.DB_PATH))]
@@ -1446,7 +1446,7 @@ def _root_facts() -> dict[str, list[str]]:
     except host.HostRepoError as e:
         raise ValueError(f"the data directory is unknown ({e})") from None
     return {"home_dirs": [h for h in home if h.startswith("/")], "data_dirs": [d for d in data if d.startswith("/")],
-            "other_roots": [afclaude_config.trust_root()]}
+            "other_roots": [str(r) for r in [afclaude_config.identity("trust_root")] if isinstance(r, str) and r.strip()]}
 
 
 def _working_root(v: Any, conn: sqlite3.Connection | None = None) -> str | None:
@@ -1575,7 +1575,7 @@ SETTINGS: dict[str, Setting] = {
                                      "tools/build_preview.py (host-only, needs the pinned Node, D-292) builds and "
                                      "publishes dashboard/web's dist-preview/ next to the quickview export, and "
                                      "export_quickview.py's preview_block reports it in status.json; off = no "
-                                     "build, no publish, no new status.json field (default, until ovm3 has the "
+                                     "build, no publish, no new status.json field (default, until the website host has the "
                                      "matching /private proxy, D-253's pattern)", "automation"),
     "stall_take_over_idle": _flag(True, "Dispatcher: an idle interactive process (e.g. an open terminal) "
                                   "that holds an approved stalled session is stopped so it can be continued",

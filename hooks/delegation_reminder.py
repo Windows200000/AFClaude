@@ -31,8 +31,10 @@ import os
 import sqlite3
 import sys
 
+# default: the checkout this hook file lives in (phase 5e G3: no host path in the code; the hook is registered by the path of
+# the checkout it belongs to, so the default follows a move of the checkout)
 AFCLAUDE_DIRS = [d for d in os.environ.get(
-    "AFCLAUDE_DIRS", "/mnt/BlockVolume/Claude/work/AFClaude").split(":") if d]
+    "AFCLAUDE_DIRS", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).split(":") if d]
 
 REMINDER = (
     "AFClaude manager reminder: you are the manager, not the worker. Delegate this "
