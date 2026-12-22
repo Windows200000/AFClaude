@@ -66,6 +66,7 @@ import cutover_5b  # noqa: E402  (the read-only whitelist, atomic file writes an
 import deploy  # noqa: E402
 import export  # noqa: E402  (the selection summary's own check, so the driver and the move agree)
 import identity  # noqa: E402
+import plans  # noqa: E402  (D-229: the Claude plan's names)
 import schedule  # noqa: E402
 import workroot  # noqa: E402
 
@@ -882,6 +883,9 @@ class Cutover:
                 self.fail(what, f"the recorded {ans[key]} is not the folder this run was given ({getattr(self, key)})")
         if self.mode == "cutover" and ans.get("credentials") not in CREDENTIALS:
             self.fail("credentials", f"X0's verdict is not recorded: `cutover_5e.py plan --save --credentials {'|'.join(CREDENTIALS)}`")
+        if ans.get("claude_plan") not in plans.CHOICES:
+            self.fail("claude plan", f"the owner's Claude plan is not recorded (D-229; setup refuses a restored database without one): "
+                      f"`cutover_5e.py plan --save --claude-plan {'|'.join(plans.CHOICES)}`")
         sel, digest = ans.get("selection_file"), ans.get("selection_digest")
         if not digest:
             self.fail("selection", "the owner's confirmed selection digest is not recorded: `plan --save --selection-digest D` (with --selection-file F "
@@ -1243,6 +1247,7 @@ class Cutover:
         left out), the password as the file's container path."""
         ans = self.state.get("answers") or {}
         return json.dumps({"version": 1, "data_dir": CONTAINER_DATA, "working_root": self.new_root, "claude_config_mode": "separate",
+                           "claude_plan": ans.get("claude_plan"),
                            "restore": {"bundle": self.bundle_in_container(), "password_file": f"{CONTAINER_RUN}/{PASSWORD_FILE}",
                                        "undo_history": "take"},
                            "credentials": "none" if self.mode == "rehearse" else ans.get("credentials")}, indent=2, sort_keys=True) + "\n"
@@ -1772,6 +1777,7 @@ def db_facts(db: str) -> dict[str, Any]:
                                                                           "ORDER BY rank")]
             tms = [r[0] for r in conn.execute("SELECT manager_session FROM projects WHERE manager_session IS NOT NULL AND manager_session != ''")]
             paused = setting("automation_paused")
+            plan = setting("claude_plan")
             writes: List[str] = []
             resumed = False
             row = conn.execute("SELECT value FROM meta WHERE key = 'restored_at'").fetchone()
@@ -1802,9 +1808,15 @@ def db_facts(db: str) -> dict[str, Any]:
             except (ValueError, TypeError):
                 epoch = str(epoch_row[0])
         return {"working_root": setting("working_root"), "projects": projects, "task_managers": tms,
-                "paused": None if paused is None else bool(paused), "resumed": resumed, "install_epoch": epoch, "writes": writes}
+                "paused": None if paused is None else bool(paused), "resumed": resumed, "install_epoch": epoch, "writes": writes,
+                "claude_plan": plan}
     finally:
         conn.close()
+
+
+def proposed_plan(value: Any) -> Optional[str]:
+    """The old database's `claude_plan` when it is a real plan (`unset` and an absent row are no answer)."""
+    return value if isinstance(value, str) and value in plans.CHOICES else None
 
 
 def save_answers(rundir: str, **new: Any) -> dict[str, Any]:
@@ -1837,6 +1849,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if name == "plan":
             p.add_argument("--save", action="store_true", help="record the answers below in the run folder")
             p.add_argument("--credentials", choices=CREDENTIALS, default=None, help="X0's verdict: carry the Claude login in the move file, or none")
+            p.add_argument("--claude-plan", choices=plans.CHOICES, default=None, help="the owner's Claude plan (D-229); default: the old database's "
+                           "setting when it has one, else required")
             p.add_argument("--selection-digest", default=None, help="the digest of the selection the owner confirmed")
             p.add_argument("--selection-file", default=None, help="the confirmed selection summary (a JSON file whose digest must equal --selection-digest)")
             p.add_argument("--x0-throwaway-dir", default=None, help="X0 part 2's throwaway Claude folder (kept signed in and idle): its login is "
@@ -1860,7 +1874,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"plan refused: {e}")
             return 1
         if a.save:
-            save_answers(c.rundir, credentials=a.credentials, selection_digest=a.selection_digest, selection_file=a.selection_file,
+            plan = a.claude_plan or c.answers().get("claude_plan") or proposed_plan(c.facts.get("claude_plan"))
+            if plan is None:
+                print("plan refused: no Claude plan (D-229): the old database has none set and none was given: `plan --save --claude-plan "
+                      + "|".join(plans.CHOICES) + "` (the owner's plan; nothing is defaulted, the old database is not changed)")
+                return 1
+            save_answers(c.rundir, claude_plan=plan, credentials=a.credentials, selection_digest=a.selection_digest, selection_file=a.selection_file,
                          x0_login_copy=a.x0_login_copy, x0_throwaway_dir=a.x0_throwaway_dir, new_data=a.new_data, new_root=a.new_root)
         d, w = derive_folders(str(c.facts["working_root"]))
         c.out(f"new data folder {c.new_data}\nnew working folder {c.new_root}\nclaude config dir {c.config_dir()}\nrun folder {c.rundir}")

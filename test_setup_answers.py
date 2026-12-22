@@ -408,6 +408,18 @@ class Audit(Answering):
         self.assertEqual(facts["install_epoch"], res.restore_record["install_epoch"])  # type: ignore[index]
 
 
+class RunningRuns(Answering):
+    def test_a_run_the_settle_ends_is_no_use_in_the_drivers_check(self) -> None:
+        """A real-shaped run row (runner_runs, status running, as the runner's window start leaves it in a daily or move bundle)."""
+        self.sql(lambda c: actions.run_begin(c, boot_id="a" * 32, job="window_start", key="k1", timeout_s=None,
+                                             actor="runner:window_start", via="runner", rerun=False))
+        self.bundle = self.make(password=PASSWORD.encode())["path"]
+        res = self.go()
+        self.assertTrue(res.ok)
+        self.assertEqual(self.nsql(lambda c: [r[0] for r in c.execute("SELECT status FROM runner_runs")]), ["interrupted"])
+        self.assertEqual(cutover_5e.db_facts(self.new_db())["writes"], [])     # ending a run writes no audit row; only the settle's state row
+
+
 class PasswordFile(Answering):
     def test_the_password_goes_nowhere_and_the_file_is_left_for_the_driver_to_delete(self) -> None:
         mode_before = os.stat(self.pwfile).st_mode
