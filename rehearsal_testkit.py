@@ -482,8 +482,8 @@ def inner(run: str, checkout: str, litestream: str) -> int:
     """In the namespace, from the worktree: builds the "host" and the copies, then runs the steps from the old checkout's path, as the owner
     would start the driver there. -> 0 passed."""
     commit = subprocess.run(["git", "-C", run + "/app", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    bind(os.path.join(checkout, ".venv"), os.path.join(run, "venv"), ro=True)
     build_host(run, os.path.dirname(os.path.dirname(checkout)))
+    bind(os.path.join(checkout, ".venv"), RUN + "/venv", ro=True)
     st = Stage(checkout, commit, litestream)
     try:
         st.timed("copy_live", st.copy_live)
