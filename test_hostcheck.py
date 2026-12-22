@@ -4,6 +4,7 @@ warn does not alert, a missing kit as a fail, the e2e check against a stub tmux,
 pre-start hook, the CLI and the quickview block."""
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -127,6 +128,10 @@ class Base(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.profile_patches()
+        p = mock.patch.object(hostcheck.shutil, "disk_usage",          # the data directory: 50 GB free like the stub host, not this disk's
+                              lambda path: shutil._ntuple_diskusage(100 * 10**9, 50 * 10**9, 50 * 10**9))
+        p.start()
+        self.addCleanup(p.stop)
         return s
 
     def profile_patches(self):
