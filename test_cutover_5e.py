@@ -310,10 +310,11 @@ class Base(unittest.TestCase):
             t[0] += sec
         kw.setdefault("push", lambda text: self.pushes.append(text) or "ok")
         kw.setdefault("old_checkout", self.old)
+        kw.setdefault("environ", {})
         c = C(run or self.run, apply=apply, mode=mode, new_root=self.new_root, new_data=self.new_data, rundir=self.rundir,
               out=self.lines.append, alert=lambda s, b: self.alerts.append((s, b)),
               sleep=sleep, clock=lambda: t[0], now=lambda: datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc),
-              environ={}, task_manager="tm-1", isatty=lambda: self.tty, ask=lambda p: self.said, **kw)
+              task_manager="tm-1", isatty=lambda: self.tty, ask=lambda p: self.said, **kw)
         return c
 
     def text(self):
@@ -355,10 +356,11 @@ class ReadOnlyTest(unittest.TestCase):
             self.assertFalse(is_read_only(argv, env), argv)
 
     def test_read_refuses_a_changing_command_and_the_runner_has_no_default(self):
-        c = Cutover(mock.Mock(), apply=False)
+        run = mock.Mock()
+        c = Cutover(run, apply=False)
         with self.assertRaises(ValueError):
             c.read(["git", "clone", "a", "b"])
-        c.run.assert_not_called()
+        run.assert_not_called()
         with self.assertRaises(TypeError):
             Cutover()
 
@@ -1390,6 +1392,10 @@ class DetachedTest(Base):
         b.release()
 
 
+SESSION_OF_THE_TASK_MANAGER = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "00000000-0000-4000-8000-000000000001",
+                               "AFCLAUDE_AGENT_ID": "a0000000000000001", "CLAUDE_GUARD_DISABLE": "1"}
+
+
 class UsedByTheDriverTest(Base):
     """The rollback looks at a REAL database of the new install: what the driver itself writes there (its deploy's drain, its failure alert) and
     what the runner's doc import takes in from the unchanged clones is not use; a person's or a session's write is."""
@@ -1470,6 +1476,31 @@ class UsedByTheDriverTest(Base):
         self.assertEqual(at, sorted(at), lines)      # the new containers are looked for and removed, then the fence ends, then the old ones start
         self.assertTrue(driver.state["rolled_back"])
 
+    def test_a_rollback_is_refused_from_a_claude_session(self):
+        for var in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_GUARD_DISABLE"):
+            self.assertFalse(Cutover(self.run, apply=False, environ={var: "1"}).is_human_owner(), var)
+        self.assertTrue(Cutover(self.run, apply=False, environ={"PATH": "/usr/bin"}).is_human_owner())
+
+    def test_the_tmux_start_hands_neither_the_server_nor_the_driver_the_session(self):
+        c = self.make(apply=True, environ=dict(SESSION_OF_THE_TASK_MANAGER, PATH="/usr/bin"))
+        self.assertEqual(c.go(foreground=False), 0, self.text())
+        argv, kw = next((a, kw) for a, kw in self.run.calls if "new-session" in a)
+        for var in SESSION_OF_THE_TASK_MANAGER:
+            self.assertNotIn(var, kw["env"])
+            self.assertIn(f"-u {var} ", argv[-1])
+        self.assertTrue(argv[-1].startswith("env -u "), argv[-1])
+        self.assertEqual(kw["env"]["PATH"], "/usr/bin")
+
+    def rollback_after_a_session_started_the_driver(self, fails):
+        """The driver runs with the task-manager's session variables and fails at the command `fails` picks; then the real rollback()."""
+        self.run.fail = lambda cmd: 1 if fails(cmd) else 0
+        c = self.make(apply=True, environ=dict(SESSION_OF_THE_TASK_MANAGER, PATH=os.environ["PATH"]))
+        self.assertEqual(c.go(foreground=True), 1, self.text())
+        self.run.fail = lambda cmd: 0
+        self.lines.clear()
+        self.assertTrue(c.state["fenced"], self.text())                            # the failure came after the fence
+        self.assertEqual(self.make().rollback(), 0, self.text())
+
     def test_a_database_only_the_container_writes_still_gets_its_first_start(self):
         """The real deploy.main on a real DB marked writers=container, before any runner container exists."""
         self.make_new_db()
@@ -1548,15 +1579,16 @@ class DeployRun(FakeRun):
     def __call__(self, argv, **kw):
         done = super().__call__(argv, **kw)
         if done.returncode == 0 and any(a.endswith(os.path.join("tools", "deploy.py")) for a in argv):
-            return Done("", self.deploy([a for a in argv[2:]]))
+            return Done("", self.deploy([a for a in argv[2:]], kw.get("env")))
         return done
 
     def docker(self, argv, **kw):
         return Done("")
 
-    def deploy(self, args):
+    def deploy(self, args, env=None):
         t = self.t
-        environ = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_GUARD_DISABLE")}
+        environ = {k: v for k, v in os.environ.items() if k not in cutover_5e.SESSION_ENV}     # the test's own session is not the driver's
+        environ.update(env or {})                                                              # what the driver hands the command IS
         environ["AFCLAUDE_DATA"] = t.new_data
 
         def check_data():
@@ -1573,6 +1605,17 @@ class DeployRun(FakeRun):
             for k, v in gates.items():
                 mocks[k].return_value = v
             return deploy.main(args)
+
+
+# one test per stage after the fence: what fails is a command of that stage
+STAGES = {"verify": lambda cmd: has_tokens(cmd, "backup.py verify"), "clone": lambda cmd: has_tokens(cmd, "git clone"),
+          "setup": lambda cmd: has_tokens(cmd, "afclaude.py setup"), "validate_a": lambda cmd: has_tokens(cmd, "validate --part a"),
+          "deploy": lambda cmd: has_tokens(cmd, "deploy.py --cutover"),
+          "quickview": lambda cmd: "AFClaude-work/AFClaude/quickview/docker-compose.yml" in cmd and cmd.endswith(" up -d"),
+          "validate_b": lambda cmd: has_tokens(cmd, "validate --part b"), "start_insert": lambda cmd: has_tokens(cmd, "start-insert add")}
+for _stage, _fails in STAGES.items():
+    setattr(UsedByTheDriverTest, f"test_a_session_started_run_that_fails_at_{_stage}_can_be_rolled_back",
+            lambda self, fails=_fails: self.rollback_after_a_session_started_the_driver(fails))
 
 
 class RollbackTest(Base):

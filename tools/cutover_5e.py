@@ -86,6 +86,9 @@ RESTORE_RECORD = "restore-record.json"   # what setup returned, for validate --r
 PASSWORD_FILE = "move.pw"
 MOVE_DIR = "move"
 TMUX_SOCKET = "tmux.sock"
+# what marks a process as a Claude session's (identity.in_claude_session, and the agent id). The task-manager starts the driver, but neither it
+# nor anything it runs is that session: a write of its deploy would otherwise count as use of the new install and refuse the rollback
+SESSION_ENV = (identity.SESSION_VAR, identity.CLAUDE_VAR, identity.AGENT_VAR, identity.GUARD_VAR)
 TMUX_SESSION = "afclaude-cutover-5e"
 CONTAINER_RUN = "/cutover"             # where the run folder is mounted in a one-off container
 CONTAINER_DATA = "/app/data"
@@ -261,7 +264,6 @@ class Cutover:
                  ask: Callable[[str], str] = input):
         if mode not in ("cutover", "rehearse"):
             raise ValueError(f"mode {mode!r}")
-        self.run = run
         self.apply = apply
         self.mode = mode
         self.out_fn = out
@@ -270,8 +272,10 @@ class Cutover:
         self.sleep = sleep
         self.clock = clock
         self.now = now
-        self.environ = dict(os.environ if environ is None else environ)
-        self.task_manager = task_manager if task_manager is not None else self.environ.get("CLAUDE_CODE_SESSION_ID")
+        self.caller_environ = dict(os.environ if environ is None else environ)    # who started this process (D-383)
+        self.environ = {k: v for k, v in self.caller_environ.items() if k not in SESSION_ENV}                 # what every command gets
+        self.run: Run = lambda argv, **kw: run(argv, **{"env": self.environ, **kw})
+        self.task_manager = task_manager if task_manager is not None else self.caller_environ.get(identity.SESSION_VAR)
         self.old = os.path.abspath(HERE if old_checkout is None else old_checkout)
         self.isatty = isatty
         self.ask = ask
@@ -424,7 +428,7 @@ class Cutover:
 
     def is_human_owner(self) -> bool:
         """D-383: only a human owner at a plain shell ends a fence (a Claude session, an agent or the runner never does)."""
-        return not identity.in_claude_session(self.environ)
+        return not identity.in_claude_session(self.caller_environ)
 
     def push(self, text: str) -> None:
         """A milestone to the owner in plain words (D-345). A failed push is noted, never swallowed and never a reason to stop a move
@@ -1084,8 +1088,9 @@ class Cutover:
             if r.returncode == 0:
                 self.out(f"refused: the tmux session {TMUX_SESSION} on {self.run_path(TMUX_SOCKET)} exists (a run is going)")
                 return 1
-            cmd = [sys.executable, os.path.abspath(__file__), self.mode, "--apply", "--foreground", "--new-data", self.new_data,
-                   "--new-root", self.new_root, "--rundir", self.rundir]
+            # `env -u`: the tmux server may hold an environment of its own, not the one this client hands it
+            cmd = ["env", *[x for v in SESSION_ENV for x in ("-u", v)], sys.executable, os.path.abspath(__file__), self.mode, "--apply",
+                   "--foreground", "--new-data", self.new_data, "--new-root", self.new_root, "--rundir", self.rundir]
             if continue_run:
                 cmd.append("--continue-run")
             if self.task_manager:
