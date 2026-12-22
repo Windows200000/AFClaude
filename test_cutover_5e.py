@@ -54,7 +54,7 @@ class FakeRun:
         self.code_version = VER
         self.upstream = SHA
         self.setup_out = json.dumps({"steps": [{"name": "restore", "status": "done"}, {"name": "provision", "status": "done"}],
-                                     "restore_record": {"mapped": 3}, "paused": True})
+                                     "restore_record": {"mapped": 3, "install_epoch": 3}, "paused": True})
         self.validate_rc = 0
         self.validate_out = {"a": None, "b": None}                 # an override of the answer per part
         self.upstream_by = {}
@@ -732,7 +732,7 @@ class ApplyTest(Base):
         self.assertFalse([x for x in cmds if "--resume-turn" in x])
         self.assertTrue(all("--restore-record /cutover/restore-record.json" in x for x in cmds if "afclaude.py validate" in x))
         with open(os.path.join(self.rundir, "restore-record.json")) as fh:
-            self.assertEqual(json.load(fh), {"mapped": 3})
+            self.assertEqual(json.load(fh), {"mapped": 3, "install_epoch": 3})
 
     def test_no_credentials_and_a_selection_file_reach_the_move(self):
         sel = os.path.join(self.tmp, "sel.json")
@@ -894,6 +894,15 @@ class ApplyTest(Base):
         self.assertEqual(env["AFCLAUDE_DATA"], self.new_data)                                  # the NEW side's one-off
         self.assertIn("validation part A", doc[0])
         self.assertTrue(outer.state()["failed"])
+
+    def test_setup_output_without_the_install_epoch_is_refused_not_a_reason_to_skip_the_epoch_check(self):
+        for rec in (None, {"mapped": 3}, {"install_epoch": "3"}, {"install_epoch": True}):
+            self.reset_world()
+            self.run.setup_out = json.dumps({"steps": [{"name": "restore", "status": "done"}], "restore_record": rec, "paused": True})
+            c, rc = self.apply()
+            self.assertEqual(rc, 1, rec)
+            self.assertIn("no restore_record.install_epoch", self.state()["failed"]["reason"])
+            self.assertTrue(os.path.exists(os.path.join(self.rundir, "move.pw")))
 
     def test_setup_that_leaves_steps_open_or_the_install_running_fails_and_keeps_the_password(self):
         self.run.setup_out = json.dumps({"steps": [{"name": "restore", "status": "done"}, {"name": "provision", "status": "failed"}], "paused": True})
@@ -1547,6 +1556,17 @@ class StatusAndCleanTest(Base):
         self.assertIn("old database is fenced", self.text())
         self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
 
+    def test_clean_fence_guard_covers_a_state_without_a_mode(self):
+        os.makedirs(os.path.join(self.new_root, "AFClaude"))
+        with open(os.path.join(self.rundir, "state.json"), "w") as fh:
+            json.dump({"finished": True, "phases": {"move_file": {"status": "done"}}}, fh)      # no "mode": taken as a cut-over
+        self.assertEqual(self.make(apply=True).clean(), 1)
+        self.assertIn("reached the fence", self.text())
+        self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
+        with open(os.path.join(self.rundir, "state.json"), "w") as fh:                             # a rehearsal's state is not a fence
+            json.dump({"mode": "rehearse", "phases": {"move_file": {"status": "done"}}}, fh)
+        self.assertEqual(self.make(apply=True).clean(), 0, self.text())
+
     def test_clean_refuses_while_a_container_of_the_new_side_runs(self):
         os.makedirs(os.path.join(self.new_root, "AFClaude"))
         self.new_running = ["afclaude-afclaude-runner"]
@@ -1767,6 +1787,18 @@ class DefaultsTest(Base):
         with self.assertRaises(sqlite3.OperationalError):             # read-only: a write is refused
             c2 = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
             c2.execute("DELETE FROM meta")
+
+    def test_a_runners_session_traces_count_as_use_only_its_upkeep_does_not(self):
+        path, conn = self.real_db("t.db")
+        for actor, action in (("runner:backup", "backup.record"), ("runner:deploy", "prompt.defaults_sync"), ("runner:retention", "log.prune"),
+                              ("runner:keepalive", "runner_state.save")):
+            conn.execute("INSERT INTO audit_log(ts, actor, via, action) VALUES (?, ?, 'runner', ?)", (store.now_iso(), actor, action))
+        conn.commit()
+        self.assertEqual(cutover_5e.db_facts(path)["writes"], [])
+        conn.execute("INSERT INTO audit_log(ts, actor, via, action) VALUES (?, 'runner:hook', 'runner', 'run.open')", (store.now_iso(),))
+        conn.commit()
+        self.assertEqual(cutover_5e.db_facts(path)["writes"], ["run.open"])
+        conn.close()
 
     def test_db_facts_with_an_unreadable_audit_log_raises_instead_of_reading_as_unused(self):
         import sqlite3

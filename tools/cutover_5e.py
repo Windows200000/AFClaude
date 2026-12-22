@@ -1265,7 +1265,11 @@ class Cutover:
         notdone = [f"{x.get('name')}: {x.get('status')}" for x in steps if x.get("status") != "done"]
         if paused is not True or notdone:
             raise CutoverError("setup stopped before the end or left the install running: " + ("; ".join(notdone) or f"paused={paused!r}"))
-        self.state["restore_record"] = doc.get("restore_record")
+        rec = doc.get("restore_record")
+        if not isinstance(rec, dict) or isinstance(rec.get("install_epoch"), bool) or not isinstance(rec.get("install_epoch"), int):
+            raise CutoverError("setup's answer has no restore_record.install_epoch (X3b's contract): the later check that the new install was "
+                               f"not restored again cannot work without it; got {rec!r}"[:300])
+        self.state["restore_record"] = rec
         if self.apply and self.state["restore_record"] is not None:
             cutover_5b.replace_file(self.run_path(RESTORE_RECORD), json.dumps(self.state["restore_record"], indent=2, sort_keys=True) + "\n")
         self.delete_password()
@@ -1705,7 +1709,7 @@ class Cutover:
                 raise CutoverError("a cut-over run is going")
             st = self.state
             reached = (st.get("phases") or {}).get(FENCE_PHASE, {}).get("status") == "done" or bool(st.get("fenced"))
-            if st and st.get("mode") == "cutover" and reached and not st.get("rolled_back"):
+            if st and st.get("mode") != "rehearse" and reached and not st.get("rolled_back"):
                 raise CutoverError("this cut-over reached the fence" + (" and finished" if st.get("finished") else " and did not finish") + ": the old "
                                    "install is closed and the new folders are the install that runs (or is being built). Only after a rollback "
                                    f"(`{self.cmd_line('rollback')}`) are they emptied")
@@ -1740,6 +1744,10 @@ PHASE_TEXT = {
 }
 
 
+# what a PAUSED install's runners write on their own (seen in the live audit log); anything else a runner writes (`run.open` by the hook,
+# `inbox.deliver`, `typed.record`, `handoff.consume`, `session.cleared`, `job.started`) is a trace of a session and counts as use
+UPKEEP_ACTIONS = frozenset({"prompt.defaults_sync", "prompt_var.migrate", "backup.record", "backup.prune", "log.prune", "runner.prune",
+                            "runner_state.save", "doc.append"})
 AUDIT_PAUSES = ("automation.set", "automation.set_project")     # after = {"value": bool, ...} (install-wide), {"paused": bool, ...} (one project)
 
 
@@ -1748,9 +1756,9 @@ def db_facts(db: str) -> dict[str, Any]:
     task-manager session (manager_session), whether automation is paused (None when unset) and was ever resumed since the restore, the install
     epoch, and the audit actions written since the restore (`writes`: work a rollback would lose). Not counted: setup's own (`install.*`, X3b's
     contract: setup's writes after the restore are those only), the driver's (`start_insert.*`), a PAUSE (the real audit shape: `automation.set`
-    after `{"value": true}`, `automation.set_project` after `{"paused": true}`: the runner pauses a failing install itself, D-235) and the runners'
-    own upkeep (an `audit_log.actor` of `runner:*` writes backups, prunes, imports while the install sits paused; whatever a runner does
-    for a session needs a resume or an owner message first, and both are counted). A database that cannot be read is an error (D-235)."""
+    after `{"value": true}`, `automation.set_project` after `{"paused": true}`: the runner pauses a failing install itself, D-235) and a runner's
+    own upkeep (UPKEEP_ACTIONS by an actor `runner:*`: backups, prunes, prompt sync while the install sits paused; the traces of a session, such
+    as `run.open` by the hook, count: the owner can start one by hand in the new folder without a resume). A database that cannot be read is an error (D-235)."""
     try:
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
     except sqlite3.Error as e:
@@ -1782,7 +1790,7 @@ def db_facts(db: str) -> dict[str, Any]:
                         flag = a.get("value") if action == "automation.set" else a.get("paused")
                         resumed = resumed or flag is False
                         continue
-                if str(actor).startswith("runner:"):
+                if str(actor).startswith("runner:") and action in UPKEEP_ACTIONS:
                     continue
                 writes.append(action)
         except sqlite3.Error as e:
