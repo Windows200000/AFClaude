@@ -172,12 +172,13 @@ class Probes:
     def resume_turn(self, conn: sqlite3.Connection, session_id: str, cwd: str, config_dir: str) -> tuple[bool, str]:
         """`--resume-turn`: one real Haiku turn of `claude --resume <session id>` in tmux (ka_resume.sh through the kit, the e2e check's
         session name; the kit offers no private tmux socket), started with `cwd` and the new config dir; the reply seen, the session
-        killed. -> (ok, detail). A rehearsal only: the turn is appended to the transcript."""
+        killed, with no tool and no MCP server (`--no-tools`: the resumed task-manager's own project settings allow tasks.py, deploy and the
+        afclaude tools). A context too big for Haiku is a failed turn. -> (ok, detail). A rehearsal only: the turn is appended to the transcript."""
         ctx = hostcheck.Ctx(conn=conn)
         ctx.budget = RESUME_TURN_BUDGET
         ctx.deadline = time.monotonic() + RESUME_TURN_BUDGET
         try:
-            res = hostcheck.haiku_turn(ctx, session_id, cwd, config_dir, new=False)
+            res = hostcheck.haiku_turn(ctx, session_id, cwd, config_dir, new=False, no_tools=True)
         except subprocess.TimeoutExpired:
             return False, f"no answer within {RESUME_TURN_BUDGET:g} s"
         return res.status == "ok", res.detail

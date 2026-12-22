@@ -722,8 +722,9 @@ class E2E(Base):
     reply, the check kills it."""
 
     class Tmux:
-        def __init__(self, reply=True, start_rc=0, survives_kill=False, ends_early=False):
+        def __init__(self, reply=True, start_rc=0, survives_kill=False, ends_early=False, resume=False, big=False):
             self.sessions, self.log, self.captures = set(), [], 0
+            self.resume, self.big = resume, big
             self.reply, self.start_rc, self.survives_kill, self.ends_early = reply, start_rc, survives_kill, ends_early
             self.msg = ""
 
@@ -732,7 +733,7 @@ class E2E(Base):
             if os.path.basename(argv[0]) == "ka_resume.sh":
                 a = argv[1:]
                 self.msg = a[a.index("--message") + 1]
-                assert "--new" in a and a[a.index("--model") + 1] == "haiku" and "--no-remote-control" in a
+                assert ("--new" in a) == (not self.resume) and a[a.index("--model") + 1] == "haiku" and "--no-remote-control" in a
                 if self.start_rc == 0:
                     self.sessions.add(a[a.index("--tmux") + 1])
                 return done(self.start_rc, "started\n" if self.start_rc == 0 else "", "" if self.start_rc == 0 else "no trust")
@@ -749,7 +750,9 @@ class E2E(Base):
                     return done(1, "", "can't find pane")
                 nums = [int(x) for x in __import__("re").findall(r"\d+", self.msg)]
                 text = "> " + self.msg + "\n"
-                if self.reply and self.captures >= 2:
+                if self.big:
+                    text += "Error: prompt is too long\n"
+                elif self.reply and self.captures >= 2:
                     text += f"AFC-{sum(nums)}\n"
                 return done(0, text)
             raise AssertionError(argv)
@@ -800,6 +803,39 @@ class E2E(Base):
         t, o = self.run_e2e(survives_kill=True)
         self.assertEqual(o.status, "fail")
         self.assertIn("still there after the kill", o.detail)
+
+    def turn(self, **kw):
+        """hostcheck.haiku_turn as `afclaude validate --resume-turn` calls it (a resumed session, no tools)."""
+        t = self.Tmux(resume=True, **kw)
+        p = mock.patch.object(host, "run_on_host", t.run)
+        p.start()
+        self.addCleanup(p.stop)
+        ctx = hostcheck.Ctx(conn=self.conn)
+        ctx.budget, ctx.deadline = 60.0, hostcheck.time.monotonic() + 60
+        with mock.patch.object(hostcheck.time, "sleep", lambda s: None):
+            return t, hostcheck.haiku_turn(ctx, "abcdef01-0000-4000-8000-000000000009", "/srv/r/p", "/srv/r/.claude-afclaude",
+                                           new=False, no_tools=True)
+
+    def test_a_resume_turn_runs_with_no_tools_in_the_given_cwd_and_config_dir(self):
+        t, res = self.turn()
+        self.assertEqual(res.status, "ok", res.detail)
+        (a,) = [x[1:] for x in t.log if os.path.basename(x[0]) == "ka_resume.sh"]
+        self.assertIn("--no-tools", a)
+        self.assertNotIn("--new", a)
+        self.assertEqual((a[a.index("--cwd") + 1], a[a.index("--config-dir") + 1], a[a.index("--session") + 1]),
+                         ("/srv/r/p", "/srv/r/.claude-afclaude", "abcdef01-0000-4000-8000-000000000009"))
+        self.assertEqual(t.sessions, set())
+
+    def test_the_e2e_check_does_not_turn_the_tools_off(self):
+        t, o = self.run_e2e()
+        (a,) = [x[1:] for x in t.log if os.path.basename(x[0]) == "ka_resume.sh"]
+        self.assertNotIn("--no-tools", a)
+
+    def test_a_context_too_big_for_haiku_is_a_failed_turn_not_a_pass_and_the_session_is_killed(self):
+        t, res = self.turn(big=True)
+        self.assertEqual(res.status, "fail")
+        self.assertIn("too big for Haiku", res.detail)
+        self.assertEqual(t.sessions, set())
 
     def test_the_name_is_reserved_and_never_scheduled(self):
         import names

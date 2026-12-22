@@ -87,6 +87,7 @@ KIT_FIX_NEWER = ("the installed kit is newer than this code: deploy the matching
 E2E_TMUX = "afc-check-e2e"
 E2E_WAIT = 150.0                    # seconds the e2e check waits for the reply
 E2E_POLL = 5.0
+TOO_BIG = re.compile(r"prompt is too long|context (window|limit)|exceeds the (maximum )?context|too many tokens", re.I)   # Claude Code's answer to a context the model cannot take
 USAGE_WARN_MIN = 90.0               # minutes since the usage cache was fetched: warn, fail at USAGE_FAIL_MIN
 USAGE_FAIL_MIN = 360.0
 CLOCK_WARN_S = 5.0                  # plan §3.6
@@ -700,10 +701,11 @@ def check_e2e(ctx: Ctx) -> Result:
     return haiku_turn(ctx, str(uuid.uuid4()), place.cwd, place.config_arg, new=True)
 
 
-def haiku_turn(ctx: Ctx, session_id: str, cwd: str, config_arg: Optional[str], *, new: bool) -> Result:
+def haiku_turn(ctx: Ctx, session_id: str, cwd: str, config_arg: Optional[str], *, new: bool, no_tools: bool = False) -> Result:
     """One Haiku turn in the tmux session afc-check-e2e (check_e2e's body; X6's `--resume-turn` calls it with `new=False` for a
     restored task-manager's session id): start it in `cwd` with the config dir `config_arg` (ka_resume.sh; `new` = a fresh
-    session, else `--resume`), wait for its reply to a prompt with a computed answer, kill it. Killed in every case (a kill
+    session, else `--resume`; `no_tools`: `ka_resume.sh --no-tools`, no tool and no MCP server for the turn, so a resumed
+    session's own project settings cannot let it act), wait for its reply to a prompt with a computed answer, kill it. Killed in every case (a kill
     gets its own short budget); a session still there afterwards is a fail."""
     import random
     name = E2E_TMUX
@@ -729,7 +731,7 @@ def haiku_turn(ctx: Ctx, session_id: str, cwd: str, config_arg: Optional[str], *
     try:
         started = ctx.call([os.path.join(repo(), "ka_resume.sh"), "--session", session_id, "--tmux", name,
                             "--message", msg, *(["--new"] if new else []), "--model", "haiku", "--effort", "low",
-                            "--no-remote-control", *where])
+                            "--no-remote-control", *(["--no-tools"] if no_tools else []), *where])
         if started.returncode != 0:
             res = Result("fail", f"ka_resume.sh did not start the session (rc {started.returncode}): "
                          f"{_first(started.stderr or started.stdout)}", "run the same by hand on the host")
@@ -738,6 +740,9 @@ def haiku_turn(ctx: Ctx, session_id: str, cwd: str, config_arg: Optional[str], *
             cap = ctx.call(["tmux", "capture-pane", "-e", "-p", "-t", f"={name}:"])
             if cap.returncode == 0 and want.search(cap.stdout or ""):
                 res = Result("ok", "a Haiku session started in tmux, replied and was killed")
+            elif cap.returncode == 0 and TOO_BIG.search(cap.stdout or ""):      # a resumed context Haiku cannot take is a failure, not a wait
+                res = Result("fail", f"the session's context is too big for Haiku: {_first(cap.stdout or '', 200)}",
+                             "the --resume turn needs a context the model can take: check the transcript's size")
             elif cap.returncode != 0 and not has():
                 res = Result("fail", "the e2e session ended before it replied", "start `claude` on the host by hand in "
                              "the working root: it may ask for trust or a login")

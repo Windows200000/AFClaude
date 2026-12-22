@@ -1,7 +1,16 @@
 diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
-index 35842b3..f135263 100755
+index 35842b3..8ca1fa4 100755
 --- a/docker/host-kit/host_exec.py
 +++ b/docker/host-kit/host_exec.py
+@@ -21,7 +21,7 @@ the host (D-338): there is no command that changes it. Python 3.9 compatible (th
+ Allowed (exact shapes):
+   ka_resume.sh --session <uuid> --tmux <name> --message <text> [--cwd <dir under a root>] [--name <t>]
+                [--model <m>] [--effort low|medium|high|xhigh|max] [--config-dir <a host.json config_dirs path>]
+-               [--new] [--no-remote-control]
++               [--new] [--no-remote-control] [--no-tools]
+   claude agents --json [--all]
+   claude -p --no-session-persistence --permission-mode dontAsk /usage
+   claude -p --model haiku <only the flags usage_sampler.py / notify.py use>   (prompt on stdin)
 @@ -121,6 +121,14 @@ Allowed (exact shapes):
                             overwritten), checked against their sha256, given the header's mtime. Never written: the root's
                             CLAUDE.md, anything below a `.claude`. A denial removes everything this call made and names what
@@ -30,6 +39,15 @@ index 35842b3..f135263 100755
              "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
              "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-rename", "transcript-read",
              "transcripts", "usage-cache")
+@@ -838,7 +846,7 @@ def check_ka_resume(args: List[str]) -> List[str]:
+     out: List[str] = []
+     while i < len(args):
+         a = args[i]
+-        if a in ("--new", "--no-remote-control"):   # flags without a value (--no-remote-control: D-269)
++        if a in ("--new", "--no-remote-control", "--no-tools"):   # flags without a value (--no-remote-control: D-269; --no-tools: X6)
+             out.append(a)
+             i += 1
+             continue
 @@ -1256,23 +1264,23 @@ MCP_AFCLAUDE = {"type": "stdio", "command": "afclaude", "args": ["mcp", "stdio"]
  THEME = re.compile(r"^[a-z][a-z-]{0,31}\Z")
  
@@ -243,20 +261,65 @@ index ba8ca43..dbbbfcc 100644
      if head == "claude-restore" and len(rest) in (2, 3) and CONFIG_ID.match(rest[0]) and DIGITS.match(rest[1]) \
              and rest[2:] in ([], ["credentials"]):
          return argv                       # the mapped members as a tar on stdin (restore_claude.py, phase 5d X5, kit version 12)
+diff --git a/ka_resume.sh b/ka_resume.sh
+index c04ec80..6cc001d 100755
+--- a/ka_resume.sh
++++ b/ka_resume.sh
+@@ -6,7 +6,7 @@
+ # (Remote-Control-visible unless --no-remote-control) whose env is exactly what this script sets.
+ #
+ #   ka_resume.sh --session <full-uuid> --tmux NAME --message <text> [--cwd DIR] [--name RC-NAME]
+-#                [--model M] [--effort E] [--config-dir DIR] [--new] [--no-remote-control]
++#                [--model M] [--effort E] [--config-dir DIR] [--new] [--no-remote-control] [--no-tools]
+ #
+ # - tmux session already running  -> type the message into it (send-keys)
+ # - otherwise                      -> start `claude --resume <uuid> ... "<msg>"` in tmux
+@@ -15,11 +15,13 @@
+ #    session of that name already running is then an error, never typed into;
+ #    --config-dir: the session's CLAUDE_CONFIG_DIR (an absolute path of an existing dir, passed through the env -i
+ #    line below, and the dir whose .claude.json gets the trust mark); none = the default dir (~/.claude), phase 5d;
++#    --no-tools: start it with no tools at all and no MCP server (`--tools "" --strict-mcp-config`): a one-turn probe of a restored
++#    session (afclaude validate --resume-turn, kit 13) must not act on the project's settings that allow tasks.py, deploy or MCP tools;
+ #    --no-remote-control: start it without --remote-control, the session category's setting,
+ #    D-269 / remote_control.py; a live tmux session keeps what it was started with)
+ set -euo pipefail
+ DIR="$(dirname "$(readlink -f "$0")")"
+-SID="" T="" MSG="" CWD=/mnt/BlockVolume/Claude NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control) CFG=""
++SID="" T="" MSG="" CWD=/mnt/BlockVolume/Claude NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control) CFG="" TOOLS=()
+ while [ $# -gt 0 ]; do
+   case "$1" in
+     --session) SID="$2"; shift 2;;
+@@ -32,6 +34,7 @@ while [ $# -gt 0 ]; do
+     --config-dir) CFG="$2"; shift 2;;
+     --new) NEW=1; shift;;
+     --no-remote-control) RC=(); shift;;
++    --no-tools) TOOLS=(--tools "" --strict-mcp-config); shift;;
+     *) echo "unknown arg $1" >&2; exit 2;;
+   esac
+ done
+@@ -135,7 +138,7 @@ mkdir -p "$RUN_DIR"
+   # env -i drops everything: the session's own config dir has to be named here (phase 5d X1)
+   [ -z "$CFG" ] || printf 'CLAUDE_CONFIG_DIR=%q ' "$CFG"
+   printf 'claude'
+-  printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
++  printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} ${TOOLS[@]+"${TOOLS[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
+     --permission-mode "$MODE" "--allowedTools=$ALLOW" -- "$MSG"
+   echo
+ } >"$RUN"
 diff --git a/test_host_kit.py b/test_host_kit.py
-index eeb376f..9e506eb 100644
+index eeb376f..303ea30 100644
 --- a/test_host_kit.py
 +++ b/test_host_kit.py
-@@ -48,6 +48,9 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
-                        "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
+@@ -49,6 +49,9 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                         "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
                  "12": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "72d5834a425f89e14c7c70377386b502311ac6933fc8a18df2151240e539d7eb",  # public-check: allow (sha256 pin)
-+                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
-+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-+                "13": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "4019c753b1e27974c05fd96ae44c1a3688b5ea4cdbf57e6818b7d426fbdea9ee",  # public-check: allow (sha256 pin)
                         "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
++                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
++                "13": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "fe0f9f266c2825722feef07e18422697ec834a45d1330b66ea9fa8a632b9cba7",  # public-check: allow (sha256 pin)
++                       "ka_resume.sh": "98859ae7c5bd165fc943bc5c9af98861a0e19ac1b24d14e318cd0e55d82ddf8c",  # public-check: allow (sha256 pin)
                         "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
  SID = "abcdef01-0000-4000-8000-000000000001"
+ 
 @@ -847,7 +850,7 @@ class InstallScript(unittest.TestCase):
          # a newer kit is installed first; the next install's final check fails -> link and file as before
          self.assertEqual(self.run_install().returncode, 0)
@@ -315,10 +378,10 @@ index eeb376f..9e506eb 100644
          shapes = ([["tmux", verb, *rest] for verb, rest in (
 diff --git a/test_host_kit_claude_verify.py b/test_host_kit_claude_verify.py
 new file mode 100644
-index 0000000..20bb11d
+index 0000000..676b236
 --- /dev/null
 +++ b/test_host_kit_claude_verify.py
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,231 @@
 +#!/usr/bin/env python3
 +"""Offline tests for the host kit's `claude-verify` (phase 5d X6, kit version 13): a read-only check that the files a restore wrote are
 +there with their checksums, confined like `claude-restore` (same member allowlist, O_NOFOLLOW from the resolved base), and nothing
@@ -328,9 +391,12 @@ index 0000000..20bb11d
 +import hashlib
 +import json
 +import os
++import shutil
++import subprocess
++import tempfile
 +import unittest
 +
-+from test_host_kit import TempDir, run_exec, write_json  # noqa: E402
++from test_host_kit import HERE, TempDir, load_he, run_exec, write_json  # noqa: E402
 +
 +
 +def sha(data):
@@ -489,6 +555,60 @@ index 0000000..20bb11d
 +    def test_the_shape_is_checked(self):
 +        for cmd in ("claude-verify afc", "claude-verify afc 0 x", "claude-verify afc -1", "claude-verify AFC 0"):
 +            self.assertNotEqual(self.verify(cmd=cmd).returncode, 0)
++
++
++SID = "abcdef01-0000-4000-8000-000000000002"
++
++
++class NoTools(TempDir):
++    """`ka_resume.sh --no-tools` (the resume turn of `afclaude validate --resume-turn` must run with no tool and no MCP server: the
++    resumed task-manager's project settings allow tasks.py, deploy and the afclaude MCP tools): the kit takes the flag, the run script
++    carries `--tools '' --strict-mcp-config`, and nothing else changes without it."""
++
++    def setUp(self):
++        super().setUp()
++        self.d = os.path.realpath(tempfile.mkdtemp(prefix="ka-notools-"))
++        self.addCleanup(shutil.rmtree, self.d, True)
++        shutil.copy(os.path.join(HERE, "ka_resume.sh"), self.d)
++        os.makedirs(os.path.join(self.d, "bin"))
++        tmux = os.path.join(self.d, "bin", "tmux")
++        with open(tmux, "w") as fh:
++            fh.write('#!/bin/sh\ncase "$1" in has-session) exit 1;; esac\nexit 0\n')
++        os.chmod(tmux, 0o755)
++        self.cwd = os.path.join(self.d, "root", "p")
++        os.makedirs(self.cwd)
++        with open(os.path.join(self.d, ".claude.json"), "w") as fh:
++            json.dump({"projects": {}}, fh)
++
++    def run_script(self, *extra):
++        env = dict(os.environ, PATH=os.path.join(self.d, "bin") + ":" + os.environ["PATH"], HOME=self.d,
++                   KA_TRUST_ROOT=os.path.join(self.d, "root"))
++        r = subprocess.run(["bash", os.path.join(self.d, "ka_resume.sh"), "--session", SID, "--tmux", "afc-notools-test",
++                            "--message", "go", "--cwd", self.cwd, "--model", "haiku", *extra], env=env, capture_output=True,
++                           text=True, timeout=60)
++        self.assertEqual(r.returncode, 0, r.stderr)
++        with open(os.path.join(self.d, "run", "afc-notools-test.sh")) as fh:
++            return [ln for ln in fh.read().splitlines() if "env -i" in ln][0]
++
++    def test_no_tools_starts_claude_with_no_tool_and_no_mcp_server(self):
++        line = self.run_script("--no-tools")
++        self.assertIn("--tools ''", line)
++        self.assertIn("--strict-mcp-config", line)
++        self.assertIn("--resume " + SID, line)
++        self.assertLess(line.index("--tools"), line.index("--permission-mode"))
++
++    def test_without_it_nothing_changes(self):
++        line = self.run_script()
++        self.assertNotIn("--tools", line)
++        self.assertNotIn("--strict-mcp-config", line)
++
++    def test_the_kit_accepts_the_flag_and_passes_it_on(self):
++        he = load_he(self.hj)
++        args = he.check_ka_resume(["--session", SID, "--tmux", "afc-notools-test", "--message", "go", "--cwd", self.root,
++                                   "--model", "haiku", "--no-tools"])
++        self.assertIn("--no-tools", args)
++        with self.assertRaises(SystemExit):
++            he.check_ka_resume(["--session", SID, "--tmux", "afc-notools-test", "--message", "go", "--tools", "x"])
 +
 +
 +if __name__ == "__main__":

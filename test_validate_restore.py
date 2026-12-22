@@ -301,6 +301,21 @@ class PartB(Restored):
         self.probes.turn = (False, "no reply within 150 s")
         self.assertIn("the --resume turn failed: no reply within 150 s", self.failed(self.run_part("b", resume_turn=True))[8])
 
+    def test_the_real_resume_turn_asks_for_no_tools_and_reports_a_too_big_context(self) -> None:
+        seen: list[dict[str, Any]] = []
+
+        def turn(ctx: Any, sid: str, cwd: str, cfg: Any, **kw: Any) -> hostcheck.Result:
+            seen.append(dict(sid=sid, cwd=cwd, cfg=cfg, **kw))
+            return hostcheck.Result("fail", "the session's context is too big for Haiku: Error: prompt is too long")
+        with mock.patch.object(hostcheck, "haiku_turn", turn):
+            ok, detail = vr.Probes().resume_turn(self.conn, SID_TM, f"{NEW}/p1", CDIR)
+        self.assertEqual((ok, seen), (False, [{"sid": SID_TM, "cwd": f"{NEW}/p1", "cfg": CDIR, "new": False, "no_tools": True}]))
+        self.assertIn("too big for Haiku", detail)
+        self.conn.execute("UPDATE driven_sessions SET config_dir=?", (CDIR,))
+        self.conn.commit()
+        self.probes.turn = (ok, detail)
+        self.assertIn("too big for Haiku", self.failed(self.run_part("b", resume_turn=True))[8])
+
     def test_resume_turn_belongs_to_part_b(self) -> None:
         with self.assertRaises(vr.ValidateError):
             self.run_part("a", resume_turn=True)
