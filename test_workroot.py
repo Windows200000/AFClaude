@@ -323,7 +323,7 @@ class KaResume(unittest.TestCase):
                    KA_TRUST_ROOT=os.path.join(self.d, "root"))
         env.pop("CLAUDE_CONFIG_DIR", None)
         return subprocess.run(["bash", os.path.join(self.d, "ka_resume.sh"), "--session", SID, "--tmux", "afc-cfg-test",
-                               "--message", "go", "--cwd", self.cwd, *extra], env=env, capture_output=True, text=True,
+                               "--message", "go", "--model", "haiku", "--cwd", self.cwd, *extra], env=env, capture_output=True, text=True,
                               timeout=60)
 
     def script(self):
@@ -402,7 +402,7 @@ class HostKit(unittest.TestCase):
         self.he = load_he(self.hj)
 
     def args(self, *extra):
-        return ["--session", SID, "--tmux", "afc-abcdef01", "--message", "go", "--cwd", self.root, *extra]
+        return ["--session", SID, "--tmux", "afc-abcdef01", "--message", "go", "--model", "haiku", "--cwd", self.root, *extra]
 
     def test_a_listed_dir_goes_through(self):
         out = self.he.check_ka_resume(self.args("--config-dir", self.cfg))

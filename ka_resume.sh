@@ -6,8 +6,10 @@
 # (Remote-Control-visible unless --no-remote-control) whose env is exactly what this script sets.
 #
 #   ka_resume.sh --session <full-uuid> --tmux NAME --message <text> --cwd DIR [--name RC-NAME]
-#                [--model M] [--effort E] [--config-dir DIR] [--new] [--no-remote-control] [--no-tools]
+#                --model M [--effort E] [--opus-model ID] [--sonnet-model ID] [--config-dir DIR] [--new]
+#                [--no-remote-control] [--no-tools]
 #
+# --model is required: a default here would name an old version one day (D-408; models.py knows the newest).
 # --cwd and the environment KA_TRUST_ROOT (the root the launch dir must be in to be auto-trusted) are required: this
 # script knows no folder of its own (the host kit always passes both; phase 5e E3). Optional environment, set by the
 # kit: KA_DATA_DIRS (the container-writable data folders, one per line: a --cwd or --config-dir in any is refused, besides
@@ -21,13 +23,16 @@
 #    session of that name already running is then an error, never typed into;
 #    --config-dir: the session's CLAUDE_CONFIG_DIR (an absolute path of an existing dir, passed through the env -i
 #    line below, and the dir whose .claude.json gets the trust mark); none = the default dir (~/.claude), phase 5d;
+#    --opus-model / --sonnet-model: the full ids the aliases `opus` / `sonnet` stand for in the session, so its subagents run on
+#    the versions AFClaude adopted (D-408): `--settings` with ANTHROPIC_DEFAULT_OPUS_MODEL / _SONNET_MODEL, which wins over the
+#    project's settings and the process environment; none = Claude Code's own versions;
 #    --no-tools: start it with no tools at all and no MCP server (`--tools "" --strict-mcp-config`): a one-turn probe of a restored
 #    session (afclaude validate --resume-turn, kit 14) must not act on the project's settings that allow tasks.py, deploy or MCP tools;
 #    --no-remote-control: start it without --remote-control, the session category's setting,
 #    D-269 / remote_control.py; a live tmux session keeps what it was started with)
 set -euo pipefail
 DIR="$(dirname "$(readlink -f "$0")")"
-SID="" T="" MSG="" CWD="" NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control) CFG="" TOOLS=()
+SID="" T="" MSG="" CWD="" NAME="" MODEL="" OPUS="" SONNET="" EFFORT=high NEW=0 RC=(--remote-control) CFG="" TOOLS=() SETTINGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --session) SID="$2"; shift 2;;
@@ -36,6 +41,8 @@ while [ $# -gt 0 ]; do
     --cwd) CWD="$2"; shift 2;;
     --name) NAME="$2"; shift 2;;
     --model) MODEL="$2"; shift 2;;
+    --opus-model) OPUS="$2"; shift 2;;
+    --sonnet-model) SONNET="$2"; shift 2;;
     --effort) EFFORT="$2"; shift 2;;
     --config-dir) CFG="$2"; shift 2;;
     --new) NEW=1; shift;;
@@ -46,12 +53,20 @@ while [ $# -gt 0 ]; do
 done
 [[ "$SID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "need full --session uuid" >&2; exit 2; }
 [ -n "$MSG" ] || { echo "need --message" >&2; exit 2; }
+[ -n "$MODEL" ] || { echo "need --model (this script has no default model)" >&2; exit 2; }
 [ -n "$CWD" ] || { echo "need --cwd (this script has no default launch dir)" >&2; exit 2; }
 [ -n "${KA_TRUST_ROOT:-}" ] || { echo "need KA_TRUST_ROOT in the environment (this script has no default trust root)" >&2; exit 2; }
 # the same names as docker/host_exec.py and names.py; also keeps run/<name>.sh inside run/
 [[ "$T" =~ ^(afc-[a-z0-9-]{1,36})$ ]] ||
   { echo "need --tmux afc-<[a-z0-9-], at most 36>" >&2; exit 2; }
 NAME="${NAME:-$T}"
+# the ids go into a JSON text: only the plain shape (host_exec.py's MODEL_ID), each for its own class
+for pair in "opus=$OPUS" "sonnet=$SONNET"; do
+  [ -z "${pair#*=}" ] || [[ "${pair#*=}" =~ ^claude-"${pair%%=*}"-[0-9]{1,2}(-[0-9]{1,2})?$ ]] ||
+    { echo "--${pair%%=*}-model ${pair#*=} is no full ${pair%%=*} model id" >&2; exit 2; }
+done
+ALIASES="${OPUS:+\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"$OPUS\"}${SONNET:+${OPUS:+,}\"ANTHROPIC_DEFAULT_SONNET_MODEL\":\"$SONNET\"}"
+[ -z "$ALIASES" ] || SETTINGS=(--settings "{\"env\":{$ALIASES}}")
 # <repo>/data is the container's read-write mount: a .claude/settings.json (hooks) or CLAUDE.md
 # written there would run on the host in a session started there (review k2 H3). docker/host_exec.py
 # refuses it too (and any --cwd that is not already its own realpath); this is the same check for a
@@ -161,7 +176,7 @@ mkdir -p "$RUN_DIR"
   # env -i drops everything: the session's own config dir has to be named here (phase 5d X1)
   [ -z "$CFG" ] || printf 'CLAUDE_CONFIG_DIR=%q ' "$CFG"
   printf 'claude'
-  printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} ${TOOLS[@]+"${TOOLS[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
+  printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} ${TOOLS[@]+"${TOOLS[@]}"} ${SETTINGS[@]+"${SETTINGS[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
     --permission-mode "$MODE" "--allowedTools=$ALLOW" -- "$MSG"
   echo
 } >"$RUN"

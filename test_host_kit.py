@@ -55,8 +55,8 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "ka_resume.sh": "0dac95895ffdc8890911a2d9219fdbcf59282b24d1ddba5ca4eac22b34d219ea",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
                 # 14 = 13 + claude-verify and --no-tools (X6), the model settings, the model probe, autoContinueAtUsageLimit (D-407, D-408)
-                "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "05bed8ded80c2ba2b69f474a1f9eee67a7588613412150c613ff4abf1113c14c",  # public-check: allow (sha256 pin)
-                       "ka_resume.sh": "f1ddbcec69019bc03180eb62e41b8527e9d38d0985f80c6df0733713f11df592",  # public-check: allow (sha256 pin)
+                "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "da587f730ae3b26dfb458e65324f1b1968610d2a6089a630ad58edffdcf58ef3",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "e57f334ed712cfb07b148b22935b788bd1f842730ae1183409a6e04964426ca9",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
@@ -117,7 +117,7 @@ class TempDir(unittest.TestCase):
 class HostJson(TempDir):
     """A missing or malformed host.json refuses EVERY command (126), including the harmless ones."""
     COMMANDS = ("kit-version", "host-config get", "proc-snapshot", "usage-cache", "tmux-has afc-abc",
-                f"ka_resume.sh --session {SID} --tmux afc-abc --message hi")
+                f"ka_resume.sh --session {SID} --tmux afc-abc --message hi --model haiku")
 
     def assert_refused(self, why):
         for cmd in self.COMMANDS:
@@ -409,7 +409,7 @@ class Roots(TempDir):
         self.he = load_he(self.hj)
 
     def args(self, cwd=None):
-        a = ["--session", SID, "--tmux", "afc-abc", "--message", "go"]
+        a = ["--session", SID, "--tmux", "afc-abc", "--message", "go", "--model", "haiku"]
         return a + (["--cwd", cwd] if cwd is not None else [])
 
     def test_inside_is_accepted_and_resolved(self):
@@ -1223,10 +1223,10 @@ class InstallScript(unittest.TestCase):
 
 
 LEGACY_EXEC = os.path.join(HERE, "docker", "host_exec.py")
-# sha256 of docker/host_exec.py as main has it: the owner's live authorized_keys line runs THAT file from the
-# main checkout, so merging a change of it would replace the live bridge at once, before any install. It is
+# sha256 of docker/host_exec.py: an install from before the kit runs THAT file from the main checkout, so merging a
+# change of it replaces that bridge at once. It is
 # removed only after the owner removed the old line (docs/phase5b_plan.md K2).
-LEGACY_SHA256 = "d1100bc77eb7b695a60d1e6af2fc847fdc1da29b2b26e6fd8876be4cfe30c3e9"
+LEGACY_SHA256 = "17bf10ba51fd04dc33c95c20ef00db0dd4622cf663281f893aeec6e236fb5b81"
 KIT_ONLY = [["kit-version"], ["host-config", "get"], ["tmux-check"], ["df"],
             ["clock"], ["sessions", "default"], ["transcripts", "default", "--changed-since", "0"],
             ["doc-files", "read", "/x", "PROGRESS.md"], ["claude", "auth", "status"], ["claude", "doctor"]]
@@ -1244,7 +1244,7 @@ class LegacyBridge(unittest.TestCase):
     def test_the_legacy_file_is_the_one_main_has(self):
         with open(LEGACY_EXEC, "rb") as fh:
             self.assertEqual(hashlib.sha256(fh.read()).hexdigest(), LEGACY_SHA256,
-                             "docker/host_exec.py is the live bridge until the owner's install: do not edit it "
+                             "docker/host_exec.py is the bridge from before the kit, kept for the way back: change it knowingly "
                              "(the kit's source is docker/host-kit/host_exec.py)")
 
     def test_the_kit_source_is_another_file(self):
@@ -1287,8 +1287,8 @@ class LegacyBridge(unittest.TestCase):
             host.bridge_argv(argv)      # the image builds the shape; the legacy file's heads are LEGACY_HEADS (above)
 
     def test_kit_only_shapes_are_refused_by_the_legacy_bridge_and_become_a_kit_error(self):
-        """M4: no pre-check round trip. The command is sent once; the old bridge's rc 126 "not whitelisted"
-        becomes a HostKitError naming the install."""
+        """M4: no pre-check round trip. The command is sent once (REPO_COMMANDS ask the version first, that is denied
+        too); the old bridge's rc 126 "not whitelisted" becomes a HostKitError naming the install."""
         for argv in KIT_ONLY:
             remote = host.bridge_argv(argv)
             r = run_legacy(shlex.join(remote))
@@ -1299,7 +1299,7 @@ class LegacyBridge(unittest.TestCase):
                     mock.patch.object(host.subprocess, "run", return_value=answer) as run, \
                     self.assertRaises(host.HostKitError, msg=remote) as cm:
                 host.run_on_host(argv)
-            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_count, 2 if remote[0] in host.REPO_COMMANDS else 1)
             self.assertIn("host kit", str(cm.exception))
             self.assertIn("install_host_bridge.sh", str(cm.exception))
 
@@ -1832,7 +1832,7 @@ class KitReads(TempDir):
             self.assertFalse(self.he.haiku_shape_ok(bad), bad)
 
     def test_ka_resume_model_and_name_never_read_as_options_n3(self):
-        base = ["--session", SID, "--tmux", "afc-abcdef01", "--message", "go"]
+        base = ["--session", SID, "--tmux", "afc-abcdef01", "--message", "go", "--model", "haiku"]
         for good in (["--model", "claude-opus-5-5"], ["--model", "opus"], ["--name", "Project A: nightly (1)"],
                      ["--name", "afc-abcdef01"], ["--name", "caf\u00e9"]):
             self.he.check_ka_resume(base + good)
@@ -1856,7 +1856,7 @@ class KitReads(TempDir):
                                    lambda cmd, **kw: seen.append((cmd, kw["env"].get("KA_TRUST_ROOT"))) or
                                    subprocess.CompletedProcess(cmd, 0)), \
                     mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": f"ka_resume.sh --session {SID} --tmux "
-                                                 f"afc-abcdef01 --message go --cwd {cwd}"}), \
+                                                 f"afc-abcdef01 --message go --model haiku --cwd {cwd}"}), \
                     mock.patch.object(self.he, "log"):
                 self.assertEqual(self.he.main(), 0)
             self.assertEqual(seen[-1][1], os.path.realpath(want))

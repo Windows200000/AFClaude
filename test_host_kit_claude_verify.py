@@ -224,7 +224,8 @@ class NoTools(TempDir):
                                    "--model", "haiku", "--no-tools"])
         self.assertIn("--no-tools", args)
         with self.assertRaises(SystemExit):
-            he.check_ka_resume(["--session", SID, "--tmux", "afc-notools-test", "--message", "go", "--tools", "x"])
+            he.check_ka_resume(["--session", SID, "--tmux", "afc-notools-test", "--message", "go",
+                                "--model", "haiku", "--tools", "x"])
 
 
 if __name__ == "__main__":

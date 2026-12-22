@@ -1930,7 +1930,7 @@ class KaResumeFailures(unittest.TestCase):
             os.chmod(tmux, 0o755)
             env = dict(os.environ, PATH=d + ":" + os.environ["PATH"], HOME=d, KA_TRUST_ROOT=d)
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ka_resume.sh")
-            r = subprocess.run(["bash", script, "--session", SID, *tmux_args, "--message", "go", "--cwd", d, *extra],
+            r = subprocess.run(["bash", script, "--session", SID, *tmux_args, "--message", "go", "--model", "haiku", "--cwd", d, *extra],
                                env=env, capture_output=True, text=True, timeout=60)
             calls = os.path.join(d, "tmux.calls")
             self.tmux_calls = open(calls).read().splitlines() if os.path.exists(calls) else []

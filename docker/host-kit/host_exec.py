@@ -24,10 +24,12 @@ accepted only when host.json's `repo` or `repos` lists it, else a denial; append
 KA_REPO use it, none given = `repo`; D-406):
   ka_resume.sh --session <uuid> --tmux <name> --message <text> [--cwd <dir under a root>] [--name <t>]
                [--model <m>] [--effort low|medium|high|xhigh|max] [--config-dir <a host.json config_dirs path>]
+               [--opus-model <id>] [--sonnet-model <id>]   (what the aliases opus / sonnet mean in the session: its subagents)
                [--new] [--no-remote-control] [--no-tools]
   claude agents --json [--all]
   claude -p --no-session-persistence --permission-mode dontAsk /usage
   claude -p --model haiku <only the flags usage_sampler.py / notify.py use>   (prompt on stdin)
+  claude -p --model claude-<opus|sonnet|haiku>-N[-N] <exactly PROBE_ARGS: no tools>   (prompt on stdin; models.py's check, D-408)
   claude stop <8 hex>
   kill-claude <pid>        SIGTERM, only if /proc/<pid>/cmdline is a claude process
   tmux-has <name>          tmux has-session
@@ -169,7 +171,7 @@ import time
 from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
 
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
-# host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+# host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`, `--opus-model` / `--sonnet-model`, `--model` required, the model probe). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
 HOST_KIT_VERSION = "14"
 CONFIG_FORMAT = 2
@@ -206,6 +208,11 @@ HAIKU_FLAGS = {"-p", "--model", "haiku", "--no-session-persistence", "--output-f
 # ka_resume.sh's free-text options: no leading dash (a value must never read as an option of claude), a short
 # plain model id, a display name without control characters and at most 100 long (review k2 N3)
 MODEL = re.compile(r"^[A-Za-z0-9][\w.\-]{0,63}\Z")
+# a full id of a class AFClaude uses (models.MODEL_ID): one or two digits each, so no alias, no dated id, no `[1m]`
+MODEL_ID = re.compile(r"^claude-(opus|sonnet|haiku)-[0-9]{1,2}(-[0-9]{1,2})?\Z")
+# the model probe (models.probe): these arguments after `-p --model <MODEL_ID>`, in this order and nothing else
+PROBE_ARGS = ["--no-session-persistence", "--output-format", "json", "--tools=", "--strict-mcp-config",
+              "--permission-mode", "dontAsk", "--disable-slash-commands"]
 NAME = re.compile(r"^[^\-\s\x00-\x1f\x7f-\x9f][^\x00-\x1f\x7f-\x9f]{0,99}\Z")
 
 # rc-send: kept identical to host.py's RC_NAME / RC_TEXT_MAX / RC_SEND_FLAGS / RC_SEND_PROMPT (test_host.py)
@@ -897,11 +904,18 @@ def haiku_shape_ok(args: List[str]) -> bool:
     return "--tools=PushNotification" in args and "--allowedTools=PushNotification" in args
 
 
+def probe_shape_ok(args: List[str]) -> bool:
+    """The model probe (D-408): one tool-less call to a full model id, prompt on stdin. Exactly PROBE_ARGS, not a set of
+    allowed flags: any class but haiku costs real usage, so the container gets this one shape and no variant."""
+    return args[:2] == ["-p", "--model"] and len(args) > 2 and bool(MODEL_ID.match(args[2])) and args[3:] == PROBE_ARGS
+
+
 def check_ka_resume(args: List[str]) -> List[str]:
     """Deny a shape that is not ka_resume.sh's; -> the args with --cwd resolved (the path that was checked
     is the one used) or, when the caller gave none, the first root (the script's own default before
     host.json)."""
-    allowed = {"--session", "--tmux", "--message", "--cwd", "--name", "--model", "--effort", "--config-dir"}
+    allowed = {"--session", "--tmux", "--message", "--cwd", "--name", "--model", "--effort", "--config-dir",
+               "--opus-model", "--sonnet-model"}
     i = 0
     seen: Dict[str, str] = {}
     out: List[str] = []
@@ -926,8 +940,12 @@ def check_ka_resume(args: List[str]) -> List[str]:
         deny("ka_resume cwd outside the allowed roots")
     if seen.get("--effort", "high") not in ("low", "medium", "high", "xhigh", "max"):
         deny("effort")
-    if not MODEL.match(seen.get("--model", "claude-opus-5-5")):
+    if not MODEL.match(seen.get("--model", "")):      # required: a default here would name an old version one day (D-408)
         deny("model")
+    for family in ("opus", "sonnet"):
+        got = MODEL_ID.match(seen.get(f"--{family}-model", f"claude-{family}-0"))      # not given: the CLI's own alias
+        if not got or got[1] != family:
+            deny(f"ka_resume --{family}-model is no full {family} model id")
     if "--name" in seen and not NAME.match(seen["--name"]):
         deny("name")
     # CLAUDE_CONFIG_DIR of the launched session (phase 5d X1): only a dir the owner's install listed in host.json (a
@@ -2134,7 +2152,7 @@ def main() -> int:
         cmd = [config.claude] + args
     elif head == "claude" and args == ["-p", "--no-session-persistence", "--permission-mode", "dontAsk", "/usage"]:
         cmd = [config.claude, args[0]] + SETTINGS_ARGS + args[1:]
-    elif head == "claude" and haiku_shape_ok(args):
+    elif head == "claude" and (haiku_shape_ok(args) or probe_shape_ok(args)):
         cmd, stdin = [config.claude, args[0]] + SETTINGS_ARGS + args[1:], sys.stdin.buffer.read(200_000)
     elif head == "rc-send":
         cmd, stdin = rc_send_cmd(args, sys.stdin.buffer.read(RC_TEXT_MAX + 1))

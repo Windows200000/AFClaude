@@ -66,7 +66,8 @@ HEX8 = re.compile(r"^[0-9a-f]{8}$")
 TMUX = re.compile(r"^(afc-[a-z0-9-]{1,36})\Z")
 ENV = {"HOME": os.path.expanduser("~"), "USER": os.environ.get("USER", "opc"), "LANG": "C.UTF-8",
        "PATH": os.path.expanduser("~/.local/bin") + ":/usr/local/bin:/usr/bin:/bin",
-       "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}", "TERM": "xterm-256color"}
+       "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}", "TERM": "xterm-256color",
+       "KA_TRUST_ROOT": ROOT}      # ka_resume.sh requires it (phase 5e E3)
 # the one-shot calls read the user's settings only: a project or local .claude/settings.json (hooks)
 # in whatever directory they run in is never loaded (verified: `claude -p` honours project hooks
 # in an untrusted dir, even for /usage)
@@ -75,6 +76,11 @@ HAIKU_FLAGS = {"-p", "--model", "haiku", "--no-session-persistence", "--output-f
                "stream-json", "--verbose", "--permission-mode", "dontAsk", "--tools=",
                "--tools=PushNotification", "--allowedTools=PushNotification",
                "--strict-mcp-config", "--disable-slash-commands"}
+
+# the model probe, the same as the kit's (docker/host-kit/host_exec.py MODEL_ID, PROBE_ARGS; D-408)
+MODEL_ID = re.compile(r"^claude-(opus|sonnet|haiku)-[0-9]{1,2}(-[0-9]{1,2})?\Z")
+PROBE_ARGS = ["--no-session-persistence", "--output-format", "json", "--tools=", "--strict-mcp-config",
+              "--permission-mode", "dontAsk", "--disable-slash-commands"]
 
 # rc-send: kept identical to host.py's RC_NAME / RC_TEXT_MAX / RC_SEND_FLAGS / RC_SEND_PROMPT (test_host.py)
 RC_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
@@ -198,6 +204,11 @@ def proc_snapshot():
     return out
 
 
+def probe_shape_ok(args):
+    """The model probe: exactly this shape with a full model id (the kit's probe_shape_ok)."""
+    return args[:2] == ["-p", "--model"] and len(args) > 2 and bool(MODEL_ID.match(args[2])) and args[3:] == PROBE_ARGS
+
+
 def check_ka_resume(args):
     allowed = {"--session", "--tmux", "--message", "--cwd", "--name", "--model", "--effort"}
     i = 0
@@ -227,7 +238,7 @@ def check_ka_resume(args):
         deny("ka_resume cwd outside ROOT")
     if seen.get("--effort", "high") not in ("low", "medium", "high", "xhigh", "max"):
         deny("effort")
-    if not re.match(r"^[\w.\-]+$", seen.get("--model", "claude-opus-5-5")):
+    if not re.match(r"^[\w.\-]+$", seen.get("--model", "")):      # required (ka_resume.sh has no default)
         deny("model")
 
 
@@ -299,7 +310,7 @@ def main():
         cmd = [CLAUDE] + args
     elif head == "claude" and args == ["-p", "--no-session-persistence", "--permission-mode", "dontAsk", "/usage"]:
         cmd = [CLAUDE] + USER_SETTINGS + args
-    elif head == "claude" and args[:3] == ["-p", "--model", "haiku"] and set(args) <= HAIKU_FLAGS:
+    elif head == "claude" and (args[:3] == ["-p", "--model", "haiku"] and set(args) <= HAIKU_FLAGS or probe_shape_ok(args)):
         cmd, stdin = [CLAUDE] + USER_SETTINGS + args, sys.stdin.buffer.read(200_000)
     elif head == "rc-send":
         cmd, stdin = rc_send_cmd(args, sys.stdin.buffer.read(RC_TEXT_MAX + 1))
