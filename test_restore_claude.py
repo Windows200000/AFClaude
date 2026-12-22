@@ -430,18 +430,24 @@ class SeparateRoundTrip(Restoring):
         class Lying(StubRestoreKit):
             def restore(self, config_id: str, root_index: int, members: Sequence[restore_claude.Member], credentials: bool) -> dict[str, str]:
                 done = super().restore(config_id, root_index, members, credentials)
-                done.pop(next(iter(done)))
+                first = next(iter(done))
+                if lie == "missing":
+                    done.pop(first)
+                else:
+                    done[first if lie == "checksum" else "config/one-more"] = "0" * 64
                 return done
-        with self.assertRaises(restore_claude.RestoreError) as cm:
-            self.restore(self.bundle, kit=Lying(self.new_root))
-        msg = str(cm.exception)
-        self.assertIn(self.ncdir, msg)
-        self.assertIn(os.path.join(self.new_root, "alpha", "BACKLOG.md"), msg)
-        self.assertIn("remove", msg)
-        self.assertFalse(os.path.exists(self.new_db()))
-        shutil.rmtree(self.ncdir)
-        shutil.rmtree(os.path.join(self.new_root, "alpha"))
-        os.makedirs(os.path.join(self.new_root, "alpha"))
+        for lie in ("missing", "one more", "checksum"):          # the answer is compared with every file sent, by name and sha256
+            with self.assertRaises(restore_claude.RestoreError) as cm:
+                self.restore(self.bundle, kit=Lying(self.new_root))
+            msg = str(cm.exception)
+            self.assertIn("the kit wrote", msg)
+            self.assertIn(self.ncdir, msg)
+            self.assertIn(os.path.join(self.new_root, "alpha", "BACKLOG.md"), msg)
+            self.assertIn("remove", msg)
+            self.assertFalse(os.path.exists(self.new_db()))
+            shutil.rmtree(self.ncdir)
+            shutil.rmtree(os.path.join(self.new_root, "alpha"))
+            os.makedirs(os.path.join(self.new_root, "alpha"))
         real = os.link
 
         def link(src: str, dst: str, **kw: Any) -> None:

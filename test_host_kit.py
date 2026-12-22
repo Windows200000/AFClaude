@@ -889,7 +889,7 @@ class InstallScript(unittest.TestCase):
         self.assertIn("FAILED", r.stderr)
         self.assertEqual(self.lines(), before)                        # old line kept, no new line
         self.assertFalse(os.path.lexists(os.path.join(self.share, "host-kit", "current")))
-        self.assertEqual([d for d in os.listdir(os.path.join(self.share, "host-kit")) if d.startswith(".stage")], [])
+        self.assertFalse(os.path.exists(self.share))                  # nothing of it stays
 
     def test_a_broken_kit_never_gets_the_current_link_or_a_line(self):
         self.patch_kit("emit(kit_version_json())", "sys.exit(3)")      # kit-version itself fails
@@ -1326,6 +1326,96 @@ class InstallScript(unittest.TestCase):
             os.utime(path, (1_600_000_000 + i, 1_600_000_000 + i))
         self.assertEqual(self.run_install().returncode, 0)
         self.assertEqual(len(self.backups()), 10)
+
+    def test_backups_are_pruned_by_the_time_in_their_name(self):
+        """cp -p gives a backup the date of the file it copies: the newest one can carry the oldest date."""
+        self.assertEqual(self.run_install().returncode, 0)
+        hj = os.path.join(self.share, "host.json")
+        for top in (self.ak, hj):
+            for i in range(12):
+                path = f"{top}.bak-afclaude-202001{i + 1:02d}-000000-7"
+                write_json(path, "old\n")
+                os.utime(path, (1_600_000_000 - i, 1_600_000_000 - i))
+            write_json(f"{top}.bak-afclaude-29990101-000000-7", "a clock that was wrong\n")
+            write_json(f"{top}.bak-afclaude-20200101-000000-7-old", "the sed line's own copy\n")
+            write_json(f"{top}.bak-mine", "the owner's\n")
+        first = self.backups()
+        r = self.run_install(args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for top, there in ((self.ak, 2), (hj, 1)):             # the backups of the runs of today: the first run had no host.json to copy
+            names = [f[len(os.path.basename(top)) + 5:] for f in os.listdir(os.path.dirname(top)) if f.startswith(os.path.basename(top) + ".bak-")]
+            self.assertIn("mine", names)
+            self.assertIn("afclaude-20200101-000000-7-old", names)
+            ours = [n for n in names if re.fullmatch(r"afclaude-\d{8}-\d{6}-\d+", n)]
+            self.assertEqual(len(ours), 10)
+            self.assertEqual(sorted(n for n in ours if n.startswith("afclaude-2020")),
+                             [f"afclaude-202001{i + 1:02d}-000000-7" for i in range(12 - (9 - there), 12)])
+        self.assertEqual(len(set(self.backups()) - set(first)), 1)       # this run's own stays, whatever the names of the others say
+
+    def tree(self):
+        return sorted(os.path.join(d, f) for d, dirs, files in os.walk(self.tmp) for f in dirs + files)
+
+    def test_a_stop_before_the_first_change_leaves_no_new_folder(self):
+        data = os.path.join(self.tmp, "new", "deep", "data")
+        base = ["--data", data, "--claude", self.claude]
+        d2, r2 = os.path.join(self.tmp, "d2"), os.path.join(self.tmp, "r2", "x")
+        cases = {"no root": base, "a root inside the data folder": [*base, "--root", data + "/r"],
+                 "no claude": ["--data", data, "--root", self.root, "--claude", self.home + "/none"],
+                 "a bad --add entry": [*base, "--root", self.root, "--add-root", r2, "--add-data", r2 + "/d", "--add-data", d2, "--add-root", d2]}
+        for why, args in cases.items():
+            with self.subTest(why):
+                before = self.tree()
+                r = self.run_install(args=args)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual(self.tree(), before)
+        self.patch_kit("sys.exit(126)", "sys.exit(0)")                    # and a kit that fails its own test
+        before = self.tree()
+        r = self.run_install("--root", self.root, "--add-root", r2, "--add-data", d2, args=base)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("rejected command: FAILED", r.stderr)
+        self.assertEqual(self.tree(), before)
+
+    def test_a_stopped_change_of_an_install_leaves_no_new_folder(self):
+        self.assertEqual(self.run_install().returncode, 0)
+        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
+        before, hj = self.tree(), self.host_json()
+        d2 = os.path.join(self.tmp, "d2")
+        r = self.run_install("--add-data", d2, "--add-root", d2 + "/r", args=["--data", self.data])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.patch_kit("sys.exit(126)", "sys.exit(0)")
+        r = self.run_install("--add-data", d2, args=["--data", self.data])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual((self.tree(), self.host_json()), (before, hj))
+
+    def test_a_failed_first_install_leaves_no_host_json_and_can_be_run_again(self):
+        stub = os.path.join(self.tmp, "bin")
+        os.mkdir(stub)
+        write_json(os.path.join(stub, "ssh-keygen"),
+                   f'#!/bin/sh\ncase "$2" in *authorized_keys) exit 1;; esac\nexec {shutil.which("ssh-keygen")} "$@"\n', 0o755)
+        before = self.lines()
+        r = self.run_install(path=stub)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("back as they were", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.share, "host.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".local", "bin")))
+        self.assertEqual(self.lines(), before)
+        r = self.run_install()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_what_could_not_be_put_back_is_named_and_not_called_undone(self):
+        self.assertEqual(self.run_install().returncode, 0)
+        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
+        stub = os.path.join(self.tmp, "bin")
+        os.mkdir(stub)
+        write_json(os.path.join(stub, "ssh-keygen"),
+                   f'#!/bin/sh\ncase "$2" in *authorized_keys) exit 1;; esac\nexec {shutil.which("ssh-keygen")} "$@"\n', 0o755)
+        write_json(os.path.join(stub, "cp"),                 # the way back of authorized_keys fails (a full disk)
+                   f'#!/bin/sh\ncase "$3" in */authorized_keys) exit 1;; esac\nexec {shutil.which("cp")} "$@"\n', 0o755)
+        r = self.run_install(args=["--data", self.data], path=stub)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("back as they were", r.stderr)
+        self.assertIn("could NOT be put back", r.stderr)
+        self.assertIn(f"{self.ak} (its copy: {self.ak}.bak-afclaude-", r.stderr)
 
 
 LEGACY_EXEC = os.path.join(HERE, "docker", "host_exec.py")

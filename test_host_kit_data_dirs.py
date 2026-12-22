@@ -496,9 +496,7 @@ class Install(thk.InstallScript):
     def test_a_bad_entry_on_a_new_install_writes_no_host_json(self):
         r = self.run_install("--add-data", self.data2, "--add-root", self.data2 + "/r")
         self.assertNotEqual(r.returncode, 0)
-        self.assertFalse(os.path.exists(os.path.join(self.share, "host.json")))
-        self.assertFalse(os.path.exists(os.path.join(self.share, "host.json.new")))
-        self.assertEqual([n for n in os.listdir(self.share) if "host.json" in n], [])
+        self.assertFalse(os.path.exists(self.share))
         self.assertFalse(os.path.exists(self.data2))
         self.assertEqual(self.lines(), [self.OTHER, self.OLD])
 
