@@ -57,6 +57,8 @@ Litestream WAL archive check (5c B4) reports into the same table as source `wal_
 clear_problem with its own source and kind).
 
     python3 backup.py create --out DIR [--db PATH] [--with-wal-archive]   # -> the bundle path and its manifest (JSON)
+    python3 backup.py create --out DIR --with-claude --no-credentials [--with-wal-archive] [--password-file FILE]
+                       [--accept-selection D | --confirmed-selection F]   # a rehearsal's move file: no fence (move.py, 5e E6)
     python3 backup.py verify BUNDLE [--password-file FILE]      # every check of a restore, nothing written
     python3 backup.py restore BUNDLE --into DIR [--at MOMENT] [--password-file FILE] [--claude-into DIR | --working-root DIR]   # DIR/afclaude.db; DIR must not hold a database
     python3 backup.py rollback --at MOMENT [--dry-run] # the live database back to a moment (rollback.py, B5)
@@ -335,7 +337,7 @@ def _master_key_text(db_dir: str, check: str | None) -> tuple[str, bytes] | None
 
 
 def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind: str = "backup",
-           claude: Any = None, password: bytes | None = None) -> dict[str, Any]:
+           claude: Any = None, password: bytes | None = None, running: bool = False) -> dict[str, Any]:
     """Write a bundle of the database `db` (default store.current_db()) into out_dir. -> {path, sha256,
     size, manifest}. Refuses a database without meta.install_id (`backup.py stamp` gives it one).
     with_archive: the WAL archive next to the database (<data dir>/wal-archive) goes in as the members
@@ -426,7 +428,7 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
                 wal_archive.restore_to(copied, check_db)
             except wal_archive.WalArchiveError as e:
                 raise BackupError(f"the WAL archive {src_archive} is not usable: {e}") from e
-            if kind == "move":
+            if kind == "move" and not running:    # a running install's archive is ahead of or behind the snapshot
                 _check_archive_ends_at(copy, check_db)
             archive_files = _archive_files(copied)
             for name, path in archive_files:
@@ -1321,6 +1323,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     c.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     c.add_argument("--with-wal-archive", action="store_true",
                    help="also put the WAL archive in the bundle (about a week of changes: big; not for daily bundles)")
+    c.add_argument("--with-claude", action="store_true",
+                   help="a rehearsal's move file (no fence, the install runs on): the database and the Claude part, "
+                        "password-protected; needs --no-credentials (move.py rehearsal_file)")
+    c.add_argument("--no-credentials", action="store_true", help="with --with-claude: leave the Claude login out (required)")
+    c.add_argument("--password-file", default=None, metavar="FILE",
+                   help="with --with-claude: the file holding the move file's password (mode 600); without it asked at a terminal")
+    cs = c.add_mutually_exclusive_group()
+    cs.add_argument("--accept-selection", default=None, metavar="DIGEST",
+                    help="with --with-claude in shared mode: the digest of the selection the owner confirmed")
+    cs.add_argument("--confirmed-selection", default=None, metavar="FILE",
+                    help="with --with-claude in shared mode: the summary of a selection confirmed earlier")
     v = sub.add_parser("verify", help="check a bundle as a restore would, writing nothing")
     v.add_argument("bundle")
     v.add_argument("--password-file", default=None, metavar="FILE",
@@ -1352,8 +1365,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     sub.add_parser("list", help="the recorded bundles, newest first")
     a = ap.parse_args(argv)
     try:
-        if a.cmd == "create":
-            out: Any = create(a.out, a.db, a.with_wal_archive)
+        if a.cmd == "create" and a.with_claude:
+            import move
+            opts = move.ClaudeOpts(not a.no_credentials, accept=a.accept_selection,
+                                   confirmed=move.confirmed_file(a.confirmed_selection) if a.confirmed_selection else None)
+            out: Any = move.rehearsal_file(a.out, a.db, opts, a.password_file, a.with_wal_archive)
+        elif a.cmd == "create":
+            if a.no_credentials or a.password_file or a.accept_selection or a.confirmed_selection:
+                raise BackupError("--no-credentials, --password-file, --accept-selection and --confirmed-selection belong to "
+                                  "--with-claude")
+            out = create(a.out, a.db, a.with_wal_archive)
         elif a.cmd == "verify":
             pw = bundle_password(a.bundle, a.password_file)
             if os.path.dirname(os.path.abspath(a.bundle)) == backup_dir():     # a bundle of ours: a bad one counts

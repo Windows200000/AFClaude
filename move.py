@@ -78,7 +78,7 @@ import stat
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any, Callable, Optional
 
@@ -119,12 +119,15 @@ class ClaudeOpts:
     """`create --move --with-claude` (5e E2): the Claude part goes into the move file after the fence, read through the host
     kit (`kit`, default the bridge). Shared mode needs the owner's confirmation of the selection before the fence, one of:
     `accept` (the digest of the list), `confirmed` (the summary of a list confirmed earlier; the current one passes when
-    export.compare_selection finds only new sessions of confirmed kinds in confirmed project dirs) or `confirm` (the prompt)."""
+    export.compare_selection finds only new sessions of confirmed kinds in confirmed project dirs) or `confirm` (the prompt).
+    login_aside: the comparison with `accept`/`confirmed` ignores the credentials choice and the login file (the rehearsal's
+    file only, `rehearsal_file`; a real move never sets it)."""
     credentials: bool = True
     kit: Optional[export.Kit] = None
     accept: Optional[str] = None
     confirmed: Optional[dict[str, Any]] = None
     confirm: Optional[Callable[[str], bool]] = None
+    login_aside: bool = False
 
 
 def _look_at_claude(opts: ClaudeOpts, db: str, dry_run: bool) -> dict[str, Any]:
@@ -151,14 +154,15 @@ def _look_at_claude(opts: ClaudeOpts, db: str, dry_run: bool) -> dict[str, Any]:
         out["how"], out["rule"] = "separate: the whole config dir, nothing to pick", "separate"
         return out
     if opts.accept is not None:
-        if opts.accept != sel.digest():
+        if opts.accept not in ([sel.digest(), sel.digest(login_too=True)] if opts.login_aside else [sel.digest()]):
             raise MoveError(f"the selection changed since it was confirmed (digest {sel.digest()}, accepted {opts.accept}): "
                             "look at it again and confirm the new one")
         out["how"], out["rule"], out["confirmed"] = "the confirmed digest", "digest", opts.accept
     elif opts.confirmed is not None:
         try:
             export.check_summary(opts.confirmed)          # the shape and the digest, before the fence: they reach the audit row
-            problems = export.compare_selection(opts.confirmed, summary)
+            aside = export.without_login if opts.login_aside else dict
+            problems = export.compare_selection(aside(opts.confirmed), aside(summary))
         except export.ExportError as e:
             raise MoveError(str(e)) from e
         out["problems"], out["confirmed"] = problems, opts.confirmed["digest"]
@@ -175,6 +179,49 @@ def _look_at_claude(opts: ClaudeOpts, db: str, dry_run: bool) -> dict[str, Any]:
                         f"--accept-selection {sel.digest()} (the list as it is now), --confirmed-selection FILE (the summary of a "
                         "list confirmed earlier) or run at a terminal to see the list and confirm it:\n" + out["listing"])
     return out
+
+
+def rehearsal_file(out_dir: str, db: Optional[str], claude: ClaudeOpts, password_file: Optional[str],
+                   with_archive: bool) -> dict[str, Any]:
+    """`create --with-claude` without --move (5e E6): the rehearsal's move file, the same kind of bundle with the Claude part
+    and the password envelope, made of a running install: no drain, no fence, nothing written to its database. Never with a
+    login (`claude.credentials` False): the owner's real login does not go into a rehearsal's file, so the confirmed
+    selection is compared with the login set aside. -> {path, sha256, size, manifest, claude}."""
+    if claude.credentials:
+        raise MoveError("a move file made without --move (a rehearsal) never carries the Claude login: pass --no-credentials")
+    try:
+        password = bundle_crypt.password_for(password_file, True, "the move file")
+    except bundle_crypt.CryptError as e:
+        raise MoveError(str(e)) from e
+    db = os.path.abspath(db or store.current_db())
+    out_dir = os.path.abspath(out_dir)
+    look = _look_at_claude(replace(claude, login_aside=True), db, False)
+    os.makedirs(out_dir, exist_ok=True)
+    work = tempfile.mkdtemp(prefix=backup.WORK_PREFIX + "claude-", dir=out_dir)
+    conn = None
+    try:
+        conn = rollback._open(db, True)
+        backup.mark_staging(work, store.get_meta(conn, "install_id") or "", "move")
+        part = export.build_part(claude.kit or export.BridgeKit(), conn, work, False, out_dir, True,
+                                 confirmed=look["summary"] if look["mode"] == "shared" else None, echo=lambda t: None)
+        made = backup.create(out_dir, db, with_archive=with_archive, kind="move", claude=part, password=password,
+                             running=True)
+    except export.ExportError as e:
+        raise MoveError(f"the Claude data can't be read: {e}") from e
+    finally:
+        if conn is not None:
+            conn.close()
+        shutil.rmtree(work, ignore_errors=True)
+    return {**made, "claude": {"digest": look["digest"], "confirmed": look["confirmed"], "how": look["how"]}}
+
+
+def confirmed_file(path: str) -> dict[str, Any]:
+    """--confirmed-selection FILE: the summary in it (its shape is checked where it is compared)."""
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    if not isinstance(doc, dict):
+        raise MoveError(f"{path} is not a selection summary (a JSON object)")
+    return doc
 
 
 def _free_dir(path: str) -> str:
@@ -706,10 +753,7 @@ def main(argv: list[str]) -> int:
             if a.with_claude:
                 confirmed = None
                 if a.confirmed_selection is not None:
-                    with open(a.confirmed_selection, encoding="utf-8") as fh:
-                        confirmed = json.load(fh)
-                    if not isinstance(confirmed, dict):
-                        raise MoveError(f"{a.confirmed_selection} is not a selection summary (a JSON object)")
+                    confirmed = confirmed_file(a.confirmed_selection)
 
                 def ask_selection(text: str) -> bool:
                     if not (sys.stdin.isatty() and sys.stderr.isatty()):

@@ -509,6 +509,77 @@ class SupersetRule(ClaudeMove):
         self.unchanged()
 
 
+class RehearsalFile(ClaudeMove):
+    """`create --with-claude` without --move (5e E6): the rehearsal's move file of a running install, never with a login; a
+    list confirmed with one is compared with the login set aside."""
+
+    def confirmed(self) -> str:
+        """The dry run's summary of a list confirmed WITH the login, as the owner's selection file."""
+        summary = move._look_at_claude(move.ClaudeOpts(kit=self.stub), self.db, True)["summary"]
+        self.assertTrue(summary["credentials"])
+        path = os.path.join(self.tmp, "sel.json")
+        with open(path, "w") as fh:
+            json.dump(summary, fh)
+        return path
+
+    def create(self, *extra: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["create", "--out", self.out, "--db", self.db, "--with-claude", "--password-file", self.pwfile, *extra]
+        with mock.patch.object(export, "BridgeKit", return_value=self.stub), mock.patch("sys.stdout", out), \
+                mock.patch("sys.stderr", err):
+            return backup.main(argv), out.getvalue(), err.getvalue()
+
+    def test_a_selection_confirmed_with_the_login_passes_and_the_file_holds_none(self) -> None:
+        audit = len(self.sql(lambda c: c.execute("SELECT * FROM audit_log").fetchall()))
+        for pick in (["--confirmed-selection", self.confirmed()], ["--accept-selection", self.digest()],
+                     ["--accept-selection", self.sel_text(credentials=False)[1]]):
+            with self.subTest(pick=pick[0]):
+                rc, out, err = self.create("--no-credentials", *pick)
+                self.assertEqual(rc, 0, err)
+                res = json.loads(out)
+                m = res["manifest"]
+                self.assertEqual((m["kind"], m["claude"]["credentials"]), ("move", False))
+                self.assertNotIn(export.LOGIN_MEMBER, m["files"])
+                self.assertEqual(backup.verify(res["path"], PWB)["kind"], "move")
+                into, staged = os.path.join(self.tmp, "new-data"), os.path.join(self.tmp, "staged")
+                backup.restore(res["path"], into, password=PWB, claude_into=staged)
+                self.assertFalse(os.path.exists(os.path.join(staged, "config", ".credentials.json")))
+                self.assertEqual([n for n in os.listdir(self.out)], [os.path.basename(res["path"])])    # no staging left
+                os.unlink(res["path"])
+                shutil.rmtree(into)
+                shutil.rmtree(staged)
+        self.assertIsNone(store.fence_read(self.db))              # the install runs on: no fence, nothing written
+        self.assertIsNone(self.meta("moved_at"))
+        self.assertEqual(len(self.sql(lambda c: c.execute("SELECT * FROM audit_log").fetchall())), audit)
+
+    def test_the_real_move_does_not_set_the_login_aside(self) -> None:
+        confirmed = json.load(open(self.confirmed()))
+        with self.assertRaisesRegex(move.MoveError, "credentials choice changed"):
+            self.mv(claude=self.opts(credentials=False, confirmed=confirmed))
+        with self.assertRaisesRegex(move.MoveError, "changed since it was confirmed"):
+            self.mv(claude=self.opts(credentials=False, accept=self.digest()))
+        self.unchanged()
+
+    def test_everything_else_in_the_list_still_counts(self) -> None:
+        path = self.confirmed()
+        te.put(os.path.join(self.cdir, "projects", export.encode_cwd(self.proj), "66666666-0000-4000-8000-000000000066.jsonl"), "STRANGER")
+        rc, _out, err = self.create("--no-credentials", "--confirmed-selection", path)
+        self.assertEqual(rc, 1)
+        self.assertIn("not AFClaude's appeared", err)
+        rc, _out, err = self.create("--no-credentials", "--accept-selection", "0" * 16)
+        self.assertIn("changed since it was confirmed", err)
+        self.assertEqual(os.listdir(self.out) if os.path.isdir(self.out) else [], [])
+
+    def test_a_login_or_a_missing_with_claude_is_refused(self) -> None:
+        rc, _out, err = self.create("--accept-selection", self.digest())
+        self.assertEqual(rc, 1)
+        self.assertIn("never carries the Claude login", err)
+        with mock.patch("sys.stderr", io.StringIO()) as e:
+            self.assertEqual(backup.main(["create", "--out", self.out, "--db", self.db, "--no-credentials"]), 1)
+        self.assertIn("belong to --with-claude", e.getvalue())
+        self.assertFalse(os.path.isdir(self.out) and os.listdir(self.out))
+
+
 class ExportPassword(ClaudeMove):
     def test_an_export_with_a_password_is_one_enc_file_whose_guide_still_prints(self) -> None:
         r = export.make(os.path.join(self.tmp, "ex"), db=self.db, kit=self.stub, shared_selection=True, accept=self.digest(),

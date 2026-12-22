@@ -140,6 +140,7 @@ EXCLUDES: tuple[Exclude, ...] = (
 FOREIGN_REASON = "not AFClaude's: a session of another user of the shared config dir (shared mode)"
 HOST_ID_RE = re.compile(r"^[0-9a-f]{64}\Z")
 UNTICKED_REASON = "credentials unticked (--no-credentials, D-174)"
+LOGIN_MEMBER = "claude/config/" + CREDENTIALS_FILE
 
 
 def exclusion(rel: str) -> Optional[str]:
@@ -495,8 +496,13 @@ class Selection:
         """The links that are carried (as a regular file with their target's content): {link: target}."""
         return {i.path: self.links[i.path] for i in self.items if i.scope.kind == "config" and i.path in self.links}
 
-    def digest(self) -> str:
-        body = {"mode": self.mode, "credentials": self.credentials, "items": sorted(i.member for i in self.items),
+    def digest(self, login_too: bool = False) -> str:
+        """The list's digest, what the owner confirms. login_too (a list made without the login): the digest the same list has
+        with it, for the comparison that sets the login aside (move.ClaudeOpts.login_aside)."""
+        members = [i.member for i in self.items]
+        if login_too and any(x["path"] == CREDENTIALS_FILE and x["reason"] == UNTICKED_REASON for x in self.excluded):
+            members.append(LOGIN_MEMBER)
+        body = {"mode": self.mode, "credentials": self.credentials or login_too, "items": sorted(members),
                 "sessions": [(s.session_id, s.included, s.project_dir) for s in self.sessions],
                 "project_dirs": self.project_dirs, "foreign": self.foreign, "memory": self.memory_dirs,
                 "owner_memory": self.owner_memory}
@@ -1080,6 +1086,12 @@ def check_summary(s: Any) -> dict[str, Any]:
     if not isinstance(f, dict) or not all(isinstance(v, list) and all(isinstance(i, str) for i in v) for v in f.values()):
         raise ExportError("the confirmed selection's foreign must map project dirs to session ids")
     return s
+
+
+def without_login(summary: dict[str, Any]) -> dict[str, Any]:
+    """A selection summary with the login set aside (the credentials choice and the login file): for a rehearsal, which never
+    carries a login, against a list confirmed with one."""
+    return {**summary, "credentials": False, "extras": [m for m in summary["extras"] if m != LOGIN_MEMBER]}
 
 
 def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> list[str]:

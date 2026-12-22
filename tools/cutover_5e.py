@@ -916,7 +916,7 @@ class Cutover:
             self.fail("selection", "the owner's confirmed selection digest is not recorded: `plan --save --selection-digest D` (with --selection-file F "
                       "to let the current list grow by sessions of confirmed kinds, §3.2)")
         elif sel:
-            why = self.selection_problem(str(sel), str(digest), ans.get("credentials") if self.mode == "cutover" else None)
+            why = self.selection_problem(str(sel), str(digest), ans.get("credentials"))     # a rehearsal too: the cut-over would refuse it
             if why:
                 self.fail("selection", why)
         if self.mode == "rehearse" and ans.get("x0_login_copy") == "safe":

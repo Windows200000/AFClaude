@@ -25,10 +25,12 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "tools"))
 import actions  # noqa: E402
+import backup  # noqa: E402
 import cutover_5e  # noqa: E402
 import store  # noqa: E402
 import deploy  # noqa: E402
 from cutover_5e import Cutover, CutoverError, RunLock, is_read_only  # noqa: E402
+import move  # noqa: E402
 
 SHA = "a" * 40
 VER = "aaaaaaa"
@@ -655,6 +657,30 @@ class PreflightTest(Base):
         self.assertTrue(self.make().preflight(), self.text())
         self.write_answers(selection_digest=None, selection_file=sel)       # a file without the confirmed digest proves nothing
         self.refused("digest is not recorded")
+
+    def test_a_rehearsal_refuses_a_selection_file_the_cutover_would_refuse(self):
+        sel = os.path.join(self.tmp, "sel.json")
+        with open(sel, "w") as fh:
+            json.dump(self.summary(credentials=False), fh)
+        self.write_answers(selection_digest="0123456789abcdef", selection_file=sel)       # the verdict is carry
+        self.refused("credentials choice", self.make(mode="rehearse"))
+
+    def test_the_rehearsals_move_file_call_is_one_backup_py_accepts(self):
+        """The real parser, no stub: every option the preflight probes for is in `create --help`, and the driver's own call parses."""
+        probe = cutover_5e.REHEARSAL_PROBES[0]
+        out = subprocess.run([sys.executable, os.path.join(cutover_5e.HERE, probe[1]), *probe[2]], capture_output=True, text=True).stdout
+        self.assertEqual([o for o in probe[3] if o not in out], [])
+        sel = os.path.join(self.tmp, "sel.json")
+        with open(sel, "w") as fh:
+            json.dump(self.summary(), fh)
+        for extra in ({"selection_file": sel}, {"selection_file": None}):
+            c = self.make(mode="rehearse")
+            c.state["answers"] = {"selection_digest": "0123456789abcdef", **extra}
+            with mock.patch.object(move, "rehearsal_file", return_value={}) as made, mock.patch.object(move, "confirmed_file", return_value={}), \
+                    mock.patch("sys.stdout", io.StringIO()):
+                self.assertEqual(backup.main(c.move_argv()[1:]), 0)
+            opts, with_archive = made.call_args[0][2], made.call_args[0][4]
+            self.assertEqual((opts.credentials, with_archive, opts.confirmed is None), (False, True, not extra["selection_file"]))
 
     def test_the_two_folders_must_be_chosen_and_recorded_not_defaulted(self):
         self.write_answers(new_data=None, new_root=None)
