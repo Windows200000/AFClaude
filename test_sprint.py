@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Offline tests for sprint mode S1 (docs/sprint_plan.md §6 S1; D-403, D-404, D-405): the sprints table and its
 additive migration, the sprint.* actions (owner-only, audited, one open sprint), the settings, the request kinds
-(CLI, MCP), the runner's row handlers, and sprint.py's pure parts (the stop switch at reset - 60 min, the status
+(CLI, MCP), the runner's row handlers, and sprint.py's pure parts (the stop switch at reset - 40 min, the status
 line, the end decisions of both modes on synthetic readings and on the recorded one-off reset)."""
 import io
 import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,7 +16,8 @@ from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 import testenv  # noqa: E402  (hermetic DB / data dir)
 import actions  # noqa: E402
 import limit_ratio  # noqa: E402
@@ -37,6 +39,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         testenv.fresh_db(self)
         self.addCleanup(testenv.unpause)
+        ready = mock.patch.object(actions, "SPRINT_READY", True)      # off by default until S4 (Guard)
+        ready.start()
+        self.addCleanup(ready.stop)
         self.conn = store.connect()
         self.addCleanup(self.conn.close)
         self.dir = tempfile.mkdtemp(prefix="afclaude-sprint-")
@@ -169,6 +174,26 @@ class Actions(Base):
             self.do("sprint.start", via="mcp", actor="mcp", project="alpha")
 
 
+class Guard(Base):
+    def test_a_sprint_cant_be_started_until_the_later_steps_are_built(self):
+        """S2: the end rules (S3) and the gate (S4) are missing, so every way to open a sprint is refused."""
+        stale = store.add_request(self.conn, "owner", "sprint_start", "1", {"mode": "week-full", "stop_pct": None})
+        self.conn.commit()
+        with mock.patch.object(actions, "SPRINT_READY", False):
+            with self.assertRaisesRegex(store.InvalidTransition, "can't be started yet"):
+                self.do("request.add", kind="sprint_start", target="gamma")
+            with self.assertRaisesRegex(store.InvalidTransition, "can't be started yet"):
+                self.do("sprint.start", project="alpha", mode="week-full")
+            run_now.run(str(stale["id"]), now=NOW)                    # a row from before: refused, no failure
+        self.assertEqual(store.get_request(self.conn, stale["id"])["status"], "refused")
+        self.assertIsNone(store.open_sprint(self.conn))
+
+    def test_the_shipped_code_has_it_off(self):
+        out = subprocess.run([sys.executable, "-c", "import actions; print(actions.SPRINT_READY)"], cwd=HERE,
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.strip(), "False", out.stderr)
+
+
 class Requests(Base):
     def test_request_add_carries_the_parameters_and_checks_the_kinds(self):
         r = self.do("request.add", kind="sprint_start", target="alpha", mode="extra-reset", stop_pct=88)
@@ -199,12 +224,21 @@ class Requests(Base):
         self.assertEqual(scope, permissions.SCOPE_GLOBAL)
 
     def test_the_request_job_has_a_timeout_for_the_kinds(self):
-        self.assertEqual(runner_jobs.request_inner("sprint_start"), {})
+        self.assertEqual(sum(runner_jobs.request_inner("sprint_start").values(), timedelta(0)), timedelta(minutes=7))
         self.assertEqual(runner_jobs.request_inner("sprint_stop"), {})
 
 
 class Handlers(Base):
-    """run_now's sprint_start / sprint_stop: the row only (S1)."""
+    """run_now's sprint_start / sprint_stop: the row only (the start message is the sprint job's, test_sprint_job)."""
+
+    def setUp(self):
+        super().setUp()
+        self.usage = {"session": {"percent": 40.0, "resets_at": RESET},
+                      "weekly": {"percent": 60.0, "resets_at": WEEK_RESET + timedelta(seconds=1)}, "fetched_at": NOW}
+        self.reads = []
+        p = mock.patch.object(run_now.ka, "fresh_usage", lambda now, force=False: self.reads.append(force) or self.usage)
+        p.start()
+        self.addCleanup(p.stop)
 
     def decide(self, kind, target="alpha", **params):
         r = self.do("request.add", kind=kind, target=target, **params)
@@ -218,6 +252,7 @@ class Handlers(Base):
         s = store.open_sprint(self.conn)
         self.assertEqual((s["project_id"], s["mode"], s["stop_pct"], s["session_id"], s["started_by"]),
                          (1, "extra_reset", 90.0, SID_A, "runner:request"))
+        self.assertEqual((s["weekly_reset_at"], self.reads), (WEEK_RESET.isoformat(), [True]))   # live, minute-rounded
         with self.assertRaisesRegex(store.InvalidTransition, "one sprint at a time"):    # refused when asked
             self.do("request.add", kind="sprint_start", target="gamma", mode="week-full")
         # a request queued before the sprint opened is refused by the handler (the race)
@@ -235,6 +270,21 @@ class Handlers(Base):
         self.assertEqual((e["status"], e["end_reason"]), ("ended", "owner stop: the week is enough"))
         none, _ = self.decide("sprint_stop")
         self.assertEqual(none["status"], "refused")
+
+    def test_start_needs_a_weekly_reading_below_the_target_and_a_session(self):
+        """The S1 review's L3a: the row's weekly_reset_at is never empty."""
+        for week, status, why in (({"percent": 99.0, "resets_at": WEEK_RESET}, "refused", "nothing to fill"),
+                                  ({"percent": 50.0, "resets_at": None}, "refused", "needs both"),
+                                  ({"percent": 50.0, "resets_at": NOW}, "refused", "needs both")):
+            self.usage["weekly"] = week
+            row, _ = self.decide("sprint_start")
+            self.assertEqual(row["status"], status)
+            self.assertIn(why, json.loads(row["result"])["reason"])
+        self.usage = None                                            # fresh_usage has reported it
+        with mock.patch.object(run_now.failstop, "fail"):
+            row, _ = self.decide("sprint_start")
+        self.assertEqual(row["status"], "failed")
+        self.assertIsNone(store.open_sprint(self.conn))
 
     def test_start_is_refused_while_automation_is_paused(self):
         """D-405: unlike a run-now, a sprint needs automation running (install-wide or the project's pause)."""
@@ -280,8 +330,9 @@ class Cli(Base):
         code, out, _ = self.run_cli("status")
         self.assertEqual((code, out.strip()), (0, "(no open sprint)"))
         self.do("sprint.start", project="alpha", mode="week-full")
-        u = {"session": {"percent": 95.0, "resets_at": RESET.isoformat()},
-             "weekly": {"percent": 61.0, "resets_at": WEEK_RESET.isoformat()}}
+        wall = datetime.now(UTC)            # the CLI reads the real clock
+        u = {"session": {"percent": 95.0, "resets_at": (wall + timedelta(hours=3)).isoformat()},
+             "weekly": {"percent": 61.0, "resets_at": (wall + timedelta(days=3)).isoformat()}}
         import keepalive as ka
         with mock.patch.object(ka, "usage_cache_checked", lambda: u):
             code, out, _ = self.run_cli("status")
@@ -321,14 +372,14 @@ def t(minutes):
 
 
 class Stop(unittest.TestCase):
-    def test_the_stop_switches_to_the_final_hour_stop_at_reset_minus_60_min(self):
+    def test_the_stop_switches_to_the_final_stop_at_reset_minus_40_min(self):
         reset = t(180)
-        for now, want in ((t(0), 93), (t(119), 93), (t(120) - timedelta(seconds=1), 93), (t(120), 99),
+        for now, want in ((t(0), 93), (t(120), 93), (t(140) - timedelta(seconds=1), 93), (t(140), 99),
                           (t(150), 99), (t(180), 99)):
             self.assertEqual(sprint.stop_pct_at(now, reset, 93, 99), want, now)
         self.assertEqual(sprint.stop_pct_at(t(181), reset, 93, 99), 93)      # a reset that has passed: no window
         self.assertEqual(sprint.stop_pct_at(t(0), None, 93, 99), 93)
-        self.assertEqual(sprint.final_hour_from(reset), t(120))
+        self.assertEqual(sprint.final_fill_from(reset), t(140))
 
 
 class Line(unittest.TestCase):
@@ -337,17 +388,17 @@ class Line(unittest.TestCase):
 
     def test_the_line(self):
         line = sprint.status_line(now=t(0), session_pct=87.0, **self.base)
-        # 14:00 UTC = 15:00 Berlin; the reset 17:00 UTC = 18:00 Berlin, the final hour from 17:00 Berlin
-        self.assertEqual(line, "Sprint #3 (extra-reset): session 87% (stop 93% until 17:00, then 99%), resets 18:00; "
+        # 14:00 UTC = 15:00 Berlin; the reset 17:00 UTC = 18:00 Berlin, the final fill from 17:20 Berlin
+        self.assertEqual(line, "Sprint #3 (extra-reset): session 87% (stop 93% until 17:20, then 99%), resets 18:00; "
                                "week 61% of 99%")
 
-    def test_the_stop_that_applies_leads_the_line_and_the_last_hour_shows_its_stop(self):
+    def test_the_stop_that_applies_leads_the_line_and_the_last_40_min_show_its_stop(self):
         line = sprint.status_line(now=t(0), session_pct=93.0, **self.base)
         self.assertTrue(line.startswith("at the sprint stop: start no new load. Sprint #3"))
-        late = sprint.status_line(now=t(130), session_pct=95.5, pace="0.4%/h to go", **self.base)
-        self.assertEqual(late, "Sprint #3 (extra-reset): session 95.5% (stop 99% in the last hour), resets 18:00; "
+        late = sprint.status_line(now=t(150), session_pct=95.5, pace="0.4%/h to go", **self.base)
+        self.assertEqual(late, "Sprint #3 (extra-reset): session 95.5% (stop 99% in the last 40 min), resets 18:00; "
                                "week 61% of 99% (0.4%/h to go)")
-        self.assertTrue(sprint.status_line(now=t(130), session_pct=99.0, **self.base).startswith("at the sprint stop"))
+        self.assertTrue(sprint.status_line(now=t(150), session_pct=99.0, **self.base).startswith("at the sprint stop"))
 
     def test_no_window_and_unknown_readings(self):
         b = dict(self.base, session_reset=None, week_pct=None)

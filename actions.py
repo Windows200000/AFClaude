@@ -1559,8 +1559,8 @@ SETTINGS: dict[str, Setting] = {
                                section="budget", kind="enum", choices=SPRINT_END_MODES),
     "sprint_session_stop_pct": _num(93, 85, 97, "Sprint (D-402/D-405): the session % at which the task-manager "
                                     "starts no new worker load until the window resets", "budget"),
-    "sprint_final_hour_pct": _num(99, 95, 100, "Sprint (D-399): the session % that applies in the last hour before "
-                                  "the session reset (the window may fill to ~100% only then)", "budget"),
+    "sprint_final_hour_pct": _num(99, 95, 100, "Sprint (D-399, D-412): the session % that applies in the last 40 "
+                                  "minutes before the session reset (the window may fill up only then)", "budget"),
     "sprint_keepwarm_min": _num(45, 20, 50, "Sprint (D-309): minutes of main-thread silence after which the "
                                 "runner sends a keep-warm ping to the task-manager", "budget"),
     "sprint_resume_wait_min": _num(10, 2, 30, "Sprint (D-234): minutes the runner retries a resume whose "
@@ -1698,6 +1698,9 @@ SETTINGS: dict[str, Setting] = {
                                           "automation"),
     "runner_timeout_fillup": _num(90, 90, 720, "Runner: minutes a fill-up start (D-212) may take before it is "
                                   "killed and fails (D-234)", "automation"),
+    "runner_timeout_sprint": _num(90, 90, 720, "Runner: minutes a sprint's message (its start, a resume after a "
+                                  "session reset, a keep-warm ping; D-403) may take before it is killed and fails "
+                                  "(D-234)", "automation"),
     "runner_timeout_compaction": _num(65, 65, 720, "Runner: minutes a compaction (save, /compact, the hand-off "
                                       "back, D-238) may take before it is killed and fails (D-234)", "automation"),
     # phase 3b S5: a run-now request; the lower bound is its slowest kind's inner timeouts + 5 min (a
@@ -3022,6 +3025,9 @@ REQUEST_KINDS = ("continue_now", "review_now", "work_on_now", "proposal_review",
 # sprint mode S1 (docs/sprint_plan.md §3.1; D-403): sprint_start / sprint_stop (target = a project) queue an owner's
 # sprint start / stop; the runner's request job handles them (run_now.py)
 SPRINT_REQUESTS = ("sprint_start", "sprint_stop")
+# Off until docs/sprint_plan.md S3 (the end rules) and S4 (the gate skips the other starts) are merged: request.add
+# and sprint.start refuse a sprint start, so no sprint can be open on a live install. S4 sets it to True.
+SPRINT_READY = False
 # phase 5a A5 (D-194): proposal_review (target = a project) wakes a task-manager for an agent's proposal; only
 # the runner files it (request.wake, from the inbox job), at most one open per project
 REQUEST_STATUSES = ("open", "started", "refused", "failed", "done", "cancelled")   # done, cancelled: legacy
@@ -3077,6 +3083,8 @@ def request_add(conn: sqlite3.Connection, ctx: Ctx, kind: Any, target: Any = Non
             raise store.InvalidTransition(f"a sprint start for this project is already queued (request #{open_['id']}, "
                                           f"{open_['params']}): not changed to {json.dumps(params)}; wait for it")
         return Result(open_, open_["id"], open_, open_, changed=False)
+    if kind == "sprint_start":
+        _sprint_ready()
     if kind == "sprint_start" and store.open_sprint(conn) is not None:
         cur = store.open_sprint(conn) or {}
         raise store.InvalidTransition(f"sprint #{cur.get('id')} is already {cur.get('status')} "
@@ -3166,6 +3174,13 @@ def _sprint_mode(conn: sqlite3.Connection | None, mode: Any) -> str:
     return store._enum(mode, SPRINT_END_MODES, "mode")
 
 
+def _sprint_ready() -> None:
+    """Refuse a sprint start while SPRINT_READY is off (InvalidTransition)."""
+    if not SPRINT_READY:
+        raise store.InvalidTransition("sprint mode can't be started yet: its end rules and the gate that holds the "
+                                      "other starts back are not built (docs/sprint_plan.md S3, S4)")
+
+
 def _sprint_stop_pct(value: Any) -> float | None:
     """A start's own session stop % (None = the setting sprint_session_stop_pct applies); the setting's range."""
     if value is None:
@@ -3191,6 +3206,7 @@ def sprint_start(conn: sqlite3.Connection, ctx: Ctx, project: Any, mode: Any = N
     task-manager session at the start, the start's own stop %, the normal weekly reset then (ISO time). One open
     sprint per install: a second is refused (InvalidTransition). The runner's step (run_now.py), not for MCP callers."""
     _runner_only(ctx, "sprint.start")
+    _sprint_ready()
     p = store._project_row(conn, project)
     m = _sprint_mode(conn, mode).replace("-", "_")
     sid = None if session_id is None else store._session_id(session_id)
@@ -6259,8 +6275,9 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     StateComponent("keepalive.deferred", "runner:keepalive"),        # one row per postponed window start
     StateComponent("keepalive.fillup", "runner:keepalive"),          # plan, test
     # the watcher passes under the resident runner (phase 3a S6): acts = the act run each pass's plan
-    # step planned ({key, at, run}, one row per job), memo = the log-once memory of the pass children
-    StateComponent("keepalive.watch", "runner:keepalive", ("acts", "memo")),
+    # step planned ({key, at, run}, one row per job), memo = the log-once memory of the pass children,
+    # sprint = what the sprint job remembers of the open sprint (one row per field, keepalive._sprint_note)
+    StateComponent("keepalive.watch", "runner:keepalive", ("acts", "memo", "sprint")),
     StateComponent("keepalive.usage_refresh", "runner:keepalive", ("window_start",)),
     StateComponent("dispatcher", "runner:dispatcher", ("sessions", "handled", "starts", "alerted", "rc_held")),
     StateComponent("sampler", "runner:sampler", ("offsets", "sessions")),
