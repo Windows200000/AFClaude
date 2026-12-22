@@ -38,6 +38,10 @@ class Routes(unittest.TestCase):
         self.assertEqual(afclaude.resolve(["hook", "delegation-reminder"]), [py, os.path.join(HERE, "hooks", "delegation_reminder.py")])
         self.assertEqual(afclaude.resolve(["setup", "--reapply"]), [py, os.path.join(HERE, "claudehome.py"), "setup", "--reapply"])
 
+    def test_setup_runs_the_data_folder_setup(self):
+        self.assertEqual(afclaude.resolve(["setup", "--env-file", "f"]),
+                         [sys.executable, os.path.join(HERE, "setup_cli.py"), "--env-file", "f"])
+
     def test_the_planned_commands_and_unknown_ones_are_refused(self):
         for cmd in ("key",):
             with self.assertRaises(SystemExit) as cm:

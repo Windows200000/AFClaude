@@ -1423,11 +1423,11 @@ def _remote_control(category: str) -> Setting:
 
 def _root_facts() -> dict[str, list[str]]:
     """What the container knows of the host for workroot.check_root: the home dirs (this process's, the host's
-    AFCLAUDE_HOST_HOME), the data dir (this process's DB dir, the host path of the repo's data dir, AFCLAUDE_DATA)
+    AFCLAUDE_HOST_HOME), the data dir (this process's DB dir, the host path of the repo's data dir)
     and the other configured root (the machine identity's trust_root, today's launch root). The setup (X3) repeats
     the checks on the host through the kit."""
     home = [os.path.expanduser("~"), os.environ.get("AFCLAUDE_HOST_HOME", "").strip()]
-    data = [os.path.dirname(os.path.abspath(store.DB_PATH)), os.environ.get("AFCLAUDE_DATA", "").strip()]
+    data = [os.path.dirname(os.path.abspath(store.DB_PATH))]
     try:
         data.append(os.path.join(host.repo_dir(), "data"))
     except host.HostRepoError as e:
@@ -3127,7 +3127,10 @@ def inbox_deliver(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, plan: Any
 @action("inbox.include", "inbox")
 def inbox_include(conn: sqlite3.Connection, ctx: Ctx, message_ids: Any, by: Any) -> Result:
     """Noted messages went into the session with the message `by` (a start, a compaction's
-    hand-off, a delivered "now" message): noted -> included."""
+    hand-off, a delivered "now" message, the owner's next prompt through the UserPromptSubmit hook, D-393):
+    noted -> included. A message already included (the other of those paths was first) is done, not an error:
+    left out of the result (and the audit); a message in any other state still raises. -> the rows this call
+    marked."""
     _runner_only(ctx, "an inclusion")
     if not isinstance(message_ids, list) or not message_ids:
         raise ValueError("message_ids must be a non-empty list of message ids")
@@ -3136,9 +3139,18 @@ def inbox_include(conn: sqlite3.Connection, ctx: Ctx, message_ids: Any, by: Any)
     befores, afters = [], []
     for mid in message_ids:
         b = store.inbox_row(conn, mid)
+        if b["status"] == "included":
+            continue
+        try:
+            a = store.update_inbox(conn, b["id"], ("noted",), status="included", included_at=now, included_by=who)
+        except store.InvalidTransition:
+            if store.inbox_row(conn, mid)["status"] == "included":    # included between the read and the update
+                continue
+            raise
         befores.append(b)
-        afters.append(store.update_inbox(conn, b["id"], ("noted",), status="included", included_at=now,
-                                         included_by=who))
+        afters.append(a)
+    if not afters:
+        return Result([], None, None, None, changed=False)
     return Result(afters, ",".join(str(a["id"]) for a in afters),
                   [{"id": b["id"], "status": b["status"]} for b in befores],
                   [{"id": a["id"], "status": a["status"], "included_by": who} for a in afters])

@@ -538,7 +538,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("afclaude setup: only --reapply is built (the setup itself is phase 5d X3)", file=sys.stderr)
         return 2
     kit = BridgeConfigKit()
-    conn = store.connect(a.db)
+    conn = store.connect(a.db or store.current_db())      # the data folder is AFCLAUDE_DATA (D-180), never the checkout's data/
     try:
         actor = identity.cli_actor(a.db)
         rec = reapply(conn, kit, force=a.force, hooks_root_index=a.hooks_root, actor=actor)

@@ -40,6 +40,7 @@ x-service: &service
   volumes:
     - ${AFCLAUDE_DATA:?AFCLAUDE_DATA is not set - choose the data directory (see setup)}:/app/data
   environment: &env
+    AFCLAUDE_DATA: /app/data            # the mount point above, where the code reads it (the host side of the variable is compose's own)
     AFCLAUDE_SCHEDULER: ${AFCLAUDE_SCHEDULER:-off}
     AFCLAUDE_BRIDGE_HOST: ${AFCLAUDE_BRIDGE_HOST:-host.docker.internal}
     AFCLAUDE_BRIDGE_KEY: /app/data/bridge/host_bridge_ed25519   # the host kit's key (K2 install); hidden from web and mcp

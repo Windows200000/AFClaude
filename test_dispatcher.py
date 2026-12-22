@@ -774,7 +774,7 @@ class DryRun(Base):
         self.project("p1")
         store.add_task(self.conn, "t", project="p1")
         data = os.path.join(self.d, "clidata")
-        env = dict(os.environ, AFCLAUDE_DB=self.db, DISPATCHER_DATA_DIR=data,
+        env = dict(os.environ, AFCLAUDE_DB=self.db, AFCLAUDE_DATA=data,
                    KEEPALIVE_PROJECTS_DIR=self.proj, KEEPALIVE_KA_RESUME=ka.KA_RESUME,
                    AFCLAUDE_OWN_LIST=self.own, KA_TRUST_ROOT=self.d)
         # stub claude inside SCRUBBED_ENV too, and a fresh usage reading: an approved stall needs no
@@ -798,7 +798,7 @@ class DryRun(Base):
 
     def run_cli_into(self, data, out_path):
         """The CLI like cron runs it: `>> out_path 2>&1`."""
-        env = dict(os.environ, AFCLAUDE_DB=self.db, DISPATCHER_DATA_DIR=data,
+        env = dict(os.environ, AFCLAUDE_DB=self.db, AFCLAUDE_DATA=data,
                    KEEPALIVE_PROJECTS_DIR=self.proj, KEEPALIVE_KA_RESUME=ka.KA_RESUME,
                    AFCLAUDE_OWN_LIST=self.own, KA_TRUST_ROOT=self.d)
         code = ("import sys, keepalive as ka, dispatcher as dp;"

@@ -33,9 +33,36 @@ from zoneinfo import ZoneInfo
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.environ.get("AFCLAUDE_CONFIG", os.path.join(HERE, "data", "afclaude.json"))
 # the other files whose tunables are imported once (same paths as dispatcher.py / pacing.py)
-DISPATCHER_CONFIG_FILE = os.path.join(os.environ.get("DISPATCHER_DATA_DIR", os.path.join(HERE, "data")),
-                                      "dispatcher.json")
-USER_MODEL_FILE = os.path.join(os.environ.get("AFCLAUDE_DATA_DIR", os.path.join(HERE, "data")), "user_model.json")
+
+
+def dispatcher_config_file() -> str:
+    """data/dispatcher.json in the data directory (AFCLAUDE_DATA, no default: store.data_dir raises when unset;
+    looked up when used, so importing this module needs no data directory). A module attribute assigned by a test wins."""
+    pinned = globals().get("DISPATCHER_CONFIG_FILE")
+    if pinned:
+        return str(pinned)
+    import store
+    return os.path.join(store.data_dir(), "dispatcher.json")
+
+
+def user_model_file() -> str:
+    """data/user_model.json in the data directory (see dispatcher_config_file)."""
+    pinned = globals().get("USER_MODEL_FILE")
+    if pinned:
+        return str(pinned)
+    import store
+    return os.path.join(store.data_dir(), "user_model.json")
+
+
+def __getattr__(name: str) -> str:
+    """`afclaude_config.USER_MODEL_FILE` and `DISPATCHER_CONFIG_FILE` are resolved when read, not at import."""
+    if name == "USER_MODEL_FILE":
+        return user_model_file()
+    if name == "DISPATCHER_CONFIG_FILE":
+        return dispatcher_config_file()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 SESSION_LENGTH = timedelta(hours=5)          # one Claude session-limit window (code constant; schedule.py reads session_hours)
 BERLIN = ZoneInfo("Europe/Berlin")           # log time stamps (the windows are in window_tz: schedule.py)
 USAGE_MODELS = ("pacing", "linear")
@@ -366,8 +393,8 @@ def import_sources() -> list:
             for k in keys:
                 obj.pop(k, None)
     return [(CONFIG_FILE, "data/afclaude.json", _map_afclaude, strip_top),
-            (DISPATCHER_CONFIG_FILE, "data/dispatcher.json", _map_dispatcher, strip_top),
-            (USER_MODEL_FILE, "data/user_model.json", _map_user_model, strip_pacing)]
+            (dispatcher_config_file(), "data/dispatcher.json", _map_dispatcher, strip_top),
+            (user_model_file(), "data/user_model.json", _map_user_model, strip_pacing)]
 
 
 def _user_model_live(path: str) -> bool:
@@ -378,7 +405,7 @@ def _user_model_live(path: str) -> bool:
 def _read_source(path: str) -> Optional[dict]:
     """A source's document, None if there is none: the user model from the DB (D-161; its legacy
     file only while it was never imported), the local files as files."""
-    if path == USER_MODEL_FILE and _user_model_live(path):
+    if path == user_model_file() and _user_model_live(path):
         import telemetry
         return telemetry.read_user_model(path)
     if not os.path.isfile(path):
@@ -393,7 +420,7 @@ def _read_source(path: str) -> Optional[dict]:
 def _write_source(path: str, d: dict) -> None:
     """The stripped document back: the user model into the DB (user_model.set, audited), a file
     as the file."""
-    if path == USER_MODEL_FILE and _user_model_live(path):
+    if path == user_model_file() and _user_model_live(path):
         import identity
         import telemetry
         telemetry.set_user_model(d, actor=identity.runner_actor("import"), via="runner")

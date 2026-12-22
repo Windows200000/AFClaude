@@ -13,8 +13,9 @@ which module does what.
     afclaude host check [name ...] [--blocking] | status          the host checks (hostcheck.py; K6)
     afclaude export --out DIR [--no-credentials] [--shared-selection] | guide BUNDLE   the export bundle with the Claude data (export.py; 5d X4)
     afclaude workroot legacy-root [--root DIR]                    the working-root deploy step (workroot.py; 5d X1)
-    afclaude setup --reapply                                      write AFClaude's own Claude config dir again from the templates, between runs (claudehome.py; 5d X2)
-    afclaude key|setup                                           not built yet (K4, 5d/6a; setup without --reapply is X3): refused with a message
+    afclaude setup [--env-file FILE]                              the data folder: choose it, new install or restore (setup_cli.py; 5c B7; on the host, not in a container)
+    afclaude setup --reapply [--force] [--hooks-root N]           write AFClaude's own Claude config dir again from the templates, between runs (claudehome.py; 5d X2)
+    afclaude key                                                 not built yet (K4, 5d/6a): refused with a message
 
 The command finds the modules next to this file (the symlink /usr/local/bin/afclaude is followed) and
 replaces itself with the module's own process (os.execv): the same argv, exit code, signals and
@@ -52,8 +53,8 @@ ROUTES: dict[str, Route] = {
     "prompts": Route("prompts.py", help="the prompt store: vars | override | ... (prompts.py)"),
     "host": Route("hostcheck.py", help="host check [name ...] [--blocking]: validate the host setup (hostcheck.py); status"),
     "export": Route("export.py", help="--out DIR [--no-credentials] [--shared-selection [--accept DIGEST]] | guide BUNDLE: the export bundle (5d X4)"),
+    "setup": Route("setup_cli.py", help="choose the data folder (no default), new install or restore from a bundle: run on the host (5c B7)"),
     "workroot": Route("workroot.py", help="legacy-root [--root DIR]: record this install's launch root as its working root (5d X1)"),
-    "setup": Route("claudehome.py", ("setup",), help="--reapply [--force]: provision AFClaude's own Claude config dir again (5d X2); the rest of the setup is X3"),
 }
 # `afclaude hook <name>`: the session hooks the repo's .claude/settings.json runs (K5 moves them here).
 HOOKS: dict[str, Route] = {
@@ -88,6 +89,8 @@ def resolve(argv: Sequence[str]) -> list[str]:
         if not rest or rest[0] not in HOOKS:
             raise SystemExit(f"afclaude hook: expected one of {', '.join(HOOKS)}, got {rest[0] if rest else 'nothing'}")
         route, rest = HOOKS[rest[0]], rest[1:]
+    if cmd == "setup" and "--reapply" in rest:      # 5d X2: the config dir's re-apply runs in the container, the data-folder step (B7) on the host
+        route, rest = Route("claudehome.py", ("setup",)), rest
     if cmd in PLANNED:
         raise SystemExit(f"afclaude {cmd}: not built yet ({PLANNED[cmd]})")
     if route is None:
