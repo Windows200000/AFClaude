@@ -7,12 +7,14 @@ import os
 import sys
 import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import testenv  # noqa: E402  (hermetic: a temp DB; before the AFClaude imports)
 import actions  # noqa: E402
 import inbox  # noqa: E402
+import permissions  # noqa: E402
 import store  # noqa: E402
 import tasks  # noqa: E402
 
@@ -130,6 +132,130 @@ class Notices(Env):
         self.assertEqual([(x["id"], x["title"], x["text"], x["project"], x["source"]) for x in v["notices"]],
                          [(n["id"], "Night run done", "**ok**", "Proj", None)])
         self.assertTrue(v["notices"][0]["posted_berlin"])
+
+
+class Replies(Env):
+    """D-409: the owner replies to a notice; one thread per notice, in the notice's card until it is dismissed."""
+    SID = "bbbbbbbb-2222-4333-8444-555555555555"
+
+    def setUp(self):
+        super().setUp()
+        store.update_project(self.conn, "Proj", manager_session=self.SID)
+        self.n = self.do("notice.post", title="The backup failed", text="The disk is **full**.\nFree some space.",
+                         project="Proj")
+
+    def post(self, text, **params):
+        return self.do("inbox.post", actor="owner", via="dashboard", text=text,
+                       **(params or {"notice": self.n["id"]}))
+
+    def answer(self, mid, text="Done, I freed it."):
+        self.do("inbox.triage", actor="runner:inbox", via="runner", message_id=mid, verdict="now", reason="r")
+        self.do("inbox.deliver", actor="runner:inbox", via="runner", message_id=mid, plan="send-keys")
+        return self.do("inbox.reply", message_id=mid, answer=text)
+
+    def card(self):
+        v = inbox.view(self.conn)
+        return v, v["notices"][0]["thread"]
+
+    def test_the_reply_goes_to_the_notices_project_with_the_notice_quoted(self):
+        m = self.post("How much space?")
+        self.assertEqual((m["session_id"], m["notice_id"], m["parent_id"], m["status"]),
+                         (self.SID, self.n["id"], None, "pending"))
+        about = inbox.question_about(self.conn, m)
+        self.assertEqual(about, f"reply to the dashboard notice #{self.n['id']}, which read (not the owner's words): "
+                                '"The backup failed: The disk is **full**. ⏎ Free some space."')
+        with store.transaction(self.conn):
+            self.conn.execute("UPDATE notices SET text=? WHERE id=?", ("x" * 2000, self.n["id"]))
+        long = inbox.question_about(self.conn, m)
+        self.assertIn("x" * inbox.NOTICE_QUOTE_MAX + "... (cut; the full text: python3 tasks.py notice list --all)", long)
+        self.assertNotIn("x" * (inbox.NOTICE_QUOTE_MAX + 1), long)
+        self.assertEqual(inbox.question_about(self.conn, m, short=True),
+                         f"reply to the dashboard notice #{self.n['id']} \"The backup failed\"")
+
+    def test_the_thread_is_in_the_notices_card_and_waits_until_answered(self):
+        m = self.post("How much space?")
+        v, t = self.card()
+        self.assertEqual((v["messages"], v["threads"], t["id"], t["waiting"], v["busy"]), ([], [], m["id"], True, True))
+        self.assertEqual([(r["text"], r["waiting"]) for r in t["rows"]], [("How much space?", True)])
+        self.answer(m["id"])
+        v, t = self.card()
+        self.assertEqual((v["messages"], v["threads"], t["waiting"]), ([], [], False))
+        self.assertEqual(t["rows"][0]["answer"], "Done, I freed it.")
+
+    def test_a_second_reply_is_a_follow_up_in_the_same_thread(self):
+        first = self.post("How much space?")
+        second = self.post("And when?")                                   # not answered yet: still one thread
+        self.assertEqual((second["parent_id"], second["notice_id"], second["session_id"]),
+                         (first["id"], None, self.SID))
+        about = inbox.question_about(self.conn, second)
+        self.assertIn(f"inbox #{first['id']}, which you have not answered yet", about)
+        self.assertIn(f"the thread is about the dashboard notice #{self.n['id']}", about)
+        self.assertIn("The disk is **full**.", about)
+        self.answer(first["id"])
+        third = self.post("Thanks, one more.", parent=first["id"])         # the thread's own follow-up path too
+        self.assertIn(f"follow-up to your reply on inbox #{first['id']}", inbox.question_about(self.conn, third))
+        self.assertIn("The backup failed", inbox.question_about(self.conn, third))
+        v, t = self.card()
+        self.assertEqual(([r["id"] for r in t["rows"]], v["threads"]),
+                         ([first["id"], second["id"], third["id"]], []))
+
+    def test_what_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "no project, session or parent"):
+            self.post("x", notice=self.n["id"], parent=1)
+        with self.assertRaisesRegex(ValueError, "no project, session or parent"):
+            self.post("x", notice=self.n["id"], project="Proj")
+        with self.assertRaises(store.NotFound):
+            self.post("x", notice=999)
+        m = self.post("Hello")
+        self.answer(m["id"])
+        with self.assertRaisesRegex(store.InvalidTransition, "dismiss the notice"):
+            self.do("inbox.dismiss", actor="owner", via="dashboard", message_id=m["id"])
+        self.do("notice.dismiss", actor="owner", via="dashboard", notice_id=self.n["id"])
+        with self.assertRaisesRegex(store.InvalidTransition, "was dismissed"):
+            self.post("too late")
+
+    def test_an_install_wide_notice_goes_to_the_afclaude_project(self):
+        n = self.do("notice.post", title="Login expired", text="Please log in again.")
+        with mock.patch.object(permissions, "afclaude_project_id", return_value=None):
+            with self.assertRaisesRegex(ValueError, "nowhere to send"):
+                self.post("ok?", notice=n["id"])
+        with mock.patch.object(permissions, "afclaude_project_id", return_value=self.p["id"]):
+            m = self.post("ok?", notice=n["id"])
+        self.assertEqual((m["session_id"], m["notice_id"]), (self.SID, n["id"]))
+
+    def test_dismissing_an_answered_thread_takes_the_thread_along(self):
+        m = self.post("How much space?")
+        self.answer(m["id"])
+        self.do("notice.dismiss", actor="owner", via="dashboard", notice_id=self.n["id"])
+        v = inbox.view(self.conn)
+        self.assertEqual((v["notices"], v["threads"], v["messages"]), ([], [], []))
+        self.assertIsNotNone(store.get_inbox(self.conn, m["id"])["dismissed_at"])
+        self.assertEqual(store.audit_log(self.conn, 5, "inbox", m["id"])[0]["action"], "inbox.dismiss")
+        past = [p for p in inbox.past(self.conn)["items"] if p["kind"] == "thread"]
+        self.assertEqual([(p["title"], [x["who"] for x in p["parts"]]) for p in past],
+                         [("The backup failed", ["notice", "you", "task-manager"])])
+        self.assertIn("Free some space.", past[0]["parts"][0]["text"])
+
+    def test_dismissing_while_waiting_keeps_the_thread_as_a_card(self):
+        m = self.post("How much space?")
+        self.do("notice.dismiss", actor="owner", via="dashboard", notice_id=self.n["id"])
+        self.assertIsNone(store.get_inbox(self.conn, m["id"])["dismissed_at"])
+        v = inbox.view(self.conn)
+        self.assertEqual((v["notices"], [x["text"] for x in v["messages"]]), ([], ["How much space?"]))
+        self.answer(m["id"])
+        v = inbox.view(self.conn)
+        self.assertEqual([(t["id"], t["notice"]["title"]) for t in v["threads"]], [(m["id"], "The backup failed")])
+        self.do("inbox.dismiss", actor="owner", via="dashboard", message_id=m["id"])   # now like any thread
+        self.assertEqual(inbox.view(self.conn)["threads"], [])
+
+    def test_a_review_notice_refresh_keeps_the_thread(self):
+        self.do("doc.set", project="Proj", name="review:2026-11-01", text=REVIEW)
+        n = store.list_notices(self.conn)[1]
+        m = self.post("Why?", notice=n["id"])
+        self.do("doc.set", project="Proj", name="review:2026-11-01", text=REVIEW.replace("a bit low", "too low"))
+        v = inbox.view(self.conn)
+        self.assertEqual(v["notices"][1]["thread"]["id"], m["id"])
+        self.assertIn("too low", v["notices"][1]["title"])
 
 
 class ReviewOwnerPart(unittest.TestCase):

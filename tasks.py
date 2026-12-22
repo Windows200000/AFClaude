@@ -1276,6 +1276,8 @@ def print_inbox_message(m, full=False):
         print(f"   sent along with {m['included_by']} at {berlin(m['included_at'])}")
     if m["parent_id"] is not None:
         print(f"   follow-up in the thread of #{m['parent_id']}")
+    if m.get("notice_id") is not None:
+        print(f"   reply to notice #{m['notice_id']} (tasks.py notice list --all)")
     replies = store.inbox_replies(m)
     for i, r in enumerate(replies):                        # D-387: each reply is its own bubble on the dashboard
         ans = r["text"] if full else cut(" ".join(r["text"].split()), 200)

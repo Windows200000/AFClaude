@@ -92,6 +92,8 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                browser sessions (dashboard/sessions.py; actions.py's auth.session_* writes).
                notices (D-306, additive the same way): the owner's dashboard notices (title, text,
                dismissed_at; actions.py's notice.* writes, inbox.view shows them).
+               D-409 (COLUMNS, no version bump): inbox_messages.notice_id, the notice an owner's reply
+               is about (the first message of that notice's one thread).
                Phase 4b Q3 (COLUMNS, no version bump; AFTER_COLUMNS holds the index that needs one):
                tasks.options / decision_id (a question's answer choices; the decision it asks about,
                one open question per decision), inbox_messages.question_id and decisions.confirmed_at /
@@ -1308,7 +1310,10 @@ COLUMNS = {
                        # {"text", "at"}), so the dashboard shows one bubble each; `answer` stays all of them joined
                        # (what triage, the keep-alive, MCP and `inbox show` read). NULL: a reply made before this
                        # column, one block (its single `answer`: concatenated ones can't be split reliably)
-                       ("answer_parts", "TEXT")],
+                       ("answer_parts", "TEXT"),
+                       # D-409: the owner replied to this notice (on the first message of the notice's thread
+                       # only; its follow-ups carry parent_id). The card of an open notice shows the thread
+                       ("notice_id", "INTEGER")],
     # phase 4b Q3: the owner confirmed this task-manager entry (decision.confirm, question.decide); from then
     # on it is protected like an owner's entry (D-104)
     "decisions": [("confirmed_at", "TEXT"), ("confirmed_by", "TEXT")],
@@ -1316,7 +1321,9 @@ COLUMNS = {
 # DDL that needs a COLUMNS column, run right after them (an older database lacks the column until then)
 AFTER_COLUMNS = [
     "CREATE UNIQUE INDEX IF NOT EXISTS tasks_open_decision_question ON tasks(decision_id) "
-    "WHERE decision_id IS NOT NULL AND status NOT IN ('done', 'cancelled')"]
+    "WHERE decision_id IS NOT NULL AND status NOT IN ('done', 'cancelled')",
+    # D-409: one thread per notice
+    "CREATE UNIQUE INDEX IF NOT EXISTS inbox_messages_notice ON inbox_messages(notice_id) WHERE notice_id IS NOT NULL"]
 
 SESSION_FIELDS = (
     "project_dir", "path", "cwd", "title", "title_rank", "first_seen", "last_activity", "own",
@@ -5201,19 +5208,20 @@ PROPOSAL_ORIGIN = "proposal"
 
 def add_inbox(conn: sqlite3.Connection, text: object, session_id: object, created_by: str,
               question_id: int | None = None, noted: str | None = None, origin: str = "typed",
-              parent_id: int | None = None) -> Row:
+              parent_id: int | None = None, notice_id: int | None = None) -> Row:
     """A new message. question_id: the question the text answers (the delivery names it). noted: the reason of a
     verdict "note" given at once, without a triage (a decision answer's note: the change is already
     applied); the message is then noted, not pending. origin: typed | option | edit (INBOX_ORIGINS); only a
-    typed text is the owner's own words. parent_id: the thread's first message a follow-up belongs to (D-324)."""
+    typed text is the owner's own words. parent_id: the thread's first message a follow-up belongs to (D-324).
+    notice_id: the notice the first message of a thread replies to (D-409)."""
     _enum(origin, INBOX_ORIGINS, "origin")
     clean = inbox_text(text)
     sid = _session_id(session_id)
     with transaction(conn):
         ts = now_iso()
         cur = conn.execute("INSERT INTO inbox_messages(created_at, created_by, session_id, text, question_id, origin, "
-                           "parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                           (ts, created_by, sid, clean, question_id, origin, parent_id))
+                           "parent_id, notice_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                           (ts, created_by, sid, clean, question_id, origin, parent_id, notice_id))
         if noted is not None:
             conn.execute("UPDATE inbox_messages SET status='noted', verdict='note', verdict_reason=?, triaged_at=? "
                          "WHERE id=?", (noted, ts, _rowid(cur)))
@@ -5320,6 +5328,12 @@ def inbox_past_threads(conn: sqlite3.Connection, limit: int = 100) -> list[list[
                               ids):
             kids.setdefault(c["parent_id"], []).append(_inbox_dict(c))
     return [[_inbox_dict(r), *kids.get(r["id"], [])] for r in roots]
+
+
+def inbox_notice_root(conn: sqlite3.Connection, notice_id: int) -> Row | None:
+    """D-409: the first message of the thread on notice `notice_id` (the owner's first reply to it), or None."""
+    r = conn.execute("SELECT * FROM inbox_messages WHERE notice_id=?", (notice_id,)).fetchone()
+    return _inbox_dict(r) if r else None
 
 
 def past_questions(conn: sqlite3.Connection, limit: int = 100) -> list[Row]:

@@ -241,7 +241,11 @@ def _r_handoff(conn: sqlite3.Connection, p: Params) -> Scope:
 
 
 def _r_inbox_post(conn: sqlite3.Connection, p: Params) -> Scope:
-    """Where a message goes: its project, else its session's project, else the first task-manager's (D-064)."""
+    """Where a message goes: its project, else its session's project, else the first task-manager's (D-064). A reply
+    to a notice (D-409) is held to the notice's own scope: who may dismiss it may reply (an install-wide one is
+    global: the owner)."""
+    if p.get("notice") is not None:
+        return _r_notice(conn, {"notice_id": p["notice"]})
     if p.get("project") is not None:
         return (_project_ref(conn, p["project"]),)
     if p.get("session_id") is not None:

@@ -8,10 +8,13 @@ nothing new is published and the request has passed nginx's X-AFClaude-Key check
   GET  /afclaude/api/inbox               the box: the messages on their way, the thread cards (inbox.view)
   GET  /afclaude/api/inbox/past          the past items: answered questions, dismissed threads, the owner's
                                          decisions, newest first (inbox.past, D-365)
-  POST /afclaude/api/inbox               {"text": "...", "parent"?: id} -> 201, the new message (pending); the
+  POST /afclaude/api/inbox               {"text": "...", "parent"?: id, "notice"?: id}
+                                         -> 201, the new message (pending); the
                                          worker triages it (and delivers a "now" one) right away; `parent`: a
                                          message of a thread (answered, or still waiting for its reply, D-377), the
-                                         text is a follow-up in it (D-324); a failed message is refused (409)
+                                         text is a follow-up in it (D-324); a failed message is refused (409).
+                                         `notice` (instead of `parent`): a reply to that notice, in its card
+                                         (D-409); a dismissed notice is refused (409)
   POST /afclaude/api/inbox/<id>/retry    a failed message again -> 200
   POST /afclaude/api/inbox/<id>/dismiss  an answered thread (its first message's id) leaves the dashboard (D-304) -> 200
   POST /afclaude/api/inbox/notice/<id>/dismiss   a notice leaves the questions section (D-306) -> 200
@@ -163,14 +166,17 @@ def route(conn: Any, method: str, path: str, headers: Mapping[str, str], raw: by
         if method == "GET":
             return 200, inbox.view(conn)
         body = body_of()
-        if set(body) - {"text", "parent"}:
-            raise HTTPError(400, f"unknown field(s) {sorted(set(body) - {'text', 'parent'})}")
+        extra = set(body) - {"text", "parent", "notice"}
+        if extra:
+            raise HTTPError(400, f"unknown field(s) {sorted(extra)}")
         if not inbox.rate_ok(conn):
             raise HTTPError(429, f"more than {inbox.RATE_MAX} messages in the last hour; wait a little")
-        params = {"text": body.get("text"), **({"parent": body["parent"]} if "parent" in body else {})}
+        params: dict[str, Any] = {"text": body.get("text")}
+        params.update({k: body[k] for k in ("parent", "notice") if k in body})
         m = actions.perform(conn, "inbox.post", params, actor=ACTOR, via=VIA)
         log(f"inbox #{m['id']}: posted ({len(m['text'])} characters)" +
-            (f", follow-up in the thread of #{m['parent_id']}" if m["parent_id"] is not None else ""))
+            (f", follow-up in the thread of #{m['parent_id']}" if m["parent_id"] is not None else "") +
+            (f", reply to notice #{body['notice']}" if "notice" in body else ""))
         wake.set()
         return 201, inbox.message_view(m)
     question = QUESTION_RE.match(path)

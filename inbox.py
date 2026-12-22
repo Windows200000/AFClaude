@@ -24,6 +24,11 @@ The owner types a message on the temp dashboard (the quickview page); inbox_api.
         hook (hooks/delegation_reminder.py, D-393) adds them to the prompt's context at once, the
         same line (notes_insert), the same audited inclusion (inbox.include).
 
+A reply to a notice (D-409, the field on the notice's card) is a message with `notice_id`, one thread per
+notice: the delivery quotes the notice (notice_about), the thread shows in the notice's card, not as a card
+of its own, until the owner dismisses the notice (actions.notice.dismiss: an answered thread leaves with it,
+one that still waits stays as a card in the message area).
+
 No triage while the task-manager is active (D-252): a keep-alive run going, a turn or subagent
 running or a recent request makes a message "now" without the Haiku call. The keep-alive's
 compaction flow (save prompt, hand-off, /compact, compact_after, READY) is no activity (D-262):
@@ -75,6 +80,7 @@ UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
 NOTE_ITEM_MAX = 1500        # characters of one noted message in a message into the session ...
 NOTES_MAX = 3000            # ... and of the whole list (the rest waits for the next message, D-225)
+NOTICE_QUOTE_MAX = 800      # characters of a notice's text quoted with a reply to it (D-409)
 HELD_MAX = 3000             # characters of the held "now" messages in a start's message (the rest: id only)
 NOTICE_MARKERS = 20         # proposal notices past HELD_MAX named by marker; the rest: a count (held_insert)
 MESSAGE_MAX_BYTES = 12000   # a message typed with tmux send-keys (its command limit is 16 KB)
@@ -212,16 +218,35 @@ def replied_before(conn: sqlite3.Connection, m: dict[str, Any]) -> bool:
     return any(r["answered_at"] for r in store.inbox_thread_rows(conn, m["parent_id"]) if r["id"] < m["id"])
 
 
-def question_about(conn: sqlite3.Connection, m: dict[str, Any]) -> str | None:
+def notice_about(conn: sqlite3.Connection, notice_id: int, short: bool = False) -> str:
+    """D-409: what a reply's delivery says about the notice: its number and its title and text on one line (the
+    text cut at NOTICE_QUOTE_MAX), so it reads without a lookup; `short`: the title only."""
+    n = store.notice_row(conn, notice_id)
+    head = f"the dashboard notice #{n['id']}"
+    if short:
+        return f"{head} \"{one_line(n['title'])}\""
+    text = one_line(n["text"])
+    if len(text) > NOTICE_QUOTE_MAX:
+        text = text[:NOTICE_QUOTE_MAX] + "... (cut; the full text: python3 tasks.py notice list --all)"
+    return f"{head}, which read (not the owner's words): \"{one_line(n['title'])}: {text}\""
+
+
+def question_about(conn: sqlite3.Connection, m: dict[str, Any], short: bool = False) -> str | None:
     """The delivery header of a message that answers a question (phase 4b Q3): "answer to your question #N
     <title>", and what the owner chose: for a decision question its choice (on the question, not in the
     message's text), for an option button the option's number. A follow-up in a thread's card (D-324) names the
-    thread's first message instead. None for any other message."""
+    thread's first message instead. A reply to a notice, and every follow-up of it, quotes the notice (D-409,
+    notice_about; `short`: its title only). None for any other message."""
     if m.get("parent_id") is not None:
+        root = store.get_inbox(conn, m["parent_id"])
+        nid = root.get("notice_id") if root is not None else None
+        on = f"; the thread is about {notice_about(conn, nid, short)}" if nid is not None else ""
         if not replied_before(conn, m):                    # D-377: added to a message that has no reply yet
             return (f"follow-up to the owner's own message inbox #{m['parent_id']}, which you have not answered yet "
-                    f"(python3 tasks.py inbox show {m['parent_id']})")
-        return f"follow-up to your reply on inbox #{m['parent_id']} (python3 tasks.py inbox show {m['parent_id']})"
+                    f"(python3 tasks.py inbox show {m['parent_id']}){on}")
+        return f"follow-up to your reply on inbox #{m['parent_id']} (python3 tasks.py inbox show {m['parent_id']}){on}"
+    if m.get("notice_id") is not None:
+        return "reply to " + notice_about(conn, m["notice_id"], short)
     qid = m.get("question_id")
     if qid is None:
         return None
@@ -316,7 +341,8 @@ def held_insert(conn: sqlite3.Connection, session_id: str) -> tuple[str | None, 
         stamp = _stamp(m, question_about(conn, m))
         item = f"{marker(m['id'])} ({stamp}): \"{text}\""
         if size + len(item) > HELD_MAX:
-            item = f"{marker(m['id'])} ({stamp}): (its text: python3 tasks.py inbox show {m['id']})"
+            item = (f"{marker(m['id'])} ({_stamp(m, question_about(conn, m, short=True))}): "
+                    f"(its text: python3 tasks.py inbox show {m['id']})")
         items.append(item)
         ids.append(m["id"])
         size += len(item)
@@ -597,6 +623,7 @@ def thread_view(conn: sqlite3.Connection, rows: list[dict[str, Any]], now: datet
     the owner followed it up, D-377)."""
     root = rows[0]
     q = store.get_task(conn, root["question_id"]) if root.get("question_id") is not None else None
+    n = store.get_notice(conn, root["notice_id"]) if root.get("notice_id") is not None else None
     needs = thread_needs_input(rows)
     last = max(activity(m) for m in rows)
     reset = reset if reset is not None else timedelta(hours=float(actions.get_setting(conn, "ui_chat_reset_hours")))
@@ -606,12 +633,15 @@ def thread_view(conn: sqlite3.Connection, rows: list[dict[str, Any]], now: datet
             "answered": any(m["answered_at"] for m in rows),
             "collapsed": not needs and now - last > reset, "activity": last.isoformat(),
             "activity_berlin": berlin(last.isoformat(), VIEW_FMT),
-            "question": ({"id": q["id"], "title": q["title"], "text": q["blocked_question"]} if q is not None else None)}
+            "question": ({"id": q["id"], "title": q["title"], "text": q["blocked_question"]}
+                         if q is not None else None),
+            "notice": ({"id": n["id"], "title": n["title"], "text": n["text"]} if n is not None else None)}
 
 
-def notice_view(n: dict[str, Any]) -> dict[str, Any]:
-    """A notice for the owner (D-306) as the questions section shows it."""
-    return {"id": n["id"], "title": n["title"], "text": n["text"], "project": n["project_name"],
+def notice_view(n: dict[str, Any], thread: dict[str, Any] | None = None) -> dict[str, Any]:
+    """A notice for the owner (D-306) as the questions section shows it. `thread`: the owner's reply thread on it
+    (thread_view, D-409), None before the first reply."""
+    return {"id": n["id"], "title": n["title"], "text": n["text"], "project": n["project_name"], "thread": thread,
             "source": n["source"], "posted_berlin": berlin(n["created_at"], VIEW_FMT),
             "updated_berlin": berlin(n["updated_at"], VIEW_FMT) if n["updated_at"] else None}
 
@@ -623,14 +653,19 @@ def view(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, Any
     where its `needs_input` says: under "Needs your input" (every such thread, whatever its age) or in the message
     area (the CARDS_MAX most recently active, the others counted in `older`; `collapsed` after
     ui_chat_reset_hours of quiet). `chat`: a card is in the message area; `busy`: a message is on its way
-    (the page polls faster). `notices`: every notice the owner has not dismissed, oldest first (D-306);
+    (the page polls faster). `notices`: every notice the owner has not dismissed, oldest first (D-306), each with
+    its reply thread (D-409), which is then in neither `messages` nor `threads`;
     `questions`: every open question in full, oldest first, with its options or decision choices (D-300)."""
     now = now or datetime.now(UTC)
-    ths = store.inbox_threads(conn)
-    carded = {t[0]["id"] for t in ths}               # a message with follow-ups is a card, not a loose message (D-377)
+    notices = store.list_notices(conn)
+    roots = {n["id"]: r for n in notices if (r := store.inbox_notice_root(conn, n["id"])) is not None}
+    on_notice = {r["id"] for r in roots.values()}              # D-409: shown in the notice's card, nowhere else
+    noticed = {nid: store.inbox_thread_rows(conn, r["id"]) for nid, r in roots.items()}
+    ths = [t for t in store.inbox_threads(conn) if t[0]["id"] not in on_notice]
+    carded = {t[0]["id"] for t in ths} | on_notice   # a message with follow-ups is a card, not a loose message (D-377)
     loose = sorted([m for m in thread(conn, now) + store.list_inbox(conn, "noted", limit=200)
                     if m["parent_id"] is None and m["id"] not in carded], key=lambda m: m["id"])
-    rows = loose + [m for t in ths for m in t]
+    rows = loose + [m for t in [*ths, *noticed.values()] for m in t]
     cfg = schedule.load() if any(m["hold"] and m["status"] == "pending" for m in rows) else None   # one DB read
     reset = timedelta(hours=float(actions.get_setting(conn, "ui_chat_reset_hours")))
     out = [message_view(m, cfg, now, reset) for m in loose]
@@ -640,11 +675,13 @@ def view(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, Any
     older = len(cards) - CARDS_MAX
     shown = [t for t in views if t["needs_input"] or t in cards[-CARDS_MAX:]]
     questions = sorted(store.list_tasks(conn, status="blocked", kind=store.QUESTION_KIND), key=lambda t: t["id"])
+    replied = {nid: thread_view(conn, t, now, cfg, reset) for nid, t in noticed.items()}
     return {"messages": out, "threads": shown, "older": max(0, older),
-            "notices": [notice_view(n) for n in store.list_notices(conn)],
+            "notices": [notice_view(n, replied.get(n["id"])) for n in notices],
             "questions": [question_view(conn, t) for t in questions],
             "chat": any(not t["needs_input"] for t in shown),
-            "busy": any(m["state"] in BUSY_STATES for m in out + [r for t in shown for r in t["rows"]]),
+            "busy": any(m["state"] in BUSY_STATES
+                        for m in out + [r for t in [*shown, *replied.values()] for r in t["rows"]]),
             "reset_hours": float(actions.get_setting(conn, "ui_chat_reset_hours")), "max_chars": store.INBOX_TEXT_MAX}
 
 
@@ -676,7 +713,7 @@ def past(conn: sqlite3.Connection) -> dict[str, Any]:
     """The past items on the page (D-365: what the owner already reviewed, low and collapsed at the bottom),
     newest first, at most PAST_MAX: `items`, each `kind` (question: an answered one, thread: a dismissed
     message thread, decision: one the owner made), `ref`, `at_berlin` (answered, dismissed, decided), `title`
-    and `parts` (who: question, you, task-manager, decision; the text as stored: the page shows it as plain
+    and `parts` (who: question, notice, you, task-manager, decision; the text as stored: the page shows it as plain
     text); `shown`: how many the page lists before "Show more"."""
     found: list[tuple[datetime, dict[str, Any]]] = []
     for q in store.past_questions(conn, PAST_MAX):
@@ -689,11 +726,15 @@ def past(conn: sqlite3.Connection) -> dict[str, Any]:
         root = rows[0]
         asked = store.get_task(conn, root["question_id"]) if root.get("question_id") is not None else None
         parts = [("question", asked["blocked_question"] or "")] if asked is not None else []
+        note = store.get_notice(conn, root["notice_id"]) if root.get("notice_id") is not None else None
+        if note is not None:                                   # D-409: the thread shows what was replied to
+            parts.append(("notice", f"{note['title']}\n\n{note['text']}"))
         for m in rows:
             parts.append(("you", m["text"]))
             parts.extend(("task-manager", r["text"]) for r in store.inbox_replies(m))     # D-387: one each
         found.append(_past_item("thread", f"inbox #{root['id']}", root["dismissed_at"],
-                                asked["title"] if asked is not None else one_line(root["text"]), parts))
+                                asked["title"] if asked is not None else
+                                note["title"] if note is not None else one_line(root["text"]), parts))
     for d in store.past_owner_decisions(conn, PAST_MAX):
         text = d["words"] or d["summary"]
         found.append(_past_item("decision", d["id"], None, d["title"], [("decision", text)] if text else [],

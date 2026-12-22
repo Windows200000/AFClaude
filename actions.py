@@ -3171,7 +3171,7 @@ def handoff_consume(conn: sqlite3.Connection, ctx: Ctx, handoff_id: Any, start_k
 # is the task-manager's answer (`tasks.py inbox reply`, --needs-input when the reply waits for the
 # owner); inbox.dismiss is the owner's: an answered thread leaves the dashboard (D-304, D-324). A
 # follow-up the owner writes in a thread's card, or under a message that waits for its reply (D-377), is an
-# inbox.post with `parent`.
+# inbox.post with `parent`; a reply to a notice (D-409) is an inbox.post with `notice`: the notice's one thread.
 
 INBOX_REASON_MAX = 300
 INBOX_ERROR_MAX = 1000
@@ -3225,19 +3225,43 @@ def _inbox_session(conn: sqlite3.Connection, project: Any = None) -> str:
     return str(tms[0]["session"])
 
 
+def _notice_session(conn: sqlite3.Connection, n: Mapping[str, Any]) -> str:
+    """D-409: the task-manager a reply to notice `n` goes to: its project's, for an install-wide notice AFClaude's
+    own. No AFClaude project on this install: ValueError (D-235), never another project's."""
+    pid = n["project_id"] if n["project_id"] is not None else permissions.afclaude_project_id(conn)
+    if pid is None:
+        raise ValueError("this notice belongs to no project and no AFClaude project is registered: "
+                         "nowhere to send the reply")
+    return _inbox_session(conn, int(pid))
+
+
 @action("inbox.post", "inbox", owner_only=True)
 def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = None, project: Any = None,
-               parent: Any = None) -> Result:
+               parent: Any = None, notice: Any = None) -> Result:
     """A message from the owner to a task-manager, pending until the triage sorts it. The target is a
     project (its task-manager from the registry, phase 3b S3) or a session id; with neither, the first
     project's task-manager (rank order, D-064: AFClaude today). A project without a task-manager session
     yet, or no task-manager at all, is an error (D-235), not a guess. `parent`: the id of a message of a
     thread: the text is a follow-up in that thread (D-324), for the thread's own session, linked to the
     thread's first message. The first message is answered or still waiting for its reply (D-377: the owner
-    adds to a message that was not answered yet, as to an answered one); a failed one is retried first."""
+    adds to a message that was not answered yet, as to an answered one); a failed one is retried first.
+    `notice`: the id of a notice still shown: the text is the owner's reply to it (D-409). The first reply
+    starts the notice's thread (notices of no project: AFClaude's task-manager), later ones follow it up."""
     if session_id is not None and project is not None:
         raise ValueError("name a project or a session, not both")
-    root_id = None
+    root_id = notice_id = sid = None
+    if notice is not None:
+        if session_id is not None or project is not None or parent is not None:
+            raise ValueError("a reply to a notice goes to the notice's task-manager: name no project, session "
+                             "or parent")
+        n = store.notice_row(conn, notice)
+        if n["dismissed_at"] is not None:
+            raise store.InvalidTransition(f"notice #{n['id']} was dismissed: write it in the message box instead")
+        root = store.inbox_notice_root(conn, n["id"])
+        if root is None:
+            sid, notice_id = _notice_session(conn, n), n["id"]
+        else:
+            parent = root["id"]
     if parent is not None:
         if session_id is not None or project is not None:
             raise ValueError("a follow-up goes to its thread's task-manager: name no project or session")
@@ -3246,9 +3270,9 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
         if root["status"] == "error":
             raise store.InvalidTransition(f"inbox message #{root['id']} failed: retry it before following it up")
         sid, root_id = current_session(conn, root["session_id"]), root["id"]
-    else:
+    elif sid is None:
         sid = session_id if session_id is not None else _inbox_session(conn, project)
-    m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=root_id)
+    m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=root_id, notice_id=notice_id)
     return Result(m, m["id"], None, _inbox_audit(m))
 
 
@@ -3422,6 +3446,11 @@ def inbox_dismiss(conn: sqlite3.Connection, ctx: Ctx, message_id: Any) -> Result
     if before["parent_id"] is not None:
         raise store.InvalidTransition(f"inbox message #{before['id']} is a follow-up: dismiss its thread "
                                       f"#{before['parent_id']}")
+    if before["notice_id"] is not None:                # D-409: the notice's card shows the thread
+        n = store.get_notice(conn, before["notice_id"])
+        if n is not None and n["dismissed_at"] is None:
+            raise store.InvalidTransition(f"inbox message #{before['id']} is a reply to notice #{n['id']}, which is "
+                                          "still shown: dismiss the notice")
     if before["dismissed_at"] is not None and not store.inbox_revived(conn, before):
         raise store.InvalidTransition(f"inbox message #{before['id']} is already dismissed")
     if not store.inbox_thread_answered(conn, before["id"]):     # D-377: a reply on a follow-up answers the thread too
@@ -3507,12 +3536,32 @@ def notice_post_once(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, 
 
 @action("notice.dismiss", "notice", owner_only=True)
 def notice_dismiss(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any) -> Result:
-    """The owner dismisses a notice: it leaves the dashboard (D-306)."""
+    """The owner dismisses a notice: it leaves the dashboard (D-306). Its reply thread (D-409) goes with it to the
+    past items when it is answered and nothing in it waits; else it stays as a thread card in the message area, so
+    the task-manager's reply still reaches the owner."""
     before = store.notice_row(conn, notice_id)
     if before["dismissed_at"] is not None:
         raise store.InvalidTransition(f"notice #{before['id']} is already dismissed")
     after = store.update_notice(conn, before["id"], dismissed_at=store.now_iso())
+    _dismiss_notice_thread(conn, ctx, before["id"])
     return Result(after, after["id"], before, after)
+
+
+def _dismiss_notice_thread(conn: sqlite3.Connection, ctx: Ctx, notice_id: int) -> None:
+    """D-409: the thread on a notice just dismissed leaves with it (audited as inbox.dismiss), unless it has no
+    reply yet or a message of it still waits for one (inbox.waiting, as the card showed it in yellow)."""
+    root = store.inbox_notice_root(conn, notice_id)
+    if root is None or not store.inbox_thread_answered(conn, root["id"]):
+        return
+    import inbox     # late: inbox imports actions
+    rows = store.inbox_thread_rows(conn, root["id"])
+    covered = inbox.covered(rows)
+    reset = timedelta(hours=float(get_setting(conn, "ui_chat_reset_hours")))
+    if any(m["id"] not in covered and inbox.waiting(m, reset=reset) for m in rows):
+        return
+    done = store.update_inbox(conn, root["id"], ("pending", "delivered", "noted", "included", "answered", "error"),
+                              dismissed_at=store.now_iso())
+    _audit_row(conn, ctx, "inbox.dismiss", "inbox", root["id"], _inbox_audit(root), _inbox_audit(done))
 
 
 REVIEW_OWNER_HEAD = re.compile(r"^(#{2,6})\s+for the owner\b[\s:\u2013\u2014-]*(.*)$", re.I)

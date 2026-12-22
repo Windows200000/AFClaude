@@ -35,9 +35,9 @@ section h2 { font-size: 19px; margin-bottom: 12px; display: flex; align-items: c
 .thr-end { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 .thr-end .t { color: #fecaca; font-size: 13px; }
 .thr-reply { display: flex; align-items: flex-end; gap: 8px; }
-.thr textarea, .card textarea { flex: 1; min-width: 0; min-height: 40px; resize: vertical; background: #161616; color: #e8eaed;
+.thr textarea, .card textarea, .ntc textarea { flex: 1; min-width: 0; min-height: 40px; resize: vertical; background: #161616; color: #e8eaed;
     border: 1px solid rgba(255,255,255,.15); border-radius: 8px; padding: 6px 10px; font: inherit; }
-.thr textarea:focus, .card textarea:focus { outline: none; border-color: #7e22ce; }
+.thr textarea:focus, .card textarea:focus, .ntc textarea:focus { outline: none; border-color: #7e22ce; }
 details.card, details.card:first-of-type { border: 1px solid rgba(255,255,255,.1); border-radius: 8px; background: #161616; padding: 6px 10px; }
 details.card > summary { display: flex; align-items: baseline; gap: 10px; font-weight: 400; }
 details.card .sum-t::before { content: attr(data-t); }   /* the first message once: not as DOM text beside its bubble */
@@ -48,6 +48,9 @@ details.card > summary .mut { flex: none; margin-left: 0; font-size: 12px; }
 .card-body { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 /* D-306: a notice for the owner (title, text) stays here until dismissed */
 .item.ntc { border-left-color: #0ea5e9; display: flex; flex-direction: column; gap: 4px; }
+/* D-409: the owner's reply thread inside the notice's card, yellow while it waits (D-378); a saved reply in full */
+.item.ntc.wait { border-left-color: #f59e0b; }
+.ntc .m-note .t { white-space: pre-wrap; word-break: break-word; cursor: default; }
 /* phase 4b Q3 (D-300): an open question with its answer controls; decision questions sit under one heading */
 .item.qst { display: flex; flex-direction: column; gap: 6px; }
 .qgrp { margin: 14px 0 6px; }
@@ -720,17 +723,26 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   var authHtml = "", inputHtml = "", inputCount = 0, threads = [], notices = [], questions = [], threadErr = "", threadKey = null;
   var qDraft = {};     // typed answers / notes by field key, kept over a repaint (a poll must not eat them)
   var cardOpen = {};   // D-324: the owner's open / closed choice for a card in the message area, kept over a repaint
+  // D-409: a notice takes a reply like an answered thread: its own thread (n.thread) stays inside the card, the reply
+  // field posts with `notice`, and the card stays until the owner dismisses it
   function noticeItem(n) {
     var src = (n.source && n.source.indexOf("/review:") >= 0 ? "review" : "notice") + (n.project ? " · " + esc(n.project) : "") + " · " +
       esc(n.updated_berlin || n.posted_berlin);
-    return '<div class="item ntc"><div class="src">' + src + "</div><strong>" + esc(n.title) + "</strong>" + md(n.text) +
-      '<div class="thr-end"><span class="t"></span><button type="button" data-notice="' + n.id + '">Dismiss</button></div></div>';
+    var t = n.thread, wait = t && t.waiting;
+    return '<div class="item ntc' + (wait ? " wait" : "") + '"><div class="src">' + src + "</div><strong>" + esc(n.title) + "</strong>" + md(n.text) +
+      (t ? t.rows.map(msgItem).join("") : "") +
+      '<div class="thr-reply">' + draft("r" + n.id, 2, "Your reply to this notice") +
+      '<button type="button" data-reply-notice="' + n.id + '">Send</button></div>' +
+      '<div class="thr-end"><span class="t"></span><button type="button" data-notice="' + n.id + '"' +
+      (wait ? ' data-tip="The answer to your reply will show in the message box"' : "") + '>Dismiss</button></div></div>';
   }
   // D-324: a thread card's content: the first message and its reply, the follow-ups, a reply field for this
   // topic only (a follow-up goes to the task-manager as part of the thread), Dismiss
   function threadBody(t) {
     var q = t.question;     // an answer to a question: the thread shows the question, the answer, the reply (D-304)
+    var n = t.notice;       // D-409: a reply to a notice dismissed meanwhile: the card says what it was about
     return (q ? '<details><summary>Question #' + q.id + ": " + esc(q.title) + "</summary>" + md(q.text) + "</details>" : "") +
+      (n ? "<details><summary>Notice: " + esc(n.title) + "</summary>" + md(n.text) + "</details>" : "") +
       t.rows.map(msgItem).join("") +
       '<div class="thr-reply">' + draft("t" + t.id, 2, "Your reply in this thread") +
       '<button type="button" data-thread="' + t.id + '">Send</button></div>' +
@@ -873,6 +885,31 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     }).catch(function (e) {
       b.disabled = false;
       if (note) note.textContent = "Not sent: " + e.message;
+    });
+  });
+  // D-409: Send on a notice card posts the reply to that notice; the card shows it at once, waiting
+  $("input").addEventListener("click", function (ev) {
+    var b = ev.target.closest && ev.target.closest("button[data-reply-notice]");
+    if (!b) return;
+    var id = Number(b.getAttribute("data-reply-notice")), text = qDraft["r" + id] || "",
+      note = b.closest(".ntc").querySelector(".thr-end .t");
+    if (!text.trim()) return;
+    b.disabled = true;
+    note.textContent = "";
+    api("", { text: text, notice: id }).then(function (m) {
+      delete qDraft["r" + id];
+      setThreads(threads, notices.map(function (n) {
+        if (n.id !== id) return n;
+        var c = JSON.parse(JSON.stringify(n));
+        c.thread = c.thread || { id: m.id, rows: [] };
+        c.thread.waiting = true;
+        c.thread.rows.push(m);
+        return c;
+      }), questions, threadErr);
+      pollMessages(true);
+    }).catch(function (e) {
+      b.disabled = false;
+      note.textContent = "Not sent: " + e.message;
     });
   });
   $("input").addEventListener("click", function (ev) {
@@ -1018,7 +1055,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       msgBox = box;                       // (older) before the threads repaint the cards
       setThreads(box.threads || [], box.notices || [], box.questions || [], "");
       renderMessages(box);
-      return box.busy ? 30000 : (box.messages || []).length || (box.questions || []).length || (box.threads || []).length ? 300000 : 0;
+      return box.busy ? 30000 : (box.messages || []).length || (box.questions || []).length || (box.threads || []).length ||
+        (box.notices || []).some(function (n) { return n.thread; }) ? 300000 : 0;
     }).catch(function (e) {
       if (gen !== msgGen) return null;
       var why = "Message box unavailable: " + e.message;
@@ -1113,7 +1151,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   // plain text, the first PAST_SHOWN, "Show more" the rest
   var pastItems = null, pastShown = 0, pastErr = "";
   var PAST_KIND = { question: "question", thread: "message", decision: "decision" };
-  var PAST_WHO = { question: "Question", you: "You", "task-manager": "Task-manager", decision: "Your words" };
+  var PAST_WHO = { question: "Question", notice: "Notice", you: "You", "task-manager": "Task-manager", decision: "Your words" };
   function pastHtml() {
     if (pastErr) return '<p class="bad">' + esc(pastErr) + "</p>";
     if (pastItems === null) return '<p class="mut">loading…</p>';
