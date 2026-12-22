@@ -53,6 +53,10 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                 # 13 = 9..12 folded (X2, X4, E1, X5) + 5e E3: data_dirs, --edit-config, ka_resume.sh's required --cwd/KA_TRUST_ROOT
                 "13": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "13b78cc8be687b7cd950db16ce9f831f82a9e1bb46f27956d52cc24952237a2a",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "0dac95895ffdc8890911a2d9219fdbcf59282b24d1ddba5ca4eac22b34d219ea",  # public-check: allow (sha256 pin)
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                # 14 = 13 + claude-verify and --no-tools (X6), the model settings, the model probe, autoContinueAtUsageLimit (D-407, D-408)
+                "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "82e0bd244c69e065049abead0d6a7ec10a404ca736fec203611dc934b0bfae70",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "f1ddbcec69019bc03180eb62e41b8527e9d38d0985f80c6df0733713f11df592",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
@@ -851,7 +855,7 @@ class InstallScript(unittest.TestCase):
         # a newer kit is installed first; the next install's final check fails -> link and file as before
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "13"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
         # the stub ssh-keygen cannot read the key from authorized_keys: the line check fails
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
@@ -869,7 +873,7 @@ class InstallScript(unittest.TestCase):
         the link are back, nothing is left over."""
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "13"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
         real, once = shutil.which("mv"), os.path.join(self.tmp, "mv-failed")
@@ -928,11 +932,11 @@ class InstallScript(unittest.TestCase):
         with open(link) as fh:
             self.assertEqual(fh.read(), "#!/bin/sh\necho mine\n")
 
-    def test_upgrading_an_installed_kit_6_to_13(self):
-        """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 13 beside it:
+    def test_upgrading_an_installed_kit_6_to_14(self):
+        """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 14 beside it:
         host.json and the key line stay, version 6 stays as it was, `current` moves, the wrapper is installed and linked."""
         kits = os.path.join(self.share, "host-kit")
-        self.patch_kit('HOST_KIT_VERSION = "13"', 'HOST_KIT_VERSION = "6"')
+        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "6"')
         self.assertEqual(self.run_install().returncode, 0)
         six = os.path.join(kits, "6")
         os.unlink(os.path.join(six, "afclaude"))                           # kit 6 had no wrapper
@@ -944,8 +948,8 @@ class InstallScript(unittest.TestCase):
         shutil.copy(os.path.join(HERE, "docker", "host-kit", "host_exec.py"), os.path.join(self.src, "docker", "host-kit"))
         r = self.run_install(args=["--data", self.data])                   # the install of the checkout with kit 8
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(os.readlink(os.path.join(kits, "current")), "13")
-        self.assertEqual(sorted(os.listdir(os.path.join(kits, "13"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
+        self.assertEqual(os.readlink(os.path.join(kits, "current")), "14")
+        self.assertEqual(sorted(os.listdir(os.path.join(kits, "14"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
         self.assertEqual({n: open(os.path.join(six, n), "rb").read() for n in os.listdir(six)}, before6)
         with open(os.path.join(self.share, "host.json"), "rb") as fh:
             self.assertEqual(fh.read(), conf)
@@ -954,7 +958,7 @@ class InstallScript(unittest.TestCase):
         cur = os.path.join(kits, "current", "host_exec.py")
         env = {"SSH_ORIGINAL_COMMAND": "kit-version", "PATH": os.environ["PATH"], "HOME": self.home}
         info = json.loads(subprocess.run([cur], env=env, capture_output=True, text=True, timeout=60).stdout)
-        self.assertEqual((info["kit_version"], sorted(info["files"])), ("13", ["afclaude", "host_exec.py", "ka_resume.sh"]))
+        self.assertEqual((info["kit_version"], sorted(info["files"])), ("14", ["afclaude", "host_exec.py", "ka_resume.sh"]))
 
     def test_a_failure_after_the_wrapper_link_is_made_puts_the_old_link_back(self):
         """K5: the final check fails after the bin link was switched: it points where it did before (or is gone)."""
@@ -1256,7 +1260,7 @@ class LegacyBridge(unittest.TestCase):
         he = load_he(os.devnull)
         self.assertEqual(set(he.COMMANDS) - host.LEGACY_HEADS,
                          {"kit-version", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check",
-                          "df", "clock", "claude-config", "claude-export", "claude-purge-dry-run", "claude-restore"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
+                          "df", "clock", "claude-config", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
 
     def test_the_runner_shapes_are_accepted_by_the_legacy_bridge(self):
         shapes = ([["tmux", verb, *rest] for verb, rest in (

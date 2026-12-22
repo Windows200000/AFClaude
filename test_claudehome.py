@@ -214,6 +214,7 @@ class Provision(Fixture):
         self.assertEqual(s["hooks"]["PreToolUse"][0]["matcher"], "Bash")
         self.assertEqual(s["hooks"]["PreToolUse"][0]["hooks"][0]["statusMessage"], "Checking for destructive commands...")
         self.assertEqual(s["cleanupPeriodDays"], 90)
+        self.assertIs(s["autoContinueAtUsageLimit"], False)                # D-407: in AFClaude's own dir
         self.assertEqual(self.read("CLAUDE.md").count("hooks/"), 1)
 
     def test_every_template_hook_command_is_a_route_of_the_host_wrapper_and_every_allow_rule_is_in_the_readme(self) -> None:
@@ -227,7 +228,7 @@ class Provision(Fixture):
         readme = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "README.md")).read()
         for rule in tpl.settings["permissions"]["allow"]:
             self.assertIn(f"`{rule}`", readme, rule)
-        self.assertEqual(set(tpl.settings), {"permissions", "hooks", "cleanupPeriodDays"})
+        self.assertEqual(set(tpl.settings), {"permissions", "hooks", "cleanupPeriodDays", "autoContinueAtUsageLimit"})
         # session-rules is not in the user-level template until the repo's own hooks use the identical command (K5 2b)
         self.assertEqual(set(tpl.settings["hooks"]), {"UserPromptSubmit"})
         self.assertEqual(cmds, ["afclaude hook delegation-reminder"])

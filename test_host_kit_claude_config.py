@@ -191,6 +191,9 @@ class Apply(TempDir):
             "a broad allow rule": {"config_files": {"settings.json": settings(permissions={"allow": ["Bash(*)"]})}},
             "a deny rule": {"config_files": {"settings.json": settings(permissions={"deny": ["Bash(rm:*)"]})}},
             "a retention below 30": {"config_files": {"settings.json": settings(cleanupPeriodDays=7)}},
+            "auto-continue on": {"config_files": {"settings.json": settings(autoContinueAtUsageLimit=True)}},
+            "auto-continue 0 (not false)": {"config_files": {"settings.json": settings(autoContinueAtUsageLimit=0)}},
+            "auto-continue null": {"config_files": {"settings.json": settings(autoContinueAtUsageLimit=None)}},
         }
         for why, change in cases.items():
             self.denied(self.spec(**change), why)
@@ -284,6 +287,36 @@ class Apply(TempDir):
             self.assertEqual(r.returncode, 126, d)
             self.assertIn(b"host config", r.stderr)
             self.assertFalse(os.path.exists(self.cfgdir))
+
+    def test_auto_continue_is_turned_off_in_afclaudes_own_dir_only(self):
+        """D-407: `autoContinueAtUsageLimit: false` goes into AFClaude's own config dir; the owner's user settings (the default dir,
+        by its id, by its path or through a link) and any dir outside AFClaude's are refused and stay byte for byte."""
+        spec = self.spec(config_files={"settings.json": settings(autoContinueAtUsageLimit=False)})
+        self.ok(spec)
+        with open(os.path.join(self.cfgdir, "settings.json")) as fh:
+            self.assertIs(json.load(fh)["autoContinueAtUsageLimit"], False)
+        home = os.path.join(self.root, "home")                             # inside a root: only the default-dir rule can refuse it
+        user = os.path.join(home, ".claude")
+        os.makedirs(user)
+        write_json(os.path.join(user, "settings.json"), {"theme": "dark"})
+        link = os.path.join(self.root, ".claude-link")
+        os.symlink(user, link)
+        other = os.path.join(self.tmp, "other")
+        os.mkdir(other)
+        before = self.snapshot()
+        for why, ident, dirs, msg in (
+                ("the default id", "default", {"afclaude": self.cfgdir}, b"the default config dir is never written"),
+                ("the default dir by its path", "afclaude", {"afclaude": user}, b"the default config dir is never written"),
+                ("the default dir through a link", "afclaude", {"afclaude": link}, b"the default config dir is never written"),
+                ("a dir outside the roots", "afclaude", {"afclaude": other}, b""),
+                ("an id host.json does not list", "nothere", {"afclaude": self.cfgdir}, b"")):
+            hj = os.path.join(self.tmp, "host-dirs.json")
+            write_json(hj, self.config(roots=[self.root, self.owner], config_dirs=dirs))
+            r = run_exec(f"claude-config apply {ident}", hj, stdin=json.dumps(spec).encode(), home=home)
+            self.assertEqual(r.returncode, 126, (why, r.stdout, r.stderr))
+            self.assertIn(msg, r.stderr, why)
+            self.assertEqual(self.snapshot(), before, why)
+            self.assertEqual(os.listdir(other), [], why)
 
     def test_refused_config_ids(self):
         self.denied(self.spec(), "default", ident="default")

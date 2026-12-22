@@ -24,7 +24,7 @@ accepted only when host.json's `repo` or `repos` lists it, else a denial; append
 KA_REPO use it, none given = `repo`; D-406):
   ka_resume.sh --session <uuid> --tmux <name> --message <text> [--cwd <dir under a root>] [--name <t>]
                [--model <m>] [--effort low|medium|high|xhigh|max] [--config-dir <a host.json config_dirs path>]
-               [--new] [--no-remote-control]
+               [--new] [--no-remote-control] [--no-tools]
   claude agents --json [--all]
   claude -p --no-session-persistence --permission-mode dontAsk /usage
   claude -p --model haiku <only the flags usage_sampler.py / notify.py use>   (prompt on stdin)
@@ -124,6 +124,14 @@ KA_REPO use it, none given = `repo`; D-406):
                            overwritten), checked against their sha256, given the header's mtime. Never written: the root's
                            CLAUDE.md, anything below a `.claude`. A denial removes everything this call made and names what
                            it could not remove. JSON answer: {config, root, files: {member: sha256}}
+  claude-verify <config-id> <root-index>
+                           stdin: a JSON object {member: sha256} (phase 5d X6, kit 14), the members `config/<rel>` and `root/<rel>`
+                           a restore wrote (claude-restore's names, and only what claude-restore may write: the same allowlist).
+                           READ-ONLY: nothing is written or created; the files are opened with O_NOFOLLOW from the resolved base
+                           (the config dir of that id, or the root of that index) and hashed; no content leaves the host. JSON
+                           answer: {config, root, checked, ok, missing, missing_count, mismatch, mismatch_count, bad, bad_count}
+                           (the lists name the first 50: a mismatch is a file whose sha256 is not the one asked for, a bad one
+                           is no regular file, reached through a link or changed during its read)
   claude-purge-dry-run <config-id> <path>
                            `claude purge --dry-run <path>` with CLAUDE_CONFIG_DIR of that config dir (nothing is
                            deleted; <path> at or below an allowed root, resolved: Claude Code records a project by its
@@ -161,12 +169,12 @@ import time
 from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
 
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
-# host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+# host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
-HOST_KIT_VERSION = "13"
+HOST_KIT_VERSION = "14"
 CONFIG_FORMAT = 2
 # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
-COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
+COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
             "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
             "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-rename", "transcript-read",
             "transcripts", "usage-cache")
@@ -899,7 +907,7 @@ def check_ka_resume(args: List[str]) -> List[str]:
     out: List[str] = []
     while i < len(args):
         a = args[i]
-        if a in ("--new", "--no-remote-control"):   # flags without a value (--no-remote-control: D-269)
+        if a in ("--new", "--no-remote-control", "--no-tools"):   # flags without a value (--no-remote-control: D-269; --no-tools: X6)
             out.append(a)
             i += 1
             continue
@@ -1299,7 +1307,7 @@ HOOK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.(sh|py)\Z")
 ROOT_FILE = "CLAUDE.md"                                     # the only file written into a root
 ROOT_MARKER = "<!-- afclaude:claude_home -->"               # first line of every CLAUDE.md the apply writes: a file without it is not ours
 CLAUDE_JSON_KEYS = ("hasCompletedOnboarding", "theme", "mcpServers", "projects")   # the key-level merges of .claude.json
-SETTINGS_KEYS = ("hooks", "permissions", "cleanupPeriodDays")
+SETTINGS_KEYS = ("hooks", "permissions", "cleanupPeriodDays", "autoContinueAtUsageLimit")   # the last one: only false (D-407)
 SETTINGS_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse")
 # a hook command is tied to its event: the host wrapper's `afclaude hook ...` only under SessionStart (session-rules) and
 # UserPromptSubmit (delegation-reminder), and a script of the config dir's own hooks/ (the owner's guard hooks, copied in by
@@ -1317,23 +1325,23 @@ MCP_AFCLAUDE = {"type": "stdio", "command": "afclaude", "args": ["mcp", "stdio"]
 THEME = re.compile(r"^[a-z][a-z-]{0,31}\Z")
 
 
-def config_apply_target(ident: str) -> str:
+def config_apply_target(ident: str, who: str = "claude-config apply") -> str:
     """The resolved dir of the config id `apply` writes: a host.json config_dirs entry (never `default`: the owner's
     own ~/.claude is not edited), not the default dir by another name, not inside the data directory, at or below an
     allowed root. The dir itself may be missing (apply makes it)."""
     if ident == "default":
-        deny("claude-config apply: the default config dir is never written")
+        deny(f"{who}: the default config dir is never written")
     real = os.path.realpath(config_dir(ident))
     if real in (os.path.realpath(os.path.join(HOME, ".claude")), os.path.realpath(HOME)):
-        deny("claude-config apply: the default config dir is never written")
+        deny(f"{who}: the default config dir is never written")
     if in_data(real):
-        deny("claude-config apply: inside the data directory")
+        deny(f"{who}: inside the data directory")
     if root_of(real) is None:
-        deny("claude-config apply: the config dir is not at or below an allowed root")
+        deny(f"{who}: the config dir is not at or below an allowed root")
     if ".claude" in real.split(os.sep):
-        deny("claude-config apply: a path with a .claude component is a project's (or the root's) own settings dir, not AFClaude's config dir")
+        deny(f"{who}: a path with a .claude component is a project's (or the root's) own settings dir, not AFClaude's config dir")
     if os.path.dirname(real) not in [os.path.realpath(r) for r in cfg().roots]:
-        deny("claude-config apply: the config dir must be directly inside a root (<root>/.claude-afclaude)")
+        deny(f"{who}: the config dir must be directly inside a root (<root>/.claude-afclaude)")
     return real
 
 
@@ -1422,6 +1430,8 @@ def check_settings(text: str, hook_meta: Dict[str, Tuple[str, Set[Optional[str]]
     days = d.get("cleanupPeriodDays", 90)
     if isinstance(days, bool) or not isinstance(days, int) or not 30 <= days <= 3650:
         deny("claude-config apply: cleanupPeriodDays must be an integer 30..3650")
+    if d.get("autoContinueAtUsageLimit", False) is not False:        # AFClaude's runner continues its sessions, never Claude Code (D-407)
+        deny("claude-config apply: autoContinueAtUsageLimit may only be false")
     perms = _json_obj(d.get("permissions", {}), "permissions")
     allow = perms.get("allow", [])
     if set(perms) - {"allow"} or not isinstance(allow, list) or not all(isinstance(r, str) and ALLOW_RULE.match(r) for r in allow):
@@ -1822,28 +1832,28 @@ class _Made:
         return left
 
 
-def restore_member(name: str) -> Tuple[str, List[str]]:
+def restore_member(name: str, who: str = "claude-restore") -> Tuple[str, List[str]]:
     """A tar member's name `config/<rel>` or `root/<rel>` -> (scope, the parts of <rel>), or a denial: relative, normalised,
     valid UTF-8, no control character; a root member is a project's local file (project_local_ok) and nothing else (never the
     root's CLAUDE.md, never anything below a `.claude`: the owner's settings and hooks there are read by the kit, not written)."""
     parts = name.split("/")
     if len(parts) < 2 or parts[0] not in RESTORE_SCOPES or len(name) > 4096 or "\0" in name or any(
             p in ("", ".", "..") for p in parts) or any(ord(c) < 32 or c == "\x7f" for c in name):
-        deny("claude-restore: member name")
+        deny(f"{who}: member name")
     try:
         name.encode("utf-8")
     except UnicodeError:
-        deny("claude-restore: member name is not UTF-8")
+        deny(f"{who}: member name is not UTF-8")
     rel = "/".join(parts[1:])
     if parts[0] == "root" and not project_local_file_ok(rel):
-        deny("claude-restore: the root scope takes a project's BACKLOG.md and backlog/**/*.md only")
+        deny(f"{who}: the root scope takes a project's BACKLOG.md and backlog/**/*.md only")
     if parts[0] == "config":
         if parts[1] == "projects":
             if not restore_projects_ok(parts[2:]):
-                deny(f"claude-restore: config/{'/'.join(parts[1:])[:80]} is not a transcript, memory or session data file of an encoded "
+                deny(f"{who}: config/{'/'.join(parts[1:])[:80]} is not a transcript, memory or session data file of an encoded "
                      "project dir")
         elif not ((len(parts) == 2 and parts[1] in RESTORE_CONFIG_FILES) or (len(parts) >= 3 and parts[1] in RESTORE_CONFIG_DIRS)):
-            deny(f"claude-restore: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
+            deny(f"{who}: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
                  f"{', '.join(RESTORE_CONFIG_FILES)})")
     return parts[0], parts[1:]
 
@@ -1989,6 +1999,105 @@ def claude_restore(args: List[str], stream: Any) -> str:
         _undo_report(made)          # a denial (SystemExit) or an error: what this call made goes again
         raise
     return json.dumps({"config": args[0], "root": idx, "files": files}, sort_keys=True) + "\n"
+
+
+VERIFY_LIST_MAX = 50                                         # names per kind of finding in claude-verify's answer
+
+
+def _verify_file(base: str, parts: List[str]) -> Tuple[str, str]:
+    """One file of claude-verify, below the resolved `base`, every step opened with O_NOFOLLOW. -> ("ok", its sha256), ("missing", ""),
+    or ("bad", why): not a regular file, a link in the way, unreadable, or changed during the read."""
+    fds: List[int] = []
+    try:
+        cur = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+        fds.append(cur)
+        for part in parts[:-1]:
+            cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
+            fds.append(cur)
+        if not stat.S_ISREG(os.stat(parts[-1], dir_fd=cur, follow_symlinks=False).st_mode):      # before any open: a device or fifo is never opened
+            return "bad", "not a regular file"
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
+        fds.append(fd)
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):          # swapped between the stat and the open
+            return "bad", "not a regular file"
+        h, size = hashlib.sha256(), 0
+        while True:
+            block = os.read(fd, EXPORT_BLOCK)
+            if not block:
+                break
+            size += len(block)
+            h.update(block)
+        after = os.fstat(fd)
+        if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino) or size != after.st_size:
+            return "bad", "changed during the read"
+        return "ok", h.hexdigest()
+    except FileNotFoundError:
+        return "missing", ""
+    except OSError as e:
+        return "bad", e.strerror or "unreadable"
+    finally:
+        for f in fds:
+            os.close(f)
+
+
+def claude_verify(args: List[str], request: bytes) -> str:
+    """`claude-verify <config-id> <root-index>`, the JSON object {member: sha256} in `request` (phase 5d X6, kit version 14): is every
+    file a restore wrote there, with the checksum it was written with. Read-only (nothing is created, written or removed), and
+    confined like claude-restore: the config dir is a host.json config_dirs entry (never `default`) directly in the root of that
+    index, a member's name passes claude-restore's own allowlist (restore_member), every step of its path is opened with O_NOFOLLOW.
+    Only findings and counts leave the host, never a file's content. A config dir that is not there is a denial."""
+    if len(args) != 2 or not CONFIG_ID.match(args[0]) or not UINT.match(args[1]):
+        deny("claude-verify: shape")
+    target = config_apply_target(args[0], "claude-verify")
+    idx = int(args[1])
+    if idx >= len(cfg().roots):
+        deny("claude-verify: root index")
+    root_real = os.path.realpath(cfg().roots[idx])
+    if in_data(root_real):
+        deny("claude-verify: the root is inside the data directory")
+    if os.path.dirname(target) != root_real:
+        deny("claude-verify: the config dir must lie directly in the root of that index")
+    if not os.path.isdir(target) or os.path.islink(target):
+        deny("claude-verify: the config dir does not exist")
+    if len(request) > EXPORT_STDIN_MAX:
+        deny(f"claude-verify: the request is over {EXPORT_STDIN_MAX} bytes")
+    try:
+        want = json.loads(request.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        deny("claude-verify: the request is not a JSON object")
+    if not isinstance(want, dict) or not 1 <= len(want) <= EXPORT_PATHS_MAX:
+        deny("claude-verify: the request must be an object of 1.." + str(EXPORT_PATHS_MAX) + " members")
+    parsed = []
+    for name, sha in want.items():
+        if not isinstance(sha, str) or not SHA256_HEX.match(sha):
+            deny(f"claude-verify: {str(name)[:80]!r} has no sha256")
+        scope, parts = restore_member(name, "claude-verify")
+        parsed.append((name, sha, target if scope == "config" else root_real, parts))
+    missing: List[str] = []
+    mismatch: List[str] = []
+    bad: List[Dict[str, str]] = []
+    n_ok = 0
+    counts = {"missing": 0, "mismatch": 0, "bad": 0}
+    for name, sha, base, parts in parsed:
+        status, value = _verify_file(base, parts)
+        if status == "ok" and value == sha:
+            n_ok += 1
+        elif status == "ok":
+            counts["mismatch"] += 1
+            if len(mismatch) < VERIFY_LIST_MAX:
+                mismatch.append(name)
+        elif status == "missing":
+            counts["missing"] += 1
+            if len(missing) < VERIFY_LIST_MAX:
+                missing.append(name)
+        else:
+            counts["bad"] += 1
+            if len(bad) < VERIFY_LIST_MAX:
+                bad.append({"member": name, "why": value})
+    return json.dumps({"config": args[0], "root": idx, "checked": len(parsed), "ok": n_ok, "missing": missing,
+                       "missing_count": counts["missing"], "mismatch": mismatch, "mismatch_count": counts["mismatch"],
+                       "bad": bad, "bad_count": counts["bad"]}, sort_keys=True) + "\n"
 
 
 def main() -> int:
@@ -2164,6 +2273,10 @@ def main() -> int:
     elif head == "claude-restore":
         emit(claude_restore(args, sys.stdin.buffer))
         log(f"OK claude-restore {' '.join(args)}")
+        return 0
+    elif head == "claude-verify":
+        emit(claude_verify(args, sys.stdin.buffer.read(EXPORT_STDIN_MAX + 1)[:EXPORT_STDIN_MAX + 1]))
+        log(f"OK claude-verify {' '.join(args)}")
         return 0
     elif head == "claude-purge-dry-run" and len(args) == 2 and CONFIG_ID.match(args[0]):
         project = under_roots(args[1])       # the resolved path (no component can be swapped between check and use)

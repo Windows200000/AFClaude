@@ -55,6 +55,7 @@ The export's kit commands (phase 5d X4, kit version 10; export.py reads the Clau
 files with them):
   claude-export list|tar SCOPE ID ... | version | host-id   (SCOPE config|json: ID a config id; root: ID the index of host.json's roots)
   claude-purge-dry-run ID PATH            (`claude purge --dry-run` of one project path in a config dir, read-only)
+  claude-verify ID INDEX              (read-only: a JSON {member: sha256} on stdin, which restored files are missing or differ, phase 5d X6)
   claude-restore ID INDEX [credentials]   (the mapped Claude part of a restore as a tar on stdin: AFClaude's new config dir and the projects' BACKLOG.md / backlog/, phase 5d X5)
 
 The code runs from /app in the image, so a path the HOST must understand (the project of "this
@@ -109,7 +110,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
                   "Afterwards reply with the tool's result word for word.\nBEGIN\n{text}\nEND")
 # The host kit this code was written for (docker/host_exec.py's HOST_KIT_VERSION; test_host_kit.py compares
 # them): a kit with another version is the first host check's fail, "re-run the host kit install".
-HOST_KIT_VERSION = "13"
+HOST_KIT_VERSION = "14"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
 _snapshot = {"at": 0.0, "data": None}
@@ -301,6 +302,8 @@ def bridge_argv(argv):
         return argv
     if head == "claude-config" and len(rest) == 2 and rest[0] in ("apply", "auth-status") and CONFIG_ID.match(rest[1]):
         return argv                       # apply: the spec on stdin (claudehome.py, phase 5d X2, kit version 9)
+    if head == "claude-verify" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and DIGITS.match(rest[1]):
+        return argv                       # the {member: sha256} object on stdin (validate_restore.py, phase 5d X6, kit version 14)
     if head == "claude-restore" and len(rest) in (2, 3) and CONFIG_ID.match(rest[0]) and DIGITS.match(rest[1]) \
             and rest[2:] in ([], ["credentials"]):
         return argv                       # the mapped members as a tar on stdin (restore_claude.py, phase 5d X5, kit version 12)

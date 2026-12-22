@@ -99,7 +99,7 @@ class VerifyKit(export.Kit, Protocol):
 
 
 class BridgeVerifyKit(claudehome.BridgeConfigKit):
-    """The kit over the bridge: `claude-verify <config id> <root index>` (kit 13, read-only) and the config dir's `auth-status`."""
+    """The kit over the bridge: `claude-verify <config id> <root index>` (kit 14, read-only) and the config dir's `auth-status`."""
 
     def check(self) -> None:
         super().check()
@@ -108,7 +108,7 @@ class BridgeVerifyKit(claudehome.BridgeConfigKit):
         except getattr(host, "HostKitError") as e:
             raise export.ExportError(f"the host kit does not match this code: {e}") from e
         if info is None or KIT_COMMAND not in info.get("commands", []):
-            raise export.KitUnavailable(f"{export.KIT_MISSING}: the installed kit lacks {KIT_COMMAND} (kit 13, "
+            raise export.KitUnavailable(f"{export.KIT_MISSING}: the installed kit lacks {KIT_COMMAND} (kit 14, "
                                         "docs/phase5d_x6_kit_claude_verify.patch)")
 
     def verify(self, config_id: str, root_index: int, files: Mapping[str, str]) -> dict[str, Any]:

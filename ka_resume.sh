@@ -6,7 +6,7 @@
 # (Remote-Control-visible unless --no-remote-control) whose env is exactly what this script sets.
 #
 #   ka_resume.sh --session <full-uuid> --tmux NAME --message <text> --cwd DIR [--name RC-NAME]
-#                [--model M] [--effort E] [--config-dir DIR] [--new] [--no-remote-control]
+#                [--model M] [--effort E] [--config-dir DIR] [--new] [--no-remote-control] [--no-tools]
 #
 # --cwd and the environment KA_TRUST_ROOT (the root the launch dir must be in to be auto-trusted) are required: this
 # script knows no folder of its own (the host kit always passes both; phase 5e E3). Optional environment, set by the
@@ -21,11 +21,13 @@
 #    session of that name already running is then an error, never typed into;
 #    --config-dir: the session's CLAUDE_CONFIG_DIR (an absolute path of an existing dir, passed through the env -i
 #    line below, and the dir whose .claude.json gets the trust mark); none = the default dir (~/.claude), phase 5d;
+#    --no-tools: start it with no tools at all and no MCP server (`--tools "" --strict-mcp-config`): a one-turn probe of a restored
+#    session (afclaude validate --resume-turn, kit 14) must not act on the project's settings that allow tasks.py, deploy or MCP tools;
 #    --no-remote-control: start it without --remote-control, the session category's setting,
 #    D-269 / remote_control.py; a live tmux session keeps what it was started with)
 set -euo pipefail
 DIR="$(dirname "$(readlink -f "$0")")"
-SID="" T="" MSG="" CWD="" NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control) CFG=""
+SID="" T="" MSG="" CWD="" NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control) CFG="" TOOLS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --session) SID="$2"; shift 2;;
@@ -38,6 +40,7 @@ while [ $# -gt 0 ]; do
     --config-dir) CFG="$2"; shift 2;;
     --new) NEW=1; shift;;
     --no-remote-control) RC=(); shift;;
+    --no-tools) TOOLS=(--tools "" --strict-mcp-config); shift;;
     *) echo "unknown arg $1" >&2; exit 2;;
   esac
 done
@@ -158,7 +161,7 @@ mkdir -p "$RUN_DIR"
   # env -i drops everything: the session's own config dir has to be named here (phase 5d X1)
   [ -z "$CFG" ] || printf 'CLAUDE_CONFIG_DIR=%q ' "$CFG"
   printf 'claude'
-  printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
+  printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} ${TOOLS[@]+"${TOOLS[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
     --permission-mode "$MODE" "--allowedTools=$ALLOW" -- "$MSG"
   echo
 } >"$RUN"
