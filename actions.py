@@ -1698,6 +1698,9 @@ SETTINGS: dict[str, Setting] = {
                                           "automation"),
     "runner_timeout_fillup": _num(90, 90, 720, "Runner: minutes a fill-up start (D-212) may take before it is "
                                   "killed and fails (D-234)", "automation"),
+    "runner_timeout_sprint": _num(90, 90, 720, "Runner: minutes a sprint's message (its start, a resume after a "
+                                  "session reset, a keep-warm ping; D-403) may take before it is killed and fails "
+                                  "(D-234)", "automation"),
     "runner_timeout_compaction": _num(65, 65, 720, "Runner: minutes a compaction (save, /compact, the hand-off "
                                       "back, D-238) may take before it is killed and fails (D-234)", "automation"),
     # phase 3b S5: a run-now request; the lower bound is its slowest kind's inner timeouts + 5 min (a
@@ -6257,8 +6260,9 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     StateComponent("keepalive.deferred", "runner:keepalive"),        # one row per postponed window start
     StateComponent("keepalive.fillup", "runner:keepalive"),          # plan, test
     # the watcher passes under the resident runner (phase 3a S6): acts = the act run each pass's plan
-    # step planned ({key, at, run}, one row per job), memo = the log-once memory of the pass children
-    StateComponent("keepalive.watch", "runner:keepalive", ("acts", "memo")),
+    # step planned ({key, at, run}, one row per job), memo = the log-once memory of the pass children,
+    # sprint = what the sprint job remembers of the open sprint (one row per field, keepalive._sprint_note)
+    StateComponent("keepalive.watch", "runner:keepalive", ("acts", "memo", "sprint")),
     StateComponent("keepalive.usage_refresh", "runner:keepalive", ("window_start",)),
     StateComponent("dispatcher", "runner:dispatcher", ("sessions", "handled", "starts", "alerted", "rc_held")),
     StateComponent("sampler", "runner:sampler", ("offsets", "sessions")),

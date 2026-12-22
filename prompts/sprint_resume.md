@@ -1,0 +1,1 @@
+[keep-alive] Sprint resume (D-403): {reason}. Re-read {progress} and go on from its latest Status line, workers that stopped at the limit first; the sprint's stop rules still apply, and you still need no sleep timers of your own.

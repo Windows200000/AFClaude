@@ -3280,7 +3280,8 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
         return session_message(stall.get("prompt", "continue"), reason=f"{reason}; {budget}",
                                progress=PROGRESS_FILE if own else os.path.join(cwd, "PROGRESS.md"), repo=cwd or None,
                                insert=insert, hooked=rules_hooked(cwd), **(stall.get("fields") or {}))
-    pace = run_pace_text(sid, stall, datetime.now(UTC), usage_cache_checked())   # D-274/D-275
+    # D-274/D-275; a sprint's start or resume carries its own stop rules instead (D-403: the status line)
+    pace = "" if stall.get("sprint") else run_pace_text(sid, stall, datetime.now(UTC), usage_cache_checked())
     if project:              # D-301: the project's current name on every continue
         pace = load_prompt("run_project").format(project=project["name"]) + " " + pace
     held, held_ids = inbox_held(sid)     # D-244: held "now" inbox messages go along, to be answered
@@ -3311,6 +3312,8 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
     at_fire = _fire_usage()          # the run's start values (run_metrics.py, D-207)
     offset = file_size(path) if held_ids and path else 0   # the held messages' markers come after
     sent_at = datetime.now(UTC)
+    if stall.get("sending"):         # a sprint's attempt is on record before anything is typed (a restart in between)
+        stall["sending"]()
     rc, out, err = fire(sid, cwd, msg, plan, driver="auto", prompt=stall.get("prompt", "continue"))
     errors = []                      # failures after the continue went out: recorded, then raised;
                                      # (subject, detail[, session]): an inbox one pauses only sid's project (D-244)
@@ -3363,9 +3366,10 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
     else:
         result["result"] = "no-reply-within-timeout" if rc == 0 else "launcher-failed"
         log(f"VERIFY FAILED: {result['result']}")
-        errors.insert(0, (f"keep-alive continue of {sid[:8]} failed: {result['result']}",
-                          f"plan={plan} rc={rc} (no reply within {VERIFY_TIMEOUT} after the continue if rc=0) "
-                          f"stdout={out.strip()[:300]} stderr={err.strip()[:500]}" + adopted_hint(sid)))
+        if not stall.get("sprint"):  # the sprint job retries it a bounded number of times, then fails (sprint_send)
+            errors.insert(0, (f"keep-alive continue of {sid[:8]} failed: {result['result']}",
+                              f"plan={plan} rc={rc} (no reply within {VERIFY_TIMEOUT} after the continue if rc=0) "
+                              f"stdout={out.strip()[:300]} stderr={err.strip()[:500]}" + adopted_hint(sid)))
     st["handled"][key] = result
     save_state(st)
     progress_note(f"fired continue for {sid[:8]} via {plan}: {result.get('result')} ({reason})")
@@ -5150,6 +5154,318 @@ def _compact_now(sid, path, d, rec, head):
     return None
 
 
+# ---------------------------------------------------------------- the sprint job (docs/sprint_plan.md §3.2, §3.9; D-403)
+# While a sprint is open the runner, not the session, keeps its task-manager going: the watch tick plans the one next
+# act of the sprint's session (sprint.next_act: the start message, the resume after a session reset, or a keep-warm
+# ping after sprint_keepwarm_min of main-thread silence), the act sends it. On 22.12. the session's own timers all
+# died at a session limit and nothing woke it at the reset (4 h 48 lost), so nothing here needs the session to have
+# a turn: the reset is remembered in the runner state ('keepalive.watch', part "sprint": <id>:window, :full,
+# :started, :try, one row each), survives a restart, and stays due until a request shows the session goes on.
+# An act types only into an idle session (send_to_idle) and reads the usage live first (never blind). A failed
+# attempt, or one with no reply, is a counted one (sprint.TRIES, on record before the message is typed): then the
+# sprint fails: row -> failed, alert, the project paused (D-235/D-282). While paused nothing is sent; an open sprint
+# goes on once the pause is cleared. No open sprint: one DB read per tick, nothing else.
+SPRINT_BUSY_RECHECK = timedelta(minutes=1)    # a turn runs, a hand-off + /clear, another sender
+SPRINT_HELD_ALERT = timedelta(minutes=15)     # an act that can't be sent for this long (the owner holds the session, a
+                                              # turn hangs) is alerted once, and still waits
+SPRINT_TURN_HUNG = timedelta(minutes=15)      # a turn that wrote nothing for this long (a tool call ends after 10 min) is
+                                              # no keep-warm any more: its process may be gone, so the ping comes due
+
+
+def sprint_of(sid):
+    """The open sprint (store.open_sprint's row) of the project whose task-manager `sid` is, or None."""
+    import store
+    conn = store.connect()
+    try:
+        row = store.retrying(lambda: store.open_sprint(conn), conn)
+        if row is None:
+            return None
+        tm = next((t for t in store.task_managers(conn) if t["session"] == sid), None)
+        return row if tm is not None and int(tm["project_id"]) == int(row["project_id"]) else None
+    finally:
+        conn.close()
+
+
+def _sprint_note(sprint_id, **parts):
+    """Write the parts (window, full, started, try, wait) of the sprint's record that changed; None drops one. Rows of
+    their own, so the tick and a running act never overwrite each other's; an older sprint's go."""
+    doc = load_watch()
+    rec = doc.setdefault("sprint", {})
+    old = {k: v for k, v in rec.items() if k.startswith(f"{sprint_id}:")}
+    new = {**old, **{f"{sprint_id}:{n}": v for n, v in parts.items()}}
+    new = {k: v for k, v in new.items() if v is not None}
+    if new != rec:
+        for k in [k for k in rec if k not in new]:
+            rec.pop(k)
+        rec.update(new)
+        save_watch(doc)
+
+
+def _sprint_parts(sprint_id):
+    rec = load_watch().get("sprint") or {}
+    return {k.split(":", 1)[1]: v for k, v in rec.items() if k.startswith(f"{sprint_id}:")}
+
+
+def _sprint_seen(sid, now):
+    """What the plan needs of the session (sprint.Seen), from its transcript and the usage cache (no live reading)."""
+    import compact_timing
+    import sprint
+    cached = ((usage_cache_checked() or {}).get("session") or {}).get("resets_at")
+    path = transcript_path(sid)
+    if not path:
+        return sprint.Seen(cached_reset=cached)
+    reqs = compact_timing.scan_cached(path).requests
+    _, _, stall = stall_status(sid, now)
+    running = (not session_idle(path, now)
+               and now - datetime.fromtimestamp(file_mtime(path), UTC) < SPRINT_TURN_HUNG)
+    return sprint.Seen(reqs[-1].ts if reqs else None, running, cached,
+                       stall and stall["timestamp"],
+                       stall and sprint.notice_reset(stall["timestamp"], stall["reset"], stall["kind"] == "weekly",
+                                                     afclaude_config.SESSION_LENGTH))
+
+
+def sprint_next(row, sid, now):
+    """The sprint's next act (sprint.next_act), its record brought up to date first. -> sprint.Act or None."""
+    import sprint
+    p = _sprint_parts(row["id"])
+    full = p.get("full") or {}
+    seen = _sprint_seen(sid, now)
+    t = p.get("try") or {}
+    if (not p.get("started") and t.get("sent") and t.get("kind") == "start" and seen.last_request
+            and seen.last_request > parse_ts(t["at"]) and _keepalive_landed(sid, parse_ts(t["at"]))):
+        p["started"] = True                 # a restart cut the wait for its reply short: it was answered
+        _sprint_note(row["id"], started=True)
+    old = sprint.Record(parse_ts(p.get("window")), parse_ts(full.get("until")), parse_ts(full.get("at")),
+                        bool(p.get("started")))
+    rec = sprint.observe(old, seen, now)
+    if rec != old:
+        _sprint_note(row["id"], window=rec.window and rec.window.isoformat(),
+                     full=rec.full_until and {"until": rec.full_until.isoformat(), "at": rec.full_at.isoformat()})
+    return sprint.next_act(int(row["id"]), row["status"], parse_ts(row["started_at"]), rec, seen, now,
+                           keepwarm=timedelta(minutes=float(afclaude_config.setting("sprint_keepwarm_min"))),
+                           grace=RESET_GRACE)
+
+
+def plan_sprint_act(sid, now):
+    """The plan step of the sprint job: its next act stored (store_act), none without an open sprint of this session's
+    project or while automation is paused (the act is planned anew once that is cleared). -> its time or None."""
+    row = sprint_of(sid)
+    act = None
+    if row is not None and not automation_paused(f"sprint #{row['id']}", sid):
+        act = sprint_next(row, sid, now)
+    return store_act("sprint", sid, act and act.key, act and act.at, now, hold=True)
+
+
+def send_to_idle(sid, now, send):
+    """Type into a session only while nobody else does: the preflight, the session lock (a hand-off + /clear holds
+    it), the /clear guards, the pause, the owner's typing, no turn running; then send(plan) under the lock.
+    -> (None, send's result) or (why not now, when to look again). A preflight refusal other than the owner holding
+    the session raises, like any failed check (D-235)."""
+    ok, problems, plan = preflight(sid)
+    if not ok:
+        if owner_holds(problems):
+            return f"the owner holds the session ({problems[0]})", now + OWNER_BUSY_RECHECK
+        raise RuntimeError("preflight refused: " + "; ".join(problems))
+    lock = session_lock(sid)
+    if lock is None:
+        return "its lock is held (a hand-off + /clear or a start)", now + SPRINT_BUSY_RECHECK
+    try:
+        late = note_late_clear(sid, now)
+        if late:
+            raise RuntimeError(f"{sid[:8]}'s timed-out /clear landed late: " + "; ".join(d for _, d in late))
+        cur = current_session(sid)
+        if cur != sid:                      # the registry names the new id at the next tick
+            return f"it was cleared into {cur[:8]}", now + SPRINT_BUSY_RECHECK
+        if automation_paused(f"the message to {sid[:8]}", sid):
+            return "automation is paused", now + SPRINT_BUSY_RECHECK
+        busy = compaction_busy_reason(transcript_path(sid), now, subagents=False)
+        if busy:
+            return busy, now + SPRINT_BUSY_RECHECK
+        if plan == "send-keys":
+            why = owner_typing(sid, now)
+            if why:
+                return why, now + OWNER_BUSY_RECHECK
+        return None, send(plan)
+    finally:
+        release_lock(lock)
+
+
+def _keepalive_landed(sid, since):
+    """A keep-alive message typed at `since` or later is in the session's transcript."""
+    path = transcript_path(sid)
+    return bool(path) and any(
+        e.get("type") == "user" and not e.get("isSidechain") and (parse_ts(e.get("timestamp")) or since) > since
+        and message_text(e).lstrip().startswith("[keep-alive]") for e in iter_entries(path))
+
+
+def _sprint_usage(row, act, now, last):
+    """The live usage reading an act needs (D-235: never blind). -> (sprint.Reading, None) to go on, (None, when to
+    look again) at a full meter. A failed reading raises; `last`: the act's last attempt, whose failed reading is
+    reported by fresh_usage itself (alert, automation paused).
+    Full until a reset ahead: that is the act's new time (the plan's :full). Full although the reset has passed (it
+    slipped): looked at again every minute for sprint_resume_wait_min, then an error (D-234)."""
+    import sprint
+    u = fresh_usage(now, force=True, display=not last)
+    if u is None:
+        raise RuntimeError("the usage could not be read")
+    r = sprint.reading_from_usage(u, now)
+    if r.session_pct is None or r.week_pct is None:
+        raise RuntimeError(f"the usage reading lacks a meter (session {r.session_pct}, week {r.week_pct})")
+    until = r.week_reset if r.week_pct >= 100 else r.session_reset if r.session_pct >= 100 else None
+    if r.week_pct < 100 and r.session_pct < 100:
+        _sprint_note(row["id"], slip=None, full=None)
+        return r, None
+    if until is not None and _round_reset(until) > now:
+        until = _round_reset(until)
+        _sprint_note(row["id"], slip=None, full={"until": until.isoformat(), "at": now.isoformat()})
+        log(f"sprint #{row['id']}: {act.kind} not sent, the usage is at its limit; again at {berlin(until + RESET_GRACE)}")
+        return None, until + RESET_GRACE
+    slip = _sprint_parts(row["id"]).get("slip") or {}
+    since = parse_ts(slip.get("at")) if slip.get("key") == act.key else None
+    if since is None:
+        since = now
+        _sprint_note(row["id"], slip={"key": act.key, "at": now.isoformat()})
+    wait = timedelta(minutes=float(afclaude_config.setting("sprint_resume_wait_min")))
+    if now - since >= wait:
+        raise SprintOver(f"the usage still shows 100% {wait.total_seconds() / 60:.0f} min after the reset")
+    log(f"sprint #{row['id']}: the reset has passed, the usage still shows 100%; looking again in a minute")
+    return None, now + SPRINT_BUSY_RECHECK
+
+
+class SprintOver(RuntimeError):
+    """A failure of the sprint job that is not retried any more."""
+
+
+def _sprint_line(row, r, now):
+    """sprint.status_line for the row on the reading `r` (§3.3): what every message of the job carries."""
+    import sprint
+    stop = row["stop_pct"] if row["stop_pct"] is not None else afclaude_config.setting("sprint_session_stop_pct")
+    return sprint.status_line(now=now, session_pct=r.session_pct,
+                              session_reset=r.session_reset if r.session_reset and r.session_reset > now else None,
+                              week_pct=r.week_pct, target_pct=afclaude_config.last_stretch_target(), stop_pct=float(stop),
+                              final_pct=float(afclaude_config.setting("sprint_final_hour_pct")), mode=row["mode"],
+                              sprint_id=row["id"])
+
+
+def sprint_send(row, sid, act, r, now, plan, args, sending):
+    """Send the act's message (under the lock): the start and the resume as an ordinary start (_fire_start: the held
+    inbox messages, the notes, its `handled` record under the act's key), the ping as a line of its own. sending()
+    is called right before it is typed. -> "" once the session replied, else what went wrong."""
+    line = _sprint_line(row, r, now)
+    if act.kind != "ping":
+        stall = {"run_now": True, "sprint": row["id"], "sending": sending, "budget": line,
+                 "prompt": "run_sprint" if act.kind == "start" else "sprint_resume"}
+        st = load_state()
+        why = "it starts now" if act.kind == "start" else f"the session window was reset at {berlin(act.at - RESET_GRACE)}"
+        _fire_start(sid, stall, why, st, args, act.key, None, plan)
+        res = (st["handled"].get(act.key) or {})
+        if res.get("result") == "continued-in-place":
+            return ""
+        return f"{res.get('result')} rc={res.get('rc')} stderr={str(res.get('stderr') or '').strip()[:300]}"
+    path = transcript_path(sid)
+    cwd = launch_cwd(None, sid, path)
+    msg = session_message("sprint_ping", repo=cwd or None, hooked=rules_hooked(cwd), line=line)
+    if plan == "send-keys" and len(msg.encode()) > TMUX_LINE_MAX:
+        raise ValueError(f"the ping is {len(msg.encode())} bytes, over the {TMUX_LINE_MAX} tmux can type in one line")
+    sent_at = datetime.now(UTC)
+    sending()
+    rc, out, err = fire(sid, cwd, msg, plan, driver="auto", prompt="sprint_ping")
+    log(f"SPRINT PING {act.key} plan={plan} rc={rc} stderr={err.strip()[:300]!r}")
+    if rc != 0:
+        return f"launcher-failed rc={rc} stderr={err.strip()[:300]}"
+    return "" if verify_reply(path or transcript_path(sid), sent_at) else "no-reply-within-timeout"
+
+
+def fail_sprint(row, sid, subject, detail):
+    """The sprint job gives up, loudly (D-235/D-282): the row -> failed, an alert, the project paused; the alert and
+    the pause also when the row can't be written."""
+    import actions
+    import store
+    try:
+        conn = store.connect()
+        try:
+            actions.perform(conn, "sprint.end", {"sprint_id": row["id"], "reason": f"{subject}: {detail}"[:1900],
+                                                 "failed": True}, actor="runner:keepalive", via="runner")
+        finally:
+            conn.close()
+    except Exception as e:   # noqa: BLE001 - named in the alert
+        detail += f"; the sprint row could not be ended either ({type(e).__name__}: {str(e)[:200]})"
+    fail_stop(f"sprint #{row['id']} of {sid[:8]} failed: {subject}", detail, session=sid)
+
+
+def _sprint_waits(row, sid, act, why, now):
+    """An act that is due but can't be sent (why): one alert after SPRINT_HELD_ALERT, no failure: the owner may hold
+    the session on purpose."""
+    w = _sprint_parts(row["id"]).get("wait") or {}
+    if w.get("key") != act.key:
+        _sprint_note(row["id"], wait={"key": act.key, "at": now.isoformat(), "told": False})
+    elif not w.get("told") and now - parse_ts(w["at"]) >= SPRINT_HELD_ALERT:
+        _sprint_note(row["id"], wait=dict(w, told=True))
+        what = {"start": "started", "resume": "resumed after its session reset", "ping": "kept warm"}[act.kind]
+        alert(f"sprint #{row['id']}: {sid[:8]} not {what} yet",
+              f"due since {berlin(act.at)}, but {why}; it is sent as soon as that ends")
+
+
+def _act_sprint(sid, now, args, key):
+    """The sprint job's act: re-planned first, then sent (the section comment)."""
+    import sprint
+    row = sprint_of(sid)
+    if row is None:
+        return None, f"sprint {key}: no open sprint any more"
+    if automation_paused(f"sprint #{row['id']}", sid):
+        return None, f"sprint {key}: paused"
+    act = sprint_next(row, sid, now)
+    if act is None or act.key != key:
+        return None, f"sprint {key}: not due any more"
+    if act.at > now:
+        return act.at, f"sprint {key}: not before {berlin(act.at)}"
+    p = _sprint_parts(row["id"]).get("try")
+    tried = p and sprint.Try(p["key"], int(p["n"]), parse_ts(p["at"]), bool(p["sent"]))
+    n, not_before = sprint.next_try(tried or None, key, bool(tried) and _keepalive_landed(sid, tried.at), VERIFY_TIMEOUT)
+    if not_before is not None and not_before > now:
+        return not_before, f"sprint {key}: attempt {n} waits for its reply until {berlin(not_before)}"
+
+    def attempt(at, sent):
+        _sprint_note(row["id"], **{"try": {"key": key, "kind": act.kind, "n": n + 1, "at": at.isoformat(),
+                                         "sent": sent}})
+
+    def send(plan):
+        if n >= sprint.TRIES:               # cut off after its last message: no reply came since
+            raise SprintOver("no reply")
+        r, again = _sprint_usage(row, act, now, last=n + 1 >= sprint.TRIES)
+        if r is None:
+            return again
+        return sprint_send(row, sid, act, r, now, plan, args, lambda: attempt(_now(), True))
+    try:
+        why, res = send_to_idle(sid, now, send)
+        if why is not None:
+            _sprint_waits(row, sid, act, why, now)
+            return res, f"sprint {key}: waits, {why}; again at {berlin(res)}"
+        if isinstance(res, datetime):
+            return res, f"sprint {key}: at a limit, again at {berlin(res)}"
+        error = res
+    except SprintOver as e:
+        fail_sprint(row, sid, f"{act.kind} given up", f"{e} ({n} attempts, {key})")
+        return None, f"sprint {key}: failed ({e})"
+    except Exception as e:   # noqa: BLE001 - a failed attempt: counted, logged, retried at most TRIES times
+        error = f"{type(e).__name__}: {str(e)[:500]}"
+        p = _sprint_parts(row["id"]).get("try") or {}
+        if p.get("key") != key or p.get("n") != n + 1:      # nothing went out
+            attempt(now, False)
+    if not error:
+        _sprint_note(row["id"], **{"try": None, "wait": None}, **({"started": True} if act.kind == "start" else {}))
+        return None, f"sprint {key}: sent and answered"
+    later = _now()
+    again = sprint_next(row, sid, later) if sprint_of(sid) else None
+    if again is None or again.key != key:                   # it stopped on a limit notice, or it did go on
+        return None, f"sprint {key}: {error}, but the plan moved on ({again.key if again else 'none'})"
+    log(f"ERROR: sprint {key}: attempt {n + 1} of {sprint.TRIES} failed: {error}")
+    if n + 1 >= sprint.TRIES:
+        fail_sprint(row, sid, f"{act.kind} given up after {n + 1} attempts", f"{error} ({key})")
+        return None, f"sprint {key}: failed ({error})"
+    return later + sprint.RETRY_AFTER, f"sprint {key}: attempt {n + 1} failed ({error}), again in a minute"
+
+
 # ---------------------------------------------------------------- the passes as runner jobs (phase 3a S6)
 # docs/phase3a_plan.md §5 S6. The watcher (run(), the legacy mode until S9 removed both) called each pass's
 # plan and act step in its loop (watch_pass, last_mile_pass, deferred_window_start_pass, fillup_pass, watch_run_usage,
@@ -5167,12 +5483,12 @@ def _compact_now(sid, path, d, rec, head):
 # restart is never rerun (D-257: its run key is settled). The watcher's in-memory timing is stored
 # instead: a HOLD's recheck, the owner-busy retry and a planned start are the act's `at`; the next
 # last-stretch slot start and the fill-up's usage refresh ahead of its start are the watch tick's
-# next_due. Its log-once memory (MEMO) is kept in the same state between the runs. Since S9 the watcher's
+# next_due. Sprint mode S2: the `sprint` act (the section above), planned by the watch tick too. Its log-once memory (MEMO) is kept in the same state between the runs. Since S9 the watcher's
 # STOP and PAUSED files hold nothing: automation_paused (D-235) is the one switch (the jobs' paused
 # policy, runner.JOBS, and the passes' own pause checks).
 
 WATCH_FILE = None        # the runner state 'keepalive.watch' lives in the DB only (never a file)
-ACT_JOBS = ("last_stretch", "deferred_start", "fillup", "compaction")
+ACT_JOBS = ("last_stretch", "deferred_start", "fillup", "compaction")      # those with a pre-S3 key (not "sprint")
 RUN_KEY_RE = re.compile(r"[^A-Za-z0-9_.:+-]")
 RUN_KEY_MAX = 128
 SESSION_RE = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -5185,7 +5501,7 @@ MEMO = ("_LINES", "_PAUSE_LOGGED", "_FILLUP_BUSY")
 
 
 def load_watch():
-    return runner_state.load("keepalive.watch", WATCH_FILE, {"acts": {}, "memo": {}})
+    return runner_state.load("keepalive.watch", WATCH_FILE, {"acts": {}, "memo": {}, "sprint": {}})
 
 
 def save_watch(d):
@@ -5362,7 +5678,7 @@ def _fillup_plan_any(sid, now):
 
 def watch_tick(sid, now, args):
     """The runner's `watch` job: the detection (watch_pass) and the plan steps of the last stretch,
-    the postponed / planned start and the fill-up (their acts stored, store_act). Each part's
+    the postponed / planned start, the fill-up and an open sprint (their acts stored, store_act). Each part's
     failure is reported as the watcher reports it (fail_stop) and the others still run. -> the
     result, next_due: the next last-stretch slot start, the fill-up's prefetch or recheck time."""
     st = load_state()
@@ -5394,6 +5710,10 @@ def watch_tick(sid, now, args):
             nxt.append(due + WAKE_SLACK)                  # decide again then (a hold, a wait)
     except Exception as e:   # noqa: BLE001
         fail_stop("fill-up pass failed", f"{type(e).__name__}: {e}")
+    try:
+        plan_sprint_act(sid, now)
+    except Exception as e:   # noqa: BLE001 - only with a sprint open or a DB that can't be read
+        fail_stop(f"sprint plan failed: {type(e).__name__}", str(e)[:500], session=sid)
     later = [t for t in nxt if t > now]
     return {"status": "ok", "note": "", "next_due": min(later).astimezone(UTC).isoformat() if later else None}
 
@@ -5585,7 +5905,7 @@ def _act_compaction(sid, now, args, key):
 
 
 ACTS = {"last_stretch": _act_last_stretch, "deferred_start": _act_deferred_start, "fillup": _act_fillup,
-        "compaction": _act_compaction}
+        "compaction": _act_compaction, "sprint": _act_sprint}
 
 
 def run_act(job, run, sid, now, args):

@@ -14,6 +14,9 @@ share one reading of the rules and test them on synthetic readings:
                                                    both modes (D-404): continue | end | week_full (extra-reset:
                                                    the week is full, wait for the owner's extra reset) |
                                                    extra_reset_seen (back to open for phase 2)
+    observe(rec, seen, ...) / next_act(...)        the sprint job's plan (§3.2): what is remembered of the session
+                                                   window, and the next act: start | resume | ping and when
+    next_try(...)                                  the bounded retry of an act that failed or got no reply (§3.9)
 
 Nothing here reads a clock, the database or the usage meters: the caller passes the readings (`Reading`, from
 `fresh_usage`'s shape via `reading_from_usage`) and the row. A reading with no weekly % is an error, never a
@@ -38,6 +41,16 @@ MODES = ("week_full", "extra_reset")
 OPEN_STATES = ("open", "waiting_extra_reset")
 
 Action = Literal["continue", "end", "week_full", "extra_reset_seen"]
+ActKind = Literal["start", "resume", "ping"]
+
+# the sprint job (§3.2, §3.9)
+WARM_FOR = timedelta(minutes=55)        # a resume this soon after the last request is the keep-warm itself (the cache
+                                        # lives 60 min): no ping right before it
+TRIES = 3                               # sends of one act (a start, a resume, a ping) without a reply or that failed,
+                                        # then the sprint fails with an alert (never silently)
+RETRY_AFTER = timedelta(minutes=1)      # ... this far apart (after a send: its reply was waited for already)
+LANDED_AFTER = timedelta(minutes=2)     # a message typed right before a restart is in the transcript by then, or never
+NOTICE_SLACK = timedelta(minutes=15)    # a notice written this long before its window's start still names that window
 
 
 @dataclass(frozen=True)
@@ -183,3 +196,120 @@ def end_decision(row: Mapping[str, Any], cur: Reading, prev: Optional[Reading], 
         return Decision("week_full", "waiting_extra_reset",
                         f"the week is at {_num(cur.week_pct)}%: waiting for the owner's extra reset")
     return Decision("continue", "open")
+
+
+# ---------------------------------------------------------------- the sprint job's plan (§3.2)
+
+@dataclass(frozen=True)
+class Seen:
+    """What a tick sees of the sprint's session: `last_request` = the main thread's last model request (a worker's
+    requests don't count: its cache is its own); `running`: a turn runs now; `cached_reset`: the session reset in the
+    usage cache; `notice_at` / `notice_reset`: the limit notice the session stopped on, if it did."""
+    last_request: Optional[datetime] = None
+    running: bool = False
+    cached_reset: Optional[datetime] = None
+    notice_at: Optional[datetime] = None
+    notice_reset: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class Act:
+    """The next act: `key` names it across ticks and restarts (one per session reset, one per silence)."""
+    kind: ActKind
+    key: str
+    at: datetime
+
+
+@dataclass(frozen=True)
+class Record:
+    """What the job remembers of a sprint (keepalive keeps it in the runner state, so a restart loses nothing):
+    `window`: the session reset it waits for (kept after it has passed, until a request shows the session goes on);
+    `full_until` / `full_at`: the meters are used up until then, known since; `started`: the start message was
+    answered."""
+    window: Optional[datetime] = None
+    full_until: Optional[datetime] = None
+    full_at: Optional[datetime] = None
+    started: bool = False
+
+
+def _minute(t: datetime) -> datetime:
+    """keepalive._round_reset: reset times jitter by milliseconds between readings."""
+    return (t.astimezone(UTC) + timedelta(seconds=30)).replace(second=0, microsecond=0)
+
+
+def notice_reset(at: datetime, reset: datetime, weekly: bool, session_length: timedelta) -> datetime:
+    """The reset a limit notice means: its text has only a clock time, read as the next one after the notice. A
+    session notice written just after that time (the reset slipped a little) would read as tomorrow's: a session
+    reset is never further ahead than one session length."""
+    if not weekly and reset - at > session_length + NOTICE_SLACK:
+        return reset - timedelta(days=1)
+    return reset
+
+
+def observe(rec: Record, seen: Seen, now: datetime) -> Record:
+    """The record after this look. A window that has passed is replaced only once the session went on after it (a
+    request): a reset nobody answered yet stays due, whatever the cache says by then (the runner was down, another
+    session opened the next window)."""
+    window, until, at = rec.window, rec.full_until, rec.full_at
+    last = seen.last_request
+    if seen.notice_at is not None and seen.notice_reset is not None:
+        until, at = _minute(seen.notice_reset), seen.notice_at
+    elif until is not None and at is not None and last is not None and last > at:
+        until = at = None                       # it works again: an extra reset, or a request after the reset
+    settled = window is None or window > now or (last is not None and last >= window)
+    if until is not None and (until > now or window is None):
+        window = until
+    elif settled and seen.cached_reset is not None and seen.cached_reset > now:
+        window = _minute(seen.cached_reset)
+    return Record(window, until, at, rec.started)
+
+
+def next_act(sprint_id: int, status: str, started_at: datetime, rec: Record, seen: Seen, now: datetime, *,
+             keepwarm: timedelta, grace: timedelta) -> Optional[Act]:
+    """The one next act of an open sprint, or None (waiting for the extra reset: S3's; a running turn keeps the
+    cache warm itself). `rec` is observe()'s. In this order:
+      at a limit      nothing until its reset + `grace`, then the resume (or the start, when it is still due)
+      not started     the start message, now
+      a session reset with no request after it: the resume at reset + `grace`, also when the session stopped
+                      before the limit (D-402: idling at the sprint stop); a request after the reset cancels it
+      else            the ping at the last request + `keepwarm`, unless the resume comes within WARM_FOR of it"""
+    if status != "open":
+        return None
+    key = f"sprint:{sprint_id}"
+    full = rec.full_until if rec.full_until is not None and rec.full_until + grace > now else None
+    if not rec.started:
+        if full is not None:
+            return Act("start", f"{key}:s:{_stamp(full)}", full + grace)
+        return None if seen.running else Act("start", key, now)
+    last = seen.last_request or started_at
+    window = rec.window if rec.window is not None and rec.window > last else None
+    resume = None if window is None else Act("resume", f"{key}:r:{_stamp(window)}", window + grace)
+    if resume is not None and (full is not None or resume.at - grace <= now or resume.at - last <= WARM_FOR):
+        return resume
+    ping = Act("ping", f"{key}:p:{_stamp(last)}", last + keepwarm)
+    if resume is not None and resume.at <= ping.at:
+        return resume
+    return None if seen.running else ping
+
+
+def _stamp(t: datetime) -> str:
+    return t.astimezone(UTC).strftime("%Y%m%dT%H%M%S")
+
+
+@dataclass(frozen=True)
+class Try:
+    """The attempts at one act so far: its key, how many, when the last one was, and whether its message went out."""
+    key: str
+    n: int
+    at: datetime
+    sent: bool = False
+
+
+def next_try(tried: Optional[Try], key: str, landed: bool, reply_wait: timedelta) -> tuple[int, Optional[datetime]]:
+    """-> (the attempts at `key` so far, the earliest time of the next one or None = now). A message that landed
+    gets the full reply wait before it is typed once more (a restart cut the wait short); one that is not in the
+    transcript LANDED_AFTER; a failure before anything went out RETRY_AFTER."""
+    if tried is None or tried.key != key:
+        return 0, None
+    wait = RETRY_AFTER if not tried.sent else reply_wait if landed else LANDED_AFTER
+    return tried.n, tried.at + wait
