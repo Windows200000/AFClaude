@@ -248,7 +248,7 @@ class Handlers(Base):
     def test_start_records_the_row_and_stop_ends_it(self):
         row, note = self.decide("sprint_start", mode="extra-reset", stop_pct=90)
         self.assertEqual(row["status"], "started")
-        self.assertIn("sprint #1 opened (extra_reset)", json.loads(row["result"])["reason"])
+        self.assertIn("sprint opened, until the week is full, then once more after your extra reset", json.loads(row["result"])["reason"])
         s = store.open_sprint(self.conn)
         self.assertEqual((s["project_id"], s["mode"], s["stop_pct"], s["session_id"], s["started_by"]),
                          (1, "extra_reset", 90.0, SID_A, "runner:request"))
@@ -315,11 +315,11 @@ class Cli(Base):
         self.assertEqual(woke, [1])
         self.assertTrue(out.startswith("usage now: session 40 %"))
         self.assertIn("extra-reset", out.splitlines()[0])
-        self.assertIn("sprint_start 1", out)
+        self.assertIn("sprint_start alpha", out)
         req = store.list_requests(self.conn, "open")[0]
         self.assertEqual(json.loads(req["params"]), {"mode": "extra-reset", "stop_pct": 90.0})
         code, out, _ = self.run_cli("stop", "--project", "alpha", "--reason", "done")
-        self.assertIn("sprint_stop 1", out)
+        self.assertIn("sprint_stop alpha", out)
         self.assertEqual(json.loads(store.latest_request(self.conn, "sprint_stop", "1")["params"]), {"reason": "done"})
 
     def test_a_bad_mode_is_refused_by_the_parser(self):

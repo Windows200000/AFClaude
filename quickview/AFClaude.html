@@ -1113,13 +1113,14 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("msg-form").requestSubmit(); }
   });
 
+  var REQUEST_WORDS = {sprint_start: "start a sprint", sprint_stop: "stop the sprint"};
   function renderRequests(s) {   // phase 3b S5: open, started, refused and failed run-now requests
     var r = s.requests || {};
     if (r.error) { $("requests").innerHTML = '<p class="bad">' + esc(r.error) + "</p>"; return; }
     $("requests").innerHTML = (r.requests || []).map(function (q) {
       var st = q.status === "failed" ? "bad" : (q.status === "open" ? "" : "mut");
       return '<div class="sess">#' + esc(q.id) + ' <span class="' + st + '">' + esc(q.status) + "</span> " +
-        esc(q.kind) + (q.target ? " " + esc(q.target) : "") + ' <span class="mut">' + esc(q.at_berlin || "") +
+        esc(REQUEST_WORDS[q.kind] || q.kind) + (q.target ? " " + esc(q.target) : "") + ' <span class="mut">' + esc(q.at_berlin || "") +
         " by " + esc(q.by) + "</span>" + (q.tmux ? " <code>" + esc(q.tmux) + "</code>" : "") +
         (q.reason ? ' <span class="mut">' + esc(q.reason) + "</span>" : "") + "</div>";
     }).join("") || '<p class="mut">No run-now requests (tasks.py run-now work PROJECT | continue SESSION | review).</p>';

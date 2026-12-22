@@ -282,7 +282,7 @@ class ContinueAndReview(Base):
         self.assertEqual((res["tmux"], res["session_id"], res["reason"]),
                          (None, STALLED, "message delivered to rc thread work-a1"))
         self.assertIn("delivered (work-a1)", note)
-        self.assertIn("rc thread work-a1", tasks.request_line(dict(row)))     # what `tasks.py run-now` shows
+        self.assertIn("rc thread work-a1", tasks.request_line(store.connect(), dict(row)))     # what `tasks.py run-now` shows
         r2 = store.add_request(self.conn, "cli", "review_now", None)
         self.conn.commit()
         for kw in ({}, {"tmux": "afc-00000000", "note": "x"}):                 # exactly one of tmux, note

@@ -1068,6 +1068,27 @@ class SprintTile(unittest.TestCase):
             conn.close()
         self.assertEqual(qv.sprint_view(self.NOW)["next"], "paused")
 
+    def test_request_list(self):
+        """A sprint request: its project's name (not the id) and the recorded outcome's note, on the page and in
+        `tasks.py run-now list`."""
+        import tasks
+        conn = self.conn
+        pid = store.get_project(conn, "Sprinter")["id"]
+        with mock.patch.object(actions, "SPRINT_READY", True):
+            r = actions.perform(conn, "request.add", {"kind": "sprint_start", "target": "Sprinter"},
+                                actor="owner", via="cli")
+        actions.perform(conn, "request.start", {"request_id": r["id"], "note": "sprint opened, until the week is full",
+                                                "session_id": self.SID}, actor="runner:request", via="runner")
+        q = next(q for q in qv.requests_block()["requests"] if q["id"] == r["id"])
+        self.assertEqual((q["kind"], q["target"], q["reason"]),
+                         ("sprint_start", "Sprinter", "sprint opened, until the week is full"))
+        line = tasks.request_line(conn, next(x for x in store.list_requests(conn, None) if x["id"] == r["id"]))
+        self.assertEqual(line.split()[2:4], ["sprint_start", "Sprinter"])
+        self.assertIn("sprint opened, until the week is full", line)
+        self.assertNotIn(f" {pid} ", line)
+        with open(PAGE_FILE) as fh:
+            self.assertIn('sprint_start: "start a sprint"', fh.read())
+
     def test_tile(self):
         i = self.sprint()["id"]
         self.plan(f"sprint:{i}:p:1", "2026-10-05T12:42:00+00:00")

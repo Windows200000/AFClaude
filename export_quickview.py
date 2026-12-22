@@ -470,6 +470,7 @@ def requests_block():
     target (a project's name), who asked, when, and the outcome (tmux name or reason). A display
     path: an error is shown, never raised."""
     try:
+        import actions
         conn = store.connect()
         try:
             rows = store.list_requests(conn, None, limit=REQUESTS_SHOWN)
@@ -484,7 +485,7 @@ def requests_block():
                 continue
             res = json.loads(r["result"]) if r.get("result") else {}
             target = r["target"]
-            if r["kind"] in ("work_on_now", "proposal_review") and target is not None:
+            if r["kind"] in ("work_on_now", "proposal_review", *actions.SPRINT_REQUESTS) and target is not None:
                 target = names.get(str(target), f"project #{target}")
             out.append({"id": r["id"], "kind": r["kind"], "target": target, "status": r["status"], "by": r["actor"],
                         "at_berlin": bstr(at), "handled_berlin": bstr(store.parse_iso(r["handled_at"]))

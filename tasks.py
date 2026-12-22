@@ -1401,10 +1401,15 @@ def run_now_usage() -> str:
         return f"usage now: NOT READ ({type(e).__name__}: {str(e)[:200]})"
 
 
-def request_line(r):
+def request_line(conn, r):
+    """One request as `run-now list` shows it: a project target by its name; the outcome is the tmux name, or the reason
+    (also a "recorded" outcome's note, request.start)."""
     res = json.loads(r["result"]) if r.get("result") else {}
     what = res.get("tmux") or res.get("reason") or ""
-    tgt = f" {r['target']}" if r["target"] else ""
+    tgt = r["target"]
+    if tgt and r["kind"] in ("work_on_now", "proposal_review", *actions.SPRINT_REQUESTS):
+        tgt = next((p["name"] for p in store.list_projects(conn) if str(p["id"]) == str(tgt)), f"project #{tgt}")
+    tgt = f" {tgt}" if tgt else ""
     return f"#{r['id']}  {r['status']}  {r['kind']}{tgt}  {berlin(r['ts'])}  by {r['actor']}" + (f"  {what}" if what else "")
 
 
@@ -1416,7 +1421,7 @@ def run_now(conn, args):
         if args.json:
             return dump(rows)
         for r in rows:
-            print(request_line(r))
+            print(request_line(conn, r))
         if not rows:
             print("(no open run-now requests)" if not args.all else "(no run-now requests)")
         return 0
@@ -1433,7 +1438,7 @@ def run_now(conn, args):
     runner.wake()
     if args.json:
         return dump(r)
-    print(request_line(r) + ("  (queued; the runner starts it now)" if r["status"] == "open" else ""))
+    print(request_line(conn, r) + ("  (queued; the runner starts it now)" if r["status"] == "open" else ""))
     return 0
 
 
@@ -1490,7 +1495,7 @@ def run_sprint(conn, args):
     runner.wake()
     if args.json:
         return dump(r)
-    print(request_line(r) + ("  (queued; the runner records it now)" if r["status"] == "open" else ""))
+    print(request_line(conn, r) + ("  (queued; the runner records it now)" if r["status"] == "open" else ""))
     return 0
 
 
