@@ -85,7 +85,7 @@ Measured on 22.12. (local times):
 
 | at or above 150k | gaps between turns until the automatic compaction | what our clear would have done |
 |---|---|---|
-| 13:50, at 151k | first gap 298 s at 151k, then 135 s | in time |
+| 13:50, at 151k | first gap 298 s at 151k, then 135 s | fast enough, but **held** at 13:50: the owner wrote at 13:48, 13:55 and 13:57 (10 min of quiet, D-307) |
 | 15:05, at 152k | 153, 105, 199 and ~275 s | **held**: last reset 14:33, under the 60-min gap |
 | 16:57, at 152k | 159 s, then the session limit | probably held by the session reserve near 100% |
 | 17:31, at 154k | ~217 s, already at 165k | tight: the save turn adds ~7k |
@@ -94,6 +94,8 @@ Measured on 22.12. (local times):
 - The once-a-minute check plus 30 s of quiet needs a gap of about 90 s. There was one after the first turn above 150k every time. The timing is enough.
 - `MID_RUN_GAP` (60 min then) was not. From a fresh context to 150k took 32, 99 and 43 min.
 - One turn added up to 20k, and the hand-off turn takes ~85 s and ~7k. The save should start below ~158k.
+
+Step 1 run over that day's transcript (offline): the afternoon run is noted at 14:02, as a run since 13:57 (the owner's last message). Our clear could come from about 14:07 on, 26 min before the automatic one.
 
 So the gap is now 20 min and counts only from our own clears (D-418). The rule "the context was below the threshold since the last reset" already prevents a loop, and at 150k the alternative is a worse automatic compaction a few minutes later.
 
