@@ -71,7 +71,9 @@ def dir_bytes(path: str) -> int:
 
 # ------------------------------------------------------------------ the live system, read only (outer)
 
-LIVE_ON_ITS_OWN = ("login_file", "checkout", "containers")      # the live system changes these itself (a token refresh, a merge): reported, no failure
+# the live system changes these itself (a token refresh, a merge, a session started in a new folder): reported, no failure. A rehearsal's own
+# folder among the Claude projects is claude_json_stage, which is not on this list
+LIVE_ON_ITS_OWN = ("login_file", "checkout", "containers", "claude_json_projects")
 CLAUDE_JSON_KEYS = ("mcpServers", "oauthAccount", "hasCompletedOnboarding", "theme")
 
 
@@ -97,6 +99,7 @@ def live_state(checkout: str) -> dict[str, Any]:
         "claude_settings": {n: sha(os.path.join(home, ".claude", n)) for n in ("settings.json", "settings.local.json", "CLAUDE.md")},
         "claude_json": {k: hashlib.sha256(json.dumps(cj.get(k), sort_keys=True).encode()).hexdigest() for k in CLAUDE_JSON_KEYS},
         "claude_json_projects": hashlib.sha256(json.dumps(sorted(cj.get("projects") or {})).encode()).hexdigest(),
+        "claude_json_stage": sorted(p for p in cj.get("projects") or {} if p == STAGE or p.startswith(STAGE + "/")),
         "login_file": sha(os.path.join(home, ".claude", ".credentials.json")),
         "ssh": {n: sha(os.path.join(home, ".ssh", n)) for n in ("authorized_keys", "known_hosts", "config")},
         "host_json": sha(os.path.join(share, "host.json")), "kit": {os.path.relpath(p, share): sha(p) for p in kit},
