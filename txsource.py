@@ -48,6 +48,7 @@ import base64
 import fcntl
 import json
 import os
+import re
 import stat
 import time
 from typing import Any, Callable, Optional
@@ -66,7 +67,8 @@ GONE = "host_exec: denied (transcript-read: No such file or directory)"   # the 
 GONE_META = "host_exec: denied (subagent-meta: No such file or directory)"
 GONE_DIR = ("host_exec: denied (doc-files: not a directory)",   # ... for a directory that is not there for AFClaude
             "host_exec: denied (doc-files: directory outside the allowed roots (or in the data directory))")
-DOC_DENIED = "host_exec: denied (doc-files: PROGRESS.md"       # ... for that file only: its directory is there
+# ... for the file only, its directory is there: PROGRESS.md itself denied, or its escaped JSON over the output cap
+DOC_DENIED = re.compile(r"host_exec: denied \((doc-files: PROGRESS\.md[: ].*|output over \d+ bytes)\)")
 
 _listing: tuple[float, dict[str, tuple[int, float]]] | None = None
 _rel_cfg: dict[str, str] = {}                        # transcript path -> the kit's config id it was listed in
@@ -550,13 +552,13 @@ def sessions_dir() -> str:
 def dir_exists(directory: str) -> bool:
     """Whether the host directory is there for AFClaude, asked with `doc-files read <dir> PROGRESS.md` (read-only). False only
     by the kit's own answer (GONE_DIR: no directory, or outside the allowed roots); a denial of the file itself (too big,
-    not UTF-8, a symlink, unreadable) means the directory exists. Anything else raises like every bridge read."""
+    not UTF-8, a symlink, unreadable, over the output cap) means the directory exists. Anything else raises like every bridge read."""
     run: Callable[..., Any] = getattr(host, "run_on_host")
     r = run(["doc-files", "read", directory, "PROGRESS.md"], timeout=CALL_TIMEOUT)
     lines = (r.stderr or "").splitlines()
     if r.returncode == 126 and any(ln in GONE_DIR for ln in lines):
         return False
-    if r.returncode == 0 or (r.returncode == 126 and any(ln.startswith(DOC_DENIED) for ln in lines)):
+    if r.returncode == 0 or (r.returncode == 126 and any(DOC_DENIED.fullmatch(ln) for ln in lines)):
         return True
     raise TxError(f"`doc-files read` failed on the host, rc {r.returncode}: {(r.stderr or r.stdout or '').strip()[:300]}")
 
