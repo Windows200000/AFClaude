@@ -595,7 +595,8 @@ class Autonomous(Base):
                   "install.moved", "install.unfenced",                          # phase 5c B6: move.py
                   "writers.set",                                                # K5 part 2b (D-344)
                   "grant.set", "grant.remove", "grant.sync_groups", "user.rename", "user.revoke",   # phase 5a A1
-                  "machine.code", "machine.rename", "machine.revoke"}
+                  "machine.code", "machine.rename", "machine.revoke",
+                  "sprint.start", "sprint.update", "sprint.end"}      # sprint mode S1 (D-403)
 
     def test_owner_only_set(self):
         self.assertEqual({n for n, s in actions.ACTIONS.items() if s.owner_only}, self.OWNER_ONLY)
@@ -649,6 +650,8 @@ class SettingActions(Base):
                           "projection_threshold": 90.0, "cutoff_after_window_hours": 2.0,
                           "session_stop_pct": 95.0, "fillup_enabled": True, "fillup_factor": 1.1,
                           "run_start_factor": 1.5, "window_ping": True,
+                          "sprint_end_mode": "week-full", "sprint_session_stop_pct": 93.0,      # D-403, D-405
+                          "sprint_final_hour_pct": 99.0, "sprint_keepwarm_min": 45.0, "sprint_resume_wait_min": 10.0,
                           "compaction_enabled": True, "compaction_threshold_tokens": 150_000,
                           "ui_chat_reset_hours": 5.0, "preview_publish_enabled": False,
                           "automation_paused": False, "automation_paused_reason": "",
@@ -1307,6 +1310,10 @@ class EveryAction(Base):
             ("task.forward", {"task_id": 3}),
             # phase 5a A5: the inbox job wakes a task-manager for a separate session's proposal
             ("request.wake", {"project": "P"}),
+            # sprint mode S1 (D-403): the runner's row writes
+            ("sprint.start", {"project": "P", "mode": "extra-reset", "session_id": SID, "stop_pct": 90}),
+            ("sprint.update", {"sprint_id": 1, "status": "waiting_extra_reset"}),
+            ("sprint.end", {"sprint_id": 1, "reason": "week full"}),
         ]
         # a new action needs a line here; decision.seed is CLI-only (refused for the dashboard), its audit rows
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row

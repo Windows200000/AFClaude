@@ -1483,6 +1483,7 @@ def _origin(v: Any, conn: sqlite3.Connection | None = None) -> str | None:
 
 
 USAGE_MODELS = ("pacing", "linear")
+SPRINT_END_MODES = ("week-full", "extra-reset")      # the owner-facing spelling; the sprints table has week_full | extra_reset
 # D-229's plan names: interpretation, since Anthropic's own naming (and the owner's exact seat type,
 # standard vs premium) is not settled by the decision; 5d's X3 is free to widen this list.
 # CLAUDE_PLAN_UNSET is not a plan: it is claude_plan's code default (D-146/D-169), so the wizard has
@@ -1547,6 +1548,21 @@ SETTINGS: dict[str, Setting] = {
                             "budget"),
     "fillup_factor": _num(1.10, 1.0, 3.0, "Fill-up start = session reset - (100 - session %) / measured fill "
                           "rate x this factor (D-212)", "budget"),
+    # --- sprint mode (docs/sprint_plan.md §5; D-403, D-404, D-405): the week target is last_stretch_target_pct
+    "sprint_end_mode": Setting(SPRINT_END_MODES[0], _choice(SPRINT_END_MODES),
+                               'Sprint (D-403/D-404): how a sprint ends when none is chosen at its start: '
+                               '"week-full" (until the week is full) or "extra-reset" (full, then an extra '
+                               'weekly reset used and filled again)',
+                               section="budget", kind="enum", choices=SPRINT_END_MODES),
+    "sprint_session_stop_pct": _num(93, 85, 97, "Sprint (D-402/D-405): the session % at which the task-manager "
+                                    "starts no new worker load until the window resets", "budget"),
+    "sprint_final_hour_pct": _num(99, 95, 100, "Sprint (D-399): the session % that applies in the last hour before "
+                                  "the session reset (the window may fill to ~100% only then)", "budget"),
+    "sprint_keepwarm_min": _num(45, 20, 50, "Sprint (D-309): minutes of main-thread silence after which the "
+                                "runner sends a keep-warm ping to the task-manager", "budget"),
+    "sprint_resume_wait_min": _num(10, 2, 30, "Sprint (D-234): minutes the runner retries a resume whose "
+                                   "session reset passed while the usage still reads 100%, then an error",
+                                   "budget"),
     "run_start_factor": _num(1.5, 0.0, 5.0, "Run timing (D-274): a night run starts at its session window's "
                              "end - the session % it can use / measured fill rate x this factor, so it ends at "
                              "the window's end (0 = at the session-window start, as before)", "budget"),
@@ -2852,7 +2868,10 @@ def prompt_var_migrate(conn: sqlite3.Connection, ctx: Ctx) -> Result:
 # (S5) records that through request.start / request.finish, audited: that is what the requester
 # sees, unlike the run row itself (D-256). The runner's job "request" consumes them (S5, run_now.py).
 
-REQUEST_KINDS = ("continue_now", "review_now", "work_on_now", "proposal_review")
+REQUEST_KINDS = ("continue_now", "review_now", "work_on_now", "proposal_review", "sprint_start", "sprint_stop")
+# sprint mode S1 (docs/sprint_plan.md §3.1; D-403): sprint_start / sprint_stop (target = a project) queue an owner's
+# sprint start / stop; the runner's request job handles them (run_now.py)
+SPRINT_REQUESTS = ("sprint_start", "sprint_stop")
 # phase 5a A5 (D-194): proposal_review (target = a project) wakes a task-manager for an agent's proposal; only
 # the runner files it (request.wake, from the inbox job), at most one open per project
 REQUEST_STATUSES = ("open", "started", "refused", "failed", "done", "cancelled")   # done, cancelled: legacy
@@ -2868,12 +2887,16 @@ def may_request(conn: sqlite3.Connection, ctx: Ctx, kind: str, target: str | Non
 
 
 @action("request.add", "request", owner_only=True)
-def request_add(conn: sqlite3.Connection, ctx: Ctx, kind: Any, target: Any = None) -> Result:
+def request_add(conn: sqlite3.Connection, ctx: Ctx, kind: Any, target: Any = None, mode: Any = None,
+                stop_pct: Any = None, reason: Any = None) -> Result:
     """Queue continue_now (target = a stalled session id), review_now (no target) or work_on_now
     (target = a project, name or id; stored as its id). One open request per (kind, target):
     asking again returns the open one. A project whose task-manager session doesn't exist yet
     is a valid target: its first start creates it (D-281). The caller wakes the runner after the
-    commit (runner.wake; phase 3b S5: it runs the request at once, run_now.py)."""
+    commit (runner.wake; phase 3b S5: it runs the request at once, run_now.py).
+    sprint_start / sprint_stop (sprint mode S1, D-403; target = the project): the sprint of that project; the start
+    may carry `mode` (week-full | extra-reset, default the setting sprint_end_mode) and `stop_pct` (85-97, default
+    the setting sprint_session_stop_pct); sprint_stop may carry a `reason`. They are stored with the request."""
     store._enum(kind, REQUEST_KINDS, "kind")
     if kind == "proposal_review":
         raise ValueError("proposal_review is filed by the runner for an agent's proposal (request.wake), "
@@ -2882,17 +2905,26 @@ def request_add(conn: sqlite3.Connection, ctx: Ctx, kind: Any, target: Any = Non
         target = store._text(target, "target", required=True)
         if store.get_session(conn, target) is None:
             raise store.NotFound(f"unknown session {target}")
-    elif kind == "work_on_now":
+    elif kind in ("work_on_now", *SPRINT_REQUESTS):
         if target is None:
-            raise ValueError("work_on_now needs a target (a project)")
+            raise ValueError(f"{kind} needs a target (a project)")
         target = str(store._project_row(conn, target)["id"])
     elif target is not None:
         raise ValueError("review_now takes no target")
+    if kind != "sprint_start" and (mode is not None or stop_pct is not None):
+        raise ValueError("mode and stop_pct belong to sprint_start only")
+    if kind != "sprint_stop" and reason is not None:
+        raise ValueError("reason belongs to sprint_stop only")
+    params: dict[str, Any] | None = None
+    if kind == "sprint_start":
+        params = {"mode": _sprint_mode(conn, mode), "stop_pct": _sprint_stop_pct(stop_pct)}
+    elif kind == "sprint_stop" and reason is not None:
+        params = {"reason": _short(reason, "reason", 500)}
     may_request(conn, ctx, kind, target)
     open_ = store.open_request(conn, kind, target)
     if open_:
         return Result(open_, open_["id"], open_, open_, changed=False)
-    r = store.add_request(conn, ctx.actor, kind, target)
+    r = store.add_request(conn, ctx.actor, kind, target, params)
     return Result(r, r["id"], None, r)
 
 
@@ -2960,6 +2992,95 @@ def request_finish(conn: sqlite3.Connection, ctx: Ctx, request_id: Any, status: 
         raise store.InvalidTransition(f"request #{before['id']} is {before['status']}: it can't become {st}")
     result = json.dumps({"reason": why}, ensure_ascii=False)
     after = store.set_request_state(conn, int(before["id"]), st, result, _run_id(run_id))
+    return Result(after, after["id"], before, after)
+
+
+# ---------------------------------------------------------------- sprints (sprint mode S1, D-403/D-404)
+#
+# docs/sprint_plan.md §2: a sprint is a stored row (store.SPRINTS_SCHEMA), at most one open per install; the owner's
+# start / stop come in as requests (request.add: sprint_start / sprint_stop) and the runner's request job writes the
+# row through these actions (run_now.py; S2 adds the job that acts on it). Owner-only like run-now: an autonomous
+# MCP caller is refused (owner_only), and the permission matrix gives them to the runner alone.
+
+def _sprint_mode(conn: sqlite3.Connection | None, mode: Any) -> str:
+    """The owner-facing mode (week-full | extra-reset); None = the setting sprint_end_mode."""
+    if mode is None:
+        return str(get_setting(conn, "sprint_end_mode"))
+    return store._enum(mode, SPRINT_END_MODES, "mode")
+
+
+def _sprint_stop_pct(value: Any) -> float | None:
+    """A start's own session stop % (None = the setting sprint_session_stop_pct applies); the setting's range."""
+    if value is None:
+        return None
+    lo, hi = _setting_spec("sprint_session_stop_pct").bounds or (85.0, 97.0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not lo <= value <= hi:
+        raise ValueError(f"stop_pct must be a number from {lo:g} to {hi:g}, got {value!r}")
+    return float(value)
+
+
+def _sprint(conn: sqlite3.Connection, sprint_id: Any) -> store.Row:
+    sid = store._position(sprint_id, "sprint id")
+    r = store.get_sprint(conn, sid)
+    if r is None:
+        raise store.NotFound(f"no sprint #{sid}")
+    return r
+
+
+@action("sprint.start", "sprint", owner_only=True)
+def sprint_start(conn: sqlite3.Connection, ctx: Ctx, project: Any, mode: Any = None, session_id: Any = None,
+                 stop_pct: Any = None, weekly_reset_at: Any = None) -> Result:
+    """Open a sprint for `project` (name or id): mode (week-full | extra-reset, default the setting), the
+    task-manager session at the start, the start's own stop %, the normal weekly reset then (ISO time). One open
+    sprint per install: a second is refused (InvalidTransition). The runner's step (run_now.py), not for MCP callers."""
+    _runner_only(ctx, "sprint.start")
+    p = store._project_row(conn, project)
+    m = _sprint_mode(conn, mode).replace("-", "_")
+    sid = None if session_id is None else store._session_id(session_id)
+    stop = _sprint_stop_pct(stop_pct)
+    reset = None if weekly_reset_at is None else store._text(weekly_reset_at, "weekly_reset_at", required=True)
+    cur = store.open_sprint(conn)
+    if cur is not None:
+        raise store.InvalidTransition(f"sprint #{cur['id']} is already {cur['status']}: one sprint at a time")
+    row = store.add_sprint(conn, int(p["id"]), m, ctx.actor, sid, stop, reset)
+    return Result(row, row["id"], None, row)
+
+
+@action("sprint.update", "sprint", owner_only=True)
+def sprint_update(conn: sqlite3.Connection, ctx: Ctx, sprint_id: Any, status: Any = None, session_id: Any = None,
+                  weekly_reset_at: Any = None, extra_reset_at: Any = None) -> Result:
+    """Change an open sprint (a field left out stays): status (open | waiting_extra_reset), session_id (the /clear
+    successor), weekly_reset_at, extra_reset_at (ISO times). Ending goes through sprint.end. The runner's step,
+    not for MCP callers."""
+    _runner_only(ctx, "sprint.update")
+    before = _sprint(conn, sprint_id)
+    if before["status"] not in store.SPRINT_OPEN:
+        raise store.InvalidTransition(f"sprint #{before['id']} is {before['status']}: it can't change any more")
+    new: dict[str, object] = {}
+    if status is not None:
+        new["status"] = store._enum(status, store.SPRINT_OPEN, "status")
+    if session_id is not None:
+        new["session_id"] = store._session_id(session_id)
+    for c, v in (("weekly_reset_at", weekly_reset_at), ("extra_reset_at", extra_reset_at)):
+        if v is not None:
+            new[c] = store._text(v, c, required=True)
+    if not new:
+        raise ValueError("sprint.update: nothing to change")
+    after = store.update_sprint(conn, int(before["id"]), **new)
+    return Result(after, after["id"], before, after, changed=after != before)
+
+
+@action("sprint.end", "sprint", owner_only=True)
+def sprint_end(conn: sqlite3.Connection, ctx: Ctx, sprint_id: Any, reason: Any, failed: Any = False) -> Result:
+    """Close an open sprint with its reason (status ended, or failed when `failed`, D-235). The runner's step, not
+    for MCP callers."""
+    _runner_only(ctx, "sprint.end")
+    before = _sprint(conn, sprint_id)
+    if before["status"] not in store.SPRINT_OPEN:
+        raise store.InvalidTransition(f"sprint #{before['id']} is already {before['status']}")
+    why = _short(reason, "reason", 2000)
+    after = store.update_sprint(conn, int(before["id"]), status="failed" if failed else "ended",
+                                ended_at=store.now_iso(), end_reason=why)
     return Result(after, after["id"], before, after)
 
 

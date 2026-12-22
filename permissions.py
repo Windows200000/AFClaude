@@ -273,7 +273,7 @@ def _r_notice(conn: sqlite3.Connection, p: Params) -> Scope:
 
 def _r_request(conn: sqlite3.Connection, p: Params) -> Scope:
     """work_on_now targets a project; continue_now (a stalled session, D-299) and review_now are global."""
-    if p.get("kind") == "work_on_now" and p.get("target") is not None:
+    if p.get("kind") == "work_on_now" and p.get("target") is not None:   # (a sprint spends the account's week: global)
         return (_project_ref(conn, p["target"]),)
     return SCOPE_GLOBAL
 
@@ -561,6 +561,9 @@ MATRIX: dict[str, Perm] = {
     "prompt_var.migrate": DEPLOY,
     # --- run requests: work_on_now is a forced run (manager), the rest is global (continue_now, review_now)
     "request.add": Perm(scope="request", human="manager", force=True),
+    "sprint.start": INTERNAL,             # sprint mode S1: the runner's request job writes the row (owner's request)
+    "sprint.update": INTERNAL,
+    "sprint.end": INTERNAL,
     "request.start": INTERNAL,
     "request.finish": INTERNAL,
     "request.wake": INTERNAL,             # A5: the inbox job wakes a task-manager for a proposal (D-194)
