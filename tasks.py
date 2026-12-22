@@ -895,7 +895,7 @@ def run_project(conn, args):
         return dump(r) if args.json else print(f"project {r['name']} deleted")
     elif pc == "launch":
         if args.model is None and args.effort is None:
-            v = manager_launch.view(store._project_row(conn, project_ref(args.project)))
+            v = manager_launch.view(conn, store._project_row(conn, project_ref(args.project)))
             return dump(v) if args.json else print(
                 f"task-manager: model {v['model']} ({v['source']['model']}), effort {v['effort']} "
                 f"({v['source']['effort']})")
@@ -1642,7 +1642,8 @@ def parser():
     q = ps.add_parser("launch", parents=[js], help="show / set the model and effort of the project's "
                       "task-manager session (D-260, owner-only)")
     q.add_argument("project")
-    q.add_argument("--model", help=f"{'|'.join(manager_launch.MODELS)} or \"default\"")
+    q.add_argument("--model", help=f"a full model id, e.g. {' or '.join(manager_launch.EXAMPLES)} (the newest version "
+                   "of its class is what runs, D-408), or \"default\"")
     q.add_argument("--effort", help=f"{'|'.join(manager_launch.EFFORTS)} or \"default\"")
     p = sub.add_parser("show", parents=[js], help="task + history")
     p.add_argument("id", type=int)

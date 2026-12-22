@@ -519,7 +519,7 @@ class ProjectActions(Base):
                           store.get_project(self.conn, "P")["manager_effort"]), (None, None))
         r = self.do("project.manager_launch", project="P", model="claude-sonnet-5-5", effort=" XHigh ")
         self.assertEqual((r["manager_model"], r["manager_effort"]), ("claude-sonnet-5-5", "xhigh"))
-        self.assertEqual(r["launch"], {"model": "claude-sonnet-5-5", "effort": "xhigh",
+        self.assertEqual(r["launch"], {"model": "claude-sonnet-5-6", "effort": "xhigh",
                                        "source": {"model": "project", "effort": "project"}})
         last = self.audit(target_type="project")[-1]
         self.assertEqual((last["action"], last["before"], last["after"]),
@@ -530,11 +530,11 @@ class ProjectActions(Base):
         self.assertEqual(self.count("audit_log"), n)
         r = self.do("project.manager_launch", project="P", model="default")    # effort stays
         self.assertEqual((r["manager_model"], r["manager_effort"]), (None, "xhigh"))
-        self.assertEqual(r["launch"]["model"], "claude-opus-5-5")
+        self.assertEqual(r["launch"]["model"], "claude-opus-5-6")
         self.assertEqual(self.do("project.manager_launch", project="P", effort="")["manager_effort"], None)
-        for params, msg in (({"model": "opus"}, "model must be one of"),          # aliases move: full ids only
-                            ({"model": "claude-haiku-5-5"}, "model must be one of"),
-                            ({"model": 5}, "model must be one of"),
+        for params, msg in (({"model": "opus"}, "model must be a full model id"),          # aliases move: full ids only
+                            ({"model": "claude-haiku-5-5"}, "model must be a full model id"),
+                            ({"model": 5}, "model must be a full model id"),
                             ({"effort": "extreme"}, "effort must be one of"),
                             ({}, "needs model and/or effort")):
             with self.assertRaisesRegex(ValueError, msg, msg=str(params)):
@@ -596,6 +596,7 @@ class Autonomous(Base):
                   "install.moved", "install.unfenced",                          # phase 5c B6: move.py
                   "writers.set",                                                # K5 part 2b (D-344)
                   "start_insert.set",                                           # 5e: the cut-over's start insert
+                  "models.forget",                                              # D-408
                   "grant.set", "grant.remove", "grant.sync_groups", "user.rename", "user.revoke",   # phase 5a A1
                   "machine.code", "machine.rename", "machine.revoke",
                   "sprint.start", "sprint.update", "sprint.end"}      # sprint mode S1 (D-403)
@@ -1272,6 +1273,7 @@ class EveryAction(Base):
             ("install.moved", {"bundle": "afclaude-move-x.tar.gz", "sha256": "a" * 64, "undo_history": "leave"}),
             ("install.unfenced", {}),
             ("writers.set", {"value": "host"}),     # a marked database (set below): the rollback changes it
+            ("models.forget", {"family": "opus"}),  # an adopted one (stored below)
             ("masterkey.check", {"value": "ab" * 32, "key_id": "abcdef012345"}),
             ("backup.record", {"file": bfile, "tier": "daily", "manifest": manifest, "sha256": "e" * 64, "size": 10,
                                "directory": bdir}),
@@ -1350,6 +1352,9 @@ class EveryAction(Base):
                 self.conn.commit()
             own_session = name.startswith("auth.session_") and name != "auth.session_revoke"   # the user's own
             with contextlib.ExitStack() as stack:
+                if name == "models.forget":
+                    store.state_set(self.conn, "models", '["newest", "opus"]', '{"model": "claude-opus-90"}', "runner:models", "runner")
+                    self.conn.commit()
                 if name == "writers.set":       # a marked database, so setting it back to host changes something
                     stack.enter_context(mock.patch.dict(os.environ, {"AFCLAUDE_IN_CONTAINER": "1"}))
                     store.set_meta(self.conn, store.WRITERS_KEY, store.WRITERS_CONTAINER)

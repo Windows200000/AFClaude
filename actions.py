@@ -1121,14 +1121,16 @@ def project_delete(conn: sqlite3.Connection, ctx: Ctx, project: Any, reason: Any
 def project_manager_launch(conn: sqlite3.Connection, ctx: Ctx, project: Any, model: Any = None, effort: Any = None,
                            version: Any = None) -> Result:
     """The model / effort the project's task-manager session starts or resumes with (D-260,
-    manager_launch.py). model / effort: a known value sets it, "default" (or "") clears it to the
-    code default, None leaves it. Owner-only like every setting. It applies at the session's next
+    manager_launch.py). model / effort: a known value sets it (the model names the class: the newest version of
+    it runs, D-408), "default" (or "") clears it to the code default, None leaves it. Owner-only like every setting. It applies at the session's next
     start or resume; a running session keeps its model until then. -> the project row + "launch"."""
     before = _project(conn, project)
     _check_version(before, version, f"project {before['name']!r}")
     fields: dict[str, str | None] = {}
-    for key, raw, check in (("manager_model", model, manager_launch.check_model),
-                            ("manager_effort", effort, manager_launch.check_effort)):
+
+    def check_model(v: Any) -> str:
+        return manager_launch.check_model(conn, v)
+    for key, raw, check in (("manager_model", model, check_model), ("manager_effort", effort, manager_launch.check_effort)):
         if raw is None:
             continue
         reset = isinstance(raw, str) and raw.strip().lower() in manager_launch.RESET
@@ -1136,7 +1138,7 @@ def project_manager_launch(conn: sqlite3.Connection, ctx: Ctx, project: Any, mod
     if not fields:
         raise ValueError("project.manager_launch needs model and/or effort")
     after = store.set_project_launch(conn, before["id"], **fields)
-    return Result(dict(after, launch=manager_launch.view(after)), after["id"],
+    return Result(dict(after, launch=manager_launch.view(conn, after)), after["id"],
                   {k: before[k] for k in fields}, {k: after[k] for k in fields})
 
 
@@ -2476,6 +2478,23 @@ def writers_set(conn: sqlite3.Connection, ctx: Ctx, value: Any) -> Result:
     if have != value:
         store.set_meta(conn, store.WRITERS_KEY, value)
     return Result({"writers": value}, value, {"writers": have}, {"writers": value}, changed=have != value)
+
+
+@action("models.forget", "models", owner_only=True)
+def models_forget(conn: sqlite3.Connection, ctx: Ctx, family: Any) -> Result:
+    """The way back from an adopted Claude model that was withdrawn or does not work (D-408, models.py): `family`
+    (opus|sonnet|haiku) returns to the version before it, or the built-in one, and the forgotten id is never
+    adopted again. It applies at a session's next start. -> {family, forgotten, model}."""
+    import models
+    rows = store.state_rows(conn, models.COMPONENT)
+    state = state_unflatten(models.COMPONENT, rows)
+    old, new = models.forget(state, family, ctx.actor)
+    after = state_flatten(models.COMPONENT, state)
+    for path, payload in after.items():
+        store.state_set(conn, models.COMPONENT, path, payload, ctx.actor, ctx.via)
+    for path in rows.keys() - after.keys():
+        store.state_delete(conn, models.COMPONENT, path)
+    return Result({"family": family, "forgotten": old, "model": new}, family, {"model": old}, {"model": new})
 
 
 @action("install.restored", "install", owner_only=True)
@@ -6237,6 +6256,7 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     # entry per pending message ({msg, path, offset, deadline}), so a restart resumes it from the
     # same offset and deadline instead of losing it with a thread.
     StateComponent("inbox", "runner:inbox", ("entries",)),
+    StateComponent("models", "runner:models", ("newest", "forgotten")),   # D-408: the adopted model per class, the last check (models.py)
 )}
 # "db": store.TimedConnection's warnings about write transactions held too long, from any process
 LOG_COMPONENTS = ("keepalive", "dispatcher", "sampler", "watchdog", "host_exec", "at_shim", "runner", "db",

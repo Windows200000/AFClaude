@@ -450,7 +450,7 @@ class Pass:
             msg = ka.session_message("continue_foreign", manager=False, reason=reason_txt, context="")
             model = session_model(sid)
         name = r.get("title") or tmux                 # the Remote Control display name: the owner's title
-        entry = {"sid": sid, "plan": plan, "cwd": cwd, "reason": detail, "model": model or ka.LAUNCH["model"],
+        entry = {"sid": sid, "plan": plan, "cwd": cwd, "reason": detail, "model": model or ka.LAUNCH["model"] or "default",
                  "tmux": tmux}
         if not self.arm:
             self.report["continue"].append(entry)

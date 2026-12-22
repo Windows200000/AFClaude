@@ -172,7 +172,9 @@ FUNCTIONS["proposal_alert"] = ("proposal_alert.log", proposal_alert_tick)
 def host_check_tick() -> str:
     """Phase 5b K6 (§3.6): every scheduled host check (hostcheck.run_job), recorded in host_checks. A failing
     blocking check pauses and alerts through failstop inside it (the runner then records the failure as
-    reported); no host kit installed is a fail of the kit check."""
+    reported); no host kit installed is a fail of the kit check. Then the daily look for newer Claude models
+    (D-408, models.tick: throttled there, never fails the run)."""
+    import models
     hostcheck: Any = importlib.import_module("hostcheck")
     import store
     conn = store.connect()
@@ -180,6 +182,7 @@ def host_check_tick() -> str:
         line = str(hostcheck.run_job(conn))
     finally:
         conn.close()
+    line += "; " + models.tick()
     print(line)
     return line
 
@@ -356,7 +359,7 @@ TICK_CONSTANTS: dict[str, tuple[tuple[str, str], ...]] = {
     # sender's host call (the bridge's ssh timeout), then the poll for the thread's reply
     "dispatcher": (("rc_continue", "SEND_TIMEOUT"), ("rc_continue", "VERIFY_SECONDS")),
     "usage_review": (("usage_review", "LOCK_WAIT"),),      # waits this long for another pass
-    "host_check": (("hostcheck", "RUN_WORST_CASE"),),      # every check at its own budget (seconds)
+    "host_check": (("hostcheck", "RUN_WORST_CASE"), ("models", "CHECK_BUDGET")),   # every check at its own budget (seconds)
 }
 TICK_MARGIN = timedelta(minutes=1)
 

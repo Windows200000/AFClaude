@@ -268,7 +268,7 @@ class Projects(Env):
         self.assertEqual([(p.get("manager_model"), p.get("manager_effort")) for p in lst], [("claude-sonnet-5-5", "max")])
         r = run(ms.afclaude_project("launch", name="A", model="default"))
         self.assertNotIn("manager_model", r)
-        for kw, msg in (({"model": "opus"}, "model must be one of"), ({}, "needs model and/or effort")):
+        for kw, msg in (({"model": "opus"}, "model must be a full model id"), ({}, "needs model and/or effort")):
             with self.assertRaisesRegex(ToolError, msg):
                 asyncio.run(ms.afclaude_project("launch", name="A", **kw))
         os.environ["CLAUDE_GUARD_DISABLE"] = "1"                  # an autonomous session may not set it
