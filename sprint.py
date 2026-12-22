@@ -327,9 +327,13 @@ def observe(rec: Record, seen: Seen, now: datetime) -> Record:
     was answered: until then the reset stays due, whatever the cache says by then (the runner was down, another
     session opened the next window) and whatever the session did (a request in flight at the reset, a worker's notice
     taken at the stop, the end of a hand-off + /clear: none of them tells it that the window is open again). A window
-    that was reset early (early_reset) is over at once; one whose reset time moved is waited for until its new time."""
+    that was reset early (early_reset) is over at once; one whose reset time moved is waited for until its new time. A
+    cached reading without the weekly % is none: learned, it would hide the extra reset (no drop to see after it) and
+    restart the count of the failed checks."""
     window, until, at = rec.window, rec.full_until, rec.full_at
     last, cached = seen.last_request, seen.cached
+    if cached is not None and cached.week_pct is None:
+        cached = None
     if (seen.notice_at is not None and seen.notice_reset is not None
             and (rec.lifted is None or seen.notice_at > rec.lifted)):
         until, at = _minute(seen.notice_reset), seen.notice_at
@@ -399,7 +403,9 @@ def _next_waiting(key: str, started_at: datetime, rec: Record, seen: Seen, now: 
     while the session works or the owner types; in between the week-full message, once, then the pings at the
     keep-warm rule. Both only while the session can answer (no meter is full) and its cache is still warm: a cold
     session is left alone until the extra reset."""
-    newest = seen.cached if seen.cached is not None and (rec.last is None or seen.cached.at > rec.last.at) else rec.last
+    newest, cached = rec.last, seen.cached
+    if cached is not None and cached.week_pct is not None and (rec.last is None or cached.at > rec.last.at):
+        newest = cached
     check = Act("check", _check_key(key, started_at, rec), rec.last.at + CHECK_EVERY if rec.last is not None else now)
     full = ((rec.full_until is not None and rec.full_until > now)
             or (newest is not None and max(newest.week_pct or 0, newest.session_pct or 0) >= 100))

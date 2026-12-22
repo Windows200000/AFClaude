@@ -118,7 +118,8 @@ class Plan(unittest.TestCase):
         self.assertEqual(act(rec(10), idle, at(15)), ("check", at(15)))
         self.assertEqual(act(rec(10, told=True), idle, at(11)), ("check", at(15)))
         self.assertEqual(act(rec(55, told=True), idle, at(56)), ("ping", at(58)))
-        for r, seen in ((rec(10, week=100.0), idle), (rec(10, session=100.0), idle), (rec(10), sprint.Seen(at(8), running=True)),
+        blank = sprint.Seen(at(8), cached=sprint.Reading(at(11), 60.0, None, None, None))       # no weekly %: no reading
+        for r, seen in ((rec(10, week=100.0), idle), (rec(10, week=100.0), blank), (rec(10, session=100.0), idle), (rec(10), sprint.Seen(at(8), running=True)),
                         (rec(10), sprint.Seen(at(-51))), (rec(10), sprint.Seen()), (rec(10, full_until=RESET, full_at=at(9)), idle)):
             self.assertEqual(act(r, seen, at(11)), ("check", at(15)))
         self.assertEqual(act(rec(10), sprint.Seen(at(8), cached=sprint.Reading(at(11), 60.0, None, 100.0, None)), at(12)),
@@ -1283,6 +1284,37 @@ class EndModes(EndModesWorld):
         self.usage_ok = True
         self.run_until(at(75))
         self.assertEqual((self.row()["status"], self.alerts), ("waiting_extra_reset", []))
+
+    def without_a_week_meter(self, minutes):
+        """The extra reset is used while the sprint waits; from then on the usage has no weekly % for `minutes`."""
+        self.fill("extra-reset")
+        self.run_until(at(41))
+        self.typed.clear()
+        self.reads.clear()
+        self.session, self.week, back, real = 1.0, 1.0, self.now + minutes * MIN, self.usage
+
+        def usage():
+            u = real()
+            if self.now < back:
+                u["weekly"] = {"percent": 0.0, "resets_at": None, "percent_missing": True}
+            return u
+        with mock.patch.object(self, "usage", usage):
+            self.run_until(at(110))
+
+    def test_a_weekly_meter_missing_right_after_the_extra_reset_hides_nothing(self):
+        self.without_a_week_meter(3)
+        self.assertEqual((self.row()["status"], self.alerts), ("open", []))
+        self.assertTrue(self.row()["extra_reset_at"])
+        self.assertEqual([k for k, _ in self.kinds()][:1], ["sprint_resume"])
+        self.assertIn("the owner's extra reset", self.typed[0][2])
+        self.assertLessEqual(self.typed[0][0], at(56))
+
+    def test_a_weekly_meter_that_stays_missing_fails_the_sprint(self):
+        """D-415: the checks count on, although the cache has a new reading (without the weekly %) after each."""
+        self.without_a_week_meter(60)
+        self.assertEqual((self.row()["status"], len(self.reads), len(self.alerts), self.typed), ("failed", 3, 1, []))
+        self.assertIn("lacks a meter", self.row()["end_reason"])
+        self.assertTrue(failstop.paused(session=SID)["paused"])
 
     def test_a_restart_between_the_decision_and_its_message(self):
         """The child dies right after the row was written: the message follows from the row, the notice is there once."""
