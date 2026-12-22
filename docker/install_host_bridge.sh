@@ -60,8 +60,9 @@
 #   5. puts ONE restricted line into ~/.ssh/authorized_keys (command=current/host_exec.py, from=, restrict); a
 #      line with the same key is replaced, every other line stays; then points <share>/afclaude/host-kit/current
 #      at the version, and links <bin>/afclaude to current/afclaude (a plain file of that name there is
-#      refused, as is a link to anything outside the kit directory). Everything after the first change is undone (authorized_keys from its
-#      timestamped backup, the links) when ANY later step fails, and the script exits 1
+#      refused, as is a link to anything outside the kit directory). Everything after the first change is undone (authorized_keys and
+#      a kept host.json from their timestamped backups, the links) when ANY later step fails, and the script exits 1. The
+#      end prints the way back to the kit that was current before
 # The OLD bridge line (the pre-kit install, comment "afclaude-host-bridge") is never removed here: it stays
 # until the new one works; the closing message says how to remove it.
 set -Eeuo pipefail
@@ -128,7 +129,7 @@ KEYDIR="$BASE/bridge-key"; KEY="$KEYDIR/host_bridge_ed25519"   # host-only: the 
 DATA_KEY="$DATA/bridge/host_bridge_ed25519"                   # the copy the container uses
 AK="$HOME/.ssh/authorized_keys"
 BIN_LINK="$BINDIR/afclaude"; PREV_BIN=""; BIN_SWITCHED=0   # the wrapper link in <bin>
-STAGE=""; PUBTMP=""; NEWAK=""; PREV_LINK=""; AK_SAVED=""; AK_TOUCHED=0; LINK_SWITCHED=0; DONE=0
+STAGE=""; PUBTMP=""; NEWAK=""; PREV_LINK=""; AK_SAVED=""; HJ_SAVED=""; AK_TOUCHED=0; LINK_SWITCHED=0; DONE=0
 
 cleanup() {   # EXIT: temp files go; a run that changed authorized_keys or the link and did not finish undoes both
   local rc=$?
@@ -140,13 +141,14 @@ cleanup() {   # EXIT: temp files go; a run that changed authorized_keys or the l
   [ "$DONE" = 1 ] || rm -f "$KITS/.current.$$" "$BINDIR/.afclaude.$$"
   if [ "$DONE" != 1 ] && { [ "$AK_TOUCHED" = 1 ] || [ "$LINK_SWITCHED" = 1 ] || [ "$BIN_SWITCHED" = 1 ]; }; then
     [ "$AK_TOUCHED" = 1 ] && cp -p "$AK_SAVED" "$AK"
+    [ -z "$HJ_SAVED" ] || cp -p "$HJ_SAVED" "$HOSTJSON"      # the older kit refuses a file with keys it does not know
     if [ "$LINK_SWITCHED" = 1 ]; then
       if [ -n "$PREV_LINK" ]; then ln -sfn "$PREV_LINK" "$KITS/.current.$$" && mv -T "$KITS/.current.$$" "$KITS/current"; else rm -f "$KITS/current"; fi
     fi
     if [ "$BIN_SWITCHED" = 1 ]; then
       if [ -n "$PREV_BIN" ]; then ln -sfn "$PREV_BIN" "$BINDIR/.afclaude.$$" && mv -T "$BINDIR/.afclaude.$$" "$BIN_LINK"; else rm -f "$BIN_LINK"; fi
     fi
-    echo "install_host_bridge: failed (exit $rc); authorized_keys, the current link and the afclaude link in $BINDIR are back as they were" >&2
+    echo "install_host_bridge: failed (exit $rc); authorized_keys, host.json, the current link and the afclaude link in $BINDIR are back as they were" >&2
   fi
 }
 trap cleanup EXIT
@@ -264,10 +266,11 @@ fi
 
 # 2. host.json (the data directory first: the kit refuses every path it names inside that directory)
 mkdir -p "$DATA"
-SET_EDIT=0
+SET_EDIT=0; HOSTJSON_KEPT=0
 if [ -e "$HOSTJSON" ] || [ -L "$HOSTJSON" ]; then
   python3 "$SRC_EXEC" --check-config "$HOSTJSON" --data "$DATA" || die "$HOSTJSON exists and is not valid for this install: fix or delete it, then run the install again"
   echo "host.json kept: $HOSTJSON"
+  HOSTJSON_KEPT=1
   # an older kit refuses a host.json with a key it does not know: the mode is written into the kept file only after the
   # new kit is the current one (below), so a failed install never leaves the old kit with a file it can't read
   SET_CCM="$CCM"
@@ -331,6 +334,7 @@ if [ -n "$STAGE" ]; then mv -T "$STAGE" "$VDIR"; STAGE=""; fi
 mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"; touch "$AK"; chmod 600 "$AK"
 TS="$(date +%Y%m%d-%H%M%S)"
 AK_SAVED="$AK.bak-afclaude-$TS-$$"; cp -p "$AK" "$AK_SAVED"
+[ "$HOSTJSON_KEPT" = 0 ] || { HJ_SAVED="$HOSTJSON.bak-afclaude-$TS-$$"; cp -p "$HOSTJSON" "$HJ_SAVED"; }
 AK_TOUCHED=1
 NEWAK="$(mktemp "$AK.XXXXXX")"
 LINE="command=\"$KITS/current/host_exec.py\",from=\"$FROM\",restrict $PUBLINE"
@@ -375,6 +379,7 @@ fi
 DONE=1
 
 mapfile -t OLDBAKS < <(ls -1t "$AK".bak-afclaude-* 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)))
+mapfile -t -O "${#OLDBAKS[@]}" OLDBAKS < <(ls -1t "$HOSTJSON".bak-afclaude-* 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)))
 for b in ${OLDBAKS[@]+"${OLDBAKS[@]}"}; do rm -f -- "$b"; done
 
 echo
@@ -382,6 +387,10 @@ echo "host kit $VERSION installed: $VDIR (current -> $VERSION)"
 echo "  authorized_keys: $AK (backup of the state before: $AK_SAVED; the last $KEEP_BACKUPS stay)"
 echo "  host wrapper: $BIN_LINK -> $KITS/current/afclaude (the \`afclaude\` command; $BINDIR must be on PATH)"
 echo "  bridge key for the container: $DATA_KEY (a copy of the host-only $KEY; compose still mounts the old key until the deploy that switches it)"
+if [ -n "$HJ_SAVED" ] && [ -n "$PREV_LINK" ] && [ "$PREV_LINK" != "$VERSION" ]; then
+  echo "  the way back to kit $PREV_LINK (host.json as it was, then the link):"
+  echo "    cp -p $HJ_SAVED $HOSTJSON && ln -sfn $PREV_LINK $KITS/current"
+fi
 OLD="$(grep -c ' afclaude-host-bridge$' "$AK" || true)"
 if [ "$OLD" != 0 ]; then
   echo

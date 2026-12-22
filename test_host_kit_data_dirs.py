@@ -499,6 +499,36 @@ class Install(thk.InstallScript):
         self.assertEqual(os.readlink(os.path.join(self.share, "host-kit", "current")), link)
         self.assertNotIn("data_dirs", self.host_json())
 
+    def test_a_failure_after_host_json_was_changed_puts_the_file_back(self):
+        """The kit that is current again refuses a host.json with keys it does not know: the bridge would be down."""
+        self.assertEqual(self.run_install().returncode, 0)
+        before = self.conf_text()
+        self.patch_kit(f'HOST_KIT_VERSION = "{KIT}"', 'HOST_KIT_VERSION = "99"')
+        stub = os.path.join(self.tmp, "bin")
+        os.mkdir(stub)
+        real = shutil.which("python3")
+        write_json(os.path.join(stub, "python3"),            # the edit itself works, then reports a failure
+                   f'#!/bin/sh\ncase "$*" in *--dry-run*) ;; *--edit-config*) {real} "$@"; exit 1;; esac\nexec {real} "$@"\n', 0o755)
+        r = self.run_install(*self.move, args=["--data", self.data], path=stub)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("host.json", r.stderr)
+        self.assertEqual(self.conf_text(), before)
+
+    def test_the_printed_way_back_restores_the_kit_and_its_host_json(self):
+        self.patch_kit(f'HOST_KIT_VERSION = "{KIT}"', 'HOST_KIT_VERSION = "8"')
+        r = self.run_install()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("the way back", r.stdout)                 # nothing to go back to
+        before, lines = self.conf_text(), self.lines()
+        self.patch_kit('HOST_KIT_VERSION = "8"', f'HOST_KIT_VERSION = "{KIT}"')
+        r = self.run_install(*self.move, args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotEqual(self.conf_text(), before)
+        cmd = r.stdout.split("the way back to kit 8", 1)[1].splitlines()[1]
+        subprocess.run(["bash", "-c", cmd], check=True, timeout=60)
+        self.assertEqual((self.conf_text(), self.lines()), (before, lines))
+        self.assertEqual(os.readlink(os.path.join(self.share, "host-kit", "current")), "8")
+
     def test_the_narrowing_drops_the_old_folder_and_leaves_its_key_and_files(self):
         self.assertEqual(self.run_install(*self.move).returncode, 0)
         marker = os.path.join(self.data, "keep-me")
