@@ -2333,6 +2333,23 @@ def writers_set(conn: sqlite3.Connection, ctx: Ctx, value: Any) -> Result:
     return Result({"writers": value}, value, {"writers": have}, {"writers": value}, changed=have != value)
 
 
+@action("models.forget", "models", owner_only=True)
+def models_forget(conn: sqlite3.Connection, ctx: Ctx, family: Any) -> Result:
+    """The way back from an adopted Claude model that was withdrawn or does not work (D-408, models.py): `family`
+    (opus|sonnet|haiku) returns to the version before it, or the built-in one, and the forgotten id is never
+    adopted again. It applies at a session's next start. -> {family, forgotten, model}."""
+    import models
+    rows = store.state_rows(conn, models.COMPONENT)
+    state = state_unflatten(models.COMPONENT, rows)
+    old, new = models.forget(state, family, ctx.actor)
+    after = state_flatten(models.COMPONENT, state)
+    for path, payload in after.items():
+        store.state_set(conn, models.COMPONENT, path, payload, ctx.actor, ctx.via)
+    for path in rows.keys() - after.keys():
+        store.state_delete(conn, models.COMPONENT, path)
+    return Result({"family": family, "forgotten": old, "model": new}, family, {"model": old}, {"model": new})
+
+
 @action("install.restored", "install", owner_only=True)
 def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any, live_host: Any = None) -> Result:
     """Mark this (just restored) database as a restore of `source` (backup.py restore, design
@@ -5807,7 +5824,7 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     # entry per pending message ({msg, path, offset, deadline}), so a restart resumes it from the
     # same offset and deadline instead of losing it with a thread.
     StateComponent("inbox", "runner:inbox", ("entries",)),
-    StateComponent("models", "runner:models", ("newest",)),   # D-408: the adopted model per class, the last check (models.py)
+    StateComponent("models", "runner:models", ("newest", "forgotten")),   # D-408: the adopted model per class, the last check (models.py)
 )}
 # "db": store.TimedConnection's warnings about write transactions held too long, from any process
 LOG_COMPONENTS = ("keepalive", "dispatcher", "sampler", "watchdog", "host_exec", "at_shim", "runner", "db",

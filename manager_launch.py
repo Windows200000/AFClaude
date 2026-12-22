@@ -84,7 +84,7 @@ def for_session(conn: sqlite3.Connection, session_id: str) -> dict[str, str]:
     picks: dict[tuple[str | None, str | None], list[str]] = {}
     for name, model, effort in (tuple(r) for r in rows):
         try:
-            pick = (models.lift(conn, check_model(conn, model)) if model is not None else None,
+            pick = (check_model(conn, models.lift(conn, model)) if model is not None else None,
                     check_effort(effort) if effort is not None else None)
         except ValueError as e:
             raise LaunchError(f"project {name!r}: stored task-manager launch is invalid: {e}") from None

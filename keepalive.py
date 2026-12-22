@@ -1358,6 +1358,25 @@ def launch_for(session_id, name=None, model=None):
     return {**LAUNCH, **default, **({"name": name} if name else {}), **({"model": model} if model else {}), **project}
 
 
+def adopted_hint(session_id):
+    """For the alert about a start without a reply (D-408): the model it runs on when AFClaude adopted that one by
+    itself, and the way back; "" for a built-in one. Never raises: the alert goes out without it."""
+    try:
+        import models
+        import store
+        model = launch_for(session_id)["model"]
+        conn = store.connect()
+        try:
+            family = models.adopted(conn, model)
+        finally:
+            conn.close()
+    except Exception as e:   # noqa: BLE001 - logged; the failure itself is what the alert is about
+        log(f"the model of {session_id[:8]} could not be read for the alert: {type(e).__name__}: {e}")
+        return ""
+    return (f"; it runs on {model}, which AFClaude adopted by itself: if the model is the cause, "
+            f"`python3 models.py forget {family}` goes back to the version before it") if family else ""
+
+
 TYPED_DRIVERS = ("auto", "owner")    # fire(driver=): who the text is from (usage split S2, §3.1)
 
 
@@ -2919,7 +2938,7 @@ def abort_start(sid, key, st, reason, plan, why, detail="", record=None, stall=N
     save_state(st)
     progress_note(f"start {key} of {sid[:8]} ABORTED ({reason}): {why}; automation paused until the owner "
                   "clears it (D-234/D-235)")
-    fail_stop(f"start of {sid[:8]} aborted: {why}", detail)
+    fail_stop(f"start of {sid[:8]} aborted: {why}", detail + (adopted_hint(sid) if record else ""))
 
 
 # ---------------------------------------------------------------- project selection at a start (3b S4)
@@ -3238,7 +3257,7 @@ def _first_start(pick, stall, reason, st, args, key, night):
     progress_note(f"created the task-manager {c['session'][:8]} of project {pick['name']}: {result['result']} ({reason})")
     if not c["reply"]:
         fail_stop(f"the new task-manager of {pick['name']} ({c['session'][:8]}) did not reply",
-                  f"no reply within {VERIFY_TIMEOUT} after its first message (tmux {c['tmux']})")
+                  f"no reply within {VERIFY_TIMEOUT} after its first message (tmux {c['tmux']})" + adopted_hint(c["session"]))
     return None
 
 
@@ -3334,7 +3353,7 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
         log(f"VERIFY FAILED: {result['result']}")
         errors.insert(0, (f"keep-alive continue of {sid[:8]} failed: {result['result']}",
                           f"plan={plan} rc={rc} (no reply within {VERIFY_TIMEOUT} after the continue if rc=0) "
-                          f"stdout={out.strip()[:300]} stderr={err.strip()[:500]}"))
+                          f"stdout={out.strip()[:300]} stderr={err.strip()[:500]}" + adopted_hint(sid)))
     st["handled"][key] = result
     save_state(st)
     progress_note(f"fired continue for {sid[:8]} via {plan}: {result.get('result')} ({reason})")

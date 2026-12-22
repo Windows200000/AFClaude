@@ -14,16 +14,23 @@ keepalive.launch_for (every launch, the usage review's too). The Haiku calls kee
 model the host kit accepts for them; the alias moves with Claude Code itself.
 
 The check (`check`, once a day inside the runner's `host_check` job) asks each class for its next versions with
-one minimal real call each (keepalive.POKE_ARGV with the model's full id). A version exists only when the call
-succeeded and its own `modelUsage` names that model; "not found" changes nothing (it costs nothing either);
-anything else (a usage limit, the login, a timeout, an overload) is unknown and is asked again sooner. The
-models your own sessions were answered by since the last days (the sampler's rows) are asked about first. An
-installed host kit that only allows `--model haiku` refuses the call: then a model seen in real answers is
-adopted on that evidence alone, and nothing else can be found. An adoption posts one notice for the owner.
-A check never alerts and never pauses anything (its problems are lines in the job's log).
+one minimal real call each (keepalive.POKE_ARGV with the model's full id): the next minor and the next major every
+time, the other minors of both majors in turn (all of them within a week, `candidates`). A version exists only when
+the call succeeded and its own `modelUsage` has output of that model; "not found" changes nothing (it costs nothing
+either); anything else (a usage limit, the login, a timeout, an overload) is unknown and is asked again sooner. The
+newer models sessions were answered by in the last days (the sampler's rows) are asked about in the same check, the
+highest version of a class first. An installed host kit that only allows `--model haiku` refuses the call: then a
+model seen in real answers is adopted on that evidence alone, and nothing else can be found. An adoption posts one
+notice for the owner. A check never alerts and never pauses anything (its problems are lines in the job's log);
+after TROUBLE_AFTER without one usable answer the owner gets one notice (a refusing kit does not count).
+
+`forget` is the way back from an adopted version that was withdrawn or does not work (the audited action
+models.forget): the class returns to the version before it, and that id is never adopted again. A project setting
+that names a forgotten version runs on the newest one too (`lift`).
 
     python3 models.py          the newest models, their prices' source, the last check
     python3 models.py check    run the check now
+    python3 models.py forget CLASS   back to the version before the adopted one, for good
 """
 from __future__ import annotations
 
@@ -37,6 +44,7 @@ import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 import store
 
@@ -45,7 +53,8 @@ SEED = {"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6", "haiku": "clau
 # two digits at most: a dated id (claude-haiku-4-5-20251001) is no version of its own
 MODEL_ID = re.compile(r"claude-(opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2}))?")
 
-COMPONENT = "models"               # runner state: newest {class: {model, at, how, noticed}}, check {at, next_at, n, results}
+COMPONENT = "models"               # runner state: newest {class: {model, at, how, noticed, before}}, forgotten {id: {at, by}},
+                                   # check {at, next_at, n, pos {class: n}, results}, trouble {since, why} | None
 ACTOR = "runner:models"
 CHECK_EVERY = timedelta(hours=24)
 RETRY_AFTER = timedelta(hours=6)   # after a check with an unknown answer
@@ -53,8 +62,15 @@ SEEN_WINDOW = timedelta(days=3)    # how far back the sampler's rows are read fo
 CALL_TIMEOUT = 60.0
 CHECK_BUDGET = 120.0               # seconds of one whole check (runner_jobs.TICK_CONSTANTS)
 SOURCE = "models:adopted:"         # + the model: the notice's dedupe key
+TROUBLE_AFTER = timedelta(days=7)  # without a usable answer: one notice for the owner
+TROUBLE_SOURCE = "models:trouble:"  # + when it began
+TURNS = 3                          # candidates per class and check besides the two asked every time
+SEEN_MAX = 2                       # seen models per class and check, the highest
 
 ANSWERED, NOT_FOUND, BLOCKED, UNKNOWN = "answered", "not found", "blocked", "unknown"
+BERLIN = ZoneInfo("Europe/Berlin")
+USABLE = (ANSWERED, NOT_FOUND)
+NO_TIME = "no time left in this check"
 Version = tuple[int, int]
 Probe = Callable[[str, float], tuple[str, str]]
 
@@ -76,15 +92,16 @@ def label(model: str) -> str:
     return f"Claude {family.capitalize()} {major}" + (f".{minor}" if minor else "")
 
 
-def candidates(model: str, turn: int) -> list[str]:
-    """The versions after `model` a check asks for, highest first: the next minor and one other, a different one
-    each check (the next major in its possible spellings; the minor after the next, as 5.0 -> 5.5 skipped some)."""
+def candidates(model: str) -> tuple[list[str], list[str]]:
+    """The versions after `model` a check asks for: (every time, in turn): the next minor and the bare next major;
+    the other minors up to +9 and the next major's 0 to 9 (new versions skip numbers: 5 -> 5.5, 4.5 -> 5.5)."""
     got = parse(model)
     if got is None:
         raise ValueError(f"not a model id: {model!r}")
     family, (major, minor) = got
-    others = (f"{major + 1}", f"{major + 1}-0", f"{major + 1}-1", f"{major}-{minor + 2}")
-    return [f"claude-{family}-{others[turn % len(others)]}", f"claude-{family}-{major}-{minor + 1}"]
+    always = (f"{major}-{minor + 1}", f"{major + 1}")
+    rest = [f"{major}-{minor + i}" for i in range(2, 10)] + [f"{major + 1}-{i}" for i in range(10)]
+    return [f"claude-{family}-{v}" for v in always], [f"claude-{family}-{v}" for v in rest]
 
 
 # ---------------------------------------------------------------- the newest model
@@ -96,6 +113,11 @@ def _state(conn: sqlite3.Connection) -> tuple[dict[str, Any], dict[str, str]]:
     return actions.state_unflatten(COMPONENT, rows), rows
 
 
+def _forgotten(state: Mapping[str, Any], model: object) -> bool:
+    """Was this version forgotten, in either spelling (claude-opus-6 = claude-opus-6-0)?"""
+    return parse(model) in [parse(m) for m in state.get("forgotten") or {}]
+
+
 def _newest_in(state: Mapping[str, Any], family: str) -> str:
     seed = SEED[family]
     got = (state.get("newest") or {}).get(family)
@@ -105,7 +127,7 @@ def _newest_in(state: Mapping[str, Any], family: str) -> str:
     v, s = parse(model), parse(seed)
     if v is None or s is None or v[0] != family:
         raise ValueError(f"the stored newest {family} model is not usable: {got!r}")
-    return str(model) if v[1] > s[1] else seed
+    return str(model) if v[1] > s[1] and not _forgotten(state, model) else seed
 
 
 def newest(conn: sqlite3.Connection, family: str) -> str:
@@ -117,19 +139,44 @@ def newest(conn: sqlite3.Connection, family: str) -> str:
 
 
 def lift(conn: sqlite3.Connection, model: str) -> str:
-    """`model`, or the newest of its class when that is a higher version (D-408: always the higher one)."""
+    """`model`, or the newest of its class when that is at least as high (D-408: always the higher one) or `model`
+    was forgotten."""
     got = parse(model)
     if got is None:
         return model
-    new = newest(conn, got[0])
-    top = parse(new)
-    return new if top is not None and top[1] > got[1] else model
+    state = _state(conn)[0]
+    new = _newest_in(state, got[0])
+    return new if _version(new) >= got[1] or _forgotten(state, model) else model
+
+
+def adopted(conn: sqlite3.Connection, model: str) -> Optional[str]:
+    """The class of `model` when it is the adopted version in use (not the built-in one), else None."""
+    got = parse(model)
+    return got[0] if got and model != SEED[got[0]] and newest(conn, got[0]) == model else None
+
+
+def forget(state: dict[str, Any], family: object, by: str) -> tuple[str, str]:
+    """Take the adopted model of `family` out of `state` for good (the action models.forget) -> (it, the one in use
+    now): the version before it, or the built-in one."""
+    if not isinstance(family, str) or family not in SEED:
+        raise ValueError(f"unknown model class {family!r} ({'|'.join(FAMILIES)})")
+    model = _newest_in(state, family)
+    if model == SEED[family]:
+        raise ValueError(f"nothing to forget: {family} runs on the built-in {model}, no newer version was adopted")
+    before, at = state["newest"][family].get("before"), store.now_iso()
+    state["forgotten"][model] = {"at": at, "by": by}
+    del state["newest"][family]
+    v = parse(before)
+    if v and v[0] == family and v[1] > _version(SEED[family]) and not _forgotten(state, before):
+        state["newest"][family] = {"model": before, "at": at, "noticed": True, "before": SEED[family],
+                                   "how": f"{model} was forgotten"}
+    return model, _newest_in(state, family)
 
 
 # ---------------------------------------------------------------- the check
 
 def classify(model: str, rc: int, stdout: str) -> tuple[str, str]:
-    """(answer, detail) of one probe: ANSWERED only for a successful call whose modelUsage names `model`."""
+    """(answer, detail) of one probe: ANSWERED only for a successful call with output of exactly `model`."""
     try:
         o = json.loads(stdout or "")
     except ValueError:
@@ -140,10 +187,16 @@ def classify(model: str, rc: int, stdout: str) -> tuple[str, str]:
         return NOT_FOUND, ""
     if rc != 0 or o.get("is_error") is not False:
         return UNKNOWN, " ".join(str(o.get("result") or f"rc {rc}").split())[:160]
-    used = o.get("modelUsage")
-    if isinstance(used, dict) and model in used:
+    usage = o.get("modelUsage")
+    used = [str(m) for m, u in (usage.items() if isinstance(usage, dict) else ()) if _output(u) > 0]
+    if model in used:
         return ANSWERED, ""
-    return NOT_FOUND, f"answered by {', '.join(sorted(used)) if isinstance(used, dict) and used else 'an unnamed model'}"
+    return (NOT_FOUND, f"answered by {', '.join(sorted(used))}") if used else (UNKNOWN, "an answer that names no model")
+
+
+def _output(usage: object) -> int:
+    n = usage.get("outputTokens") if isinstance(usage, dict) else None
+    return n if type(n) is int else 0
 
 
 def probe(model: str, timeout: float) -> tuple[str, str]:
@@ -222,21 +275,28 @@ def check(conn: sqlite3.Connection, now: Optional[datetime] = None, *, force: bo
     if not force and not _due(state, now):
         return "models: no check due"
     end = clock() + CHECK_BUDGET
-    turn = int((state.get("check") or {}).get("n") or 0)
+    last = state.get("check") or {}
+    turn, pos = int(last.get("n") or 0), dict(last.get("pos") or {})
     real = seen(conn, now - SEEN_WINDOW)
     results: dict[str, str] = {}
     blocked = False
-    adopted: list[tuple[str, str]] = []
-    for family in FAMILIES:
+    took: list[tuple[str, str]] = []
+    first = turn % len(FAMILIES)          # so a budget that runs out does not always hit the same class
+    for family in FAMILIES[first:] + FAMILIES[:first]:
         current = _newest_in(state, family)
         top = _version(current)
-        new = {m for m in real if (parse(m) or ("",))[0] == family and _version(m) > top}
-        for model in sorted(new | set(candidates(current, turn)), key=_version, reverse=True)[:3]:
+        new = set(sorted((m for m in real if (parse(m) or ("",))[0] == family and _version(m) > top
+                          and not _forgotten(state, m)), key=_version, reverse=True)[:SEEN_MAX])
+        always, rest = candidates(current)
+        at = int(pos.get(family) or 0)
+        turns = [rest[(at + i) % len(rest)] for i in range(TURNS)]
+        ask_for = {m for m in new | set(always) | set(turns) if not _forgotten(state, m)}
+        for model in sorted(ask_for, key=_version, reverse=True):
             left = end - clock()
             if blocked:
                 answer, detail = BLOCKED, ""
             elif left < 5:
-                answer, detail = UNKNOWN, "no time left in this check"
+                answer, detail = UNKNOWN, NO_TIME
             else:
                 answer, detail = ask(model, min(CALL_TIMEOUT, left))
             blocked = blocked or answer == BLOCKED
@@ -245,14 +305,22 @@ def check(conn: sqlite3.Connection, now: Optional[datetime] = None, *, force: bo
                 state.setdefault("newest", {})[family] = {
                     "model": model, "at": now.isoformat(), "noticed": False, "before": current,
                     "how": "a call it answered" if answer == ANSWERED else "a session it answered"}
-                adopted.append((model, current))
+                took.append((model, current))
                 break
+        if any(results.get(m, "").startswith(USABLE) for m in ask_for):
+            # past the ones that were asked; the service being down or the time running out skips none
+            while turns and (turns[0] not in ask_for or NO_TIME not in results.get(turns[0], NO_TIME)):
+                turns.pop(0)
+                at += 1
+            pos[family] = at % len(rest)
     unknown = any(r.startswith(UNKNOWN) for r in results.values())
     state["check"] = {"at": now.isoformat(), "next_at": (now + (RETRY_AFTER if unknown else CHECK_EVERY)).isoformat(),
-                      "n": turn + 1, "results": results}
+                      "n": turn + 1, "pos": pos, "results": results}
+    fine = blocked or any(r.startswith(USABLE) for r in results.values())
+    _trouble(state, None if fine else next(iter(results.values()), "nothing was asked"), now)
     actions.state_save(conn, COMPONENT, state, base=base, actor=ACTOR, via="runner")
-    _post_notices(conn)
-    head = "; ".join(f"adopted {m} (was {b})" for m, b in adopted) or "nothing new"
+    _post_notices(conn, now)
+    head = "; ".join(f"adopted {m} (was {b})" for m, b in took) or "nothing new"
     return f"models: {head}; " + ", ".join(f"{m}: {r}" for m, r in results.items())
 
 
@@ -263,10 +331,31 @@ def _version(model: str) -> Version:
     return got[1]
 
 
-def _post_notices(conn: sqlite3.Connection) -> None:
-    """The owner's notice of every adoption that has none yet (once per model: notice.post_once)."""
+def _trouble(state: dict[str, Any], why: Optional[str], now: datetime) -> None:
+    """Note since when no check got a usable answer (None = this one did, or the host kit refused it)."""
+    since = (state.get("trouble") or {}).get("since") or now.isoformat()
+    state["trouble"] = {"since": since, "why": why} if why else None
+
+
+def trouble_notice(since: str) -> tuple[str, str]:
+    day = datetime.fromisoformat(since).astimezone(BERLIN)
+    return ("AFClaude can't look for new Claude models",
+            f"Since {day.day}.{day.month}. none of the daily checks for newer versions of Claude got a usable answer.\n"
+            "What it means: everything keeps running on the versions in use now, but a newer one would not be noticed. "
+            "AFClaude keeps trying.\n"
+            "What you can do: ask the task-manager to find out why the check fails.")
+
+
+def _post_notices(conn: sqlite3.Connection, now: datetime) -> None:
+    """The owner's notice of every adoption that has none yet (once per model: notice.post_once), and the one about
+    checks that got no usable answer for TROUBLE_AFTER (once per stretch)."""
     import actions
     state, base = _state(conn)
+    since = (state.get("trouble") or {}).get("since")
+    if since and now - datetime.fromisoformat(since) >= TROUBLE_AFTER:
+        title, text = trouble_notice(since)
+        actions.perform(conn, "notice.post_once", {"title": title, "text": text, "source": TROUBLE_SOURCE + since},
+                        actor=ACTOR, via="runner")
     todo = [r for r in (state.get("newest") or {}).values() if not r.get("noticed")]
     for rec in todo:
         title, text = notice(rec["model"], rec["before"])
@@ -277,13 +366,26 @@ def _post_notices(conn: sqlite3.Connection) -> None:
         actions.state_save(conn, COMPONENT, state, base=base, actor=ACTOR, via="runner")
 
 
+def _failed(conn: sqlite3.Connection, why: str, now: datetime) -> None:
+    """A check that broke off counts as one without a usable answer."""
+    import actions
+    state, base = _state(conn)
+    _trouble(state, why, now)
+    actions.state_save(conn, COMPONENT, state, base=base, actor=ACTOR, via="runner")
+    _post_notices(conn, now)
+
+
 def tick() -> str:
-    """The daily check inside the runner's host_check job: any problem is one log line, never a failure of the
-    job (which would pause automation), and the next hourly run tries again."""
+    """The daily check inside the runner's host_check job: any problem is a log line (and, when it lasts, one notice
+    for the owner), never a failure of the job (which would pause automation); the next hourly run tries again."""
     try:
         conn = store.connect()
         try:
-            return check(conn)
+            try:
+                return check(conn)
+            except Exception as e:   # noqa: BLE001 - noted, then reported below
+                _failed(conn, f"{type(e).__name__}: {e}"[:160], datetime.now(timezone.utc))
+                raise
         finally:
             conn.close()
     except Exception as e:   # noqa: BLE001 - the newest known model stays in use; nothing depends on this check
@@ -294,12 +396,26 @@ def main(argv: Optional[list[str]] = None) -> int:
     import argparse
     import compact_timing
     ap = argparse.ArgumentParser(description="The newest usable Claude model of each class (D-408).")
-    ap.add_argument("cmd", nargs="?", choices=("show", "check"), default="show")
+    ap.add_argument("cmd", nargs="?", choices=("show", "check", "forget"), default="show")
+    ap.add_argument("family", nargs="?", metavar="CLASS", help=f"forget: {'|'.join(FAMILIES)}")
     args = ap.parse_args(argv)
+    if (args.cmd == "forget") != bool(args.family):
+        ap.error("forget needs a class, the other commands take none")
     conn = store.connect()
     try:
         if args.cmd == "check":
             print(check(conn, force=True))
+        if args.cmd == "forget":
+            import actions
+            import identity
+            w = identity.cli_identity(conn)
+            try:
+                r = actions.perform(conn, "models.forget", {"family": args.family}, actor=w.actor, via="cli",
+                                    autonomous=w.autonomous, session=w.session)
+            except ValueError as e:      # refused (the role, the class, nothing adopted)
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+            print(f"{r['forgotten']} is forgotten: {args.family} is {r['model']} from the next start of a session")
         state = _state(conn)[0]
         for family in FAMILIES:
             model = _newest_in(state, family)
@@ -310,6 +426,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"last check: {last.get('at') or 'none yet'}, next: {last.get('next_at') or 'the next hourly run'}")
         for m, r in (last.get("results") or {}).items():
             print(f"  {m}: {r}")
+        if state["forgotten"]:
+            print(f"forgotten, never adopted again: {', '.join(sorted(state['forgotten']))}")
+        if state.get("trouble"):
+            print(f"no usable answer since {state['trouble']['since']}: {state['trouble']['why']}")
     finally:
         conn.close()
     return 0

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """The newest usable Claude model of each class (models.py; D-408, D-410). Offline: a temp DB, no `claude` call."""
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -7,6 +9,7 @@ import sys
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402,F401  (hermetic: a temp DB, config and data dir; before the AFClaude imports)
@@ -40,9 +43,10 @@ class Ids(unittest.TestCase):
     def test_label(self):
         self.assertEqual([models.label(m) for m in ("claude-opus-5-6", "claude-opus-6")], ["Claude Opus 5.6", "Claude Opus 6"])
 
-    def test_candidates_cover_the_next_versions(self):
-        got = {m for n in range(4) for m in models.candidates("claude-opus-5-6", n)}
-        self.assertEqual(got, {"claude-opus-5-7", "claude-opus-5-8", "claude-opus-6", "claude-opus-6-0", "claude-opus-6-1"})
+    def test_candidates(self):
+        always, rest = models.candidates("claude-opus-5-6")
+        self.assertEqual(always, ["claude-opus-5-7", "claude-opus-6"])
+        self.assertEqual(rest, [f"claude-opus-5-{i}" for i in range(8, 16)] + [f"claude-opus-6-{i}" for i in range(10)])
 
 
 class Prices(unittest.TestCase):
@@ -88,6 +92,11 @@ class Base(unittest.TestCase):
     def notices(self):
         return [tuple(r) for r in self.conn.execute("SELECT title, text FROM notices ORDER BY id")]
 
+    def sample_row(self, activity):
+        at = NOW - timedelta(hours=1)
+        actions.append(self.conn, "usage.sample", json.dumps({"at": at.isoformat(), "activity": activity}),
+                                 actor="runner:sampler", via="runner")
+
 
 class Newest(Base):
     def test_seed_without_a_stored_one(self):
@@ -119,7 +128,7 @@ class Check(Base):
         line = self.check(exists=(HAVE,))
         self.assertIn(f"adopted {HAVE} (was claude-opus-5-6)", line)
         self.assertEqual({f: models.newest(self.conn, f) for f in models.FAMILIES}, dict(models.SEED, opus=HAVE))
-        self.assertLessEqual(len(self.asked), 6)
+        self.assertLessEqual(len(self.asked), 3 * (2 + models.TURNS))
         self.assertEqual({models.parse(m)[0] for m in self.asked}, set(models.FAMILIES))
         [(title, text)] = self.notices()
         self.assertEqual(title, "AFClaude now uses Claude Opus 5.7")
@@ -139,7 +148,7 @@ class Check(Base):
         self.assertEqual((len(self.asked), self.notices(), self.state()["newest"]), (n, [], {}))
         self.check(NOW + timedelta(hours=24))
         self.assertGreater(len(self.asked), n)
-        self.assertIn("claude-opus-6-0", self.asked)                # the next spelling's turn
+        self.assertIn("claude-opus-5-11", self.asked)               # the next ones' turn
 
     def test_unknown_is_asked_again_sooner(self):
         self.check(default=(models.UNKNOWN, "a usage limit"))
@@ -159,15 +168,33 @@ class Check(Base):
         self.assertIn("claude-opus-9", self.asked)
         self.assertEqual(models.newest(self.conn, "opus"), "claude-opus-5-6")
 
-    def sample_row(self, activity):
-        at = NOW - timedelta(hours=1)
-        actions.append(self.conn, "usage.sample", json.dumps({"at": at.isoformat(), "activity": activity}),
-                                 actor="runner:sampler", via="runner")
-
     def test_budget(self):
         t = iter(range(0, 10_000, 50))
         models.check(self.conn, NOW, ask=self.ask(), clock=lambda: next(t))
         self.assertLessEqual(len(self.asked), 2)
+        self.assertNotIn("haiku", self.state()["check"]["pos"])       # never asked: nothing skipped
+
+    def test_every_jump_is_found_within_ten_daily_checks(self):
+        """The review's cases: versions skip numbers."""
+        for family, have, new in (("opus", "claude-opus-5", "claude-opus-5-5"), ("haiku", "claude-haiku-4-5", "claude-haiku-5-5"),
+                                  ("opus", "claude-opus-5-6", "claude-opus-5-9"), ("opus", "claude-opus-5-6", "claude-opus-6-5"),
+                                  ("sonnet", "claude-sonnet-5-6", "claude-sonnet-5-7"),
+                                  ("sonnet", "claude-sonnet-5-6", "claude-sonnet-6")):
+            with self.subTest(have=have, new=new), mock.patch.dict(models.SEED, {family: have}):
+                self.conn.execute("DELETE FROM runner_state WHERE component='models'")
+                self.conn.commit()
+                for day in range(10):
+                    self.check(NOW + timedelta(days=day), exists=(new,))
+                    if models.newest(self.conn, family) == new:
+                        break
+                self.assertEqual(models.newest(self.conn, family), new)
+                self.assertLess(day, 7)
+
+    def test_an_outage_skips_no_candidate(self):
+        self.check()
+        pos = self.state()["check"]["pos"]
+        self.check(NOW + timedelta(days=1), default=(models.UNKNOWN, "a usage limit"))
+        self.assertEqual(self.state()["check"]["pos"], pos)
 
     def test_a_failed_notice_is_posted_by_the_next_run(self):
         real = actions.perform
@@ -180,10 +207,85 @@ class Check(Base):
         self.assertEqual(len(self.notices()), 1)
 
     def test_tick_never_raises(self):
-        old = models.check
-        self.addCleanup(setattr, models, "check", old)
-        models.check = lambda conn: 1 / 0
-        self.assertIn("the check failed", models.tick())
+        with mock.patch.object(models, "check", side_effect=ZeroDivisionError):
+            self.assertIn("the check failed", models.tick())
+            trouble = self.state()["trouble"]
+            models.tick()
+        self.assertIn("ZeroDivisionError", trouble["why"])
+        self.assertEqual(self.state()["trouble"]["since"], trouble["since"])
+
+    def test_a_week_without_a_usable_answer_posts_one_notice(self):
+        down = {"default": (models.UNKNOWN, "the login")}
+        for day in range(7):
+            self.check(NOW + timedelta(days=day), **down)
+        self.assertEqual(self.notices(), [])
+        for day in (7, 8, 20):
+            self.check(NOW + timedelta(days=day), **down)
+        [(title, text)] = self.notices()
+        self.assertIn("Since 23.12.", text)
+        self.assertEqual(actions.notice_unreadable(title, text), [])
+        self.check(NOW + timedelta(days=21))
+        self.assertIsNone(self.state()["trouble"])
+        for day in (22, 29):                                          # a new stretch, a new notice
+            self.check(NOW + timedelta(days=day), **down)
+        self.assertEqual(len(self.notices()), 2)
+
+    def test_a_refusing_kit_is_no_trouble(self):
+        for day in range(0, 20, 2):
+            self.check(NOW + timedelta(days=day), default=(models.BLOCKED, "kit"))
+        self.assertEqual((self.notices(), self.state()["trouble"]), ([], None))
+
+
+class Forget(Base):
+    """`models.py forget`: the way back from an adopted version."""
+
+    def forget(self, family="opus"):
+        return actions.perform(self.conn, "models.forget", {"family": family}, actor="cli", via="cli")
+
+    def test_back_to_the_seed_and_never_again(self):
+        self.check(exists=(HAVE,))
+        self.assertEqual(models.adopted(self.conn, HAVE), "opus")
+        self.assertEqual(self.forget(), {"family": "opus", "forgotten": HAVE, "model": "claude-opus-5-6"})
+        self.assertEqual(ml.default_model(self.conn), "claude-opus-5-6")
+        self.assertEqual(models.lift(self.conn, HAVE), "claude-opus-5-6")     # a setting that names it runs too
+        self.assertEqual([tuple(r) for r in self.conn.execute(
+            "SELECT action, target_id, actor FROM audit_log WHERE action='models.forget'")], [("models.forget", "opus", "cli")])
+        self.asked.clear()
+        self.sample_row({"other": {"tokens": {HAVE: {"out": 5}}}})
+        for day, answers in ((1, {"exists": (HAVE,)}), (2, {"default": (models.BLOCKED, "kit")})):
+            self.check(NOW + timedelta(days=day), **answers)
+            self.assertEqual(models.newest(self.conn, "opus"), "claude-opus-5-6")
+        self.assertNotIn(HAVE, self.asked)
+        self.check(NOW + timedelta(days=3), exists=("claude-opus-6",))        # a later one still is
+        self.assertEqual(models.newest(self.conn, "opus"), "claude-opus-6")
+
+    def test_back_to_the_adopted_one_before(self):
+        self.check(exists=(HAVE,))
+        self.check(NOW + timedelta(days=1), exists=("claude-opus-6",))
+        self.assertEqual(self.forget()["model"], HAVE)
+        self.assertEqual(self.forget()["model"], "claude-opus-5-6")
+        self.assertEqual(sorted(self.state()["forgotten"]), [HAVE, "claude-opus-6"])
+        for day in range(2, 10):
+            self.check(NOW + timedelta(days=day), exists=("claude-opus-6-0", HAVE))      # the same version, spelled out
+        self.assertEqual(models.newest(self.conn, "opus"), "claude-opus-5-6")
+
+    def test_nothing_to_forget(self):
+        for family in ("opus", "fable", None, 3):
+            self.assertRaises(ValueError, self.forget, family)
+        self.assertEqual(self.state()["forgotten"], {})
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(models.main(["forget", "opus"]), 1)
+        self.assertIn("nothing to forget", err.getvalue())
+
+    def test_a_project_setting_that_names_it_starts_on_the_one_before(self):
+        self.check(exists=(HAVE,))
+        sid = "abcdef01-0000-4000-8000-000000000001"
+        actions.perform(self.conn, "project.add", {"name": "P"}, actor="owner", via="cli")
+        actions.perform(self.conn, "project.edit", {"project": "P", "manager_session": sid}, actor="owner", via="cli")
+        actions.perform(self.conn, "project.manager_launch", {"project": "P", "model": HAVE}, actor="owner", via="cli")
+        self.assertIn("models.py forget opus", ka.adopted_hint(sid))
+        self.forget()
+        self.assertEqual((ka.launch_for(sid)["model"], ka.adopted_hint(sid)), ("claude-opus-5-6", ""))
 
 
 class Probe(Base):
@@ -211,6 +313,10 @@ class Probe(Base):
         limit = answer(HAVE, is_error=True, api_error_status=429, modelUsage={}, result="You've hit your limit")
         for result, want in (((1, missing), models.NOT_FOUND), ((1, limit), models.UNKNOWN), ((1, ""), models.UNKNOWN),
                              ((0, answer("claude-opus-5-6")), models.NOT_FOUND),      # another model answered
+                             ((0, answer(HAVE, modelUsage={HAVE: {"inputTokens": 0, "outputTokens": 0},
+                                                           "claude-opus-5-6": {"inputTokens": 9, "outputTokens": 4}})), models.NOT_FOUND),
+                             ((0, answer(HAVE, modelUsage={HAVE: None})), models.UNKNOWN),
+                             ((0, answer(HAVE, modelUsage=None)), models.UNKNOWN),
                              (subprocess.TimeoutExpired("claude", 30), models.UNKNOWN), (OSError("ssh"), models.UNKNOWN),
                              (host.HostKitError("not whitelisted"), models.BLOCKED)):
             self.assertEqual(self.run_with(result)[0], want, result)

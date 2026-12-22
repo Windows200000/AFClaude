@@ -545,6 +545,9 @@ MATRIX: dict[str, Perm] = {
     "install.restored": DEPLOY,
     "install.moved": DEPLOY,
     "install.unfenced": OWNER,         # D-383: ends a move fence (two installs could drive one Claude login): a human owner only
+    "models.forget": Perm(task_manager="self_project",
+                          note="D-408: back from an adopted Claude model that fails; the owner and AFClaude's own "
+                               "task-manager, never a runner"),
     "writers.set": Perm(task_manager="self_project",
                         note="K5 part 2b (D-344): the owner and AFClaude's own task-manager set who writes the "
                              "database; no runner sets it, an agent is refused"),
