@@ -123,19 +123,29 @@ class HostDirInContainer(Dirs):
         self.assertEqual(self.calls, [["doc-files", "read", "/srv/work/proj", "PROGRESS.md"]])
 
     def test_a_kit_denial_is_an_error(self):
-        self.answer = types.SimpleNamespace(returncode=126, stdout="", stderr=txsource.GONE_DIR + "\n")
-        with self.assertRaisesRegex(ka.LaunchCwdGone, "not an existing directory"):
-            ka.check_host_dir("/srv/work/gone")
+        self.answer = types.SimpleNamespace(returncode=126, stdout="", stderr="")
+        for line in txsource.GONE_DIR:
+            self.answer.stderr = line + "\n"
+            with self.subTest(line), self.assertRaisesRegex(ka.LaunchCwdGone, "not an existing directory"):
+                ka.check_host_dir("/srv/work/gone")
+
+    def test_a_denial_of_the_file_means_the_directory_exists(self):
+        for why in ("PROGRESS.md over 1048576 bytes", "PROGRESS.md is not UTF-8", "PROGRESS.md is not a regular file",
+                    "PROGRESS.md: Permission denied", "PROGRESS.md: Too many levels of symbolic links"):
+            self.answer = types.SimpleNamespace(returncode=126, stdout="", stderr=f"host_exec: denied (doc-files: {why})\n")
+            with self.subTest(why):
+                ka.check_host_dir("/srv/work/proj")
 
     def test_the_gone_answer_is_the_kits_own(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker", "host-kit", "host_exec.py")) as fh:
             src = fh.read()
-        self.assertIn('deny("doc-files: not a directory")', src)
+        for line in txsource.GONE_DIR:
+            self.assertIn('deny("' + line.removeprefix("host_exec: denied (")[:-1] + '")', src)
         self.assertIn('print(f"host_exec: denied ({why})", file=sys.stderr)', src)
 
     def test_an_unchecked_directory_is_an_error_but_not_gone(self):
-        outside = "host_exec: denied (doc-files: directory outside the allowed roots (or in the data directory))"
-        for rc, err in ((255, "ssh: connection refused"), (255, txsource.GONE_DIR), (1, "not a directory"), (126, outside)):
+        for rc, err in ((255, "ssh: connection refused"), (255, txsource.GONE_DIR[0]), (1, "not a directory"),
+                        (126, "host_exec: denied (not whitelisted)"), (255, txsource.DOC_DENIED + " is not UTF-8)")):
             self.answer = types.SimpleNamespace(returncode=rc, stdout="", stderr=err)
             with self.subTest(rc=rc, err=err), self.assertRaisesRegex(ka.LaunchCwdError, "could not be checked") as c:
                 ka.check_host_dir("/srv/work/proj")
@@ -220,6 +230,17 @@ class Starts(tc.Env):
         self.assertEqual((d.due, rec["status"]), (True, "compacted"), rec)
         self.assertEqual(self.cwds, [self.new] * 3)          # the save, the /clear and the hand-off back
 
+    def test_a_compaction_with_a_gone_cwd_is_recorded_failed_before_the_save_prompt(self):
+        set_row_cwd(SID, os.path.join(self.tmp.name, "gone"))
+        self.handoff("Phase 1 state.", at=self.now - timedelta(days=3))
+        self.idle_transcript()
+        self.compact()
+        recs = list(ka.load_state()["compactions"].values())
+        self.assertEqual([r["status"] for r in recs], ["failed"])
+        self.assertIn("LaunchCwdGone", recs[0]["error"])
+        self.assertTrue(self.paused()["paused"])
+        self.assertEqual(self.sent, [])
+
 
 class InboxWake(tc.Env):
     """An inbox "now" message is typed in with the row's mapped cwd (the wake of an idle task-manager too)."""
@@ -287,7 +308,7 @@ class Dispatcher(Dirs):
             self.addCleanup(p.stop)
 
     def go(self):
-        st = {"handled": {}, "sessions": {}, "alerted": {}, "rc_held": {}, "starts": {}}
+        self.st = st = {"handled": {}, "sessions": {}, "alerted": {}, "rc_held": {}, "starts": {}}
         p = dispatcher.Pass(self.conn, {}, st, datetime.now(UTC), True)
         with mock.patch.object(p, "track", lambda *a, **kw: None):    # the bookkeeping after the fire is not under test
             return p.continue_stalled({"session_id": OTHER, "stall_uuid": "u1", "title": "x"}, "u1")
@@ -306,11 +327,19 @@ class Dispatcher(Dirs):
         self.assertEqual((self.fired, self.alerts), ([], []))
 
     def test_an_owner_session_whose_folder_is_gone_is_a_quiet_refusal(self):
-        set_row_cwd(OTHER, os.path.join(self.tmpd.name, "gone"), kind="stall")
+        gone = os.path.join(self.tmpd.name, "gone")
+        set_row_cwd(OTHER, gone, kind="stall")
+        for recorded in (gone, os.path.join(self.tmpd.name, "gone too"), None):
+            self.path = self.transcript(recorded)
+            self.assertEqual(self.go()[0], "refused")
         outcome, detail = self.go()
-        self.assertEqual(outcome, "refused")
         self.assertIn("not an existing directory", detail)
         self.assertEqual((self.fired, self.alerts), ([], []))
+
+    def test_an_owner_session_whose_folder_was_moved_goes_on_in_the_transcripts(self):
+        set_row_cwd(OTHER, os.path.join(self.tmpd.name, "gone"), kind="stall")     # the transcript names old_dir
+        self.assertEqual(self.go(), ("started", "afc-stall-x"))
+        self.assertEqual((self.fired, self.alerts), ([self.old_dir], []))
 
     def test_a_gone_folder_of_afclaudes_own_row_fails_and_alerts(self):
         for kind in ("task-manager", "review"):
@@ -328,7 +357,8 @@ class Dispatcher(Dirs):
         set_row_cwd(OTHER, "/srv/work/proj", kind="stall")
         down = types.SimpleNamespace(returncode=255, stdout="", stderr="ssh: connection refused")
         for name, run in (("bridge down", mock.Mock(return_value=down)),
-                          ("timeout", mock.Mock(side_effect=subprocess.TimeoutExpired("ssh", 20)))):
+                          ("timeout", mock.Mock(side_effect=subprocess.TimeoutExpired("ssh", 20))),
+                          ("old kit", mock.Mock(side_effect=host.HostKitError("old kit")))):
             self.alerts.clear()
             with self.subTest(name), mock.patch.object(host, "in_container", lambda: True), \
                     mock.patch.object(host, "run_on_host", run):
@@ -336,6 +366,36 @@ class Dispatcher(Dirs):
                 self.assertEqual(outcome, "failed")
                 self.assertIn("could not be checked", detail)
                 self.assertEqual((self.fired, len(self.alerts)), ([], 1))
+                self.assertEqual(self.st["handled"], {})             # tried again once the pause is cleared
+
+    def test_a_failed_check_never_ends_the_pass_and_is_tried_again(self):
+        first = "eeeeeeee-0000-4000-8000-000000000006"
+        st = {"handled": {}, "sessions": {}, "alerted": {}, "rc_held": {}, "starts": {}}
+        rows = [({"session_id": s, "stall_uuid": u, "title": "x"}, u) for s, u in ((first, "u1"), (OTHER, "u2"))]
+        cwds = {first: self.new, OTHER: OSError("transcript unreadable")}
+
+        def session_cwd(conn, sid):
+            if isinstance(cwds[sid], Exception):
+                raise cwds[sid]
+            return cwds[sid]
+
+        def one_pass():
+            p = dispatcher.Pass(self.conn, {}, st, datetime.now(UTC), True)
+            todo = [(r, k) for r, k in rows if k not in st["handled"]]
+            with mock.patch.object(p, "track", lambda *a, **kw: None), mock.patch.object(p, "verify", lambda: None), \
+                    mock.patch.object(p, "cleanup", lambda ex: None), \
+                    mock.patch.object(p, "stalled_candidates", lambda ex: todo), \
+                    mock.patch.object(dispatcher, "excluded_sessions", lambda cfg, conn: {}), \
+                    mock.patch.object(dispatcher, "session_cwd", session_cwd):
+                p.run()
+        for n in (1, 2):                      # the second pass: the pause was cleared, the check still fails
+            one_pass()
+            self.assertEqual({k: h["result"] for k, h in st["handled"].items()}, {"u1": "launched"})
+            self.assertEqual((self.fired, len(self.alerts)), ([self.new], n))
+        cwds[OTHER] = self.old_dir
+        one_pass()
+        self.assertEqual({k: h["result"] for k, h in st["handled"].items()}, {"u1": "launched", "u2": "launched"})
+        self.assertEqual(self.fired, [self.new, self.old_dir])
 
 
 if __name__ == "__main__":

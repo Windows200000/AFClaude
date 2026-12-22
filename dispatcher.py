@@ -280,15 +280,27 @@ def is_afclaude_cwd(cwd):
 
 
 def session_cwd(conn, sid):
-    """The cwd to continue `sid` in. A driven_sessions row with a cwd decides (5e, X6 review: a move or restore
-    rewrites it, the transcript keeps its old cwd): ka.launch_cwd, which raises LaunchCwdGone when that
-    directory is gone, LaunchCwdError when it could not be checked (D-235). Without one, as before: the transcript's last cwd or the sessions row's,
-    whichever the runner sees, else None (not resumable)."""
-    if (store.get_driven_session(conn, sid) or {}).get("cwd"):
-        return ka.launch_cwd(conn, sid)
-    path = ka.transcript_path(sid)
-    cands = [(ka.last_message(path) or {}).get("cwd") if path else None,
-             (store.get_session(conn, sid) or {}).get("cwd")]
+    """The cwd to continue `sid` in. A driven_sessions row with a cwd decides (5e): ka.launch_cwd, which raises
+    LaunchCwdGone when that directory is gone and LaunchCwdError when it could not be checked (D-235). The
+    owner may have moved the folder of a stalled session of theirs (the path map of a move skips those rows
+    too): for such a row the transcript's last cwd is tried before the gone one is raised. Without a row
+    cwd, as before: the transcript's last cwd or the sessions row's, whichever the runner sees, else None
+    (not resumable)."""
+    row = store.get_driven_session(conn, sid) or {}
+
+    def recorded():
+        path = ka.transcript_path(sid)
+        return (ka.last_message(path) or {}).get("cwd") if path else None
+    if row.get("cwd"):
+        try:
+            return ka.launch_cwd(conn, sid)
+        except ka.LaunchCwdGone:
+            cwd = recorded() if row["kind"] == workroot.STALL_KIND else None
+            if not cwd or cwd == row["cwd"]:
+                raise
+            ka.check_host_dir(cwd)
+            return cwd
+    cands = [recorded(), (store.get_session(conn, sid) or {}).get("cwd")]
     return next((c for c in cands if c and os.path.isdir(ka.host.local_path(c))), None)
 
 
@@ -414,17 +426,22 @@ class Pass:
             return ("failed" if action == "USAGE_FAILED" else "refused"), f"{action}: {detail}"
         try:
             cwd = session_cwd(self.conn, sid)
-        except ka.LaunchCwdError as e:   # gone or not checkable: an error (D-235), alerted, paused
-            kind = (store.get_driven_session(self.conn, sid) or {}).get("kind")
-            if kind == workroot.STALL_KIND and isinstance(e, ka.LaunchCwdGone):
+        except Exception as e:   # noqa: BLE001 - an error (D-234/D-235): alerted, paused; it never ends the pass
+            gone = isinstance(e, ka.LaunchCwdGone)
+            if gone and (store.get_driven_session(self.conn, sid) or {}).get("kind") == workroot.STALL_KIND:
                 # the owner's own session, whose folder they removed: not resumable, no failure of AFClaude's
                 self.skip(label, f"not resumable: {e}"[:300])
                 return "refused", f"not resumable: {e}"[:300]
+            why = f"no launch cwd: {type(e).__name__}: {e}"[:300]
             if self.arm:
-                self.st["handled"][key] = {"at": store.iso(self.now), "result": "cwd-error", "error": str(e)[:300]}
-                self.alert_once(f"cwd:{key}", f"dispatcher did NOT continue {sid[:8]}: no launch cwd", str(e)[:500])
-            self.skip(label, f"no launch cwd: {e}"[:300])
-            return "failed", f"no launch cwd: {e}"[:300]
+                subject = f"dispatcher did NOT continue {sid[:8]}: no launch cwd"
+                if gone:
+                    self.st["handled"][key] = {"at": store.iso(self.now), "result": "cwd-error", "error": str(e)[:300]}
+                    self.alert_once(f"cwd:{key}", subject, str(e)[:500])
+                elif not self.quiet:   # the check could not run and nothing was launched: not handled, so it is
+                    fail_stop(subject, why)   # tried again once the pause is cleared, and alerts each time
+            self.skip(label, why)
+            return "failed", why
         if not cwd:
             self.skip(label, "no existing working directory recorded; not resumable")
             return "refused", "no existing working directory recorded; not resumable"

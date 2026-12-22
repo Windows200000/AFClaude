@@ -3736,17 +3736,16 @@ class LaunchCwdError(RuntimeError):
 
 
 class LaunchCwdGone(LaunchCwdError):
-    """The launch cwd was checked and is not there; a plain LaunchCwdError also covers one that could not be
-    checked (bridge down, timeout) or that the kit refuses."""
+    """The launch cwd was checked and is not there (or the kit has it outside the allowed roots); a plain
+    LaunchCwdError also covers one that could not be checked (bridge down, timeout, an old kit)."""
 
 
 def check_host_dir(path):
-    """Raise LaunchCwdGone when the host directory `path` is not there and LaunchCwdError when that could not be
-    checked or the kit refuses the path; return when it exists. On the host, and in the container for
-    a path at or under the repo (host.local_path), the directory is looked at; any other path in the
-    container is asked of the kit with its read-only `doc-files read <dir> PROGRESS.md` (D-338: no new host
-    command, nothing written), which resolves the directory under the allowed roots and denies one that is
-    not a directory, outside the roots or in the data directory (ka_resume.sh takes only a cwd under the root)."""
+    """Raise LaunchCwdGone when the host directory `path` is not there, LaunchCwdError when that could not be
+    checked; return when it exists. On the host, and in the container for a path at or under the repo
+    (host.local_path), the directory is looked at; any other path in the container is asked of the kit with
+    its read-only `doc-files read` (txsource.dir_exists; D-338: no new host command, nothing written). A
+    directory outside the kit's allowed roots counts as not there: ka_resume.sh takes only one under them."""
     p = os.path.normpath(path)
     repo = host.repo_dir()
     if not host.in_container() or p == repo or p.startswith(repo + os.sep):
@@ -3760,11 +3759,11 @@ def check_host_dir(path):
             raise LaunchCwdGone(f"{p} is not an existing directory")
         return
     try:
-        txsource.read_docs(p, ("PROGRESS.md",))
-    except txsource.DirGone as e:
-        raise LaunchCwdGone(f"{p} is not an existing directory ({e})") from None
+        there = txsource.dir_exists(p)
     except (txsource.TxError, host.HostKitError, subprocess.TimeoutExpired, OSError) as e:
         raise LaunchCwdError(f"{p} could not be checked on the host: {type(e).__name__}: {e}") from None
+    if not there:
+        raise LaunchCwdGone(f"{p} is not an existing directory under the allowed roots")
 
 
 def launch_cwd(conn, session_id, path=None):
@@ -5068,7 +5067,6 @@ def _compact_now(sid, path, d, rec, head):
     "session", the new one as "new_session"; post_tokens: the new session's first turn). A failure:
     _compaction_failed."""
     import failstop
-    cwd = launch_cwd(None, sid, path)   # 5e: the row's (mapped) cwd, which fire() writes back onto the row
     log(head + f"COMPACTING ({d.trigger}: {d.reason}): hand-off + /clear")
     record_compaction(sid, d.key, dict(rec, status="running"))
     held, proj = {}, None
@@ -5081,9 +5079,10 @@ def _compact_now(sid, path, d, rec, head):
             raise failstop.Failed(f"the send lock of the new session {new[:8]} is held", "a start types into it")
     try:
         try:
-            # the project and a mid-run one's run part come before anything is typed: their failure
+            # the project, the launch cwd and a mid-run one's run part come before anything is typed: their failure
             # leaves the session as it was (3c S1: no project = no save prompt, no /clear)
             proj = session_progress(sid)
+            cwd = launch_cwd(None, sid, path)   # 5e: the row's (mapped) cwd, which fire() writes back onto the row
             run = mid_run_text(sid, rec["threshold"], datetime.now(UTC)) if d.trigger == "mid-run" else None
 
             def build(resume, notes):    # the message after the /clear (compact_after.md / compact_after_run.md)
