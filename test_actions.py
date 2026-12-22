@@ -591,6 +591,7 @@ class Autonomous(Base):
                   # decision.confirm is not here: decision_autonomous refuses an autonomous session without an owner
                   # message naming the id (phase 4b Q2, owner_words.py), D-104/D-285
                   "install.stamp", "install.restored", "install.legacy_root", "install.claude_config",   # phase 5c: backup.py; 5d X1, X2
+                  "install.setup_step", "install.working_root",                 # 5d X3
                   "install.moved", "install.unfenced",                          # phase 5c B6: move.py
                   "writers.set",                                                # K5 part 2b (D-344)
                   "grant.set", "grant.remove", "grant.sync_groups", "user.rename", "user.revoke",   # phase 5a A1
@@ -1258,6 +1259,7 @@ class EveryAction(Base):
                 "root": "/srv/work", "root_index": 0, "spec_sha256": "b" * 64, "files": {"settings.json": "c" * 64},
                 "hooks_root_index": 1, "hooks": [{"name": "guard.sh", "source": "/srv/o/.claude/hooks/guard.sh",
                                                   "sha256": "d" * 64, "copied_at": "2026-12-21T10:00:00Z"}]}}),
+            ("install.setup_step", {"step": "data_dir", "detail": {}}),      # 5d X3: the setup's first step
             ("install.moved", {"bundle": "afclaude-move-x.tar.gz", "sha256": "a" * 64, "undo_history": "leave"}),
             ("install.unfenced", {}),
             ("writers.set", {"value": "host"}),     # a marked database (set below): the rollback changes it
@@ -1311,7 +1313,8 @@ class EveryAction(Base):
         # decision.activate_own (test_decisions_d322)
         self.assertEqual({n for n, _ in script},
                          set(actions.ACTIONS) - {"decision.seed", "question.decide", "question.answer",
-                                                 "question.import", "decision.activate_own"})
+                                                 "question.import", "decision.activate_own",
+                                                 "install.working_root"})   # excluded: it refuses where install.legacy_root ran (test_setup_steps)
         extra = 0                               # decision.confirm also audits the deletion of what it replaces
         for i, (name, params) in enumerate(script, 1):
             if name == "grant.sync_groups":     # a person user, as phase 6a will create them

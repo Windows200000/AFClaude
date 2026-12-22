@@ -538,6 +538,8 @@ MATRIX: dict[str, Perm] = {
     "install.stamp": DEPLOY,
     "install.legacy_root": DEPLOY,      # 5d X1: the deploy step that records this install's legacy working root
     "install.claude_config": DEPLOY,    # 5d X2: records what the provisioning of AFClaude's own Claude config dir applied
+    "install.setup_step": DEPLOY,       # 5d X3: one step of the setup done (the CLI and the wizard)
+    "install.working_root": DEPLOY,     # 5d X3: the working root the setup chose (origin setup | restore)
     "install.restored": DEPLOY,
     "install.moved": DEPLOY,
     "install.unfenced": OWNER,         # D-383: ends a move fence (two installs could drive one Claude login): a human owner only
