@@ -284,8 +284,8 @@ def session_cwd(conn, sid):
     LaunchCwdGone when that directory is gone and LaunchCwdError when it could not be checked (D-235). The
     owner may have moved the folder of a stalled session of theirs (the path map of a move skips those rows
     too): for such a row the transcript's last cwd is tried before the gone one is raised. Without a row
-    cwd, as before: the transcript's last cwd or the sessions row's, whichever the runner sees, else None
-    (not resumable)."""
+    cwd (the first continue): the transcript's last cwd or the sessions row's, the first that is there on the
+    host, else None (not resumable); one that could not be checked raises here too."""
     row = store.get_driven_session(conn, sid) or {}
 
     def recorded():
@@ -300,8 +300,14 @@ def session_cwd(conn, sid):
                 raise
             ka.check_host_dir(cwd)
             return cwd
-    cands = [recorded(), (store.get_session(conn, sid) or {}).get("cwd")]
-    return next((c for c in cands if c and os.path.isdir(ka.host.local_path(c))), None)
+    for cwd in dict.fromkeys((recorded(), (store.get_session(conn, sid) or {}).get("cwd"))):
+        if cwd:
+            try:
+                ka.check_host_dir(cwd)
+                return cwd
+            except ka.LaunchCwdGone:
+                pass               # not there: the next candidate
+    return None
 
 
 def session_model(sid):

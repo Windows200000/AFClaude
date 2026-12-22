@@ -16,7 +16,9 @@ nothing new is published and the request has passed nginx's X-AFClaude-Key check
                                          `notice` (instead of `parent`): a reply to that notice, in its card
                                          (D-409); a dismissed notice is refused (409)
   POST /afclaude/api/inbox/<id>/retry    a failed message again -> 200
-  POST /afclaude/api/inbox/<id>/dismiss  an answered thread (its first message's id) leaves the dashboard (D-304) -> 200
+  POST /afclaude/api/inbox/<id>/dismiss  an answered thread (its first message's id) leaves the dashboard (D-304) -> 200;
+                                         {"seen"?: n}: the replies the card showed; with more by now nothing is
+                                         dismissed and the answer says "kept": true
   POST /afclaude/api/inbox/notice/<id>/dismiss   a notice leaves the questions section (D-306) -> 200;
                                          {"seen"?: n}: the replies the card showed (D-409)
   POST /afclaude/api/questions/<id>/answer   {"answer": "..."} or {"option": i} (the 0-based index of one of
@@ -155,6 +157,14 @@ async def read_body(request: Request) -> bytes | None:
     return await request.body()
 
 
+def seen_of(body: dict[str, Any]) -> dict[str, Any]:
+    """A dismissal's body, {"seen"?: n} (the replies the card showed, D-409), as the action's parameters."""
+    extra = set(body) - {"seen"}
+    if extra:
+        raise HTTPError(400, f"unknown field(s) {sorted(extra)}")
+    return {"seen": body["seen"]} if "seen" in body else {}
+
+
 def route(conn: Any, method: str, path: str, headers: Mapping[str, str], raw: bytes | None,
           wake: Waker) -> tuple[int, object]:
     def body_of() -> dict[str, Any]:
@@ -189,25 +199,22 @@ def route(conn: Any, method: str, path: str, headers: Mapping[str, str], raw: by
     if notice:
         if method != "POST":
             raise HTTPError(405, "method not allowed")
-        body = body_of()
-        extra = set(body) - {"seen"}
-        if extra:
-            raise HTTPError(400, f"unknown field(s) {sorted(extra)}")
-        params = {"notice_id": int(notice.group(1))}
-        if "seen" in body:                       # how many replies the card showed (D-409)
-            params["seen"] = body["seen"]
+        params = {"notice_id": int(notice.group(1)), **seen_of(body_of())}
         n = actions.perform(conn, "notice.dismiss", params, actor=ACTOR, via=VIA)
         log(f"notice #{n['id']}: dismissed by the owner")
         return 200, inbox.notice_view(n)
     hit = MSG_RE.match(path)
     if hit and method == "POST":
-        body_of()
+        body = body_of()
         verb = hit.group(2)
-        m = actions.perform(conn, f"inbox.{verb}", {"message_id": int(hit.group(1))}, actor=ACTOR, via=VIA)
-        log(f"inbox #{m['id']}: {'retried' if verb == 'retry' else 'dismissed'} by the owner")
+        params = {"message_id": int(hit.group(1)), **(seen_of(body) if verb == "dismiss" else {})}
+        m = actions.perform(conn, f"inbox.{verb}", params, actor=ACTOR, via=VIA)
+        kept = bool(m.get("kept"))              # dismiss: the thread has a reply the card did not show
+        log(f"inbox #{m['id']}: " + ("not dismissed, it has a newer reply" if kept else
+                                     f"{'retried' if verb == 'retry' else 'dismissed'} by the owner"))
         if verb == "retry":
             wake.set()
-        return 200, inbox.message_view(m)
+        return 200, {**inbox.message_view(m), **({"kept": True} if kept else {})}
     raise HTTPError(404 if not hit else 405, "not found" if not hit else "method not allowed")
 
 

@@ -26,6 +26,7 @@ import test_compaction as tc  # noqa: E402  (its Env: a fake tmux session and tr
 UTC = timezone.utc
 SID = tc.SID
 OTHER = "eeeeeeee-0000-4000-8000-000000000005"
+REAL_FIRE = ka.fire              # tc.Env replaces it
 
 
 def set_row_cwd(sid, cwd, **fields):
@@ -130,9 +131,11 @@ class HostDirInContainer(Dirs):
                 ka.check_host_dir("/srv/work/gone")
 
     def test_a_denial_of_the_file_means_the_directory_exists(self):
-        for why in ("PROGRESS.md over 1048576 bytes", "PROGRESS.md is not UTF-8", "PROGRESS.md is not a regular file",
-                    "PROGRESS.md: Permission denied", "PROGRESS.md: Too many levels of symbolic links"):
-            self.answer = types.SimpleNamespace(returncode=126, stdout="", stderr=f"host_exec: denied (doc-files: {why})\n")
+        for why in ("doc-files: PROGRESS.md over 1048576 bytes", "doc-files: PROGRESS.md is not UTF-8",
+                    "doc-files: PROGRESS.md is not a regular file", "doc-files: PROGRESS.md: Permission denied",
+                    "doc-files: PROGRESS.md: Too many levels of symbolic links",
+                    "output over 2097152 bytes"):                    # its JSON, escaped, over the kit's cap
+            self.answer = types.SimpleNamespace(returncode=126, stdout="", stderr=f"host_exec: denied ({why})\n")
             with self.subTest(why):
                 ka.check_host_dir("/srv/work/proj")
 
@@ -142,10 +145,12 @@ class HostDirInContainer(Dirs):
         for line in txsource.GONE_DIR:
             self.assertIn('deny("' + line.removeprefix("host_exec: denied (")[:-1] + '")', src)
         self.assertIn('print(f"host_exec: denied ({why})", file=sys.stderr)', src)
+        self.assertIn('deny(f"output over {OUT_MAX} bytes")', src)
 
     def test_an_unchecked_directory_is_an_error_but_not_gone(self):
         for rc, err in ((255, "ssh: connection refused"), (255, txsource.GONE_DIR[0]), (1, "not a directory"),
-                        (126, "host_exec: denied (not whitelisted)"), (255, txsource.DOC_DENIED + " is not UTF-8)")):
+                        (126, "host_exec: denied (not whitelisted)"), (255, "host_exec: denied (output over 9 bytes)"),
+                        (126, "ssh: output over 9 bytes"), (255, "host_exec: denied (doc-files: PROGRESS.md is not UTF-8)")):
             self.answer = types.SimpleNamespace(returncode=rc, stdout="", stderr=err)
             with self.subTest(rc=rc, err=err), self.assertRaisesRegex(ka.LaunchCwdError, "could not be checked") as c:
                 ka.check_host_dir("/srv/work/proj")
@@ -368,6 +373,26 @@ class Dispatcher(Dirs):
                 self.assertEqual((self.fired, len(self.alerts)), ([], 1))
                 self.assertEqual(self.st["handled"], {})             # tried again once the pause is cleared
 
+    def test_the_first_continue_in_a_folder_the_container_has_no_mount_of(self):
+        """No row yet: the transcript's folder, then the sessions row's, are asked of the kit (D-206)."""
+        ok = types.SimpleNamespace(returncode=0, stdout='{"PROGRESS.md": null}', stderr="")
+        gone = types.SimpleNamespace(returncode=126, stdout="", stderr=txsource.GONE_DIR[0] + "\n")
+        down = types.SimpleNamespace(returncode=255, stdout="", stderr="ssh: connection refused")
+        first, second = "/srv/work/first", "/srv/work/second"
+        self.path = self.transcript(first)
+        for name, answers, outcome, fired, alerts, handled in (
+                ("there", {first: ok}, "started", [first], 0, ["u1"]),
+                ("the sessions row's", {first: gone, second: ok}, "started", [second], 0, ["u1"]),
+                ("both gone", {first: gone, second: gone}, "refused", [], 0, []),
+                ("bridge down", {first: down, second: ok}, "failed", [], 1, [])):
+            self.fired.clear()
+            self.alerts.clear()
+            with self.subTest(name), mock.patch.object(host, "in_container", lambda: True), \
+                    mock.patch.object(store, "get_session", lambda conn, sid: {"cwd": second}), \
+                    mock.patch.object(host, "run_on_host", lambda argv, a=answers, **kw: a[argv[2]]):
+                self.assertEqual(self.go()[0], outcome)
+                self.assertEqual((self.fired, len(self.alerts), list(self.st["handled"])), (fired, alerts, handled))
+
     def test_a_failed_check_never_ends_the_pass_and_is_tried_again(self):
         first = "eeeeeeee-0000-4000-8000-000000000006"
         st = {"handled": {}, "sessions": {}, "alerted": {}, "rc_held": {}, "starts": {}}
@@ -396,6 +421,28 @@ class Dispatcher(Dirs):
         one_pass()
         self.assertEqual({k: h["result"] for k, h in st["handled"].items()}, {"u1": "launched", "u2": "launched"})
         self.assertEqual(self.fired, [self.new, self.old_dir])
+
+
+class UnmountedLaunch(tc.Env):
+    def test_the_launch_and_the_row_take_a_folder_that_is_not_mounted(self):
+        """The later steps of that first continue, with the real ka.fire: the kit gets the folder and the row records it."""
+        cwd = "/srv/work/not-mounted"
+        ran = []
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        with store.transaction(conn):
+            conn.execute("DELETE FROM driven_sessions WHERE session_id=?", (OTHER,))
+        ka.claim_tmux(OTHER, "stall", title="x", arm=True, actor=dispatcher.identity.DISPATCHER, conn=conn)
+
+        def run(argv, **kw):
+            ran.append(argv)
+            return types.SimpleNamespace(returncode=0, stdout="ok", stderr="")
+        with mock.patch.object(host, "in_container", lambda: True), mock.patch.object(host, "run_on_host", run):
+            rc, _, _ = REAL_FIRE(OTHER, cwd, "go on", "resume", driver="auto", prompt="continue_foreign",
+                                 actor=dispatcher.identity.DISPATCHER)
+        self.assertEqual(rc, 0)
+        self.assertEqual(ran[-1][ran[-1].index("--cwd") + 1], cwd)
+        self.assertEqual(store.get_driven_session(conn, OTHER)["cwd"], cwd)
 
 
 if __name__ == "__main__":

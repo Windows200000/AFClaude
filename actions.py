@@ -3850,10 +3850,24 @@ def inbox_reply(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, answer: Any
     return _inbox_change(before, after)
 
 
+def _check_seen(seen: Any) -> None:
+    """The dismissals' `seen`: None, or how many replies the card showed."""
+    if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int) or seen < 0):
+        raise ValueError(f"seen must be a number of replies, got {seen!r}")
+
+
+def _unshown_replies(rows: list[store.Row], seen: int | None) -> bool:
+    """The thread of `rows` has more replies than the dismissed card showed (the page can be minutes old).
+    `seen` None (the CLI, an old page): not checked."""
+    return seen is not None and sum(len(store.inbox_replies(m)) for m in rows) > seen
+
+
 @action("inbox.dismiss", "inbox", owner_only=True)
-def inbox_dismiss(conn: sqlite3.Connection, ctx: Ctx, message_id: Any) -> Result:
+def inbox_dismiss(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, seen: Any = None) -> Result:
     """The owner dismisses an answered thread (its first message, even a failed one; a reply on a follow-up answers it too, D-377): it leaves the dashboard (D-304, D-324) until
-    a follow-up, or a reply to one, comes after."""
+    a follow-up, or a reply to one, comes after. `seen`: how many replies the dismissed card showed (as
+    notice.dismiss); when the thread has more by now, nothing is dismissed and the result says `kept`."""
+    _check_seen(seen)
     before = store.inbox_row(conn, message_id)
     if before["parent_id"] is not None:
         raise store.InvalidTransition(f"inbox message #{before['id']} is a follow-up: dismiss its thread "
@@ -3867,6 +3881,8 @@ def inbox_dismiss(conn: sqlite3.Connection, ctx: Ctx, message_id: Any) -> Result
         raise store.InvalidTransition(f"inbox message #{before['id']} is already dismissed")
     if not store.inbox_thread_answered(conn, before["id"]):     # D-377: a reply on a follow-up answers the thread too
         raise store.InvalidTransition(f"inbox message #{before['id']} has no reply yet: nothing to dismiss")
+    if _unshown_replies(store.inbox_thread_rows(conn, before["id"]), seen):
+        return Result({**before, "kept": True}, before["id"], before, before, changed=False)
     after = store.update_inbox(conn, before["id"], ("pending", "delivered", "noted", "included", "answered", "error"),
                                dismissed_at=store.now_iso())
     return _inbox_change(before, after)
@@ -3952,8 +3968,7 @@ def notice_dismiss(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any, seen: Any
     past items when it is answered and nothing in it waits; else it stays as a thread card in the message area, so
     the task-manager's reply still reaches the owner. `seen`: how many replies the dismissed card showed; when
     the thread has more by now (the page can be minutes old), it stays as a card too. None (the CLI): not checked."""
-    if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int) or seen < 0):
-        raise ValueError(f"seen must be a number of replies, got {seen!r}")
+    _check_seen(seen)
     before = store.notice_row(conn, notice_id)
     if before["dismissed_at"] is not None:
         raise store.InvalidTransition(f"notice #{before['id']} is already dismissed")
@@ -3975,7 +3990,7 @@ def _dismiss_notice_thread(conn: sqlite3.Connection, ctx: Ctx, notice_id: int, s
     reset = timedelta(hours=float(get_setting(conn, "ui_chat_reset_hours")))
     if any(m["status"] == "error" or (m["id"] not in covered and inbox.waiting(m, reset=reset)) for m in rows):
         return
-    if seen is not None and sum(len(store.inbox_replies(m)) for m in rows) > seen:
+    if _unshown_replies(rows, seen):
         return
     done = store.update_inbox(conn, root["id"], ("pending", "delivered", "noted", "included", "answered", "error"),
                               dismissed_at=store.now_iso())
