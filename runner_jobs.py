@@ -443,7 +443,9 @@ def request_inner(kind: str) -> dict[str, timedelta]:
         return out
     if kind == "review_now":
         return tick_inner("usage_review")
-    if kind in ("sprint_start", "sprint_stop"):         # sprint mode S1: a row write (S2's start adds a work_on_now)
+    if kind == "sprint_start":                          # sprint mode: one live usage reading, then a row write
+        return {"host:refresh_usage": timedelta(seconds=120 * 2), "host:poke_auth": timedelta(seconds=180)}
+    if kind == "sprint_stop":                           # a row write
         return {}
     raise KeyError(f"{kind} is not a request kind")
 

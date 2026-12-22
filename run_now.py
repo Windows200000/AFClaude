@@ -22,11 +22,13 @@ requester sees, D-154/D-256):
                 D-186: no window or budget gate, the preflight applies), its start's message bringing the
                 waiting proposal notices (inbox.held_insert); refused while automation is paused (install-wide
                 or the project's: the wake is automation, and a failed one pauses, so no wake loop follows).
-  sprint_start / sprint_stop  sprint mode S1 (docs/sprint_plan.md §3.1; D-403, D-405): open or close the project's sprint
-                row (actions sprint.start / sprint.end). S1 records the row only: the sprint job that acts on it and the
-                start's work_on_now with the sprint prompt come with S2, so "started" here means "recorded". A start is
-                refused while a sprint is open or automation is paused (install-wide or the project's: unlike a run-now,
-                a sprint is long-running automation, D-405); the week-at-target refusal needs usage and comes with S2.
+  sprint_start / sprint_stop  sprint mode (docs/sprint_plan.md §3.1; D-403, D-405): open or close the project's sprint
+                row (actions sprint.start / sprint.end), the outcome "recorded". Nothing is typed here: the runner's
+                sprint job (keepalive.plan_sprint_act) sends the start message once the task-manager is idle, then keeps
+                it warm. A start is refused while a sprint is open, automation is paused (install-wide or the project's:
+                unlike a run-now, a sprint is long-running automation, D-405), the project has no task-manager session,
+                the week is at its target already, and until S3 / S4 are built (actions.SPRINT_READY). It reads the usage
+                live and stores the week's normal reset in the row (the end rules, S3, need it).
 Refused (it can't run now) is not a failure. A failure alerts AND pauses automation (D-282, for now:
 a pre-release step makes it alert-only, design §13): the handler's own paths report it (fail_stop),
 and one that did not is reported here. A crash records the request failed, then raises (the runner
@@ -44,9 +46,11 @@ from datetime import datetime, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
+import afclaude_config  # noqa: E402
 import failstop  # noqa: E402
 import keepalive as ka  # noqa: E402
 import schedule  # noqa: E402
+import sprint  # noqa: E402
 import store  # noqa: E402
 
 UTC = timezone.utc
@@ -133,7 +137,7 @@ def proposal_review(conn, req, now):
 
 
 def sprint_start(conn, req, now):
-    """Sprint mode S1: open the project's sprint row (see the module doc). -> ("recorded", note, session id)."""
+    """Sprint mode: open the project's sprint row (see the module doc). -> ("recorded", note, session id)."""
     pid = int(req["target"])
     tm = next((t for t in store.task_managers(conn) if int(t["project_id"]) == pid), None)
     if tm is None:
@@ -146,15 +150,27 @@ def sprint_start(conn, req, now):
     p = failstop.paused(project=pid)
     if p.get("paused"):
         return "refused", f"automation is paused ({p.get('reason') or 'no reason given'}): a sprint needs it running", tm["session"]
+    if not tm["session"]:
+        return "refused", f"project {tm['name']!r} has no task-manager session yet: start it first (run-now work)", None
+    usage = ka.fresh_usage(now, force=True)
+    if usage is None:                       # reported (alert + pause) by fresh_usage
+        return "failed", "the usage could not be read: no sprint starts blind (D-235)", tm["session"]
+    r = sprint.reading_from_usage(usage, now)
+    if r.week_pct is None or r.week_reset is None or r.week_reset <= now:
+        return "refused", "the usage reading has no weekly % or no reset time ahead: a sprint needs both", tm["session"]
+    target = afclaude_config.last_stretch_target()
+    if r.week_pct >= target:
+        return "refused", f"the week is at {r.week_pct:g}%, its target is {target:g}%: nothing to fill", tm["session"]
     params = json.loads(req["params"]) if req.get("params") else {}
     row = actions.perform(conn, "sprint.start", {"project": pid, "mode": params.get("mode"),
-                                                 "stop_pct": params.get("stop_pct"), "session_id": tm["session"]},
+                                                 "stop_pct": params.get("stop_pct"), "session_id": tm["session"],
+                                                 "weekly_reset_at": ka._round_reset(r.week_reset).isoformat()},
                           actor=ACTOR, via=VIA)
     return "recorded", f"sprint #{row['id']} opened ({row['mode']})", tm["session"]
 
 
 def sprint_stop(conn, req, now):
-    """Sprint mode S1: end the project's open sprint (the owner's stop). -> ("recorded", note, session id)."""
+    """Sprint mode: end the project's open sprint (the owner's stop). -> ("recorded", note, session id)."""
     pid = int(req["target"])
     cur = store.open_sprint(conn)
     if cur is None or int(cur["project_id"]) != pid:

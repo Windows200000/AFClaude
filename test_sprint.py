@@ -224,12 +224,21 @@ class Requests(Base):
         self.assertEqual(scope, permissions.SCOPE_GLOBAL)
 
     def test_the_request_job_has_a_timeout_for_the_kinds(self):
-        self.assertEqual(runner_jobs.request_inner("sprint_start"), {})
+        self.assertEqual(sum(runner_jobs.request_inner("sprint_start").values(), timedelta(0)), timedelta(minutes=7))
         self.assertEqual(runner_jobs.request_inner("sprint_stop"), {})
 
 
 class Handlers(Base):
-    """run_now's sprint_start / sprint_stop: the row only (S1)."""
+    """run_now's sprint_start / sprint_stop: the row only (the start message is the sprint job's, test_sprint_job)."""
+
+    def setUp(self):
+        super().setUp()
+        self.usage = {"session": {"percent": 40.0, "resets_at": RESET},
+                      "weekly": {"percent": 60.0, "resets_at": WEEK_RESET + timedelta(seconds=1)}, "fetched_at": NOW}
+        self.reads = []
+        p = mock.patch.object(run_now.ka, "fresh_usage", lambda now, force=False: self.reads.append(force) or self.usage)
+        p.start()
+        self.addCleanup(p.stop)
 
     def decide(self, kind, target="alpha", **params):
         r = self.do("request.add", kind=kind, target=target, **params)
@@ -243,6 +252,7 @@ class Handlers(Base):
         s = store.open_sprint(self.conn)
         self.assertEqual((s["project_id"], s["mode"], s["stop_pct"], s["session_id"], s["started_by"]),
                          (1, "extra_reset", 90.0, SID_A, "runner:request"))
+        self.assertEqual((s["weekly_reset_at"], self.reads), (WEEK_RESET.isoformat(), [True]))   # live, minute-rounded
         with self.assertRaisesRegex(store.InvalidTransition, "one sprint at a time"):    # refused when asked
             self.do("request.add", kind="sprint_start", target="gamma", mode="week-full")
         # a request queued before the sprint opened is refused by the handler (the race)
@@ -260,6 +270,21 @@ class Handlers(Base):
         self.assertEqual((e["status"], e["end_reason"]), ("ended", "owner stop: the week is enough"))
         none, _ = self.decide("sprint_stop")
         self.assertEqual(none["status"], "refused")
+
+    def test_start_needs_a_weekly_reading_below_the_target_and_a_session(self):
+        """The S1 review's L3a: the row's weekly_reset_at is never empty."""
+        for week, status, why in (({"percent": 99.0, "resets_at": WEEK_RESET}, "refused", "nothing to fill"),
+                                  ({"percent": 50.0, "resets_at": None}, "refused", "needs both"),
+                                  ({"percent": 50.0, "resets_at": NOW}, "refused", "needs both")):
+            self.usage["weekly"] = week
+            row, _ = self.decide("sprint_start")
+            self.assertEqual(row["status"], status)
+            self.assertIn(why, json.loads(row["result"])["reason"])
+        self.usage = None                                            # fresh_usage has reported it
+        with mock.patch.object(run_now.failstop, "fail"):
+            row, _ = self.decide("sprint_start")
+        self.assertEqual(row["status"], "failed")
+        self.assertIsNone(store.open_sprint(self.conn))
 
     def test_start_is_refused_while_automation_is_paused(self):
         """D-405: unlike a run-now, a sprint needs automation running (install-wide or the project's pause)."""
