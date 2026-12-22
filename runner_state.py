@@ -114,7 +114,12 @@ def _log(msg: str) -> None:
 
 
 def data_dir() -> str:
-    return os.path.dirname(os.path.abspath(store.DB_PATH))
+    """The data directory next to the DB. A linked worktree without one gets its own unused data/ (datadir.import_dir):
+    importing keepalive there must work, and everything that opens the database still raises."""
+    try:
+        return os.path.dirname(os.path.abspath(store.DB_PATH))
+    except store.DataDirError:
+        return store.import_dir()
 
 
 def live_path(component: str, files: Optional[dict[str, str]] = None) -> str:

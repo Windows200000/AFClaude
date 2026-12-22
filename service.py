@@ -62,8 +62,12 @@ def layout(env: Mapping[str, str] | None = None) -> str:
 
 
 def data_dir() -> str:
-    """The data directory as the code knows it: where the database lives (store.DB_PATH)."""
-    return os.path.dirname(os.path.abspath(store.DB_PATH))
+    """The data directory as the code knows it: where the database lives (AFCLAUDE_DATA; store.DB_PATH).
+    ServiceError, with the setup's message, when it is not set (D-180: no default)."""
+    try:
+        return os.path.dirname(os.path.abspath(store.current_db()))
+    except store.DataDirError as e:
+        raise ServiceError(str(e)) from e
 
 
 def _unescape(field: str) -> str:
@@ -100,12 +104,13 @@ def ensure_key() -> str:
     # imported here: masterkey needs the `cryptography` library, which the image has but the host's own python
     # (tools/deploy.py imports runner, which imports this module) does not; only the services layout comes here
     import masterkey
+    folder = data_dir()
     try:
         conn = store.connect()
     except store.DBUnavailable as e:
         raise ServiceError(f"the database is not usable, so the master key can't be checked: {e}") from e
     try:
-        return masterkey.ensure(data_dir(), conn)
+        return masterkey.ensure(folder, conn)
     except masterkey.MasterKeyError as e:
         raise ServiceError(f"master key: {e}") from e
     finally:

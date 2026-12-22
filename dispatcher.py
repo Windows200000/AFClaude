@@ -75,7 +75,7 @@ import claude_auth  # noqa: E402  (D-320: an expired Claude login is reported pl
 import rc_continue  # noqa: E402  (an approved continue of a live `claude rc` thread, D-288)
 
 UTC = timezone.utc
-DATA_DIR = os.environ.get("DISPATCHER_DATA_DIR", os.path.join(HERE, "data"))
+DATA_DIR = store.import_dir()   # AFCLAUDE_DATA, no default (D-180)
 STATE_FILE = os.path.join(DATA_DIR, "dispatcher_state.json")
 LOG_FILE = os.path.join(DATA_DIR, "dispatcher.log")
 LOCK_FILE = os.path.join(DATA_DIR, ".dispatcher.lock")
