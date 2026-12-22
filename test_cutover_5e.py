@@ -1940,5 +1940,78 @@ class MainTest(Base):
             self.assertEqual(self.make(apply=True).go(foreground=True), 0, self.text())
 
 
+REHEARSE = os.environ.get("AFCLAUDE_REHEARSE_5E")
+
+
+@unittest.skipUnless(REHEARSE, "R1 on throwaway folders: opt-in, AFCLAUDE_REHEARSE_5E=<a private scratch folder> (docs/phase5e_plan.md E5)")
+class Rehearsal(unittest.TestCase):
+    """R1 (E5): the steps of the cut-over from this checkout's commit on a copy of the live install, read only on the live side (rehearsal_testkit
+    has the stage and its limits). The scratch folder (mode 700, off the system disk) holds `tools/bin/litestream`; the run's own folder in it is
+    deleted when the run ends, pass or fail; `report.json` (counts, sizes, times) stays. AFCLAUDE_REHEARSE_KEEP_SELECTION=1 also leaves the
+    selection's list in `selection/` for the owner (private)."""
+
+    def setUp(self):
+        import rehearsal_testkit as kit
+        self.kit = kit
+        self.scratch = os.path.realpath(REHEARSE)
+        st = os.stat(self.scratch)
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o700, "the scratch folder must be private")
+        self.assertNotEqual(st.st_dev, os.stat("/").st_dev, "not on the system disk")
+        self.assertGreater(shutil.disk_usage(self.scratch).free, kit.FREE_FLOOR, "too little space for a run")
+        self.litestream = os.path.join(self.scratch, "tools", "bin", "litestream")
+        self.assertTrue(os.access(self.litestream, os.X_OK), self.litestream)
+        self.assertEqual(self.git("status", "--porcelain"), "", "a rehearsal is of a commit: commit first")
+        common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        self.checkout = os.path.dirname(common)                       # the live checkout this worktree belongs to
+        self.assertNotEqual(self.checkout, HERE, "run it from a worktree, never from the live checkout")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", HERE, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def live(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AFCLAUDE_")}
+        r = subprocess.run([sys.executable, os.path.join(HERE, "rehearsal_testkit.py"), "live", self.checkout], capture_output=True, text=True,
+                           env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def wipe(self, run):
+        subprocess.run(["chmod", "-R", "u+rwX", run], capture_output=True)      # overlay's work folder has mode 000
+        shutil.rmtree(run)
+
+    def test_r1(self):
+        before = self.live()
+        run = tempfile.mkdtemp(prefix="r1-", dir=self.scratch)
+        self.addCleanup(self.wipe, run)
+        for name in ("app", "old"):
+            subprocess.run(["git", "clone", "-q", "--no-hardlinks", HERE, os.path.join(run, name)], check=True)
+            subprocess.run(["git", "-C", os.path.join(run, name), "checkout", "-q", "-B", "r1", self.git("rev-parse", "HEAD")], check=True)
+        os.mkdir(os.path.join(run, "venv"))
+        home = os.path.expanduser("~")
+        env = {"HOME": home, "USER": os.path.basename(home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+               "PATH": os.path.dirname(self.litestream) + ":/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
+        with open(os.path.join(run, "inner.log"), "w+", encoding="utf-8") as log:
+            r = subprocess.run(["unshare", "-Urpfm", "--net", "--mount-proc", "/usr/bin/python3.12", os.path.join(HERE, "rehearsal_testkit.py"),
+                                "inner", run, self.checkout, self.litestream], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            log.seek(0)
+            tail = log.read()[-3000:]
+        try:
+            with open(os.path.join(run, "report.json"), encoding="utf-8") as fh:
+                report = json.load(fh)
+        except FileNotFoundError:
+            report = {"passed": False, "error": "no report"}
+        after = self.live()
+        report["live_unchanged"] = before == after
+        report["live_changed"] = sorted(k for k in before if before[k] != after[k])
+        self.kit.write_private(os.path.join(self.scratch, "report.json"), json.dumps(report, indent=1, sort_keys=True))
+        if os.environ.get("AFCLAUDE_REHEARSE_KEEP_SELECTION") and os.path.exists(os.path.join(run, "private.json")):
+            keep = os.path.join(self.scratch, "selection")
+            os.makedirs(keep, mode=0o700, exist_ok=True)
+            with open(os.path.join(run, "private.json"), encoding="utf-8") as fh:
+                self.kit.write_private(os.path.join(keep, "selection.json"), fh.read())
+        self.assertEqual(r.returncode, 0, f"{report.get('error')}\n{tail}")
+        self.assertEqual([k for k in report["live_changed"] if k not in self.kit.LIVE_ON_ITS_OWN], [])
+
+
 if __name__ == "__main__":
     unittest.main()
