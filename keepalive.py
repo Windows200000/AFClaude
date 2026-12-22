@@ -3272,6 +3272,9 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
     postponed = proposals_postponed(project["project_id"], cwd) if project else None
     msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(stall.get("insert"), pace), held),
                                                             postponed), insert), notes), tasks))
+    if len(msg.encode()) > TMUX_LINE_MAX:   # tmux would refuse the line: abort the start before anything goes out (D-235)
+        raise ValueError(f"the continue of {sid[:8]} is {len(msg.encode())} bytes, over the {TMUX_LINE_MAX} tmux can type "
+                         "in one line (the held messages, the notes, the start insert or the nightly tasks are too long)")
     # no compaction at a start any more (D-238): the watcher compacts when a run ends or the session
     # goes idle, while the cache is warm (compaction_pass); a start only waits for a running one
     if not args.arm:
@@ -4515,9 +4518,9 @@ START_INSERT_MARK = "[AFClaude system line ({source}), not a message from the ow
 
 
 def start_insert_line(sid):
-    """The unconsumed start insert of `sid` (or of its "cleared" chain, D-328), as one marked line for a
-    start's continue (actions.start_insert_pending) -> (line or None, the session ids it came from: the
-    newest record goes along, older unconsumed ones of the chain are superseded and consumed with it).
+    """The open start insert of `sid` (or of its "cleared" chain, D-328), as one marked line for a start's
+    continue (actions.start_insert_pending) -> (line or None, the chain's open record ids, oldest first: the
+    last one's record goes along, the older ones are marked superseded when it is consumed).
     A DB failure or a malformed record raises: the caller aborts the start (D-235)."""
     import actions
     import store
@@ -4546,8 +4549,9 @@ def start_insert_for(session_id):
 
 
 def start_insert_consumed(sids, by):
-    """The start inserts of `sids` went out with the start `by`: consumed (actions.py, audited). -> True /
-    False (logged; the caller reports it: they would go out once more with the next start)."""
+    """The start insert of `sids[-1]` went out with the start `by`: consumed, the older ones of the chain
+    superseded (actions.py, audited). -> True / False (logged; the caller reports it: it would go out once more
+    with the next start)."""
     if not sids:
         return True
     import actions
@@ -4555,7 +4559,7 @@ def start_insert_consumed(sids, by):
     try:
         conn = store.connect()
         try:
-            actions.perform(conn, "start_insert.consume", {"session_ids": list(sids), "by": by},
+            actions.perform(conn, "start_insert.consume", {"session_ids": [sids[-1]], "by": by, "superseded": list(sids[:-1])},
                             actor=identity.runner_actor("keepalive", conn), via="runner")
         finally:
             conn.close()

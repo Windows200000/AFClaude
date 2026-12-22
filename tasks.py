@@ -1157,7 +1157,7 @@ def run(conn, args):
             rec = actions.start_insert_get(conn, args.session)
             dump(rec) if args.json else print("no start insert" if rec is None else
                                               f"{rec['source']}, set {rec['created_at']}, "
-                                              f"{'consumed ' + rec['consumed_at'] if rec['consumed_at'] else 'not consumed yet'}:"
+                                              f"{'consumed ' + rec['consumed_at'] if rec['consumed_at'] else 'superseded ' + rec['superseded_at'] if rec.get('superseded_at') else 'not consumed yet'}:"
                                               f"\n{rec['text']}")
     elif c == "whoami":
         w = who(conn)

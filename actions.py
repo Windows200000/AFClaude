@@ -61,6 +61,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
@@ -3167,7 +3168,8 @@ def handoff_consume(conn: sqlite3.Connection, ctx: Ctx, handoff_id: Any, start_k
 # A line for one session's next run start that is neither the owner's (the inbox notes are his triaged
 # messages) nor a hand-off: the cut-over's "AFClaude moved, these are the new paths" (tools/cutover_5e.py).
 # One runner_state row per session: component `start_insert`, key `start_insert:<session id>`, payload
-# {text, source, created_at, consumed_at}. start_insert.set writes it (set again = replaced, unconsumed);
+# {text, source, created_at, consumed_at} (+ consumed_by, or superseded_at/_by for an older record of a "cleared"
+# chain whose newer one went out). start_insert.set writes it (set again = replaced, unconsumed);
 # the keep-alive joins the unconsumed text into the start's continue, marked as a system line
 # (keepalive.start_insert_line), and start_insert.consume stamps consumed_at once that start went out.
 # Who: start_insert.set is the owner's (the cut-over's one-off container runs as `cli`, the host owner) and
@@ -3175,7 +3177,7 @@ def handoff_consume(conn: sqlite3.Connection, ctx: Ctx, handoff_id: Any, start_k
 # task-manager's start unasked); start_insert.consume is the runner's (INTERNAL).
 
 START_INSERT_COMPONENT = "start_insert"
-START_INSERT_TEXT_MAX = 4000
+START_INSERT_TEXT_MAX = 4000      # bytes (UTF-8): with the held messages and the notes the start stays one tmux line
 START_INSERT_SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
@@ -3196,18 +3198,18 @@ def start_insert_get(conn: sqlite3.Connection, session_id: str) -> Optional[dict
     rec = json.loads(str(row[0]))
     if not (isinstance(rec, dict) and isinstance(rec.get("text"), str) and rec["text"].strip()
             and isinstance(rec.get("source"), str) and isinstance(rec.get("created_at"), str)
-            and (rec.get("consumed_at") is None or isinstance(rec.get("consumed_at"), str))):
+            and all(rec.get(k) is None or isinstance(rec.get(k), str) for k in ("consumed_at", "superseded_at"))):
         raise ValueError(f"the start insert of {session_id} is not a {{text, source, created_at, consumed_at}} record")
     return dict(rec)
 
 
 def start_insert_pending(conn: sqlite3.Connection, session_id: str) -> list[tuple[str, dict[str, Any]]]:
-    """The unconsumed start inserts of `session_id`'s "cleared" chain (D-328: written for the id the project
-    named, read under the id it went on as), oldest first by created_at -> [(session id, record)]."""
+    """The open (neither consumed nor superseded) start inserts of `session_id`'s "cleared" chain (D-328: written
+    for the id the project named, read under the id it went on as), oldest first by created_at -> [(session id, record)]."""
     out = []
     for sid in store.session_family(conn, session_id):
         rec = start_insert_get(conn, sid) if store.SESSION_ID_RE.match(sid) else None
-        if rec is not None and rec["consumed_at"] is None:
+        if rec is not None and rec["consumed_at"] is None and rec.get("superseded_at") is None:
             out.append((sid, rec))
     return sorted(out, key=lambda p: str(p[1]["created_at"]))
 
@@ -3220,8 +3222,13 @@ def start_insert_set(conn: sqlite3.Connection, ctx: Ctx, session_id: Any, text: 
     body = store._text(text, "text", required=True).strip()
     if not body:
         raise ValueError("text must not be empty")
-    if len(body) > START_INSERT_TEXT_MAX:
-        raise ValueError(f"text is longer than {START_INSERT_TEXT_MAX} characters")
+    if len(body.encode()) > START_INSERT_TEXT_MAX:
+        raise ValueError(f"text is longer than {START_INSERT_TEXT_MAX} bytes (UTF-8)")
+    # one line typed into a running session: a line break would submit the rest as its own unmarked prompt,
+    # a control character (Ctrl-C, Esc) would reach the TUI, a bracket would close the system line's marker early
+    bad = sorted({repr(c) for c in body if unicodedata.category(c) == "Cc" or c in "[]"})
+    if bad:
+        raise ValueError(f"text must be one line without control characters or square brackets (found {', '.join(bad)})")
     if not isinstance(source, str) or not START_INSERT_SOURCE_RE.match(source):
         raise ValueError("source must be a short name of [a-z0-9._-] (e.g. cutover-5e)")
     before = start_insert_get(conn, session_id)
@@ -3234,27 +3241,36 @@ def start_insert_set(conn: sqlite3.Connection, ctx: Ctx, session_id: Any, text: 
 
 
 @action("start_insert.consume", "start_insert")
-def start_insert_consume(conn: sqlite3.Connection, ctx: Ctx, session_ids: Any, by: Any) -> Result:
-    """The runner's start `by` carried the start inserts of `session_ids`: stamp consumed_at (one-time). A
-    missing or already consumed record raises (it went out once more, or never existed). Not for MCP."""
+def start_insert_consume(conn: sqlite3.Connection, ctx: Ctx, session_ids: Any, by: Any, superseded: Any = None) -> Result:
+    """The runner's start `by` carried the start inserts of `session_ids`: stamp consumed_at and consumed_by
+    (one-time). `superseded`: older open records of the same "cleared" chain that did NOT go out (the newest one
+    did): superseded_at and superseded_by, consumed_at stays null. A missing record or one already consumed or
+    superseded raises (it went out once more, or never existed). Not for MCP."""
     _runner_only(ctx, "consuming a start insert")
     if not isinstance(session_ids, list) or not session_ids:
         raise ValueError("session_ids must be a non-empty list of session ids")
+    if superseded is None:
+        superseded = []
+    if not isinstance(superseded, list) or set(superseded) & set(session_ids):
+        raise ValueError("superseded must be a list of session ids other than session_ids")
     who = _short(by, "by", INBOX_VIA_MAX)
     now = store.now_iso()
     befores: dict[str, Any] = {}
     afters: dict[str, Any] = {}
-    for sid in session_ids:
+    for sid, how in [(s, "consumed") for s in session_ids] + [(s, "superseded") for s in superseded]:
         rec = start_insert_get(conn, sid)
         if rec is None:
             raise store.NotFound(f"no start insert for {sid}")
-        if rec["consumed_at"] is not None:
-            raise Conflict(f"the start insert of {sid} was consumed already ({rec['consumed_at']})")
+        done = rec["consumed_at"] or rec.get("superseded_at")
+        if done is not None:
+            raise Conflict(f"the start insert of {sid} was consumed or superseded already ({done})")
+        change = {f"{how}_at": now, f"{how}_by": who}
         store.state_set(conn, START_INSERT_COMPONENT, start_insert_key(sid),
-                        json.dumps(dict(rec, consumed_at=now, consumed_by=who), ensure_ascii=False), ctx.actor, ctx.via)
-        befores[sid] = {"consumed_at": None}
-        afters[sid] = {"consumed_at": now, "consumed_by": who}
-    return Result({"consumed": list(afters), "consumed_at": now}, ",".join(afters)[:300], befores, afters)
+                        json.dumps(dict(rec, **change), ensure_ascii=False), ctx.actor, ctx.via)
+        befores[sid] = {f"{how}_at": None}
+        afters[sid] = change
+    return Result({"consumed": list(session_ids), "superseded": list(superseded), "at": now},
+                  ",".join(afters)[:300], befores, afters)
 
 
 # ---------------------------------------------------------------- the owner's inbox (D-178, D-241)

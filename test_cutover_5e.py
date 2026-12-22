@@ -34,6 +34,14 @@ OLD_ENV = "AFCLAUDE_HOST_REPO=/old/repo\nHOST_HOME=/home/x\nAFCLAUDE_BRIDGE_USER
 HOST_JSON = {"roots": [], "data": "", "data_dirs": [], "config_dirs": {}}
 
 
+def has_tokens(cmd, needle):
+    """`needle`'s words appear as consecutive argv tokens of the joined command `cmd`, each one the token itself or
+    its last path parts ("tasks.py" matches "/x/tasks.py"): not a substring, so the checkout's path never matches."""
+    toks, want = cmd.split(" "), needle.split(" ")
+    return any(all(t == w or t.endswith("/" + w) for t, w in zip(toks[i:i + len(want)], want))
+               for i in range(len(toks) - len(want) + 1))
+
+
 class Done:
     def __init__(self, stdout="", returncode=0, stderr=""):
         self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
@@ -967,7 +975,7 @@ class FailureTest(Base):
         self.ready()
 
     def run_failing(self, needle, rc=1):
-        self.run.fail = lambda cmd: rc if needle in cmd else 0
+        self.run.fail = lambda cmd: rc if has_tokens(cmd, needle) else 0
         c = self.make(apply=True)
         return c, c.go(foreground=True)
 
@@ -981,7 +989,7 @@ class FailureTest(Base):
         self.assertIn("Next", self.alerts[0][1])
         self.assertIn(st["failed"]["next_step"], self.pushes[-1])
         if later:
-            self.assertFalse([c for c in self.run.commands() if later in c], later)
+            self.assertFalse([c for c in self.run.commands() if has_tokens(c, later)], later)
         return st["failed"]
 
     def test_sessions_that_will_not_end_abort_before_the_fence(self):
