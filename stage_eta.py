@@ -593,14 +593,26 @@ def active_stage_windows(conn: sqlite3.Connection, now: datetime) -> list[tuple[
 def run_sessions(path: Optional[str] = None) -> list[tuple[datetime, datetime, float]]:
     """(start, end, session windows used) per AFClaude run (run_metrics rows); the end is the end of
     the run's work (work_end, D-310; a row from before it: its end), as pacing's split counts it. A run
-    started in chat is one of them (D-417), so design_sessions() leaves it out."""
+    started in chat is one of them (D-417), so design_sessions() leaves it out. Runs of different sessions
+    can overlap, and the meter is the account's: what a run used while an earlier one was still going is in
+    that one's session_delta already, so it counts only from there on (its trajectory's reading then)."""
     import run_metrics
     rows = cast(Callable[[Optional[str]], list[dict[str, Any]]], run_metrics.read_rows)(path or RUNS_FILE)
     out = []
-    for r in rows:
+    counted: Optional[datetime] = None      # the meter is counted up to here
+    for r in sorted(rows, key=lambda r: str(r.get("start") or "")):
         a, b, d = _ts(r.get("start")), _ts(r.get("work_end") or r.get("end")), r.get("session_delta")
-        if a is not None and b is not None and isinstance(d, (int, float)) and not isinstance(d, bool):
-            out.append((a, b, float(d) / 100.0))
+        if a is None or b is None or not isinstance(d, (int, float)) or isinstance(d, bool):
+            continue
+        end, used = _ts(r.get("end")) or b, float(d)
+        if counted is not None and a < counted:
+            if end <= counted:
+                continue
+            at_start = float(r.get("session_start_pct") or 0.0)
+            before = [p for m, p, _ in r.get("trajectory") or () if p is not None and a + timedelta(minutes=m) <= counted]
+            used, a = max(used - (max(before, default=at_start) - at_start), 0.0), counted
+        counted = end
+        out.append((a, max(a, b), used / 100.0))
     return out
 
 

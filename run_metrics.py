@@ -753,7 +753,10 @@ def write_rows(rows, path=None):
 def update(now=None, out_path=None, state_paths=None, samples_path=None, watch_path=None,
            projects_dir=None, session=None, activity_fn=None):
     """Recompute every run whose row is missing or not final yet, keep the final rows untouched,
-    rewrite the runs file (only if something changed). -> all rows, oldest first."""
+    rewrite the runs file (only if something changed). A run ends at the next one of its own session
+    (session_successors) at the latest; runs of different sessions may overlap. Where that next run was
+    started by the owner in chat (by_owner, D-417), the row also has "forecast_work_end": the work's end as if
+    the chat had not become a run (pacing.fired_rows). -> all rows, oldest first."""
     now = now or datetime.now(UTC)
     out_path = out_path or RUNS_FILE
     if session is None:
@@ -791,20 +794,27 @@ def update(now=None, out_path=None, state_paths=None, samples_path=None, watch_p
                 stops.append((t, sid))
     for i in todo:
         run = runs[i]
-        nxt = runs[i + 1]["at"] if i + 1 < len(runs) else None
         acts, hits, work = (None, [], None)
-        chain = []
+        chain, later = [], runs[i + 1:]
         if run.get("session"):   # up to now: the run's work may go on past its window (D-310, work_end)
             import keepalive as ka   # D-328: a run goes on in the sessions a mid-run /clear made
             chain = ka.session_successors(run["session"], {"cleared": links})
-            for sid in chain:
-                a, h, w = activity_fn(sid, run["at"] - timedelta(minutes=1),
-                                      max(run["at"] + SESSION_LENGTH + RUN_IDLE, min(now, nxt or now)))
-                acts, hits, work = _merge_activity((acts, hits, work), (a, h, w))
+            later = [r for r in later if not r.get("session") or r["session"] in chain]     # another session's run ends none
+        nxt = later[0]["at"] if later else None
+        # the forecast counts a run the owner started in chat with the chats: it doesn't end AFClaude's own work there
+        own_nxt = nxt if run.get("by_owner") else next((r["at"] for r in later if not r.get("by_owner")), None)
+        for sid in chain:
+            a, h, w = activity_fn(sid, run["at"] - timedelta(minutes=1),
+                                  max(run["at"] + SESSION_LENGTH + RUN_IDLE, min(now, own_nxt or now)))
+            acts, hits, work = _merge_activity((acts, hits, work), (a, h, w))
         if not hits:   # the watcher's detection times (its own session only)
             hits = [h for h in hits_state if run["at"] <= h[0] <= run["at"] + SESSION_LENGTH]
         own = [t for t, sid in stops if not run.get("session") or sid is None or sid in chain]
-        rows[run["run_id"]] = compute_run(run, readings, acts, hits, now=now, next_fire=nxt, stops=own, work=work)
+        row = compute_run(run, readings, acts, hits, now=now, next_fire=nxt, stops=own, work=work)
+        if own_nxt != nxt:
+            alone = compute_run(run, readings, acts, hits, now=now, next_fire=own_nxt, stops=own, work=work)
+            row.update(forecast_work_end=alone["work_end"], final=row["final"] and alone["final"])    # pacing.fired_rows
+        rows[run["run_id"]] = row
     ordered = [rows[r["run_id"]] for r in runs if r["run_id"] in rows]
     ordered += [r for k, r in rows.items() if k not in {x["run_id"] for x in runs}]   # never drop a row
     ordered.sort(key=lambda r: r.get("start") or "")

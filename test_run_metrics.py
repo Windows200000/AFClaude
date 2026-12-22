@@ -398,6 +398,76 @@ class ChatRuns(unittest.TestCase):
         self.assertFalse(rm.compute_run(run(), [], None, [], now=M(300))["by_owner"])
 
 
+class ChatRunAfterAFiredOne(unittest.TestCase):
+    """A run AFClaude started works on while the owner orders work in chat (independent review of D-417's booking):
+    its own work stays AFClaude's in the forecast (D-325), and the split counts nothing twice. The meter rises by 2 % per
+    15 min for 4 h, the run's worker reports after 3 h 55 min."""
+    T = datetime(2026, 10, 6, 8, tzinfo=UTC)                # Tue 10:00 Berlin
+    RESET = datetime(2026, 10, 8, 7, tzinfo=UTC)
+    A, B = "a" * 8 + "-1", "b" * 8 + "-1"
+
+    def at(self, minutes):
+        return self.T + timedelta(minutes=minutes)
+
+    def book(self, chat=None, stop=None, worker=235):
+        """The fired run of session A at 08:00, stopped after `stop` min; the owner's run at 09:00 in session `chat`.
+        -> (the rows, the forecast's user and design part, the booked run and design part)."""
+        import chat_run
+        import limit_ratio
+        import pacing as pm
+        own = {"tokens": {"claude-sonnet-5": {"out": 100, "think": 0}}}
+        samples = [{"at": self.at(15 * i).isoformat(), "activity": {"own": own if i else {}, "other": {}},
+                    "usage": {"weekly": {"percent": 2.0 * i, "resets_at": self.RESET.isoformat()}}} for i in range(17)]
+        handled = {"window-start-a": {"at": self.T.isoformat(), "result": "continued-in-place", "session": self.A}}
+        if chat:
+            handled["chat-run-b"] = {"at": self.at(60).isoformat(), "result": "continued-in-place", "session": chat,
+                                     "kind": "chat", "reason": chat_run.BY_OWNER}
+        state = {"handled": handled, "run_stops": {self.at(stop).isoformat(): self.A} if stop else {}}
+
+        def activity(sid, lo, hi):
+            tasks = [(self.at(20), self.at(worker), False, False)] if sid == self.A else []
+            prompts = [(self.T, False)] if sid == self.A else []
+            if sid == chat:
+                prompts.append((self.at(60), True))
+            return [t for t in map(self.at, range(0, 241, 5)) if lo <= t <= hi], [], {"tasks": tasks, "prompts": prompts}
+        with tempfile.TemporaryDirectory() as d:
+            sp, sa = os.path.join(d, "state.json"), os.path.join(d, "samples.jsonl")
+            with open(sp, "w") as fh:
+                json.dump(state, fh)
+            _write(sa, samples)
+            rows = rm.update(now=self.at(540), out_path=os.path.join(d, "runs.jsonl"), state_paths=[sp], samples_path=sa,
+                             watch_path=os.path.join(d, "none"), projects_dir=d, session="x", activity_fn=activity)
+        split = pm.cycle_split(samples, limit_ratio.combine_spans(rows, [], self.RESET), self.RESET)
+        return (rows, sum(v for *_, v in pm.user_intervals(samples, [], rows)),
+                sum(v for *_, v in pm.clean_design_intervals(samples, [], rows)), split["run_pct"], split["design_pct"])
+
+    def test_the_fired_runs_work_stays_its_own_in_the_forecast(self):
+        for name, args in (("no chat", {}), ("no chat, stopped", {"stop": 50}),
+                           ("the owner's run in another session", {"chat": self.B}),
+                           ("in the same session, the workers go on", {"chat": self.A, "stop": 50})):
+            with self.subTest(name):
+                rows, user, design, run, booked = self.book(**args)
+                self.assertEqual((user, design), (0.0, 0.0))
+                self.assertEqual((run, booked), (32.0, 0.0))                     # of 32 %: nothing counted twice
+                self.assertTrue(all(r["final"] for r in rows))
+
+    def test_the_booked_rows(self):
+        (fired, chat), *_ = self.book(chat=self.A, stop=50)
+        self.assertEqual((fired["end"], fired["work_end"]), (rm.iso(self.at(50)), rm.iso(self.at(60))))
+        self.assertEqual(fired["forecast_work_end"], rm.iso(self.at(235)))        # its worker's report
+        self.assertNotIn("forecast_work_end", chat)
+        (fired, chat), *_ = self.book(chat=self.B)
+        self.assertEqual((fired["end"], fired["end_reason"]), (rm.iso(self.at(240)), "idle"))
+        self.assertNotIn("forecast_work_end", fired)
+
+    def test_the_owners_run_after_it_stays_in_the_owners_part(self):
+        """The fired run is over when the owner writes: the forecast sees chat from 09:00 on, the booking a run."""
+        rows, user, design, run, booked = self.book(chat=self.A, stop=45, worker=30)
+        self.assertEqual(rows[0]["forecast_work_end"], rm.iso(self.at(55)))
+        self.assertEqual((user, design), (24.0, 24.0))
+        self.assertEqual((run, booked), (32.0, 0.0))
+
+
 class Update(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
