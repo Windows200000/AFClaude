@@ -1,6 +1,6 @@
 # Runs started in chat (design plan)
 
-Plan for D-417: a run the owner starts in chat behaves exactly like one AFClaude fired. Design only; nothing is built yet. It replaces the narrower idea of an extra /clear trigger for "no run, but workers".
+Plan for D-417: a run the owner starts in chat behaves exactly like one AFClaude fired. Step 1 (§5) is built; the rest is design. It replaces the narrower idea of an extra /clear trigger for "no run, but workers".
 
 ## 0. The cause
 
@@ -18,7 +18,7 @@ On 22.12. this cost four automatic compactions by Claude Code, because the hand-
 | window starts (`running_session`, `run_timing`, `start_continues`) | not chained: the pick may choose another project, and the start is planned late as if nothing ran | **yes** |
 | dashboard and quickview (`runner_state`, `pacing.next_run`) | shows the next window, not "Running" | **yes** |
 | run rows (`run_metrics.update`), 5-min usage readings (`watch_sample`) | no row, no extra readings | **yes** |
-| booking (`pacing` split, `limit_ratio`, `usage_split`, `stage_eta`) | all of it counts as design chat | **yes**, see §4 question 1 |
+| booking (`pacing` split, `limit_ratio`, `usage_split`, `stage_eta`) | all of it counts as design chat | **yes**, step 2 |
 | fill-up (`fillup.window_run`) | never follows a chat-started run in a night window | **yes** |
 | pace and window end (`run_pace.md` in the continue message) | the task-manager is not told them; on 22.12. the session ran full early | **yes** |
 | held inbox notes, postponed proposals | come with the next start or the owner's next prompt | small |
@@ -43,10 +43,12 @@ The watch pass (once a minute) looks at every live task-manager session that has
 
 A question with a quick look-up by one worker stays a chat: its report is answered and nothing new starts. "Any worker launched" would be too wide, since the task-manager delegates even small requests.
 
-Checked against six weeks of transcripts, with prompts at most 60 min apart grouped: of 11 owner chats outside recorded runs, 9 show sign 1 and 6 show sign 2; the two signs together find 9, "any worker" also finds 9, but not the same ones. A small sample, and a coarse match. So most chats with the task-manager really are runs; this drives question 1.
+Checked against six weeks of transcripts, with prompts at most 60 min apart grouped: of 11 owner chats outside recorded runs, 9 show sign 1 and 6 show sign 2; the two signs together find 9, "any worker" also finds 9, but not the same ones. A small sample, and a coarse match. So most chats with the task-manager really are runs, which is why the forecast must keep counting them (§4).
 
-**The record.** Key `chat-run-<time of at>`, `result: continued-in-place`, `kind: chat`, `prompt: chat`, `session`, `usage` (the cached reading), `run_end` (the live session window's end, else `at` + 5 h), `reason: "started in chat by the owner"`.
-- `at` = the owner's prompt before the sign, but never before the session's last run end. After a stop, a limit or the 5 h cap it is the first turn after that end.
+A dashboard message AFClaude types into the session (`[AFClaude inbox #N]`) is the owner's message, not a turn of the session's own. A turn AFClaude starts (the save prompt, the message after a /clear) is neither. The second sign also needs a write 15 min after the owner's message, so a worker that died keeps no chat going.
+
+**The record.** Key `chat-run-<time of at>-<session>`, `result: continued-in-place`, `kind: chat`, `prompt: chat`, `session`, `usage` (the cached reading), `run_end` (the live session window's end, else `at` + 5 h), `reason: "started in chat by the owner"` or "went on by itself after the last run's end".
+- `at` = the owner's last prompt before the sign, if it came after the session's last run end; else (after a limit or the 5 h cap) the first turn after that end. Work first seen when it is older than 5 h gets the time of its current window.
 - `budget_pct` is empty: work ordered in chat has no budget (as run-now, D-153). Texts say so and never invent one.
 - It does not count in `st["fires"]`, and it types nothing.
 
@@ -55,10 +57,10 @@ Checked against six weeks of transcripts, with prompts at most 60 min apart grou
 | event | what happens |
 |---|---|
 | idle gap, then more work | the record is still there; `run_active` sees the new writes, as for a fired run |
-| clean stop | ends it; a leftover worker report alone starts nothing, only newly launched work does |
+| clean stop | ends it; from then on only a new message of the owner can start a run, and only work launched after it counts. Late worker reports start none, whatever their turns launch. The same after our /clear at a run's end or in an idle chat |
 | session limit | ends it; the runner continues nothing (D-204). If the session goes on by its own timer (D-402), the next sign writes a new record |
 | 5 h cap | as after a limit: a new record for the new window; this also covers a fired run that works on |
-| our /clear | followed through the cleared chain; trigger stays `mid-run`, so the run goes on |
+| our /clear mid-run | followed through the cleared chain; the run goes on. While a hand-off + /clear runs, no record is written |
 | automatic compaction | same session id, nothing changes |
 | runner restart | the record is in the DB; the key comes from the transcript, so a second look writes the same one |
 | a start at the same moment | the detector re-checks `run_active` in the state it saves; a later fire is newer and wins |
@@ -90,10 +92,10 @@ Measured on 22.12. (local times):
 | 18:18, at 151k | 177 s, then ~7 min at 160k | **held**: last reset 17:35, under the 60-min gap |
 
 - The once-a-minute check plus 30 s of quiet needs a gap of about 90 s. There was one after the first turn above 150k every time. The timing is enough.
-- `MID_RUN_GAP` (60 min) is not. From a fresh context to 150k took 32, 99 and 43 min.
+- `MID_RUN_GAP` (60 min then) was not. From a fresh context to 150k took 32, 99 and 43 min.
 - One turn added up to 20k, and the hand-off turn takes ~85 s and ~7k. The save should start below ~158k.
 
-Proposal, not built: count the gap only from our own clears and shorten it to 20 min. The rule "the context was below the threshold since the last reset" already prevents a loop, and at 150k the alternative is a worse automatic compaction a few minutes later.
+So the gap is now 20 min and counts only from our own clears (D-418). The rule "the context was below the threshold since the last reset" already prevents a loop, and at 150k the alternative is a worse automatic compaction a few minutes later.
 
 ### Why 417k was possible the night before
 
@@ -101,19 +103,19 @@ That session ran Opus 5.5, for which this Claude Code (2.1.312, the version the 
 
 ## 4. Conflicts with earlier decisions
 
-1. **Booking (D-266, D-325 against D-417).** Counted as runs, most of today's "design chats" become runs. The night gate's chat forecast (~30% a week, D-325) then shrinks, and more nights start on their own, leaving less room for runs ordered in chat. Proposal: a run everywhere it is shown and handled, but the gate keeps room for "work the owner orders in chat", chats and chat-started runs together. **Needs the owner.**
+1. **Booking (D-266, D-325 against D-417).** Counted as runs, most of today's "design chats" become runs. The night gate's chat forecast (~30% a week, D-325) would then shrink, and more nights would start on their own, leaving less room for runs ordered in chat. D-325's reason ("so nights leave room for them") holds for both, so the forecast counts chats and chat-started runs together (D-418); shown and booked, a chat-started run is a run.
 2. **Fill-up (D-212, D-205).** After a chat-started run inside the night window, the fill-up may use the rest of the session, as after a fired one. Outside the night window and the last stretch it never does; the code already refuses. Follows from D-417; to mention, not to ask.
 3. **Run-now (D-153).** The button is refused while a chat-started run works, as for a fired one. Follows from D-417.
 4. **Limit (D-204, D-402).** No conflict: the runner continues nothing; the record only notes that the session went on by its own timer. Continuing after a reset stays the sprint's job (D-403).
 5. **Budget gate (D-153, D-219).** The gate never stops a chat-started run; the stop value and the pace still apply.
-6. **`MID_RUN_GAP`** is a task-manager value under D-307, not the owner's words.
+6. **`MID_RUN_GAP`** is a task-manager value under D-307, not the owner's words: 20 min since D-418.
 
 ## 5. Steps
 
 Each step is one brief on a live-code branch, with an Opus review (D-411).
 
-1. **The record and the clear (can go live alone, today).** `chat_run.py` (pure detector, mypy --strict), its call in the watch pass before the compaction check, the kind `chat`, the new prompt, the progress line for automatic compactions. Dashboard, run-now, proposals, triage, chaining and 5-min readings follow from the record. Booking stays as it is until question 1 is answered: `run_metrics`, `pacing` and `usage_split` leave `chat` records out, and `usage_model.fire_times` always does (the owner's prompt is not a message AFClaude typed). The fill-up leaves them out until step 3. If approved: the shorter gap of §3.
+1. **The record and the clear (built).** `chat_run.py` (pure detector, mypy --strict), its call in the watch pass before the compaction check, the kind `chat`, the new prompt, the progress line for automatic compactions. Dashboard, run-now, proposals, triage, chaining and 5-min readings follow from the record. Booking stays as it is until step 2: `run_metrics`, `pacing` and `usage_split` leave `chat` records out, and `usage_model.fire_times` always does (the owner's prompt is not a message AFClaude typed). The fill-up leaves them out until step 3. The shorter gap of §3 (D-418).
    Tests: the 22.12. sequence failing first, each guard, a quick look-up stays a chat, stop / limit / 5 h / restart, no fire counted, the runner path.
-2. **Booking.** Run rows of kind `chat`, the split and the usage driver, the ETA, the forecast as the owner decides. Existing rows are not rewritten.
+2. **Booking.** Run rows of kind `chat`, the split and the usage driver, the ETA, the forecast over chats and chat-started runs together. Existing rows are not rewritten.
 3. **Fill-up and pace.** The fill-up after a chat-started run; the pace and window end given to the task-manager once when its chat becomes a run, through the prompt hook if it also runs for worker reports (to check), else with the next message; no extra typed turn.
 4. **Sprint.** After the sprint branch is merged: records made during an open sprint get the kind `sprint`; tests for a sprint past 5 h and at its stop.

@@ -35,6 +35,7 @@ import math
 import os
 from datetime import datetime, timedelta, timezone
 
+import chat_run
 import store
 
 UTC = timezone.utc
@@ -235,7 +236,8 @@ def tail_rows(path=None, max_bytes=TAIL_BYTES):
 
 
 def fire_times(paths=None):
-    """Timestamps at which keepalive / the dispatcher typed a message into a session."""
+    """Timestamps at which keepalive / the dispatcher typed a message into a session. A run started in
+    chat (chat_run.py) is none: its prompt is the owner's own."""
     out = []
     for p in (FIRE_STATE_FILES if paths is None else paths):
         try:
@@ -250,7 +252,8 @@ def fire_times(paths=None):
             if not isinstance(group, dict):
                 continue
             for h in group.values():
-                if isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed"):
+                if (isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed")
+                        and not chat_run.is_chat(h)):
                     out.append(_ts(h[field]))
     return sorted(t for t in out if t)
 
