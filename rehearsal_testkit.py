@@ -391,7 +391,7 @@ class Stage:
         return out
 
     def resume_probe(self, sid: str, cwd: str, transcript: Optional[str]) -> str:
-        """`claude -p hi --resume SID` in an empty throwaway config folder without a login: -> its one line of answer. Hooks off (the new
+        """`claude -p hi --resume SID` in an empty throwaway config folder without a login: -> the end of its answer. Hooks off (the new
         checkout's own would run)."""
         conf = RUN + f"/probe-{sid[:8]}"
         os.makedirs(conf, mode=0o700)
@@ -403,7 +403,7 @@ class Stage:
         r = subprocess.run(["claude", "-p", "hi", "--settings", '{"disableAllHooks": true}', "--strict-mcp-config", "--resume", sid], env=env,
                            cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
         shutil.rmtree(conf)
-        return ((r.stdout or "") + (r.stderr or "")).strip()[:300]
+        return ((r.stdout or "") + (r.stderr or "")).strip()[-300:]      # the end: warnings (the empty folder trusts nothing) come first
 
 
 ITEM8 = ("import json, store, actions, validate_restore as v\n"
