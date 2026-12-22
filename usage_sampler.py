@@ -60,6 +60,7 @@ sys.path.insert(0, HERE)
 import datadir  # noqa: E402  (AFCLAUDE_DATA, no default: phase 5e G1, the data folder is not next to the code)
 import keepalive as ka  # noqa: E402  (usage cache parsing, scrubbed env)
 import txsource  # noqa: E402  (the reader switch, K4: AFCLAUDE_READERS=bridge reads the transcripts through the kit)
+import worker_carry  # noqa: E402  (D-340: lines of a carried worker's copy are not counted again)
 import host  # noqa: E402  (host calls: local on the host, the SSH bridge inside the container)
 import limit_ratio  # noqa: E402  (session->weekly ratio snapshot, kept per-sample)
 import usage_stale  # noqa: E402  (stale /usage cache: rows marked, consumers ignore them)
@@ -379,7 +380,7 @@ def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally
                 e = json.loads(line)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
-            if isinstance(e, dict):
+            if isinstance(e, dict) and not (is_sub and worker_carry.carried_line(path, e)):     # counted where written
                 entries.append(e)
         typed_auto = set() if is_sub else track_driver(sid, meta, entries, typed, now, problems)
         for e in entries:
