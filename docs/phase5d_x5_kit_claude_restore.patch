@@ -1,5 +1,5 @@
 diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
-index 2369a97..19f0728 100755
+index 2369a97..35842b3 100755
 --- a/docker/host-kit/host_exec.py
 +++ b/docker/host-kit/host_exec.py
 @@ -99,6 +99,28 @@ Allowed (exact shapes):
@@ -14,7 +14,7 @@ index 2369a97..19f0728 100755
 +                           file with its sha256 in the header AFCLAUDE.sha256, already mapped to the new places. `config/`
 +                           is written under the new config dir (a host.json config_dirs id, never `default`, directly in the
 +                           root of that index; the dir must be missing or empty) and takes STATE only: projects/<encoded dir>/ with
-+                           *.jsonl transcripts (also below <session>/subagents/) and memory/*.md, file-history/**, todos/**, tasks/**,
++                           *.jsonl transcripts, memory/*.md and <session>/subagents|tool-results/** data files (.jsonl .json .txt .md .log .csv), file-history/**, todos/**, tasks/**,
 +                           history.jsonl and a .claude.json of known state keys (an allowlist; per-project only the trust and
 +                           last-session keys; mcpServers absent or exactly the afclaude stdio entry). The login (.credentials.json and
 +                           the .claude.json keys oauthAccount, userID, managedSettingsNoticeSeenOrg) only when the third argument
@@ -119,7 +119,7 @@ index 2369a97..19f0728 100755
                      count += 1
                      if count > EXPORT_LIST_MAX:
                          deny(f"claude-export: more than {EXPORT_LIST_MAX} entries")
-@@ -1602,6 +1653,278 @@ def _apply_writes(target: str, texts: Dict[str, str], hooks: Dict[str, bytes], w
+@@ -1602,6 +1653,283 @@ def _apply_writes(target: str, texts: Dict[str, str], hooks: Dict[str, bytes], w
      return json.dumps({"config": ident, "results": results, "sha256": sums}, sort_keys=True) + "\n"
  
  
@@ -179,9 +179,13 @@ index 2369a97..19f0728 100755
 +            deny(f"claude-restore: .claude.json projects[...] key {str(bad[0])[:40]!r} is not a known state key")
 +
 +
++DATA_SUFFIXES = (".jsonl", ".json", ".txt", ".md", ".log", ".csv")     # session data files: never a script, a settings file's name is no suffix here
++
++
 +def restore_projects_ok(parts: List[str]) -> bool:
-+    """`parts` below `projects/`: `<encoded dir>/<name>.jsonl` (a transcript), `<dir>/<session>/subagents/**/<name>.jsonl` or
-+    `<dir>/memory/<name>.md`, every name plain (no hidden or odd component). Nothing else: no `.claude/`, no settings, no scripts."""
++    """`parts` below `projects/` (D-401): `<encoded dir>/<name>.jsonl` (a transcript), `<dir>/memory/<name>.md`, and below
++    `<dir>/<session>/` the session data: `subagents/**/<file>` (transcripts and meta files) and `tool-results/**/<file>`, each file
++    of a DATA_SUFFIXES name. Every name plain (no hidden or odd component), so no `.claude/`, no settings.json, no script."""
 +    if len(parts) < 2 or not PROJECT_DIR.match(parts[0]) or not all(SAFE_NAME.match(p) for p in parts[1:]):
 +        return False
 +    rest = parts[1:]
@@ -189,7 +193,8 @@ index 2369a97..19f0728 100755
 +        return rest[0].endswith(".jsonl")
 +    if rest[0] == "memory":
 +        return len(rest) == 2 and rest[1].endswith(".md")
-+    return len(rest) >= 3 and rest[1] == "subagents" and rest[-1].endswith(".jsonl")
++    return len(rest) >= 3 and rest[1] in ("subagents", "tool-results") and rest[-1].endswith(DATA_SUFFIXES) \
++        and (rest[1] == "tool-results" or rest[-1].endswith((".jsonl", ".json")))
 +
 +
 +class _Made:
@@ -244,7 +249,7 @@ index 2369a97..19f0728 100755
 +    if parts[0] == "config":
 +        if parts[1] == "projects":
 +            if not restore_projects_ok(parts[2:]):
-+                deny(f"claude-restore: config/{'/'.join(parts[1:])[:80]} is not a transcript (*.jsonl) or memory (*.md) file of an encoded "
++                deny(f"claude-restore: config/{'/'.join(parts[1:])[:80]} is not a transcript, memory or session data file of an encoded "
 +                     "project dir")
 +        elif not ((len(parts) == 2 and parts[1] in RESTORE_CONFIG_FILES) or (len(parts) >= 3 and parts[1] in RESTORE_CONFIG_DIRS)):
 +            deny(f"claude-restore: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
@@ -398,7 +403,7 @@ index 2369a97..19f0728 100755
  def main() -> int:
      config = cfg()          # first: no host.json (or a malformed one) refuses every command
      raw = os.environ.get("SSH_ORIGINAL_COMMAND", "")
-@@ -1751,6 +2074,10 @@ def main() -> int:
+@@ -1751,6 +2079,10 @@ def main() -> int:
          export_tar(args[1:], sys.stdin.buffer.read(EXPORT_STDIN_MAX + 1)[:EXPORT_STDIN_MAX + 1])
          log(f"OK claude-export tar {args[1] if len(args) > 1 else ''} {args[2] if len(args) > 2 else ''}")
          return 0
@@ -409,7 +414,7 @@ index 2369a97..19f0728 100755
      elif head == "claude-export" and args == ["version"]:
          r = subprocess.run([config.claude, "--version"], env=ENV, cwd=safe_cwd(), capture_output=True, text=True,
                             stdin=subprocess.DEVNULL, timeout=CHECK_TIMEOUT)
-@@ -1759,6 +2086,10 @@ def main() -> int:
+@@ -1759,6 +2091,10 @@ def main() -> int:
          emit(r.stdout)
          log("OK claude-export version")
          return 0
@@ -462,7 +467,7 @@ index a62c725..ba8ca43 100644
              and "\0" not in rest[1] and not {".", ".."} & set(rest[1].split("/")):
          return argv
 diff --git a/test_host_kit.py b/test_host_kit.py
-index 3ce181f..c4ca9b7 100644
+index 3ce181f..eeb376f 100644
 --- a/test_host_kit.py
 +++ b/test_host_kit.py
 @@ -45,6 +45,9 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
@@ -471,7 +476,7 @@ index 3ce181f..c4ca9b7 100644
                  "11": {"whitelist": "f016cd284829d2a4", "host_exec.py": "28ccbd580748cb8d1211978cb0a88e62c1eeeab6a02cafa82ddcce0aa0995269",  # public-check: allow (sha256 pin)
 +                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
 +                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-+                "12": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "5bb41a1ec4b99fa9384e322b5e4e339f7f25eb6cea77a88517d7554f8077acd3",  # public-check: allow (sha256 pin)
++                "12": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "72d5834a425f89e14c7c70377386b502311ac6933fc8a18df2151240e539d7eb",  # public-check: allow (sha256 pin)
                         "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
                         "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
  SID = "abcdef01-0000-4000-8000-000000000001"
@@ -605,10 +610,10 @@ index 3671c09..5292261 100644
      """export.py's BridgeKit (the container side, on the branch that carries this patch) against the real kit: the bridge
 diff --git a/test_host_kit_claude_restore.py b/test_host_kit_claude_restore.py
 new file mode 100644
-index 0000000..24ab98e
+index 0000000..246fc9e
 --- /dev/null
 +++ b/test_host_kit_claude_restore.py
-@@ -0,0 +1,324 @@
+@@ -0,0 +1,328 @@
 +#!/usr/bin/env python3
 +"""Offline tests for the host kit's `claude-restore` (phase 5d X5, kit version 12): the mapped members of a restored Claude part
 +written under the new config dir and into the projects' clones, never overwriting, never through a link, never into a root's
@@ -879,14 +884,18 @@ index 0000000..24ab98e
 +        first = ("config/history.jsonl", b"{}\n", 1)
 +        for name in ("config/projects/-x/.claude/settings.json", "config/projects/-x/settings.json", "config/projects/-x/a.sh",
 +                     "config/projects/-x/a.json", "config/projects/x/a.jsonl", "config/projects/a.jsonl", "config/projects/-x/memory/a.py",
-+                     "config/projects/-x/memory/sub/a.md", "config/projects/-x/s/tool-results/t.jsonl",
-+                     "config/projects/-x/s/subagents/meta.json", "config/projects/-x/.hidden.jsonl", "config/projects/-x/s/a.jsonl",
++                     "config/projects/-x/memory/sub/a.md", "config/projects/-x/s/tool-results/run.sh",
++                     "config/projects/-x/s/tool-results/.x.json", "config/projects/-x/s/tool-results/settings", "config/projects/-x/s/subagents/x.py",
++                     "config/projects/-x/s/subagents/x.txt", "config/projects/-x/s/settings.json", "config/projects/-x/s/hooks/h.json",
++                     "config/projects/-x/s/tool-results", "config/projects/-x/.hidden.jsonl", "config/projects/-x/s/a.jsonl",
 +                     "config/projects/-x/memory", "config/projects/-x.y/a.jsonl", "config/projects/-/a.jsonl/x"):
 +            r = self.run_cmd([first, (name, b"1", 1)])
 +            self.assertEqual(r.returncode, 126, name)
 +            self.assert_untouched()
 +        r = self.run_cmd([first, ("config/projects/-x/a.jsonl", b"1", 1), ("config/projects/-x/memory/MEMORY.md", b"m", 1),
-+                          ("config/projects/-x/s/subagents/agent-1.jsonl", b"1", 1), ("config/projects/-x/s/subagents/w/agent-2.jsonl", b"1", 1)])
++                          ("config/projects/-x/s/subagents/agent-1.jsonl", b"1", 1), ("config/projects/-x/s/subagents/w/agent-2.jsonl", b"1", 1),
++                          ("config/projects/-x/s/subagents/agent-1.meta.json", b"{}", 1), ("config/projects/-x/s/tool-results/toolu_1.txt", b"t", 1),
++                          ("config/projects/-x/s/tool-results/d/r.json", b"{}", 1)])
 +        self.assertEqual(r.returncode, 0, r.stderr)
 +
 +    def test_project_files_go_only_into_a_clones_top_level(self):

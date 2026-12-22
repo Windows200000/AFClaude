@@ -201,6 +201,17 @@ class Separate(Fixture):
         super().setUp()
         self.separate_dir()
 
+    def test_the_api_keys_are_never_exported_even_with_the_credentials(self) -> None:
+        """D-401: primaryApiKey and customApiKeyResponses stay on the host; the login (oauthAccount) still goes with the tick."""
+        put(f"{self.cdir}/.claude.json", json.dumps({**ACCOUNT, "primaryApiKey": "sk-x", "customApiKeyResponses": {"approved": ["x"]},
+                                                     "projects": {self.root: {"hasTrustDialogAccepted": True}}}))
+        for creds in (True, False):
+            cj = json.loads(self.members(self.make(credentials=creds)["path"])["claude/config/.claude.json"])
+            self.assertFalse({"primaryApiKey", "customApiKeyResponses"} & set(cj), creds)
+            self.assertEqual("oauthAccount" in cj, creds)
+        data = {**ACCOUNT, "primaryApiKey": "sk-x", "customApiKeyResponses": {}}
+        self.assertFalse({"primaryApiKey", "customApiKeyResponses"} & set(export.transform_claude_json(data, "shared", True, [], [])))
+
     def test_export_with_credentials_verifies_and_the_manifest_is_complete(self) -> None:
         kit = self.kit()
         r = self.make(kit)

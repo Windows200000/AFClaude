@@ -65,6 +65,7 @@ CREDENTIALS_FILE = ".credentials.json"
 # The account block of .claude.json: who the login is. Left out of the copy with --no-credentials (D-174), together with
 # CREDENTIALS_FILE.
 ACCOUNT_KEYS = ("oauthAccount", "userID", "primaryApiKey", "customApiKeyResponses", "managedSettingsNoticeSeenOrg")
+NEVER_EXPORTED = ("primaryApiKey", "customApiKeyResponses")      # API keys: never carried, even with the credentials (D-401)
 TRUST_KEYS = ("hasTrustDialogAccepted", "hasCompletedProjectOnboarding", "projectOnboardingSeenCount",
               "hasClaudeMdExternalIncludesApproved", "hasClaudeMdExternalIncludesWarningShown")   # the only keys of the root's entry carried
 KEEP_ONBOARDING = ("hasCompletedOnboarding", "theme", "lastOnboardingVersion")   # shared mode: no theme picker on the new host
@@ -711,7 +712,7 @@ def transform_claude_json(data: dict[str, Any], mode: str, credentials: bool, af
     Shared mode: only mcpServers.afclaude, the project entries whose key is exactly one of AFClaude's paths (the registered
     projects, the included sessions' cwds), the working root's trust flags only (`trust_only`), the onboarding flags and, with credentials, the account block."""
     if mode == workroot.MODE_SEPARATE:
-        return {k: v for k, v in data.items() if credentials or k not in ACCOUNT_KEYS}
+        return {k: v for k, v in data.items() if k not in NEVER_EXPORTED and (credentials or k not in ACCOUNT_KEYS)}
     out: dict[str, Any] = {k: data[k] for k in KEEP_ONBOARDING if k in data}
     servers = data.get("mcpServers")
     if isinstance(servers, dict) and "afclaude" in servers:
@@ -726,7 +727,7 @@ def transform_claude_json(data: dict[str, Any], mode: str, credentials: bool, af
         if keep:
             out["projects"] = keep
     if credentials:
-        out.update({k: data[k] for k in ACCOUNT_KEYS if k in data})
+        out.update({k: data[k] for k in ACCOUNT_KEYS if k in data and k not in NEVER_EXPORTED})
     return out
 
 

@@ -13,6 +13,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import tarfile
 import sys
 import unittest
 from typing import Any, Sequence
@@ -301,14 +302,23 @@ class SeparateRoundTrip(Restoring):
                    "someFutureKey": 3, "apiKeyHelper": "/x"})
         cj["projects"][self.root].update({"lastCost": 1, "exampleFiles": ["a"]})
         put(f"{self.cdir}/.claude.json", json.dumps(cj))
-        res = self.restore(self.make()["path"])
+        bundle = self.make()["path"]
+        with tarfile.open(bundle, "r:gz") as tar:                      # the export already left the API keys out
+            carried = json.loads(tar.extractfile("claude/config/.claude.json").read())     # type: ignore[union-attr]
+        self.assertFalse({"primaryApiKey", "customApiKeyResponses"} & set(carried))
+        self.assertIn("oauthAccount", carried)
+        res = self.restore(bundle)
         got = json.loads(read(os.path.join(self.ncdir, ".claude.json")))
+        dropped: list[str] = []                                        # and a bundle that carries them (an older export) is cut at restore
+        cut = json.loads(restore_claude.map_claude_json(json.dumps({"primaryApiKey": "k", "customApiKeyResponses": {}, "theme": "d"}).encode(),
+                                                        pathmap.PathMap(), [], dropped, credentials=True))
+        self.assertEqual((cut, sorted(dropped)), ({"theme": "d"}, ["customApiKeyResponses", "primaryApiKey"]))
         for k in ("primaryApiKey", "customApiKeyResponses", "cachedGrowthBookFeatures", "someFutureKey", "apiKeyHelper"):
             self.assertNotIn(k, got, k)
         self.assertEqual(got["oauthAccount"], {"emailAddress": "someone@example.invalid"})
         self.assertEqual(got["projects"][self.new_root], {"hasTrustDialogAccepted": True})
         self.assertEqual(sorted(res["claude"]["claude_json_dropped"]), sorted(
-            ["primaryApiKey", "customApiKeyResponses", "cachedGrowthBookFeatures", "someFutureKey", "apiKeyHelper", "projects[*].exampleFiles",
+            ["cachedGrowthBookFeatures", "someFutureKey", "apiKeyHelper", "projects[*].exampleFiles",
              "projects[*].lastCost"]))
 
     def test_the_login_is_restored_only_when_the_bundle_carries_the_credentials(self) -> None:
@@ -343,7 +353,7 @@ class SeparateRoundTrip(Restoring):
         put(f"{self.proj}/backlog/conftest.py", "import os")
         put(f"{self.proj}/backlog/n/run.sh", "x")
         put(f"{self.cdir}/projects/{export.encode_cwd(self.root)}/.claude/settings.json", "{}")
-        put(f"{self.cdir}/projects/{export.encode_cwd(self.root)}/s/tool-results/t.txt", "t")
+        put(f"{self.cdir}/projects/{export.encode_cwd(self.root)}/s/tool-results/run.sh", "t")
         bundle = self.make()["path"]
         members = {f["member"] for f in backup.verify(bundle)["claude"]["files"]}
         self.assertFalse({"claude/root/alpha/backlog/conftest.py", "claude/root/alpha/backlog/n/run.sh"} & members)    # export names them as left out
@@ -353,7 +363,7 @@ class SeparateRoundTrip(Restoring):
         self.assertFalse(os.path.exists(os.path.join(self.new_root, "alpha", "backlog", "conftest.py")))
         enc = export.encode_cwd(self.new_root)
         self.assertFalse(os.path.exists(os.path.join(self.ncdir, "projects", enc, ".claude")))
-        self.assertFalse(os.path.exists(os.path.join(self.ncdir, "projects", enc, "s", "tool-results")))
+        self.assertFalse(os.path.exists(os.path.join(self.ncdir, "projects", enc, "s", "tool-results", "run.sh")))
         self.assertEqual(res["claude"]["not_restored"]["files_per_name"].get("projects"), 2)
         self.assertNotIn("root", res["claude"]["not_restored"]["files_per_name"])
         self.assertEqual(read(os.path.join(self.new_root, "alpha", "backlog", "n", "x.md")), b"note")
@@ -727,6 +737,10 @@ class ThroughTheRealKit(Restoring):
             "config_proj_settings": [("config/projects/-x/.claude/settings.json", b"{}")],
             "config_proj_odd_dir": [("config/projects/x/a.jsonl", b"{}")],
             "config_proj_script": [("config/projects/-x/a.sh", b"id")],
+            "tool_results_script": [("config/projects/-x/s/tool-results/run.sh", b"id")],
+            "tool_results_hidden": [("config/projects/-x/s/tool-results/.hook.json", b"{}")],
+            "subagents_script": [("config/projects/-x/s/subagents/x.py", b"id")],
+            "session_settings": [("config/projects/-x/s/settings.json", b"{}")],
         }
         for name, members in probes.items():
             with self.assertRaises(restore_claude.RestoreError, msg=name):
@@ -737,6 +751,8 @@ class ThroughTheRealKit(Restoring):
             self.send([("config/.claude.json", b'{"primaryApiKey":"sk-x"}')], credentials=True)
         self.assertFalse(os.path.lexists(self.ncdir))
         self.send([first, ("config/projects/-x/memory/MEMORY.md", b"m"), ("config/.credentials.json", b"{}"), ("config/.claude.json", login),
+                   ("config/projects/-x/s/tool-results/toolu_1.txt", b"t"), ("config/projects/-x/s/tool-results/d/r.json", b"{}"),
+                   ("config/projects/-x/s/subagents/agent-1.meta.json", b"{}"),
                    ("root/alpha/backlog/n/x.md", b"n"), ("root/alpha/BACKLOG.md", b"b")], credentials=True)        # the ticked bundle's login
         self.assertTrue(os.path.isfile(os.path.join(self.ncdir, ".credentials.json")))
 

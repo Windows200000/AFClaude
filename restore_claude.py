@@ -56,6 +56,7 @@ JSON_NEVER = ("primaryApiKey", "customApiKeyResponses")
 JSON_PROJECT_KEYS = ("hasTrustDialogAccepted", "hasCompletedProjectOnboarding", "projectOnboardingSeenCount",
                      "hasClaudeMdExternalIncludesApproved", "hasClaudeMdExternalIncludesWarningShown", "lastSessionId")
 PROJECT_DIR_RE = re.compile(r"^-[A-Za-z0-9-]+\Z")        # an encoded project dir; mirrors the kit's PROJECT_DIR / SAFE_NAME
+DATA_SUFFIXES = (".jsonl", ".json", ".txt", ".md", ".log", ".csv")        # the kit's DATA_SUFFIXES
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 RUNS_CODE = ("agents", "skills", "plugins")
 MAPPED_DIR = ".mapped"                 # in the staging directory: the files this module rewrote
@@ -210,8 +211,8 @@ def encoded_dirs(pm: pathmap.PathMap, candidates: Sequence[str], names: Sequence
 
 
 def projects_ok(rest: Sequence[str]) -> bool:
-    """`rest` below `projects/`: `<encoded dir>/<name>.jsonl`, `<dir>/<session>/subagents/**/<name>.jsonl` or `<dir>/memory/<name>.md`
-    (D-401); the kit's restore_projects_ok."""
+    """`rest` below `projects/`: `<encoded dir>/<name>.jsonl`, `<dir>/memory/<name>.md`, and below `<dir>/<session>/` the session data
+    files `subagents/**` (.jsonl/.json) and `tool-results/**` (DATA_SUFFIXES) (D-401); the kit's restore_projects_ok."""
     if len(rest) < 2 or not PROJECT_DIR_RE.match(rest[0]) or not all(SAFE_NAME_RE.match(p) for p in rest[1:]):
         return False
     tail = rest[1:]
@@ -219,7 +220,8 @@ def projects_ok(rest: Sequence[str]) -> bool:
         return tail[0].endswith(".jsonl")
     if tail[0] == "memory":
         return len(tail) == 2 and tail[1].endswith(".md")
-    return len(tail) >= 3 and tail[1] == "subagents" and tail[-1].endswith(".jsonl")
+    return len(tail) >= 3 and tail[1] in ("subagents", "tool-results") and tail[-1].endswith(DATA_SUFFIXES) \
+        and (tail[1] == "tool-results" or tail[-1].endswith((".jsonl", ".json")))
 
 
 def state_member(member: str, credentials: bool = True) -> bool:
