@@ -106,7 +106,7 @@ That session ran Opus 5.5, for which this Claude Code (2.1.312, the version the 
 
 ### The paused run of 22.12., 19:12
 
-The run stood at its session stop, workers idle, a timer set for 21:50. Without a record the check took the last fired run (19.12.) as ended, cleared the session at 19:10 and told the new one "No run is going on now, don't start any work, reply READY". The task-manager noticed and set its timers again anyway.
+The run stood at its session stop, workers idle, a timer set for 21:50. Without a record the check took the last fired run (19.12.) as ended, decided on the run-end clear at 19:10 and, after the hand-off at 19:12, told the new one "No run is going on now, don't start any work, reply READY". The task-manager noticed and set its timers again anyway.
 
 Step 1 over the same transcript: noted at 18:49 as a run since 18:42 (the owner's last message). It passed 150k at 19:01, and the mid-run clear was free to come from then on, with `compact_after_chat_run.md` ("The run goes on"). That alone would have failed had the clear been held until 15 min after the last turn (19:20): the run would have counted as ended, and the work after it as no run until the owner wrote again. So a chat run with something of its own still open, and no clean stop, stays a mid-run case, and the text says to set the timers again and start nothing before they are due.
 
