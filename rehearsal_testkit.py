@@ -391,7 +391,7 @@ class Stage:
         return out
 
     def resume_probe(self, sid: str, cwd: str, transcript: Optional[str]) -> str:
-        """`claude -p hi --resume SID` in an empty throwaway config folder without a login: -> the end of its answer. Hooks off (the new
+        """`claude -p hi --resume SID` in an empty throwaway config folder without a login: -> what it printed. Hooks off (the new
         checkout's own would run)."""
         conf = RUN + f"/probe-{sid[:8]}"
         os.makedirs(conf, mode=0o700)
@@ -403,7 +403,7 @@ class Stage:
         r = subprocess.run(["claude", "-p", "hi", "--settings", '{"disableAllHooks": true}', "--strict-mcp-config", "--resume", sid], env=env,
                            cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
         shutil.rmtree(conf)
-        return ((r.stdout or "") + (r.stderr or "")).strip()[-300:]      # the end: warnings (the empty folder trusts nothing) come first
+        return ((r.stdout or "") + (r.stderr or "")).strip()      # whole: the answer lies before or after the trust warnings of the empty folder
 
 
 ITEM8 = ("import json, store, actions, validate_restore as v\n"
@@ -488,10 +488,10 @@ def lookup(st: Stage, cut: Any) -> None:
             raise RehearsalError(f"{len(found)} transcripts of a task-manager in the new config folder")
         got = st.resume_probe(sid, cut.new_checkout(), found[0])
         if "Not logged in" not in got:
-            raise RehearsalError(f"--resume of a task-manager did not reach the login: {got}")
+            raise RehearsalError(f"--resume of a task-manager did not reach the login: {got[:900]}")
     got = st.resume_probe(MISSING_SESSION, cut.new_checkout(), None)
     if "No conversation found" not in got:
-        raise RehearsalError(f"--resume of a made-up id answered: {got}")
+        raise RehearsalError(f"--resume of a made-up id answered: {got[:900]}")
 
 
 def save(m: Mapping[str, Any]) -> None:
