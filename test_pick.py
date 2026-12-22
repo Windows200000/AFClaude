@@ -529,6 +529,45 @@ class Prompts(unittest.TestCase):
                 with self.subTest(kind=kind, path=len(repo_dir)):
                     self.assertLessEqual(len(msg.encode()) + self.MARGIN, TMUX_LINE_MAX)
 
+    def test_after_a_clear_a_live_size_hand_off_fits_or_is_cut_with_a_pointer(self):
+        # compact_after / compact_after_run carry the hand-off (store.HANDOFF_MAX: 12,000 characters of JSON) and
+        # up to 3,000 characters of notes: the hand-off gets the room the message leaves, the notes what is left
+        body = {"summary": "s " * 900, "next_steps": [f"step {i} " + "word " * 94 for i in range(14)],
+                "lessons": [f"lesson {i} " + "word " * 94 for i in range(4)], "notes": "n " * 500}
+        h = {"id": 1, "created_at": "2026-12-22", "body": body}
+        self.assertGreaterEqual(len(json.dumps(body)), 11000)
+        for repo_dir in ("/srv/afclaude", self.LONG_REPO):
+            for hooked, repo in ((True, repo_dir), (False, self.OTHER)):
+                for kind in ("compact_after", "compact_after_run"):
+                    def build(resume, notes, kind=kind, hooked=hooked, repo=repo):
+                        if kind == "compact_after":
+                            return ka.session_message(kind, repo=repo, hooked=hooked, resume=ka.with_notes(resume, notes))
+                        return ka.session_message(kind, repo=repo, hooked=hooked, resume=resume, insert=notes,
+                                                  threshold="150000", started="00:00", reason="x" * 300,
+                                                  budget="budget " * 10, pace=self.PACE)
+                    with self.subTest(kind=kind, hooked=hooked, path=len(repo_dir)), \
+                            mock.patch.object(ka.host, "repo_dir", lambda: repo_dir):
+                        room = ka.after_clear_room(build, "/p/PROGRESS.md", "mid-run")
+                        self.assertGreaterEqual(room, 10000)
+                        hand = store.render_handoff(h, room, "python3 /x/tasks.py handoff show --session S")
+                        self.assertLessEqual(len(hand.encode()), room)
+                        resume = ka.load_prompt("compact_resume").format(
+                            handoff=hand, progress="/p/PROGRESS.md", tasks=ka.TASKS_PY, when="x", compaction="x" * 100)
+                        msg = build(resume, None)
+                        self.assertLessEqual(len(msg.encode()) + ka.AFTER_CLEAR_RESERVE - 100, TMUX_LINE_MAX)
+                        if len(store.render_handoff(h).encode()) > room:
+                            self.assertIn("Cut to fit the line, the full hand-off: `python3 /x/tasks.py", hand)
+                        else:
+                            self.assertNotIn("Cut to fit", hand)
+
+    def test_a_hand_off_that_cannot_be_cut_to_fit_is_an_error(self):
+        h = {"id": 1, "created_at": "t", "body": {"summary": "s", "next_steps": ["a step"] * 30}}
+        with self.assertRaisesRegex(ValueError, "does not fit 100 bytes"):
+            store.render_handoff(h, 100, "python3 tasks.py handoff show")
+        with self.assertRaisesRegex(ValueError, "needs full_cmd"):
+            store.render_handoff(h, 100)
+        self.assertEqual(store.render_handoff(h), store.render_handoff(h, 10**6, "x"))      # fits: nothing cut
+
     def test_the_install_path_is_named_once_for_the_rules(self):
         # the longer the path, the more a repeated mention would cost: the rules' command is the one place
         short, long_ = self.messages("/srv/afclaude"), self.messages(self.LONG_REPO)
@@ -551,6 +590,31 @@ class Prompts(unittest.TestCase):
         self.assertIn(ka.load_prompt("manager").strip()[:60], rules)
         self.assertIn(ka.load_prompt("afk_rules").strip(), rules)
         self.assertIn(ka.load_prompt("guard_respect").strip(), rules)
+
+    def test_a_failing_rules_command_prints_the_error_and_exits_without_an_alert(self):
+        import io
+        from contextlib import redirect_stderr
+        err = io.StringIO()
+        with mock.patch.object(ka, "project_rules", side_effect=RuntimeError("no database")), \
+                mock.patch.object(ka, "fail_stop") as fs, redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            ka.print_project_rules(self.OTHER)
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("could not be built: RuntimeError: no database", err.getvalue())
+        fs.assert_not_called()
+
+    def test_the_command_names_a_path_with_odd_whitespace_as_one_word(self):
+        for path in ("/srv/my project", "/srv/a  b", "/srv/tab\there", "/srv/new\nline", "/srv/it's"):
+            with self.subTest(path=path):
+                cmd = ka.rules_command(path)
+                self.assertEqual(" ".join(cmd.split()), cmd)               # the flat join leaves it as it is
+                words = subprocess.run(["bash", "-c", "printf '%s\\0' " + cmd.split("--rules-for ", 1)[1]],
+                                       capture_output=True, text=True).stdout.split("\0")
+                self.assertEqual(words[0], path)
+
+    def test_the_preview_fills_the_rules_command(self):
+        import prompts
+        self.assertEqual(prompts.preview_system(self.OTHER, {}, {"rules_command"})["rules_command"],
+                         ka.rules_command(self.OTHER))
 
     def test_the_rules_command_prints_the_rules(self):
         import io

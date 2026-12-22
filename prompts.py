@@ -69,6 +69,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import re
 import sqlite3
 import string
@@ -628,6 +629,8 @@ def preview_system(project_path: Optional[str], given: Mapping[str, object], dec
         auto["session_stop_pct"] = f"{float(config.setting('session_stop_pct')):g}"
     if "last_stretch_target_pct" in declared:
         auto["last_stretch_target_pct"] = f"{config.last_stretch_target():g}"
+    if "rules_command" in declared:
+        auto["rules_command"] = rules_command(project_path)
     out = {k: v for k, v in auto.items() if k in declared}
     out.update(given)
     return out
@@ -666,6 +669,28 @@ def tool_vars(repo: Optional[str] = None) -> dict[str, str]:
     here = os.path.realpath(host.repo_dir())    # the host path: sessions run there (the code itself is at /app)
     own = repo is None or os.path.realpath(repo) == here
     return {"afclaude_dir": host.repo_dir(), "tools": "" if own else here + "/"}
+
+
+def shell_arg(text: str) -> str:
+    """`text` as one shell word that survives the flat join of a tmux line (`" ".join(line.split())`): the
+    usual quoting, unless it holds whitespace the join would change (a tab, a newline, two spaces in a
+    row): then bash's $'...' form with that whitespace as escapes."""
+    if " ".join(text.split()) == text:
+        return shlex.quote(text)
+    def one(ch: str) -> str:
+        if ch in "\\'":
+            return "\\" + ch
+        if ch.isspace() or not ch.isprintable():
+            return f"\\x{ord(ch):02x}" if ord(ch) < 256 else f"\\u{ord(ch):04x}"
+        return ch
+    return "$'" + "".join(one(c) for c in text) + "'"
+
+
+def rules_command(repo: Optional[str] = None) -> str:
+    """The command a session working in `repo` (None: this checkout) runs to read its standing rules
+    (rules_command.md): the install directory's keepalive.py --rules-for, with the directory as one
+    shell word (shell_arg)."""
+    return f"python3 {tool_vars(repo)['afclaude_dir']}/keepalive.py --rules-for {shell_arg(repo or host.repo_dir())}"
 
 
 def project_values_at(conn: sqlite3.Connection, repo: Optional[str] = None) -> dict[str, str]:

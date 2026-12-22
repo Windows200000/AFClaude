@@ -132,6 +132,7 @@ class Env(unittest.TestCase):
         self.refreshes = "write"                            # ... and a hand-off asked for again (D-307)
         self.after_save = []                                # [(input, turn polls)]: what arrives after a hand-off
         self.save_summary = "Fresh state at the compaction."
+        self.save_extra = {}                                # more hand-off body fields (they replace next_steps)
         ka.fire = self.fake_fire
         self.proj = os.path.join(d, "-proj")
         os.makedirs(self.proj)
@@ -218,7 +219,7 @@ class Env(unittest.TestCase):
                 return 0, "sent-keys afc-abcdef01", ""
             self.write([keepalive_msg(now, message)], "a")
             if mode == "write":
-                self.handoff(self.save_summary, next_steps=["go on"])
+                self.handoff(self.save_summary, **{"next_steps": ["go on"], **self.save_extra})
             if mode in ("write", "silent"):
                 self.write([assistant(now + timedelta(seconds=1), text="HANDOFF SAVED")], "a")
             if mode == "write" and self.after_save:
@@ -574,6 +575,30 @@ class CompactAtRunEnd(Env):
                       "message starts it)) right after the run ended (D-144/D-238/D-328)", self.sent[2][1])
         # the compaction's own writes never revive the run (run_active)
         self.assertIsNone(ka.run_active(SID, datetime.now(UTC)))
+
+    def test_a_hand_off_too_long_for_the_line_is_cut_before_the_clear_and_points_at_the_full_one(self):
+        # the message after the /clear is typed in one tmux line (TMUX_LINE_MAX): measured before the /clear
+        self.run_state()
+        self.save_summary = "word " * 380
+        self.save_extra = {"next_steps": [f"step {i} " + "word " * 94 for i in range(14)],
+                           "lessons": [f"lesson {i} " + "word " * 94 for i in range(4)], "notes": "word " * 190}
+        with mock.patch.object(ka, "TMUX_LINE_MAX", 6000):
+            d, rec = self.compact()
+        self.assertEqual(rec["status"], "compacted")
+        msg = self.sent[2][1]
+        self.assertLessEqual(len(msg.encode()), 6000)
+        self.assertIn("Cut to fit the line, the full hand-off: `python3 ", msg)
+        self.assertIn(f"handoff show --session {SID}`", msg)
+        self.assertIn("[cut]", msg)
+
+    def test_no_room_for_the_hand_off_stops_before_anything_is_typed(self):
+        self.run_state()
+        with mock.patch.object(ka, "TMUX_LINE_MAX", 2000):
+            d, rec = self.compact()
+        self.assertEqual(self.sent, [])                          # no save prompt, no /clear
+        self.assertEqual(rec["status"], "failed")
+        self.assertTrue(self.alerts)
+        self.assertEqual(self.latest(), None)
 
     def test_a_run_still_going_holds_it(self):
         """A run-end or idle compaction waits for the run's end; a mid-run one (D-307) waits for an idle
