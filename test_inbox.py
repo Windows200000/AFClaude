@@ -1080,6 +1080,25 @@ class NotesInStarts(tc.Env):
         self.assertIn(f"full text: python3 tasks.py inbox show {long[0]}", text)
         self.assertNotIn("x" * 1501, text)
 
+    def test_notes_get_only_the_room_the_line_has_left(self):
+        # after a /clear the hand-off takes most of the tmux line: notes that do not fit wait, never dropped unsaid
+        conn = store.connect()
+        try:
+            full, ids = inbox.notes_insert(conn, SID)
+            room = len(full.encode()) - 1                                   # one byte too little for all of them
+            text, some = inbox.notes_insert(conn, SID, room)
+            self.assertLessEqual(len(text.encode()), room)
+            self.assertLess(len(some), len(ids))
+            self.assertIn(f"more: python3 tasks.py inbox list", text)
+            none, no_ids = inbox.notes_insert(conn, SID, 200)               # not even one fits: a pointer, no ids
+            self.assertEqual(no_ids, [])
+            self.assertIn("did not fit this line and wait for the next message", none)
+            self.assertLessEqual(len(none.encode()), 200)
+            self.assertEqual(inbox.notes_insert(conn, SID, 10), (None, []))  # no room even for the pointer
+            self.assertEqual(inbox.notes_insert(conn, SID, 10**6), (full, ids))
+        finally:
+            conn.close()
+
 
 # ---------------------------------------------------------------- held "now" messages go along with the next start (D-244)
 

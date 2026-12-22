@@ -175,17 +175,17 @@ class BundleTest(unittest.TestCase):
                                  "manager_first_start", "task_start", "compact_after", "compact_after_run", "inbox_now"}
         compaction_kinds = {"session_end_save", "session_end_save_retry", "session_end_save_refresh", "compact"}
         other = (set(ka.STANDING_RULES_BUNDLES.values()) | set(ur.ONLY_BUNDLES.values())
-                | {"nightly_task", "usage_haiku", "inbox_triage"})
+                | {"nightly_task", "usage_haiku", "inbox_triage", "project_rules"})
         self.assertEqual(set(prompts.BUNDLES), session_message_kinds | compaction_kinds | other)
 
     def test_cli_bundles_and_bundle(self):
         with mock.patch("sys.stdout") as out:
             self.assertEqual(prompts.main(["bundles"]), 0)
             self.assertEqual(prompts.main(["bundle", "continue", "--set", "reason=r", "--set", "progress=p",
-                                           "--set", "session_stop_pct=95"]), 0)
+                                           "--set", "session_stop_pct=95", "--set", "rules_command=RUN-THIS"]), 0)
         text = "".join(c.args[0] for c in out.write.call_args_list)
         self.assertIn("continue", text)
-        self.assertIn(" ".join(prompts.render("manager").split()), text)   # the bundle is flat: squashed
+        self.assertIn("`RUN-THIS`", text)                                   # the bundle is flat: squashed
         with mock.patch("sys.stderr"):
             self.assertEqual(prompts.main(["bundle", "nope"]), 1)
 
@@ -419,6 +419,7 @@ class SameTextTest(unittest.TestCase):
         out["run_project"] = ka.load_prompt("run_project").format(project="N")   # a fragment, as keepalive uses it
         for part in ka.RULES_PARTS:
             out[f"standing_rules {part}"] = ka.standing_rules(part)
+        out["project_rules"] = ka.project_rules()        # what `keepalive.py --rules-for` prints (the old inline tail)
         for trigger in ka.TRIGGER_TEXT:
             out[f"save_text {trigger}"] = ka.save_text(SID, trigger)
             out[f"compact_resume {trigger}"] = ka.compact_resume_text(
@@ -485,10 +486,11 @@ class SameTextTest(unittest.TestCase):
             before = self.renders()
         self.assertEqual(sorted(before), sorted(after))
         self.assertGreater(len(after), 60)
-        # the expected texts really are in play: the AFClaude rules are in the inline and the hook texts
-        inline = after[f"session_message continue True False None"]
+        # the expected texts really are in play: the AFClaude rules are in the rules command's output and the hook texts
+        inline = " ".join(after["project_rules"].split())
         self.assertIn(" ".join(old_afclaude_rules({"afclaude_dir": prompts.HERE, "session_stop_pct": "95"}).split()),
                       inline)
+        self.assertIn(" ".join(expected_text(EXPECTED_MANAGER).split()), inline)
         self.assertIn(old_afclaude_rules({"afclaude_dir": prompts.HERE, "session_stop_pct": "95"}).strip(),
                       after["standing_rules afclaude"])
         for k in after:
@@ -528,7 +530,10 @@ class SecondProjectTest(unittest.TestCase):
                                ("public_repo_rule", "worktree_rule", "project_notes", "deploy_rule")]
 
     def message(self, repo, **kw):
-        return ka.session_message("continue", reason="r", progress="P.md", hooked=False, repo=repo, **kw)
+        """What a session in `repo` is told: its flat message and, flattened, the rules its command prints
+        (the message carries the command, not the rules: they don't fit a tmux line)."""
+        msg = ka.session_message("continue", reason="r", progress="P.md", hooked=False, repo=repo, **kw)
+        return msg + " " + " ".join(ka.project_rules(repo).split())
 
     def test_a_second_project_gets_its_own_values_and_none_of_afclaudes(self):
         for k, v in (("public_repo_rule", "- The repo is public: run tools/guard.sh."),
@@ -705,7 +710,7 @@ class OverrideTest(unittest.TestCase):
         other = store.add_project(self.conn, "Other", path="/srv/other")
         store.put_prompt_var(self.conn, other["id"], "project_notes", "- NOTE-OTHER", "owner")
         self.conn.commit()
-        msg = ka.session_message("continue", repo="/srv/other", reason="r", progress="P")
+        msg = ka.project_rules("/srv/other")        # what the message's command prints
         self.assertIn("NOTE-OTHER", msg)
         self.assertIn("OVRD_manager_project", msg)
         self.assertIn("OVRD_manager_project", ka.standing_rules("afclaude"))

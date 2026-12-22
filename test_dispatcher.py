@@ -886,7 +886,7 @@ class Prompts(Base):
             actions.perform(conn, "prompt_var.migrate", {}, actor="runner:deploy", via="runner")
         finally:
             conn.close()
-        m = ka.session_message("continue", reason="r", progress="P.md")
+        m = ka.project_rules()          # what the message's command prints (the message itself only names it)
         for part in ("TASK-MANAGER", "usage_report.py", "tasks.py question ask", "PUBLIC", "worktree"):
             self.assertIn(part, m)
 
