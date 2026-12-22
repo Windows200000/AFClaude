@@ -1,8 +1,8 @@
 diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
-index 79c3f49..b2ed405 100755
+index 35842b3..360de4a 100755
 --- a/docker/host-kit/host_exec.py
 +++ b/docker/host-kit/host_exec.py
-@@ -114,6 +114,14 @@ Allowed (exact shapes):
+@@ -121,6 +121,14 @@ Allowed (exact shapes):
                             overwritten), checked against their sha256, given the header's mtime. Never written: the root's
                             CLAUDE.md, anything below a `.claude`. A denial removes everything this call made and names what
                             it could not remove. JSON answer: {config, root, files: {member: sha256}}
@@ -17,7 +17,7 @@ index 79c3f49..b2ed405 100755
    claude-purge-dry-run <config-id> <path>
                             `claude purge --dry-run <path>` with CLAUDE_CONFIG_DIR of that config dir (nothing is
                             deleted; <path> at or below an allowed root, resolved: Claude Code records a project by its
-@@ -153,10 +161,10 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
+@@ -160,10 +168,10 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
  # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
  # host.json format. host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
  # the container's host check calls `kit-version` against it.
@@ -30,7 +30,7 @@ index 79c3f49..b2ed405 100755
              "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
              "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-rename", "transcript-read",
              "transcripts", "usage-cache")
-@@ -1696,24 +1704,24 @@ class _Made:
+@@ -1761,28 +1769,28 @@ class _Made:
          return left
  
  
@@ -50,17 +50,22 @@ index 79c3f49..b2ed405 100755
 -        deny("claude-restore: member name is not UTF-8")
 +        deny(f"{who}: member name is not UTF-8")
      rel = "/".join(parts[1:])
-     if parts[0] == "root" and not project_local_ok(rel):
--        deny("claude-restore: the root scope takes a project's BACKLOG.md and backlog/** only")
-+        deny(f"{who}: the root scope takes a project's BACKLOG.md and backlog/** only")
-     if parts[0] == "config" and not ((len(parts) == 2 and parts[1] in RESTORE_CONFIG_FILES) or (
-             len(parts) >= 3 and parts[1] in RESTORE_CONFIG_DIRS)):
--        deny(f"claude-restore: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
-+        deny(f"{who}: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
-              f"{', '.join(RESTORE_CONFIG_FILES)})")
+     if parts[0] == "root" and not project_local_file_ok(rel):
+-        deny("claude-restore: the root scope takes a project's BACKLOG.md and backlog/**/*.md only")
++        deny(f"{who}: the root scope takes a project's BACKLOG.md and backlog/**/*.md only")
+     if parts[0] == "config":
+         if parts[1] == "projects":
+             if not restore_projects_ok(parts[2:]):
+-                deny(f"claude-restore: config/{'/'.join(parts[1:])[:80]} is not a transcript, memory or session data file of an encoded "
++                deny(f"{who}: config/{'/'.join(parts[1:])[:80]} is not a transcript, memory or session data file of an encoded "
+                      "project dir")
+         elif not ((len(parts) == 2 and parts[1] in RESTORE_CONFIG_FILES) or (len(parts) >= 3 and parts[1] in RESTORE_CONFIG_DIRS)):
+-            deny(f"claude-restore: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
++            deny(f"{who}: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
+                  f"{', '.join(RESTORE_CONFIG_FILES)})")
      return parts[0], parts[1:]
  
-@@ -1858,6 +1866,101 @@ def claude_restore(args: List[str], stream: Any) -> str:
+@@ -1930,6 +1938,101 @@ def claude_restore(args: List[str], stream: Any) -> str:
      return json.dumps({"config": args[0], "root": idx, "files": files}, sort_keys=True) + "\n"
  
  
@@ -162,7 +167,7 @@ index 79c3f49..b2ed405 100755
  def main() -> int:
      config = cfg()          # first: no host.json (or a malformed one) refuses every command
      raw = os.environ.get("SSH_ORIGINAL_COMMAND", "")
-@@ -2019,6 +2122,10 @@ def main() -> int:
+@@ -2095,6 +2198,10 @@ def main() -> int:
          emit(claude_restore(args, sys.stdin.buffer))
          log(f"OK claude-restore {' '.join(args)}")
          return 0
@@ -174,15 +179,15 @@ index 79c3f49..b2ed405 100755
          project = under_roots(args[1])       # the resolved path (no component can be swapped between check and use)
          if project is None:
 diff --git a/host.py b/host.py
-index 9e8292c..94c7eea 100644
+index ba8ca43..dbbbfcc 100644
 --- a/host.py
 +++ b/host.py
 @@ -55,6 +55,7 @@ The export's kit commands (phase 5d X4, kit version 10: docs/phase5d_x4_kit_clau
  files with them):
-   claude-export list|tar SCOPE ID ... | version   (SCOPE config|json: ID a config id; root: ID the index of host.json's roots)
+   claude-export list|tar SCOPE ID ... | version | host-id   (SCOPE config|json: ID a config id; root: ID the index of host.json's roots)
    claude-purge-dry-run ID PATH            (`claude purge --dry-run` of one project path in a config dir, read-only)
 +  claude-verify ID INDEX              (read-only: a JSON {member: sha256} on stdin, which restored files are missing or differ, phase 5d X6)
-   claude-restore ID INDEX             (the mapped Claude part of a restore as a tar on stdin: AFClaude's new config dir and the projects' BACKLOG.md / backlog/, phase 5d X5)
+   claude-restore ID INDEX [credentials]   (the mapped Claude part of a restore as a tar on stdin: AFClaude's new config dir and the projects' BACKLOG.md / backlog/, phase 5d X5)
  
  The code runs from /app in the image, so a path the HOST must understand (the project of "this
 @@ -109,7 +110,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
@@ -199,21 +204,21 @@ index 9e8292c..94c7eea 100644
      if head == "claude-config" and len(rest) == 2 and rest[0] in ("apply", "auth-status") and CONFIG_ID.match(rest[1]):
          return argv                       # apply: the spec on stdin (claudehome.py, phase 5d X2, kit version 9)
 +    if head == "claude-verify" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and DIGITS.match(rest[1]):
-+        return argv                       # the {member: sha256} object on stdin (restore_claude.py verify, phase 5d X6, kit version 13)
-     if head == "claude-restore" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and DIGITS.match(rest[1]):
++        return argv                       # the {member: sha256} object on stdin (validate_restore.py, phase 5d X6, kit version 13)
+     if head == "claude-restore" and len(rest) in (2, 3) and CONFIG_ID.match(rest[0]) and DIGITS.match(rest[1]) \
+             and rest[2:] in ([], ["credentials"]):
          return argv                       # the mapped members as a tar on stdin (restore_claude.py, phase 5d X5, kit version 12)
-     if head == "claude-purge-dry-run" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and rest[1].startswith("/") \
 diff --git a/test_host_kit.py b/test_host_kit.py
-index 98547c6..936d722 100644
+index eeb376f..1ced2ed 100644
 --- a/test_host_kit.py
 +++ b/test_host_kit.py
 @@ -48,6 +48,9 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                         "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
                         "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-                 "12": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "862e462c0985044bc3579d92841615dde2e747b48d79a8b65925c7d67ea42534",  # public-check: allow (sha256 pin)
+                 "12": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "72d5834a425f89e14c7c70377386b502311ac6933fc8a18df2151240e539d7eb",  # public-check: allow (sha256 pin)
 +                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
 +                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-+                "13": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "3a109a98652e6cb6f1e6543edb3bdd91973bb1a51fe9fb2364c1b4030763bcae",  # public-check: allow (sha256 pin)
++                "13": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "287e62977ba85aa0804c01fb85b99f3894bda329d4b83109296053054b2361ab",  # public-check: allow (sha256 pin)
                         "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
                         "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
  SID = "abcdef01-0000-4000-8000-000000000001"
@@ -275,10 +280,10 @@ index 98547c6..936d722 100644
          shapes = ([["tmux", verb, *rest] for verb, rest in (
 diff --git a/test_host_kit_claude_verify.py b/test_host_kit_claude_verify.py
 new file mode 100644
-index 0000000..8c90b39
+index 0000000..bcc590b
 --- /dev/null
 +++ b/test_host_kit_claude_verify.py
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,165 @@
 +#!/usr/bin/env python3
 +"""Offline tests for the host kit's `claude-verify` (phase 5d X6, kit version 13): a read-only check that the files a restore wrote are
 +there with their checksums, confined like `claude-restore` (same member allowlist, O_NOFOLLOW from the resolved base), and nothing
@@ -349,6 +354,19 @@ index 0000000..8c90b39
 +        os.unlink(os.path.join(self.cdir, "history.jsonl"))
 +        a = self.answer(self.verify())
 +        self.assertEqual((a["ok"], a["missing"], a["missing_count"]), (2, ["config/history.jsonl"], 1))
++
++    def test_session_data_files_of_a_project_dir_are_verified(self):
++        data = b"out"
++        write(os.path.join(self.cdir, "projects/-x/sid/tool-results/t.txt"), data)
++        write(os.path.join(self.cdir, "projects/-x/sid/subagents/agent-1.jsonl"), data)
++        a = self.answer(self.verify(dict(self.files, **{"config/projects/-x/sid/tool-results/t.txt": sha(data),
++                                                        "config/projects/-x/sid/subagents/agent-1.jsonl": sha(data)})))
++        self.assertEqual((a["checked"], a["ok"]), (5, 5))
++
++    def test_login_files_are_verified_when_the_restore_wrote_them(self):
++        write(os.path.join(self.cdir, ".credentials.json"), b"{}")
++        a = self.answer(self.verify(dict(self.files, **{"config/.credentials.json": sha(b"{}")})))
++        self.assertEqual((a["checked"], a["ok"]), (4, 4))
 +
 +    def test_a_missing_project_dir_is_a_missing_file(self):
 +        a = self.answer(self.verify(dict(self.files, **{"config/projects/-gone/x.jsonl": sha(b"1")})))

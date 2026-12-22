@@ -266,8 +266,8 @@ def item_claude_files(r: Run) -> Item:
             parts.append(f"{n_bad['bad']} unreadable or not regular files ({_names([str(b.get('member')) + ': ' + str(b.get('why')) for b in ans.get('bad') or []])})")
         return _item(3, False, f"of {len(files)} restored files in {place.config_dir} and the root: " + "; ".join(parts))
     rec_claude = r.record.get("claude") or {}
-    left = rec_claude.get("not_restored") or {}
-    n_left = sum(len(v) for v in left.values() if isinstance(v, list)) if isinstance(left, dict) else 0
+    per_name = (rec_claude.get("not_restored") or {}).get("files_per_name") or {}
+    n_left = sum(int(v) for v in per_name.values()) if isinstance(per_name, dict) else 0
     return _item(3, True, f"all {len(files)} restored files are there with their checksum under {place.config_dir} and the root "
                  f"(encoded names as mapped); {n_left} bundle member(s) were deliberately not restored (D-400, listed in the record)")
 

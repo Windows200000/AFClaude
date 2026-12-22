@@ -104,7 +104,7 @@ class Restored(unittest.TestCase):
         self.conn.commit()
         actions.perform(self.conn, "install.path_map",
                         {"map": {"prefix": [[OLD, NEW]], "exact": []}, "old_root": OLD, "new_root": NEW, "new_config_dir": CDIR,
-                         "claude": {"not_restored": {"hooks": ["x"]}}, "same_host": False, "files": FILES}, actor="cli", via="cli")
+                         "claude": {"not_restored": {"files_per_name": {"hooks": 2, "agents": 1}}}, "same_host": False, "files": FILES}, actor="cli", via="cli")
         store.set_meta(self.conn, "install_id", "iid")
         store.set_meta(self.conn, "install_epoch", "3")
         store.set_meta(self.conn, "restored_at", store.now_iso())
@@ -125,6 +125,7 @@ class PartA(Restored):
         items = self.run_part("a")
         self.assertEqual([(i.item, i.name) for i in items], [(1, "bundle"), (2, "database"), (3, "claude_files"), (4, "host_checks"), (5, "dispatcher")])
         self.assertEqual(self.failed(items), {})
+        self.assertIn("3 bundle member(s) were deliberately not restored", items[2].detail)
         self.assertEqual(self.kit.calls, [("afc", 0, FILES)])
 
     def test_a_missing_file_names_the_item_and_the_file(self) -> None:
