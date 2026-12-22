@@ -753,6 +753,7 @@ class KitCalls(unittest.TestCase):
         with self.assertRaises(export.ExportError) as cm:
             export.BridgeKit._rc(126, b"host_exec: denied (claude-export: the default config dir is exported only while host.json says claude_config_mode shared)", "x")
         self.assertIn("--claude-config-mode shared", str(cm.exception))
+        self.assertIn("end date", str(cm.exception))
 
     def test_a_denied_call_names_the_reinstall(self) -> None:
         with self.assertRaises(export.KitUnavailable) as cm:

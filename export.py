@@ -217,8 +217,8 @@ class BridgeKit:
             text = err.decode("utf-8", "replace").strip()[:300]
             if rc == 126 and "not whitelisted" in text:
                 raise KitUnavailable(f"{KIT_MISSING}: {what}")
-            hint = (" (a shared-mode export needs host.json's claude_config_mode shared: run "
-                    "`docker/install_host_bridge.sh --root DIR --claude-config-mode shared` again on the host)"
+            hint = (" (a shared-mode export needs host.json's claude_config_mode shared with an end date that has not passed: run "
+                    "`docker/install_host_bridge.sh --claude-config-mode shared` again on the host)"
                     if "claude_config_mode" in text else "")
             raise ExportError(f"{what} failed on the host, rc {rc}: {text}{hint}")
 

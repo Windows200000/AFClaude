@@ -49,7 +49,8 @@ KA_REPO use it, none given = `repo`; D-406):
   kit-version              JSON {kit_version, whitelist_hash, commands, config_format, files}: the caller
                            compares kit_version and the sha256 of each kit file (`files`) with its own
                            (a mismatch = re-run the install)
-  host-config get          the host.json content (JSON); read-only, the install is its only writer
+  host-config get          the host.json content (JSON) and `claude_config_shared`: {"open": <the default Claude folder can be read
+                           now>, "why": <the reason when not>}; read-only, the install is its only writer
   transcripts <config-dir-id> --changed-since <epoch> [--head N] [--tail N]
                            JSON: every transcript (*.jsonl, recursive) under <config dir>/projects changed
                            since then: path, size, mtime, and the projected first/last entries (the fields
@@ -97,7 +98,8 @@ KA_REPO use it, none given = `repo`; D-406):
                            config-dir id: only the file `.claude.json`, which for `default` lives in $HOME). The `root`
                            scope lists and reads only CLAUDE.md, .claude/settings.json and .claude/hooks/** (a root list
                            needs prefixes); `default` (config and json) is open only while the owner-written host.json
-                           says "claude_config_mode": "shared"
+                           says "claude_config_mode": "shared" and its end date `claude_config_shared_until` (UTC) has not passed;
+                           a missing, malformed or too distant date (over SHARED_DAYS_MAX) counts as passed (D-416)
   claude-export tar <scope> <id>
                            stdin: a JSON list of paths relative to the scope's dir; stdout: a pax tar of those
                            regular files, each with its sha256 in the header AFCLAUDE.sha256. Every path is walked from
@@ -259,16 +261,58 @@ EXPORT_TOTAL_MAX = 16 * 1024 ** 3                           # bytes of one tar s
 EXPORT_SPOOL_MEM = 8 * 1024 * 1024                          # a file up to this size is held in memory, else spooled to SAFE_CWD
 EXPORT_BLOCK = 1024 * 1024
 CLAUDE_JSON = ".claude.json"
+SHARED_DAYS = 14                                            # `shared` ends that many days after the install that wrote it (D-416) ...
+SHARED_DAYS_MAX = 60                                        # ... or after another number, this at most (the installer's CCDAYS_MAX)
+SHARED_FMT = "%Y-%m-%dT%H:%M:%SZ"
+SHARED_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
 # test hook: called after each full read of a file (claude-export tar); None in production
 EXPORT_AFTER_READ: Optional[Any] = None
 
 
+def shared_until_text(days: int) -> str:
+    """The end date the install writes: now plus `days`, UTC."""
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)).strftime(SHARED_FMT)
+
+
+def not_shared_why(c: "Config") -> str:
+    """Why the default Claude dir is closed now, or "" while it is open: host.json says claude_config_mode shared and its end date is
+    ahead, by SHARED_DAYS_MAX days at most. A missing, malformed or too distant date counts as passed (D-416)."""
+    if c.config_mode != "shared":
+        return "the default config dir is exported only while host.json says claude_config_mode shared"
+    raw, how = c.shared_until, "; the owner's install sets a new one (--claude-config-mode shared)"
+    if raw is None:
+        return "claude_config_mode shared has no end date (claude_config_shared_until) in host.json and counts as ended" + how
+    try:
+        if not isinstance(raw, str) or not SHARED_RE.match(raw):
+            raise ValueError
+        end = datetime.datetime.strptime(raw, SHARED_FMT).replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return "claude_config_mode shared: the end date claude_config_shared_until in host.json is malformed and counts as passed" + how
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if end <= now:
+        return f"claude_config_mode shared ended at {raw}" + how
+    if end > now + datetime.timedelta(days=SHARED_DAYS_MAX):
+        return f"claude_config_mode shared: the end date {raw} is more than {SHARED_DAYS_MAX} days ahead and counts as passed" + how
+    return ""
+
+
+def shared_line(c: "Config") -> str:
+    """The line the install prints for a host.json that says shared ("" for separate)."""
+    if c.config_mode != "shared":
+        return ""
+    why = not_shared_why(c)
+    return f"the default Claude folder (login included) stays closed: {why}" if why else \
+        f"the container can read your default Claude folder, login included, until {c.shared_until} (UTC); after that the kit refuses it"
+
+
 def default_dir_gate(real_config_dir: str) -> None:
     """The default Claude dir (~/.claude, with ~/.claude.json beside it) is exported only while the owner-written host.json
-    says claude_config_mode shared: a denial otherwise, whichever id (or a config_dirs entry that points at it) names it."""
-    if cfg().config_mode != "shared" and real_config_dir in (os.path.realpath(os.path.join(HOME, ".claude")),
-                                                               os.path.realpath(HOME)):
-        deny("claude-export: the default config dir is exported only while host.json says claude_config_mode shared")
+    says claude_config_mode shared and the end date there has not passed (not_shared_why): a denial otherwise, whichever id (or a
+    config_dirs entry that points at it) names it."""
+    if real_config_dir in (os.path.realpath(os.path.join(HOME, ".claude")), os.path.realpath(HOME)):
+        why = not_shared_why(cfg())
+        if why:
+            deny(f"claude-export: {why}")
 
 
 def export_base(scope: str, ident: str) -> str:
@@ -584,6 +628,8 @@ class Config(NamedTuple):
                                      # and the new one side by side, phase 5e E3); each is refused exactly as `data` is
     repos: Tuple[str, ...] = ()      # optional: more AFClaude checkouts beside `repo` (the new clone next to the old one, D-406); the
                                      # kit uses the one the container names (`--repo DIR` before the command), only if listed
+    shared_until: Any = None         # optional `claude_config_shared_until`: the end date of `shared`, as it stands in the file (a bad
+                                     # one is no error, it counts as passed: not_shared_why)
 
 
 class ConfigError(Exception):
@@ -626,15 +672,17 @@ def parse_config(text: str) -> Config:
     absolute paths), repo, claude, data (absolute paths), and optionally config_dirs ({id: absolute path}),
     data_dirs (more data folders, MAX_ROOTS at most, none twice or equal to `data`), repos (more checkouts, same rules
     against `repo`) and claude_config_mode ("shared"|"separate", written by the owner only: claude-export reads the default config dir
-    and ~/.claude.json only while it says shared)."""
+    and ~/.claude.json only while it says shared) with claude_config_shared_until, its end date (any value is taken here: a bad one
+    must not stop the kit, not_shared_why treats it as passed)."""
     try:
         d = json.loads(text)
     except ValueError as e:
         raise ConfigError(f"not JSON: {e}")
     base = {"format", "roots", "repo", "claude", "data"}
-    if not isinstance(d, dict) or not base <= set(d) <= base | {"config_dirs", "claude_config_mode", "data_dirs", "repos"}:
+    if not isinstance(d, dict) or not base <= set(d) <= base | {"config_dirs", "claude_config_mode", "claude_config_shared_until", "data_dirs",
+                                                                  "repos"}:
         raise ConfigError("must be an object with the keys format, roots, repo, claude, data (and optionally config_dirs, "
-                          "data_dirs, repos, claude_config_mode)")
+                          "data_dirs, repos, claude_config_mode, claude_config_shared_until)")
     mode = d.get("claude_config_mode", "separate")
     if mode not in ("shared", "separate"):
         raise ConfigError("claude_config_mode must be shared or separate")
@@ -664,7 +712,8 @@ def parse_config(text: str) -> Config:
         raise ConfigError("repos lists a checkout twice or the one `repo` already names")
     return Config([_abs_path(r, "a root") for r in roots], repo,
                   _abs_path(d["claude"], "claude"), data,
-                  tuple((k, _abs_path(v, f"config dir {k}")) for k, v in sorted(dirs.items())), mode, extra, extra_repos)
+                  tuple((k, _abs_path(v, f"config dir {k}")) for k, v in sorted(dirs.items())), mode, extra, extra_repos,
+                  d.get("claude_config_shared_until"))
 
 
 def inside(real: str, base: str) -> bool:
@@ -720,6 +769,8 @@ def config_text(cfg: Config) -> str:
         d["repos"] = list(cfg.repos)
     if cfg.config_mode != "separate":
         d["claude_config_mode"] = cfg.config_mode
+        if cfg.shared_until is not None:            # it belongs to `shared`: gone with it
+            d["claude_config_shared_until"] = cfg.shared_until
     return json.dumps(d, indent=2) + "\n"
 
 
@@ -2361,7 +2412,8 @@ def main() -> int:
         log("OK kit-version")
         return 0
     elif head == "host-config" and args == ["get"]:
-        emit(config_text(config))
+        why = not_shared_why(config)
+        emit(json.dumps({**json.loads(config_text(config)), "claude_config_shared": {"open": not why, "why": why}}, indent=2) + "\n")
         log("OK host-config get")
         return 0
     else:
@@ -2489,6 +2541,12 @@ def edit_config(old: Config, add_roots: List[str], add_data: List[str], add_conf
     return new, changes
 
 
+def shared_days(text: str) -> int:
+    if not UINT.match(text) or not 1 <= int(text) <= SHARED_DAYS_MAX:
+        raise ConfigError(f"the days `shared` lasts must be 1..{SHARED_DAYS_MAX}, got {text!r}")
+    return int(text)
+
+
 def install_args(argv: List[str]) -> int:
     """What this file does when it is run from a shell, with arguments (sshd's forced command never has any,
     and when the client sent a command SSH_ORIGINAL_COMMAND is set, which refuses all of these: FORCED; an
@@ -2497,13 +2555,17 @@ def install_args(argv: List[str]) -> int:
       --check-config <host.json> [--data DIR]   (exit 0 when it passes load_config, else 1 with the reason;
                                                  with --data also when it names that data directory)
       --write-config <host.json> --root DIR... --repo DIR --claude FILE --data DIR [--claude-config-dir DIR]
-                                                [--claude-config-mode shared|separate]
-                                                (a new file; never overwrites; --claude-config-dir: AFClaude's own Claude
+                                                [--claude-config-mode shared|separate] [--shared-days N]
+                                                (a new file; never overwrites; `shared` gets an end date N days ahead,
+                                                default SHARED_DAYS, 1..SHARED_DAYS_MAX, D-416; --claude-config-dir: AFClaude's own Claude
                                                 config dir, host.json's config_dirs `afclaude`, below a root)
       --set-config-dir <host.json> DIR          (rewrites an existing host.json with config_dirs `afclaude` = DIR and every
                                                 other key as it is; the install's `--claude-config-dir` on a kept file)
-      --set-config-mode <host.json> shared|separate   (rewrites an existing host.json with that claude_config_mode and every
-                                                other key as it is; the install's `--claude-config-mode`)
+      --set-config-mode <host.json> shared|separate [N]   (rewrites an existing host.json with that claude_config_mode, for
+                                                `shared` with a new end date N days ahead, and every other key as it is; the
+                                                install's `--claude-config-mode` and `--claude-config-days`)
+      --shared-line <host.json>                 (one line for the owner: until when the default Claude folder can be read, or why it
+                                                can't; nothing for `separate`)
       --edit-config <host.json> [--dry-run] [--add-root DIR]... [--add-data DIR]... [--add-config-dir ID=DIR]...
                                                 [--drop-data DIR]... [--add-repo DIR]... [--drop-repo DIR]...
                                                 (rewrites an existing host.json with those changes, every other key as it is, in
@@ -2534,9 +2596,9 @@ def install_args(argv: List[str]) -> int:
         rest = argv[2:]
         while rest:
             if len(rest) < 2 or rest[0] not in ("--root", "--repo", "--claude", "--data", "--claude-config-mode",
-                                                "--claude-config-dir"):
+                                                "--claude-config-dir", "--shared-days"):
                 print("usage: --write-config FILE --root DIR [--root DIR...] --repo DIR --claude FILE --data DIR "
-                      "[--claude-config-mode shared|separate] [--claude-config-dir DIR]", file=sys.stderr)
+                      "[--claude-config-mode shared|separate] [--shared-days N] [--claude-config-dir DIR]", file=sys.stderr)
                 return 2
             if rest[0] == "--root":
                 roots.append(rest[1])
@@ -2553,6 +2615,10 @@ def install_args(argv: List[str]) -> int:
                 raise ConfigError("--claude-config-mode must be shared or separate")
             new = Config([_owned_dir(r) for r in roots], _owned_dir(opts["--repo"]),
                          _abs_path(opts["--claude"], "claude"), _owned_dir(opts["--data"]), (), mode)
+            if mode == "shared":
+                new = new._replace(shared_until=shared_until_text(shared_days(opts.get("--shared-days", str(SHARED_DAYS)))))
+            elif "--shared-days" in opts:
+                raise ConfigError("--shared-days goes with --claude-config-mode shared only")
             if "--claude-config-dir" in opts:
                 new = new._replace(config_dirs=((AFCLAUDE_CONFIG_ID, own_config_dir(opts["--claude-config-dir"], new.roots)),))
             if not os.access(new.claude, os.X_OK):
@@ -2577,12 +2643,22 @@ def install_args(argv: List[str]) -> int:
             print(f"host_exec.py: {e}", file=sys.stderr)
             return 1
         return 0
-    if len(argv) == 3 and argv[0] == "--set-config-mode":
+    if len(argv) == 2 and argv[0] == "--shared-line":
         try:
-            if argv[2] not in ("shared", "separate"):
-                raise ConfigError("the mode must be shared or separate")
+            line = shared_line(load_config(argv[1]))
+        except ConfigError as e:
+            print(f"host_exec.py: {e}", file=sys.stderr)
+            return 1
+        if line:
+            print(line)
+        return 0
+    if len(argv) in (3, 4) and argv[0] == "--set-config-mode":
+        try:
+            if argv[2] not in ("shared", "separate") or (len(argv) == 4 and argv[2] != "shared"):
+                raise ConfigError("the mode must be shared or separate, and only shared takes a number of days")
+            until = shared_until_text(shared_days(argv[3] if len(argv) == 4 else str(SHARED_DAYS))) if argv[2] == "shared" else None
             old = load_config(argv[1])                 # a valid file of this user, or nothing is touched
-            write_config(argv[1], old._replace(config_mode=argv[2]))
+            write_config(argv[1], old._replace(config_mode=argv[2], shared_until=until))
             load_config(argv[1])
         except ConfigError as e:
             print(f"host_exec.py: {e}", file=sys.stderr)
@@ -2622,7 +2698,7 @@ def install_args(argv: List[str]) -> int:
         os.environ["SSH_ORIGINAL_COMMAND"] = argv[1]
         return main()
     print("usage: host_exec.py --print-version | --check-config FILE [--data DIR] | --write-config ... | --set-config-dir FILE DIR | "
-          "--set-config-mode FILE MODE | --edit-config FILE [options] | --run CMD",
+          "--set-config-mode FILE MODE [DAYS] | --shared-line FILE | --edit-config FILE [options] | --run CMD",
           file=sys.stderr)
     return 2
 

@@ -5,7 +5,7 @@
 # no command that changes it.
 #
 #   docker/install_host_bridge.sh --root DIR [--root DIR ...] [--data DIR] [--from CIDR] [--claude FILE] [--bin DIR]
-#                                   [--claude-config-mode shared|separate] [--claude-config-dir DIR]
+#                                   [--claude-config-mode shared|separate] [--claude-config-days N] [--claude-config-dir DIR]
 #                                   [--add-root DIR]... [--add-data DIR]... [--add-config-dir ID=DIR]... [--drop-data DIR]...
 #                                   [--add-repo DIR]... [--drop-repo DIR]...
 #     An install that is already there (its authorized_keys line or its `current` link): a --from, --bin, --data or --claude that is
@@ -26,7 +26,11 @@
 #               `shared` opens the export of the default Claude dir (~/.claude and ~/.claude.json: this install's move,
 #               phase 5d) and is what an install that still runs in the default dir runs with:
 #               docker/install_host_bridge.sh --root DIR --claude-config-mode shared  (re-run with the same arguments).
-#               Not given: an existing host.json is kept as it is, a new one gets `separate`
+#               Not given: an existing host.json is kept as it is, a new one gets `separate`.
+#               While it is `shared` the container can read that whole folder, the login in it included. So it ends by itself (D-416):
+#               every run with `shared` writes an end date into host.json (claude_config_shared_until) and prints it; after it, or with a
+#               missing or broken date, the kit refuses the folder
+#     --claude-config-days  how long `shared` lasts from this run on, 1 to 60 days (default 14)
 #     --claude-config-dir  AFClaude's own Claude config dir (phase 5d X2; <working root>/.claude-afclaude): written into host.json
 #               as config_dirs `afclaude` (a new file, or an existing one: its other keys stay). It must be below one of the
 #               roots, and is the one dir `claude-config apply` writes and `ka_resume.sh --config-dir` may name. The dir
@@ -74,7 +78,7 @@ set -Eeuo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$DIR")"
-CCM=""; CCD=""; ROOTS=(); ADD_ROOTS=(); ADD_DATA=(); ADD_CFG=(); DROP_DATA=(); ADD_REPO=(); DROP_REPO=(); HJNEW=""; DATA=""; FROM="${AFCLAUDE_BRIDGE_FROM:-}"; CLAUDE_BIN=""; BINDIR=""
+CCM=""; CCD=""; CCDAYS=""; CCDAYS_MAX=60; ROOTS=(); ADD_ROOTS=(); ADD_DATA=(); ADD_CFG=(); DROP_DATA=(); ADD_REPO=(); DROP_REPO=(); HJNEW=""; DATA=""; FROM="${AFCLAUDE_BRIDGE_FROM:-}"; CLAUDE_BIN=""; BINDIR=""
 GIVEN=" ${AFCLAUDE_BRIDGE_FROM:+from }"          # which of from, bin, data and claude were given (the rest: resolve_old)
 KEEP_BACKUPS=10
 die() { echo "install_host_bridge: $*" >&2; exit 1; }
@@ -86,6 +90,7 @@ while [ $# -gt 0 ]; do
     --claude) [ $# -ge 2 ] || die "--claude needs a file"; CLAUDE_BIN="$2"; GIVEN+="claude "; shift 2;;
     --bin) [ $# -ge 2 ] || die "--bin needs a directory"; BINDIR="$2"; GIVEN+="bin "; shift 2;;
     --claude-config-mode) [ $# -ge 2 ] || die "--claude-config-mode needs shared or separate"; CCM="$2"; shift 2;;
+    --claude-config-days) [ $# -ge 2 ] || die "--claude-config-days needs a number of days"; CCDAYS="$2"; [ -n "$2" ] || CCDAYS=none; shift 2;;
     --claude-config-dir) [ $# -ge 2 ] || die "--claude-config-dir needs a directory"; CCD="$2"; shift 2;;
     --add-root) [ $# -ge 2 ] || die "--add-root needs a directory"; ADD_ROOTS+=("$2"); shift 2;;
     --add-data) [ $# -ge 2 ] || die "--add-data needs a directory"; ADD_DATA+=("$2"); shift 2;;
@@ -196,6 +201,10 @@ done <<<"$OLD_VALUES"
 [[ "$GIVEN" == *" claude "* || -n "$CLAUDE_BIN" ]] || CLAUDE_BIN="$HOME/.local/bin/claude"
 [[ "$FROM" =~ ^[0-9A-Fa-f:.,/!-]+$ ]] || die "--from: only addresses and networks (no wildcards: '*' or '?' would let any host connect), got '$FROM'"
 [ -z "$CCM" ] || [ "$CCM" = shared ] || [ "$CCM" = separate ] || die "--claude-config-mode must be shared or separate, got '$CCM'"
+if [ -n "$CCDAYS" ]; then
+  [ "$CCM" = shared ] || die "--claude-config-days goes with --claude-config-mode shared only"
+  [[ "$CCDAYS" =~ ^[1-9][0-9]?$ ]] && [ "$CCDAYS" -le "$CCDAYS_MAX" ] || die "--claude-config-days must be 1 to $CCDAYS_MAX, got '$CCDAYS'"
+fi
 [ -z "$CCD" ] || [[ "$CCD" == /* ]] || die "--claude-config-dir must be an absolute path"
 [[ "$DATA" == /* && "$CLAUDE_BIN" == /* && "$BINDIR" == /* ]] || die "--data, --claude and --bin must be absolute paths"
 for d in ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"} ${DROP_DATA[@]+"${DROP_DATA[@]}"} ${ADD_REPO[@]+"${ADD_REPO[@]}"} ${DROP_REPO[@]+"${DROP_REPO[@]}"}; do
@@ -384,6 +393,7 @@ else
   args=(--write-config "$HJNEW" --repo "$REPO" --claude "$CLAUDE_BIN" --data "$DATA")
   for r in "${ROOTS[@]}"; do args+=(--root "$r"); done
   [ -z "$CCM" ] || args+=(--claude-config-mode "$CCM")
+  [ -z "$CCDAYS" ] || args+=(--shared-days "$CCDAYS")
   [ -z "$CCD" ] || args+=(--claude-config-dir "$CCD")
   python3 "$SRC_EXEC" "${args[@]}" || die "could not write $HOSTJSON"
   if [ "${#EDITS[@]}" -gt 0 ]; then
@@ -457,7 +467,7 @@ echo "  authorized_keys line: OK"
 [ "$(readlink "$BIN_LINK")" = "$KITS/current/afclaude" ] && [ -x "$BIN_LINK" ] || die "$BIN_LINK does not lead to the installed wrapper"
 echo "  wrapper link: OK"
 if [ -n "${SET_CCM:-}" ]; then
-  python3 "$KITS/current/host_exec.py" --set-config-mode "$HOSTJSON" "$SET_CCM" || die "could not set claude_config_mode in $HOSTJSON"
+  python3 "$KITS/current/host_exec.py" --set-config-mode "$HOSTJSON" "$SET_CCM" ${CCDAYS:+"$CCDAYS"} || die "could not set claude_config_mode in $HOSTJSON"
   selftest "$KITS/current" || die "the kit fails its self-test with claude_config_mode $SET_CCM in $HOSTJSON"
   echo "  host.json: claude_config_mode $SET_CCM (the other keys unchanged)"
 fi
@@ -474,6 +484,7 @@ if [ -n "${SET_CCD:-}" ]; then
   selftest "$KITS/current" || die "the kit fails its self-test with config_dirs afclaude in $HOSTJSON"
   echo "  host.json: config_dirs afclaude -> $SET_CCD (the other keys unchanged)"
 fi
+SHARED_LINE="$(python3 "$KITS/current/host_exec.py" --shared-line "$HOSTJSON")" || die "the kit can't read $HOSTJSON"
 DONE=1
 
 mapfile -t OLDBAKS < <(ls -1t "$AK".bak-afclaude-* 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)))
@@ -485,6 +496,7 @@ echo "host kit $VERSION installed: $VDIR (current -> $VERSION)"
 echo "  authorized_keys: $AK (backup of the state before: $AK_SAVED; the last $KEEP_BACKUPS stay)"
 echo "  host wrapper: $BIN_LINK -> $KITS/current/afclaude (the \`afclaude\` command; $BINDIR must be on PATH)"
 echo "  bridge key for the container: $DATA_KEY (a copy of the host-only $KEY; compose still mounts the old key until the deploy that switches it)"
+[ -z "$SHARED_LINE" ] || echo "  shared mode: $SHARED_LINE"
 if [ -n "$HJ_SAVED" ] && [ -n "$PREV_LINK" ] && [ "$PREV_LINK" != "$VERSION" ]; then
   echo "  the way back to kit $PREV_LINK (host.json as it was, then the link):"
   echo "    cp -p $HJ_SAVED $HOSTJSON && ln -sfn $PREV_LINK $KITS/current"

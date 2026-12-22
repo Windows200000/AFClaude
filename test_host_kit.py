@@ -5,6 +5,7 @@ commands, host.py's kit check and gate, the legacy bridge (docker/host_exec.py: 
 accepted by the image until the owner's install), and docker/install_host_bridge.sh against a temporary HOME (the real authorized_keys and kit are never
 touched). Nothing here signals a process or runs claude/tmux."""
 import base64
+import datetime
 import hashlib
 import importlib.util
 import io
@@ -55,7 +56,7 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "ka_resume.sh": "0dac95895ffdc8890911a2d9219fdbcf59282b24d1ddba5ca4eac22b34d219ea",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
                 # 14 = 13 + claude-verify and --no-tools (X6), the model settings, the model probe, autoContinueAtUsageLimit (D-407, D-408)
-                "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "429aa788bdf1676056e2ac884de702e70e231f7bbfdd034ba09c24f69799032f",  # public-check: allow (sha256 pin)
+                "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "c2d07add093847fdab6077ad44fc5170b618f484880617dc089080b4d036358c",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "e57f334ed712cfb07b148b22935b788bd1f842730ae1183409a6e04964426ca9",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
@@ -68,6 +69,11 @@ def write_json(path, obj, mode=0o600):
         else:
             json.dump(obj, fh)
     os.chmod(path, mode)
+
+
+def shared_until(days=7):
+    """host.json's claude_config_shared_until, `days` from now (D-416)."""
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def good_config(root, data, **kw):
@@ -720,6 +726,7 @@ class InstallScript(unittest.TestCase):
         r = self.run_install("--claude-config-mode", "shared")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.host_json()["claude_config_mode"], "shared")
+        self.assert_ends_in(14, r)
         # an existing file with a config_dirs key of its own: a re-run changes the mode only
         path = os.path.join(self.share, "host.json")
         cfg = self.host_json()
@@ -731,15 +738,54 @@ class InstallScript(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         after = self.host_json()
         self.assertNotIn("claude_config_mode", after)                 # separate is the default: the key is not written
-        self.assertEqual({k: v for k, v in after.items()}, {k: v for k, v in before.items() if k != "claude_config_mode"})
+        self.assertEqual({k: v for k, v in after.items()}, {k: v for k, v in before.items() if not k.startswith("claude_config_")})
         self.assertIn("afc", after["config_dirs"])
         r = self.run_install("--claude-config-mode", "shared", args=["--data", self.data])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.host_json(), {**after, "claude_config_mode": "shared"})
+        self.assert_ends_in(14, r)
+        self.assertEqual({k: v for k, v in self.host_json().items() if k != "claude_config_shared_until"}, {**after, "claude_config_mode": "shared"})
         self.assertIn("claude_config_mode shared", r.stdout)
         self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
-        r = self.run_install(args=["--data", self.data])               # no option: kept as it is
-        self.assertEqual(self.host_json()["claude_config_mode"], "shared")
+        before = self.host_json()
+        r = self.run_install(args=["--data", self.data])               # no option: kept as it is, the end date too
+        self.assertEqual(self.host_json(), before)
+        self.assertIn(before["claude_config_shared_until"], r.stdout)
+
+    def assert_ends_in(self, days, r):
+        until = self.host_json()["claude_config_shared_until"]
+        self.assertTrue(shared_until(days - 0.01) < until <= shared_until(days), until)
+        self.assertIn(f"login included, until {until}", r.stdout)
+
+    def test_shared_ends_by_itself_and_the_days_can_be_changed(self):
+        """D-416: `shared` always gets an end date, 14 days by default, 1 to 60 by option; printed."""
+        with open(os.path.join(self.src, "docker", "install_host_bridge.sh")) as fh:
+            self.assertIn(f"CCDAYS_MAX={load_he(os.devnull).SHARED_DAYS_MAX};", fh.read())
+        for bad in (["--claude-config-days", "3"], ["--claude-config-mode", "separate", "--claude-config-days", "3"],
+                    *(["--claude-config-mode", "shared", "--claude-config-days", d] for d in ("0", "61", "", "x", "-1", "1e1", "007"))):
+            r = self.run_install(*bad)
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn("--claude-config-days", r.stderr)
+            self.assertFalse(os.path.exists(self.share), bad)
+        r = self.run_install("--claude-config-mode", "shared", "--claude-config-days", "3")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_ends_in(3, r)
+        r = self.run_install("--claude-config-mode", "shared", "--claude-config-days", "60", args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_ends_in(60, r)
+
+    def test_a_host_json_that_says_shared_without_a_date_goes_through_the_install_and_stays_closed_until_a_run_sets_one(self):
+        """An older kit's host.json (kit 8 knows no such key, some say shared): valid, kept, and said to be closed."""
+        self.assertEqual(self.run_install().returncode, 0)
+        path = os.path.join(self.share, "host.json")
+        old = {**self.host_json(), "claude_config_mode": "shared"}
+        write_json(path, old)
+        r = self.run_install(args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.host_json(), old)
+        self.assertIn("stays closed: claude_config_mode shared has no end date", r.stdout)
+        r = self.run_install("--claude-config-mode", "shared", args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_ends_in(14, r)
 
     def test_a_bad_claude_config_mode_stops_the_install_and_set_config_mode_changes_nothing_on_a_bad_file(self):
         r = self.run_install("--claude-config-mode", "both")

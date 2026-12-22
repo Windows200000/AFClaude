@@ -17,7 +17,7 @@ import tarfile
 import unittest
 from unittest import mock
 
-from test_host_kit import TempDir, load_he, run_exec, write_json, HERE  # noqa: E402
+from test_host_kit import TempDir, load_he, run_exec, shared_until, write_json, HERE  # noqa: E402
 
 CLAUDE_STUB = '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi\necho "args: $*"\necho "cfg: ${CLAUDE_CONFIG_DIR:-unset}"\n'
 
@@ -38,7 +38,8 @@ class Export(TempDir):
         os.chmod(self.claude, 0o755)
         os.makedirs(os.path.join(self.home, ".claude"))
         os.makedirs(self.cfgdir)
-        write_json(self.hj, self.config(config_dirs={"afc": self.cfgdir}, claude=self.claude, claude_config_mode="shared"))
+        write_json(self.hj, self.config(config_dirs={"afc": self.cfgdir}, claude=self.claude, claude_config_mode="shared",
+                                        claude_config_shared_until=shared_until()))
 
     def run_cmd(self, command, stdin=b""):
         return run_exec(command, self.hj, stdin=stdin, home=self.home)
@@ -165,10 +166,46 @@ class List(Export):
             self.assertEqual(self.run_cmd(cmd).returncode, 126, cmd)
         write_json(self.hj, self.config(config_dirs={"afc": self.cfgdir}, claude=self.claude))
         self.assertEqual(self.run_cmd("claude-export list config afc").returncode, 0)                      # a listed dir is fine
-        write_json(self.hj, self.config(config_dirs={"afc": self.cfgdir}, claude=self.claude, claude_config_mode="shared"))
+        write_json(self.hj, self.config(config_dirs={"afc": self.cfgdir}, claude=self.claude, claude_config_mode="shared",
+                                        claude_config_shared_until=shared_until()))
         self.assertEqual(self.run_cmd("claude-export list config default").returncode, 0)
         write_json(self.hj, self.config(claude=self.claude, claude_config_mode="both"))
         self.assertEqual(self.run_cmd("kit-version").returncode, 126)                                      # a bad mode refuses everything
+
+    def test_shared_is_closed_after_its_end_date_and_with_a_missing_or_broken_one(self):
+        """D-416: the date only ever closes the default folder; everything else of the kit goes on."""
+        put(f"{self.home}/.claude/settings.json", "{}")
+        put(f"{self.home}/.claude.json", "{}")
+        gated = ("claude-export list config default", "claude-export list json default", "claude-export list config sneaky",
+                 f"claude-purge-dry-run default {self.root}")
+
+        def conf(**kw):
+            write_json(self.hj, self.config(config_dirs={"afc": self.cfgdir, "sneaky": os.path.join(self.home, ".claude")},
+                                            claude=self.claude, claude_config_mode="shared", **kw))
+            answer = self.run_cmd("host-config get")
+            self.assertEqual(answer.returncode, 0, kw)
+            self.assertEqual(self.run_cmd("claude-export list config afc").returncode, 0, kw)
+            return json.loads(answer.stdout)
+        for days in (0.01, 14, 59.9):
+            self.assertEqual(conf(claude_config_shared_until=shared_until(days))["claude_config_shared"], {"open": True, "why": ""})
+            for cmd in gated[:3]:
+                self.assertEqual(self.run_cmd(cmd).returncode, 0, cmd)
+        good = shared_until()
+        for why, kw in (("no end date", {}), ("no end date", {"claude_config_shared_until": None}),
+                        ("ended at", {"claude_config_shared_until": shared_until(-0.001)}),
+                        ("ended at", {"claude_config_shared_until": "0001-01-01T00:00:00Z"}),
+                        ("days ahead", {"claude_config_shared_until": shared_until(61)}),
+                        ("days ahead", {"claude_config_shared_until": "9999-12-31T23:59:59Z"}),
+                        *(("malformed", {"claude_config_shared_until": v}) for v in
+                          ("", "soon", good[:10], good[:-1], good + "\n", good[:-1] + "+09:00", "2027-13-01T00:00:00Z", 4102444800, True, [good], {}))):
+            state = conf(**kw)["claude_config_shared"]
+            self.assertFalse(state["open"], kw)
+            self.assertIn(why, state["why"])
+            for cmd in gated:
+                r = self.run_cmd(cmd)
+                self.assertEqual(r.returncode, 126, (cmd, kw))
+                self.assertIn(why.encode(), r.stderr)
+                self.assertIn(b"claude_config_mode", r.stderr)
 
     def test_refusals(self):
         for cmd in ("claude-export list config nope", "claude-export list root 7", "claude-export list etc x",

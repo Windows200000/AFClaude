@@ -311,7 +311,7 @@ class EditConfig(TempDir):
         os.mkdir(self.root2)
         os.mkdir(self.data2)
         write_json(self.hj, self.config(config_dirs={"afclaude": os.path.join(self.root, ".claude-afclaude")},
-                                        claude_config_mode="shared"))
+                                        claude_config_mode="shared", claude_config_shared_until="as it stands"))
 
     def edit(self, *args):
         return subprocess.run([sys.executable, thk.HOST_EXEC, "--edit-config", self.hj, *args], capture_output=True, text=True,
@@ -331,7 +331,7 @@ class EditConfig(TempDir):
         self.assertEqual((after["data"], after["data_dirs"]), (self.data, [self.data2]))
         self.assertEqual(after["config_dirs"], {"afc": os.path.join(self.root2, ".claude-afclaude"),
                                                 "afclaude": os.path.join(self.root, ".claude-afclaude")})
-        for k in ("format", "repo", "claude", "claude_config_mode"):
+        for k in ("format", "repo", "claude", "claude_config_mode", "claude_config_shared_until"):
             self.assertEqual(after[k], before[k], k)
         self.assertEqual(stat.S_IMODE(os.stat(self.hj).st_mode), 0o600)
         self.assertIn(f"root {self.root2} added", r.stdout)
@@ -463,7 +463,7 @@ class Install(thk.InstallScript):
         self.assertEqual(after["roots"], [self.root, self.root2])
         self.assertEqual(after["data_dirs"], [self.data2])
         self.assertEqual(after["config_dirs"], {"afclaude": before["config_dirs"]["afclaude"], "afc": self.cdir2})
-        for k in ("format", "repo", "claude", "data", "claude_config_mode"):
+        for k in ("format", "repo", "claude", "data", "claude_config_mode", "claude_config_shared_until"):
             self.assertEqual(after[k], before[k], k)
         text = self.conf_text()
         r = self.run_install(*self.move, args=["--data", self.data])
