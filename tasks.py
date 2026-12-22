@@ -1325,7 +1325,7 @@ def run_automation(conn, args):
         if project is not None:
             act(conn, "automation.set_project", project=project, paused=False)
         else:
-            act(conn, "automation.set", paused=False)
+            act(conn, "automation.set", paused=False, force=bool(getattr(args, "force_unvalidated", False)))
             if args.all:
                 for pp in store.project_pauses(conn):
                     act(conn, "automation.set_project", project=pp["project_id"], paused=False)
@@ -1658,6 +1658,8 @@ def parser():
                        "again (a paused project stays paused: --project / --all)")
     q.add_argument("--project", help="clear only this project's pause (name, directory or id)")
     q.add_argument("--all", action="store_true", help="clear the install-wide pause and every project's")
+    q.add_argument("--force-unvalidated", action="store_true", help="a restored install: lift the pause although its post-restore "
+                   "validation (afclaude validate, phase 5d X6) has not passed parts a and b")
     q = ats.add_parser("pause", parents=[js], help="pause every runner (or one project's) by hand")
     q.add_argument("reason", nargs="?", help="why (shown in the quickview)")
     q.add_argument("--project", help="pause only this project's runs (name, directory or id)")

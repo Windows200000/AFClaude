@@ -1960,11 +1960,19 @@ def setting_import(conn: sqlite3.Connection, ctx: Ctx, source: Any, values: Any,
 
 
 @action("automation.set", "setting", owner_only=True)
-def automation_set(conn: sqlite3.Connection, ctx: Ctx, paused: Any, reason: Any = None) -> Result:
+def automation_set(conn: sqlite3.Connection, ctx: Ctx, paused: Any, reason: Any = None, force: Any = False) -> Result:
     """Pause / resume every runner (idempotent). Running sessions keep running. A pause records
     `reason` (why: a runner's failure, D-234/D-235; None keeps the current one); a resume clears
-    it. One audit row with both values. -> the automation_paused view + "reason"."""
+    it. One audit row with both values. A restored install (meta.restore_record) is not resumed before its post-restore
+    validation passed parts a and b (validation_pending; phase 5d X6, docs/phase5d_plan.md §3.6): refused with the pending
+    items named, unless the owner passes `force` (a person's CLI or dashboard call, never an agent's).
+    -> the automation_paused view + "reason"."""
     p = _bool(paused)
+    if not p and store.get_meta(conn, RESTORE_RECORD_META) is not None and _bool(get_setting(conn, "automation_paused")):
+        pending = validation_pending(conn)
+        if pending is not None and not (_bool(force) and not (ctx.autonomous or is_autonomous(conn, ctx))):
+            raise ValueError(f"automation stays paused: {pending}. The owner can lift it anyway with "
+                             "`tasks.py automation resume --force-unvalidated`")
     r = (_reason(reason) if reason is not None else None) if p else ""
     keys = ("automation_paused", "automation_paused_reason")
     rows = {k: store.get_setting_row(conn, k) for k in keys}
@@ -2191,6 +2199,8 @@ def install_working_root(conn: sqlite3.Connection, ctx: Ctx, root: Any, origin: 
 PATH_MAP_AFCLAUDE_KINDS = ("task-manager", "review", "request", "own")     # driven_sessions kinds that are AFClaude's own (export.AFCLAUDE_KINDS)
 PATH_MAP_LIST_MAX = 200
 RESTORE_RECORD_META = "restore_record"
+RESTORE_FILES_META = "restore_files"
+VALIDATION_META = "restore_validation"
 
 
 def restore_record(conn: sqlite3.Connection) -> dict[str, Any] | None:
@@ -2210,7 +2220,7 @@ def restore_record(conn: sqlite3.Connection) -> dict[str, Any] | None:
 
 @action("install.path_map", "install", owner_only=True)
 def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any, new_root: Any, new_config_dir: Any,
-                     claude: Any = None, same_host: Any = True) -> Result:
+                     claude: Any = None, same_host: Any = True, files: Any = None) -> Result:
     """The DB side of a restore into a new working root (phase 5d X5, docs/phase5d_plan.md §3.5; D-187, D-165): `map`
     (pathmap.PathMap.to_json) is applied to projects.path, driven_sessions.cwd, the prompt variables' values and the settings'
     values; the config dir of AFClaude's own session kinds becomes `new_config_dir` (a `stall` row, the owner's, keeps its own);
@@ -2220,7 +2230,8 @@ def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any
     the carried differences). The new root must pass the working root's own checks and, when the bundle's old install is on this
     host (`same_host`, D-400: the caller checked host.json), may not be, hold or lie inside `old_root`. Rows of `sessions`
     (the transcript index), `scheduled_jobs.cmd` and `standing_rules.match` that name an old path are listed in `kept` (derived or
-    the owner's own); `scheduled_jobs.cwd` is mapped.
+    the owner's own); `scheduled_jobs.cwd` is mapped. `files` ({kit member name: sha256}: every file the restore wrote under
+    the new config dir and root) is kept in meta.restore_files for the post-restore validation (X6, the kit's `claude-verify`).
     -> {mapped, unmapped, kept, working_root}."""
     for k, v in (("old_root", old_root), ("new_root", new_root), ("new_config_dir", new_config_dir)):
         if not isinstance(v, str) or not v.startswith("/"):
@@ -2236,6 +2247,9 @@ def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any
     _working_root(new_root)
     if claude is not None and not isinstance(claude, dict):
         raise ValueError("claude must be an object")
+    if files is not None and (not isinstance(files, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and _SHA256.match(v) for k, v in files.items())):
+        raise ValueError("files must be an object of member name -> sha256")
     before = {k: get_setting(conn, k) for k in ("working_root", "working_root_origin", "claude_config_mode")}
     unmapped: list[str] = []
     kept: list[str] = []
@@ -2297,8 +2311,94 @@ def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any
               "kept": kept[:PATH_MAP_LIST_MAX], "kept_count": len(kept), "claude": claude or {},
               "recorded_at": store.now_iso()}
     store.set_meta(conn, RESTORE_RECORD_META, json.dumps(record, sort_keys=True))
+    store.set_meta(conn, RESTORE_FILES_META, json.dumps(files or {}, sort_keys=True))
     return Result({"mapped": mapped, "unmapped": unmapped, "kept": kept, "working_root": new_root}, "path_map",
                   before, dict(after, mapped=mapped, unmapped=len(unmapped), kept=len(kept)))
+
+
+def restore_files(conn: sqlite3.Connection) -> dict[str, str]:
+    """meta.restore_files (phase 5d X6): {kit member name: sha256} of every file the path-map restore wrote under the new config
+    dir and root; empty for an install that was not restored with a Claude part. A damaged value is a ValueError (D-235)."""
+    raw = store.get_meta(conn, RESTORE_FILES_META)
+    if raw is None:
+        return {}
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in doc.items()):
+        raise ValueError(f"meta.{RESTORE_FILES_META} is not the file list install.path_map writes")
+    return dict(doc)
+
+
+VALIDATION_PARTS = ("a", "b", "c")
+VALIDATION_MUST = ("a", "b")                    # the parts that must have passed before the pause is lifted (c is the first continue's)
+VALIDATION_ITEM_KEYS = ("item", "name", "ok", "detail")
+
+
+def restore_validation(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """meta.restore_validation (phase 5d X6): the post-restore validation's result, {"version", "restore_recorded_at" (the restore
+    record it belongs to), "parts": {a|b|c: {"ok", "at", "items": [{item, name, ok, detail}]}}}; None before the first part ran.
+    A value that is not that is a ValueError (D-235)."""
+    raw = store.get_meta(conn, VALIDATION_META)
+    if raw is None:
+        return None
+    try:
+        rec = json.loads(raw)
+    except ValueError:
+        rec = None
+    if not isinstance(rec, dict) or not isinstance(rec.get("parts"), dict) or set(rec["parts"]) - set(VALIDATION_PARTS):
+        raise ValueError(f"meta.{VALIDATION_META} is not the record install.validation writes")
+    return rec
+
+
+def validation_pending(conn: sqlite3.Connection) -> str | None:
+    """Why the pause of a restored install may not be lifted yet (docs/phase5d_plan.md §3.6: it stays until validation passed and the
+    owner resumed), or None: the install has no restore record (not restored with a Claude part: nothing to validate), or the
+    validation of THIS restore passed its parts a and b."""
+    rec = restore_record(conn)
+    if rec is None:
+        return None
+    val = restore_validation(conn)
+    if val is None or val.get("restore_recorded_at") != rec.get("recorded_at"):
+        return "the post-restore validation has not run for this restore (`afclaude validate --part a`, then `--part b`)"
+    bad = [p for p in VALIDATION_MUST if not (val["parts"].get(p) or {}).get("ok")]
+    if not bad:
+        return None
+    names = []
+    for p in bad:
+        items = (val["parts"].get(p) or {}).get("items") or []
+        failed = [f"item {i['item']} {i['name']}" for i in items if not i.get("ok")]
+        names.append(f"part {p.upper()} " + (f"failed ({', '.join(failed)})" if failed else "has not run"))
+    return "the post-restore validation did not pass: " + "; ".join(names)
+
+
+@action("install.validation", "install", owner_only=True)
+def install_validation(conn: sqlite3.Connection, ctx: Ctx, part: Any, ok: Any, items: Any) -> Result:
+    """Record one part of the post-restore validation (validate_restore.py, phase 5d X6; the runner records part c at the first
+    continue): `items` is [{item, name, ok, detail}], `ok` must be true exactly when every item is. Belongs to the restore record
+    in meta.restore_record (a record of another restore is replaced). -> {part, ok}."""
+    if part not in VALIDATION_PARTS:
+        raise ValueError(f"part must be one of {', '.join(VALIDATION_PARTS)}")
+    if not isinstance(ok, bool) or not isinstance(items, list) or not items:
+        raise ValueError("ok must be true or false and items a non-empty list")
+    for i in items:
+        if not isinstance(i, dict) or set(i) != set(VALIDATION_ITEM_KEYS) or not isinstance(i["item"], int) \
+                or not isinstance(i["ok"], bool) or not isinstance(i["name"], str) or not isinstance(i["detail"], str):
+            raise ValueError(f"every item needs exactly {', '.join(VALIDATION_ITEM_KEYS)}")
+    if ok != all(i["ok"] for i in items):
+        raise ValueError("ok does not match the items")
+    rec = restore_record(conn)
+    if rec is None:
+        raise ValueError("this install was not restored with a Claude part (no meta.restore_record): nothing to validate")
+    before = restore_validation(conn)
+    if before is None or before.get("restore_recorded_at") != rec.get("recorded_at"):
+        before = {"version": 1, "restore_recorded_at": rec.get("recorded_at"), "parts": {}}
+    after = json.loads(json.dumps(before))
+    after["parts"][part] = {"ok": ok, "at": store.now_iso(), "items": items}
+    store.set_meta(conn, VALIDATION_META, json.dumps(after, sort_keys=True))
+    return Result({"part": part, "ok": ok}, VALIDATION_META, {"part": before["parts"].get(part, {}).get("ok")},
+                  {"part": part, "ok": ok, "failed": [i["item"] for i in items if not i["ok"]]})
 
 
 @action("masterkey.check", "install")

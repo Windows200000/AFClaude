@@ -543,6 +543,7 @@ MATRIX: dict[str, Perm] = {
     "install.working_root": OWNER,      # 5d X3: the working root the setup chose (origin setup | restore)
     "install.path_map": OWNER,          # 5d X5: the restore into a new working root maps the database's paths
     "install.restored": DEPLOY,
+    "install.validation": DEPLOY,       # 5d X6: the post-restore validation's result (the CLI; the runner records part c)
     "install.moved": DEPLOY,
     "install.unfenced": OWNER,         # D-383: ends a move fence (two installs could drive one Claude login): a human owner only
     "writers.set": Perm(task_manager="self_project",
