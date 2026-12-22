@@ -3162,6 +3162,101 @@ def handoff_consume(conn: sqlite3.Connection, ctx: Ctx, handoff_id: Any, start_k
     return Result(after, after["id"], before, after)
 
 
+# ---------------------------------------------------------------- the one-time start insert (5e, docs/phase5e_plan.md §5)
+#
+# A line for one session's next run start that is neither the owner's (the inbox notes are his triaged
+# messages) nor a hand-off: the cut-over's "AFClaude moved, these are the new paths" (tools/cutover_5e.py).
+# One runner_state row per session: component `start_insert`, key `start_insert:<session id>`, payload
+# {text, source, created_at, consumed_at}. start_insert.set writes it (set again = replaced, unconsumed);
+# the keep-alive joins the unconsumed text into the start's continue, marked as a system line
+# (keepalive.start_insert_line), and start_insert.consume stamps consumed_at once that start went out.
+# Who: start_insert.set is the owner's (the cut-over's one-off container runs as `cli`, the host owner) and
+# AFClaude's own task-manager's, like writers.set; never an editor or an agent (the line goes into a
+# task-manager's start unasked); start_insert.consume is the runner's (INTERNAL).
+
+START_INSERT_COMPONENT = "start_insert"
+START_INSERT_TEXT_MAX = 4000
+START_INSERT_SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def start_insert_key(session_id: object) -> str:
+    """The runner_state path of a session's start insert (JSON array of the one key)."""
+    if not isinstance(session_id, str) or not store.SESSION_ID_RE.match(session_id):
+        raise ValueError(f"session_id must be a full session id (uuid), got {session_id!r}")
+    return json.dumps([f"start_insert:{session_id}"])
+
+
+def start_insert_get(conn: sqlite3.Connection, session_id: str) -> Optional[dict[str, Any]]:
+    """The session's start insert record ({text, source, created_at, consumed_at}) or None. A row that is
+    not such a record raises ValueError (D-235: the caller aborts the start)."""
+    row = conn.execute("SELECT payload FROM runner_state WHERE account_id=? AND component=? AND path=?",
+                       (store.DEFAULT_ACCOUNT, START_INSERT_COMPONENT, start_insert_key(session_id))).fetchone()
+    if row is None:
+        return None
+    rec = json.loads(str(row[0]))
+    if not (isinstance(rec, dict) and isinstance(rec.get("text"), str) and rec["text"].strip()
+            and isinstance(rec.get("source"), str) and isinstance(rec.get("created_at"), str)
+            and (rec.get("consumed_at") is None or isinstance(rec.get("consumed_at"), str))):
+        raise ValueError(f"the start insert of {session_id} is not a {{text, source, created_at, consumed_at}} record")
+    return dict(rec)
+
+
+def start_insert_pending(conn: sqlite3.Connection, session_id: str) -> list[tuple[str, dict[str, Any]]]:
+    """The unconsumed start inserts of `session_id`'s "cleared" chain (D-328: written for the id the project
+    named, read under the id it went on as), oldest first by created_at -> [(session id, record)]."""
+    out = []
+    for sid in store.session_family(conn, session_id):
+        rec = start_insert_get(conn, sid) if store.SESSION_ID_RE.match(sid) else None
+        if rec is not None and rec["consumed_at"] is None:
+            out.append((sid, rec))
+    return sorted(out, key=lambda p: str(p[1]["created_at"]))
+
+
+@action("start_insert.set", "start_insert", owner_only=True)
+def start_insert_set(conn: sqlite3.Connection, ctx: Ctx, session_id: Any, text: Any, source: Any) -> Result:
+    """Write (or replace) the session's one-time start insert, unconsumed. -> the record with its session_id.
+    The audit row names the text by size and sha256 (the record is its only copy, as the inbox's)."""
+    path = start_insert_key(session_id)
+    body = store._text(text, "text", required=True).strip()
+    if not body:
+        raise ValueError("text must not be empty")
+    if len(body) > START_INSERT_TEXT_MAX:
+        raise ValueError(f"text is longer than {START_INSERT_TEXT_MAX} characters")
+    if not isinstance(source, str) or not START_INSERT_SOURCE_RE.match(source):
+        raise ValueError("source must be a short name of [a-z0-9._-] (e.g. cutover-5e)")
+    before = start_insert_get(conn, session_id)
+    rec: dict[str, Any] = {"text": body, "source": source, "created_at": store.now_iso(), "consumed_at": None}
+    store.state_set(conn, START_INSERT_COMPONENT, path, json.dumps(rec, ensure_ascii=False), ctx.actor, ctx.via)
+
+    def audited(r: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+        return None if r is None else dict(r, text=_digest(str(r["text"])))
+    return Result(dict(rec, session_id=session_id), session_id, audited(before), audited(rec))
+
+
+@action("start_insert.consume", "start_insert")
+def start_insert_consume(conn: sqlite3.Connection, ctx: Ctx, session_ids: Any, by: Any) -> Result:
+    """The runner's start `by` carried the start inserts of `session_ids`: stamp consumed_at (one-time). A
+    missing or already consumed record raises (it went out once more, or never existed). Not for MCP."""
+    _runner_only(ctx, "consuming a start insert")
+    if not isinstance(session_ids, list) or not session_ids:
+        raise ValueError("session_ids must be a non-empty list of session ids")
+    who = _short(by, "by", INBOX_VIA_MAX)
+    now = store.now_iso()
+    befores: dict[str, Any] = {}
+    afters: dict[str, Any] = {}
+    for sid in session_ids:
+        rec = start_insert_get(conn, sid)
+        if rec is None:
+            raise store.NotFound(f"no start insert for {sid}")
+        if rec["consumed_at"] is not None:
+            raise Conflict(f"the start insert of {sid} was consumed already ({rec['consumed_at']})")
+        store.state_set(conn, START_INSERT_COMPONENT, start_insert_key(sid),
+                        json.dumps(dict(rec, consumed_at=now, consumed_by=who), ensure_ascii=False), ctx.actor, ctx.via)
+        befores[sid] = {"consumed_at": None}
+        afters[sid] = {"consumed_at": now, "consumed_by": who}
+    return Result({"consumed": list(afters), "consumed_at": now}, ",".join(afters)[:300], befores, afters)
+
+
 # ---------------------------------------------------------------- the owner's inbox (D-178, D-241)
 #
 # The owner's messages to the task-manager (store.inbox_messages; inbox.py, inbox_api.py). The row

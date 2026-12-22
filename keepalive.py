@@ -3263,14 +3263,15 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
         pace = load_prompt("run_project").format(project=project["name"]) + " " + pace
     held, held_ids = inbox_held(sid)     # D-244: held "now" inbox messages go along, to be answered
     notes, note_ids = inbox_notes(sid)   # D-241: the owner's noted inbox messages go along
+    insert, insert_sids = start_insert_line(sid)   # 5e: a one-time system line (the cut-over's new paths)
     # D-254/D-261: a night start (not a last-stretch slot or a fill-up) names the due nightly tasks
     # (not a run-now, 3b S5: it is no night start)
     tasks, task_names = (nightly_tasks_due(cwd) if stall.get("prompt", "continue") == "continue"
                          and not stall.get("run_now") else (None, []))
     # 5a A5 (D-188): the project's postponed proposals come back at its next continue; a failure raises (abort)
     postponed = proposals_postponed(project["project_id"], cwd) if project else None
-    msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(stall.get("insert"), pace), held), postponed),
-                                      notes), tasks))
+    msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(stall.get("insert"), pace), held),
+                                                            postponed), insert), notes), tasks))
     # no compaction at a start any more (D-238): the watcher compacts when a run ends or the session
     # goes idle, while the cache is warm (compaction_pass); a start only waits for a running one
     if not args.arm:
@@ -3301,6 +3302,11 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
         if not inbox_delivered(held_ids, f"{plan}, with the start {key}"):
             errors.append((f"held inbox messages sent with the continue of {sid[:8]} not marked delivered",
                            f"messages {held_ids} went out with {key}; they would go out once more", sid))
+    if rc == 0 and insert_sids:          # a failed launch keeps it for the next start
+        result["start_insert"] = insert_sids
+        if not start_insert_consumed(insert_sids, key):
+            errors.append((f"start insert sent with the continue of {sid[:8]} not marked consumed",
+                           f"the start insert of {insert_sids} went out with {key}; it would go out once more", sid))
     if rc == 0 and note_ids:
         result["inbox_notes"] = note_ids
         if not inbox_included(note_ids, key):
@@ -4500,6 +4506,62 @@ def inbox_included(ids, by):
         return True
     except Exception as e:   # noqa: BLE001 - it was sent; the caller reports it (fail_stop)
         log(f"inbox notes {list(ids)} not marked included: {type(e).__name__}: {e}")
+        return False
+
+
+# 5e (docs/phase5e_plan.md §5): the one-time start insert, a system line for one session's next start (the
+# cut-over's new paths). Marked as AFClaude's own so it never passes as the owner's words (the inbox notes are his).
+START_INSERT_MARK = "[AFClaude system line ({source}), not a message from the owner: {text}]"
+
+
+def start_insert_line(sid):
+    """The unconsumed start insert of `sid` (or of its "cleared" chain, D-328), as one marked line for a
+    start's continue (actions.start_insert_pending) -> (line or None, the session ids it came from: the
+    newest record goes along, older unconsumed ones of the chain are superseded and consumed with it).
+    A DB failure or a malformed record raises: the caller aborts the start (D-235)."""
+    import actions
+    import store
+    conn = store.connect()
+    try:
+        recs = actions.start_insert_pending(conn, sid)
+    finally:
+        conn.close()
+    if not recs:
+        return None, []
+    rec = recs[-1][1]
+    return START_INSERT_MARK.format(source=rec["source"], text=rec["text"]), [s for s, _ in recs]
+
+
+def start_insert_for(session_id):
+    """5e: the text of `session_id`'s unconsumed start insert (tasks.py start-insert add), or None. The start
+    joins it marked (start_insert_line); tools/cutover_5e.py's preflight probes that this reader exists."""
+    import actions
+    import store
+    conn = store.connect()
+    try:
+        recs = actions.start_insert_pending(conn, session_id)
+    finally:
+        conn.close()
+    return recs[-1][1]["text"] if recs else None
+
+
+def start_insert_consumed(sids, by):
+    """The start inserts of `sids` went out with the start `by`: consumed (actions.py, audited). -> True /
+    False (logged; the caller reports it: they would go out once more with the next start)."""
+    if not sids:
+        return True
+    import actions
+    import store
+    try:
+        conn = store.connect()
+        try:
+            actions.perform(conn, "start_insert.consume", {"session_ids": list(sids), "by": by},
+                            actor=identity.runner_actor("keepalive", conn), via="runner")
+        finally:
+            conn.close()
+        return True
+    except Exception as e:   # noqa: BLE001 - it was sent; the caller reports it (fail_stop)
+        log(f"start inserts {list(sids)} not marked consumed: {type(e).__name__}: {e}")
         return False
 
 

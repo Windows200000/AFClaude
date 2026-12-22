@@ -548,6 +548,10 @@ MATRIX: dict[str, Perm] = {
     "writers.set": Perm(task_manager="self_project",
                         note="K5 part 2b (D-344): the owner and AFClaude's own task-manager set who writes the "
                              "database; no runner sets it, an agent is refused"),
+    "start_insert.set": Perm(task_manager="self_project",
+                             note="5e: a one-time system line for a session's next start (the cut-over's new paths): "
+                                  "the owner and AFClaude's own task-manager, like writers.set; no editor, agent or runner"),
+    "start_insert.consume": INTERNAL,   # the keep-alive, once the start carrying it went out
     "masterkey.check": INTERNAL,
     "backup.record": INTERNAL,            # 5c B3: the grants are the actions' own (actions.backup_grant, D-287)
     "backup.prune": INTERNAL,
