@@ -591,10 +591,8 @@ class Docs(DocsEnv):
         self.kit.setUp()
         self.addCleanup(self.kit.doCleanups)
         write_json(self.kit.hj, good_config(self.tmp, self.kit.data))        # the project dir is under the root
-        os.environ.update(AFCLAUDE_READERS="bridge")
-        patcher = mock.patch.object(host, "run_on_host", self.kit.run_on_host)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # no patch of its own here: the kit's setUp set the bridge mode and host.run_on_host, and a second patch
+        # over them, undone after the kit's, would leave the kit's stub in place for every later test
 
     def tearDown(self):
         # the kit's patch.dict(os.environ) saved the env after Env.setUp (HOME in the temp dir); undone after Env.tearDown
@@ -639,6 +637,20 @@ class Docs(DocsEnv):
             pd.export(self.db, self.repo)
         with open(os.path.join(self.repo, "PROGRESS.md")) as fh:
             self.assertEqual(fh.read(), "# Progress\n\n- first\n")
+
+
+class Leaks(unittest.TestCase):
+    """What a test here patches is gone after it: a stub left on host.run_on_host answers every later module's
+    host calls from a deleted temp home (test_dispatcher failed that way when it ran after this one)."""
+
+    def test_the_tests_with_a_nested_kit_leave_nothing_patched(self):
+        def state():
+            return (host.run_on_host, ka.PROJECTS_DIR, ka.SESSIONS_DIR, txsource.CHUNK, dict(os.environ))
+        before = state()
+        result = unittest.TestResult()
+        Docs("test_a_review_report_is_still_read_from_the_data_dir").run(result)
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(state(), before)
 
 
 class Shapes(unittest.TestCase):
