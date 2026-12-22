@@ -214,6 +214,32 @@ class Actions(DB):
         r = actions.perform(self.conn, "inbox.reply", {"message_id": m["id"], "answer": "More."}, actor="cli", via="cli")
         self.assertIsNone(r["dismissed_at"])
 
+    def test_dismiss_takes_what_the_card_showed(self):
+        """D-409: a thread with more replies than the card showed (`seen`, over all its messages) stays; the result
+        says `kept` and nothing is audited."""
+        dismiss = lambda **kw: actions.perform(self.conn, "inbox.dismiss", {"message_id": m["id"], **kw},
+                                               actor="owner", via="dashboard")
+        m = self.post()
+        self.run_("inbox.reply", message_id=m["id"], answer="A.")
+        f = actions.perform(self.conn, "inbox.post", {"text": "More?", "parent": m["id"]}, actor="owner", via="dashboard")
+        self.run_("inbox.reply", message_id=f["id"], answer="B.")
+        for bad in (-1, "2", True, 1.5):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                dismiss(seen=bad)
+        audits = len(store.audit_log(self.conn, 50, "inbox", m["id"]))
+        r = dismiss(seen=1)                                                   # a stale card: B came after it
+        self.assertEqual((r["id"], r["kept"], r["dismissed_at"]), (m["id"], True, None))
+        self.assertIsNone(self.row(m["id"])["dismissed_at"])
+        self.assertEqual(len(store.audit_log(self.conn, 50, "inbox", m["id"])), audits)
+        r = dismiss(seen=2)
+        self.assertNotIn("kept", r)
+        self.assertIsNotNone(self.row(m["id"])["dismissed_at"])
+        time.sleep(0.01)
+        self.run_("inbox.reply", message_id=f["id"], answer="C.")            # back, with a third reply
+        self.assertTrue(dismiss(seen=2)["kept"])
+        self.assertNotIn("kept", dismiss())                                  # none given (CLI, old page): not checked
+        self.assertEqual(store.inbox_threads(self.conn), [])
+
     def test_reply_flags_needs_input(self):
         """D-324: a reply carries a needs-input flag, set anew by each reply (a later one without it clears it)."""
         m = self.post()
@@ -1604,6 +1630,21 @@ class Endpoint(Served):
         self.assertEqual(self.call("POST", f"/afclaude/api/inbox/{c['id']}/dismiss", {})[0], 409)   # unanswered
         self.assertEqual(self.call("POST", f"/afclaude/api/inbox/{b['id']}/dismiss", {}, key="wrong")[0], 401)
         self.assertEqual(self.call("GET", f"/afclaude/api/inbox/{b['id']}/dismiss")[0], 405)
+
+    def test_dismiss_with_the_replies_the_card_showed(self):
+        """POST .../dismiss {"seen": n}: a stale card keeps the thread (200, "kept"), other fields are a 400."""
+        a = self.post("q1")
+        self.run_("inbox.reply", message_id=a["id"], answer="one")
+        self.run_("inbox.reply", message_id=a["id"], answer="two")
+        path = f"/afclaude/api/inbox/{a['id']}/dismiss"
+        for body in ({"nope": 1}, {"seen": 2, "nope": 1}, {"seen": "2"}, {"seen": -1}):
+            self.assertEqual(self.call("POST", path, body)[0], 400, body)
+        st, r = self.call("POST", path, {"seen": 1})
+        self.assertEqual((st, r["id"], r["kept"], len(r["replies"])), (200, a["id"], True, 2))
+        self.assertEqual([t["id"] for t in self.call("GET")[1]["threads"]], [a["id"]])
+        st, r = self.call("POST", path, {"seen": 2})
+        self.assertEqual((st, "kept" in r), (200, False))
+        self.assertEqual(self.call("GET")[1]["threads"], [])
 
     def test_follow_up_from_a_card(self):
         """D-324: POST {"text", "parent"} posts a follow-up in the thread (pending, woken); a thread's follow-up shows in

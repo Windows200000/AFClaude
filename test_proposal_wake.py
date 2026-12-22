@@ -113,7 +113,7 @@ class Wake(test_run_now.Base):
         failstop._notify = lambda subject, body: self.inbox_alerts.append(subject)
         self.addCleanup(setattr, failstop, "_notify", self._notify)
         for obj, n, v in ((ka, "current_session", lambda sid: sid), (ka, "transcript_path", lambda sid: self.transcript),
-                          (ka, "session_cwd", lambda path: self.dir), (ka, "fire", self.fake_fire),
+                          (ka, "launch_cwd", lambda conn, sid, path=None: self.dir), (ka, "fire", self.fake_fire),
                           (inbox_worker, "load_state", lambda: {"handled": {}, "compactions": {}}),
                           (inbox_worker, "delivery_hold", lambda sid, path, now: (None, "send-keys")),
                           (inbox_worker, "log", lambda msg: None), (runner, "wake", mock.Mock(return_value=True))):

@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402,F401  (hermetic: a temp DB, config and data dir; before the AFClaude imports)
 import keepalive as ka  # noqa: E402
+import store  # noqa: E402
 import nightly_tasks as nt  # noqa: E402
 import failstop  # noqa: E402
 import runner_state  # noqa: E402
@@ -230,6 +231,12 @@ class InStarts(tc.Env):
     def setUp(self):
         super().setUp()
         this_project()
+        conn = store.connect()       # SID is this checkout's task-manager: its row's cwd is the repo (5e launch cwd)
+        try:
+            with store.transaction(conn):
+                store.upsert_driven_session(conn, tc.SID, cwd=ka.host.repo_dir())
+        finally:
+            conn.close()
         clear_tasks()
         self.addCleanup(clear_tasks)
         nt.add("t1", datetime.now(UTC) - timedelta(minutes=1), "a test task", ["stage_eta_review_once"],
@@ -262,12 +269,12 @@ class InStarts(tc.Env):
             self.assertNotIn("nightly_tasks", ka.load_state()["handled"][key])
 
     def test_no_line_for_a_session_elsewhere(self):
-        old = ka.session_cwd
-        ka.session_cwd = lambda path: self.tmp.name
+        old = ka.launch_cwd
+        ka.launch_cwd = lambda conn, sid, path=None: self.tmp.name
         try:
             self.assertNotIn("nightly tasks are due", self.start("window-start-n3"))
         finally:
-            ka.session_cwd = old
+            ka.launch_cwd = old
 
     def test_an_unreadable_state_aborts_the_start(self):
         old = nt.load

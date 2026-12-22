@@ -290,6 +290,9 @@ class NoticeReplyPage(unittest.TestCase):
         self.assertIn('api("", { text: text, notice: id })', page)      # the message box's endpoint, with its key
         self.assertIn('data-seen="\' + seen + \'"', card)              # Dismiss says how many replies it showed
         self.assertIn("api(path(id), seen === null ? {} : { seen: Number(seen) })", page)
+        thread = page[page.index("function threadBody(t)"):page.index("function cardItem(t)")]
+        self.assertIn('data-seen="\' + replyCount(t.rows) + \'"', thread)     # a thread card sends it too
+        self.assertIn("if (r.kept) b.disabled = false;", page)                # not dismissed: the card stays
         self.assertIn(".item.ntc.wait { border-left-color: #f59e0b; }", page)
         self.assertIn('notice: "Notice"', page)
 

@@ -12,7 +12,7 @@ root, X5) is complete and usable, item by item (docs/phase5e_plan.md §3.7 items
   part b (login):     6 login       the new config dir is signed in (`claude auth status` of that dir, through the kit)
                       7 e2e_session a Haiku session in tmux, started in the new root with the new config dir (hostcheck `e2e`)
                       8 resume_lookup per task-manager: its row names the new config dir, its transcript is found by id under it, and the
-                                      launch cwd the runner takes from the transcript (`keepalive.session_cwd(transcript_path(sid))`)
+                                      launch cwd the runner uses (`keepalive.launch_cwd`: the row's mapped cwd, there on the host)
                                       lies under the new root; the real `--resume` is the first continue after the owner resumed
   part c:             9 first_continue written by the runner at the first continue (install.validation), read here, never by the driver
 
@@ -30,7 +30,6 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
-import os
 import sqlite3
 import subprocess
 import sys
@@ -155,19 +154,11 @@ class Probes:
         path = ka.transcript_path(session_id)
         return str(path) if path else None
 
-    def launch_cwd(self, session_id: str, path: str) -> str:
-        """The cwd the runner launches the session with. Today keepalive.session_cwd(transcript path): the transcript's last
-        recorded cwd while the container sees that directory, else the host repo. Item 8 requires it to EQUAL the session row's
-        mapped cwd and never to be that repo fallback: until the runner takes the launch cwd from the row
-        (driven_sessions.cwd, as the path map rewrote it) this fails for every restored task-manager, on purpose."""
+    def launch_cwd(self, conn: sqlite3.Connection, session_id: str, path: str) -> str:
+        """The cwd the runner launches the session with (keepalive.launch_cwd): its row's mapped cwd, checked on the host.
+        One that is gone or could not be checked raises LaunchCwdError."""
         ka: Any = importlib.import_module("keepalive")
-        return str(ka.session_cwd(path))
-
-    def cwd_exists(self, cwd: str) -> bool:
-        """The directory exists as the runner can tell: the container sees it (a host path at or under the repo, or a mounted one).
-        A host directory the container cannot see is not found: the runner step that settles how it checks one belongs with the
-        launch-cwd change (docs/phase5d_plan.md X6)."""
-        return os.path.isdir(host.local_path(cwd))
+        return str(ka.launch_cwd(conn, session_id, path))
 
     def resume_turn(self, conn: sqlite3.Connection, session_id: str, cwd: str, config_dir: str) -> tuple[bool, str]:
         """`--resume-turn`: one real Haiku turn of `claude --resume <session id>` in tmux (ka_resume.sh through the kit, the e2e check's
@@ -349,6 +340,7 @@ def item_resume_lookup(r: Run) -> Item:
     path, or the repo the runner falls back to) fails, whatever else it is under. With `--resume-turn` one real Haiku `--resume`
     of the session in that cwd answers too."""
     conn = r.conn
+    ka: Any = importlib.import_module("keepalive")
     root, cdir = str(r.record.get("new_root") or ""), str(r.record.get("new_config_dir") or "")
     tms = store.manager_sessions(conn)
     if not tms:
@@ -373,14 +365,15 @@ def item_resume_lookup(r: Run) -> Item:
             bad.append(f"{who}: no transcript with that id under the new config dir (the real --resume would fall to the "
                        "hand-off path, design §11.3 step 9)")
             continue
-        launch = r.probes.launch_cwd(sid, path)
+        try:
+            launch = r.probes.launch_cwd(conn, sid, path)
+        except ka.LaunchCwdError as e:
+            bad.append(f"{who}: the runner has no launch cwd: {e}")
+            continue
         if launch != row_cwd:
             recorded = r.probes.recorded_cwd(path)
             bad.append(f"{who}: the runner would launch it in {launch}, not in its row's mapped cwd {row_cwd}"
                        + (f" (the transcript's last cwd is {recorded})" if recorded else "") + ": the launch cwd must come from the row")
-            continue
-        if not r.probes.cwd_exists(launch):
-            bad.append(f"{who}: the launch cwd {launch} does not exist (or is not visible to the runner)")
             continue
         note = f"{who}: transcript found, launch cwd {launch} = the row's"
         if r.resume_turn:
