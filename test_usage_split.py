@@ -311,6 +311,15 @@ class Tally(unittest.TestCase):
         self.assertEqual(sp["cost_model"], us.cost_model_id(self.model))
         self.assertNotIn("other_devices", sp["session_pct"])      # the residual is S4's
 
+    def test_a_preset_price_is_marked(self):
+        """D-408: a newer version without its own price costs what the one before does, and the row says so."""
+        tl = us.SplitTally()
+        tl.add(SID, "auto", "typed", req("claude-opus-5-6", output=10))
+        tl.add(SID, "auto", "typed", req("claude-opus-5-5", output=10))
+        sp = us.split_row(tl, self.own, self.model)
+        self.assertEqual((sp["complete"], sp["unpriced"], sp["preset_prices"]), (True, {}, {"claude-opus-5-6": "claude-opus-5-5"}))
+        self.assertEqual(sp["session_pct"]["run"], round(2 * self.pct(req("claude-opus-5-5", output=10)), 4))
+
     def test_an_unpriced_model_keeps_its_raw_tokens_per_category_and_marks_the_split(self):
         tl = us.SplitTally()
         tl.add(SID, "auto", "typed", req(output=10))

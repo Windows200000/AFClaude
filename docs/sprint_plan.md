@@ -32,7 +32,7 @@ Conclusion: nothing inside Claude Code can both survive a limit and keep the cac
 | need | existing piece | reuse |
 |---|---|---|
 | a process outside the session with its own clock | the resident runner (`runner.py` JOBS): the `watch` job (every minute) plans, a `planned` job acts at the stored time (`last_stretch`, `fillup`, `deferred_start`, `compaction`) | a new planned job `sprint`, planned by the watch pass |
-| typing into the live task-manager session | `keepalive.fire` (send-keys into the tmux session, or a resume with `LAUNCH` = Opus 5.5 high, D-043), `preflight`, `session_lock`, `record_typed` (driver "auto"), `verify_reply` | unchanged; a ping / resume is one more category |
+| typing into the live task-manager session | `keepalive.fire` (send-keys into the tmux session, or a resume with `LAUNCH` = the newest Opus, high, D-043/D-408), `preflight`, `session_lock`, `record_typed` (driver "auto"), `verify_reply` | unchanged; a ping / resume is one more category |
 | is the session idle / working | `compaction_busy_reason` (a turn or a subagent running), `last_activity`, `compact_timing.scan`, `run_active` | the keep-warm due time and the "busy: wait" rule |
 | limit detection and its reset time | `stall_status` / `stall_info` / `parse_reset_text` (the transcript's limit notice), `evaluate` (reset passed + `RESET_GRACE` 90 s + live usage no longer at 100%) | the resume decision is `evaluate` with the sprint as its permission instead of an approved stall (D-206) |
 | fresh usage at a limit | `fresh_usage` / `refresh_usage` (`claude -p /usage`, a local command: no model call, works at a limit) | the stop threshold, the week-full and extra-reset checks |

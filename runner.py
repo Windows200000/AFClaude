@@ -272,7 +272,7 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     # the pause is lifted only after they pass); a failing blocking check pauses through failstop itself
     Job("host_check", 15, every=60 * MIN, offset=25 * MIN,
         what="host checks (hostcheck.py): bridge, host kit, tmux, Claude login, MCP, usage, doctor, disk, clock, working "
-             "root, Claude config dir, machine user"),
+             "root, Claude config dir, machine user; once a day newer Claude models (models.py)"),
     Job("usage_review", 30, every=60 * MIN, paused="handler", what="usage-model review"),
     Job("window_start", 95, window_start=True, paused="handler", on_interrupt="fail", session=True,
         what="window-start"),

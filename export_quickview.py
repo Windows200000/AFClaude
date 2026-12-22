@@ -594,13 +594,14 @@ def manager_launch_block():
         import store
         conn = store.connect()
         try:
-            projects = [dict(manager_launch.view(p), name=p["name"])
+            projects = [dict(manager_launch.view(conn, p), name=p["name"])
                         for p in store.list_projects(conn)]
+            default = manager_launch.default_model(conn)
         finally:
             conn.close()
     except Exception as e:   # noqa: BLE001 - the page shows the error instead
         return {"error": f"{type(e).__name__}: {e}"[:300]}
-    return {"default": {"model": manager_launch.DEFAULT_MODEL, "effort": manager_launch.DEFAULT_EFFORT},
+    return {"default": {"model": default, "effort": manager_launch.DEFAULT_EFFORT},
             "projects": projects}
 
 

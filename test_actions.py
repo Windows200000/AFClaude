@@ -519,7 +519,7 @@ class ProjectActions(Base):
                           store.get_project(self.conn, "P")["manager_effort"]), (None, None))
         r = self.do("project.manager_launch", project="P", model="claude-sonnet-5-5", effort=" XHigh ")
         self.assertEqual((r["manager_model"], r["manager_effort"]), ("claude-sonnet-5-5", "xhigh"))
-        self.assertEqual(r["launch"], {"model": "claude-sonnet-5-5", "effort": "xhigh",
+        self.assertEqual(r["launch"], {"model": "claude-sonnet-5-6", "effort": "xhigh",
                                        "source": {"model": "project", "effort": "project"}})
         last = self.audit(target_type="project")[-1]
         self.assertEqual((last["action"], last["before"], last["after"]),
@@ -530,11 +530,11 @@ class ProjectActions(Base):
         self.assertEqual(self.count("audit_log"), n)
         r = self.do("project.manager_launch", project="P", model="default")    # effort stays
         self.assertEqual((r["manager_model"], r["manager_effort"]), (None, "xhigh"))
-        self.assertEqual(r["launch"]["model"], "claude-opus-5-5")
+        self.assertEqual(r["launch"]["model"], "claude-opus-5-6")
         self.assertEqual(self.do("project.manager_launch", project="P", effort="")["manager_effort"], None)
-        for params, msg in (({"model": "opus"}, "model must be one of"),          # aliases move: full ids only
-                            ({"model": "claude-haiku-5-5"}, "model must be one of"),
-                            ({"model": 5}, "model must be one of"),
+        for params, msg in (({"model": "opus"}, "model must be a full model id"),          # aliases move: full ids only
+                            ({"model": "claude-haiku-5-5"}, "model must be a full model id"),
+                            ({"model": 5}, "model must be a full model id"),
                             ({"effort": "extreme"}, "effort must be one of"),
                             ({}, "needs model and/or effort")):
             with self.assertRaisesRegex(ValueError, msg, msg=str(params)):
