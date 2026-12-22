@@ -427,6 +427,70 @@ class Separate(Fixture):
             backup.create(os.path.join(self.tmp, "plain2"), self.db, kind="export")
 
 
+class Links(Fixture):
+    """D-420: a link that ends at a file inside the config dir's projects/ travels as that file; every other link stops the export."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.separate_dir()
+        self.enc = export.encode_cwd(self.root)
+        self.sub = f"{self.cdir}/projects/{self.enc}/{SID_A}/subagents"
+
+    def link(self, target: str, rel: str) -> str:
+        path = f"{self.cdir}/{rel}"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.symlink(target, path)
+        return rel
+
+    def test_a_link_to_a_transcript_in_the_config_dir_is_carried_as_its_content(self) -> None:
+        here, there = f"projects/{self.enc}/{SID_A}/subagents", f"projects/{self.enc}/0000-new-session/subagents"
+        near = self.link("agent-1.jsonl", f"{here}/agent-2.jsonl")                            # same folder, relative
+        far = self.link(f"{self.sub}/agent-1.jsonl", f"{there}/agent-1.jsonl")                # as Claude Code makes it after /clear
+        chain = self.link(f"../../{SID_A}/subagents/agent-2.jsonl", f"{there}/agent-2.jsonl")  # a link to a link
+        said: list[str] = []
+        r = self.make(echo=said.append)
+        mem, m = self.members(r["path"]), backup.verify(r["path"])
+        rows = {f["path"]: f for f in m["claude"]["files"]}
+        for rel in (near, far, chain):
+            self.assertEqual(mem[f"claude/config/{rel}"], b"s")
+            self.assertEqual((rows[rel]["sha256"], rows[rel]["size"]), (sha(b"s"), 1))
+        target = f"{here}/agent-1.jsonl"
+        for rel in (near, far, chain):
+            self.assertIn(f"Link copied as a regular file: {rel} -> {target}", said)
+
+    def test_a_link_that_leaves_projects_or_ends_at_no_file_stops_the_export(self) -> None:
+        here = f"projects/{self.enc}/{SID_A}/subagents"
+        self.link(f"../projects/{self.enc}/{SID_A}.jsonl", "cache/back")        # in an excluded dir: the way there leaves projects/
+        for target in ("/etc/passwd", "missing.jsonl", self.sub, "agent-1.jsonl/", "../../../../history.jsonl",
+                       "../../../../cache/back", "a.jsonl", f"{self.cdir}-other/projects/x.jsonl"):
+            with self.subTest(target=target):
+                rel = self.link(target, f"{here}/a.jsonl")
+                with self.assertRaises(export.ExportError) as cm:
+                    self.make()
+                self.assertIn(f"config/{rel} is a symlink to {target}", str(cm.exception))
+                os.unlink(f"{self.cdir}/{rel}")
+        self.link("b.jsonl", f"{here}/a.jsonl")                                  # a chain whose second link leaves
+        self.link("/etc/passwd", f"{here}/b.jsonl")
+        with self.assertRaisesRegex(export.ExportError, "a.jsonl is a symlink to b.jsonl"):
+            self.make()
+        self.assertEqual(os.listdir(self.out) if os.path.isdir(self.out) else [], [])
+
+    def test_an_unreadable_target_stops_the_export_naming_the_link(self) -> None:
+        here = f"projects/{self.enc}/{SID_A}/subagents"
+        self.link("agent-1.jsonl", f"{here}/agent-2.jsonl")
+        kit = self.kit()
+        real = kit.fetch
+
+        def unreadable(scope: export.Scope, paths: Any, dest: str) -> dict[str, export.Fetched]:
+            if f"{here}/agent-1.jsonl" in paths:
+                raise export.ExportError(f"claude-export: {here}/agent-1.jsonl: Permission denied")
+            return real(scope, paths, dest)
+
+        with mock.patch.object(kit, "fetch", side_effect=unreadable):
+            with self.assertRaisesRegex(export.ExportError, "Permission denied .the target of the link config/.*/agent-2.jsonl ->"):
+                self.make(kit=kit)
+
+
 class SharedLayout:
     """The shared default dir's fixture (a mixin: needs tmp, root, db, sql() and setting() of the class it is mixed into;
     test_move_claude.py builds the same layout under a move)."""
@@ -638,6 +702,18 @@ class Shared(SharedFixture):
         os.symlink("/etc/passwd", f"{foreign}/agent-a1.jsonl")
         os.symlink("/etc", f"{self.cdir}/projects/-linked-elsewhere")
         self.make(shared_selection=True, accept=digest, echo=lambda t: None)
+
+    def test_a_link_in_a_carried_session_is_copied_and_listed_in_what_the_owner_confirms(self) -> None:
+        enc_proj = export.encode_cwd(self.proj)
+        put(f"{self.cdir}/projects/{enc_proj}/{SID_A}/subagents/agent-a1.jsonl", "sub")
+        put(f"{self.cdir}/projects/{enc_proj}/{SID_A}/subagents/agent-a2.jsonl", "two")
+        rel = f"projects/{enc_proj}/{SID_A}/subagents/agent-a2.jsonl"
+        os.unlink(f"{self.cdir}/{rel}")
+        os.symlink("agent-a1.jsonl", f"{self.cdir}/{rel}")
+        text, digest = self.sel_text()
+        self.assertIn(f"  {rel} -> projects/{enc_proj}/{SID_A}/subagents/agent-a1.jsonl", text)
+        r = self.make(shared_selection=True, accept=digest, echo=lambda t: None)
+        self.assertEqual(self.members(r["path"])[f"claude/config/{rel}"], b"sub")
 
     def test_an_afclaude_project_dir_that_is_a_link_stops_the_export(self) -> None:
         enc_proj = export.encode_cwd(self.proj)

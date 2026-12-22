@@ -1036,6 +1036,12 @@ def choose(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool) -> 
     return Chosen(facts, cscope, rscope, cid, config, claude_json, jfetch, sel, stage)
 
 
+def config_bytes(config: Listing, sel: Selection) -> int:
+    """What the config dir's selected files take in the bundle (a link takes its target's size)."""
+    sizes, linked = {e.path: e.size for e in config.files()}, sel.linked()
+    return sum(sizes.get(linked.get(i.path, i.path), 0) for i in sel.items if i.scope.kind == "config")
+
+
 def selection_summary(sel: Selection) -> dict[str, Any]:
     """What the owner confirmed, in a form that can be compared later (the move's superset rule, 5e E2): per session its
     id, kind, whether it is carried and its project dir, the project and memory dirs, and the files that belong to no
@@ -1158,11 +1164,9 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
                           f"is extended, nothing is moved by hand): {'; '.join(sorted(set(problems))[:5])}"
                           + (f" (+{len(set(problems)) - 5} more)" if len(set(problems)) > 5 else ""))
     linked = sel.linked()
-    sizes = {e.path: e.size for e in config.files()}
-    need = sum(sizes.get(linked.get(i.path, i.path), 0) for i in sel.items if i.scope.kind == "config")
-    if facts.mode == workroot.MODE_SEPARATE:         # shared mode: in the list the owner confirms
-        for link, target in sorted(linked.items()):
-            echo(f"Link copied as a regular file: {link} -> {target}")
+    need = config_bytes(config, sel)
+    for link, target in sorted(linked.items()):
+        echo(f"Link copied as a regular file: {link} -> {target}")
     free = shutil.disk_usage(out_dir).free
     if free < need * SPACE_FACTOR:
         import backup
@@ -1178,7 +1182,7 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
                 named = [f"config/{a} -> {b}" for a, b in sorted(linked.items()) if scope == cscope and b in str(e)]
                 if not named:
                     raise
-                raise ExportError(f"{e} (the target of the link {', '.join(named)})") from e
+                raise type(e)(f"{e} (the target of the link {', '.join(named)})") from e
             for p, f in got.items():
                 fetched[f"{'config' if scope.kind == 'config' else 'root'}/{p}"] = f
     for n, (link, target) in enumerate(sorted(linked.items())):     # its own staged file, as if the kit had sent the link's path
@@ -1228,7 +1232,6 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
                        "foreign_sessions": sum(len(v) for v in sel.foreign.values())}
                       if facts.mode == workroot.MODE_SHARED else {}),
         "live_transcripts": {"sessions": liv, "note": LIVE_NOTE},
-        **({"links": [{"path": a, "target": b} for a, b in sorted(linked.items())]} if linked else {}),
         "repos": repos_of(projects, claude_json)}
     return ClaudePart(section, files, paths_out, sel.digest())
 

@@ -144,10 +144,9 @@ def _look_at_claude(opts: ClaudeOpts, db: str, dry_run: bool) -> dict[str, Any]:
         conn.close()
     sel = ch.sel
     summary = export.selection_summary(sel)
-    wanted = {i.path for i in sel.items if i.scope.kind == "config"}
     out: dict[str, Any] = {"mode": sel.mode, "digest": sel.digest(), "listing": sel.listing_text(), "summary": summary,
                            "how": None, "rule": None, "problems": [], "confirmed": None,
-                           "claude_bytes": sum(e.size for e in ch.config.files() if e.path in wanted)}
+                           "claude_bytes": export.config_bytes(ch.config, sel)}
     if sel.mode != "shared":
         out["how"], out["rule"] = "separate: the whole config dir, nothing to pick", "separate"
         return out

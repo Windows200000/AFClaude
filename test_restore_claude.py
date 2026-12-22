@@ -18,6 +18,7 @@ import subprocess
 import tarfile
 import sys
 import unittest
+from types import SimpleNamespace
 from typing import Any, Optional, Sequence
 from unittest import mock
 
@@ -29,6 +30,7 @@ import restore_claude
 import rollback
 import setupstate
 import store
+import validate_restore
 from test_export import HOST_A, SID_A, SID_B, SID_O, SID_S, Fixture, SharedFixture, put, sha
 
 PLAN_ROOT = "/placeholder-never-used"
@@ -780,6 +782,38 @@ class ThroughTheRealKit(Restoring):
             backup.restore(self.bundle, os.path.join(self.tmp, "newdata2"),
                            claude=restore_claude.ClaudeRestore(self.new_root, kit=self.exec_kit()))
         self.assertIn("holds files", str(cm.exception))
+
+    def test_a_link_restores_as_a_regular_file_and_passes_the_validation(self) -> None:
+        """D-420: what a link stood for arrives as its own file, and the kit's claude-verify (validation item 3) takes it."""
+        enc = export.encode_cwd(self.root)
+        rel = f"projects/{enc}/0000-new-session/subagents/agent-1.jsonl"
+        os.makedirs(os.path.dirname(f"{self.cdir}/{rel}"))
+        os.symlink(f"{self.cdir}/projects/{enc}/{SID_A}/subagents/agent-1.jsonl", f"{self.cdir}/{rel}")
+        self.out = os.path.join(self.tmp, "out-linked")
+        kit = self.exec_kit()
+        self.restore(self.make()["path"], kit=kit)
+        new = os.path.join(self.ncdir, rel.replace(enc, export.encode_cwd(self.new_root)))
+        self.assertFalse(os.path.islink(new))
+        with open(new) as fh:
+            self.assertEqual(fh.read(), "s")
+        real = kit
+
+        class Verify(validate_restore.BridgeVerifyKit):
+            def _call(self, remote: list[str]) -> "subprocess.Popen[bytes]":
+                return real._call(remote)
+
+            def check(self) -> None:
+                pass
+
+            def host_config(self) -> dict[str, Any]:
+                return real.host_config()
+
+        conn = store.connect(self.new_db())
+        try:
+            item = validate_restore.item_claude_files(SimpleNamespace(conn=conn, kit=Verify(), record={}))   # type: ignore[arg-type]
+        finally:
+            conn.close()
+        self.assertTrue(item.ok, item.detail)
 
     # ---- the review's probes, sent to the real kit directly (every one a refusal now, nothing left on the host)
 
