@@ -150,6 +150,7 @@ Week target = `last_stretch_target_pct` (99, D-368); `fresh_usage` before every 
 - The reset passed but live usage still shows 100% (the reset slipped): a documented retry, every minute for up to 10 min (`sprint_resume_wait_min`), then an error (D-234: a timeout is an error).
 - The runner down across a reset: the act is planned, not missed silently: on restart the plan sees the overdue resume and fires it (an act cut off by a restart fails, `on_interrupt="fail"`, D-257).
 - Automation paused while a sprint is open (any cause): the sprint stops acting and its card says so; resuming automation lets it act again if it is still open (its end rules decide first).
+- **Known gap: the extra reset used and the week filled again, both while automation is paused.** The job reads nothing during a pause and compares the first reading after it with the last one before it: a week that went 99% -> 5% -> 99% shows no drop, so the sprint goes on waiting for an extra reset that is already used, until the normal weekly reset ends it ("no extra reset used"). A pause during which the week is only partly refilled is no problem, the drop still shows. What to do then: stop the sprint by hand. Not fixed: it would need the sampler's stored readings of the pause to go through the end rules, which today decide on live readings only.
 - Pre-release (D-282): the sprint's pause sites join the list the pre-release step turns into alerts.
 
 ## 4. Order
