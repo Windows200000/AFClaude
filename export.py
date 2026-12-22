@@ -137,6 +137,7 @@ EXCLUDES: tuple[Exclude, ...] = (
     Exclude("*.lock", "any", "runtime: lock files"),
 )
 FOREIGN_REASON = "not AFClaude's: a session of another user of the shared config dir (shared mode)"
+HOST_ID_RE = re.compile(r"^[0-9a-f]{64}\Z")
 UNTICKED_REASON = "credentials unticked (--no-credentials, D-174)"
 
 
@@ -196,6 +197,7 @@ class Kit(Protocol):
     def fetch(self, scope: Scope, paths: Sequence[str], dest: str) -> dict[str, Fetched]: ...
     def purge_plan(self, config_id: str, path: str) -> str: ...
     def claude_version(self) -> str: ...
+    def host_id(self) -> str: ...
 
 
 class BridgeKit:
@@ -306,6 +308,13 @@ class BridgeKit:
 
     def claude_version(self) -> str:
         return self._run(["claude-export", "version"], "claude-export version").decode("utf-8", "replace").strip()
+
+    def host_id(self) -> str:
+        """The host's identity: sha256 of its machine id (kit 12), recorded in a bundle so a restore can tell the same host from another."""
+        out = self._run(["claude-export", "host-id"], "claude-export host-id").decode("utf-8", "replace").strip()
+        if not HOST_ID_RE.match(out):
+            raise ExportError("the kit's host id is not a sha256 hex string")
+        return out
 
 
 class ChangedUnderRead(ExportError):
@@ -549,7 +558,7 @@ def select_separate(config: Listing, root: Listing, credentials: bool, config_id
             if e.kind != "f":
                 raise _refuse_link("root", e)
             sel.items.append(Item("claude/root/CLAUDE.md", rscope, e.path))
-    sel.items += project_local_items(root, local, rscope)
+    sel.items += project_local_items(root, local, rscope, sel)
     return sel
 
 
@@ -569,15 +578,22 @@ def project_local_prefixes(facts: Facts) -> list[str]:
     return out
 
 
-def project_local_items(root: Listing, prefixes: Sequence[str], rscope: Scope) -> list[Item]:
-    """The Items of the root listing that lie at or below a project_local_prefixes path (files only; a link or special
-    file there stops the export, as everywhere else)."""
+LOCAL_FILE_SUFFIX = ".md"
+LOCAL_REASON = "not a markdown note: a project's backlog carries *.md only (a conftest.py there would be run by the host's pytest, D-401)"
+
+
+def project_local_items(root: Listing, prefixes: Sequence[str], rscope: Scope, sel: Selection) -> list[Item]:
+    """The Items of the root listing that lie at or below a project_local_prefixes path (`*.md` files only, D-401: the kit lists
+    no other; one that comes anyway is named in `excluded`; a link or special file there stops the export, as everywhere else)."""
     out: list[Item] = []
     for e in sorted(root.entries, key=lambda x: x.path):
         if not any(e.path == q or e.path.startswith(q + "/") for q in prefixes) or e.kind == "d":
             continue
         if e.kind != "f":
             raise _refuse_link("root", e)
+        if not e.path.endswith(LOCAL_FILE_SUFFIX):
+            _top_excluded(sel, e.path, LOCAL_REASON)
+            continue
         out.append(Item(f"claude/root/{e.path}", rscope, e.path))
     return out
 
@@ -683,7 +699,7 @@ def select_shared(config: Listing, root: Listing, facts: Facts, credentials: boo
     for rel in sorted(rfiles):
         if rel in SHARED_ROOT_FILES or rel.startswith(".claude/hooks/"):
             sel.items.append(Item(f"claude/root/{rel}", rscope, rel))
-    sel.items += project_local_items(root, local, rscope)
+    sel.items += project_local_items(root, local, rscope, sel)
     return sel
 
 
@@ -851,8 +867,10 @@ class ClaudePart:
 
 def check_section(c: Any, files: dict[str, Any]) -> None:
     """The manifest's `claude` section against the manifest's own files (verify, every restore). Raises ExportError."""
-    if not isinstance(c, dict) or set(c) != set(_keys()):
-        raise ExportError(f"must have exactly the keys {', '.join(_keys())}")
+    if not isinstance(c, dict) or set(c) - {"host_id"} != set(_keys()):
+        raise ExportError(f"must have exactly the keys {', '.join(_keys())} (and optionally host_id)")
+    if "host_id" in c and not (isinstance(c["host_id"], str) and HOST_ID_RE.match(c["host_id"])):
+        raise ExportError("host_id must be a sha256 hex string")
     if c["mode"] not in MODES or not isinstance(c["credentials"], bool):
         raise ExportError("mode must be separate|shared and credentials a boolean")
     for k in ("old_config_dir", "old_root", "claude_version"):
@@ -1101,7 +1119,7 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
     projects = [(str(p["name"]), str(p["path"])) for p in _projects(conn)]
     section: dict[str, Any] = {
         "mode": facts.mode, "old_config_dir": facts.config_dir, "old_root": facts.root, "credentials": credentials,
-        "claude_version": version,
+        "claude_version": version, "host_id": kit.host_id(),
         "files": rows, "excluded": sorted(sel.excluded, key=lambda e: e["path"]),
         "selection": ({"sessions": [{"session_id": s.session_id, "kind": s.kind, "cwd": s.cwd, "project_dir": s.project_dir,
                                      "transcript": s.project_dir is not None} for s in chosen],

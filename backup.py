@@ -953,7 +953,13 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
                 _check_restore_key(into, check, manifest["master_key"] is not None)
             if claude is not None:
                 claude.write()           # the host kit writes the Claude part: after every check above, the last step that can fail
-            os.link(db, target)          # fails if a database appeared at target meanwhile: never overwritten
+            try:
+                os.link(db, target)      # fails if a database appeared at target meanwhile: never overwritten
+            except OSError as e:
+                if claude is not None and claude.written:
+                    raise BackupError(f"the database could not be placed at {target} ({e.strerror}) after the host kit wrote the "
+                                      f"Claude part. {claude.left_on_host()}") from e
+                raise
             linked = True
         finally:
             if key_made and not linked:

@@ -35,6 +35,7 @@ SID_N = "99999999-0000-4000-8000-000000000009"      # an AFClaude session with n
 SID_O = "00000000-0000-4000-8000-0000000000a0"      # a driven session of kind `own` (AFClaude's)
 SID_R = "22222222-0000-4000-8000-000000000002"      # another session of the owner, in the root dir
 SID_L = "11111111-0000-4000-8000-0000000000a1"      # a row of a legacy kind
+HOST_A = hashlib.sha256(b"host-a").hexdigest()       # the stub kit's host identity (kit 12: the hash of the machine id)
 ACCOUNT = {"oauthAccount": {"emailAddress": "someone@example.invalid"}, "userID": "u" * 8}
 
 
@@ -125,6 +126,9 @@ class StubKit:
 
     def claude_version(self) -> str:
         return self.version
+
+    def host_id(self) -> str:
+        return HOST_A
 
 
 class Fixture(unittest.TestCase):
