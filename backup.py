@@ -353,8 +353,8 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
     kind "export" (5d X4, format 3): `claude` is the export.ClaudePart the caller staged (the Claude files read through
     the host kit into a private directory, the manifest's `claude` section and its files); they go in as the members
     claude/config/... and claude/root/..., plus GUIDE.md (export.guide of the finished manifest). An export always has one.
-    kind "move" may carry the same Claude part (5e E2, `move --with-claude`: format 3, no GUIDE.md) and then needs a
-    password: a move file with the Claude login and transcripts is never written in the clear (D-381).
+    kind "move" may carry the same Claude part (5e E2, `move --with-claude`: format 3, no GUIDE.md); every move file
+    needs a password (it holds the whole database and the master key, D-381).
     `password` (bytes; export and move only, D-287: a daily bundle stays plain): the finished tar.gz is written inside the
     bundle_crypt envelope as <name>.tar.gz.enc (the tar is streamed into it: no plain copy on disk), and verified by opening
     it again with the password. The password is never recorded: not in the manifest, the result or any message."""
@@ -371,9 +371,8 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
         raise BackupError("only an export or a move bundle has a Claude part")
     if password is not None and kind == "backup":
         raise BackupError("a daily bundle is not password-protected (D-287): only a move file or an export is")
-    if kind == "move" and claude is not None and password is None:
-        raise BackupError("a move file with the Claude part (login, transcripts, settings) is protected with a password "
-                          "(D-381): none was given")
+    if kind == "move" and password is None:
+        raise BackupError("a move file is protected with a password (D-381): none was given")
     db = os.path.abspath(db or store.DB_PATH)
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
@@ -722,6 +721,8 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                 if name.startswith("claude/") and claude_into is not None:
                     target = os.path.join(claude_into, *name.split("/")[1:])
                     os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+                    for part in range(0, len(name.split("/")) - 1):          # makedirs' mode is for the last directory only
+                        os.chmod(os.path.join(claude_into, *name.split("/")[1:1 + part]), 0o700)
                 elif name not in (DB_MEMBER, KEY_MEMBER, GUIDE_MEMBER) and not name.startswith("claude/") \
                         and archives_into is not None:
                     target = os.path.join(archives_into, *name.split("/"))
@@ -836,16 +837,19 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
                           f"folder no service uses; stop it first ({e})") from e
     work: str | None = None
     key_target = os.path.join(into, KEY_FILE)
-    key_made = linked = claude_made = ok = False
+    key_made = linked = claude_made = claude_empty = ok = False
     try:
         work = tempfile.mkdtemp(prefix=".restore-", dir=into)
         archives = os.path.join(work, "archives")
         key_work = os.path.join(work, KEY_FILE)
         if claude_into is not None:
             claude_into = os.path.abspath(claude_into)
-            claude_made = not os.path.lexists(claude_into)
-            if not claude_made and (not os.path.isdir(claude_into) or os.listdir(claude_into)):
+            if not os.path.lexists(claude_into):
+                claude_made = True
+            elif not os.path.isdir(claude_into) or os.listdir(claude_into):
                 raise BackupError(f"{claude_into} is not an empty directory: a restore never writes into one that holds files")
+            else:
+                claude_empty = True
         manifest = _read(bundle, work, archives_into=archives, key_into=key_work, space_in=into, allow_claude=claude_into is not None,
                          claude_into=claude_into, password=password)
         if manifest["master_key"] is not None and os.path.lexists(key_target):
@@ -929,8 +933,13 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
-        if claude_made and not ok and claude_into is not None:
-            shutil.rmtree(claude_into, ignore_errors=True)        # the staged Claude part of a restore that did not finish
+        if not ok and claude_into is not None and (claude_made or claude_empty):   # the staged Claude part (the login) of a restore that did not finish
+            if claude_made:
+                shutil.rmtree(claude_into, ignore_errors=True)
+            elif os.path.isdir(claude_into):         # it was empty before: empty again
+                for n in os.listdir(claude_into):
+                    p = os.path.join(claude_into, n)
+                    shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
         _remove_made(made)
         for fd in locks:
             os.close(fd)

@@ -288,9 +288,11 @@ def read_password_file(path: str) -> bytes:
         os.close(fd)
     if len(data) > PASSWORD_MAX:
         raise CryptError(f"the password file {path} is larger than {PASSWORD_MAX} bytes: not a password")
-    if data.endswith(b"\n"):
-        data = data[:-1]
-    if not data or b"\n" in data or b"\0" in data:
+    for end in (b"\r\n", b"\n", b"\r"):          # one line ending, as an editor on any system writes it
+        if data.endswith(end):
+            data = data[:-len(end)]
+            break
+    if not data or b"\n" in data or b"\r" in data or b"\0" in data:
         raise CryptError(f"the password file {path} must hold one non-empty line")
     return data
 

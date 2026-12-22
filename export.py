@@ -916,6 +916,33 @@ def selection_summary(sel: Selection) -> dict[str, Any]:
             "foreign": {d: sorted(v) for d, v in sorted(sel.foreign.items())}}
 
 
+SUMMARY_LISTS = ("sessions", "project_dirs", "memory_dirs", "extras")
+
+
+def check_summary(s: Any) -> dict[str, Any]:
+    """A confirmed selection summary read from a file: the shape selection_summary writes (a 16-hex digest, the mode, the
+    credentials choice, the lists and the foreign map), checked BEFORE the fence so that nothing odd reaches the audit row
+    of a finished move. -> the summary; ExportError otherwise."""
+    if not isinstance(s, dict):
+        raise ExportError("the confirmed selection is not a selection summary (a JSON object)")
+    if not isinstance(s.get("digest"), str) or not re.fullmatch(r"[0-9a-f]{16}", s["digest"]):
+        raise ExportError("the confirmed selection's digest must be 16 hex digits")
+    if s.get("mode") not in MODES or not isinstance(s.get("credentials"), bool):
+        raise ExportError("the confirmed selection's mode must be separate|shared and credentials a boolean")
+    for k in SUMMARY_LISTS:
+        if not isinstance(s.get(k), list):
+            raise ExportError(f"the confirmed selection's {k} must be a list")
+    if not all(isinstance(x, dict) and isinstance(x.get("session_id"), str) and isinstance(x.get("kind"), str)
+               and isinstance(x.get("included"), bool) for x in s["sessions"]):
+        raise ExportError("the confirmed selection's sessions must be {session_id, kind, included, project_dir}")
+    if not all(isinstance(x, str) for k in SUMMARY_LISTS[1:] for x in s[k]):
+        raise ExportError("the confirmed selection's project_dirs, memory_dirs and extras must be lists of text")
+    f = s.get("foreign")
+    if not isinstance(f, dict) or not all(isinstance(v, list) and all(isinstance(i, str) for i in v) for v in f.values()):
+        raise ExportError("the confirmed selection's foreign must map project dirs to session ids")
+    return s
+
+
 def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> list[str]:
     """The move's superset rule (docs/phase5e_plan.md §3.2): the current selection may differ from the one the owner
     confirmed only by AFClaude sessions of a confirmed kind, in a confirmed project dir, started since. -> the problems

@@ -1038,19 +1038,19 @@ class WithArchive(Base):
 
     def test_a_move_bundle_with_the_archive_restores_paused_and_to_a_moment(self):
         t = self.history()
-        made = backup.create(self.out(), self.db, with_archive=True, kind="move")
+        made = backup.create(self.out(), self.db, with_archive=True, kind="move", password=testenv.MOVE_PW)
         self.assertEqual(made["manifest"]["kind"], "move")
         self.assertEqual(made["manifest"]["wal_archive"]["kept"], [])
         stamp = made["manifest"]["created_at"].replace("-", "").replace(":", "").replace(".", "")
         into = os.path.join(self.tmp, "into")
-        res = backup.restore(made["path"], into)
+        res = backup.restore(made["path"], into, password=testenv.MOVE_PW)
         self.assertEqual(self.titles(res["db"]), ["early-1", "early-2", "late-1"])
         self.assertTrue(res["paused"])
         self.assertEqual(res["archive"], os.path.join(into, "wal-archive.moved-" + stamp))
         self.assertEqual(res["kept"], [])
         self.assertEqual(sorted(n for n in os.listdir(into) if n.startswith("wal-archive")), ["wal-archive.moved-" + stamp])
         self.assertEqual(os.stat(res["archive"]).st_mode & 0o077, 0)                # private
-        res2 = backup.restore(made["path"], os.path.join(self.tmp, "into2"), at=t)
+        res2 = backup.restore(made["path"], os.path.join(self.tmp, "into2"), at=t, password=testenv.MOVE_PW)
         self.assertEqual(self.titles(res2["db"]), ["early-1", "early-2"])           # the moved history is undoable
         self.assertTrue(res2["paused"])
 
@@ -1059,7 +1059,7 @@ class WithArchive(Base):
         self.stop()
         self.add("after-the-last-sync")                       # in the database, not in the archive
         with self.assertRaisesRegex(backup.BackupError, "did not catch up"):
-            backup.create(self.out(), self.db, with_archive=True, kind="move")
+            backup.create(self.out(), self.db, with_archive=True, kind="move", password=testenv.MOVE_PW)
         self.assertEqual(os.listdir(self.out()) if os.path.isdir(self.out()) else [], [])
         backup.create(self.out(), self.db, with_archive=True)                          # a daily bundle takes it as it is
 
@@ -1072,16 +1072,16 @@ class WithArchive(Base):
             old = backup.create(self.out(), self.db, with_archive=True)
         self.assertEqual(old["manifest"]["wal_archive"]["kept"], [])
         self.assertFalse(any(n.startswith(kept) for n in old["manifest"]["files"]))
-        made = backup.create(self.out(), self.db, with_archive=True, kind="move")
+        made = backup.create(self.out(), self.db, with_archive=True, kind="move", password=testenv.MOVE_PW)
         wal = made["manifest"]["wal_archive"]
         self.assertEqual([k["name"] for k in wal["kept"]], [kept])
         members = [n for n in made["manifest"]["files"] if n.startswith(kept + "/")]
         self.assertEqual(len(members), wal["kept"][0]["files"])
         self.assertEqual(wal["files"], sum(1 for n in made["manifest"]["files"] if n.startswith("wal-archive/")))
-        self.assertEqual(backup.verify(made["path"])["wal_archive"], wal)
+        self.assertEqual(backup.verify(made["path"], testenv.MOVE_PW)["wal_archive"], wal)
         stamp = made["manifest"]["created_at"].replace("-", "").replace(":", "").replace(".", "")
         into = os.path.join(self.tmp, "into")
-        res = backup.restore(made["path"], into)
+        res = backup.restore(made["path"], into, password=testenv.MOVE_PW)
         self.assertEqual(res["kept"], [os.path.join(into, kept)])
         self.assertEqual(res["archive"], os.path.join(into, "wal-archive.moved-" + stamp))
         self.assertEqual(sorted(n for n in os.listdir(into) if n.startswith("wal-archive")),

@@ -11,15 +11,16 @@ One command makes the old install read-only for good and writes a move bundle in
 can land between the bundle and the fence and two installs never drive the same Claude account and repos. The bundle
 is the one `backup.create(kind="move")` writes (format 2: snapshot, master key, with "take" the WAL archive and the
 kept lineages inside the retention); restoring it on the new server is `backup.py restore` (backup.restore, brief 1).
-Without `--with-claude` the bundle holds AFClaude's own data only (DB, undo history, master key): the Claude
+Every move file is inside the password envelope (D-381: it holds the whole database and the master key): the password is
+typed twice at a terminal or read from `--password-file`, and a move without one is refused before anything changes. Without
+`--with-claude` the bundle holds AFClaude's own data only (DB, undo history, master key): the Claude
 credentials, transcripts and settings are not in it, and the result says so. With `--with-claude [--no-credentials]`
 (phase 5e E2, docs/phase5e_plan.md §3.2; D-381, D-397, D-392) the move file also carries the Claude part (export.py's
 selection): shared mode needs the owner's confirmation of the list BEFORE the fence (`--accept-selection DIGEST`, `--confirmed-selection
 FILE` with the superset rule of export.compare_selection, or the terminal prompt; refused otherwise, nothing changed), the
 part is read through the host kit right after the archive catch-up (step 6a: the drained, fenced install can no longer
 write, so the transcripts, hand-offs and the DB snapshot belong to one moment; a failure follows the rule of steps 4-7),
-and the file is written inside the password envelope (bundle_crypt.py, `<name>.tar.gz.enc`): the password is typed twice at
-a terminal or read from `--password-file` (never argv or env); without one the move is refused. The audit row of
+and the file is written inside the password envelope (bundle_crypt.py, `<name>.tar.gz.enc`; the password never in argv or env). The audit row of
 install.moved records the confirmed and the carried selection digest. `--destination DIR` (a move to a new data folder on
 this host) puts the folder in the fence's words.
 
@@ -99,7 +100,8 @@ FAIL_SUBJECT = "moving AFClaude to another server failed"
 PAUSE_REASON = "moving to another server (D-161)"
 FENCE_REASON = "moving to another server"
 NO_5D_NOTE = ("this bundle holds AFClaude's own data only (database, undo history, master key): the Claude "
-              "credentials, transcripts, settings and hooks are not in it until phase 5d's export")
+              "credentials, transcripts, settings and hooks are not in it unless the move is made with --with-claude; the "
+              "file is password-protected either way (D-381)")
 
 
 CLAUDE_NOTE = ("the move file carries the Claude part (login unless --no-credentials, transcripts, settings, hooks) inside "
@@ -154,10 +156,11 @@ def _look_at_claude(opts: ClaudeOpts, db: str, dry_run: bool) -> dict[str, Any]:
         out["how"], out["rule"], out["confirmed"] = "the confirmed digest", "digest", opts.accept
     elif opts.confirmed is not None:
         try:
+            export.check_summary(opts.confirmed)          # the shape and the digest, before the fence: they reach the audit row
             problems = export.compare_selection(opts.confirmed, summary)
         except export.ExportError as e:
             raise MoveError(str(e)) from e
-        out["problems"], out["confirmed"] = problems, opts.confirmed.get("digest")
+        out["problems"], out["confirmed"] = problems, opts.confirmed["digest"]
         if problems:
             raise MoveError("the Claude selection differs from the confirmed one by more than new sessions of the confirmed kinds "
                             f"in the confirmed project dirs: {'; '.join(problems[:4])}"
@@ -333,15 +336,15 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
     if check is not None:
         backup._master_key_text(directory, check)     # unreadable key / no `cryptography`: before the fence
     looked: Optional[dict[str, Any]] = None
+    if password is None and not dry_run:
+        raise MoveError("a move file is protected with a password (D-381): none was given. Type it at a terminal (twice), or "
+                        "pass --password-file FILE")
     if password is not None:
         try:
             bundle_crypt.check_password_text(password)         # before the fence, not at the bundle step
         except bundle_crypt.CryptError as e:
             raise MoveError(str(e)) from e
     if claude is not None:
-        if password is None and not dry_run:
-            raise MoveError("a move file with the Claude part is protected with a password (D-381): none was given. Type it at "
-                            "a terminal (twice), or pass --password-file FILE")
         looked = _look_at_claude(claude, db, dry_run)
     size = os.path.getsize(db) + (os.path.getsize(db + "-wal") if os.path.exists(db + "-wal") else 0)
     extra = 2 * archive["bytes"] if take else 0
@@ -391,6 +394,21 @@ def plan(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
                        "write and verify the move bundle" + (" (inside the password envelope)" if claude is not None else ""),
                        "record install.moved, keep the fence for good"],
                 note=NO_5D_NOTE if claude is None else CLAUDE_NOTE)
+
+
+def _sweep_leftovers(out_dir: str) -> list[str]:
+    """Under the fence and the locks: remove the plain staging directories (`.backup-*`: the Claude part, the database copy) a
+    killed move left in `out_dir` (D-235: the login must not stay on disk). Never the daily backup directory, which has its own
+    sweep under its own lock. -> the names removed (the result lists them)."""
+    if not os.path.isdir(out_dir) or os.path.realpath(out_dir) == os.path.realpath(backup.backup_dir()):
+        return []
+    gone = []
+    for n in sorted(os.listdir(out_dir)):
+        p = os.path.join(out_dir, n)
+        if n.startswith(backup.WORK_PREFIX) and os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p)
+            gone.append(n)
+    return gone
 
 
 def _bundle_since(out_dir: str, install_id: str, since: float) -> Optional[str]:
@@ -452,8 +470,8 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
     """Move the install of `db` (default store.DB_PATH): the module doc's sequence. -> {bundle, size, sha256, manifest,
     undo_history, sessions, fence, next_steps, note}. Refusals (step 0) change nothing and raise MoveError.
     `claude` (5e E2): the move file also carries the Claude part, read through the host kit after the fence (step 6a), and
-    needs `password` (bytes, D-381): the file is then `<bundle>.tar.gz.enc`. Without `claude`, `password` still protects
-    the file. `destination`: the new data folder when it is on this host, named in the fence's words."""
+    and every move needs `password` (bytes, D-381): the file is `<bundle>.tar.gz.enc`; none is a refusal (step 0).
+    `destination`: the new data folder when it is on this host, named in the fence's words."""
     db = os.path.abspath(db or store.DB_PATH)
     out_dir = os.path.abspath(out_dir)
     directory = rollback.data_dir(db)
@@ -495,6 +513,7 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
             conn.rollback()
         finally:
             conn.close()
+        swept = _sweep_leftovers(out_dir)
         caught: Optional[dict[str, Any]] = None
         if take:
             caught = wal_archive.catch_up(db, directory, catch_up_timeout)
@@ -510,8 +529,10 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
             conn = store.connect(db)
             try:
                 part = export.build_part(claude.kit or export.BridgeKit(), conn, work, claude.credentials, out_dir, True,
-                                         accept=look["digest"] if look["rule"] in ("digest", "prompt") else None,
-                                         confirmed=claude.confirmed if look["rule"] == "superset" else None,
+                                         # the confirmed list (or, for a digest or the prompt, the list of step 0) with the
+                                         # superset rule: a new file in a carried session is no reason to fail after the fence
+                                         confirmed=(claude.confirmed if look["rule"] == "superset" else
+                                                    look["summary"] if look["rule"] in ("digest", "prompt") else None),
                                          echo=lambda t: None)
                 made = backup.create(out_dir, db, with_archive=take, kind="move", claude=part, password=password)
             finally:
@@ -537,7 +558,7 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
         store.fence_handoff(db)
         return {"bundle": made["path"], "size": made["size"], "sha256": made["sha256"], "manifest": made["manifest"],
                 "undo_history": undo_history, "sessions_confirmed": sessions if sessions_saved else [],
-                "session_check": "skipped" if no_session_check else "checked", "catch_up": caught,
+                "session_check": "skipped" if no_session_check else "checked", "catch_up": caught, "swept": swept,
                 "fence": store.fence_file(db), "expected_bytes": facts["expected_bytes"],
                 "encrypted": made["encrypted"], "selection": None if part is None else {
                     "mode": look["mode"], "confirmed": look["confirmed"], "current": part.selection_digest, "rule": look["rule"]},
@@ -673,7 +694,7 @@ def main(argv: list[str]) -> int:
                 opts = ClaudeOpts(not a.no_credentials, accept=a.accept_selection, confirmed=confirmed, confirm=ask_selection)
             elif a.no_credentials or a.accept_selection or a.confirmed_selection:
                 raise MoveError("--no-credentials, --accept-selection and --confirmed-selection belong to --with-claude")
-            if not a.dry_run and (a.with_claude or a.password_file is not None):
+            if not a.dry_run:
                 password = bundle_crypt.password_for(a.password_file, True, "the move file")
             if a.dry_run:
                 out = plan(a.out, a.db, choice, a.force, claude=opts)

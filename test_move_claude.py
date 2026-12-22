@@ -139,6 +139,27 @@ class Roundtrip(ClaudeMove):
                 backup.restore(res["bundle"], into, password=PWB, claude_into=cl)
         self.assertFalse(os.path.exists(cl))
 
+    def test_a_failed_restore_empties_an_existing_empty_staging_dir_and_the_dirs_are_private(self) -> None:
+        res = self.mv()
+        into, cl = os.path.join(self.tmp, "new-data"), os.path.join(self.tmp, "staged")
+        os.makedirs(cl)
+        with mock.patch.object(rollback, "settle_runner", side_effect=backup.BackupError("boom")):
+            with self.assertRaises(backup.BackupError):
+                backup.restore(res["bundle"], into, password=PWB, claude_into=cl)
+        self.assertEqual(os.listdir(cl), [])                    # empty again, and still there
+        ok = os.path.join(self.tmp, "n3")
+        backup.restore(res["bundle"], ok, password=PWB, claude_into=cl)
+        for d, _dirs, _files in os.walk(cl):
+            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode) & 0o077, 0, d)
+
+    def test_a_non_empty_staging_dir_is_refused_and_left_alone(self) -> None:
+        res = self.mv()
+        cl = os.path.join(self.tmp, "full2")
+        te.put(os.path.join(cl, "mine"), "keep")
+        with self.assertRaisesRegex(backup.BackupError, "not an empty directory"):
+            backup.restore(res["bundle"], os.path.join(self.tmp, "nd"), password=PWB, claude_into=cl)
+        self.assertEqual(os.listdir(cl), ["mine"])
+
     def test_the_cli_paths_take_the_password_from_a_file_and_never_from_the_command_line(self) -> None:
         res = self.mv()
         for argv in (["verify", res["bundle"], "--password-file", self.pwfile],):
@@ -197,20 +218,63 @@ class PasswordRefusals(ClaudeMove):
         with self.assertRaisesRegex(backup.BackupError, "is password-protected: give its password"):
             backup.verify(path)
 
-    def test_a_move_without_the_claude_part_stays_a_plain_format_2_bundle(self) -> None:
-        res = move.move(self.out, self.db, "leave", alive=lambda n: False, wait=2, actor="cli")
-        self.assertTrue(res["bundle"].endswith(".tar.gz"))
-        self.assertFalse(res["encrypted"])
-        self.assertEqual(res["manifest"]["format_version"], 2)
-        self.assertNotIn("claude", res["manifest"])
-        self.assertEqual(backup.verify(res["bundle"])["kind"], "move")
-        self.assertIn("holds AFClaude's own data only", res["note"])
-
-    def test_the_password_alone_protects_a_plain_move_too_when_asked(self) -> None:
+    def test_a_move_without_the_claude_part_is_format_2_but_still_password_protected(self) -> None:
         res = move.move(self.out, self.db, "leave", alive=lambda n: False, wait=2, actor="cli", password=PWB)
         self.assertTrue(res["bundle"].endswith(".tar.gz.enc"))
+        self.assertTrue(res["encrypted"])
         self.assertEqual(res["manifest"]["format_version"], 2)
-        backup.verify(res["bundle"], PWB)
+        self.assertNotIn("claude", res["manifest"])
+        self.assertEqual(backup.verify(res["bundle"], PWB)["kind"], "move")
+        self.assertIn("holds AFClaude's own data only", res["note"])
+
+    def test_no_move_of_any_kind_without_a_password_and_nothing_changes(self) -> None:
+        with self.assertRaisesRegex(move.MoveError, "protected with a password"):
+            move.move(self.out, self.db, "leave", alive=lambda n: False, wait=2, actor="cli")
+        self.unchanged()
+        self.assertFalse(self.paused())
+        with self.assertRaisesRegex(backup.BackupError, "move file is protected with a password"):      # the backstop
+            backup.create(os.path.join(self.tmp, "o3"), self.db, kind="move")
+        err = io.StringIO()
+        argv = ["create", "--move", "--out", self.out, "--db", self.db, "--undo-history", "leave"]
+        with mock.patch("sys.stderr", new=err), mock.patch("sys.stdin", new=mock.Mock(isatty=lambda: False)):
+            self.assertEqual(move.main(argv), 1)
+        self.assertIn("--password-file", err.getvalue())
+        self.unchanged()
+        plan = move.plan(self.out, self.db, "leave")                          # a dry run needs none
+        self.assertTrue(plan["dry_run"])
+
+    def test_a_confirmed_selection_file_with_a_bad_digest_or_shape_is_refused_before_the_fence(self) -> None:
+        good = SupersetRule.summary(self)           # type: ignore[arg-type]
+        for name, bad in (("number", {**good, "digest": 12345}), ("short", {**good, "digest": "abc"}),
+                          ("list", {**good, "digest": ["0" * 16]}), ("no sessions", {k: v for k, v in good.items() if k != "sessions"}),
+                          ("mode", {**good, "mode": 7}), ("foreign", {**good, "foreign": []})):
+            with self.assertRaises(move.MoveError, msg=name):
+                self.mv(claude=self.opts(confirmed=bad, accept=None))
+            self.unchanged()
+
+    def test_a_new_file_in_a_carried_session_after_the_look_does_not_fail_the_move(self) -> None:
+        extra = os.path.join(self.cdir, "projects", export.encode_cwd(self.proj), te.SID_A, "subagents", "agent-late.jsonl")
+        real = self.stub.listing
+        calls = {"n": 0}
+
+        def listing(scope: Any, prefixes: Any = ()) -> Any:
+            if scope.kind == "config":
+                calls["n"] += 1
+                if calls["n"] == 2:                    # the read after the fence: a subagent file of a carried session appeared
+                    te.put(extra, "late")
+            return real(scope, prefixes)
+        self.stub.listing = listing      # type: ignore[method-assign]
+        res = self.mv()
+        self.assertEqual(res["selection"]["rule"], "digest")
+        self.assertIn(f"claude/config/projects/{export.encode_cwd(self.proj)}/{te.SID_A}/subagents/agent-late.jsonl", res["manifest"]["files"])
+
+    def test_a_killed_moves_plain_staging_directories_are_swept_at_the_next_move(self) -> None:
+        for n in (".backup-claude-abc123", ".backup-zzz"):
+            te.put(os.path.join(self.out, n, "config", ".credentials.json"), "LOGIN")
+        te.put(os.path.join(self.out, "keep-me.txt"), "x")
+        res = self.mv()
+        self.assertEqual(res["swept"], [".backup-claude-abc123", ".backup-zzz"])
+        self.assertEqual(sorted(os.listdir(self.out)), sorted(["keep-me.txt", os.path.basename(res["bundle"])]))
 
 
 class NeverLeaks(ClaudeMove):
@@ -315,7 +379,7 @@ class AfterTheFence(ClaudeMove):
                                                                   tmux="x", config_dir="default", cwd=self.proj))
             return real(scope, prefixes)
         self.stub.listing = listing      # type: ignore[method-assign]
-        with self.assertRaisesRegex(export.ExportError, "changed since it was confirmed"):
+        with self.assertRaisesRegex(export.ExportError, "not AFClaude's appeared"):
             self.mv()
         self.assertIsNone(store.fence_read(self.db))           # ended: no bundle existed
         self.assertIsNone(self.meta("moved_at"))

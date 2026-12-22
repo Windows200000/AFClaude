@@ -159,6 +159,10 @@ class PasswordSources(unittest.TestCase):
     def test_a_private_file_is_read_without_its_newline(self) -> None:
         self.assertEqual(bc.read_password_file(self.file(b"a long enough pass\n")), b"a long enough pass")
         self.assertEqual(bc.read_password_file(self.file(b"no newline here", name="p2")), b"no newline here")
+        self.assertEqual(bc.read_password_file(self.file(b"a windows line\r\n", name="p3")), b"a windows line")
+        self.assertEqual(bc.read_password_file(self.file(b"an old mac line\r", name="p4")), b"an old mac line")
+        with self.assertRaisesRegex(bc.CryptError, "one non-empty line"):
+            bc.read_password_file(self.file(b"two\rlines\n", name="p5"))
 
     def test_a_file_others_can_read_a_link_a_directory_and_a_bad_one_are_refused(self) -> None:
         for mode in (0o640, 0o604, 0o644):
