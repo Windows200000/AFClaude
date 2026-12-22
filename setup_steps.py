@@ -253,7 +253,7 @@ def step_provision(env: Env) -> dict[str, Any]:
     roots = [r for r in conf["roots"] if isinstance(r, str)]
     idx = roots.index(root)
     try:
-        env.kit.listing(export.Scope("root", str(idx)))
+        env.kit.listing(export.Scope("root", str(idx)), export.SHARED_ROOT_PREFIXES)      # the kit denies a root listing without prefixes
     except export.ExportError as e:
         raise StepError(f"the working folder {root} is not usable on the host ({e}): create it (mkdir) as the user the host "
                         "kit runs as, then run `afclaude setup` again") from e

@@ -71,6 +71,8 @@ class StubKit:
         return self.root if scope.kind == "root" else self.config
 
     def listing(self, scope: export.Scope, prefixes: Any = ()) -> export.Listing:
+        if scope.kind == "root" and not prefixes:                    # as the real kit (host_exec.export_list)
+            raise export.ExportError("claude-export list root failed on the host, rc 126: a root listing needs prefixes")
         base = self._base(scope)
         if scope.kind == "json":
             p = os.path.join(base, ".claude.json")
