@@ -218,7 +218,12 @@ class FirePath(unittest.TestCase):
         self.assertEqual(stall["fields"]["remaining"], "5")
         msg = ka.session_message("fillup", reason=reason, progress="P.md", **stall["fields"])
         self.assertIn("remaining ~5%", msg)
-        self.assertIn("≥95%", msg)       # the manager prompt's stop comes from session_stop_pct
+        # the stop comes from session_stop_pct, in the rules the message names (--rules-for) and the hook's text
+        self.assertIn("--rules-for", msg)
+        self.assertNotIn("≥95%", msg)
+        self.assertIn("≥95%", ka.project_rules())
+        self.assertIn("≥95%", ka.standing_rules("afclaude"))
+        self.assertNotIn("≥95%", ka.session_message("fillup", reason=reason, progress="P.md", hooked=True, **stall["fields"]))
 
     def test_test_entry(self):
         t = {"session": "s" * 36, "key": fillup.test_key(RESET), "start": (RESET - timedelta(minutes=3)).isoformat(),
@@ -418,7 +423,9 @@ class StopSetting(unittest.TestCase):
     def test_manager_prompt_reads_setting(self):
         testenv.set_setting("session_stop_pct", 90)
         try:
-            self.assertIn("≥90%", ka.session_message("continue", reason="r", progress="p"))
+            self.assertIn("≥90%", ka.project_rules())               # what the message's --rules-for command prints
+            self.assertIn("≥90%", ka.standing_rules("afclaude"))    # and the hook's text for a session in the repo root
+            self.assertNotIn("≥90%", ka.session_message("continue", reason="r", progress="p"))
         finally:
             testenv.set_setting("session_stop_pct", None)
 
