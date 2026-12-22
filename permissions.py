@@ -241,7 +241,11 @@ def _r_handoff(conn: sqlite3.Connection, p: Params) -> Scope:
 
 
 def _r_inbox_post(conn: sqlite3.Connection, p: Params) -> Scope:
-    """Where a message goes: its project, else its session's project, else the first task-manager's (D-064)."""
+    """Where a message goes: its project, else its session's project, else the first task-manager's (D-064). A reply
+    to a notice (D-409) is held to the notice's own scope: who may dismiss it may reply (an install-wide one is
+    global: the owner)."""
+    if p.get("notice") is not None:
+        return _r_notice(conn, {"notice_id": p["notice"]})
     if p.get("project") is not None:
         return (_project_ref(conn, p["project"]),)
     if p.get("session_id") is not None:
@@ -273,7 +277,7 @@ def _r_notice(conn: sqlite3.Connection, p: Params) -> Scope:
 
 def _r_request(conn: sqlite3.Connection, p: Params) -> Scope:
     """work_on_now targets a project; continue_now (a stalled session, D-299) and review_now are global."""
-    if p.get("kind") == "work_on_now" and p.get("target") is not None:
+    if p.get("kind") == "work_on_now" and p.get("target") is not None:   # (a sprint spends the account's week: global)
         return (_project_ref(conn, p["target"]),)
     return SCOPE_GLOBAL
 
@@ -492,6 +496,7 @@ def _proj(scope: str = "project_strict", human: roles.Role = "editor", **kw: Any
 OWNER = Perm()                                                       # global, owner only: nobody else
 DEPLOY = Perm(task_manager="self_project", runner=True, note="a deploy step (D-106)")
 INTERNAL = Perm(human=None, runner=True, note="a runner's own step")
+OWNER_RUNNER = Perm(runner=True, note="the owner and a runner: no task-manager, no agent")
 
 MATRIX: dict[str, Perm] = {
     # --- tasks (project of the task; a task with no project is global)
@@ -542,12 +547,21 @@ MATRIX: dict[str, Perm] = {
     "install.setup_step": OWNER,        # 5d X3: one step of the setup done (the CLI and the wizard)
     "install.working_root": OWNER,      # 5d X3: the working root the setup chose (origin setup | restore)
     "install.path_map": OWNER,          # 5d X5: the restore into a new working root maps the database's paths
+    "install.setup_setting": OWNER,     # 5d X3b: the Claude plan / time zone of the setup's answers file
     "install.restored": DEPLOY,
+    "install.validation": OWNER_RUNNER,   # 5d X6: the post-restore validation's result: the owner's CLI (the cut-over driver), the runner records part c
     "install.moved": DEPLOY,
     "install.unfenced": OWNER,         # D-383: ends a move fence (two installs could drive one Claude login): a human owner only
+    "models.forget": Perm(task_manager="self_project",
+                          note="D-408: back from an adopted Claude model that fails; the owner and AFClaude's own "
+                               "task-manager, never a runner"),
     "writers.set": Perm(task_manager="self_project",
                         note="K5 part 2b (D-344): the owner and AFClaude's own task-manager set who writes the "
                              "database; no runner sets it, an agent is refused"),
+    "start_insert.set": Perm(task_manager="self_project",
+                             note="5e: a one-time system line for a session's next start (the cut-over's new paths): "
+                                  "the owner and AFClaude's own task-manager, like writers.set; no editor, agent or runner"),
+    "start_insert.consume": INTERNAL,   # the keep-alive, once the start carrying it went out
     "masterkey.check": INTERNAL,
     "backup.record": INTERNAL,            # 5c B3: the grants are the actions' own (actions.backup_grant, D-287)
     "backup.prune": INTERNAL,
@@ -561,6 +575,9 @@ MATRIX: dict[str, Perm] = {
     "prompt_var.migrate": DEPLOY,
     # --- run requests: work_on_now is a forced run (manager), the rest is global (continue_now, review_now)
     "request.add": Perm(scope="request", human="manager", force=True),
+    "sprint.start": INTERNAL,             # sprint mode S1: the runner's request job writes the row (owner's request)
+    "sprint.update": INTERNAL,
+    "sprint.end": INTERNAL,
     "request.start": INTERNAL,
     "request.finish": INTERNAL,
     "request.wake": INTERNAL,             # A5: the inbox job wakes a task-manager for a proposal (D-194)

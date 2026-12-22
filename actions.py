@@ -57,10 +57,10 @@ import json
 import logging
 import os
 import re
-import socket
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
@@ -1121,14 +1121,16 @@ def project_delete(conn: sqlite3.Connection, ctx: Ctx, project: Any, reason: Any
 def project_manager_launch(conn: sqlite3.Connection, ctx: Ctx, project: Any, model: Any = None, effort: Any = None,
                            version: Any = None) -> Result:
     """The model / effort the project's task-manager session starts or resumes with (D-260,
-    manager_launch.py). model / effort: a known value sets it, "default" (or "") clears it to the
-    code default, None leaves it. Owner-only like every setting. It applies at the session's next
+    manager_launch.py). model / effort: a known value sets it (the model names the class: the newest version of
+    it runs, D-408), "default" (or "") clears it to the code default, None leaves it. Owner-only like every setting. It applies at the session's next
     start or resume; a running session keeps its model until then. -> the project row + "launch"."""
     before = _project(conn, project)
     _check_version(before, version, f"project {before['name']!r}")
     fields: dict[str, str | None] = {}
-    for key, raw, check in (("manager_model", model, manager_launch.check_model),
-                            ("manager_effort", effort, manager_launch.check_effort)):
+
+    def check_model(v: Any) -> str:
+        return manager_launch.check_model(conn, v)
+    for key, raw, check in (("manager_model", model, check_model), ("manager_effort", effort, manager_launch.check_effort)):
         if raw is None:
             continue
         reset = isinstance(raw, str) and raw.strip().lower() in manager_launch.RESET
@@ -1136,7 +1138,7 @@ def project_manager_launch(conn: sqlite3.Connection, ctx: Ctx, project: Any, mod
     if not fields:
         raise ValueError("project.manager_launch needs model and/or effort")
     after = store.set_project_launch(conn, before["id"], **fields)
-    return Result(dict(after, launch=manager_launch.view(after)), after["id"],
+    return Result(dict(after, launch=manager_launch.view(conn, after)), after["id"],
                   {k: before[k] for k in fields}, {k: after[k] for k in fields})
 
 
@@ -1369,8 +1371,9 @@ ROLES_ENFORCE = ("shadow", "on")
 def _roles_enforce(v: Any, conn: sqlite3.Connection | None = None) -> str:
     """roles_enforce: shadow | on; `on` only once this host's own machine user holds an owner grant (D-330:
     until then the owner's sessions act as `cli`, so enforcing would lock them out or rest on advisory identity)."""
+    import identity                      # identity imports this module
     mode = _choice(ROLES_ENFORCE)(v, conn)
-    if mode == "on" and (conn is None or not store.host_owner_machine(conn, socket.gethostname())):
+    if mode == "on" and (conn is None or not store.host_owner_machine(conn, identity.host_name())):
         raise ValueError("roles_enforce can't be `on` yet: register this host's machine user and grant it the "
                          "owner role first (D-330, phase 5a A7)")
     return mode
@@ -1483,6 +1486,7 @@ def _origin(v: Any, conn: sqlite3.Connection | None = None) -> str | None:
 
 
 USAGE_MODELS = ("pacing", "linear")
+SPRINT_END_MODES = ("week-full", "extra-reset")      # the owner-facing spelling; the sprints table has week_full | extra_reset
 # D-229's plan names: interpretation, since Anthropic's own naming (and the owner's exact seat type,
 # standard vs premium) is not settled by the decision; 5d's X3 is free to widen this list.
 # CLAUDE_PLAN_UNSET is not a plan: it is claude_plan's code default (D-146/D-169), so the wizard has
@@ -1547,6 +1551,21 @@ SETTINGS: dict[str, Setting] = {
                             "budget"),
     "fillup_factor": _num(1.10, 1.0, 3.0, "Fill-up start = session reset - (100 - session %) / measured fill "
                           "rate x this factor (D-212)", "budget"),
+    # --- sprint mode (docs/sprint_plan.md §5; D-403, D-404, D-405): the week target is last_stretch_target_pct
+    "sprint_end_mode": Setting(SPRINT_END_MODES[0], _choice(SPRINT_END_MODES),
+                               'Sprint (D-403/D-404): how a sprint ends when none is chosen at its start: '
+                               '"week-full" (until the week is full) or "extra-reset" (full, then an extra '
+                               'weekly reset used and filled again)',
+                               section="budget", kind="enum", choices=SPRINT_END_MODES),
+    "sprint_session_stop_pct": _num(93, 85, 97, "Sprint (D-402/D-405): the session % at which the task-manager "
+                                    "starts no new worker load until the window resets", "budget"),
+    "sprint_final_hour_pct": _num(99, 95, 100, "Sprint (D-399): the session % that applies in the last hour before "
+                                  "the session reset (the window may fill to ~100% only then)", "budget"),
+    "sprint_keepwarm_min": _num(45, 20, 50, "Sprint (D-309): minutes of main-thread silence after which the "
+                                "runner sends a keep-warm ping to the task-manager", "budget"),
+    "sprint_resume_wait_min": _num(10, 2, 30, "Sprint (D-234): minutes the runner retries a resume whose "
+                                   "session reset passed while the usage still reads 100%, then an error",
+                                   "budget"),
     "run_start_factor": _num(1.5, 0.0, 5.0, "Run timing (D-274): a night run starts at its session window's "
                              "end - the session % it can use / measured fill rate x this factor, so it ends at "
                              "the window's end (0 = at the session-window start, as before)", "budget"),
@@ -1960,11 +1979,32 @@ def setting_import(conn: sqlite3.Connection, ctx: Ctx, source: Any, values: Any,
 
 
 @action("automation.set", "setting", owner_only=True)
-def automation_set(conn: sqlite3.Connection, ctx: Ctx, paused: Any, reason: Any = None) -> Result:
+def automation_set(conn: sqlite3.Connection, ctx: Ctx, paused: Any, reason: Any = None, force: Any = False) -> Result:
     """Pause / resume every runner (idempotent). Running sessions keep running. A pause records
     `reason` (why: a runner's failure, D-234/D-235; None keeps the current one); a resume clears
-    it. One audit row with both values. -> the automation_paused view + "reason"."""
+    it. One audit row with both values. A restored install (meta.restore_record) is not resumed before its post-restore
+    validation passed parts a and b (validation_pending; phase 5d X6, docs/phase5d_plan.md §3.6): refused with the pending
+    items named, unless a person (host owner, user or machine user: the actor's principal, not the autonomy flag) passes `force`,
+    which also lifts a damaged restore or validation record (named in the audit row).
+    -> the automation_paused view + "reason"."""
     p = _bool(paused)
+    override: str | None = None            # what a person's `force` lifted: the audit row says so
+    if not p and store.get_meta(conn, RESTORE_RECORD_META) is not None and _bool(get_setting(conn, "automation_paused")):
+        # `force` counts for a person (the host owner, a user, a machine user), never for an agent: the actor's principal decides
+        forced = _bool(force) and not ctx.autonomous and roles.parse_actor(ctx.actor).kind in ("host", "user", "machine")
+        try:
+            pending = validation_pending(conn)
+        except ValueError as e:            # a damaged record: the plain resume stops on it (D-235), the owner's override is let through
+            if not forced:
+                raise ValueError(f"automation stays paused: {e}. The owner can lift it anyway with "
+                                 "`tasks.py automation resume --force-unvalidated`") from e
+            pending = f"the restore or validation record is damaged ({e})"
+        if pending is not None:
+            if not forced:
+                raise ValueError(f"automation stays paused: {pending}. The owner can lift it anyway with "
+                                 "`tasks.py automation resume --force-unvalidated`")
+            override = pending
+            logging.getLogger(__name__).warning("automation resumed with --force-unvalidated: %s", pending)
     r = (_reason(reason) if reason is not None else None) if p else ""
     keys = ("automation_paused", "automation_paused_reason")
     rows = {k: store.get_setting_row(conn, k) for k in keys}
@@ -1975,8 +2015,10 @@ def automation_set(conn: sqlite3.Connection, ctx: Ctx, paused: Any, reason: Any 
         if new[k] != old[k]:
             store.put_setting(conn, k, new[k], ctx.actor)
     view = dict(_setting_view(conn, "automation_paused"), reason=get_setting(conn, "automation_paused_reason"))
-    return Result(view, "automation_paused", {"value": old["automation_paused"], "reason": old["automation_paused_reason"]},
-                  {"value": new["automation_paused"], "reason": new["automation_paused_reason"]})
+    after: dict[str, Any] = {"value": new["automation_paused"], "reason": new["automation_paused_reason"]}
+    if override is not None:
+        after["forced_unvalidated"] = override[:300]
+    return Result(view, "automation_paused", {"value": old["automation_paused"], "reason": old["automation_paused_reason"]}, after)
 
 
 @action("automation.set_project", "project", owner_only=True)
@@ -2188,9 +2230,26 @@ def install_working_root(conn: sqlite3.Connection, ctx: Ctx, root: Any, origin: 
     return Result(after, root, before, after, changed=before != after)
 
 
+SETUP_SETTINGS = ("claude_plan", "window_tz", "claude_config_mode")      # what `afclaude setup --answers` may set (phase 5d X3b)
+
+
+@action("install.setup_setting", "install", owner_only=True)
+def install_setup_setting(conn: sqlite3.Connection, ctx: Ctx, key: Any, value: Any) -> Result:
+    """A setting the setup's answers file names (the Claude plan, the time zone, the config mode's own row; `afclaude setup --answers`, phase 5d X3b), written
+    under an `install.*` audit action because the cut-over driver counts every other action after a restore as work a rollback would
+    lose. The same checks and the same row as setting.set; only these keys. -> the setting."""
+    if key not in SETUP_SETTINGS:
+        raise ValueError(f"key must be one of {', '.join(SETUP_SETTINGS)}")
+    if value is None:
+        raise ValueError("value must not be null")
+    return _write_setting(conn, ctx, str(key), value, None)
+
+
 PATH_MAP_AFCLAUDE_KINDS = ("task-manager", "review", "request", "own")     # driven_sessions kinds that are AFClaude's own (export.AFCLAUDE_KINDS)
 PATH_MAP_LIST_MAX = 200
 RESTORE_RECORD_META = "restore_record"
+RESTORE_FILES_META = "restore_files"
+VALIDATION_META = "restore_validation"
 
 
 def restore_record(conn: sqlite3.Connection) -> dict[str, Any] | None:
@@ -2210,7 +2269,7 @@ def restore_record(conn: sqlite3.Connection) -> dict[str, Any] | None:
 
 @action("install.path_map", "install", owner_only=True)
 def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any, new_root: Any, new_config_dir: Any,
-                     claude: Any = None, same_host: Any = True) -> Result:
+                     claude: Any = None, same_host: Any = True, files: Any = None) -> Result:
     """The DB side of a restore into a new working root (phase 5d X5, docs/phase5d_plan.md §3.5; D-187, D-165): `map`
     (pathmap.PathMap.to_json) is applied to projects.path, driven_sessions.cwd, the prompt variables' values and the settings'
     values; the config dir of AFClaude's own session kinds becomes `new_config_dir` (a `stall` row, the owner's, keeps its own);
@@ -2220,7 +2279,8 @@ def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any
     the carried differences). The new root must pass the working root's own checks and, when the bundle's old install is on this
     host (`same_host`, D-400: the caller checked host.json), may not be, hold or lie inside `old_root`. Rows of `sessions`
     (the transcript index), `scheduled_jobs.cmd` and `standing_rules.match` that name an old path are listed in `kept` (derived or
-    the owner's own); `scheduled_jobs.cwd` is mapped.
+    the owner's own); `scheduled_jobs.cwd` is mapped. `files` ({kit member name: sha256}: every file the restore wrote under
+    the new config dir and root) is kept in meta.restore_files for the post-restore validation (X6, the kit's `claude-verify`).
     -> {mapped, unmapped, kept, working_root}."""
     for k, v in (("old_root", old_root), ("new_root", new_root), ("new_config_dir", new_config_dir)):
         if not isinstance(v, str) or not v.startswith("/"):
@@ -2236,6 +2296,9 @@ def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any
     _working_root(new_root)
     if claude is not None and not isinstance(claude, dict):
         raise ValueError("claude must be an object")
+    if files is not None and (not isinstance(files, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and _SHA256.match(v) for k, v in files.items())):
+        raise ValueError("files must be an object of member name -> sha256")
     before = {k: get_setting(conn, k) for k in ("working_root", "working_root_origin", "claude_config_mode")}
     unmapped: list[str] = []
     kept: list[str] = []
@@ -2297,8 +2360,94 @@ def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any
               "kept": kept[:PATH_MAP_LIST_MAX], "kept_count": len(kept), "claude": claude or {},
               "recorded_at": store.now_iso()}
     store.set_meta(conn, RESTORE_RECORD_META, json.dumps(record, sort_keys=True))
+    store.set_meta(conn, RESTORE_FILES_META, json.dumps(files or {}, sort_keys=True))
     return Result({"mapped": mapped, "unmapped": unmapped, "kept": kept, "working_root": new_root}, "path_map",
                   before, dict(after, mapped=mapped, unmapped=len(unmapped), kept=len(kept)))
+
+
+def restore_files(conn: sqlite3.Connection) -> dict[str, str]:
+    """meta.restore_files (phase 5d X6): {kit member name: sha256} of every file the path-map restore wrote under the new config
+    dir and root; empty for an install that was not restored with a Claude part. A damaged value is a ValueError (D-235)."""
+    raw = store.get_meta(conn, RESTORE_FILES_META)
+    if raw is None:
+        return {}
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in doc.items()):
+        raise ValueError(f"meta.{RESTORE_FILES_META} is not the file list install.path_map writes")
+    return dict(doc)
+
+
+VALIDATION_PARTS = ("a", "b", "c")
+VALIDATION_MUST = ("a", "b")                    # the parts that must have passed before the pause is lifted (c is the first continue's)
+VALIDATION_ITEM_KEYS = ("item", "name", "ok", "detail")
+
+
+def restore_validation(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """meta.restore_validation (phase 5d X6): the post-restore validation's result, {"version", "restore_recorded_at" (the restore
+    record it belongs to), "parts": {a|b|c: {"ok", "at", "items": [{item, name, ok, detail}]}}}; None before the first part ran.
+    A value that is not that is a ValueError (D-235)."""
+    raw = store.get_meta(conn, VALIDATION_META)
+    if raw is None:
+        return None
+    try:
+        rec = json.loads(raw)
+    except ValueError:
+        rec = None
+    if not isinstance(rec, dict) or not isinstance(rec.get("parts"), dict) or set(rec["parts"]) - set(VALIDATION_PARTS):
+        raise ValueError(f"meta.{VALIDATION_META} is not the record install.validation writes")
+    return rec
+
+
+def validation_pending(conn: sqlite3.Connection) -> str | None:
+    """Why the pause of a restored install may not be lifted yet (docs/phase5d_plan.md §3.6: it stays until validation passed and the
+    owner resumed), or None: the install has no restore record (not restored with a Claude part: nothing to validate), or the
+    validation of THIS restore passed its parts a and b."""
+    rec = restore_record(conn)
+    if rec is None:
+        return None
+    val = restore_validation(conn)
+    if val is None or val.get("restore_recorded_at") != rec.get("recorded_at"):
+        return "the post-restore validation has not run for this restore (`afclaude validate --part a`, then `--part b`)"
+    bad = [p for p in VALIDATION_MUST if not (val["parts"].get(p) or {}).get("ok")]
+    if not bad:
+        return None
+    names = []
+    for p in bad:
+        items = (val["parts"].get(p) or {}).get("items") or []
+        failed = [f"item {i['item']} {i['name']}" for i in items if not i.get("ok")]
+        names.append(f"part {p.upper()} " + (f"failed ({', '.join(failed)})" if failed else "has not run"))
+    return "the post-restore validation did not pass: " + "; ".join(names)
+
+
+@action("install.validation", "install", owner_only=True)
+def install_validation(conn: sqlite3.Connection, ctx: Ctx, part: Any, ok: Any, items: Any) -> Result:
+    """Record one part of the post-restore validation (validate_restore.py, phase 5d X6; the runner records part c at the first
+    continue): `items` is [{item, name, ok, detail}], `ok` must be true exactly when every item is. Belongs to the restore record
+    in meta.restore_record (a record of another restore is replaced). -> {part, ok}."""
+    if part not in VALIDATION_PARTS:
+        raise ValueError(f"part must be one of {', '.join(VALIDATION_PARTS)}")
+    if not isinstance(ok, bool) or not isinstance(items, list) or not items:
+        raise ValueError("ok must be true or false and items a non-empty list")
+    for i in items:
+        if not isinstance(i, dict) or set(i) != set(VALIDATION_ITEM_KEYS) or not isinstance(i["item"], int) \
+                or not isinstance(i["ok"], bool) or not isinstance(i["name"], str) or not isinstance(i["detail"], str):
+            raise ValueError(f"every item needs exactly {', '.join(VALIDATION_ITEM_KEYS)}")
+    if ok != all(i["ok"] for i in items):
+        raise ValueError("ok does not match the items")
+    rec = restore_record(conn)
+    if rec is None:
+        raise ValueError("this install was not restored with a Claude part (no meta.restore_record): nothing to validate")
+    before = restore_validation(conn)
+    if before is None or before.get("restore_recorded_at") != rec.get("recorded_at"):
+        before = {"version": 1, "restore_recorded_at": rec.get("recorded_at"), "parts": {}}
+    after = json.loads(json.dumps(before))
+    after["parts"][part] = {"ok": ok, "at": store.now_iso(), "items": items}
+    store.set_meta(conn, VALIDATION_META, json.dumps(after, sort_keys=True))
+    return Result({"part": part, "ok": ok}, VALIDATION_META, {"part": before["parts"].get(part, {}).get("ok")},
+                  {"part": part, "ok": ok, "failed": [i["item"] for i in items if not i["ok"]]})
 
 
 @action("masterkey.check", "install")
@@ -2329,6 +2478,23 @@ def writers_set(conn: sqlite3.Connection, ctx: Ctx, value: Any) -> Result:
     if have != value:
         store.set_meta(conn, store.WRITERS_KEY, value)
     return Result({"writers": value}, value, {"writers": have}, {"writers": value}, changed=have != value)
+
+
+@action("models.forget", "models", owner_only=True)
+def models_forget(conn: sqlite3.Connection, ctx: Ctx, family: Any) -> Result:
+    """The way back from an adopted Claude model that was withdrawn or does not work (D-408, models.py): `family`
+    (opus|sonnet|haiku) returns to the version before it, or the built-in one, and the forgotten id is never
+    adopted again. It applies at a session's next start. -> {family, forgotten, model}."""
+    import models
+    rows = store.state_rows(conn, models.COMPONENT)
+    state = state_unflatten(models.COMPONENT, rows)
+    old, new = models.forget(state, family, ctx.actor)
+    after = state_flatten(models.COMPONENT, state)
+    for path, payload in after.items():
+        store.state_set(conn, models.COMPONENT, path, payload, ctx.actor, ctx.via)
+    for path in rows.keys() - after.keys():
+        store.state_delete(conn, models.COMPONENT, path)
+    return Result({"family": family, "forgotten": old, "model": new}, family, {"model": old}, {"model": new})
 
 
 @action("install.restored", "install", owner_only=True)
@@ -2852,7 +3018,10 @@ def prompt_var_migrate(conn: sqlite3.Connection, ctx: Ctx) -> Result:
 # (S5) records that through request.start / request.finish, audited: that is what the requester
 # sees, unlike the run row itself (D-256). The runner's job "request" consumes them (S5, run_now.py).
 
-REQUEST_KINDS = ("continue_now", "review_now", "work_on_now", "proposal_review")
+REQUEST_KINDS = ("continue_now", "review_now", "work_on_now", "proposal_review", "sprint_start", "sprint_stop")
+# sprint mode S1 (docs/sprint_plan.md §3.1; D-403): sprint_start / sprint_stop (target = a project) queue an owner's
+# sprint start / stop; the runner's request job handles them (run_now.py)
+SPRINT_REQUESTS = ("sprint_start", "sprint_stop")
 # phase 5a A5 (D-194): proposal_review (target = a project) wakes a task-manager for an agent's proposal; only
 # the runner files it (request.wake, from the inbox job), at most one open per project
 REQUEST_STATUSES = ("open", "started", "refused", "failed", "done", "cancelled")   # done, cancelled: legacy
@@ -2868,12 +3037,16 @@ def may_request(conn: sqlite3.Connection, ctx: Ctx, kind: str, target: str | Non
 
 
 @action("request.add", "request", owner_only=True)
-def request_add(conn: sqlite3.Connection, ctx: Ctx, kind: Any, target: Any = None) -> Result:
+def request_add(conn: sqlite3.Connection, ctx: Ctx, kind: Any, target: Any = None, mode: Any = None,
+                stop_pct: Any = None, reason: Any = None) -> Result:
     """Queue continue_now (target = a stalled session id), review_now (no target) or work_on_now
     (target = a project, name or id; stored as its id). One open request per (kind, target):
     asking again returns the open one. A project whose task-manager session doesn't exist yet
     is a valid target: its first start creates it (D-281). The caller wakes the runner after the
-    commit (runner.wake; phase 3b S5: it runs the request at once, run_now.py)."""
+    commit (runner.wake; phase 3b S5: it runs the request at once, run_now.py).
+    sprint_start / sprint_stop (sprint mode S1, D-403; target = the project): the sprint of that project; the start
+    may carry `mode` (week-full | extra-reset, default the setting sprint_end_mode) and `stop_pct` (85-97, default
+    the setting sprint_session_stop_pct); sprint_stop may carry a `reason`. They are stored with the request."""
     store._enum(kind, REQUEST_KINDS, "kind")
     if kind == "proposal_review":
         raise ValueError("proposal_review is filed by the runner for an agent's proposal (request.wake), "
@@ -2882,17 +3055,33 @@ def request_add(conn: sqlite3.Connection, ctx: Ctx, kind: Any, target: Any = Non
         target = store._text(target, "target", required=True)
         if store.get_session(conn, target) is None:
             raise store.NotFound(f"unknown session {target}")
-    elif kind == "work_on_now":
+    elif kind in ("work_on_now", *SPRINT_REQUESTS):
         if target is None:
-            raise ValueError("work_on_now needs a target (a project)")
+            raise ValueError(f"{kind} needs a target (a project)")
         target = str(store._project_row(conn, target)["id"])
     elif target is not None:
         raise ValueError("review_now takes no target")
+    if kind != "sprint_start" and (mode is not None or stop_pct is not None):
+        raise ValueError("mode and stop_pct belong to sprint_start only")
+    if kind != "sprint_stop" and reason is not None:
+        raise ValueError("reason belongs to sprint_stop only")
+    params: dict[str, Any] | None = None
+    if kind == "sprint_start":
+        params = {"mode": _sprint_mode(conn, mode), "stop_pct": _sprint_stop_pct(stop_pct)}
+    elif kind == "sprint_stop" and reason is not None:
+        params = {"reason": _short(reason, "reason", 500)}
     may_request(conn, ctx, kind, target)
     open_ = store.open_request(conn, kind, target)
     if open_:
+        if kind == "sprint_start" and json.loads(open_["params"] or "{}") != params:
+            raise store.InvalidTransition(f"a sprint start for this project is already queued (request #{open_['id']}, "
+                                          f"{open_['params']}): not changed to {json.dumps(params)}; wait for it")
         return Result(open_, open_["id"], open_, open_, changed=False)
-    r = store.add_request(conn, ctx.actor, kind, target)
+    if kind == "sprint_start" and store.open_sprint(conn) is not None:
+        cur = store.open_sprint(conn) or {}
+        raise store.InvalidTransition(f"sprint #{cur.get('id')} is already {cur.get('status')} "
+                                      f"({cur.get('mode')}): one sprint at a time")
+    r = store.add_request(conn, ctx.actor, kind, target, params)
     return Result(r, r["id"], None, r)
 
 
@@ -2960,6 +3149,95 @@ def request_finish(conn: sqlite3.Connection, ctx: Ctx, request_id: Any, status: 
         raise store.InvalidTransition(f"request #{before['id']} is {before['status']}: it can't become {st}")
     result = json.dumps({"reason": why}, ensure_ascii=False)
     after = store.set_request_state(conn, int(before["id"]), st, result, _run_id(run_id))
+    return Result(after, after["id"], before, after)
+
+
+# ---------------------------------------------------------------- sprints (sprint mode S1, D-403/D-404)
+#
+# docs/sprint_plan.md §2: a sprint is a stored row (store.SPRINTS_SCHEMA), at most one open per install; the owner's
+# start / stop come in as requests (request.add: sprint_start / sprint_stop) and the runner's request job writes the
+# row through these actions (run_now.py; S2 adds the job that acts on it). Owner-only like run-now: an autonomous
+# MCP caller is refused (owner_only), and the permission matrix gives them to the runner alone.
+
+def _sprint_mode(conn: sqlite3.Connection | None, mode: Any) -> str:
+    """The owner-facing mode (week-full | extra-reset); None = the setting sprint_end_mode."""
+    if mode is None:
+        return str(get_setting(conn, "sprint_end_mode"))
+    return store._enum(mode, SPRINT_END_MODES, "mode")
+
+
+def _sprint_stop_pct(value: Any) -> float | None:
+    """A start's own session stop % (None = the setting sprint_session_stop_pct applies); the setting's range."""
+    if value is None:
+        return None
+    lo, hi = _setting_spec("sprint_session_stop_pct").bounds or (85.0, 97.0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not lo <= value <= hi:
+        raise ValueError(f"stop_pct must be a number from {lo:g} to {hi:g}, got {value!r}")
+    return float(value)
+
+
+def _sprint(conn: sqlite3.Connection, sprint_id: Any) -> store.Row:
+    sid = store._position(sprint_id, "sprint id")
+    r = store.get_sprint(conn, sid)
+    if r is None:
+        raise store.NotFound(f"no sprint #{sid}")
+    return r
+
+
+@action("sprint.start", "sprint", owner_only=True)
+def sprint_start(conn: sqlite3.Connection, ctx: Ctx, project: Any, mode: Any = None, session_id: Any = None,
+                 stop_pct: Any = None, weekly_reset_at: Any = None) -> Result:
+    """Open a sprint for `project` (name or id): mode (week-full | extra-reset, default the setting), the
+    task-manager session at the start, the start's own stop %, the normal weekly reset then (ISO time). One open
+    sprint per install: a second is refused (InvalidTransition). The runner's step (run_now.py), not for MCP callers."""
+    _runner_only(ctx, "sprint.start")
+    p = store._project_row(conn, project)
+    m = _sprint_mode(conn, mode).replace("-", "_")
+    sid = None if session_id is None else store._session_id(session_id)
+    stop = _sprint_stop_pct(stop_pct)
+    reset = None if weekly_reset_at is None else store._text(weekly_reset_at, "weekly_reset_at", required=True)
+    cur = store.open_sprint(conn)
+    if cur is not None:
+        raise store.InvalidTransition(f"sprint #{cur['id']} is already {cur['status']}: one sprint at a time")
+    row = store.add_sprint(conn, int(p["id"]), m, ctx.actor, sid, stop, reset)
+    return Result(row, row["id"], None, row)
+
+
+@action("sprint.update", "sprint", owner_only=True)
+def sprint_update(conn: sqlite3.Connection, ctx: Ctx, sprint_id: Any, status: Any = None, session_id: Any = None,
+                  weekly_reset_at: Any = None, extra_reset_at: Any = None) -> Result:
+    """Change an open sprint (a field left out stays): status (open | waiting_extra_reset), session_id (the /clear
+    successor), weekly_reset_at, extra_reset_at (ISO times). Ending goes through sprint.end. The runner's step,
+    not for MCP callers."""
+    _runner_only(ctx, "sprint.update")
+    before = _sprint(conn, sprint_id)
+    if before["status"] not in store.SPRINT_OPEN:
+        raise store.InvalidTransition(f"sprint #{before['id']} is {before['status']}: it can't change any more")
+    new: dict[str, object] = {}
+    if status is not None:
+        new["status"] = store._enum(status, store.SPRINT_OPEN, "status")
+    if session_id is not None:
+        new["session_id"] = store._session_id(session_id)
+    for c, v in (("weekly_reset_at", weekly_reset_at), ("extra_reset_at", extra_reset_at)):
+        if v is not None:
+            new[c] = store._text(v, c, required=True)
+    if not new:
+        raise ValueError("sprint.update: nothing to change")
+    after = store.update_sprint(conn, int(before["id"]), **new)
+    return Result(after, after["id"], before, after, changed=after != before)
+
+
+@action("sprint.end", "sprint", owner_only=True)
+def sprint_end(conn: sqlite3.Connection, ctx: Ctx, sprint_id: Any, reason: Any, failed: Any = False) -> Result:
+    """Close an open sprint with its reason (status ended, or failed when `failed`, D-235). The runner's step, not
+    for MCP callers."""
+    _runner_only(ctx, "sprint.end")
+    before = _sprint(conn, sprint_id)
+    if before["status"] not in store.SPRINT_OPEN:
+        raise store.InvalidTransition(f"sprint #{before['id']} is already {before['status']}")
+    why = _short(reason, "reason", 2000)
+    after = store.update_sprint(conn, int(before["id"]), status="failed" if failed else "ended",
+                                ended_at=store.now_iso(), end_reason=why)
     return Result(after, after["id"], before, after)
 
 
@@ -3162,6 +3440,116 @@ def handoff_consume(conn: sqlite3.Connection, ctx: Ctx, handoff_id: Any, start_k
     return Result(after, after["id"], before, after)
 
 
+# ---------------------------------------------------------------- the one-time start insert (5e, docs/phase5e_plan.md §5)
+#
+# A line for one session's next run start that is neither the owner's (the inbox notes are his triaged
+# messages) nor a hand-off: the cut-over's "AFClaude moved, these are the new paths" (tools/cutover_5e.py).
+# One runner_state row per session: component `start_insert`, key `start_insert:<session id>`, payload
+# {text, source, created_at, consumed_at} (+ consumed_by, or superseded_at/_by for an older record of a "cleared"
+# chain whose newer one went out). start_insert.set writes it (set again = replaced, unconsumed);
+# the keep-alive joins the unconsumed text into the start's continue, marked as a system line
+# (keepalive.start_insert_line), and start_insert.consume stamps consumed_at once that start went out.
+# Who: start_insert.set is the owner's (the cut-over's one-off container runs as `cli`, the host owner) and
+# AFClaude's own task-manager's, like writers.set; never an editor or an agent (the line goes into a
+# task-manager's start unasked); start_insert.consume is the runner's (INTERNAL).
+
+START_INSERT_COMPONENT = "start_insert"
+START_INSERT_TEXT_MAX = 4000      # bytes (UTF-8): with the held messages and the notes the start stays one tmux line
+START_INSERT_SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def start_insert_key(session_id: object) -> str:
+    """The runner_state path of a session's start insert (JSON array of the one key)."""
+    if not isinstance(session_id, str) or not store.SESSION_ID_RE.match(session_id):
+        raise ValueError(f"session_id must be a full session id (uuid), got {session_id!r}")
+    return json.dumps([f"start_insert:{session_id}"])
+
+
+def start_insert_get(conn: sqlite3.Connection, session_id: str) -> Optional[dict[str, Any]]:
+    """The session's start insert record ({text, source, created_at, consumed_at}) or None. A row that is
+    not such a record raises ValueError (D-235: the caller aborts the start)."""
+    row = conn.execute("SELECT payload FROM runner_state WHERE account_id=? AND component=? AND path=?",
+                       (store.DEFAULT_ACCOUNT, START_INSERT_COMPONENT, start_insert_key(session_id))).fetchone()
+    if row is None:
+        return None
+    rec = json.loads(str(row[0]))
+    if not (isinstance(rec, dict) and isinstance(rec.get("text"), str) and rec["text"].strip()
+            and isinstance(rec.get("source"), str) and isinstance(rec.get("created_at"), str)
+            and all(rec.get(k) is None or isinstance(rec.get(k), str) for k in ("consumed_at", "superseded_at"))):
+        raise ValueError(f"the start insert of {session_id} is not a {{text, source, created_at, consumed_at}} record")
+    return dict(rec)
+
+
+def start_insert_pending(conn: sqlite3.Connection, session_id: str) -> list[tuple[str, dict[str, Any]]]:
+    """The open (neither consumed nor superseded) start inserts of `session_id`'s "cleared" chain (D-328: written
+    for the id the project named, read under the id it went on as), oldest first by created_at -> [(session id, record)]."""
+    out = []
+    for sid in store.session_family(conn, session_id):
+        rec = start_insert_get(conn, sid) if store.SESSION_ID_RE.match(sid) else None
+        if rec is not None and rec["consumed_at"] is None and rec.get("superseded_at") is None:
+            out.append((sid, rec))
+    return sorted(out, key=lambda p: str(p[1]["created_at"]))
+
+
+@action("start_insert.set", "start_insert", owner_only=True)
+def start_insert_set(conn: sqlite3.Connection, ctx: Ctx, session_id: Any, text: Any, source: Any) -> Result:
+    """Write (or replace) the session's one-time start insert, unconsumed. -> the record with its session_id.
+    The audit row names the text by size and sha256 (the record is its only copy, as the inbox's)."""
+    path = start_insert_key(session_id)
+    body = store._text(text, "text", required=True).strip()
+    if not body:
+        raise ValueError("text must not be empty")
+    if len(body.encode()) > START_INSERT_TEXT_MAX:
+        raise ValueError(f"text is longer than {START_INSERT_TEXT_MAX} bytes (UTF-8)")
+    # one line typed into a running session: a line break would submit the rest as its own unmarked prompt,
+    # a control character (Ctrl-C, Esc) would reach the TUI, a bracket would close the system line's marker early
+    bad = sorted({repr(c) for c in body if unicodedata.category(c) == "Cc" or c in "[]"})
+    if bad:
+        raise ValueError(f"text must be one line without control characters or square brackets (found {', '.join(bad)})")
+    if not isinstance(source, str) or not START_INSERT_SOURCE_RE.match(source):
+        raise ValueError("source must be a short name of [a-z0-9._-] (e.g. cutover-5e)")
+    before = start_insert_get(conn, session_id)
+    rec: dict[str, Any] = {"text": body, "source": source, "created_at": store.now_iso(), "consumed_at": None}
+    store.state_set(conn, START_INSERT_COMPONENT, path, json.dumps(rec, ensure_ascii=False), ctx.actor, ctx.via)
+
+    def audited(r: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+        return None if r is None else dict(r, text=_digest(str(r["text"])))
+    return Result(dict(rec, session_id=session_id), session_id, audited(before), audited(rec))
+
+
+@action("start_insert.consume", "start_insert")
+def start_insert_consume(conn: sqlite3.Connection, ctx: Ctx, session_ids: Any, by: Any, superseded: Any = None) -> Result:
+    """The runner's start `by` carried the start inserts of `session_ids`: stamp consumed_at and consumed_by
+    (one-time). `superseded`: older open records of the same "cleared" chain that did NOT go out (the newest one
+    did): superseded_at and superseded_by, consumed_at stays null. A missing record or one already consumed or
+    superseded raises (it went out once more, or never existed). Not for MCP."""
+    _runner_only(ctx, "consuming a start insert")
+    if not isinstance(session_ids, list) or not session_ids:
+        raise ValueError("session_ids must be a non-empty list of session ids")
+    if superseded is None:
+        superseded = []
+    if not isinstance(superseded, list) or set(superseded) & set(session_ids):
+        raise ValueError("superseded must be a list of session ids other than session_ids")
+    who = _short(by, "by", INBOX_VIA_MAX)
+    now = store.now_iso()
+    befores: dict[str, Any] = {}
+    afters: dict[str, Any] = {}
+    for sid, how in [(s, "consumed") for s in session_ids] + [(s, "superseded") for s in superseded]:
+        rec = start_insert_get(conn, sid)
+        if rec is None:
+            raise store.NotFound(f"no start insert for {sid}")
+        done = rec["consumed_at"] or rec.get("superseded_at")
+        if done is not None:
+            raise Conflict(f"the start insert of {sid} was consumed or superseded already ({done})")
+        change = {f"{how}_at": now, f"{how}_by": who}
+        store.state_set(conn, START_INSERT_COMPONENT, start_insert_key(sid),
+                        json.dumps(dict(rec, **change), ensure_ascii=False), ctx.actor, ctx.via)
+        befores[sid] = {f"{how}_at": None}
+        afters[sid] = change
+    return Result({"consumed": list(session_ids), "superseded": list(superseded), "at": now},
+                  ",".join(afters)[:300], befores, afters)
+
+
 # ---------------------------------------------------------------- the owner's inbox (D-178, D-241)
 #
 # The owner's messages to the task-manager (store.inbox_messages; inbox.py, inbox_api.py). The row
@@ -3171,7 +3559,7 @@ def handoff_consume(conn: sqlite3.Connection, ctx: Ctx, handoff_id: Any, start_k
 # is the task-manager's answer (`tasks.py inbox reply`, --needs-input when the reply waits for the
 # owner); inbox.dismiss is the owner's: an answered thread leaves the dashboard (D-304, D-324). A
 # follow-up the owner writes in a thread's card, or under a message that waits for its reply (D-377), is an
-# inbox.post with `parent`.
+# inbox.post with `parent`; a reply to a notice (D-409) is an inbox.post with `notice`: the notice's one thread.
 
 INBOX_REASON_MAX = 300
 INBOX_ERROR_MAX = 1000
@@ -3188,7 +3576,7 @@ def _inbox_audit(m: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """A message for the audit row: every field but the texts, which are named by size and sha256."""
     if m is None:
         return None
-    out = {k: v for k, v in m.items() if k not in ("text", "answer", "answer_parts", "triage_usage")}
+    out = {k: v for k, v in m.items() if k not in ("text", "answer", "answer_parts", "triage_usage", "notice_quote")}
     out.update(text=_digest(m.get("text")), answer=_digest(m.get("answer")))
     return out
 
@@ -3225,19 +3613,48 @@ def _inbox_session(conn: sqlite3.Connection, project: Any = None) -> str:
     return str(tms[0]["session"])
 
 
+def _notice_session(conn: sqlite3.Connection, n: Mapping[str, Any]) -> str:
+    """D-409: the task-manager a reply to notice `n` goes to: its project's, for an install-wide notice AFClaude's
+    own. No AFClaude project on this install: ValueError (D-235), never another project's."""
+    pid = n["project_id"] if n["project_id"] is not None else permissions.afclaude_project_id(conn)
+    if pid is None:
+        raise ValueError("this notice belongs to no project and no AFClaude project is registered: "
+                         "nowhere to send the reply")
+    return _inbox_session(conn, int(pid))
+
+
+def _notice_quote(n: Mapping[str, Any]) -> str:
+    """D-409: the notice's title and text as stored with a reply to it (inbox_messages.notice_quote)."""
+    return json.dumps({"title": n["title"], "text": n["text"]}, ensure_ascii=False)
+
+
 @action("inbox.post", "inbox", owner_only=True)
 def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = None, project: Any = None,
-               parent: Any = None) -> Result:
+               parent: Any = None, notice: Any = None) -> Result:
     """A message from the owner to a task-manager, pending until the triage sorts it. The target is a
     project (its task-manager from the registry, phase 3b S3) or a session id; with neither, the first
     project's task-manager (rank order, D-064: AFClaude today). A project without a task-manager session
     yet, or no task-manager at all, is an error (D-235), not a guess. `parent`: the id of a message of a
     thread: the text is a follow-up in that thread (D-324), for the thread's own session, linked to the
     thread's first message. The first message is answered or still waiting for its reply (D-377: the owner
-    adds to a message that was not answered yet, as to an answered one); a failed one is retried first."""
+    adds to a message that was not answered yet, as to an answered one); a failed one is retried first.
+    `notice`: the id of a notice still shown: the text is the owner's reply to it (D-409). The first reply
+    starts the notice's thread (notices of no project: AFClaude's task-manager), later ones follow it up."""
     if session_id is not None and project is not None:
         raise ValueError("name a project or a session, not both")
-    root_id = None
+    root_id = notice_id = sid = quote = None
+    if notice is not None:
+        if session_id is not None or project is not None or parent is not None:
+            raise ValueError("a reply to a notice goes to the notice's task-manager: name no project, session "
+                             "or parent")
+        n = store.notice_row(conn, notice)
+        if n["dismissed_at"] is not None:
+            raise store.InvalidTransition(f"notice #{n['id']} was dismissed: write it in the message box instead")
+        root = store.inbox_notice_root(conn, n["id"])
+        if root is None:
+            sid, notice_id, quote = _notice_session(conn, n), n["id"], _notice_quote(n)
+        else:
+            parent = root["id"]
     if parent is not None:
         if session_id is not None or project is not None:
             raise ValueError("a follow-up goes to its thread's task-manager: name no project or session")
@@ -3246,9 +3663,12 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
         if root["status"] == "error":
             raise store.InvalidTransition(f"inbox message #{root['id']} failed: retry it before following it up")
         sid, root_id = current_session(conn, root["session_id"]), root["id"]
-    else:
+        if root["notice_id"] is not None:    # D-409: what the owner saw: the notice if shown, else the card's quote
+            shown = store.get_notice(conn, root["notice_id"])
+            quote = _notice_quote(shown) if shown is not None and shown["dismissed_at"] is None else root["notice_quote"]
+    elif sid is None:
         sid = session_id if session_id is not None else _inbox_session(conn, project)
-    m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=root_id)
+    m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=root_id, notice_id=notice_id, notice_quote=quote)
     return Result(m, m["id"], None, _inbox_audit(m))
 
 
@@ -3422,6 +3842,11 @@ def inbox_dismiss(conn: sqlite3.Connection, ctx: Ctx, message_id: Any) -> Result
     if before["parent_id"] is not None:
         raise store.InvalidTransition(f"inbox message #{before['id']} is a follow-up: dismiss its thread "
                                       f"#{before['parent_id']}")
+    if before["notice_id"] is not None:                # D-409: the notice's card shows the thread
+        n = store.get_notice(conn, before["notice_id"])
+        if n is not None and n["dismissed_at"] is None:
+            raise store.InvalidTransition(f"inbox message #{before['id']} is a reply to notice #{n['id']}, which is "
+                                          "still shown: dismiss the notice")
     if before["dismissed_at"] is not None and not store.inbox_revived(conn, before):
         raise store.InvalidTransition(f"inbox message #{before['id']} is already dismissed")
     if not store.inbox_thread_answered(conn, before["id"]):     # D-377: a reply on a follow-up answers the thread too
@@ -3506,13 +3931,39 @@ def notice_post_once(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, 
 
 
 @action("notice.dismiss", "notice", owner_only=True)
-def notice_dismiss(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any) -> Result:
-    """The owner dismisses a notice: it leaves the dashboard (D-306)."""
+def notice_dismiss(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any, seen: Any = None) -> Result:
+    """The owner dismisses a notice: it leaves the dashboard (D-306). Its reply thread (D-409) goes with it to the
+    past items when it is answered and nothing in it waits; else it stays as a thread card in the message area, so
+    the task-manager's reply still reaches the owner. `seen`: how many replies the dismissed card showed; when
+    the thread has more by now (the page can be minutes old), it stays as a card too. None (the CLI): not checked."""
+    if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int) or seen < 0):
+        raise ValueError(f"seen must be a number of replies, got {seen!r}")
     before = store.notice_row(conn, notice_id)
     if before["dismissed_at"] is not None:
         raise store.InvalidTransition(f"notice #{before['id']} is already dismissed")
     after = store.update_notice(conn, before["id"], dismissed_at=store.now_iso())
+    _dismiss_notice_thread(conn, ctx, before["id"], seen)
     return Result(after, after["id"], before, after)
+
+
+def _dismiss_notice_thread(conn: sqlite3.Connection, ctx: Ctx, notice_id: int, seen: int | None) -> None:
+    """D-409: the thread on a notice just dismissed leaves with it (audited as inbox.dismiss), unless it has no
+    reply yet, a message of it still waits for one (inbox.waiting, as the card showed it in yellow) or failed
+    (its error and Retry stay in view), or it has more replies than the card showed (`seen`)."""
+    root = store.inbox_notice_root(conn, notice_id)
+    if root is None or not store.inbox_thread_answered(conn, root["id"]):
+        return
+    import inbox     # late: inbox imports actions
+    rows = store.inbox_thread_rows(conn, root["id"])
+    covered = inbox.covered(rows)
+    reset = timedelta(hours=float(get_setting(conn, "ui_chat_reset_hours")))
+    if any(m["status"] == "error" or (m["id"] not in covered and inbox.waiting(m, reset=reset)) for m in rows):
+        return
+    if seen is not None and sum(len(store.inbox_replies(m)) for m in rows) > seen:
+        return
+    done = store.update_inbox(conn, root["id"], ("pending", "delivered", "noted", "included", "answered", "error"),
+                              dismissed_at=store.now_iso())
+    _audit_row(conn, ctx, "inbox.dismiss", "inbox", root["id"], _inbox_audit(root), _inbox_audit(done))
 
 
 REVIEW_OWNER_HEAD = re.compile(r"^(#{2,6})\s+for the owner\b[\s:\u2013\u2014-]*(.*)$", re.I)
@@ -5805,6 +6256,7 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     # entry per pending message ({msg, path, offset, deadline}), so a restart resumes it from the
     # same offset and deadline instead of losing it with a thread.
     StateComponent("inbox", "runner:inbox", ("entries",)),
+    StateComponent("models", "runner:models", ("newest", "forgotten")),   # D-408: the adopted model per class, the last check (models.py)
 )}
 # "db": store.TimedConnection's warnings about write transactions held too long, from any process
 LOG_COMPONENTS = ("keepalive", "dispatcher", "sampler", "watchdog", "host_exec", "at_shim", "runner", "db",

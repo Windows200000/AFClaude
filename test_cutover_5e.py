@@ -34,6 +34,14 @@ OLD_ENV = "AFCLAUDE_HOST_REPO=/old/repo\nHOST_HOME=/home/x\nAFCLAUDE_BRIDGE_USER
 HOST_JSON = {"roots": [], "data": "", "data_dirs": [], "config_dirs": {}}
 
 
+def has_tokens(cmd, needle):
+    """`needle`'s words appear as consecutive argv tokens of the joined command `cmd`, each one the token itself or
+    its last path parts ("tasks.py" matches "/x/tasks.py"): not a substring, so the checkout's path never matches."""
+    toks, want = cmd.split(" "), needle.split(" ")
+    return any(all(t == w or t.endswith("/" + w) for t, w in zip(toks[i:i + len(want)], want))
+               for i in range(len(toks) - len(want) + 1))
+
+
 class Done:
     def __init__(self, stdout="", returncode=0, stderr=""):
         self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
@@ -203,7 +211,7 @@ class Base(unittest.TestCase):
             json.dump({"commit": commit, "streak": streak}, fh)
 
     def write_answers(self, **kw):
-        doc = {"credentials": "carry", "selection_digest": "abc", "new_data": self.new_data, "new_root": self.new_root}
+        doc = {"claude_plan": "team", "credentials": "carry", "selection_digest": "abc", "new_data": self.new_data, "new_root": self.new_root}
         doc.update(kw)
         with open(os.path.join(self.rundir, "answers.json"), "w") as fh:
             json.dump(doc, fh)
@@ -970,7 +978,7 @@ class FailureTest(Base):
         self.ready()
 
     def run_failing(self, needle, rc=1):
-        self.run.fail = lambda cmd: rc if needle in cmd else 0
+        self.run.fail = lambda cmd: rc if has_tokens(cmd, needle) else 0
         c = self.make(apply=True)
         return c, c.go(foreground=True)
 
@@ -984,7 +992,7 @@ class FailureTest(Base):
         self.assertIn("Next", self.alerts[0][1])
         self.assertIn(st["failed"]["next_step"], self.pushes[-1])
         if later:
-            self.assertFalse([c for c in self.run.commands() if later in c], later)
+            self.assertFalse([c for c in self.run.commands() if has_tokens(c, later)], later)
         return st["failed"]
 
     def test_sessions_that_will_not_end_abort_before_the_fence(self):
@@ -1838,7 +1846,7 @@ class MainTest(Base):
         buf = io.StringIO()
         with mock.patch.object(Cutover, "old_db_facts", return_value={"working_root": self.ws, "projects": [], "task_managers": [], "paused": True}), \
                 mock.patch.object(Cutover, "old_data", return_value=self.old_data), contextlib.redirect_stdout(buf):
-            rc = cutover_5e.main(["plan", "--save", "--credentials", "none", "--selection-digest", "dd"])
+            rc = cutover_5e.main(["plan", "--save", "--credentials", "none", "--selection-digest", "dd", "--claude-plan", "team"])
         self.assertEqual(rc, 0)
         text = buf.getvalue()
         self.assertIn("AFClaude-data", text)
@@ -1848,7 +1856,55 @@ class MainTest(Base):
         self.assertIn("--claude-config-mode shared", text)
         self.assertIn("--add-repo ", text)
         with open(os.path.join(self.old_data, "cutover-5e", "answers.json")) as fh:
-            self.assertEqual(json.load(fh), {"credentials": "none", "selection_digest": "dd"})
+            self.assertEqual(json.load(fh), {"claude_plan": "team", "credentials": "none", "selection_digest": "dd"})
+
+    def plan_save(self, facts_plan, *argv):
+        buf = io.StringIO()
+        facts = {"working_root": self.ws, "projects": [], "task_managers": [], "paused": True, "claude_plan": facts_plan}
+        with mock.patch.object(Cutover, "old_db_facts", return_value=facts), mock.patch.object(Cutover, "old_data", return_value=self.old_data), \
+                contextlib.redirect_stdout(buf):
+            rc = cutover_5e.main(["plan", "--save", *argv])
+        path = os.path.join(self.old_data, "cutover-5e", "answers.json")
+        saved = json.load(open(path)) if os.path.isfile(path) else {}
+        return rc, buf.getvalue(), saved
+
+    def test_plan_save_proposes_the_old_databases_plan_else_requires_one_and_never_defaults(self):
+        rc, _, saved = self.plan_save("team")                       # the old database has one: recorded as it is
+        self.assertEqual((rc, saved.get("claude_plan")), (0, "team"))
+        os.unlink(os.path.join(self.old_data, "cutover-5e", "answers.json"))
+        for unset in ("unset", None):
+            rc, text, saved = self.plan_save(unset)
+            self.assertEqual(rc, 1)
+            self.assertIn("--claude-plan", text)
+            self.assertNotIn("claude_plan", saved)
+        rc, _, saved = self.plan_save("unset", "--claude-plan", "pro")   # the option wins and is recorded
+        self.assertEqual((rc, saved["claude_plan"]), (0, "pro"))
+
+    def test_plan_option_must_be_a_known_plan(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.plan_save(None, "--claude-plan", "unset")
+
+    def test_a_failed_setup_alerts_with_the_json_error_not_the_start_of_the_progress(self):
+        progress = "Restoring x into /d ...\n== host_checks\n" + "  [ok] check\n" * 40 + "error: ProgressTail\n"
+        r = subprocess.CompletedProcess([], 1, stdout=json.dumps({"steps": [], "error": "StepError: the host checks did not pass"}), stderr=progress)
+        self.assertEqual(Cutover.setup_failure(r), "StepError: the host checks did not pass")
+        r = subprocess.CompletedProcess([], 1, stdout="", stderr=progress)
+        self.assertIn("ProgressTail", Cutover.setup_failure(r))
+
+    def test_the_preflight_refuses_answers_without_a_plan_and_the_setup_answers_carry_it(self):
+        self.write_answers(claude_plan=None)
+        c = self.make()
+        self.assertFalse(c.preflight())
+        self.assertIn("Claude plan", " ".join(c.problems))
+        self.write_answers(claude_plan="gold")
+        c = self.make()
+        self.assertFalse(c.preflight())
+        self.write_answers()
+        c = self.make()
+        c.derive()
+        c.state["bundle"] = "/x/move.tar.gz.enc"
+        c.state["answers"] = c.answers()
+        self.assertEqual(json.loads(c.setup_answers_text())["claude_plan"], "team")
 
     def test_dry_run_is_the_default_and_the_runner_is_subprocess_run(self):
         with mock.patch.object(cutover_5e, "Cutover") as C:

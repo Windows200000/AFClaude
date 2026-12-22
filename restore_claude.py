@@ -450,7 +450,8 @@ class ClaudeRestore:
                   "install_line": self.install_line}
         actions.perform(conn, "install.path_map", {"map": pm.to_json(), "old_root": c["old_root"], "new_root": self.root,
                                                    "new_config_dir": self.config_dir, "claude": record,
-                                                   "same_host": self.same_host}, actor=actor, via=via)
+                                                   "same_host": self.same_host,
+                                                   "files": {m.name: m.sha256 for m in out}}, actor=actor, via=via)
         self._out = out
         return record
 

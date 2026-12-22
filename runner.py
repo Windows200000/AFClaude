@@ -272,7 +272,7 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     # the pause is lifted only after they pass); a failing blocking check pauses through failstop itself
     Job("host_check", 15, every=60 * MIN, offset=25 * MIN,
         what="host checks (hostcheck.py): bridge, host kit, tmux, Claude login, MCP, usage, doctor, disk, clock, working "
-             "root, Claude config dir, machine user"),
+             "root, Claude config dir, machine user; once a day newer Claude models (models.py)"),
     Job("usage_review", 30, every=60 * MIN, paused="handler", what="usage-model review"),
     Job("window_start", 95, window_start=True, paused="handler", on_interrupt="fail", session=True,
         what="window-start"),
@@ -307,7 +307,7 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     # phase 3b S5: run-now (D-153). Runs while paused (D-282); it types into or starts a session, so a
     # drain holds it and a restart during one fails it (D-257); one run per open request, at once
     Job("request", 90, requests=True, on_interrupt="fail", session=True,
-        what="run-now requests (action_requests: work_on_now, continue_now, review_now; run_now.py)"),
+        what="run-now requests (action_requests: work_on_now, continue_now, review_now, sprint_start, sprint_stop; run_now.py)"),
 )}
 def _inbox_pending(conn: Any, now: datetime) -> bool:
     import inbox_worker

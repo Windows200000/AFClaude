@@ -33,6 +33,11 @@ services:
       # the host user's home, the same path as on the host: the transcript mounts below sit under it
       HOME: ${HOST_HOME:?set in docker/.env}
       AFCLAUDE_SCHEDULER: ${AFCLAUDE_SCHEDULER:-off}
+      # this host's name (identity.host_name): inside the container socket.gethostname() is the container id, which no
+      # machine token was issued on, so the roles check (D-330) and the clone check use this. tools/deploy.py fills it
+      # and refuses to deploy without it (optional here: compose.single.yml, the rollback, must start from an older docker/.env).
+      # Not AFCLAUDE_MACHINE_HOST: that is what the host wrapper brings per call (mcp_http.check_stdio_env, test_image).
+      AFCLAUDE_HOST_NAME: ${AFCLAUDE_HOST_NAME:-}
       AFCLAUDE_BRIDGE_HOST: ${AFCLAUDE_BRIDGE_HOST:-host.docker.internal}
       AFCLAUDE_BRIDGE_USER: ${AFCLAUDE_BRIDGE_USER:?set in docker/.env}
       # the host kit's bridge key (K2, the owner's install puts it into <data>/bridge/; its authorized_keys line

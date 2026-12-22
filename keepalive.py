@@ -142,11 +142,12 @@ TAKE_OVER_WAIT = 30                       # seconds for a SIGTERMed holder to ex
 
 IGNORE_WINDOW = False  # --now: skip the window-start-hour gate (budget rule still applies)
 TAKE_OVER_IDLE = False  # opt-in: SIGTERM an idle interactive holder (e.g. an open terminal)
-# Core AFClaude sessions run on Opus 5.5 with high effort (user rule, 2026-09-26); subagents they
+# Core AFClaude sessions run on the newest Opus (model None: launch_for asks models.py, D-408) with high effort
+# (user rule, 2026-09-26, D-043); subagents they
 # spawn may use other models. A project can give its task-manager another model / effort (D-260,
 # manager_launch.py): launch_for() puts that on top of this for the session it manages.
 # name: the Remote Control display name; None = the session's tmux name (ka_resume.sh, 3b S2).
-LAUNCH = {"model": manager_launch.DEFAULT_MODEL, "effort": manager_launch.DEFAULT_EFFORT, "name": None}
+LAUNCH = {"model": None, "effort": manager_launch.DEFAULT_EFFORT, "name": None}
 
 SCRUBBED_ENV = {
     "HOME": os.path.expanduser("~"),
@@ -588,12 +589,12 @@ def call_usage(kind, at, out):
 POKES_KEPT = 20
 
 
-def record_poke(at, out):
-    """A token-refresh request's call record (call_usage) in the usage state's "pokes" (the last POKES_KEPT),
+def record_poke(at, out, kind="token_refresh"):
+    """A token-refresh request's (or a models.py probe's) call record (call_usage) in the usage state's "pokes" (the last POKES_KEPT),
     read back by auto_calls_pending. The state is re-read first: the throttle write before the request and
     other callers' writes stay."""
     st = _load_usage_state()
-    st["pokes"] = ((st.get("pokes") or []) + [call_usage("token_refresh", at, out)])[-POKES_KEPT:]
+    st["pokes"] = ((st.get("pokes") or []) + [call_usage(kind, at, out)])[-POKES_KEPT:]
     _save_usage_state(st)
 
 
@@ -1351,9 +1352,29 @@ def launch_for(session_id, name=None, model=None):
     conn = store.connect()
     try:
         project = manager_launch.for_session(conn, session_id)
+        default = {} if LAUNCH.get("model") else {"model": manager_launch.default_model(conn)}
     finally:
         conn.close()
-    return {**LAUNCH, **({"name": name} if name else {}), **({"model": model} if model else {}), **project}
+    return {**LAUNCH, **default, **({"name": name} if name else {}), **({"model": model} if model else {}), **project}
+
+
+def adopted_hint(session_id):
+    """For the alert about a start without a reply (D-408): the model it runs on when AFClaude adopted that one by
+    itself, and the way back; "" for a built-in one. Never raises: the alert goes out without it."""
+    try:
+        import models
+        import store
+        model = launch_for(session_id)["model"]
+        conn = store.connect()
+        try:
+            family = models.adopted(conn, model)
+        finally:
+            conn.close()
+    except Exception as e:   # noqa: BLE001 - logged; the failure itself is what the alert is about
+        log(f"the model of {session_id[:8]} could not be read for the alert: {type(e).__name__}: {e}")
+        return ""
+    return (f"; it runs on {model}, which AFClaude adopted by itself: if the model is the cause, "
+            f"`python3 models.py forget {family}` goes back to the version before it") if family else ""
 
 
 TYPED_DRIVERS = ("auto", "owner")    # fire(driver=): who the text is from (usage split S2, §3.1)
@@ -2917,7 +2938,7 @@ def abort_start(sid, key, st, reason, plan, why, detail="", record=None, stall=N
     save_state(st)
     progress_note(f"start {key} of {sid[:8]} ABORTED ({reason}): {why}; automation paused until the owner "
                   "clears it (D-234/D-235)")
-    fail_stop(f"start of {sid[:8]} aborted: {why}", detail)
+    fail_stop(f"start of {sid[:8]} aborted: {why}", detail + (adopted_hint(sid) if record else ""))
 
 
 # ---------------------------------------------------------------- project selection at a start (3b S4)
@@ -3236,7 +3257,7 @@ def _first_start(pick, stall, reason, st, args, key, night):
     progress_note(f"created the task-manager {c['session'][:8]} of project {pick['name']}: {result['result']} ({reason})")
     if not c["reply"]:
         fail_stop(f"the new task-manager of {pick['name']} ({c['session'][:8]}) did not reply",
-                  f"no reply within {VERIFY_TIMEOUT} after its first message (tmux {c['tmux']})")
+                  f"no reply within {VERIFY_TIMEOUT} after its first message (tmux {c['tmux']})" + adopted_hint(c["session"]))
     return None
 
 
@@ -3263,14 +3284,20 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
         pace = load_prompt("run_project").format(project=project["name"]) + " " + pace
     held, held_ids = inbox_held(sid)     # D-244: held "now" inbox messages go along, to be answered
     notes, note_ids = inbox_notes(sid)   # D-241: the owner's noted inbox messages go along
+    insert, insert_sids = start_insert_line(sid)   # 5e: a one-time system line (the cut-over's new paths)
     # D-254/D-261: a night start (not a last-stretch slot or a fill-up) names the due nightly tasks
     # (not a run-now, 3b S5: it is no night start)
     tasks, task_names = (nightly_tasks_due(cwd) if stall.get("prompt", "continue") == "continue"
                          and not stall.get("run_now") else (None, []))
     # 5a A5 (D-188): the project's postponed proposals come back at its next continue; a failure raises (abort)
     postponed = proposals_postponed(project["project_id"], cwd) if project else None
-    msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(stall.get("insert"), pace), held), postponed),
-                                      notes), tasks))
+    msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(stall.get("insert"), pace), held),
+                                                            postponed), insert), notes), tasks))
+    if plan == "send-keys" and len(msg.encode()) > TMUX_LINE_MAX:
+        # typed into the running session: tmux would refuse the line, so abort the start before anything goes out
+        # (D-235); a resume plan passes the message as an argument and has no such limit (kept as it was)
+        raise ValueError(f"the continue of {sid[:8]} is {len(msg.encode())} bytes, over the {TMUX_LINE_MAX} tmux can type "
+                         "in one line (the held messages, the notes, the start insert or the nightly tasks are too long)")
     # no compaction at a start any more (D-238): the watcher compacts when a run ends or the session
     # goes idle, while the cache is warm (compaction_pass); a start only waits for a running one
     if not args.arm:
@@ -3301,6 +3328,11 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
         if not inbox_delivered(held_ids, f"{plan}, with the start {key}"):
             errors.append((f"held inbox messages sent with the continue of {sid[:8]} not marked delivered",
                            f"messages {held_ids} went out with {key}; they would go out once more", sid))
+    if rc == 0 and insert_sids:          # a failed launch keeps it for the next start
+        result["start_insert"] = insert_sids
+        if not start_insert_consumed(insert_sids, key):
+            errors.append((f"start insert sent with the continue of {sid[:8]} not marked consumed",
+                           f"the start insert of {insert_sids} went out with {key}; it would go out once more", sid))
     if rc == 0 and note_ids:
         result["inbox_notes"] = note_ids
         if not inbox_included(note_ids, key):
@@ -3332,7 +3364,7 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
         log(f"VERIFY FAILED: {result['result']}")
         errors.insert(0, (f"keep-alive continue of {sid[:8]} failed: {result['result']}",
                           f"plan={plan} rc={rc} (no reply within {VERIFY_TIMEOUT} after the continue if rc=0) "
-                          f"stdout={out.strip()[:300]} stderr={err.strip()[:500]}"))
+                          f"stdout={out.strip()[:300]} stderr={err.strip()[:500]}" + adopted_hint(sid)))
     st["handled"][key] = result
     save_state(st)
     progress_note(f"fired continue for {sid[:8]} via {plan}: {result.get('result')} ({reason})")
@@ -4503,6 +4535,63 @@ def inbox_included(ids, by):
         return False
 
 
+# 5e (docs/phase5e_plan.md §5): the one-time start insert, a system line for one session's next start (the
+# cut-over's new paths). Marked as AFClaude's own so it never passes as the owner's words (the inbox notes are his).
+START_INSERT_MARK = "[AFClaude system line ({source}), not a message from the owner: {text}]"
+
+
+def start_insert_line(sid):
+    """The open start insert of `sid` (or of its "cleared" chain, D-328), as one marked line for a start's
+    continue (actions.start_insert_pending) -> (line or None, the chain's open record ids, oldest first: the
+    last one's record goes along, the older ones are marked superseded when it is consumed).
+    A DB failure or a malformed record raises: the caller aborts the start (D-235)."""
+    import actions
+    import store
+    conn = store.connect()
+    try:
+        recs = actions.start_insert_pending(conn, sid)
+    finally:
+        conn.close()
+    if not recs:
+        return None, []
+    rec = recs[-1][1]
+    return START_INSERT_MARK.format(source=rec["source"], text=rec["text"]), [s for s, _ in recs]
+
+
+def start_insert_for(session_id):
+    """5e: the text of `session_id`'s unconsumed start insert (tasks.py start-insert add), or None. The start
+    joins it marked (start_insert_line); tools/cutover_5e.py's preflight probes that this reader exists."""
+    import actions
+    import store
+    conn = store.connect()
+    try:
+        recs = actions.start_insert_pending(conn, session_id)
+    finally:
+        conn.close()
+    return recs[-1][1]["text"] if recs else None
+
+
+def start_insert_consumed(sids, by):
+    """The start insert of `sids[-1]` went out with the start `by`: consumed, the older ones of the chain
+    superseded (actions.py, audited). -> True / False (logged; the caller reports it: it would go out once more
+    with the next start)."""
+    if not sids:
+        return True
+    import actions
+    import store
+    try:
+        conn = store.connect()
+        try:
+            actions.perform(conn, "start_insert.consume", {"session_ids": [sids[-1]], "by": by, "superseded": list(sids[:-1])},
+                            actor=identity.runner_actor("keepalive", conn), via="runner")
+        finally:
+            conn.close()
+        return True
+    except Exception as e:   # noqa: BLE001 - it was sent; the caller reports it (fail_stop)
+        log(f"start inserts {list(sids)} not marked consumed: {type(e).__name__}: {e}")
+        return False
+
+
 def with_notes(text, notes):
     """`text` (or nothing) followed by the inbox notes (or nothing)."""
     return f"{text} {notes}" if text and notes else (text or notes)
@@ -5600,7 +5689,7 @@ def main():
                          "checkout's root tell it to run (rules_command.md)")
     ap.add_argument("--take-over-idle", action="store_true",
                     help="if an idle interactive process (e.g. an open terminal) holds the session, SIGTERM it and resume in tmux")
-    ap.add_argument("--model", default=LAUNCH["model"], help="model to relaunch with (tmux resume)")
+    ap.add_argument("--model", default=LAUNCH["model"], help="model to relaunch with (tmux resume; default: the newest Opus)")
     ap.add_argument("--effort", default=LAUNCH["effort"], help="effort to relaunch with")
     ap.add_argument("--name", default=LAUNCH["name"], help="Remote Control display name (default: the tmux name)")
     ap.add_argument("--rename-tmux", nargs=2, metavar=("OLD", "NEW"),

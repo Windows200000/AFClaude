@@ -119,7 +119,7 @@ FIRST_RUN = datetime(2026, 10, 1, 17, 0, tzinfo=ka.BERLIN)
 MIN_GAP_DAYS = 28                    # "once a month, or every other month"; tune here
 MONTHLY_REVIEWS = ("usage", "stage-eta")
 MONTHLY_PROMPTS = ("usage_review", "stage_eta_review")   # D-254: the monthly nightly task's brief (+ nightly_task.md)
-MODEL, EFFORT = "claude-opus-5-5", "medium"
+EFFORT = "medium"                    # on the default model, the newest Opus (D-133, D-408; keepalive.launch_for)
 # --only names -> their one-off prompt (prompts/<name>.md), distinct from the regular review's
 # own prompt so the one-off brief (the owner's specific ask) can differ from the periodic one.
 # "usage" reuses the regular monthly brief (it IS the same full review, just logged as a one-off).
@@ -394,7 +394,7 @@ def run_once(st, now, which, extra=None, record=None, sid=None):
     since = st["runs"][-1]["at"][:10] if st.get("runs") else "2026-09-26"
     msg = prompts.bundle(ONLY_BUNDLES[which], ka.project_prompt_values(), insert=extra, date=d, since=since, report=report_doc(now))
     sid = sid or str(uuid.uuid4())
-    ka.LAUNCH.update(model=MODEL, effort=EFFORT)
+    ka.LAUNCH.update(model=None, effort=EFFORT)
     tmux = ka.claim_tmux(sid, "review", actor="runner:usage_review")   # its readable name, stored first (3b S2)
     rc, out, err = ka.fire(sid, host.repo_dir(), msg, "resume", new=True, name=f"AFClaude {which} review (one-off) {d}",
                            category=ka.remote_control.REVIEW,   # D-269

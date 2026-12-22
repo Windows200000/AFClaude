@@ -49,6 +49,7 @@ GUARD_VAR = "CLAUDE_GUARD_DISABLE"
 TOKEN_VAR = "AFCLAUDE_MACHINE_TOKEN"
 TOKEN_FILE_VAR = "AFCLAUDE_MACHINE_FILE"
 HOST_VAR = "AFCLAUDE_MACHINE_HOST"        # the host's name for the clone check, set by the host wrapper (inside the container socket.gethostname() is the container's)
+HOST_NAME_VAR = "AFCLAUDE_HOST_NAME"      # the container's own copy of the host's name (compose, from docker/.env); never AFCLAUDE_MACHINE_HOST: check_stdio_env reads that one's absence in the container's env as "the wrapper brought no token"
 DEFAULT_TOKEN_FILE = "~/.config/afclaude/machine.json"
 STAMP_KEY = "_afc"                        # the hook's field in an MCP call's arguments (plan §3.3)
 
@@ -218,6 +219,15 @@ def read_token(env: Mapping[str, str], path: str | None = None) -> tuple[Optiona
     return t, "valid"
 
 
+def host_name(env: Mapping[str, str] | None = None) -> str:
+    """This host's name for every host check (the D-330 roles precondition, the clone check, register-host): HOST_VAR
+    (the host wrapper's, per call), else HOST_NAME_VAR (compose passes it from docker/.env: inside a container
+    socket.gethostname() is the container id, which no machine token was issued on), else socket.gethostname()
+    (a plain host shell). Unset and empty are the same."""
+    e = os.environ if env is None else env
+    return e.get(HOST_VAR) or e.get(HOST_NAME_VAR) or socket.gethostname()
+
+
 def machine_identity(conn: sqlite3.Connection, env: Mapping[str, str], via: str, transport: str,
                      token_file: str | None = None) -> tuple[Optional[dict[str, Any]], TokenState]:
     """-> (the authenticated machine {user_id, token_id, label} or None, the token state). A token that
@@ -225,7 +235,7 @@ def machine_identity(conn: sqlite3.Connection, env: Mapping[str, str], via: str,
     token, state = read_token(env, token_file)
     if token is None:
         return None, state
-    who = actions.authenticate_machine(conn, token, env.get(HOST_VAR) or socket.gethostname(), transport, via=via)
+    who = actions.authenticate_machine(conn, token, host_name(env), transport, via=via)
     if not who:
         note_once("identity: the machine token is unknown, revoked or malformed: no machine identity")
     return who, ("valid" if who else "invalid")

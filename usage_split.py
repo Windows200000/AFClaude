@@ -405,8 +405,9 @@ def split_row(tally: SplitTally, own: Callable[[str], bool], model: Mapping[str,
     model's id. A request or call whose model has no price is not costed: its raw tokens are kept in
     `unpriced` {model: {category | "unattributed": tokens by kind + requests}}, so the split can be
     recomputed with plain arithmetic once the price exists, and `complete` is false (so are `problems`,
-    the other reasons: entries that can't be costed, call state that can't be read). `other_devices` is
-    the residual of a window (S4), not here."""
+    the other reasons: entries that can't be costed, call state that can't be read). `preset_prices`
+    {model: the older version its price is taken from} names the models priced by an assumption (D-408).
+    `other_devices` is the residual of a window (S4), not here."""
     pct = dict.fromkeys(LOCAL_CATEGORIES, 0.0)
     n = dict.fromkeys(LOCAL_CATEGORIES, 0)
     un_pct, un_n = 0.0, 0
@@ -441,9 +442,12 @@ def split_row(tally: SplitTally, own: Callable[[str], bool], model: Mapping[str,
         calls_n += 1
     pct["run"] += calls_pct
     kinds = sorted(sources)
+    used = [r.model for _sid, _driver, _source, r, _more in tally.items] + [
+        r.model for rec in tally.calls for r in call_requests(rec)]
     return {"v": SPLIT_VERSION, "cost_model": cost_model_id(model),
             "complete": not unpriced and not tally.problems,
             "problems": list(tally.problems), "unpriced": unpriced,
+            "preset_prices": compact_timing.preset_prices(used),
             "driver_source": kinds[0] if len(kinds) == 1 else ("mixed" if kinds else "none"),
             "sources": dict(sorted(sources.items())),
             "session_pct": {c: round(v, PCT_DIGITS) for c, v in pct.items()}, "requests": n,

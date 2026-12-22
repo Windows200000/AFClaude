@@ -519,7 +519,7 @@ class ProjectActions(Base):
                           store.get_project(self.conn, "P")["manager_effort"]), (None, None))
         r = self.do("project.manager_launch", project="P", model="claude-sonnet-5-5", effort=" XHigh ")
         self.assertEqual((r["manager_model"], r["manager_effort"]), ("claude-sonnet-5-5", "xhigh"))
-        self.assertEqual(r["launch"], {"model": "claude-sonnet-5-5", "effort": "xhigh",
+        self.assertEqual(r["launch"], {"model": "claude-sonnet-5-6", "effort": "xhigh",
                                        "source": {"model": "project", "effort": "project"}})
         last = self.audit(target_type="project")[-1]
         self.assertEqual((last["action"], last["before"], last["after"]),
@@ -530,11 +530,11 @@ class ProjectActions(Base):
         self.assertEqual(self.count("audit_log"), n)
         r = self.do("project.manager_launch", project="P", model="default")    # effort stays
         self.assertEqual((r["manager_model"], r["manager_effort"]), (None, "xhigh"))
-        self.assertEqual(r["launch"]["model"], "claude-opus-5-5")
+        self.assertEqual(r["launch"]["model"], "claude-opus-5-6")
         self.assertEqual(self.do("project.manager_launch", project="P", effort="")["manager_effort"], None)
-        for params, msg in (({"model": "opus"}, "model must be one of"),          # aliases move: full ids only
-                            ({"model": "claude-haiku-5-5"}, "model must be one of"),
-                            ({"model": 5}, "model must be one of"),
+        for params, msg in (({"model": "opus"}, "model must be a full model id"),          # aliases move: full ids only
+                            ({"model": "claude-haiku-5-5"}, "model must be a full model id"),
+                            ({"model": 5}, "model must be a full model id"),
                             ({"effort": "extreme"}, "effort must be one of"),
                             ({}, "needs model and/or effort")):
             with self.assertRaisesRegex(ValueError, msg, msg=str(params)):
@@ -591,11 +591,15 @@ class Autonomous(Base):
                   # decision.confirm is not here: decision_autonomous refuses an autonomous session without an owner
                   # message naming the id (phase 4b Q2, owner_words.py), D-104/D-285
                   "install.stamp", "install.restored", "install.legacy_root", "install.claude_config",   # phase 5c: backup.py; 5d X1, X2
-                  "install.setup_step", "install.working_root", "install.path_map",   # 5d X3, X5
+                  "install.setup_step", "install.working_root", "install.path_map", "install.setup_setting",   # 5d X3, X5, X3b
+                  "install.validation",                                         # 5d X6
                   "install.moved", "install.unfenced",                          # phase 5c B6: move.py
                   "writers.set",                                                # K5 part 2b (D-344)
+                  "start_insert.set",                                           # 5e: the cut-over's start insert
+                  "models.forget",                                              # D-408
                   "grant.set", "grant.remove", "grant.sync_groups", "user.rename", "user.revoke",   # phase 5a A1
-                  "machine.code", "machine.rename", "machine.revoke"}
+                  "machine.code", "machine.rename", "machine.revoke",
+                  "sprint.start", "sprint.update", "sprint.end"}      # sprint mode S1 (D-403)
 
     def test_owner_only_set(self):
         self.assertEqual({n for n, s in actions.ACTIONS.items() if s.owner_only}, self.OWNER_ONLY)
@@ -649,6 +653,8 @@ class SettingActions(Base):
                           "projection_threshold": 90.0, "cutoff_after_window_hours": 2.0,
                           "session_stop_pct": 95.0, "fillup_enabled": True, "fillup_factor": 1.1,
                           "run_start_factor": 1.5, "window_ping": True,
+                          "sprint_end_mode": "week-full", "sprint_session_stop_pct": 93.0,      # D-403, D-405
+                          "sprint_final_hour_pct": 99.0, "sprint_keepwarm_min": 45.0, "sprint_resume_wait_min": 10.0,
                           "compaction_enabled": True, "compaction_threshold_tokens": 150_000,
                           "ui_chat_reset_hours": 5.0, "preview_publish_enabled": False,
                           "automation_paused": False, "automation_paused_reason": "",
@@ -1216,6 +1222,8 @@ class EveryAction(Base):
                                  "new_session": "dddddddd-1111-4111-8111-dddddddddddd"}),
             ("handoff.write", {"session_id": SID, "body": {"summary": "s"}}),
             ("handoff.consume", {"handoff_id": 1, "start_key": "window-start-2026-10-09"}),
+            ("start_insert.set", {"session_id": SID, "text": "AFClaude moved.", "source": "cutover-5e"}),   # 5e
+            ("start_insert.consume", {"session_ids": [SID], "by": "window-start-2026-10-09"}),
             ("log.prune", {}), ("runner.prune", {}),
             ("user_model.set", {"doc": {"schema": "afclaude.user_model/1", "weeks_of_data": 1}}),
             ("cost_model.set", {"doc": __import__("compact_timing").BUILTIN}),
@@ -1261,9 +1269,11 @@ class EveryAction(Base):
                 "hooks_root_index": 1, "hooks": [{"name": "guard.sh", "source": "/srv/o/.claude/hooks/guard.sh",
                                                   "sha256": "d" * 64, "copied_at": "2026-12-21T10:00:00Z"}]}}),
             ("install.setup_step", {"step": "data_dir", "detail": {}}),      # 5d X3: the setup's first step
+            ("install.setup_setting", {"key": "claude_plan", "value": "team"}),   # 5d X3b: the answers file's plan
             ("install.moved", {"bundle": "afclaude-move-x.tar.gz", "sha256": "a" * 64, "undo_history": "leave"}),
             ("install.unfenced", {}),
             ("writers.set", {"value": "host"}),     # a marked database (set below): the rollback changes it
+            ("models.forget", {"family": "opus"}),  # an adopted one (stored below)
             ("masterkey.check", {"value": "ab" * 32, "key_id": "abcdef012345"}),
             ("backup.record", {"file": bfile, "tier": "daily", "manifest": manifest, "sha256": "e" * 64, "size": 10,
                                "directory": bdir}),
@@ -1307,6 +1317,10 @@ class EveryAction(Base):
             ("task.forward", {"task_id": 3}),
             # phase 5a A5: the inbox job wakes a task-manager for a separate session's proposal
             ("request.wake", {"project": "P"}),
+            # sprint mode S1 (D-403): the runner's row writes
+            ("sprint.start", {"project": "P", "mode": "extra-reset", "session_id": SID, "stop_pct": 90}),
+            ("sprint.update", {"sprint_id": 1, "status": "waiting_extra_reset"}),
+            ("sprint.end", {"sprint_id": 1, "reason": "week full"}),
         ]
         # a new action needs a line here; decision.seed is CLI-only (refused for the dashboard), its audit rows
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row
@@ -1316,7 +1330,8 @@ class EveryAction(Base):
                          set(actions.ACTIONS) - {"decision.seed", "question.decide", "question.answer",
                                                  "question.import", "decision.activate_own",
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
-                                                 "install.path_map"})       # excluded: needs a restore's staged bundle (test_restore_claude)
+                                                 "install.path_map",        # excluded: needs a restore's staged bundle (test_restore_claude)
+                                                 "install.validation"})     # excluded: needs a restore record (test_validate_restore)
         extra = 0                               # decision.confirm also audits the deletion of what it replaces
         for i, (name, params) in enumerate(script, 1):
             if name == "grant.sync_groups":     # a person user, as phase 6a will create them
@@ -1337,6 +1352,9 @@ class EveryAction(Base):
                 self.conn.commit()
             own_session = name.startswith("auth.session_") and name != "auth.session_revoke"   # the user's own
             with contextlib.ExitStack() as stack:
+                if name == "models.forget":
+                    store.state_set(self.conn, "models", '["newest", "opus"]', '{"model": "claude-opus-90"}', "runner:models", "runner")
+                    self.conn.commit()
                 if name == "writers.set":       # a marked database, so setting it back to host changes something
                     stack.enter_context(mock.patch.dict(os.environ, {"AFCLAUDE_IN_CONTAINER": "1"}))
                     store.set_meta(self.conn, store.WRITERS_KEY, store.WRITERS_CONTAINER)

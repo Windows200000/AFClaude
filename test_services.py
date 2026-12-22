@@ -63,10 +63,13 @@ class ComposeShape(unittest.TestCase):
         for name in self.SERVICES[1:]:
             self.assertIn("pull_policy: never", service_block(text, name))
 
-    def test_only_afclaude_data_is_required_and_its_message_has_no_colon(self):
+    def test_only_afclaude_data_and_the_machine_host_are_required_and_the_data_message_has_no_colon(self):
         text = read("docker/compose.services.yml")
         required = re.findall(r"\$\{(\w+):\?([^}]*)\}", text)
-        self.assertEqual([r[0] for r in required], ["AFCLAUDE_DATA"])
+        self.assertEqual([r[0] for r in required], ["AFCLAUDE_DATA", "AFCLAUDE_HOST_NAME"])
+        # the host's name reaches runner, web and mcp through the shared environment (identity.host_name, D-330)
+        env_block = re.search(r"(?ms)^  environment: &env\n(.*?)^  \w", text).group(1)
+        self.assertIn("AFCLAUDE_HOST_NAME: ${AFCLAUDE_HOST_NAME:?", env_block)
         self.assertNotIn(":", required[0][1], "a colon in a short-syntax volume's message breaks compose's parser (K0)")
         self.assertIn("AFCLAUDE_DATA is not set", required[0][1])
         # the others are optional with their defaults; nothing machine-specific is in the base file
@@ -142,6 +145,7 @@ class McpProfile(unittest.TestCase):
             self.skipTest("no docker")
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")}
         env["AFCLAUDE_DATA"] = "/tmp/afclaude-profile-check"
+        env["AFCLAUDE_HOST_NAME"] = "test-host"
         base = ["docker", "compose", "--env-file", "/dev/null", "-f", COMPOSE]
         plain = subprocess.run(base + ["config", "--services"], capture_output=True, text=True, timeout=60, env=env)
         if plain.returncode != 0 and "unknown" in plain.stderr:
@@ -269,7 +273,8 @@ class ThreeServicesInContainers(unittest.TestCase):
                      f"  afclaude-web:\n    healthcheck: {hc}\n    volumes:\n"
                      f"      - {cls.keyfile}:/run/secrets/afclaude_quickview.key:ro\n")
         cls.env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")}
-        cls.env.update(AFCLAUDE_DATA=cls.data, AFCLAUDE_CODE_VERSION=cls.tag, AFCLAUDE_NAME=cls.project)
+        cls.env.update(AFCLAUDE_DATA=cls.data, AFCLAUDE_CODE_VERSION=cls.tag, AFCLAUDE_NAME=cls.project,
+                       AFCLAUDE_HOST_NAME="test-host")
         cls.started = False
         require_files(cls.keyfile)
         # an initialised database: nothing creates one implicitly (D-163)
@@ -346,6 +351,7 @@ class ThreeServicesInContainers(unittest.TestCase):
         bad = [line.split("=", 1)[0] for line in env.stdout.splitlines()
                if re.match(r"(AFCLAUDE_MACHINE_|CLAUDE_|CLAUDECODE|AFCLAUDE_AGENT_ID)", line)]
         self.assertEqual(bad, [])
+        self.assertIn("AFCLAUDE_HOST_NAME=test-host", env.stdout.splitlines())     # the host's name, not an identity
         r = self.exec("mcp", "sh", "-c", "ls -A ~/.config 2>&1; find / -xdev -name machine.json 2>/dev/null; echo end")
         self.assertEqual(r.stdout.split(), ["ls:", "cannot", "access", "'/home/afclaude/.config':", "No", "such", "file",
                                             "or", "directory", "end"], r.stdout)
@@ -529,7 +535,8 @@ class SingleLayoutInContainer(unittest.TestCase):
                      "    healthcheck: {interval: 3s, timeout: 20s, retries: 5, start_period: 0s}\n")
         cls.env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")}
         cls.env.update(AFCLAUDE_HOST_REPO=cls.repo, HOST_HOME=cls.home, AFCLAUDE_BRIDGE_USER="nobody",
-                       AFCLAUDE_SCHEDULER="runner", AFCLAUDE_SUBNET=free_subnet(), AFCLAUDE_CODE_VERSION=cls.tag)
+                       AFCLAUDE_SCHEDULER="runner", AFCLAUDE_SUBNET=free_subnet(), AFCLAUDE_CODE_VERSION=cls.tag,
+                       AFCLAUDE_HOST_NAME="test-host")
         subprocess.run([sys.executable, os.path.join(HERE, "store.py"), "init", "--db", os.path.join(cls.data, "afclaude.db")],
                        check=True, capture_output=True, env=dict(os.environ, AFCLAUDE_DATA=cls.data))
         cfg = cls.compose("config", "--format", "json", check=True)

@@ -22,6 +22,11 @@ requester sees, D-154/D-256):
                 D-186: no window or budget gate, the preflight applies), its start's message bringing the
                 waiting proposal notices (inbox.held_insert); refused while automation is paused (install-wide
                 or the project's: the wake is automation, and a failed one pauses, so no wake loop follows).
+  sprint_start / sprint_stop  sprint mode S1 (docs/sprint_plan.md §3.1; D-403, D-405): open or close the project's sprint
+                row (actions sprint.start / sprint.end). S1 records the row only: the sprint job that acts on it and the
+                start's work_on_now with the sprint prompt come with S2, so "started" here means "recorded". A start is
+                refused while a sprint is open or automation is paused (install-wide or the project's: unlike a run-now,
+                a sprint is long-running automation, D-405); the week-at-target refusal needs usage and comes with S2.
 Refused (it can't run now) is not a failure. A failure alerts AND pauses automation (D-282, for now:
 a pre-release step makes it alert-only, design §13): the handler's own paths report it (fail_stop),
 and one that did not is reported here. A crash records the request failed, then raises (the runner
@@ -31,6 +36,7 @@ A started run-now is an ordinary run: its fire record in the keepalive state (`h
 counted against the night's start cap (MAX_FIRES_PER_WINDOW) and touches no start's dedup key.
 """
 import contextlib
+import json
 import os
 import sys
 from datetime import datetime, timezone
@@ -126,8 +132,39 @@ def proposal_review(conn, req, now):
                        rule="D-194/D-186")
 
 
+def sprint_start(conn, req, now):
+    """Sprint mode S1: open the project's sprint row (see the module doc). -> ("recorded", note, session id)."""
+    pid = int(req["target"])
+    tm = next((t for t in store.task_managers(conn) if int(t["project_id"]) == pid), None)
+    if tm is None:
+        return "refused", f"unknown target: project #{pid} does not exist", None
+    cur = store.open_sprint(conn)
+    if cur is not None:
+        return "refused", f"sprint #{cur['id']} is already {cur['status']}: one sprint at a time", tm["session"]
+    p = failstop.paused(project=pid)
+    if p.get("paused"):
+        return "refused", f"automation is paused ({p.get('reason') or 'no reason given'}): a sprint needs it running", tm["session"]
+    params = json.loads(req["params"]) if req.get("params") else {}
+    row = actions.perform(conn, "sprint.start", {"project": pid, "mode": params.get("mode"),
+                                                 "stop_pct": params.get("stop_pct"), "session_id": tm["session"]},
+                          actor=ACTOR, via=VIA)
+    return "recorded", f"sprint #{row['id']} opened ({row['mode']})", tm["session"]
+
+
+def sprint_stop(conn, req, now):
+    """Sprint mode S1: end the project's open sprint (the owner's stop). -> ("recorded", note, session id)."""
+    pid = int(req["target"])
+    cur = store.open_sprint(conn)
+    if cur is None or int(cur["project_id"]) != pid:
+        return "refused", f"no open sprint for project #{pid}", None
+    params = json.loads(req["params"]) if req.get("params") else {}
+    why = "owner stop" + (f": {params['reason']}" if params.get("reason") else "")
+    actions.perform(conn, "sprint.end", {"sprint_id": cur["id"], "reason": why}, actor=ACTOR, via=VIA)
+    return "recorded", f"sprint #{cur['id']} ended ({why})", cur["session_id"]
+
+
 HANDLERS = {"work_on_now": work_on_now, "continue_now": continue_now, "review_now": review_now,
-            "proposal_review": proposal_review}
+            "proposal_review": proposal_review, "sprint_start": sprint_start, "sprint_stop": sprint_stop}
 
 
 @contextlib.contextmanager
@@ -177,9 +214,11 @@ def run(key, now=None):
                                                          "reason": f"{type(e).__name__}: {e}", "run_id": run_id},
                                 actor=ACTOR, via=VIA)
                 raise
-        if outcome in ("started", "delivered"):
-            # "delivered": a message into a live rc thread, no tmux session started (D-288): a note
-            who = {"tmux": detail} if outcome == "started" else {"note": f"message delivered to rc thread {detail}"}
+        if outcome in ("started", "delivered", "recorded"):
+            # "delivered": a message into a live rc thread, no tmux session started (D-288): a note;
+            # "recorded": a sprint row written, nothing started (S1): its note
+            who = ({"tmux": detail} if outcome == "started" else {"note": detail} if outcome == "recorded"
+                   else {"note": f"message delivered to rc thread {detail}"})
             actions.perform(conn, "request.start", {"request_id": req["id"], **who, "run_id": run_id,
                                                     "session_id": sid}, actor=ACTOR, via=VIA)
         else:

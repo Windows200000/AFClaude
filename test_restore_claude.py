@@ -179,6 +179,13 @@ class SeparateRoundTrip(Restoring):
         self.assertEqual(res["claude"]["dir_map"][old_enc], new_enc)
         self.assertEqual(read(os.path.join(self.new_root, "alpha", "BACKLOG.md")), b"# backlog\n")
 
+    def test_the_written_files_are_recorded_for_the_validation(self) -> None:
+        kit = StubRestoreKit(self.new_root)
+        self.restore(self.bundle, kit=kit)
+        want = {m.name: m.sha256 for m in kit.calls[0]}
+        self.assertTrue(want)
+        self.assertEqual(self.nsql(lambda c: actions.restore_files(c)), want)       # X6: what `claude-verify` is asked about
+
     def test_the_claude_json_keys_the_history_and_the_database_paths_are_mapped(self) -> None:
         res = self.restore(self.bundle)
         cj = json.loads(read(os.path.join(self.ncdir, ".claude.json")))
