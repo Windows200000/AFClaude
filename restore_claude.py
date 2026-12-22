@@ -446,13 +446,17 @@ class ClaudeRestore:
         rewritten: dict[str, dict[str, str]] = {}
         names: dict[str, str] = {}
         os.makedirs(os.path.join(stage, MAPPED_DIR), mode=0o700, exist_ok=True)
+        json_keys: dict[str, list[str]] = {}          # the key names .claude.json is written with: validation item 3 asks for them
         for m in write:
             f = sums[m]
             path, sha, size = staged(m), f["sha256"], f["size"]
             if m == CLAUDE_JSON:
                 path = os.path.join(stage, MAPPED_DIR, "claude.json")
                 with open(staged(m), "rb") as fh, open(path, "wb") as fo:
-                    fo.write(map_claude_json(fh.read(), pm, unmapped, dropped, self.credentials, self.roots, self.data_dirs))
+                    mapped = map_claude_json(fh.read(), pm, unmapped, dropped, self.credentials, self.roots, self.data_dirs)
+                    fo.write(mapped)
+                doc = json.loads(mapped)
+                json_keys = {"top": sorted(doc), "projects": sorted(doc.get("projects") or {})}
             elif m == HISTORY:
                 path = os.path.join(stage, MAPPED_DIR, "history.jsonl")
                 map_history(staged(m), path, pm, unmapped)
@@ -473,7 +477,7 @@ class ClaudeRestore:
         record = {"mode": c["mode"], "old_config_dir": c["old_config_dir"], "config_id": self.config_id, "root_index": self.root_index,
                   "dir_map": dir_map, "unmapped_dirs": unmapped_dirs, "rewritten": rewritten, "written": len(out),
                   "bytes": sum(m.size for m in out), "not_written": owned, "not_restored": not_restored(left_out),
-                  "claude_json_dropped": dropped,
+                  "claude_json_dropped": dropped, "claude_json_keys": json_keys,
                   "differences": claudehome.carried_differences(spec, carried),
                   "files_unmapped": unmapped[:UNMAPPED_MAX], "files_unmapped_count": len(unmapped),
                   "transcripts": "contents unchanged: --resume finds a session by id in every project dir (docs/phase5d_x0_spike.md)",

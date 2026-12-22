@@ -305,6 +305,8 @@ class SeparateRoundTrip(Restoring):
         self.assertNotIn("hooks", got)
         self.assertNotIn("allowedTools", got["projects"][self.new_root])
         self.assertEqual(sorted(res["claude"]["claude_json_dropped"]), sorted(["mcpServers", "hooks", "projects[*].allowedTools"]))
+        # the key names it was written with, for validation item 3
+        self.assertEqual(res["claude"]["claude_json_keys"], {"top": sorted(got), "projects": sorted(got["projects"])})
 
     def test_the_claude_json_is_an_allowlist_primary_api_key_and_custom_responses_never_come_back(self) -> None:
         """D-401: unknown keys are dropped and listed; primaryApiKey / customApiKeyResponses are dropped even with credentials; the

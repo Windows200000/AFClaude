@@ -30,9 +30,11 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -58,7 +60,7 @@ KIT_COMMAND = "claude-verify"
 VERIFY_TIMEOUT = 1800.0            # seconds the kit may take to read and hash the restored files (D-234: a timeout is a failed item)
 LIST_MAX = 5                       # names shown per finding in an item's detail
 # Claude Code's state file: the restore checks its checksum as it writes it; the provisioning after it merges keys into it (claude-config
-# apply) and Claude Code rewrites it, so item 3 asks only that it is there
+# apply) and Claude Code rewrites it, so for another checksum item 3 asks that it still parses and holds every key the restore wrote
 MERGED_MEMBER = "config/.claude.json"
 DISPATCH_TIMEOUT = 300.0
 RESUME_TURN_BUDGET = 420.0         # seconds one task-manager's --resume turn may take (hostcheck.E2E_WAIT plus the start and the kill)
@@ -258,6 +260,32 @@ def _place(r: Run) -> claudehome.Place:
     return claudehome.place(r.conn, r.kit)
 
 
+def _merged_problem(r: Run, place: claudehome.Place) -> Optional[str]:
+    """Why a .claude.json with another checksum no longer holds what the restore wrote, or None: it must be a JSON object with every
+    top-level key and every `projects` path of the restore record. The file can hold the login: it is read into a private temp dir
+    that is removed, and only key names are reported."""
+    want = (r.record.get("claude") or {}).get("claude_json_keys")
+    if not want:
+        return "has another checksum and the restore record has no key list to check it against (restored by older code)"
+    with tempfile.TemporaryDirectory(prefix="afclaude-verify-") as tmp:
+        try:
+            got = r.kit.fetch(export.Scope("json", place.config_id), [export.CLAUDE_JSON], os.path.join(tmp, "got"))
+            with open(got[export.CLAUDE_JSON].local, "rb") as f:
+                doc = json.loads(f.read().decode("utf-8"))
+        except export.ExportError as e:
+            return f"could not be read: {str(e)[:300]}"
+        except ValueError:
+            return "does not parse as JSON"
+    if not isinstance(doc, dict):
+        return "is not a JSON object"
+    projects = doc.get("projects")
+    gone = [str(k) for k in want["top"] if k not in doc]
+    gone += [f"projects[{p}]" for p in want["projects"] if not isinstance(projects, dict) or p not in projects]
+    if gone:
+        return f"no longer holds {len(gone)} restored key(s): {_names(gone)}"
+    return None
+
+
 def item_claude_files(r: Run) -> Item:
     files = actions.restore_files(r.conn)
     if not files:
@@ -289,10 +317,14 @@ def item_claude_files(r: Run) -> Item:
         if n_bad["bad"]:
             parts.append(f"{n_bad['bad']} unreadable or not regular files ({_names([str(b.get('member')) + ': ' + str(b.get('why')) for b in ans.get('bad') or []])})")
         return _item(3, False, f"of {len(files)} restored files in {place.config_dir} and the root: " + "; ".join(parts))
+    if merged:
+        why = _merged_problem(r, place)
+        if why:
+            return _item(3, False, f"{MERGED_MEMBER} {why}")
     rec_claude = r.record.get("claude") or {}
     per_name = (rec_claude.get("not_restored") or {}).get("files_per_name") or {}
     n_left = sum(int(v) for v in per_name.values()) if isinstance(per_name, dict) else 0
-    changed = f"; {MERGED_MEMBER} has the provisioning's merge in it, so another checksum" if merged else ""
+    changed = f"; {MERGED_MEMBER} has another checksum (the provisioning's merge) and still holds the restored keys" if merged else ""
     return _item(3, True, f"all {len(files)} restored files are there with their checksum under {place.config_dir} and the root "
                  f"(encoded names as mapped){changed}; {n_left} bundle member(s) were deliberately not restored (D-400, listed in the record)")
 
