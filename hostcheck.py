@@ -29,6 +29,14 @@ is installed, below), the rest of the run is skipped, not failed one by one. No 
 bridge answers, `host.check_host()` returns None) is a fail of the `kit` check like any other (D-341: the
 transitional no-kit mode ended with the K7 cut-over).
 
+Working root and Claude config dir (phase 5d X7, docs/phase5d_plan.md §3.7): working_root (settings coherent, host.json lists the
+root, the root exists on the host, a legacy root warns), claude_config (AFClaude's own config dir against what the setup
+applied, the guard hooks against the owner's originals: D-296 warn on drift), logged_in (in separate mode the login of that
+dir), owner_login (the owner's default dir, while owner_session_continuation is on: D-320), machine (this host has a machine
+user). Reads through the kit only (D-338); a check that needs a kit command the installed kit lacks warns "needs the host
+bridge reinstall" (the install runs kit 8 until the owner reinstalls) and never fails for it. Never a fail on an install
+that predates the setup (legacy root, shared mode, no setup state).
+
 e2e (on demand only, never on a schedule): a Haiku session in the tmux session `afc-check-e2e`: start it with
 ka_resume.sh, wait for its reply, kill it.
 """
@@ -43,20 +51,26 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
+import claudehome  # noqa: E402
+import export  # noqa: E402
 import failstop  # noqa: E402
 import host  # noqa: E402  (untyped: looked up per call below, tests patch it)
+import identity  # noqa: E402
 import remote_control  # noqa: E402
 import runner_state  # noqa: E402
+import setupstate  # noqa: E402
 import workroot  # noqa: E402
 import store  # noqa: E402
 
@@ -234,6 +248,11 @@ def check_claude(ctx: Ctx) -> Result:
 
 
 def check_logged_in(ctx: Ctx) -> Result:
+    """The login AFClaude's sessions use: the owner's default dir (`claude auth status`, kept by the claude check) in shared
+    mode and on an install that predates the setup; AFClaude's own config dir in separate mode (the kit's `claude-config
+    auth-status`, X7)."""
+    if _separate_in_use(ctx):
+        return _config_login(ctx)
     a = ctx.auth
     if a is None:
         return Result("skip", "the claude check did not answer")
@@ -426,6 +445,244 @@ def check_clock(ctx: Ctx) -> Result:
     return Result("ok", text)
 
 
+# ------------------------------------------------------------------ working root and config dir (phase 5d X7)
+
+KIT_REINSTALL = ("re-run the host kit installer on the host (docker/install_host_bridge.sh, D-121): `afclaude setup` prints the "
+                 "line")
+LEGACY_FIX = "the move to a root chosen at setup (phase 5e) replaces it"
+
+
+def _separate_in_use(ctx: Ctx) -> bool:
+    """Do AFClaude's sessions run in their own config dir? A root is chosen, the mode is separate and the root is not the
+    legacy one (an install that predates the setup runs in the owner's default dir)."""
+    return (ctx.setting("working_root") is not None and ctx.setting("claude_config_mode") == workroot.MODE_SEPARATE
+            and ctx.setting("working_root_origin") != workroot.ORIGIN_LEGACY)
+
+
+def _setup_unfinished(ctx: Ctx) -> bool:
+    return not setupstate.finished(actions.setup_state(ctx.conn))
+
+
+def _missing_commands(ctx: Ctx, *commands: str) -> list[str]:
+    have = set((ctx.kit or {}).get("commands") or [])
+    return [c for c in commands if c not in have]
+
+
+def _needs_reinstall(missing: list[str], what: str) -> Result:
+    return Result("warn", f"{what}: needs the host bridge reinstall (the installed kit lacks {' and '.join(missing)})",
+                  KIT_REINSTALL)
+
+
+class _BudgetKit(claudehome.BridgeConfigKit):
+    """claudehome's bridge kit, with every call it starts killed at the check's deadline (D-234: a hung call is a failed
+    check, not a stuck run); `expired` says that happened."""
+
+    def __init__(self, ctx: Ctx) -> None:
+        self.ctx = ctx
+        self.timers: list[threading.Timer] = []
+        self.expired = False
+
+    def _call(self, remote: list[str]) -> "subprocess.Popen[bytes]":
+        left = self.ctx.remaining()
+        proc = super()._call(remote)
+        timer = threading.Timer(left, self._stop, (proc,))
+        timer.daemon = True
+        timer.start()
+        self.timers.append(timer)
+        return proc
+
+    def _stop(self, proc: "subprocess.Popen[bytes]") -> None:
+        self.expired = True
+        proc.kill()
+
+
+@contextmanager
+def _budget_kit(ctx: Ctx) -> Iterator[_BudgetKit]:
+    kit = _BudgetKit(ctx)
+    try:
+        yield kit
+    except (export.ExportError, claudehome.ClaudeHomeError):
+        if kit.expired:
+            raise subprocess.TimeoutExpired("host check", ctx.budget) from None
+        raise
+    finally:
+        for t in kit.timers:
+            t.cancel()
+
+
+def _kit_error(e: Exception, what: str) -> Result:
+    """The kit refused or failed: a command the kit lacks is a warn, anything else a fail naming it (D-235)."""
+    if isinstance(e, export.KitUnavailable):
+        return Result("warn", f"{what}: {_first(str(e), 240)}", KIT_REINSTALL)
+    return Result("fail", f"{what}: {_first(str(e), 400)}", "see the message; `afclaude setup --reapply` puts AFClaude's config "
+                  "dir back, the host kit installer fixes host.json")
+
+
+def _worst(parts: list[tuple[str, str]]) -> str:
+    return "fail" if any(lv == "fail" for lv, _ in parts) else "warn" if any(lv == "warn" for lv, _ in parts) else "ok"
+
+
+def _config_login(ctx: Ctx) -> Result:
+    """AFClaude's own config dir is logged in (separate mode): `claude auth status` of that dir through the kit. While the
+    setup is unfinished the login is simply not there yet: a warn, never the blocking fail."""
+    unfinished = _setup_unfinished(ctx)
+    bad = "warn" if unfinished else "fail"
+    missing = _missing_commands(ctx, "claude-config")
+    if missing:
+        return _needs_reinstall(missing, "AFClaude's own Claude folder's login")
+    try:
+        with _budget_kit(ctx) as kit:
+            place = claudehome.place(ctx.conn, kit)
+            rc, text = kit.auth_status(place.config_id)
+    except (export.ExportError, claudehome.ClaudeHomeError) as e:
+        res = _kit_error(e, "AFClaude's own Claude folder's login can't be read")
+        return Result("warn", res.detail, res.fix) if unfinished else res
+    if rc == 124:
+        return Result(bad, "`claude auth status` of AFClaude's own Claude folder stopped by the kit after its time limit",
+                      "run it by hand on the host")
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        doc = None
+    login = claudehome.login_line(place.config_dir)
+    if not (isinstance(doc, dict) and "loggedIn" in doc):
+        if rc == 1 and re.search(r"not logged in", text, re.I):
+            doc = {"loggedIn": False}
+        else:
+            return Result(bad, f"`claude auth status` of AFClaude's own Claude folder gave no status (rc {rc}): {_first(text)}",
+                          f"run `{login}` on the host")
+    if not doc.get("loggedIn"):
+        return Result(bad, f"AFClaude's own Claude folder ({place.config_dir}) is not logged in",
+                      f"on the host: `{login}`" + (", then `afclaude setup`" if unfinished else ", then clear the pause"))
+    if doc.get("configDirectory") != place.config_dir:
+        return Result(bad, f"`claude auth status` answered for {doc.get('configDirectory')!r}, not for {place.config_dir}",
+                      "check the kit's host.json config_dirs entry")
+    method = str(doc.get("authMethod") or "?")
+    plan = f", {doc['subscriptionType']}" if doc.get("subscriptionType") else ""
+    if method != "claude.ai":
+        return Result("warn", f"AFClaude's own Claude folder is logged in with {method!r}{plan}, not a claude.ai subscription login",
+                      f"on the host: `{login}`")
+    return Result("ok", f"AFClaude's own Claude folder is logged in with claude.ai{plan}")
+
+
+def check_owner_login(ctx: Ctx) -> Result:
+    """The owner's default dir is logged in while owner_session_continuation is on (separate mode: the owner's approved
+    stalled sessions are resumed there, D-320). A warn, never a fail: AFClaude's own sessions do not use it. In shared mode
+    (and on an install that predates the setup) the logged_in check is this login."""
+    if not _separate_in_use(ctx):
+        return Result("ok", "AFClaude's sessions use the owner's default Claude folder: the logged_in check covers its login")
+    if not ctx.setting("owner_session_continuation"):
+        return Result("ok", "owner_session_continuation is off: the owner's default Claude folder's login is not needed")
+    a = ctx.auth
+    if a is None:
+        return Result("skip", "the claude check did not answer")
+    if not a.get("loggedIn"):
+        return Result("warn", "the owner's default Claude folder is not logged in: the owner's approved stalled sessions "
+                      "can't be resumed (owner_session_continuation is on)",
+                      "log in on the host (`claude auth login`), or turn owner_session_continuation off")
+    return Result("ok", "the owner's default Claude folder is logged in")
+
+
+def check_machine(ctx: Ctx) -> Result:
+    """This host has a machine user with a token (D-195; the setup's `later` answer leaves it open): a warn until it does."""
+    if identity.machine_registered(ctx.conn):
+        return Result("ok", "this host has a machine user")
+    return Result("warn", "this host has no machine user yet: its own sessions act as the owner's `cli` until it is registered "
+                  "(D-195)", "in a plain shell on the host, in AFClaude's checkout: `python3 tasks.py machine register-host`")
+
+
+def check_working_root(ctx: Ctx) -> Result:
+    """The working root (X1) as the host sees it. Settings: a root without its origin, the legacy root with a separate dir
+    (actions.launch_plan's own refusals) are a fail; an unfinished setup is a warn. host.json lists the root (a fail
+    otherwise: the kit refuses a cwd outside its roots); a root the setup chose is not an ancestor of the data folder, the repo
+    or another root. The legacy origin warns until the move (5e). With the kit's `claude-export`: the root exists on the host
+    (a fail otherwise) and has its CLAUDE.md (a warn). Not read: whether it is writable (the kit has no read-only answer for
+    it; the config apply writes into it) and the trust mark (every launch marks it and stops before tmux when that fails, so
+    it is enforced where it matters)."""
+    root, origin = ctx.setting("working_root"), ctx.setting("working_root_origin")
+    if root is None:
+        return Result("warn", "no working root is chosen yet: no session starts before the setup chose one (D-187)",
+                      "run `afclaude setup` in the container")
+    parts: list[tuple[str, str]] = []
+    try:
+        actions.launch_plan(ctx.conn, None, None)
+    except workroot.SetupUnfinished as e:
+        parts.append(("warn", _first(str(e), 200)))
+    except workroot.WorkingRootError as e:
+        parts.append(("fail", f"the settings do not add up: {_first(str(e), 300)}"))
+    conf: dict[str, Any] = getattr(host, "host_config")(timeout=min(30.0, ctx.remaining()))
+    roots = [r for r in (conf.get("roots") or []) if isinstance(r, str)]
+    if root not in roots:
+        parts.append(("fail", f"the host kit's host.json does not list the working root {root} among its roots {roots}"))
+    elif origin != workroot.ORIGIN_LEGACY:
+        try:
+            workroot.check_ancestors(root, conf)
+        except ValueError as e:
+            parts.append(("fail", f"the working root {root} {_first(str(e), 300)}"))
+    if origin == workroot.ORIGIN_LEGACY:
+        parts.append(("warn", "this install still runs in the legacy working root (the shared workspace root and the owner's "
+                      "default Claude folder)"))
+    missing = _missing_commands(ctx, "claude-export")
+    if root in roots and missing:
+        parts.append(("warn", "whether the root exists on the host is not read: needs the host bridge reinstall (the "
+                      f"installed kit lacks {' and '.join(missing)})"))
+    elif root in roots:
+        try:
+            with _budget_kit(ctx) as kit:
+                listing = kit.listing(export.Scope("root", str(roots.index(root))), ("CLAUDE.md",))
+        except (export.ExportError, claudehome.ClaudeHomeError) as e:
+            lv = _kit_error(e, "the working root can't be listed on the host")
+            parts.append((lv.status, lv.detail))
+        else:
+            if not any(f.path == "CLAUDE.md" for f in listing.files()):
+                parts.append(("warn", f"the working root {listing.base} has no CLAUDE.md"))
+    status = _worst(parts)
+    if status == "ok":
+        return Result("ok", f"working root {root} ({origin}): the settings add up, host.json lists it, it exists on the host")
+    fix = []
+    if any("legacy" in t for _, t in parts):
+        fix.append(LEGACY_FIX)
+    if any("reinstall" in t for _, t in parts):
+        fix.append(KIT_REINSTALL)
+    if any("host.json" in t or "must not" in t for lv, t in parts if lv == "fail"):
+        fix.append("fix host.json with the installer on the host (D-338) or choose another root")
+    if any("setup" in t for _, t in parts):
+        fix.append("run `afclaude setup`")
+    return Result(status, "; ".join(t for _, t in parts), "; ".join(fix))
+
+
+def check_claude_config(ctx: Ctx) -> Result:
+    """AFClaude's own config dir (separate mode): every file the setup applied is there with its checksum (missing = fail,
+    edited by hand = warn), each guard hook's copy against the owner's current original (D-296: a changed or gone original is
+    a warn, the owner re-copies), the templates as applied, cleanupPeriodDays set (claudehome.check, read through the kit), and
+    host.json still lists the dir. Shared mode and the legacy root have no such dir (ok); an unfinished setup is a warn."""
+    if ctx.setting("working_root") is None:
+        return Result("warn", "no working root is chosen yet: AFClaude's own Claude folder is made by the setup",
+                      "run `afclaude setup` in the container")
+    if not _separate_in_use(ctx):
+        return Result("ok", "AFClaude's sessions use the owner's default Claude folder (shared mode or the legacy root): "
+                      "there is no folder of its own to check")
+    if actions.claude_config_record(ctx.conn) is None and _setup_unfinished(ctx):
+        return Result("warn", "the setup is not finished: AFClaude's own Claude folder is not provisioned yet",
+                      "run `afclaude setup` in the container")
+    missing = _missing_commands(ctx, *claudehome.KIT_COMMANDS)
+    if missing:
+        return _needs_reinstall(missing, "AFClaude's own Claude folder can't be read")
+    try:
+        with _budget_kit(ctx) as kit:
+            claudehome.place(ctx.conn, kit)
+            findings = claudehome.check(ctx.conn, kit)
+    except (export.ExportError, claudehome.ClaudeHomeError) as e:
+        return _kit_error(e, "AFClaude's own Claude folder can't be checked")
+    status = _worst([(f.level, f.text) for f in findings])
+    bad = [f for f in findings if f.level != "ok"]
+    if not bad:
+        return Result("ok", f"AFClaude's own Claude folder matches what the setup applied ({len(findings)} items, the guard "
+                      "hooks match the owner's originals)")
+    return Result(status, "; ".join(f.text for f in bad)[:600],
+                  "`afclaude setup --reapply` between runs puts the files back and copies the owner's current hooks again")
+
+
 def check_e2e(ctx: Ctx) -> Result:
     """On demand: a Haiku session in the tmux session afc-check-e2e: start it (ka_resume.sh --new), wait for its
     reply to a prompt with a computed answer, kill it. The session is killed in every case (a kill gets its own
@@ -453,8 +710,10 @@ def check_e2e(ctx: Ctx) -> Result:
     try:        # a launch like any other: in the working root, with AFClaude's config dir (phase 5d X1)
         place = actions.launch_plan(ctx.conn, None, None)       # cwd: the working root itself
     except workroot.WorkingRootError as e:
-        return Result("fail", f"no session can start: {e}", "choose the working root (setup), or run the "
-                      "install.legacy_root step on an install that predates it")
+        fix = ("run `afclaude setup` in the container to finish the setup" if isinstance(e, workroot.SetupUnfinished)
+               else "choose the working root: `afclaude setup` in the container (an install that predates the setup: "
+                    "the install.legacy_root step)")
+        return Result("fail", f"no session can start: {e}", fix)
     where = ["--cwd", place.cwd] + (["--config-dir", place.config_arg] if place.config_arg else [])
     try:
         started = ctx.call([os.path.join(repo(), "ka_resume.sh"), "--session", str(uuid.uuid4()), "--tmux", name,
@@ -490,13 +749,17 @@ CHECKS: tuple[Check, ...] = (
     Check("kit", True, 70, check_kit),
     Check("tmux", True, 45, check_tmux),
     Check("claude", True, 70, check_claude),
-    Check("logged_in", True, 5, check_logged_in),
+    Check("logged_in", True, 40, check_logged_in),
     Check("mcp", True, 60, check_mcp),
     Check("claude_version", False, 70, check_claude_version),
     Check("doctor", False, 5, check_doctor),
     Check("usage", False, 40, check_usage),
     Check("disk", False, 40, check_disk),
     Check("clock", False, 20, check_clock),
+    Check("owner_login", False, 5, check_owner_login),
+    Check("machine", False, 5, check_machine),
+    Check("working_root", False, 60, check_working_root),
+    Check("claude_config", False, 120, check_claude_config),
     Check("e2e", False, 300, check_e2e, scheduled=False),
 )
 BY_NAME = {c.name: c for c in CHECKS}

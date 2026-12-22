@@ -147,13 +147,30 @@ class FullRun(Fixture):
         self.assertIn("host.json still does not list", str(cm.exception))
         self.assertEqual(setupstate.next_step(self.state()), "provision")
 
-    def test_shared_mode_is_refused_for_a_new_install(self) -> None:
-        self.answers = [self.root, "shared", "shared", "shared"]
-        with self.assertRaises(setup_steps.StepError):
+    def test_shared_mode_in_a_new_root_is_offered_and_provisions_nothing(self) -> None:
+        """X7 lifted the refusal: the kit hands ka_resume.sh the host.json root of the cwd as its trust root, and the provision
+        step requires the working root in host.json, so a launch in the new root is trusted without a kit change."""
+        def register() -> str:
+            self.machine = True
+            return "done"
+        self.answers = [self.root, "shared", "team", register, ""]
+        self.assertEqual(setup_steps.run(self.env()), 0)
+        self.assertTrue(setupstate.finished(self.state()))
+        self.assertEqual((self.setting("working_root"), self.setting("working_root_origin"), self.setting("claude_config_mode")),
+                         (self.root, "setup", "shared"))
+        self.assertIsNone(actions.claude_config_record(self.conn))            # nothing provisioned in shared mode
+        place = testenv.real_launch_plan(self.conn, None, None)
+        self.assertEqual((place.root, place.config_dir, place.config_arg), (self.root, workroot.DEFAULT_DIR, None))
+        self.assertTrue(any("marks its folder trusted" in s for s in self.said))
+
+    def test_shared_mode_needs_the_root_in_host_json(self) -> None:
+        self.kit.roots = [self.owner]                                          # host.json does not list the new root yet
+        self.answers = [self.root, "shared", "team", "", "", ""]
+        with self.assertRaises(setup_steps.StepError) as cm:
             setup_steps.run(self.env())
-        self.assertEqual(sum("shared is not offered" in s for s in self.said), 3)
-        self.assertEqual(setupstate.next_step(self.state()), "config_mode")
-        self.assertEqual(self.setting("claude_config_mode"), "separate")
+        self.assertIn("host.json still does not list the working folder", str(cm.exception))
+        line = [s for s in self.said if "install_host_bridge.sh" in s]
+        self.assertTrue(line and f"--claude-config-dir {self.cdir}" not in line[0] and f"--root {self.root}" in line[0])
 
     def test_a_login_that_never_comes_stops_at_the_login(self) -> None:
         self.answers = [self.root, "", "team"]

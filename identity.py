@@ -338,3 +338,14 @@ def fallback_actor(env: Mapping[str, str] | None = None) -> str:
         return CLI
     sid = e.get(SESSION_VAR) or None
     return _agent_actor(sid if sid and ID_RE.match(sid) else None, None)
+
+
+def machine_registered(conn: sqlite3.Connection) -> bool:
+    """Does this host have a machine user with a token (5a)? Inside the container the host's name is what the host wrapper
+    passes (HOST_VAR); without it any unrevoked machine user holding an unrevoked token counts (a new install has only this
+    host's). The setup's machine step and the host check ask it."""
+    name = os.environ.get(HOST_VAR)
+    if name:
+        return bool(store.host_machine_users(conn, name))
+    return conn.execute("SELECT 1 FROM users u JOIN machine_tokens t ON t.user_id=u.id AND t.revoked_at IS NULL "
+                        "WHERE u.kind='machine' AND u.revoked_at IS NULL LIMIT 1").fetchone() is not None

@@ -18,10 +18,14 @@ from unittest import mock
 
 import testenv  # noqa: F401  (before any AFClaude module)
 import actions
+import export
 import export_quickview as qv
 import failstop
 import host
 import hostcheck
+import identity
+import setupstate
+import workroot
 import keepalive as ka
 import notify
 import runner
@@ -29,7 +33,7 @@ import runner_jobs
 import store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KIT = {"kit_version": host.HOST_KIT_VERSION, "commands": ["kit-version", "tmux-check", "df", "clock"],
+KIT = {"kit_version": host.HOST_KIT_VERSION, "commands": ["kit-version", "tmux-check", "df", "clock", "claude-config", "claude-export"],
        "files": None, "config_format": 2}
 
 
@@ -79,7 +83,21 @@ class StubKit:
         return a(argv, input) if callable(a) else a
 
 
+ROOT = "/srv/afc-root"
+HEALTHY = {"working_root": ROOT, "working_root_origin": "setup", "claude_config_mode": "shared",
+           "owner_session_continuation": True}
+
+
+def finished_setup():
+    rec = setupstate.empty("install", 1)
+    for step in setupstate.STEPS:
+        rec = setupstate.add_step(rec, step, {"mode": "new"} if step == "install_mode" else {}, "2026-01-01T00:00:00+00:00")
+    return rec
+
+
 class Base(unittest.TestCase):
+    profile = HEALTHY
+
     def setUp(self):
         self.conn = store.connect()
         self.addCleanup(self.conn.close)
@@ -103,11 +121,28 @@ class Base(unittest.TestCase):
         s = StubKit(**answers)
         for name, val in (("run_on_host", s.run),
                           ("check_host", lambda timeout=30: dict(KIT, files=host.kit_source_hashes())),
-                          ("usage_cache", lambda: {"fetchedAtMs": int(__import__("time").time() * 1000) - 600000})):
+                          ("usage_cache", lambda: {"fetchedAtMs": int(__import__("time").time() * 1000) - 600000}),
+                          ("host_config", lambda timeout=30: {"roots": [ROOT], "repo": "/srv/afclaude", "data": "/srv/afclaude/data"})):
             p = mock.patch.object(host, name, val)
             p.start()
             self.addCleanup(p.stop)
+        self.profile_patches()
         return s
+
+    def profile_patches(self):
+        """A healthy shared-mode install in a root the setup chose, as the settings, the setup state and the kit show it (the
+        new root and config checks need these; test_hostcheck_root.py varies them)."""
+        values = dict(self.profile)
+        listing = export.Listing(ROOT, [export.Entry("CLAUDE.md", "f", 1, 1)])
+        for obj, name, val in (
+                (hostcheck.Ctx, "setting", lambda ctx, key: values[key] if key in values else actions.get_setting(ctx.conn, key)),
+                (actions, "launch_plan", lambda conn, kind, cwd, **kw: workroot.launch_plan(values, kind, cwd)),
+                (actions, "setup_state", lambda conn: finished_setup()),
+                (identity, "machine_registered", lambda conn: True),
+                (hostcheck._BudgetKit, "listing", lambda kit, scope, prefixes=(): listing)):
+            p = mock.patch.object(obj, name, val)
+            p.start()
+            self.addCleanup(p.stop)
 
     def run_one(self, name, ctx=None):
         ctx = ctx or hostcheck.Ctx(conn=self.conn)
@@ -466,7 +501,7 @@ class Episodes(Base):
         lines = [r for r in self.conn.execute("SELECT level, line FROM app_log WHERE component='hostcheck' ORDER BY id")][n_lines:]
         self.assertEqual(len(lines), 1)
         self.assertEqual(lines[0]["level"], "info")
-        self.assertIn("host checks (all): 11 ok", lines[0]["line"])
+        self.assertIn(f"host checks (all): {len(self.rows())} ok", lines[0]["line"])
         before = self.rows()["kit"]["since"]
         hostcheck.run_job(self.conn)
         self.assertEqual(self.rows()["kit"]["since"], before)        # an unchanged status keeps its episode start
