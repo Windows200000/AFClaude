@@ -1122,7 +1122,8 @@ class EndModes(EndModesWorld):
         self.run_until(at(120))
         self.week = 99.0                                    # full again: no second wait
         self.run_until(at(200))
-        self.assertEqual(self.kinds(), [("sprint_end", at(121))])
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_end"])
+        self.assertLessEqual(self.kinds()[0][1], at(136))   # with the sampler's next reading at the latest
         self.assertEqual((self.row()["status"], self.row()["end_reason"]), ("ended", "week full after the extra reset"))
         self.assertEqual((self.alerts, self.notices()), ([], self.FULL))
 
@@ -1378,18 +1379,29 @@ class Recorded(EndModesWorld):
         store.update_sprint(conn, i, started_at=self.now.isoformat(), weekly_reset_at=(self.D22 + 17 * self.H).isoformat())
         conn.commit()
         conn.close()
-        self.run_until(self.D22 + 17.5 * self.H)
-        for (a, _), (b, _) in zip(self.kinds(), self.kinds()[1:]):          # D-309
-            pass
+        for skip, until in ((MIN, self.D21 + 22.6 * self.H), (10 * MIN, self.D22 + 16.9 * self.H), (MIN, self.D22 + 17.2 * self.H)):
+            self.skip = skip
+            self.run_until(until)
         return [(k, f"{t:%d. %H:%M}") for k, t in self.kinds()]
 
     def test_week_full(self):
-        self.assertEqual(self.replay("week-full"), [])
+        """100% at 22:15: the end is in the row, no message goes into the full week."""
+        self.assertEqual(self.replay("week-full"), [("sprint_ping", "21. 21:50")])
         self.assertEqual((self.row()["status"], self.row()["end_reason"], self.alerts), ("ended", "week full", []))
 
     def test_extra_reset(self):
-        self.assertEqual(self.replay("extra-reset"), [])
-        self.assertEqual((self.row()["status"], self.row()["end_reason"], self.alerts), ("ended", "weekly reset", []))
+        """The wait from 22:15, the reset between the samples of 22:15 and 22:30, then a resume at each session reset
+        (the samples, 15 min apart, show it a few minutes late) and pings between them, until the normal weekly reset."""
+        kinds = self.replay("extra-reset")
+        self.assertEqual([k for k in kinds if k[0] != "sprint_ping"], [
+            ("sprint_resume", "21. 22:32"), ("sprint_resume", "22. 03:15"), ("sprint_resume", "22. 08:15"),
+            ("sprint_resume", "22. 13:15"), ("sprint_end", "22. 17:01")])
+        sent = [t for _, t in self.kinds() if t > self.D21 + 22.5 * self.H]
+        self.assertLessEqual(max(b - a for a, b in zip(sent, sent[1:])), sprint.WARM_FOR)
+        row = self.row()
+        self.assertEqual((row["status"], row["end_reason"], self.alerts), ("ended", "weekly reset", []))
+        self.assertEqual(ka.parse_ts(row["extra_reset_at"]), self.D21 + 22.5 * self.H)
+        self.assertEqual(self.notices(), self.FULL)
 
 
 if __name__ == "__main__":
