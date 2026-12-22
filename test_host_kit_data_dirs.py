@@ -697,6 +697,18 @@ class ReuseInstall(thk.InstallScript):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.lines(), [other, old, own])
 
+    def test_a_host_json_alone_is_an_install_too(self):
+        """The line and the `current` link lost: the bridge must not come back with the default network."""
+        self.install_first()
+        other, old, _ = self.lines()
+        self.write_lines(other, old)
+        os.unlink(os.path.join(self.share, "host-kit", "current"))
+        self.assert_refused("give --from")
+        r = self.run_install("--from", "10.20.0.0/16", args=[], path=self.bin)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('from="10.20.0.0/16",', self.lines()[-1])
+        self.assertEqual(self.host_json()["data"], self.data)
+
     def test_an_unreadable_authorized_keys_stops_it(self):
         self.install_first()
         os.unlink(self.ak)

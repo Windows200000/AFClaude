@@ -8,7 +8,7 @@
 #                                   [--claude-config-mode shared|separate] [--claude-config-days N] [--claude-config-dir DIR]
 #                                   [--add-root DIR]... [--add-data DIR]... [--add-config-dir ID=DIR]... [--drop-data DIR]...
 #                                   [--add-repo DIR]... [--drop-repo DIR]...
-#     An install that is already there (its authorized_keys line or its `current` link): a --from, --bin, --data or --claude that is
+#     An install that is already there (its authorized_keys line, its `current` link or its host.json): a --from, --bin, --data or --claude that is
 #               not given is taken from it (its own line, the `afclaude` link in ~/.local/bin or a PATH folder, host.json) and
 #               printed; a given one wins. One that can't be read, or is there twice, stops the run before anything changes and names
 #               the option to give: never the default instead (another from= could cut the bridge off, or open it wider)
@@ -131,7 +131,7 @@ except OSError as e:
     sys.exit(f"install_host_bridge: {ak} can't be read ({e.strerror}); nothing was changed")
 command = f'command="{kits}/current/host_exec.py"'
 own = [l for l in lines if command in l or l.rstrip().endswith(" afclaude-host-bridge-kit")]
-installed = bool(own) or os.path.lexists(os.path.join(kits, "current"))
+installed = bool(own) or any(os.path.lexists(p) for p in (os.path.join(kits, "current"), hostjson))
 if installed and "from" in want:
     m = re.fullmatch(re.escape(command) + r',from="([0-9A-Fa-f:.,/!-]+)",restrict ssh-ed25519 ([A-Za-z0-9+/]+=*) afclaude-host-bridge-kit',
                      own[0]) if own else None

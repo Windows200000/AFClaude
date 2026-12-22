@@ -867,7 +867,7 @@ class InstallScript(unittest.TestCase):
     def test_an_invalid_host_json_stops_the_install(self):
         os.makedirs(self.share)
         write_json(os.path.join(self.share, "host.json"), "{broken")
-        r = self.run_install()
+        r = self.run_install("--from", "10.20.0.0/16", "--bin", os.path.join(self.home, "bin"))   # a host.json counts as installed: both must be given
         self.assertEqual(r.returncode, 1)
         self.assertIn("not valid", r.stderr)
         self.assertEqual(self.lines(), [self.OTHER, self.OLD])
