@@ -338,6 +338,8 @@ class World(unittest.TestCase):
     def act(self):
         return (ka.load_watch().get("acts") or {}).get(ka.act_name("sprint", self.sid))
 
+    skip = 10 * MIN
+
     def run_until(self, t, act=True):
         while self.now < t:
             self.job("watch")
@@ -345,8 +347,8 @@ class World(unittest.TestCase):
             if act and a and ka.parse_ts(a["at"]) <= self.now and not failstop.paused(session=self.sid)["paused"]:
                 self.job("sprint", a["run"])
             # the watch ticks each minute; a stretch where nothing can come due is skipped over
-            ahead = ka.parse_ts(a["at"]) - self.now if a else MIN if ka.sprint_of(self.sid) else 5 * MIN
-            self.now = max(self.now + MIN, min(self.now + 10 * MIN, self.now + ahead // MIN * MIN, t))
+            ahead = ka.parse_ts(a["at"]) - self.now if a else MIN if ka.driven_sprint(self.sid) else 5 * MIN
+            self.now = max(self.now + MIN, min(self.now + self.skip, self.now + ahead // MIN * MIN, t))
 
     def kinds(self):
         return [(p, t) for t, p, _ in self.typed]
@@ -1036,6 +1038,358 @@ class Job(World):
             self.job("watch")
         self.assertTrue(failstop.paused(session=SID)["paused"])
         self.assertEqual(len(self.alerts), 1)
+
+
+class EndModesWorld(World):
+    """The end modes and the extra reset (docs/sprint_plan.md §3.6, D-404)."""
+    skip = MIN                      # an end can come due any minute, not only when the stored act does
+
+    def setUp(self):
+        super().setUp()
+        self.cache = None
+        self.patched("read_usage_cache", self.cached)
+
+    def patched(self, name, value):
+        m = mock.patch.object(ka, name, value)
+        m.start()
+        self.addCleanup(m.stop)
+
+    def cached(self):
+        """The usage cache: the sampler's reading every 15 min and the job's own."""
+        if self.cache is None or (self.usage_ok and self.now - self.cache["fetched_at"] >= 15 * MIN):
+            self.cache = self.usage()
+        return self.cache
+
+    def fresh(self, now, force=False, display=False):
+        u = super().fresh(now, force, display)
+        self.cache = u or self.cache
+        return u
+
+    def notices(self):
+        conn = store.connect()
+        try:
+            got = store.list_notices(conn, include_dismissed=True)
+        finally:
+            conn.close()
+        for n in got:
+            self.assertEqual(actions.notice_unreadable(n["title"], n["text"]), [], n)      # D-345: as it is, not replaced
+        return [n["title"] for n in got]
+
+    def fill(self, mode, t=at(30), **kw):
+        """A sprint whose week is full from `t` on; the session worked until then."""
+        self.open(mode, **kw)
+        self.run_until(t)
+        self.write(SID, "assistant", t)
+        self.week = 99.0
+
+    FULL = ["Week full: use your extra reset to continue the sprint"]
+
+
+class EndModes(EndModesWorld):
+    def test_week_full_mode_ends_at_the_target_with_one_message(self):
+        self.fill("week-full")
+        self.run_until(at(240))
+        self.assertEqual(self.kinds(), [("sprint_end", at(31))])
+        self.assertIn("the sprint is over (week full)", self.typed[0][2])
+        self.assertEqual((self.row()["status"], self.row()["end_reason"], self.alerts, self.notices()),
+                         ("ended", "week full", [], []))
+        self.assertFalse(ka.load_watch().get("sprint"))
+        # nothing of the sprint is left: no reading, no row read
+        reads = len(self.reads)
+        with mock.patch.object(ka, "_sprint_seen", side_effect=AssertionError("over")):
+            self.run_until(at(400))
+        self.assertEqual((len(self.reads), len(self.typed)), (reads, 1))
+
+    def test_extra_reset_mode_waits_goes_on_after_the_reset_and_ends_when_full_again(self):
+        self.fill("extra-reset")
+        self.run_until(at(90))
+        self.assertEqual(self.kinds(), [("sprint_week_full", at(31)), ("sprint_ping", at(82))])
+        self.assertIn("waiting for the owner's extra reset: start no new load", self.typed[1][2])
+        self.assertEqual((self.row()["status"], self.notices()), ("waiting_extra_reset", self.FULL))
+        checks = [t for t, _ in self.reads]
+        self.assertLessEqual(max(b - a for a, b in zip(checks[1:], checks[2:])), 5 * MIN)
+        self.typed.clear()
+        self.week = 2.0                                     # the extra reset; the session's window goes on
+        self.run_until(at(100))
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_resume"])
+        self.assertLessEqual(self.kinds()[0][1], at(98))
+        self.assertIn("the owner's extra reset", self.typed[0][2])
+        row = self.row()
+        self.assertEqual(row["status"], "open")
+        self.assertLessEqual(ka.parse_ts(row["extra_reset_at"]), at(95))
+        self.typed.clear()
+        self.write(SID, "assistant", at(120))
+        self.run_until(at(120))
+        self.week = 99.0                                    # full again: no second wait
+        self.run_until(at(200))
+        self.assertEqual(self.kinds(), [("sprint_end", at(121))])
+        self.assertEqual((self.row()["status"], self.row()["end_reason"]), ("ended", "week full after the extra reset"))
+        self.assertEqual((self.alerts, self.notices()), ([], self.FULL))
+
+    def test_the_extra_reset_at_the_limit(self):
+        """The usual case: week and session at 100%, the session stopped on its notice. Nothing is typed into the
+        limit; the reset (the session's window too, its time moves, the week's as well) is seen and resumes it."""
+        self.fill("extra-reset")
+        self.week = 100.0
+        self.limit(at(30))
+        self.run_until(at(100))
+        self.assertEqual((self.typed, self.notices()), ([], self.FULL))
+        self.week, self.session, self.reset = 0.0, 0.0, at(100 + 300)
+        self.week_reset = WEEK + timedelta(days=3)
+        self.run_until(at(110))
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_resume"])
+        self.assertLessEqual(self.kinds()[0][1], at(107))
+        self.assertIn("reset before its time", self.typed[0][2])
+        self.assertEqual(ka.parse_ts(self.row()["weekly_reset_at"]), self.week_reset)
+        self.run_until(RESET + 30 * MIN)                    # the old window's reset is no reset any more
+        self.assertEqual([k for k, _ in self.kinds()][1:], ["sprint_ping"] * (len(self.typed) - 1))
+        self.assertEqual(self.alerts, [])
+
+    def test_the_normal_weekly_reset_comes_first(self):
+        self.week_reset = at(120)
+        self.fill("extra-reset")
+        self.run_until(at(119))
+        self.typed.clear()
+        real = self.usage
+
+        def usage():
+            if self.now >= at(120):
+                self.week, self.week_reset = 0.0, at(120) + timedelta(days=7)
+            return real()
+        with mock.patch.object(self, "usage", usage):
+            self.run_until(at(150))
+        self.assertEqual((self.row()["status"], self.row()["end_reason"]), ("ended", "weekly reset, no extra reset used"))
+        self.assertEqual(self.notices(), self.FULL + ["The sprint ended at the weekly reset"])
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_end"])
+        self.assertEqual(self.alerts, [])
+
+    def test_the_normal_weekly_reset_ends_an_open_sprint_of_either_mode(self):
+        for mode in ("week-full", "extra-reset"):
+            with self.subTest(mode):
+                self.setUp()
+                self.week_reset = at(120)
+                self.open(mode)
+                self.write(SID, "tool", at(1))
+                self.run_until(at(1))
+                for m in range(2, 125, 3):                  # it works through it: no message, no reading of its own
+                    self.write(SID, "tool", at(m))
+                    self.run_until(at(m + 3))
+                self.assertEqual((self.row()["status"], self.row()["end_reason"], self.typed), ("ended", "weekly reset", []))
+                self.write(SID, "assistant", self.now)
+                self.run_until(self.now + 3 * MIN)
+                self.assertEqual([k for k, _ in self.kinds()], ["sprint_end"])
+
+    def test_a_full_week_is_seen_while_the_session_works(self):
+        self.open("extra-reset")
+        self.week = 99.0
+        for m in range(0, 20):
+            self.write(SID, "tool", at(m))
+            self.run_until(at(m + 1))
+        self.assertEqual((self.row()["status"], self.typed), ("waiting_extra_reset", []))
+        self.assertGreaterEqual(len(self.reads), 4)
+        self.write(SID, "assistant", at(20))
+        self.run_until(at(23))
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_week_full"])
+
+    def test_at_100_percent_the_checks_go_on_without_pings(self):
+        self.fill("extra-reset")
+        self.run_until(at(40))
+        self.week = 100.0
+        self.typed.clear()
+        n = len(self.reads)
+        self.run_until(at(200))
+        self.assertEqual((self.typed, self.alerts), ([], []))
+        self.assertGreaterEqual(len(self.reads) - n, 28)
+
+    def test_the_usage_cache_alone_does_not_decide(self):
+        """The cache (the sampler's, an older reading) only asks for a live reading."""
+        self.open("extra-reset")
+        self.run_until(at(5))
+        real = self.usage
+        with mock.patch.object(ka, "read_usage_cache", lambda: {**real(), "weekly": {"percent": 99.0, "resets_at": WEEK}}):
+            self.run_until(at(20))
+        self.assertEqual((self.row()["status"], self.typed), ("open", []))
+        self.assertGreater(len(self.reads), 0)
+
+    def test_the_owner_stops_a_sprint(self):
+        """Its session is told once; one that is limited, cold or not running is left alone."""
+        def stop():
+            conn = store.connect()
+            actions.perform(conn, "sprint.end", {"sprint_id": self.row()["id"], "reason": "the owner stopped it"},
+                            actor="owner", via="cli")
+            conn.close()
+        for name, before, want in (
+                ("idle", lambda: None, ["sprint_end"]),
+                ("limited", lambda: self.limit(at(20)), []),
+                ("dead", lambda: setattr(self, "preflight", (True, [], "resume")), []),
+                ("at its limit by the meter", lambda: setattr(self, "week", 100.0), []),
+                ("cold", lambda: setattr(self, "now", at(100)), [])):
+            with self.subTest(name):
+                self.setUp()
+                self.open("extra-reset")
+                self.write(SID, "assistant", at(10))
+                self.run_until(at(20))
+                before()
+                stop()
+                self.run_until(self.now + 60 * MIN)
+                self.assertEqual([k for k, _ in self.kinds()], want)
+                self.assertEqual((self.alerts, ka.load_watch().get("sprint") or {}), ([], {}))
+                if want:
+                    self.assertIn("(the owner stopped it)", self.typed[0][2])
+
+    def test_an_end_message_that_fails_leaves_the_sprint_ended(self):
+        self.fill("week-full")
+        self.mode = "fail"
+        self.run_until(at(60))
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_end"] * sprint.TRIES)
+        self.assertEqual((self.row()["status"], self.row()["end_reason"], len(self.alerts)), ("ended", "week full", 1))
+        self.assertIn("ended, but its end message failed", self.alerts[0][1])
+        self.assertTrue(failstop.paused(session=SID)["paused"])
+        self.assertFalse(ka.load_watch().get("sprint"))
+
+    def test_a_week_full_message_that_fails(self):
+        self.fill("extra-reset")
+        self.mode = "fail"
+        self.run_until(at(33))
+        self.mode = "reply"
+        self.run_until(at(60))
+        self.assertEqual({k for k, _ in self.kinds()}, {"sprint_week_full"})
+        self.assertLessEqual(len(self.typed), sprint.TRIES)
+        self.assertEqual((self.row()["status"], self.alerts, self.notices()), ("waiting_extra_reset", [], self.FULL))
+        n = len(self.typed)
+        self.run_until(at(80))
+        self.assertEqual(len(self.typed), n)                # answered: once is enough
+
+    def test_checks_that_fail_end_the_sprint_after_three_tries(self):
+        """D-415: 8 min apart, then failed, alert and pause."""
+        self.fill("extra-reset")
+        self.run_until(at(40))
+        self.typed.clear()
+        self.usage_ok = False
+        n = len(self.reads)
+        self.run_until(at(70))
+        self.assertEqual((self.row()["status"], len(self.reads) - n), ("failed", 3))
+        self.assertTrue(failstop.paused(session=SID)["paused"])
+        self.assertGreaterEqual(len(self.alerts), 1)
+
+    def test_one_failed_check_is_tried_again(self):
+        self.fill("extra-reset")
+        self.run_until(at(40))
+        self.usage_ok = False
+        n = len(self.reads)
+        while len(self.reads) == n:
+            self.run_until(self.now + MIN)
+        self.usage_ok = True
+        self.run_until(at(75))
+        self.assertEqual((self.row()["status"], self.alerts), ("waiting_extra_reset", []))
+
+    def test_a_restart_between_the_decision_and_its_message(self):
+        """The child dies right after the row was written: the message follows from the row, the notice is there once."""
+        self.fill("extra-reset")
+        real = ka._sprint_perform
+
+        def perform(action, row, **kw):
+            real(action, row, **kw)
+            if action == "sprint.update" and kw.get("status"):
+                raise KeyboardInterrupt
+        with mock.patch.object(ka, "_sprint_perform", perform), self.assertRaises(KeyboardInterrupt):
+            self.run_until(at(60))
+        self.assertEqual((self.row()["status"], self.typed), ("waiting_extra_reset", []))
+        self.now += MIN
+        self.run_until(at(50))
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_week_full"])
+        self.typed.clear()
+        self.week = 1.0
+        with mock.patch.object(ka, "_sprint_perform", perform), self.assertRaises(KeyboardInterrupt):
+            self.run_until(at(70))
+        self.now += MIN
+        self.run_until(at(75))
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_resume"])
+        self.assertEqual((self.notices(), self.alerts), (self.FULL, []))
+
+    def test_a_restart_between_the_notice_and_the_row(self):
+        self.fill("extra-reset")
+        real = ka._sprint_perform
+
+        def perform(action, row, **kw):
+            real(action, row, **kw)
+            if action == "notice.post_once":
+                raise KeyboardInterrupt
+        with mock.patch.object(ka, "_sprint_perform", perform), self.assertRaises(KeyboardInterrupt):
+            self.run_until(at(60))
+        self.assertEqual(self.row()["status"], "open")
+        self.now += MIN
+        self.run_until(at(50))
+        self.assertEqual((self.row()["status"], self.notices()), ("waiting_extra_reset", self.FULL))
+
+    def test_a_session_cleared_while_it_waits(self):
+        self.fill("extra-reset")
+        self.run_until(at(40))
+        self.sid = NEW
+        self.write(NEW, "assistant", at(40))
+        conn = store.connect()
+        store.update_project(conn, "alpha", manager_session=NEW)
+        conn.commit()
+        conn.close()
+        self.week = 1.0
+        self.typed.clear()
+        self.run_until(at(50))
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_resume"])
+
+    def test_a_limit_lifted_early_without_an_end_rule(self):
+        """week-full mode, the session at its limit: an extra reset is more room, and the resume comes at once."""
+        self.open("week-full")
+        self.run_until(at(20))
+        self.write(SID, "assistant", at(20))
+        self.run_until(at(24))
+        self.limit(at(24))
+        self.run_until(at(60))
+        self.session, self.week, self.reset = 0.0, 0.0, at(360)
+        self.run_until(at(75))
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_resume"])
+        self.assertIn("reset before its time", self.typed[0][2])
+        self.assertNotIn("extra reset)", self.typed[0][2])
+        self.assertEqual((self.row()["status"], self.alerts), ("open", []))
+
+
+class Recorded(EndModesWorld):
+    """The usage samples around the one-off reset of 21./22.10. (UTC), one every 15 min."""
+    D21, D22 = datetime(2026, 10, 21, tzinfo=UTC), datetime(2026, 10, 22, tzinfo=UTC)
+    H = timedelta(hours=1)
+    ROWS = [(D21 + 20.75 * H, 99, 85, D21 + 21 * H), (D21 + 21 * H, 0, 85, None), (D21 + 22.25 * H, 97, 100, D22 + 2.5 * H),
+            (D21 + 22.5 * H, 48, 8, D22 + 3 * H + 10 * MIN), (D22 + 3 * H, 100, 17, D22 + 3 * H + 10 * MIN),
+            (D22 + 3.25 * H, 26, 21, D22 + 8 * H + 10 * MIN), (D22 + 8 * H, 100, 34, D22 + 8 * H + 10 * MIN),
+            (D22 + 8.25 * H, 24, 38, D22 + 13 * H + 10 * MIN), (D22 + 13 * H, 100, 50, D22 + 13 * H + 10 * MIN),
+            (D22 + 13.25 * H, 20, 54, D22 + 18 * H + 10 * MIN), (D22 + 16 * H + 56 * MIN, 50, 58, D22 + 18 * H + 10 * MIN),
+            (D22 + 17 * H, 51, 0, D22 + 18 * H + 10 * MIN)]
+
+    def usage(self):
+        t, session, week, reset = [r for r in self.ROWS if r[0] <= self.now][-1]
+        end = self.D22 + 17 * self.H
+        return {"fetched_at": self.now, "session": {"percent": float(session), "resets_at": reset},
+                "weekly": {"percent": float(week), "resets_at": end if self.now < end else end + timedelta(days=7)}}
+
+    def replay(self, mode):
+        self.now = self.D21 + 21 * self.H
+        os.remove(self.path(SID))
+        self.write(SID, "assistant", self.now)
+        i = self.open(mode)
+        conn = store.connect()
+        store.update_sprint(conn, i, started_at=self.now.isoformat(), weekly_reset_at=(self.D22 + 17 * self.H).isoformat())
+        conn.commit()
+        conn.close()
+        self.run_until(self.D22 + 17.5 * self.H)
+        for (a, _), (b, _) in zip(self.kinds(), self.kinds()[1:]):          # D-309
+            pass
+        return [(k, f"{t:%d. %H:%M}") for k, t in self.kinds()]
+
+    def test_week_full(self):
+        self.assertEqual(self.replay("week-full"), [])
+        self.assertEqual((self.row()["status"], self.row()["end_reason"], self.alerts), ("ended", "week full", []))
+
+    def test_extra_reset(self):
+        self.assertEqual(self.replay("extra-reset"), [])
+        self.assertEqual((self.row()["status"], self.row()["end_reason"], self.alerts), ("ended", "weekly reset", []))
 
 
 if __name__ == "__main__":
