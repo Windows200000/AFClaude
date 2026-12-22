@@ -125,7 +125,11 @@ class Contract(Answering):
         rec = doc["restore_record"]
         self.assertEqual(rec["install_epoch"], 1)
         self.assertIs(type(rec["install_epoch"]), int)
-        self.assertEqual({"install_id", "install_epoch", "restored_from", "paused", "reason", "setup_kept"}, set(rec))
+        self.assertEqual({"install_id", "install_epoch", "restored_from", "paused", "reason", "setup_kept",
+                          "new_root", "new_config_dir", "recorded_at"}, set(rec))
+        mapped = self.nsql(actions.restore_record)                      # the driver hands `rec` to `validate --restore-record`
+        for key in ("new_root", "new_config_dir", "recorded_at"):
+            self.assertEqual(rec[key], mapped[key])
         self.assertEqual(rec["restored_from"]["kind"], "export")
         self.assertIs(doc["paused"], True)
         self.assertTrue(res.ok)

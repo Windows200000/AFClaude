@@ -28,7 +28,8 @@ Everything setup writes after the restore is an `install.*` audit action (the dr
 not paused (restore_starts_paused off): `automation.set`, which the driver does not count as use.
 
 stdout with --json: {"steps": [{"name", "status": "done|pending|failed"}], "restore_record": the install.restored result (install_id,
-install_epoch, restored_from, paused, reason, setup_kept) or null, "paused": true|false|null, "error": text or null}; progress goes to
+install_epoch, restored_from, paused, reason, setup_kept; new_root, new_config_dir, recorded_at after a restore with a Claude part)
+or null, "paused": true|false|null, "error": text or null}; progress goes to
 stderr. Exit 0 only when every step is done and the install is paused. The password is read from its file by backup.bundle_password
 and goes nowhere else: not the output, not the audit log, not the state.
 """
@@ -186,15 +187,18 @@ def scripted_ask(table: Mapping[str, str]) -> Callable[[str], str]:
 
 def restore_record(conn: sqlite3.Connection) -> dict[str, Any]:
     """The `install.restored` result of this database as it stands (install_id, install_epoch, restored_from, paused, reason, setup_kept),
-    read from the meta rows and settings that action wrote: the same on a re-run as in the run that restored. AnswersError when the
-    database is not a restore's."""
+    read from the meta rows and settings that action wrote: the same on a re-run as in the run that restored. After a restore with a
+    Claude part also what `validate --restore-record` compares with meta.restore_record (new_root, new_config_dir, recorded_at): the
+    cut-over driver hands this answer to it. AnswersError when the database is not a restore's."""
     raw = store.get_meta(conn, "restored_from")
     iid = store.get_meta(conn, "install_id")
     if raw is None or iid is None:
         raise AnswersError("this database is not a restore: it has no restored_from record")
+    mapped = actions.restore_record(conn) or {}
     return {"install_id": iid, "install_epoch": actions.install_epoch(conn), "restored_from": json.loads(raw),
             "paused": bool(actions.get_setting(conn, "automation_paused")),
-            "reason": actions.get_setting(conn, "automation_paused_reason") or None, "setup_kept": False}
+            "reason": actions.get_setting(conn, "automation_paused_reason") or None, "setup_kept": False,
+            **{k: mapped[k] for k in ("new_root", "new_config_dir", "recorded_at") if k in mapped}}
 
 
 def _same_restore(conn: sqlite3.Connection, bundle: str) -> None:
