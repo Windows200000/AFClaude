@@ -269,12 +269,28 @@ class PasswordRefusals(ClaudeMove):
         self.assertIn(f"claude/config/projects/{export.encode_cwd(self.proj)}/{te.SID_A}/subagents/agent-late.jsonl", res["manifest"]["files"])
 
     def test_a_killed_moves_plain_staging_directories_are_swept_at_the_next_move(self) -> None:
-        for n in (".backup-claude-abc123", ".backup-zzz"):
-            te.put(os.path.join(self.out, n, "config", ".credentials.json"), "LOGIN")
+        iid = self.meta("install_id")
+
+        def staging(name: str, install_id: Any = iid, purpose: str = "move", marker: bool = True, mode: int = 0o700) -> None:
+            te.put(os.path.join(self.out, name, "config", ".credentials.json"), "LOGIN")
+            if marker:
+                backup.mark_staging(os.path.join(self.out, name), install_id, purpose)
+            os.chmod(os.path.join(self.out, name), mode)
+        staging(".backup-claude-abcd1234")                       # this move's: swept
+        staging(".backup-wxyz9876")                              # the database copy of a killed move create: swept
+        staging(".backup-photos", marker=False)                  # a user's look-alike: stays
+        staging(".backup-abcdefgh", marker=False)                # the exact pattern but no marker: stays
+        staging(".backup-export-abcd1234", purpose="export")     # an export's staging (the pattern does not match): stays
+        staging(".backup-claude-qqqq1111", purpose="export")     # right pattern, another purpose: stays
+        staging(".backup-claude-rrrr2222", install_id="0" * 32)  # another install's: stays
+        staging(".backup-claude-ssss3333", mode=0o755)           # not private: stays
         te.put(os.path.join(self.out, "keep-me.txt"), "x")
         res = self.mv()
-        self.assertEqual(res["swept"], [".backup-claude-abc123", ".backup-zzz"])
-        self.assertEqual(sorted(os.listdir(self.out)), sorted(["keep-me.txt", os.path.basename(res["bundle"])]))
+        self.assertEqual(res["swept"], [".backup-claude-abcd1234", ".backup-wxyz9876"])
+        self.assertEqual(sorted(os.listdir(self.out)), sorted([
+            "keep-me.txt", os.path.basename(res["bundle"]), ".backup-photos", ".backup-abcdefgh", ".backup-export-abcd1234",
+            ".backup-claude-qqqq1111", ".backup-claude-rrrr2222", ".backup-claude-ssss3333"]))
+        self.assertTrue(os.path.isfile(os.path.join(self.out, ".backup-photos", "config", ".credentials.json")))
 
 
 class NeverLeaks(ClaudeMove):

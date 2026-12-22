@@ -71,8 +71,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import time
@@ -396,16 +398,39 @@ def plan(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
                 note=NO_5D_NOTE if claude is None else CLAUDE_NOTE)
 
 
-def _sweep_leftovers(out_dir: str) -> list[str]:
-    """Under the fence and the locks: remove the plain staging directories (`.backup-*`: the Claude part, the database copy) a
-    killed move left in `out_dir` (D-235: the login must not stay on disk). Never the daily backup directory, which has its own
-    sweep under its own lock. -> the names removed (the result lists them)."""
-    if not os.path.isdir(out_dir) or os.path.realpath(out_dir) == os.path.realpath(backup.backup_dir()):
+STAGING_NAME = re.compile(r"^\.backup-(claude-)?[a-z0-9_]{8}$")      # what tempfile.mkdtemp makes of WORK_PREFIX (+ "claude-")
+
+
+def _marked_staging(p: str, install_id: str) -> bool:
+    """True for a directory that is a staging directory of a MOVE of this install: the exact name pattern, a real directory of
+    ours with mode 0700, and the marker file (a regular file) naming this install and the purpose "move"."""
+    try:
+        st = os.lstat(p)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+            return False
+        marker = os.path.join(p, backup.STAGING_MARKER)
+        if not stat.S_ISREG(os.lstat(marker).st_mode):
+            return False
+        with open(marker, encoding="utf-8") as fh:
+            m = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(m, dict) and m.get("install_id") == install_id and m.get("purpose") == "move"
+
+
+def _sweep_leftovers(out_dir: str, db: str, install_id: str) -> list[str]:
+    """Under the fence and the locks (one move at a time): remove the plain staging directories (the Claude part, the database
+    copy) a killed move of this install left in `out_dir` (D-235: the login must not stay on disk). Only directories that carry
+    the move's marker and the exact name pattern: never a user's `.backup-photos`, an export's or a daily backup's staging, a
+    file or a finished bundle; never the daily backup directory of `db`'s data folder (its own sweep, its own lock).
+    -> the names removed (the result lists them)."""
+    if not os.path.isdir(out_dir) or os.path.realpath(out_dir) == os.path.realpath(
+            os.path.join(rollback.data_dir(db), backup.BACKUP_SUBDIR)):
         return []
     gone = []
     for n in sorted(os.listdir(out_dir)):
         p = os.path.join(out_dir, n)
-        if n.startswith(backup.WORK_PREFIX) and os.path.isdir(p) and not os.path.islink(p):
+        if STAGING_NAME.match(n) and _marked_staging(p, install_id):
             shutil.rmtree(p)
             gone.append(n)
     return gone
@@ -513,7 +538,7 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
             conn.rollback()
         finally:
             conn.close()
-        swept = _sweep_leftovers(out_dir)
+        swept = _sweep_leftovers(out_dir, db, facts["install_id"])
         caught: Optional[dict[str, Any]] = None
         if take:
             caught = wal_archive.catch_up(db, directory, catch_up_timeout)
@@ -526,6 +551,7 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
             # the rule of steps 4-7: the fence ends, the install stays paused)
             os.makedirs(out_dir, exist_ok=True)
             work = tempfile.mkdtemp(prefix=backup.WORK_PREFIX + "claude-", dir=out_dir)
+            backup.mark_staging(work, facts["install_id"], "move")
             conn = store.connect(db)
             try:
                 part = export.build_part(claude.kit or export.BridgeKit(), conn, work, claude.credentials, out_dir, True,

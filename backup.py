@@ -376,7 +376,10 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
     db = os.path.abspath(db or store.current_db())
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
+    iid_first = _meta_of(db, "install_id") if kind == "move" else None
     work = tempfile.mkdtemp(prefix=WORK_PREFIX, dir=out_dir)
+    if iid_first is not None:
+        mark_staging(work, iid_first, "move")        # a killed move's plain copies are found by this marker (move._sweep_leftovers)
     partial: str | None = None
     try:
         copy = os.path.join(work, DB_NAME)
@@ -491,6 +494,22 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
         shutil.rmtree(work, ignore_errors=True)
         if partial is not None and os.path.exists(partial):
             os.remove(partial)
+
+
+def _meta_of(db: str, key: str) -> str | None:
+    """meta[key] of the database file `db`, read-only (the file is not touched)."""
+    conn = sqlite3.connect(pathlib.Path(db).as_uri() + "?mode=ro", uri=True)
+    try:
+        return _meta(conn, key)
+    finally:
+        conn.close()
+
+
+def mark_staging(path: str, install_id: str, purpose: str) -> None:
+    """Mark the staging directory `path` (made 0700 by mkdtemp) as the staging of `purpose` for this install: the next move
+    sweeps only directories that carry it, never a user's folder or another run's."""
+    with _open_private(os.path.join(path, STAGING_MARKER)) as fh:
+        fh.write(json.dumps({"install_id": install_id, "purpose": purpose}).encode())
 
 
 def _check_archive_ends_at(snapshot_db: str, archive_db: str) -> None:
@@ -937,9 +956,13 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
             if claude_made:
                 shutil.rmtree(claude_into, ignore_errors=True)
             elif os.path.isdir(claude_into):         # it was empty before: empty again
-                for n in os.listdir(claude_into):
+                for n in os.listdir(claude_into):          # best effort: a failure here must not hide the restore's own error
                     p = os.path.join(claude_into, n)
-                    shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+                    if os.path.isdir(p) and not os.path.islink(p):
+                        shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        with contextlib.suppress(OSError):
+                            os.remove(p)
         _remove_made(made)
         for fd in locks:
             os.close(fd)
@@ -971,6 +994,7 @@ BACKUP_SUBDIR = "backups"
 FREE_FACTOR = 3             # the free space a run needs, in database (+ WAL) sizes: the snapshot copy, VACUUM's
                             # journal on it and the bundle (about 2.2 x measured)
 LOCK_NAME = ".lock"         # flock for the whole of a run: one at a time, and leftovers are only cleaned under it
+STAGING_MARKER = ".afclaude-staging"      # in a move's staging directory: {"install_id", "purpose"}: only a marked one is swept
 WORK_PREFIX = ".backup-"    # create()'s work directory (a full copy of the database)
 FAIL_SUBJECT = "the daily database backup failed"       # stable subject of the alert (owner_text.RULES)
 HAND_FAIL_SUBJECT = "a database backup step run by hand failed"
