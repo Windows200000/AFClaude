@@ -100,8 +100,70 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.act(rec, sprint.Seen(at(40), cached_reset=RESET), at(50)), ("ping", at(90)))
 
     def test_only_an_open_sprint_is_driven(self):
-        for status in ("waiting_extra_reset", "ended", "failed"):
+        for status in ("ended", "failed"):
             self.assertIsNone(self.act(OPEN, sprint.Seen(at(0)), at(300), status))
+
+    def test_waiting_for_the_extra_reset(self):
+        """§3.6: the usage every 5 min, whatever the session does; the week-full message once, then the pings, both
+        only while the session can answer and its cache is warm."""
+        def act(rec, seen, now):
+            a = sprint.next_act(7, "waiting_extra_reset", T0, rec, seen, now, keepwarm=WARM, grace=GRACE)
+            return a.kind, a.at
+
+        def rec(minute, week=99.0, session=60.0, **kw):
+            return sprint.Record(started=True, last=sprint.Reading(at(minute), session, None, week, None), **kw)
+        idle = sprint.Seen(at(8))
+        self.assertEqual(act(OPEN, idle, at(10)), ("check", at(10)))
+        self.assertEqual(act(rec(10), idle, at(11)), ("week_full", at(11)))
+        self.assertEqual(act(rec(10), idle, at(15)), ("check", at(15)))
+        self.assertEqual(act(rec(10, told=True), idle, at(11)), ("check", at(15)))
+        self.assertEqual(act(rec(55, told=True), idle, at(56)), ("ping", at(58)))
+        for r, seen in ((rec(10, week=100.0), idle), (rec(10, session=100.0), idle), (rec(10), sprint.Seen(at(8), running=True)),
+                        (rec(10), sprint.Seen(at(-51))), (rec(10), sprint.Seen()), (rec(10, full_until=RESET, full_at=at(9)), idle)):
+            self.assertEqual(act(r, seen, at(11)), ("check", at(15)))
+        self.assertEqual(act(rec(10), sprint.Seen(at(8), cached=sprint.Reading(at(11), 60.0, None, 100.0, None)), at(12)),
+                         ("check", at(15)))
+        keys = {sprint.next_act(7, "waiting_extra_reset", T0, rec(m), sprint.Seen(), at(m), keepwarm=WARM, grace=GRACE).key
+                for m in (10, 15, 20)}
+        self.assertEqual(len(keys), 3)
+
+    def test_the_end_message_is_for_a_session_still_at_it(self):
+        def end(seen, now, rec=OPEN, ended=at(0)):
+            a, why = sprint.next_end(7, ended, rec, seen, now)
+            return a.kind if a else why
+        self.assertEqual(end(sprint.Seen(at(-3)), at(0)), "end")
+        self.assertIsNone(end(sprint.Seen(at(0), running=True), at(120)))                 # it waits for the turn's end
+        self.assertIn("quiet", end(sprint.Seen(at(-61)), at(0)))
+        self.assertIn("quiet", end(sprint.Seen(at(299)), at(301)))
+        self.assertIn("quiet", end(sprint.Seen(), at(0)))
+        self.assertIn("limit", end(sprint.Seen(at(-3), notice_at=at(-2), notice_reset=RESET), at(0)))
+        self.assertIn("limit", end(sprint.Seen(at(-3)), at(0), sprint.Record(started=True, full_until=RESET, full_at=at(-1))))
+        self.assertIn("not started", end(sprint.Seen(at(-3)), at(0), sprint.Record()))
+
+    def test_a_usage_reset_early_makes_the_resume_due(self):
+        def rd(minute, session, week, reset=RESET):
+            return sprint.Reading(at(minute), session, reset, week, WEEK)
+        limited = sprint.Record(window=RESET, full_until=RESET, full_at=at(20), started=True, last=rd(19, 100.0, 60.0))
+        notice = dict(notice_at=at(20), notice_reset=RESET)
+        seen = sprint.Seen(at(18), cached_reset=RESET + 60 * MIN, cached=rd(30, 3.0, 5.0, RESET + 60 * MIN), **notice)
+        got = sprint.observe(limited, seen, at(31))
+        self.assertEqual((got.window, got.full_until, got.lifted), (at(30), None, at(30)))
+        self.assertEqual(self.act(limited, seen, at(31)), ("resume", at(30) + GRACE))
+        self.assertEqual(self.act(got, seen, at(32)), ("resume", at(30) + GRACE))         # the notice before it is void
+        again = sprint.Seen(at(18), cached_reset=RESET, notice_at=at(40), notice_reset=RESET)
+        self.assertEqual(self.act(got, again, at(41)), ("resume", RESET + GRACE))         # one after it is not
+        # below a limit (it idles at the stop), with time left in its window
+        idle = sprint.Record(window=RESET, started=True, last=rd(19, 93.0, 60.0))
+        self.assertEqual(self.act(idle, sprint.Seen(at(18), cached=rd(30, 2.0, 60.0)), at(31)), ("resume", at(30) + GRACE))
+        # no reset: a point less, an older reading, the scheduled reset itself
+        for cached in (rd(30, 92.0, 60.0), rd(18, 2.0, 60.0), sprint.Reading(RESET - 2 * MIN, 0.0, RESET, 60.0, WEEK)):
+            self.assertIsNone(sprint.observe(idle, sprint.Seen(at(18), cached=cached), RESET - 2 * MIN).lifted)
+
+    def test_a_reset_that_moves_earlier_at_the_limit(self):
+        limited = sprint.Record(window=RESET, full_until=RESET, full_at=at(20), started=True)
+        cached = sprint.Reading(at(30), 100.0, at(90), 60.0, WEEK)
+        self.assertEqual(self.act(limited, sprint.Seen(at(18), cached_reset=at(90), cached=cached), at(31)),
+                         ("resume", at(90) + GRACE))
 
     def test_a_notice_just_after_its_reset_is_not_tomorrows(self):
         length = timedelta(hours=5)
@@ -251,7 +313,8 @@ class World(unittest.TestCase):
         conn = store.connect()
         try:
             r = actions.perform(conn, "sprint.start", {"project": "alpha", "mode": mode}, actor="owner", via="cli")
-            store.update_sprint(conn, r["id"], started_at=T0.isoformat())
+            store.update_sprint(conn, r["id"], started_at=T0.isoformat(), weekly_reset_at=WEEK.isoformat())
+            conn.commit()
         finally:
             conn.close()
         if started:
@@ -434,7 +497,7 @@ class Job(World):
             actions.perform(conn, "sprint.end", {"sprint_id": self.row()["id"], "reason": "owner stop"}, actor="owner",
                             via="cli")
             conn.close()
-        self.between(stop)
+        self.between(stop, typed=[("sprint_end", at(41))])           # the end message, not the ping
         self.assertEqual((self.row()["status"], self.alerts), ("ended", []))
 
     def test_the_session_is_cleared_during_the_usage_reading(self):

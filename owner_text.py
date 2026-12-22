@@ -146,6 +146,15 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
      "A planned review of how much Claude usage AFClaude may use was skipped because AFClaude is paused."),
     (r"\breview\b.*(?:did not finish|died|launch failed|scheduling failed|launch was lost)", REVIEW),
     (r"^the nightly task .* was not done", "A planned nightly task was not finished."),
+    # a sprint (keepalive's sprint job; D-403)
+    (r"^sprint #\d+ of \S+ failed",
+     "The sprint could not go on and was ended. It doesn't start again by itself: you can start a new one once the "
+     "cause is fixed."),
+    (r"^sprint #\d+ of \S+ ended, but its end message failed",
+     "The sprint has ended, but its Claude session could not be told, so it may still be at work."),
+    (r"^sprint #\d+: \S+ not .+ yet$",
+     "The sprint waits: its Claude session can't take a message now. If a draft or a question is open in its "
+     "terminal, close it and the sprint goes on."),
     # run-now requests (run_now.py)
     (r"^run-now request .* failed", "A run you asked to start right away failed."),
     # the database (store.py's error path, the sampler's check, a pause that can't be read)
