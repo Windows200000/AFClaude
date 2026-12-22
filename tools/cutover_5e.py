@@ -61,6 +61,7 @@ from typing import Any, Callable, List, Mapping, Optional, Sequence
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import backup  # noqa: E402
 import bundle_crypt  # noqa: E402  (D-397: the password and its private file)
 import cutover_5b  # noqa: E402  (the read-only whitelist, atomic file writes and .env edits: one implementation)
 import deploy  # noqa: E402
@@ -1777,12 +1778,69 @@ class Cutover:
         self.push("AFClaude is back on its old copy and paused. Resume it when you are ready (tap resume on the quickview). The new folders "
                   "are kept for a look until the next attempt.")
 
+    def restored_files(self) -> dict[str, str]:
+        """{path: sha256} of what the restore wrote under the new root (meta.restore_files of the new database); empty without a database."""
+        import actions
+        db = os.path.join(self.new_data, deploy.DB_NAME)
+        if not os.path.exists(db):
+            return {}
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
+        try:
+            conn.row_factory = sqlite3.Row
+            files = actions.restore_files(conn)
+        finally:
+            conn.close()
+        return {os.path.join(self.new_root, n[len("root/"):]): sha for n, sha in files.items() if n.startswith("root/")}
+
+    def checkout_edits(self) -> List[str]:
+        """What the checkouts under the new root hold that deleting them would lose: another commit than the cloned one (checked out,
+        on a branch or stashed) and every `git status` entry, untracked files included. A file the restore wrote, still as it wrote it,
+        is not work (the move file and the old install have it); one changed since is, ignored by git or not. A checkout that cannot
+        be compared (no recorded commit, git failing) is named or raises: nothing is deleted unchecked (D-235)."""
+        cloned = {str(p["slug"]): str(p["sha"]) for p in (self.state or {}).get("projects") or []}
+        restored: Optional[dict[str, str]] = None              # read only once a checkout is there to compare
+        found: List[str] = []
+        for name in sorted(os.listdir(self.new_root)) if os.path.isdir(self.new_root) else []:
+            dest = os.path.join(self.new_root, name)
+            if os.path.islink(dest) or not os.path.isdir(dest) or (name not in cloned and not os.path.lexists(os.path.join(dest, ".git"))):
+                continue
+            if name not in cloned:
+                found.append(f"{dest}: a git checkout this run has no record of cloning")
+                continue
+
+            restored = self.restored_files() if restored is None else restored
+
+            def written_by_restore(path: str, restored: dict[str, str] = restored) -> bool:
+                return path in restored and os.path.isfile(path) and backup._sha256(path) == restored[path]
+
+            refs = self.git_out(dest, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/stash")
+            if self.git_out(dest, "rev-parse", "HEAD") != cloned[name] or any(r.split()[0] != cloned[name] for r in refs.splitlines()):
+                found.append(f"{dest}: a commit other than the cloned {cloned[name][:7]} (checked out, on a branch or stashed)")
+            r = self.read(["git", "-C", dest, "status", "--porcelain", "-z", "--untracked-files=all"], env={"GIT_OPTIONAL_LOCKS": "0"})
+            if r.returncode != 0:
+                raise CutoverError(f"git status in {dest} failed: {(r.stderr or r.stdout).strip()[:200]}")
+            entries = iter((r.stdout or "").split("\0"))
+            seen = set()
+            for e in entries:
+                if len(e) < 4:
+                    continue
+                path = os.path.join(dest, e[3:])
+                if "R" in e[:2] or "C" in e[:2]:
+                    next(entries, None)                        # the original name of a rename or copy
+                seen.add(path)
+                if not written_by_restore(path):
+                    found.append(f"{path} ({e[:2].strip()})")
+            found += [f"{p} (changed since the restore)" for p in sorted(restored)
+                      if p.startswith(dest + os.sep) and p not in seen and os.path.isfile(p) and not written_by_restore(p)]
+        return found
+
     def clean(self) -> int:
         """Empty the two target folders (D-396: AFClaude may empty them) before another attempt: only those two (assert_targets: not the old data
         folder, checkout or working root, nothing the run was not given), never while a run goes or a container of the new side runs, never
         once this run's state reached the fence and was not rolled back (a finished cut-over included: the new folders are then the install that
         will run, the old one is closed for good), never while the old database is fenced, and never after the new install was resumed or
-        used. A rolled-back run, or no cut-over at all, may be cleaned."""
+        used. A rolled-back run, or no cut-over at all, may be cleaned, unless a checkout under the new root holds work the deletion would
+        lose (checkout_edits)."""
         try:
             self.derive()
             self.state = self.load_state() or {}
@@ -1806,7 +1864,11 @@ class Cutover:
                     self.latch_resumed(why)
                 raise CutoverError(f"the new install was resumed or used ({why}): its folders hold live work and are not emptied by the driver")
             self.assert_targets()
-        except (CutoverError, OSError, sqlite3.Error) as e:
+            edits = self.checkout_edits()
+            if edits:
+                raise CutoverError("the new checkouts hold work that emptying the folders would lose: " + "; ".join(edits[:10])
+                                   + (f"; and {len(edits) - 10} more" if len(edits) > 10 else "") + ". Save it or remove it, then run clean again")
+        except (CutoverError, OSError, ValueError, sqlite3.Error) as e:
             self.out(f"clean refused: {e}")
             return 1
         self.out(f"would empty {self.new_root} and {self.new_data} (the data folder keeps bridge/)" if not self.apply else "emptying the target folders")

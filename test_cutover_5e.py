@@ -21,6 +21,7 @@ import tempfile
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
+from typing import Callable, Dict
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1850,6 +1851,99 @@ class StatusAndCleanTest(Base):
         self.assertEqual(self.make(apply=True).clean(), 0)
         self.assertEqual(os.listdir(self.new_data), ["bridge"])
         self.assertEqual(os.listdir(self.new_root), [])
+
+    def checkout_with_a_restored_file(self) -> tuple[str, str]:
+        """A real clone under the new root, the state that records it, and a new database whose restore wrote one untracked file
+        (BACKLOG.md is not ignored in this project) and one ignored file."""
+        dest = os.path.join(self.new_root, "proj")
+        os.makedirs(dest)
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-C", dest, "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        for name, text in ((".gitignore", "local.md\n"), ("code.py", "x = 1\n")):
+            with open(os.path.join(dest, name), "w") as fh:
+                fh.write(text)
+        git("add", "-A")
+        git("commit", "-qm", "one")
+        files = {}
+        for name in ("BACKLOG.md", "local.md"):
+            with open(os.path.join(dest, name), "w") as fh:
+                fh.write(f"restored {name}\n")
+            files[f"root/proj/{name}"] = backup._sha256(os.path.join(dest, name))
+        with open(os.path.join(self.rundir, "state.json"), "w") as fh:
+            json.dump({"mode": "cutover", "rolled_back": True, "phases": {},
+                       "projects": [{"name": "Proj", "slug": "proj", "sha": git("rev-parse", "HEAD")}]}, fh)
+        os.makedirs(self.new_data, exist_ok=True)
+        conn = sqlite3.connect(os.path.join(self.new_data, "afclaude.db"))
+        conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO meta VALUES ('restore_files', ?)", (json.dumps(files),))
+        conn.commit()
+        conn.close()
+        return dest, git("rev-parse", "HEAD")
+
+    def clean_with_real_git(self) -> int:
+        c = self.make(apply=True)
+        c.read = lambda argv, **kw: (subprocess.run(argv, capture_output=True, text=True) if argv[:2] == ["git", "-C"]
+                                     else Cutover.read(c, argv, **kw))
+        c.resumed_reason = lambda: ""                          # the fixture's database holds only what the restore wrote
+        return c.clean()
+
+    def test_clean_takes_a_checkout_as_the_clone_and_the_restore_left_it(self):
+        self.checkout_with_a_restored_file()
+        self.assertEqual(self.clean_with_real_git(), 0, self.text())
+        self.assertEqual(os.listdir(self.new_root), [])
+
+    def test_clean_keeps_a_checkout_that_holds_work(self):
+        def write(dest: str, name: str, text: str) -> None:
+            with open(os.path.join(dest, name), "a") as fh:
+                fh.write(text)
+
+        def commit(dest: str, *before: str) -> None:
+            for args in (before, ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "mine")):
+                if args:
+                    subprocess.run(["git", "-C", dest, *args], check=True, capture_output=True)
+
+        def stash(dest: str) -> None:
+            write(dest, "code.py", "y = 2\n")
+            subprocess.run(["git", "-C", dest, "-c", "user.name=t", "-c", "user.email=t@t", "stash"], check=True, capture_output=True)
+
+        def side_branch(dest: str) -> None:
+            write(dest, "code.py", "y = 2\n")
+            commit(dest, "checkout", "-qb", "side")
+            subprocess.run(["git", "-C", dest, "checkout", "-q", "main"], check=True, capture_output=True)
+
+        def committed(dest: str) -> None:
+            write(dest, "code.py", "y = 2\n")
+            commit(dest)
+
+        cases: Dict[str, tuple[Callable[[str], None], str]] = {
+            "an edited file": (lambda d: write(d, "code.py", "y = 2\n"), "code.py (M)"),
+            "a new file": (lambda d: write(d, "notes.txt", "mine\n"), "notes.txt (??)"),
+            "a restored file edited": (lambda d: write(d, "BACKLOG.md", "mine\n"), "BACKLOG.md"),
+            "an ignored restored file edited": (lambda d: write(d, "local.md", "mine\n"), "local.md (changed since the restore)"),
+            "a commit": (committed, "a commit other than the cloned"),
+            "a commit on another branch": (side_branch, "a commit other than the cloned"),
+            "a stash": (stash, "a commit other than the cloned"),
+        }
+        for what, (change, told) in cases.items():
+            with self.subTest(what):
+                shutil.rmtree(self.new_root, ignore_errors=True)
+                shutil.rmtree(self.new_data, ignore_errors=True)
+                dest, _ = self.checkout_with_a_restored_file()
+                change(dest)
+                self.lines.clear()
+                self.assertEqual(self.clean_with_real_git(), 1, self.text())
+                self.assertIn(told, self.text())
+                self.assertTrue(os.path.isfile(os.path.join(dest, "code.py")))
+                self.assertTrue(os.path.exists(os.path.join(self.new_data, "afclaude.db")))
+
+    def test_clean_keeps_a_checkout_the_run_has_no_record_of(self):
+        os.makedirs(os.path.join(self.new_root, "mine", ".git"))
+        self.assertEqual(self.make(apply=True).clean(), 1)
+        self.assertIn("no record of cloning", self.text())
+        self.assertTrue(os.path.isdir(os.path.join(self.new_root, "mine")))
 
     def test_clean_refuses_any_folder_that_is_not_one_of_the_two_targets(self):
         for what in (self.old_data, self.old, self.ws, os.path.join(self.tmp, "home"), self.tmp, os.path.join(self.ws, "x")):
