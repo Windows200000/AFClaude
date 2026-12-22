@@ -245,7 +245,7 @@ def step_provision(env: Env) -> dict[str, Any]:
         tries += 1
         env.out("The host kit's host.json must list the working folder" + (" and AFClaude's own Claude folder" if cdir else "")
                 + ". Only the installer writes it (D-338). On the host, as yourself (delete host.json first if it exists: the "
-                "installer keeps an existing one; add the --from and --bin you gave it before; --claude-config-dir needs the host kit "
+                "installer keeps an existing one; it takes --from and --bin from the install that is there; --claude-config-dir needs the host kit "
                 "of this checkout, version 9 or later):\n  " + install_line(root, cdir, conf))
         env.ask("Press Enter when it is done: ")
         conf = env.kit.host_config()

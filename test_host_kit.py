@@ -1052,7 +1052,7 @@ class InstallScript(unittest.TestCase):
                 self.make_key(comment)
             except subprocess.CalledProcessError:
                 continue                                   # this ssh-keygen refuses such a comment itself
-            r = self.run_install()
+            r = self.run_install("--from", "172.28.0.0/24")      # (the line of the first run is gone: a re-run asks for it)
             joined = "\n".join(self.lines())
             self.assertNotIn("evil", joined)               # whichever way ssh-keygen -y prints it (this one: no comment at all)
             self.assertNotIn("a\tb", joined)

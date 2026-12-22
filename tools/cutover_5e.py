@@ -602,12 +602,10 @@ class Cutover:
                 "use any old path from your earlier context, and do not write to the old checkout.")
 
     def install_line(self) -> str:
-        return ("docker/install_host_bridge.sh " + f"--data {shlex.quote(self.old_data())} --add-root {shlex.quote(self.new_root)} "
+        """The whole line to paste, from any folder: the installer takes --from, --bin and --claude from the install that is there."""
+        return (f"{shlex.quote(os.path.join(self.old, 'docker', 'install_host_bridge.sh'))} --data {shlex.quote(self.old_data())} --add-root {shlex.quote(self.new_root)} "
                 f"--add-data {shlex.quote(self.new_data)} --add-config-dir afc={shlex.quote(self.config_dir())} "
-                f"--add-repo {shlex.quote(self.new_checkout())} --claude-config-mode shared"
-                "   (E3: keeps the other keys; add the --from, --bin, --claude and --root you gave the first install; the roots then are "
-                "the workspace folder and the new one, the data folders and the checkouts the old and the new, and the move may read your default Claude "
-                "folder until the narrowing line later)")
+                f"--add-repo {shlex.quote(self.new_checkout())} --claude-config-mode shared")
 
     # --- preflight ---------------------------------------------------------------------------------------------
 
@@ -1906,7 +1904,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         d, w = derive_folders(str(c.facts["working_root"]))
         c.out(f"new data folder {c.new_data}\nnew working folder {c.new_root}\nclaude config dir {c.config_dir()}\nrun folder {c.rundir}")
         c.out(f"D-396 names {d} and {w}; the preflight needs the two folders you chose recorded: plan --save --new-data DIR --new-root DIR (D-187)")
-        c.out(f"the owner's install line (once, before the dress rehearsal):\n  {c.install_line()}")
+        c.out(f"the owner's install line (once, before the dress rehearsal; complete as it is, the rest is taken from the install that is there):\n  {c.install_line()}")
+        c.out("after it host.json lists the workspace folder and the new one, the old and the new data folder and checkout, and the move may read the "
+              "default Claude folder (until the narrowing after the move)")
         c.out("answers recorded: " + json.dumps(c.answers(), sort_keys=True))
         c.out(f"disk: peak about {PEAK_BYTES / 1024 ** 3:.0f} GB on the volume of the new folders; the old folders stay untouched")
         return 0

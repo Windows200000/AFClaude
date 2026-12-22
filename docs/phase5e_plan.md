@@ -234,13 +234,15 @@ Peak during the cut-over: the move file ~1.4 GB plus its staging (X4's factor 2.
 
 ### 7.1 The host kit install (kit 14, once)
 
-**Run** (as the user AFClaude runs under, in the current checkout, not during a run). `python3 tools/cutover_5e.py plan` prints this line with the real folders. It cannot know `--from` and `--bin`: give the same as at the first install (`--from` is the `from=` value in the `afclaude-host-bridge-kit` line of `~/.ssh/authorized_keys`; left out, the defaults are written):
+**Run** (as the user AFClaude runs under, in the current checkout, not during a run). `python3 tools/cutover_5e.py plan` prints this line with the real folders, complete: paste it as it is, there is nothing to look up:
 
 ```
-docker/install_host_bridge.sh --data <old data> --from <network> --bin <folder of the afclaude command> \
+<checkout>/docker/install_host_bridge.sh --data <old data> \
   --add-root <new root> --add-data <new data> --add-config-dir afc=<new root>/.claude-afclaude \
   --add-repo <new checkout> --claude-config-mode shared
 ```
+
+The network the bridge accepts, the folder of the `afclaude` command and the Claude binary are taken from the install you have, and printed. If one of them can't be read there, or is there twice, it stops before it changes anything and names the option to add to the line.
 
 **What it changes:** a new folder `host-kit/14` beside the old version under `~/.local/share/afclaude/`, and the link `current` to it; `host.json` there gets the new root, data folder, Claude config folder and checkout beside the old ones (everything else in it stays); the AFClaude line in `~/.ssh/authorized_keys` is written again with the same key; the two new folders are made when missing, the data folder with a copy of the bridge key; the `afclaude` command link is renewed. It touches no Claude settings, restarts nothing, and running sessions go on. It tests itself; when any step fails, everything is put back and it says so. Running it twice changes nothing.
 

@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1855,6 +1856,11 @@ class MainTest(Base):
         self.assertIn(f"--data {self.old_data} ", text)
         self.assertIn("--claude-config-mode shared", text)
         self.assertIn("--add-repo ", text)
+        line = next(x for x in text.splitlines() if "install_host_bridge.sh" in x)
+        self.assertEqual(os.path.dirname(shlex.split(line)[0]), os.path.join(cutover_5e.HERE, "docker"))      # runs from any folder
+        self.assertTrue(line.endswith("--claude-config-mode shared"), line)                 # nothing but the command
+        for opt in ("--from", "--bin", "--claude ", "--root "):                             # the installer takes them from the install
+            self.assertNotIn(opt, line)
         with open(os.path.join(self.old_data, "cutover-5e", "answers.json")) as fh:
             self.assertEqual(json.load(fh), {"claude_plan": "team", "credentials": "none", "selection_digest": "dd"})
 

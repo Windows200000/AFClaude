@@ -589,6 +589,154 @@ for _name in list(vars(thk.InstallScript)):          # only this file's tests, n
         setattr(Install, _name, None)
 
 
+class ReuseInstall(thk.InstallScript):
+    """A re-run without --from, --bin, --data and --claude takes them from the install that is there (one line for the owner to
+    paste); what can't be read, or is there twice, stops it before anything changes."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.tmp, "own bin")            # not the default folder, found through PATH
+        self.first = ["--root", self.root, "--data", self.data, "--claude", self.claude, "--from", "10.20.0.0/16", "--bin", self.bin]
+
+    def install_first(self):
+        r = self.run_install(args=self.first)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("reused", r.stdout)
+
+    def state(self):
+        out = {}
+        for top in (self.home, self.data, self.bin):
+            for d, _, files in os.walk(top):
+                for f in [*files, "."]:
+                    p = os.path.join(d, f)
+                    st = os.lstat(p)
+                    if os.path.islink(p):
+                        out[p] = os.readlink(p)
+                    elif f == ".":
+                        out[p] = st.st_mtime_ns
+                    else:
+                        with open(p, "rb") as fh:
+                            out[p] = (fh.read(), st.st_mtime_ns)
+        return out
+
+    def assert_refused(self, option, *extra, args=(), path=None):
+        before = self.state()
+        r = self.run_install(*extra, args=list(args), path=path or self.bin)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(option, r.stderr)
+        self.assertIn("nothing was changed", r.stderr)
+        self.assertEqual(self.state(), before)
+        return r
+
+    def write_lines(self, *lines):
+        with open(self.ak, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+    def test_the_left_out_options_come_from_the_install_and_are_printed(self):
+        self.install_first()
+        lines, conf = self.lines(), self.host_json()
+        self.patch_kit(f'HOST_KIT_VERSION = "{KIT}"', f'HOST_KIT_VERSION = "{NEXT_KIT}"')
+        r = self.run_install("--add-repo", os.path.join(self.tmp, "clone"), args=[], path=self.bin)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.lines(), lines)                       # the same line and every other one, in place
+        self.assertEqual(self.host_json(), {**conf, "repos": [os.path.join(self.tmp, "clone")]})
+        for opt in ("--from 10.20.0.0/16 ", f"--bin {self.bin} ", f"--data {self.data} ", f"--claude {self.claude} "):
+            self.assertIn("reused from the existing install: " + opt, r.stdout)
+        self.assertFalse(os.path.lexists(os.path.join(self.home, ".local", "bin", "afclaude")))      # no second link in the default folder
+        self.assertFalse(os.path.exists(os.path.join(self.src, "data")))                             # nor the default data folder
+
+    def test_an_explicit_option_wins(self):
+        self.install_first()
+        other = os.path.join(self.tmp, "bin2")
+        r = self.run_install("--from", "10.9.0.0/16", "--bin", other, args=[], path=self.bin)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('from="10.9.0.0/16",', self.lines()[-1])
+        self.assertEqual(len(self.lines()), 3)
+        self.assertTrue(os.path.islink(os.path.join(other, "afclaude")))
+        self.assertNotIn("reused from the existing install: --from", r.stdout)
+        self.assertNotIn("reused from the existing install: --bin", r.stdout)
+        r = self.run_install(args=["--bin", self.bin], env_extra={"AFCLAUDE_BRIDGE_FROM": "10.8.0.0/16"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('from="10.8.0.0/16",', self.lines()[-1])
+        self.assertIn("--from 10.8.0.0/16 (AFCLAUDE_BRIDGE_FROM)", r.stdout)
+
+    def test_a_doubled_broken_or_missing_line_stops_it_and_names_from(self):
+        self.install_first()
+        other, old, own = self.lines()
+        for why, lines in {"two lines": [own, own.replace("10.20.", "10.21.")],
+                           "a second install's line": [own, own.replace(self.share, "/elsewhere/afclaude")],
+                           "the key in a line of another kind": [own, own.split(",restrict ")[1].replace("afclaude-host-bridge-kit", "me")],
+                           "no from=": [own.replace('from="10.20.0.0/16",', "")],
+                           "a wildcard": [own.replace("10.20.0.0/16", "10.*")],
+                           "one more option": [own.replace(",restrict ", ",restrict,pty ")],
+                           "switched off": ["#" + own],
+                           "gone": []}.items():
+            with self.subTest(why):
+                self.write_lines(other, old, *lines)
+                self.assert_refused("give --from")
+        self.write_lines(other, old, own.replace('from="10.20.0.0/16",', ""))
+        r = self.run_install("--from", "10.20.0.0/16", args=[], path=self.bin)            # the option it named is enough
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.lines(), [other, old, own])
+
+    def test_an_unreadable_authorized_keys_stops_it(self):
+        self.install_first()
+        os.unlink(self.ak)
+        os.mkdir(self.ak)
+        self.assert_refused("can't be read")
+
+    def test_no_link_or_two_links_stop_it_and_name_bin(self):
+        self.install_first()
+        r = self.run_install(args=[])                                  # the folder is not on PATH
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("give --bin", r.stderr)
+        two = os.path.join(self.tmp, "bin2")
+        os.mkdir(two)
+        os.symlink(os.readlink(os.path.join(self.bin, "afclaude")), os.path.join(two, "afclaude"))
+        self.assert_refused("give --bin", path=self.bin + ":" + two)
+        os.unlink(os.path.join(two, "afclaude"))
+        os.rmdir(two)
+        os.symlink(self.bin, two)                                      # the same folder under two names is one
+        r = self.run_install(args=[], path=self.bin + ":" + two)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_missing_or_broken_host_json_names_data_and_claude(self):
+        self.install_first()
+        path = os.path.join(self.share, "host.json")
+        with open(path, "w") as fh:
+            fh.write("{")
+        r = self.assert_refused("give --data")
+        self.assertIn("give --claude", r.stderr)
+        os.unlink(path)
+        self.assert_refused("give --data", "--root", self.root)
+        r = self.run_install(args=["--root", self.root, "--data", self.data, "--claude", self.claude], path=self.bin)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('from="10.20.0.0/16",', self.lines()[-1])
+
+    def test_a_root_or_claude_the_kept_host_json_does_not_have_is_not_ignored(self):
+        self.install_first()
+        self.assert_refused("--add-root", "--root", self.tmp + "/other")
+        other = os.path.join(self.home, "claude2")
+        write_json(other, "#!/bin/sh\n", 0o755)
+        self.assert_refused("--claude " + other, "--claude", other)
+
+    def test_a_first_install_uses_the_defaults(self):
+        os.makedirs(os.path.join(self.home, ".local", "bin"))
+        os.symlink(self.claude, os.path.join(self.home, ".local", "bin", "claude"))
+        r = self.run_install(args=["--root", self.root])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("reused", r.stdout)
+        self.assertIn('from="172.28.0.0/24",', self.lines()[-1])
+        self.assertEqual(self.lines()[:2], [self.OTHER, self.OLD])
+        self.assertEqual(self.host_json()["data"], os.path.join(self.src, "data"))
+        self.assertTrue(os.path.islink(os.path.join(self.home, ".local", "bin", "afclaude")))
+
+
+for _name in list(vars(thk.InstallScript)):
+    if _name.startswith("test_"):
+        setattr(ReuseInstall, _name, None)
+
+
 class KaResume(unittest.TestCase):
     """ka_resume.sh run directly, as the kit runs it (HOME, tmux and the kit's environment are the test's)."""
 
@@ -711,6 +859,33 @@ class KaResume(unittest.TestCase):
         with open(out) as fh:
             trust, dirs, repo = (p.strip() for p in fh.read().split("--\n"))
         self.assertEqual((trust, dirs.split("\n"), repo), (self.root, [data, self.data2], thk.HERE))
+
+    def test_a_launch_in_any_allowed_root_is_trusted_and_never_meets_the_prompt(self):
+        """The real kit with the real script: the trust root is the allowed root the launch dir is in, so a folder in the second root
+        is marked trusted before claude starts; one outside every root is denied, nothing marked or started."""
+        kit = os.path.join(self.tmp, "share", "host-kit", "1")
+        os.makedirs(kit)
+        for f in (thk.HOST_EXEC, KA_RESUME):
+            shutil.copy(f, kit)
+        second, outside, data = (os.path.join(self.tmp, n) for n in ("second", "outside", "data"))
+        for d in (os.path.join(second, "p"), outside, data, os.path.join(self.home, ".local", "bin")):
+            os.makedirs(d)
+        started = os.path.join(self.tmp, "started")
+        write_json(os.path.join(self.home, ".local", "bin", "tmux"),          # first on the kit's own PATH
+                   f'#!/bin/sh\ncase "$1" in has-session) exit 1;; new-session) echo x >> {started};; esac\nexit 0\n', 0o755)
+        hj = os.path.join(self.tmp, "host.json")
+        write_json(hj, thk.good_config(self.root, data, roots=[self.root, second]))
+        env = {k: v for k, v in os.environ.items() if k != "SSH_ORIGINAL_COMMAND"}
+        env.update(AFCLAUDE_HOST_JSON=hj, AFCLAUDE_HOST_EXEC_LOG=os.devnull, HOME=self.home)
+        for cwd, rc in ((os.path.join(second, "p"), 0), (outside, 126)):
+            r = subprocess.run([sys.executable, os.path.join(kit, "host_exec.py"), "--run",
+                                f"ka_resume.sh --session {SID} --tmux afc-t --message hi --model haiku --cwd {cwd}"],
+                               env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, rc, r.stderr)
+        with open(self.json) as fh:
+            self.assertEqual(json.load(fh)["projects"], {os.path.join(second, "p"): {"hasTrustDialogAccepted": True}})
+        with open(started) as fh:
+            self.assertEqual(fh.read(), "x\n")
 
 
 if __name__ == "__main__":

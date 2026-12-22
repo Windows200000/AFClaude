@@ -8,8 +8,13 @@
 #                                   [--claude-config-mode shared|separate] [--claude-config-dir DIR]
 #                                   [--add-root DIR]... [--add-data DIR]... [--add-config-dir ID=DIR]... [--drop-data DIR]...
 #                                   [--add-repo DIR]... [--drop-repo DIR]...
+#     An install that is already there (its authorized_keys line or its `current` link): a --from, --bin, --data or --claude that is
+#               not given is taken from it (its own line, the `afclaude` link in ~/.local/bin or a PATH folder, host.json) and
+#               printed; a given one wins. One that can't be read, or is there twice, stops the run before anything changes and names
+#               the option to give: never the default instead (another from= could cut the bridge off, or open it wider)
 #     --root    an allowed root (a launch's cwd must be inside one); at least one; only used when
-#               host.json does not exist yet (to change it, delete the file and run the install again)
+#               host.json does not exist yet (to change it, delete the file and run the install again); with a host.json, a
+#               --root or --claude it does not have stops the run (--add-root adds one)
 #     --data    the data directory the container mounts read-write (default: <checkout>/data); a copy of the
 #               bridge key goes into <data>/bridge/. The kit refuses the Claude binary, the repo and every root
 #               inside it (the container can write there), and a launch's cwd inside it
@@ -41,7 +46,7 @@
 #               of the cut-over is added here, before it exists (its parent folder must; nothing is made); --drop-repo is the
 #               narrowing (the first of `repos` becomes `repo` when `repo` is dropped; the checkout itself stays). The move to new
 #               folders, once: --add-root NEW_ROOT --add-data NEW_DATA --add-config-dir afc=NEW_ROOT/.claude-afclaude --add-repo NEW_CHECKOUT
-#               (with the --from, --bin and --claude-config-mode you gave before); the narrowing later:
+#               (with --claude-config-mode shared; --from, --bin and --claude come from the install); the narrowing later:
 #               --data NEW_DATA --drop-data OLD_DATA --drop-repo OLD_CHECKOUT (run from the new checkout)
 #
 # What it does, in this order (docs/phase5b_plan.md §3.2):
@@ -69,16 +74,17 @@ set -Eeuo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$DIR")"
-CCM=""; CCD=""; ROOTS=(); ADD_ROOTS=(); ADD_DATA=(); ADD_CFG=(); DROP_DATA=(); ADD_REPO=(); DROP_REPO=(); HJNEW=""; DATA="$REPO/data"; FROM="${AFCLAUDE_BRIDGE_FROM:-172.28.0.0/24}"; CLAUDE_BIN="$HOME/.local/bin/claude"; BINDIR="$HOME/.local/bin"
+CCM=""; CCD=""; ROOTS=(); ADD_ROOTS=(); ADD_DATA=(); ADD_CFG=(); DROP_DATA=(); ADD_REPO=(); DROP_REPO=(); HJNEW=""; DATA=""; FROM="${AFCLAUDE_BRIDGE_FROM:-}"; CLAUDE_BIN=""; BINDIR=""
+GIVEN=" ${AFCLAUDE_BRIDGE_FROM:+from }"          # which of from, bin, data and claude were given (the rest: resolve_old)
 KEEP_BACKUPS=10
 die() { echo "install_host_bridge: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || die "--root needs a directory"; ROOTS+=("$2"); shift 2;;
-    --data) [ $# -ge 2 ] || die "--data needs a directory"; DATA="$2"; shift 2;;
-    --from) [ $# -ge 2 ] || die "--from needs a network"; FROM="$2"; shift 2;;
-    --claude) [ $# -ge 2 ] || die "--claude needs a file"; CLAUDE_BIN="$2"; shift 2;;
-    --bin) [ $# -ge 2 ] || die "--bin needs a directory"; BINDIR="$2"; shift 2;;
+    --data) [ $# -ge 2 ] || die "--data needs a directory"; DATA="$2"; GIVEN+="data "; shift 2;;
+    --from) [ $# -ge 2 ] || die "--from needs a network"; FROM="$2"; GIVEN+="from "; shift 2;;
+    --claude) [ $# -ge 2 ] || die "--claude needs a file"; CLAUDE_BIN="$2"; GIVEN+="claude "; shift 2;;
+    --bin) [ $# -ge 2 ] || die "--bin needs a directory"; BINDIR="$2"; GIVEN+="bin "; shift 2;;
     --claude-config-mode) [ $# -ge 2 ] || die "--claude-config-mode needs shared or separate"; CCM="$2"; shift 2;;
     --claude-config-dir) [ $# -ge 2 ] || die "--claude-config-dir needs a directory"; CCD="$2"; shift 2;;
     --add-root) [ $# -ge 2 ] || die "--add-root needs a directory"; ADD_ROOTS+=("$2"); shift 2;;
@@ -91,6 +97,103 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument $1 (see --help)";;
   esac
 done
+SHARE="${XDG_DATA_HOME:-$HOME/.local/share}"
+[[ "$SHARE" == /* ]] || die "the share directory '$SHARE' is not absolute"
+command -v python3 >/dev/null || die "python3 is needed"
+BASE="$SHARE/afclaude"; KITS="$BASE/host-kit"; HOSTJSON="$BASE/host.json"; AK="$HOME/.ssh/authorized_keys"
+
+resolve_old() {   # reads only. Prints "<option> TAB <value> TAB <where from>" per option of an existing install that was not given;
+  # exit 1 with one line per value that is unreadable, missing or ambiguous. Nothing printed: no install yet, the defaults hold
+  python3 - "$KITS" "$HOSTJSON" "$AK" "$HOME" "$GIVEN" "$CLAUDE_BIN" ${ROOTS[@]+"${ROOTS[@]}"} <<'PY'
+import json, os, re, sys
+kits, hostjson, ak, home, given, claude = sys.argv[1:7]
+want = [o for o in ("from", "bin", "data", "claude") if o not in given.split()]
+found, bad = [], []
+def stop(option, why):
+    bad.append(f"{why}: give --{option}")
+try:
+    with open(ak, encoding="utf-8", errors="surrogateescape") as fh:
+        lines = fh.read().split("\n")
+except FileNotFoundError:
+    lines = []
+except OSError as e:
+    sys.exit(f"install_host_bridge: {ak} can't be read ({e.strerror}); nothing was changed")
+command = f'command="{kits}/current/host_exec.py"'
+own = [l for l in lines if command in l or l.rstrip().endswith(" afclaude-host-bridge-kit")]
+installed = bool(own) or os.path.lexists(os.path.join(kits, "current"))
+if installed and "from" in want:
+    m = re.fullmatch(re.escape(command) + r',from="([0-9A-Fa-f:.,/!-]+)",restrict ssh-ed25519 ([A-Za-z0-9+/]+=*) afclaude-host-bridge-kit',
+                     own[0]) if own else None
+    if not own:
+        stop("from", f"{ak} has no line of the installed bridge")
+    elif len(own) > 1 or (m and sum(m[2] in l for l in lines) > 1):
+        stop("from", f"{ak} has more than one line of the bridge or its key")
+    elif not m:
+        stop("from", f"the bridge's line in {ak} is not the one this installer writes for {kits}")
+    else:
+        found.append(("from", m[1], ak))
+if installed and "bin" in want:
+    dirs = {}
+    for d in [os.path.join(home, ".local", "bin"), *os.environ.get("PATH", "").split(":")]:
+        link = os.path.join(d, "afclaude")
+        if os.path.isabs(d) and os.path.islink(link) and os.readlink(link).startswith(kits + "/"):
+            dirs.setdefault(os.path.realpath(d), d)
+    if len(dirs) == 1:
+        found.append(("bin", *dirs.values(), "the afclaude link there"))
+    elif not dirs and os.path.isfile(f"{kits}/current/host_exec.py") and not os.path.lexists(f"{kits}/current/afclaude"):
+        found.append(("bin", f"{home}/.local/bin", "the default: the installed kit is one from before the afclaude command"))
+    else:
+        stop("bin", "the afclaude link of the installed kit is in " + (" and ".join(sorted(dirs.values())) or "none of ~/.local/bin and the PATH folders"))
+if os.path.lexists(hostjson):
+    try:
+        with open(hostjson) as fh:
+            conf = json.load(fh)
+        old = {"data": conf["data"], "claude": conf["claude"]}
+        roots = [os.path.realpath(r) for r in conf["roots"]]
+        if not all(isinstance(v, str) and v.startswith("/") for v in old.values()):
+            raise ValueError("data or claude is no absolute path")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        for o in ("data", "claude"):
+            if o in want:
+                stop(o, f"{hostjson} can't be read ({type(e).__name__}: {e})")
+    else:
+        found += [(o, old[o], hostjson) for o in ("data", "claude") if o in want]
+        if "claude" not in want and claude != old["claude"] and os.path.realpath(claude) != os.path.realpath(old["claude"]):
+            bad.append(f"--claude {claude} is not the one in {hostjson} ({old['claude']}), which is kept: to change it, delete that file and "
+                       "install again with --root for every root")
+        for r in sys.argv[7:]:
+            if os.path.realpath(r) not in roots:
+                bad.append(f"--root {r} is not in {hostjson}, which is kept: add it with --add-root {r}")
+elif installed:
+    for o in ("data", "claude"):
+        if o in want:
+            stop(o, f"{hostjson} is not there")
+for o, v, _ in found:
+    if re.search(r"[\x00-\x1f]", v):
+        stop(o, f"the installed value for --{o} has a control character")
+if bad:
+    sys.exit("\n".join(f"install_host_bridge: {b}" for b in bad) + "\ninstall_host_bridge: nothing was changed")
+for f in found:
+    print("\t".join(f))
+PY
+}
+OLD_VALUES="$(resolve_old)" || exit 1
+while IFS=$'\t' read -r o v where; do
+  case "$o" in
+    from) FROM="$v";;
+    bin) BINDIR="$v";;
+    data) DATA="$v";;
+    claude) CLAUDE_BIN="$v";;
+    *) continue;;
+  esac
+  echo "reused from the existing install: --$o $v ($where)"
+done <<<"$OLD_VALUES"
+[ -z "${AFCLAUDE_BRIDGE_FROM:-}" ] || [ "$FROM" != "$AFCLAUDE_BRIDGE_FROM" ] || echo "--from $FROM (AFCLAUDE_BRIDGE_FROM)"
+# a first install: the defaults (an option given as "" stays empty and is refused below)
+[[ "$GIVEN" == *" from "* || -n "$FROM" ]] || FROM=172.28.0.0/24
+[[ "$GIVEN" == *" bin "* || -n "$BINDIR" ]] || BINDIR="$HOME/.local/bin"
+[[ "$GIVEN" == *" data "* || -n "$DATA" ]] || DATA="$REPO/data"
+[[ "$GIVEN" == *" claude "* || -n "$CLAUDE_BIN" ]] || CLAUDE_BIN="$HOME/.local/bin/claude"
 [[ "$FROM" =~ ^[0-9A-Fa-f:.,/!-]+$ ]] || die "--from: only addresses and networks (no wildcards: '*' or '?' would let any host connect), got '$FROM'"
 [ -z "$CCM" ] || [ "$CCM" = shared ] || [ "$CCM" = separate ] || die "--claude-config-mode must be shared or separate, got '$CCM'"
 [ -z "$CCD" ] || [[ "$CCD" == /* ]] || die "--claude-config-dir must be an absolute path"
@@ -114,12 +217,8 @@ for d in ${ADD_CFG[@]+"${ADD_CFG[@]}"}; do EDITS+=(--add-config-dir "$d"); done
 for d in ${DROP_DATA[@]+"${DROP_DATA[@]}"}; do EDITS+=(--drop-data "$d"); done
 for d in ${ADD_REPO[@]+"${ADD_REPO[@]}"}; do EDITS+=(--add-repo "$d"); done
 for d in ${DROP_REPO[@]+"${DROP_REPO[@]}"}; do EDITS+=(--drop-repo "$d"); done
-SHARE="${XDG_DATA_HOME:-$HOME/.local/share}"
-[[ "$SHARE" == /* ]] || die "the share directory '$SHARE' is not absolute"
-command -v python3 >/dev/null || die "python3 is needed"
 command -v ssh-keygen >/dev/null || die "ssh-keygen is needed"
 
-BASE="$SHARE/afclaude"; KITS="$BASE/host-kit"; HOSTJSON="$BASE/host.json"
 SRC_EXEC="$DIR/host-kit/host_exec.py"; SRC_KA="$REPO/ka_resume.sh"; SRC_AF="$DIR/host-kit/afclaude_host.py"
 [ -f "$SRC_EXEC" ] && [ -f "$SRC_KA" ] && [ -f "$SRC_AF" ] || die "kit sources not found ($SRC_EXEC, $SRC_KA, $SRC_AF)"
 VERSION="$(python3 "$SRC_EXEC" --print-version)"
@@ -127,7 +226,6 @@ VERSION="$(python3 "$SRC_EXEC" --print-version)"
 VDIR="$KITS/$VERSION"
 KEYDIR="$BASE/bridge-key"; KEY="$KEYDIR/host_bridge_ed25519"   # host-only: the container never sees this directory
 DATA_KEY="$DATA/bridge/host_bridge_ed25519"                   # the copy the container uses
-AK="$HOME/.ssh/authorized_keys"
 BIN_LINK="$BINDIR/afclaude"; PREV_BIN=""; BIN_SWITCHED=0   # the wrapper link in <bin>
 STAGE=""; PUBTMP=""; NEWAK=""; PREV_LINK=""; AK_SAVED=""; HJ_SAVED=""; AK_TOUCHED=0; LINK_SWITCHED=0; DONE=0
 
