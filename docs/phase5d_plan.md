@@ -67,7 +67,7 @@ Order (design §10.4): the data dir is chosen before the containers start (5c B7
 
 ### 3.5 Restore and the path map (X5)
 - `afclaude restore BUNDLE --into <data dir> --working-root <dir>` (5c's restore plus this part): the root must be empty or new; the config dir under it must not exist. Path map `old root → new root` (and, from a shared-mode bundle, each old project path → `<new root>/<slug>`): the encoded project-dir names, the `.claude.json` `projects` keys, `projects.path` and `driven_sessions.cwd` in the restored DB, the kit's `host.json`. Transcript contents are not rewritten unless X0 shows `--resume` needs it; if it does, the rewrite is one JSON field per line (`cwd`), recorded with new checksums in the manifest's restore record.
-- Kit command `claude-restore`: reads the tar from stdin, writes only under the new config dir and the root, refuses existing files; then `claude-config apply` (X2) re-applies the templates (the bundle's settings win where the spec allows both, and the difference is listed).
+- Kit command `claude-restore`: reads the tar from stdin, writes only under the new config dir and the root, refuses existing files; **it must never write into any root's `.claude/` (the kit takes the owner's hook originals and settings from `<root>/.claude/`, X2's `claude-config apply`)**; then `claude-config apply` (X2) re-applies the templates (the bundle's settings win where the spec allows both, and the difference is listed).
 - Credentials not in the bundle: the guide's sign-in step, checked by `claude auth status` before validation.
 - Project repos: cloned from their remotes by the owner (the guide lists them; a project without a remote comes as a `git bundle`, design §11.2).
 
