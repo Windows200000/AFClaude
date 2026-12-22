@@ -67,6 +67,15 @@ def is_chat(rec: Any) -> bool:
     return isinstance(rec, dict) and rec.get("kind") == KIND
 
 
+def owner_start(key: str, rec: Any, session: str) -> Optional[datetime]:
+    """The time of the owner's message in `session`'s transcript that started this run, or None (no run
+    started in chat, one that went on by itself, or the message is in another transcript: the key keeps
+    the session it was typed in, the record's own follows a /clear)."""
+    if not is_chat(rec) or rec.get("reason") != BY_OWNER or not key.endswith("-" + session[:8]):
+        return None
+    return datetime.fromisoformat(rec["at"])
+
+
 def last(fires: Iterable[datetime], stops: Iterable[datetime], limits: Iterable[datetime], now: datetime,
          length: timedelta) -> Before:
     """fires: the runs' starts; stops: the clean stops and the /clears that end a run; limits: the limit

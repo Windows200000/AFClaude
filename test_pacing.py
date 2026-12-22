@@ -429,6 +429,47 @@ class DesignGate(unittest.TestCase):
             self.assertEqual(pm.fit_rows(now), ["tail"])
         self.assertEqual(t.call_args.kwargs["max_bytes"], pm.LONG_BYTES)
 
+class ChatRuns(unittest.TestCase):
+    """D-417: a run started in chat is booked as a run; the forecast counts it with the owner's chats."""
+    T0 = Z("2026-10-06T08:00:00Z")                           # Tue 10:00 Berlin
+    RESET = Z("2026-10-08T07:00:00Z")
+
+    def data(self):
+        own = {"tokens": {"claude-sonnet-5": {"out": 100, "think": 0}}}
+        rows = [row(self.T0 + timedelta(minutes=15 * i), 2.0 * i, reset=self.RESET, own=own if i else None) for i in range(9)]
+        start = self.T0 + timedelta(minutes=30)
+        run = {"run_id": "r", "kind": "chat", "by_owner": True, "start": start.isoformat(),
+               "end": (start + timedelta(hours=1)).isoformat(), "work_end": (start + timedelta(hours=1)).isoformat(),
+               "work_ongoing": False, "final": True}
+        return rows, run
+
+    def test_the_forecasts_measures_see_it_as_chat(self):
+        rows, run = self.data()
+        for fn in (pm.user_intervals, pm.other_intervals, pm.clean_design_intervals):
+            self.assertEqual(fn(rows, [], [run]), fn(rows, [], []), fn.__name__)
+        self.assertEqual(sum(v for _, _, v in pm.clean_design_intervals(rows, [], [run])), 16.0)
+        went_on = dict(run, by_owner=False)                  # after a fired run: AFClaude's own
+        self.assertLess(sum(v for _, _, v in pm.clean_design_intervals(rows, [], [went_on])), 16.0)
+        now = self.RESET + timedelta(hours=1)
+        with mock.patch.object(pm, "MIN_FORECAST_HOURS", 1.0):
+            a, b, c = (pm.fit_profile(rows, [], now, r, dict(pm.DEFAULTS))[0] for r in ([run], [], [went_on]))
+        self.assertEqual((list(a), a.design_week), (list(b), b.design_week))
+        self.assertGreater(b.design_week, c.design_week)
+
+    def test_the_booking_sees_a_run(self):
+        import limit_ratio
+        rows, run = self.data()
+        booked = sum(v for _, _, v in pm.design_intervals(rows, [], [run]))
+        self.assertEqual((booked, sum(v for _, _, v in pm.design_intervals(rows, [], []))), (8.0, 16.0))
+        sp = pm.cycle_split(rows, limit_ratio.combine_spans([run], [], self.RESET), self.RESET)
+        self.assertEqual((sp["run_pct"], sp["design_pct"]), (8.0, 8.0))
+
+    def test_fired_rows(self):
+        rows = [{"run_id": "old"}, {"run_id": "f", "by_owner": False}, {"run_id": "c", "by_owner": True}]
+        self.assertEqual([r["run_id"] for r in pm.fired_rows(rows)], ["old", "f"])
+        self.assertEqual(pm.fired_rows(None), [])
+
+
 class Predictor(unittest.TestCase):
     """The forecast: the user's typical rise per hour of the week from closed cycles."""
     OLD = R - pm.WEEK                                   # the closed cycle reset Thu 01.10. 19:00

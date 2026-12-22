@@ -69,6 +69,7 @@ import runner_state  # noqa: E402  (phase 2d: the sampler state and log lines to
 import failstop  # noqa: E402  (D-234/D-235: every failure is an error the owner sees)
 import claude_auth  # noqa: E402  (D-320: an expired Claude login is told apart)
 import prompts as prompt_registry  # noqa: E402  (phase 4a; "prompts" is a local name here)
+import chat_run  # noqa: E402  (D-417: the runs started in chat)
 import usage_split  # noqa: E402  (goal 12: who drove a turn, the typed-message matcher, the per-request costs)
 import compact_timing  # noqa: E402  (the stored cost model: usage split S3)
 
@@ -220,8 +221,10 @@ def _ts(v):
 
 class _Typed:
     """The typed_messages rows the driver matcher needs, read once per scan (store.typed_messages;
-    the DB connection opened on first use). A DB failure raises (D-235: no match guessed)."""
+    the DB connection opened on first use), and the runs started in chat (keepalive's records, D-417). A
+    DB failure raises (D-235: no match guessed)."""
     def __init__(self):
+        self.handled = None
         self.conn = None
         self.since = None
 
@@ -241,9 +244,38 @@ class _Typed:
         return [usage_split.TypedRow(r["session_id"], _ts(r["sent_at"]), r["driver"], r["text_sha256"])
                 for r in store.typed_messages(self._connect(), sid, since)]
 
+    def chat_starts(self, sid):
+        """The times of the owner's messages in this session that started a run (chat_run.owner_start)."""
+        if self.handled is None:
+            self.handled = runner_state.read_json(runner_state.live_path("keepalive")).get("handled") or {}
+        return sorted(t for t in (chat_run.owner_start(k, r, sid) for k, r in self.handled.items()) if t)
+
     def close(self):
         if self.conn is not None:
             self.conn.close()
+
+
+def apply_chat_starts(meta, starts, times, now):
+    """A run started in chat (D-417) is recorded some minutes after the owner's message that started it, so
+    a scan may have read that message before (`times`: the prompts of this chunk): the driver turns to
+    AFClaude at the message's time now, up to the owner's next prompt (meta["owner_at"]: their times). What
+    was counted up to that scan stays the owner's chat. Each start once (meta["chat_start"]: the last one
+    seen)."""
+    rows, seen = meta.setdefault("drivers", []), _ts(meta.get("chat_start"))
+    for s in starts:
+        if s < now - DRIVER_KEEP or (seen is not None and s <= seen):
+            continue
+        meta["chat_start"] = s.isoformat()
+        if times and min(times) <= s:
+            continue                            # in this chunk: classify sees it
+        i = sum(1 for r in rows if _ts(r["at"]) <= s)
+        rows.insert(i, {"at": s.isoformat(), "driver": "auto", "via": usage_split.VIA_CHAT_RUN,
+                        "source": usage_split.SOURCE_TYPED})
+        nxt = next((t for t in meta.get("owner_at") or [] if _ts(t) > s), None)
+        if nxt is not None and (i == len(rows) - 1 or _ts(rows[i + 1]["at"]) > _ts(nxt)):
+            rows.insert(i + 1, {"at": nxt, "driver": "owner", "via": "unmatched", "source": usage_split.SOURCE_TYPED})
+        elif i == len(rows) - 1:
+            meta["driver"] = "auto"
 
 
 def track_driver(sid, meta, entries, typed, now, problems):
@@ -251,12 +283,13 @@ def track_driver(sid, meta, entries, typed, now, problems):
     §3.1): each real prompt matched against typed_messages (usage_split.classify; prompts from before the
     record started go through the prefix matcher, labelled source "prefix", never mixed silently with
     "typed"). State: meta["driver"] (in force now), meta["drivers"] (changes of the last DRIVER_KEEP:
-    at, driver, via, source) and meta["driver_before"] / ["driver_before_source"] (in force before the
+    at, driver, via, source), meta["owner_at"] (the owner's prompts of that time) and meta["driver_before"] / ["driver_before_source"] (in force before the
     oldest kept one). A classification error (usage_split.SplitError: an unknown origin kind, an entry
     without a time, out of order) goes into `problems` (the sampler reports it after the row, D-235); after
     an error the driver is unknown (a None change) until the next prompt. An AFClaude-prefixed prompt without a
     typed row (a "missed send") is no error: a logged line and meta["missed_sends"] (a count, for S3 to decide on). -> the uuids of the chunk's prompts that
-    AFClaude typed (driver auto), which Haiku leaves out (D-131)."""
+    AFClaude typed (driver auto), which Haiku leaves out (D-131). The owner's message that started a run in
+    chat is AFClaude's from there on (D-417, apply_chat_starts), but stays one of the owner's prompts."""
     since = typed.record_since()
     cut = _ts(since) if since else None
     if cut is None:                             # nothing recorded yet: the whole chunk is history
@@ -268,8 +301,11 @@ def track_driver(sid, meta, entries, typed, now, problems):
             (old if t is not None and t < cut else new).append(e)
     auto = set()
     rows = meta.setdefault("drivers", [])
-    cur = meta.get("driver")
     try:
+        starts = typed.chat_starts(sid)
+        apply_chat_starts(meta, starts, [t for t in (_ts(e.get("timestamp")) for e in entries if e.get("timestamp")
+                                                     and usage_split.real_prompt(e) is not None) if t], now)
+        cur = meta.get("driver")
         verdicts = []
         for part, source in ((old, usage_split.SOURCE_PREFIX), (new, usage_split.SOURCE_TYPED)):
             if not any(usage_split.real_prompt(e) is not None for e in part):
@@ -279,14 +315,16 @@ def track_driver(sid, meta, entries, typed, now, problems):
                                  if e.get("timestamp") and usage_split.real_prompt(e) is not None) if t]
             if source == usage_split.SOURCE_TYPED and times:   # (a prompt without a time: classify raises)
                 typed_rows = typed.rows(sid, min(times) - usage_split.MATCH_WINDOW)
-            track, prompts = usage_split.classify(sid, part, typed_rows, cur, source)
+            track, prompts = usage_split.classify(sid, part, typed_rows, cur, source, starts)
             for c in track.changes:
                 rows.append({"at": c.at.isoformat(), "driver": c.driver, "via": c.via, "source": source})
                 cur = c.driver
             verdicts += prompts
         for v in verdicts:
-            if v.driver == "auto":
+            if v.driver == "auto" and v.via != usage_split.VIA_CHAT_RUN:
                 auto.add(v.uuid)
+            if v.driver == "owner":
+                meta.setdefault("owner_at", []).append(v.at.isoformat())   # for apply_chat_starts
             if v.missed:    # no error: owner-typed or pasted prefixes, a queued prompt landing late, the deploy changeover
                 meta["missed_sends"] = meta.get("missed_sends", 0) + 1
                 log(f"usage split: missed send, session {sid[:8]}, entry {v.uuid} at {v.at.isoformat()}: "
@@ -300,6 +338,8 @@ def track_driver(sid, meta, entries, typed, now, problems):
                          f"session {sid[:8]}: {e}"))
     meta["driver"] = cur
     keep = now - DRIVER_KEEP
+    if meta.get("owner_at"):
+        meta["owner_at"] = [t for t in meta["owner_at"] if _ts(t) >= keep]
     while rows and _ts(rows[0]["at"]) < keep:
         r = rows.pop(0)
         meta["driver_before"], meta["driver_before_source"] = r["driver"], r["source"]

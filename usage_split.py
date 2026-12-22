@@ -12,7 +12,9 @@ transcript entries, typed-message rows and cost-model records as plain data.
     `DriverTrack.at(ts)` is the driver in force at a time, which is what a subagent's request (its own
     transcript) takes from its parent session. `classify()` is either matcher plus each prompt's verdict
     (`PromptDriver`), with `missed` set where the typed matcher found no row for a text the prefix list
-    calls AFClaude's (a "missed send": the sampler logs and counts it, no alert).
+    calls AFClaude's (a "missed send": the sampler logs and counts it, no alert). The owner's message that
+    started a run in chat (D-417, `chat_starts`) is that run's start: what follows is AFClaude's, until
+    the owner's next prompt, as after a fired start.
   - `cost_of()`: one request's modeled cost in session-% from compact_timing's cost model (`per_token`, the
     API-price features by token kind, the 5-min and 1-h cache writes apart). A model with no price raises
     `UnpricedModel` (D-235): no default price.
@@ -53,6 +55,7 @@ UTC = timezone.utc
 MATCH_WINDOW = timedelta(minutes=10)     # a typed row matches an entry at most this long after the send (§3.1)
 SOURCE_TYPED = "typed"
 SOURCE_PREFIX = "prefix"
+VIA_CHAT_RUN = "chat-run"                # DriverChange.via: the owner's message that started a run in chat (D-417)
 HUMAN_ORIGINS = (None, "human")          # origin kinds of a prompt somebody typed
 NOT_A_PROMPT_ORIGINS = ("peer", "task-notification")   # delivered by Claude Code, not typed by a driver
 # Text starts of the entries that are local commands or notifications, not prompts (the sampler's list).
@@ -88,7 +91,7 @@ class TypedRow:
 @dataclass(frozen=True)
 class DriverChange:
     """The driver of a session from `at` on; `via` = typed (a matching row), unmatched (no row: the owner's)
-    or prefix (the history matcher); `uuid` = the entry's uuid, for diagnostics."""
+    or prefix (the history matcher) or chat-run (the owner's message that started a run); `uuid` = the entry's uuid, for diagnostics."""
     at: datetime
     driver: Driver
     via: str
@@ -233,11 +236,13 @@ class PromptDriver:
 
 
 def classify(session: str, entries: Iterable[Mapping[str, Any]], typed: Iterable[TypedRow],
-             initial: Optional[Driver] = None, source: str = SOURCE_TYPED) -> tuple[DriverTrack, tuple[PromptDriver, ...]]:
+             initial: Optional[Driver] = None, source: str = SOURCE_TYPED,
+             chat_starts: Iterable[datetime] = ()) -> tuple[DriverTrack, tuple[PromptDriver, ...]]:
     """driver_of (source "typed") or driver_of_prefix (source "prefix") plus every real prompt's verdict,
     in entry order: the sampler needs each prompt's driver (Haiku leaves out AFClaude's, D-131) and the
-    typed matcher's cross-check against the keep-alive prefixes (`missed`)."""
-    entries = list(entries)
+    typed matcher's cross-check against the keep-alive prefixes (`missed`). chat_starts: the times of the
+    owner's prompts that started a run in chat (D-417): driver auto, via "chat-run"."""
+    entries, starts = list(entries), frozenset(chat_starts)
     matcher: Callable[[datetime, str], tuple[Driver, str]]
     if source == SOURCE_TYPED:
         matcher = _TypedMatcher(session, typed)
@@ -249,7 +254,10 @@ def classify(session: str, entries: Iterable[Mapping[str, Any]], typed: Iterable
 
     def decide(at: datetime, text: str) -> tuple[Driver, str]:
         driver, via = matcher(at, text)
-        verdicts.append((at, driver, via, via == "unmatched" and prefix_driver(text) == "auto"))
+        missed = via == "unmatched" and prefix_driver(text) == "auto"
+        if driver == "owner" and at in starts:
+            driver, via = "auto", VIA_CHAT_RUN
+        verdicts.append((at, driver, via, missed))
         return driver, via
     track = _track(entries, initial, source, decide)
     prompts = [e for e in entries if real_prompt(e) is not None]

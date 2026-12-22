@@ -135,6 +135,21 @@ class TypedMatcher(unittest.TestCase):
             us.driver_of(SID, [prompt(1, "10:10:00", "hi"), prompt(2, "10:00:00", "[keep-alive] x")], [])
 
 
+class ChatStarts(unittest.TestCase):
+    """A run started in chat (D-417): the owner's message that started it is the run's start."""
+    def test_the_start_is_afclaudes_until_the_owners_next_prompt(self):
+        es = [prompt(1, "10:00:00", "how is it going"), prompt(2, "10:05:00", "build it"), prompt(3, "11:00:00", "and now?")]
+        track, prompts = us.classify(SID, es, [], None, us.SOURCE_TYPED, [t("10:05:00")])
+        self.assertEqual(seq(track), [("10:00:00", "owner"), ("10:05:00", "auto"), ("11:00:00", "owner")])
+        self.assertEqual([p.via for p in prompts], ["unmatched", us.VIA_CHAT_RUN, "unmatched"])
+        self.assertFalse(any(p.missed for p in prompts))
+
+    def test_a_typed_prompt_keeps_its_own_verdict(self):
+        es = [prompt(1, "10:00:00", "[keep-alive] go")]
+        track, prompts = us.classify(SID, es, [row("[keep-alive] go", "09:59:58")], None, us.SOURCE_TYPED, [t("10:00:00")])
+        self.assertEqual((seq(track), prompts[0].via), ([("10:00:00", "auto")], "typed"))
+
+
 class SubagentDriver(unittest.TestCase):
     def test_takes_the_parents_driver_at_its_time(self):
         track = us.driver_of_prefix(fixture())

@@ -1751,8 +1751,8 @@ def note_chat_run(sid, now, st):
     chat, or a run went on past its 5 h cap or a limit): chat_run.detect decides, and the run gets the
     `handled` record a start would have written, kind "chat". From then on it is a run for every
     reader (run_active: the mid-run /clear, the dashboard, run-now, chaining, the usage readings). Nothing
-    is typed and no fire is counted (st["fires"]: the night's cap; usage_model, run_metrics and pacing
-    leave the kind out). While a sprint runs (from its answered start message on) none is written: its work
+    is typed and no fire is counted (st["fires"]: the night's cap; usage_model's and pacing's fire_times
+    leave the kind out); run_metrics books it as a run, kind "chat". While a sprint runs (from its answered start message on) none is written: its work
     is the sprint's, whose start and resume write records of their own. Decided from the state as it is in
     the DB, and checked again right before the write (a start or a stop may have come meanwhile; a later
     start is newer and wins anyway); the key comes from the transcript, so a second look writes nothing

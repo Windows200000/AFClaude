@@ -373,6 +373,98 @@ class Main(unittest.TestCase):
         self.assertEqual(sp["calls"], {"n": 0, "session_pct": 0.0, "unlogged": {}})
         self.assertEqual(self.alerts, [])
 
+    # ---- a run started in chat (D-417): the owner's message that started it turns the driver to AFClaude
+
+    def chat_record(self, sec, reason=None, session=None):
+        from datetime import timedelta
+        import chat_run
+        import keepalive as ka
+        import runner_state
+        at, sid = self._t0 + timedelta(seconds=sec), session or self.SA
+        path = runner_state.live_path("keepalive")          # of this test's own DB (fresh_db)
+        st = ka.load_state(path)
+        st["handled"][chat_run.key_of(at, sid)] = {"at": at.isoformat(), "result": "continued-in-place", "session": sid,
+                                                   "kind": chat_run.KIND, "reason": reason or chat_run.BY_OWNER}
+        self.assertTrue(ka.save_state(st, path))
+
+    def chat_setup(self):
+        self.split_setup()
+        for sid in (self.SB, self.SC):
+            self.write(sid + ".jsonl", [], "/home/o/other")
+        self.write(f"{self.SA}/subagents/agent-1.jsonl", [], "/mnt/x/work/AFClaude")
+
+    def add(self, *entries):
+        self.write(self.SA + ".jsonl", entries, "/mnt/x/work/AFClaude")
+
+    def pcts(self):
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        self.assertEqual(self.alerts, [])
+        p = self.last_row()["split"]["session_pct"]
+        return p["run"], p["design"]
+
+    def test_a_run_started_in_chat_is_afclaudes_from_the_owners_message_on(self):
+        self.chat_setup()
+        self.add(self.prompt_at(1, "how is it going"), self.reply_at(2, 100), self.prompt_at(5, "please build it"),
+                 self.reply_at(6, 200), self.prompt_at(60, "and now?"), self.reply_at(61, 400))
+        self.chat_record(5)
+        run, design = self.pcts()
+        self.assertEqual(run, round(self.pct(200), 4))
+        self.assertEqual(design, round(self.pct(100) + self.pct(400), 4))     # as after a fired start
+
+    def test_a_chat_run_noted_after_the_scan_that_read_its_message(self):
+        """The record comes minutes later: from the next sample on the run is AFClaude's, once; the
+        owner's next prompt is chat again, also one that was read before the record."""
+        self.chat_setup()
+        first = [self.prompt_at(5, "please build it"), self.reply_at(6, 200)]
+        self.add(*first)
+        self.assertEqual(self.pcts(), (0.0, round(self.pct(200), 4)))
+        self.chat_record(5)
+        first.append(self.reply_at(30, 300))
+        self.add(*first)
+        self.assertEqual(self.pcts(), (round(self.pct(300), 4), 0.0))
+        first += [self.prompt_at(40, "one question"), self.reply_at(41, 400)]
+        self.add(*first)
+        self.assertEqual(self.pcts(), (0.0, round(self.pct(400), 4)))
+        first.append(self.reply_at(50, 500))
+        self.add(*first)
+        self.assertEqual(self.pcts(), (0.0, round(self.pct(500), 4)))          # the start isn't applied again
+
+    def test_the_owners_prompt_between_the_start_and_its_record_is_kept(self):
+        self.chat_setup()
+        es = [self.prompt_at(5, "please build it"), self.reply_at(6, 200), self.prompt_at(20, "one question"), self.reply_at(21, 100)]
+        self.add(*es)
+        self.pcts()
+        self.chat_record(5)
+        self.add(*es, self.reply_at(30, 300))
+        self.assertEqual(self.pcts(), (0.0, round(self.pct(300), 4)))
+        import runner_state
+        meta = runner_state.load("sampler", us.STATE)["sessions"][self.SA]
+        self.assertEqual([r["driver"] for r in meta["drivers"]][-2:], ["auto", "owner"])
+
+    def test_a_run_that_went_on_by_itself_leaves_the_driver(self):
+        import chat_run
+        self.chat_setup()
+        self.add(self.prompt_at(5, "please build it"), self.reply_at(6, 200))
+        self.chat_record(5, reason=chat_run.WENT_ON)
+        self.assertEqual(self.pcts(), (0.0, round(self.pct(200), 4)))
+
+    def test_a_chat_runs_start_message_stays_the_owners_prompt(self):
+        """Haiku judges the owner's prompts (D-131): the start's text is one of them."""
+        import usage_split
+        starts = [self.at_(5)]
+        typed = type("T", (), {"record_since": lambda s: self.at_(0).isoformat(), "rows": lambda s, sid, since: [],
+                               "chat_starts": lambda s, sid: starts})()
+        meta, problems = {}, []
+        auto = us.track_driver(self.SA, meta, [self.prompt_at(5, "please build it")], typed, self.at_(9), problems)
+        self.assertEqual((auto, problems, meta["driver"]), (set(), [], "auto"))
+        self.assertEqual(meta["drivers"][0]["via"], usage_split.VIA_CHAT_RUN)
+
+    def at_(self, sec):
+        from datetime import timedelta
+        if not hasattr(self, "_t0"):
+            self._t0 = datetime.now(UTC)
+        return self._t0 + timedelta(seconds=sec)
+
     def test_the_baseline_row_has_no_split_and_a_quiet_interval_is_all_zero(self):
         self.split_setup()
         import json

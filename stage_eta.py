@@ -592,7 +592,8 @@ def active_stage_windows(conn: sqlite3.Connection, now: datetime) -> list[tuple[
 
 def run_sessions(path: Optional[str] = None) -> list[tuple[datetime, datetime, float]]:
     """(start, end, session windows used) per AFClaude run (run_metrics rows); the end is the end of
-    the run's work (work_end, D-310; a row from before it: its end), as pacing's split counts it."""
+    the run's work (work_end, D-310; a row from before it: its end), as pacing's split counts it. A run
+    started in chat is one of them (D-417), so design_sessions() leaves it out."""
     import run_metrics
     rows = cast(Callable[[Optional[str]], list[dict[str, Any]]], run_metrics.read_rows)(path or RUNS_FILE)
     out = []

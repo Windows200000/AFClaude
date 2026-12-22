@@ -160,6 +160,15 @@ class Detect(unittest.TestCase):
         self.assertFalse(waits(40, owner(0)))
         self.assertFalse(waits(302, owner(0), timer(1)))                        # died with its process: never reports
 
+    def test_the_owners_message_that_started_it(self):
+        sid = "abcdefgh-1"
+        rec = {"kind": cr.KIND, "reason": cr.BY_OWNER, "at": m(0).isoformat(), "session": "other-after-a-clear"}
+        key = cr.key_of(m(0), sid)
+        self.assertEqual(cr.owner_start(key, rec, sid), m(0))
+        self.assertIsNone(cr.owner_start(key, rec, rec["session"]))              # typed in the session before the /clear
+        self.assertIsNone(cr.owner_start(key, dict(rec, reason=cr.WENT_ON), sid))
+        self.assertIsNone(cr.owner_start(key, {"at": m(0).isoformat()}, sid))    # a fired run
+
     def test_the_key_is_the_transcripts_time(self):
         self.assertEqual(cr.key_of(T, SID), "chat-run-2026-12-22T09:00:00+00:00-abcdef01")
         self.assertEqual(cr.key_of(T.astimezone(timezone(timedelta(hours=1))), SID), cr.key_of(T, SID))

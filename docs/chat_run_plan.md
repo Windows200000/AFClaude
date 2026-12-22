@@ -1,8 +1,8 @@
 # Runs started in chat (design plan)
 
-Plan for D-417: a run the owner starts in chat behaves exactly like one AFClaude fired. Step 1 (§5) is built; the rest is design. It replaces the narrower idea of an extra /clear trigger for "no run, but workers".
+Plan for D-417: a run the owner starts in chat behaves exactly like one AFClaude fired. Steps 1 and 2 (§5) are built; the rest is design. It replaces the narrower idea of an extra /clear trigger for "no run, but workers".
 
-**Status.** Step 1 merged into batch5. Step 2 on branch `chat-booking`: a fired run that waits on its own timer gets the mid-run clear (done); booking (open); prompts typed during a turn in the split and the sampler, the driver of a proposal notice (open).
+**Status.** Step 1 merged into batch5. Step 2 on branch `chat-booking`: a fired run that waits on its own timer gets the mid-run clear (done); booking (done); prompts typed during a turn in the split and the sampler, the driver of a proposal notice (open).
 
 ## 0. The cause
 
@@ -20,7 +20,7 @@ On 22.12. this cost four automatic compactions by Claude Code, because the hand-
 | window starts (`running_session`, `run_timing`, `start_continues`) | not chained: the pick may choose another project, and the start is planned late as if nothing ran | **yes** |
 | dashboard and quickview (`runner_state`, `pacing.next_run`) | shows the next window, not "Running" | **yes** |
 | run rows (`run_metrics.update`), 5-min usage readings (`watch_sample`) | no row, no extra readings | **yes** |
-| booking (`pacing` split, `limit_ratio`, `usage_split`, `stage_eta`) | all of it counts as design chat | **yes**, step 2 |
+| booking (`pacing` split, `limit_ratio`, `usage_split`, `stage_eta`) | all of it counts as design chat | **yes** (built, step 2) |
 | fill-up (`fillup.window_run`) | never follows a chat-started run in a night window | **yes** |
 | pace and window end (`run_pace.md` in the continue message) | the task-manager is not told them; on 22.12. the session ran full early | **yes** |
 | held inbox notes, postponed proposals | come with the next start or the owner's next prompt | small |
@@ -116,7 +116,7 @@ Not covered: the owner orders something for later in chat and only a timer is se
 
 ## 4. Conflicts with earlier decisions
 
-1. **Booking (D-266, D-325 against D-417).** Counted as runs, most of today's "design chats" become runs. The night gate's chat forecast (~30% a week, D-325) would then shrink, and more nights would start on their own, leaving less room for runs ordered in chat. D-325's reason ("so nights leave room for them") holds for both, so the forecast counts chats and chat-started runs together (D-418); shown and booked, a chat-started run is a run.
+1. **Booking (D-266, D-325 against D-417).** Counted as runs, most of today's "design chats" become runs. The night gate's chat forecast (~30% a week, D-325) would then shrink, and more nights would start on their own, leaving less room for runs ordered in chat. D-325's reason ("so nights leave room for them") holds for both, so the forecast counts chats and chat-started runs together (the task-manager's rule, from D-325 and D-417); shown and booked, a chat-started run is a run.
 2. **Fill-up (D-212, D-205).** After a chat-started run inside the night window, the fill-up may use the rest of the session, as after a fired one. Outside the night window and the last stretch it never does; the code already refuses. Follows from D-417; to mention, not to ask.
 3. **Run-now (D-153).** The button is refused while a chat-started run works, as for a fired one. Follows from D-417.
 4. **Limit (D-204, D-402).** No conflict: the runner continues nothing; the record only notes that the session went on by its own timer. Continuing after a reset stays the sprint's job (D-403).
@@ -127,8 +127,12 @@ Not covered: the owner orders something for later in chat and only a timer is se
 
 Each step is one brief on a live-code branch, with an Opus review (D-411).
 
-1. **The record and the clear (built).** `chat_run.py` (pure detector, mypy --strict), its call in the watch pass before the compaction check, the kind `chat`, the new prompt, the progress line for automatic compactions. Dashboard, run-now, proposals, triage, chaining and 5-min readings follow from the record. Booking stays as it is until step 2: `run_metrics`, `pacing` and `usage_split` leave `chat` records out, and `usage_model.fire_times` always does (the owner's prompt is not a message AFClaude typed). The fill-up leaves them out until step 3. The shorter gap of §3 (D-418).
+1. **The record and the clear (built).** `chat_run.py` (pure detector, mypy --strict), its call in the watch pass before the compaction check, the kind `chat`, the new prompt, the progress line for automatic compactions. Dashboard, run-now, proposals, triage, chaining and 5-min readings follow from the record. `pacing.fire_times` and `usage_model.fire_times` leave `chat` records out for good (the owner's prompt is not a message AFClaude typed), the fill-up until step 3. The shorter gap of §3 (D-418).
    Tests: the 22.12. sequence failing first, each guard, a quick look-up stays a chat, stop / limit / 5 h / restart, no fire counted, the runner path.
-2. **Booking.** Run rows of kind `chat`, the split and the usage driver, the ETA, the forecast over chats and chat-started runs together. Existing rows are not rewritten.
+2. **Booking (built).** Run rows of kind `chat`; the split, the ratio's spans and the ETA's measured sessions take them like any run. Existing rows are not rewritten.
+   - *Forecast.* A row says who started the run (`by_owner`). The forecast's measures leave those rows out (`pacing.fired_rows`), so such a run stays part of the owner's chats there and the booking changes no forecast. A run that went on by itself (after a limit or the 5 h) inherits from the session's run before it: after a fired one it is AFClaude's own work, not chat.
+   - *Usage driver.* The owner's message that started the run turns the session's driver to AFClaude (`via` "chat-run") until the owner's next prompt, as after a fired start. The record comes minutes after the message: what a sample counted before it stays design chat in the split (at most one or two 15-min samples).
+   - *Start values.* The reading in the record is taken when the run is noted, so it is no start value; the readings before the owner's message are.
+   - *Fill rate.* `fillup.fill_rate` leaves chat rows out: the owner's messages set their pace. Step 3 decides whether that stays.
 3. **Fill-up and pace.** The fill-up after a chat-started run; the pace and window end given to the task-manager once when its chat becomes a run, through the prompt hook if it also runs for worker reports (to check), else with the next message; no extra typed turn. Also: whether the mid-run path should need something open (a run whose last turn ended with nothing in the background has stopped, fired or not; today the text settles it). Also: a chat that only set a timer for later (§3) must not be told after a clear that nothing goes on.
 4. **Sprint.** Before a sprint can be started (with S4 of docs/sprint_plan.md): work of a running sprint past its record's 5 h gets a record of kind `sprint`, a sprint at its stop is a run that waits; tests for both.

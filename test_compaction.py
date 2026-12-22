@@ -1084,8 +1084,9 @@ class RunStartedInChat(Env):
         self.assertIn(f"(went on by itself after the last run's end); it counts since {ka._hm(self.ago(30))}",
                       self.sent[-1][1])
 
-    def test_the_bookings_leave_it_out(self):
-        """Step 1 of docs/chat_run_plan.md: no run row, no fire of the usage model or the split, no fill-up."""
+    def test_the_bookings_count_it_and_afclaudes_fires_dont(self):
+        """Step 2 of docs/chat_run_plan.md: a run row of kind "chat"; nothing AFClaude typed for the usage
+        model or the split's fires, no fill-up yet (step 3)."""
         import pacing
         import run_metrics
         import usage_model
@@ -1096,7 +1097,8 @@ class RunStartedInChat(Env):
         path = os.path.join(self.tmp.name, "fires.json")
         with open(path, "w") as fh:
             json.dump({"handled": handled}, fh)
-        self.assertEqual([f["key"] for f in run_metrics.fires_from_states([{"handled": handled}])], ["window-start-x"])
+        self.assertEqual(sorted((f["key"], f["kind"], f["by_owner"]) for f in run_metrics.fires_from_states([{"handled": handled}])),
+                         sorted([("window-start-x", "window-start", False), (key, "chat", True)]))
         self.assertEqual(pacing.fire_times([(path, "handled", "at")]), [self.ago(90)])
         self.assertEqual(usage_model.fire_times([path]), [self.ago(90)])
         self.assertEqual(fillup.window_run(handled, self.reset)[0], "window-start-x")
