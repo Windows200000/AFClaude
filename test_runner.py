@@ -656,6 +656,9 @@ class Process(unittest.TestCase):
         d = tempfile.mkdtemp(prefix="afc-runner-shim-", dir="/tmp")
         self.addCleanup(shutil.rmtree, d, True)
         shim = os.path.join(d, "runner.py")
+        # a killed runner leaves its socket (the watchdog test); booted() must only see the new one's
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(runner.sock_path())
         with open(shim, "w", encoding="utf-8") as fh:
             fh.write(f"import sys\nsys.path.insert(0, {HERE!r})\n" + PRELUDE
                      + "import runner; runner.RUNNER_OWNS = frozenset()\n" + extra
@@ -667,7 +670,8 @@ class Process(unittest.TestCase):
         return p
 
     def booted(self, p):
-        """Wait until the runner `p` has booted (its boot, heartbeat and socket)."""
+        """Wait until the runner `p` has booted (its boot, heartbeat and socket). serve() binds the socket after it
+        installed the signal handlers, so from here on a SIGTERM is a stop request, not a kill."""
         t = time.monotonic()
         while True:
             conn = store.connect()
@@ -694,7 +698,16 @@ class Process(unittest.TestCase):
             os.close(fd)
 
     def test_sigterm_exits_cleanly(self):
-        p = self.popen()
+        # the worst case for booted(): a killed runner's socket is there, and the new runner takes a while from
+        # its boot record to its handlers
+        os.makedirs(os.path.dirname(runner.sock_path()), exist_ok=True)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(runner.sock_path())
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as stale:
+            stale.bind(runner.sock_path())
+        p = self.popen("import time\n"
+                       "boot = runner.Runner.boot\n"
+                       "runner.Runner.boot = lambda self: (boot(self), time.sleep(0.5))\n")
         try:
             self.booted(p)
             self.assertIsNone(runner.acquire_lock())                    # it holds the lock
