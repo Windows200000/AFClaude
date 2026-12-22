@@ -92,6 +92,9 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                browser sessions (dashboard/sessions.py; actions.py's auth.session_* writes).
                notices (D-306, additive the same way): the owner's dashboard notices (title, text,
                dismissed_at; actions.py's notice.* writes, inbox.view shows them).
+               D-409 (COLUMNS, no version bump): inbox_messages.notice_id, the notice an owner's reply
+               is about (the first message of that notice's one thread), and inbox_messages.notice_quote, the
+               notice as it stood when the message was written.
                Phase 4b Q3 (COLUMNS, no version bump; AFTER_COLUMNS holds the index that needs one):
                tasks.options / decision_id (a question's answer choices; the decision it asks about,
                one open question per decision), inbox_messages.question_id and decisions.confirmed_at /
@@ -1344,7 +1347,13 @@ COLUMNS = {
                        # {"text", "at"}), so the dashboard shows one bubble each; `answer` stays all of them joined
                        # (what triage, the keep-alive, MCP and `inbox show` read). NULL: a reply made before this
                        # column, one block (its single `answer`: concatenated ones can't be split reliably)
-                       ("answer_parts", "TEXT")],
+                       ("answer_parts", "TEXT"),
+                       # D-409: the owner replied to this notice (on the first message of the notice's thread
+                       # only; its follow-ups carry parent_id). The card of an open notice shows the thread
+                       ("notice_id", "INTEGER"),
+                       # D-409: {"title", "text"} of the notice as it stood when the owner wrote this message of a
+                       # notice's thread (a refreshed review notice keeps what was replied to)
+                       ("notice_quote", "TEXT")],
     # phase 4b Q3: the owner confirmed this task-manager entry (decision.confirm, question.decide); from then
     # on it is protected like an owner's entry (D-104)
     "decisions": [("confirmed_at", "TEXT"), ("confirmed_by", "TEXT")],
@@ -1352,7 +1361,9 @@ COLUMNS = {
 # DDL that needs a COLUMNS column, run right after them (an older database lacks the column until then)
 AFTER_COLUMNS = [
     "CREATE UNIQUE INDEX IF NOT EXISTS tasks_open_decision_question ON tasks(decision_id) "
-    "WHERE decision_id IS NOT NULL AND status NOT IN ('done', 'cancelled')"]
+    "WHERE decision_id IS NOT NULL AND status NOT IN ('done', 'cancelled')",
+    # D-409: one thread per notice
+    "CREATE UNIQUE INDEX IF NOT EXISTS inbox_messages_notice ON inbox_messages(notice_id) WHERE notice_id IS NOT NULL"]
 
 SESSION_FIELDS = (
     "project_dir", "path", "cwd", "title", "title_rank", "first_seen", "last_activity", "own",
@@ -2628,6 +2639,8 @@ def _estimate(value: object) -> float | None:
 def _position(value: object, what: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{what} must be an integer, got {value!r}")
+    if not -2**63 <= value < 2**63:                       # SQLite's INTEGER; past it the query raises OverflowError
+        raise ValueError(f"{what} is out of range")
     return value
 
 
@@ -5279,19 +5292,21 @@ PROPOSAL_ORIGIN = "proposal"
 
 def add_inbox(conn: sqlite3.Connection, text: object, session_id: object, created_by: str,
               question_id: int | None = None, noted: str | None = None, origin: str = "typed",
-              parent_id: int | None = None) -> Row:
+              parent_id: int | None = None, notice_id: int | None = None, notice_quote: str | None = None) -> Row:
     """A new message. question_id: the question the text answers (the delivery names it). noted: the reason of a
     verdict "note" given at once, without a triage (a decision answer's note: the change is already
     applied); the message is then noted, not pending. origin: typed | option | edit (INBOX_ORIGINS); only a
-    typed text is the owner's own words. parent_id: the thread's first message a follow-up belongs to (D-324)."""
+    typed text is the owner's own words. parent_id: the thread's first message a follow-up belongs to (D-324).
+    notice_id: the notice the first message of a thread replies to (D-409); notice_quote: that notice's title
+    and text as JSON, on every message of such a thread."""
     _enum(origin, INBOX_ORIGINS, "origin")
     clean = inbox_text(text)
     sid = _session_id(session_id)
     with transaction(conn):
         ts = now_iso()
         cur = conn.execute("INSERT INTO inbox_messages(created_at, created_by, session_id, text, question_id, origin, "
-                           "parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                           (ts, created_by, sid, clean, question_id, origin, parent_id))
+                           "parent_id, notice_id, notice_quote) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (ts, created_by, sid, clean, question_id, origin, parent_id, notice_id, notice_quote))
         if noted is not None:
             conn.execute("UPDATE inbox_messages SET status='noted', verdict='note', verdict_reason=?, triaged_at=? "
                          "WHERE id=?", (noted, ts, _rowid(cur)))
@@ -5400,6 +5415,12 @@ def inbox_past_threads(conn: sqlite3.Connection, limit: int = 100) -> list[list[
     return [[_inbox_dict(r), *kids.get(r["id"], [])] for r in roots]
 
 
+def inbox_notice_root(conn: sqlite3.Connection, notice_id: int) -> Row | None:
+    """D-409: the first message of the thread on notice `notice_id` (the owner's first reply to it), or None."""
+    r = conn.execute("SELECT * FROM inbox_messages WHERE notice_id=?", (notice_id,)).fetchone()
+    return _inbox_dict(r) if r else None
+
+
 def past_questions(conn: sqlite3.Connection, limit: int = 100) -> list[Row]:
     """The questions the owner answered (D-365), newest answer first. A question whose answer went into the
     message box as a thread (inbox_messages.question_id) is not listed: its thread carries it, live or dismissed."""
@@ -5498,6 +5519,8 @@ def notice_text(value: object) -> str:
 
 
 def get_notice(conn: sqlite3.Connection, notice_id: int) -> Row | None:
+    if not -2**63 <= notice_id < 2**63:                   # past SQLite's INTEGER: no such notice
+        return None
     r = conn.execute("SELECT n.*, p.name AS project_name FROM notices n LEFT JOIN projects p ON p.id = n.project_id "
                      "WHERE n.id=?", (notice_id,)).fetchone()
     return dict(r) if r else None

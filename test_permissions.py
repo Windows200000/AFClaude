@@ -227,6 +227,22 @@ class Rules(Base):
         vis = permissions.visible_projects(self.conn, self.actor["viewer"])
         self.assertEqual(vis, frozenset({self.A}))
 
+    def test_who_may_dismiss_a_notice_may_reply_to_it(self):
+        """D-409: the reply is scoped by the notice's project, not by the parameters; install-wide: owners."""
+        own = self.notice
+        other = self.cli("notice.post", title="b", text="x", project=self.B)["id"]
+        wide = self.cli("notice.post", title="w", text="x")["id"]
+        for who in ORDER:
+            for nid in (own, other, wide):
+                self.assertEqual(permissions.check(self.conn, "inbox.post", {"notice": nid}, self.actor[who]).outcome,
+                                 permissions.check(self.conn, "notice.dismiss", {"notice_id": nid},
+                                                   self.actor[who]).outcome, f"{who} on notice {nid}")
+        for nid, want in ((own, "allowed"), (other, "refused"), (wide, "refused")):
+            got = permissions.check(self.conn, "inbox.post", {"notice": nid}, self.actor["editor"]).outcome
+            self.assertEqual(got, want, nid)
+        self.assertEqual(permissions.check(self.conn, "inbox.post", {"notice": wide}, self.actor["owner"]).outcome,
+                         "allowed")
+
     def test_only_managers_and_owners_force(self):
         for who, want in (("owner", "allowed"), ("manager", "allowed"), ("editor", "refused"),
                           ("viewer", "refused"), ("machine_granted", "refused")):

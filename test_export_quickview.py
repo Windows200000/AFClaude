@@ -277,6 +277,23 @@ class PreviewMarker(unittest.TestCase):
         self.assertIn("#ec4899", page)   # the pink outline color, distinct from the purple "cur" ring
 
 
+class NoticeReplyPage(unittest.TestCase):
+    """D-409: the notice card of the page has the reply field, shows its thread and waits in yellow."""
+
+    def test_the_notice_card(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "quickview", "AFClaude.html")) as fh:
+            page = fh.read()
+        card = page[page.index("function noticeItem(n)"):page.index("function threadBody(t)")]
+        for part in ('draft("r" + n.id', 'data-reply-notice="', "t.rows.map(msgItem)", '(wait ? " wait" : "")',
+                     "esc(n.title)", "md(n.text)"):
+            self.assertIn(part, card)
+        self.assertIn('api("", { text: text, notice: id })', page)      # the message box's endpoint, with its key
+        self.assertIn('data-seen="\' + seen + \'"', card)              # Dismiss says how many replies it showed
+        self.assertIn("api(path(id), seen === null ? {} : { seen: Number(seen) })", page)
+        self.assertIn(".item.ntc.wait { border-left-color: #f59e0b; }", page)
+        self.assertIn('notice: "Notice"', page)
+
+
 class PreviewBlock(unittest.TestCase):
     """D-211/D-306: the preview build's publish state (tools/build_preview.py), read-only and
     never raising -- the function export_quickview.py's main() shows in status.json."""
