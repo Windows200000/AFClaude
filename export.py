@@ -55,6 +55,7 @@ from typing import Any, Callable, IO, Iterator, Optional, Protocol, Sequence
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import bundle_crypt  # noqa: E402
 import host  # noqa: E402  (untyped: looked up per call below, tests patch it)
 import workroot  # noqa: E402
 
@@ -845,6 +846,7 @@ class ClaudePart:
     section: dict[str, Any]
     files: dict[str, dict[str, Any]]        # member -> {sha256, size, mtime}
     paths: dict[str, str]                   # member -> the staged file
+    selection_digest: str = ""              # Selection.digest() of what was carried (a move records it in its audit row)
 
 
 def check_section(c: Any, files: dict[str, Any]) -> None:
@@ -892,11 +894,23 @@ def repos_of(conn_paths: Sequence[tuple[str, str]], claude_json: dict[str, Any])
     return [{"project": n, "path": p, "remote": remotes.get(p)} for n, p in conn_paths]
 
 
-def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool, out_dir: str,
-               shared_selection: bool = False, accept: Optional[str] = None,
-               confirm: Optional[Callable[[str], bool]] = None, echo: Callable[[str], None] = print) -> ClaudePart:
-    """Read the Claude data through the kit into `work` and describe it (the manifest's `claude` section). Raises
-    ExportError on anything that does not add up, before a bundle is started."""
+@dataclass
+class Chosen:
+    """What the kit shows and what is selected from it: the first half of build_part, also the pre-fence look of a move."""
+    facts: Facts
+    cscope: Scope
+    rscope: Scope
+    cid: str
+    config: Listing
+    claude_json: dict[str, Any]
+    jfetch: dict[str, Fetched]
+    sel: Selection
+    stage: str
+
+
+def choose(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool) -> Chosen:
+    """The facts, the kit's listings and the selection (separate: the whole config dir; shared: the AFClaude sessions and
+    project dirs). Reads only (listings and the small .claude.json, staged in `work`); raises ExportError."""
     facts = gather_facts(conn)
     kit.check()
     cscope, rscope, jscope, cid = resolve_scopes(kit, facts)
@@ -919,6 +933,102 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
         sel = select_separate(config, root, credentials, cscope.ident, rscope.ident, local)
     else:
         sel = select_shared(config, root, facts, credentials, cscope.ident, rscope.ident, claude_json, local)
+    return Chosen(facts, cscope, rscope, cid, config, claude_json, jfetch, sel, stage)
+
+
+def selection_summary(sel: Selection) -> dict[str, Any]:
+    """What the owner confirmed, in a form that can be compared later (the move's superset rule, 5e E2): per session its
+    id, kind, whether it is carried and its project dir, the project and memory dirs, and the files that belong to no
+    session (settings, hooks, CLAUDE.md, the .claude.json subset, the history, the root's files)."""
+    extras = sorted(i.member for i in sel.items if "/projects/" not in i.member and "/file-history/" not in i.member
+                    and "/tasks/" not in i.member)
+    return {"digest": sel.digest(), "mode": sel.mode, "credentials": sel.credentials,
+            "sessions": [{"session_id": s.session_id, "kind": s.kind, "included": s.included, "project_dir": s.project_dir}
+                         for s in sorted(sel.sessions, key=lambda s: s.session_id)],
+            "project_dirs": sorted(sel.project_dirs), "memory_dirs": sorted(sel.memory_dirs), "extras": extras,
+            "foreign": {d: sorted(v) for d, v in sorted(sel.foreign.items())}}
+
+
+SUMMARY_LISTS = ("sessions", "project_dirs", "memory_dirs", "extras")
+
+
+def check_summary(s: Any) -> dict[str, Any]:
+    """A confirmed selection summary read from a file: the shape selection_summary writes (a 16-hex digest, the mode, the
+    credentials choice, the lists and the foreign map), checked BEFORE the fence so that nothing odd reaches the audit row
+    of a finished move. -> the summary; ExportError otherwise."""
+    if not isinstance(s, dict):
+        raise ExportError("the confirmed selection is not a selection summary (a JSON object)")
+    if not isinstance(s.get("digest"), str) or not re.fullmatch(r"[0-9a-f]{16}", s["digest"]):
+        raise ExportError("the confirmed selection's digest must be 16 hex digits")
+    if s.get("mode") not in MODES or not isinstance(s.get("credentials"), bool):
+        raise ExportError("the confirmed selection's mode must be separate|shared and credentials a boolean")
+    for k in SUMMARY_LISTS:
+        if not isinstance(s.get(k), list):
+            raise ExportError(f"the confirmed selection's {k} must be a list")
+    if not all(isinstance(x, dict) and isinstance(x.get("session_id"), str) and isinstance(x.get("kind"), str)
+               and isinstance(x.get("included"), bool) for x in s["sessions"]):
+        raise ExportError("the confirmed selection's sessions must be {session_id, kind, included, project_dir}")
+    if not all(isinstance(x, str) for k in SUMMARY_LISTS[1:] for x in s[k]):
+        raise ExportError("the confirmed selection's project_dirs, memory_dirs and extras must be lists of text")
+    f = s.get("foreign")
+    if not isinstance(f, dict) or not all(isinstance(v, list) and all(isinstance(i, str) for i in v) for v in f.values()):
+        raise ExportError("the confirmed selection's foreign must map project dirs to session ids")
+    return s
+
+
+def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> list[str]:
+    """The move's superset rule (docs/phase5e_plan.md §3.2): the current selection may differ from the one the owner
+    confirmed only by AFClaude sessions of a confirmed kind, in a confirmed project dir, started since. -> the problems
+    (empty: accepted). No new project dir, nothing the owner confirmed missing or changed in kind, no other file, no
+    session that is not AFClaude's in those dirs that the owner did not see (it is never carried, but it is news), the
+    same credentials choice."""
+    try:
+        problems: list[str] = []
+        if (confirmed["mode"], confirmed["credentials"]) != (current["mode"], current["credentials"]):
+            problems.append(f"the mode or the credentials choice changed (confirmed {confirmed['mode']}/"
+                            f"{'with' if confirmed['credentials'] else 'without'} credentials)")
+        old = {s["session_id"]: s for s in confirmed["sessions"]}
+        new = {s["session_id"]: s for s in current["sessions"]}
+        kinds = {s["kind"] for s in confirmed["sessions"] if s["included"]}
+        for sid, c in old.items():
+            n = new.get(sid)
+            if c["included"] and (n is None or not n["included"] or n["kind"] != c["kind"] or n["project_dir"] != c["project_dir"]):
+                problems.append(f"the confirmed session {sid} is missing, changed or no longer carried")
+            elif not c["included"] and n is not None and n["included"]:
+                problems.append(f"session {sid} was skipped when confirmed and would be carried now")
+        for sid, n in new.items():
+            if sid not in old and n["included"]:
+                if n["kind"] not in kinds:
+                    problems.append(f"the new session {sid} has the kind {n['kind']!r}, which was not confirmed")
+                elif n["project_dir"] is not None and n["project_dir"] not in confirmed["project_dirs"]:
+                    problems.append(f"the new session {sid} is in the project dir {n['project_dir']}, which was not confirmed")
+        for d, ids in current["foreign"].items():
+            new_ids = sorted(set(ids) - set(confirmed["foreign"].get(d, [])))
+            if new_ids:
+                problems.append(f"a session that is not AFClaude's appeared in {d}: {new_ids[0]}")
+        for key, what in (("project_dirs", "project dirs"), ("memory_dirs", "memory dirs"), ("extras", "settings, hook and root files")):
+            added, gone = sorted(set(current[key]) - set(confirmed[key])), sorted(set(confirmed[key]) - set(current[key]))
+            if added:
+                problems.append(f"new {what} that were not confirmed: {', '.join(added[:3])}")
+            if gone:
+                problems.append(f"confirmed {what} are missing now: {', '.join(gone[:3])}")
+        return problems
+    except (KeyError, TypeError, AttributeError) as e:
+        raise ExportError(f"the confirmed selection is not a selection summary ({type(e).__name__}: {e})") from e
+
+
+def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool, out_dir: str,
+               shared_selection: bool = False, accept: Optional[str] = None,
+               confirm: Optional[Callable[[str], bool]] = None, echo: Callable[[str], None] = print,
+               confirmed: Optional[dict[str, Any]] = None) -> ClaudePart:
+    """Read the Claude data through the kit into `work` and describe it (the manifest's `claude` section). Raises
+    ExportError on anything that does not add up, before a bundle is started. Shared mode needs the owner's confirmation:
+    `accept` (the digest of the list), `confirm` (the prompt), or `confirmed` (the summary of a list the owner confirmed
+    earlier: the current one is accepted when compare_selection finds nothing, 5e E2)."""
+    ch = choose(kit, conn, work, credentials)
+    facts, cscope, rscope, cid, config, claude_json, jfetch, sel, stage = (
+        ch.facts, ch.cscope, ch.rscope, ch.cid, ch.config, ch.claude_json, ch.jfetch, ch.sel, ch.stage)
+    if facts.mode != workroot.MODE_SEPARATE:
         text = sel.listing_text()
         echo(text)
         if shared_selection is not True:
@@ -928,6 +1038,13 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
             if accept != sel.digest():
                 raise ExportError(f"the selection changed since it was confirmed (digest {sel.digest()}, accepted "
                                   f"{accept}): look at it again and confirm the new one")
+        elif confirmed is not None:
+            drift = compare_selection(confirmed, selection_summary(sel))
+            if drift:
+                raise ExportError("the selection differs from the confirmed one by more than new sessions of the confirmed "
+                                  f"kinds in the confirmed project dirs: {'; '.join(drift[:4])}"
+                                  + (f" (+{len(drift) - 4} more)" if len(drift) > 4 else "")
+                                  + f" (current digest {sel.digest()}): look at it again and confirm the new one")
         elif confirm is None or not confirm(text):
             raise SelectionPending(f"selection not confirmed: nothing exported (confirm at the prompt, or run again with "
                                    f"--accept {sel.digest()})")
@@ -994,7 +1111,7 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
                       if facts.mode == workroot.MODE_SHARED else {}),
         "live_transcripts": {"sessions": liv, "note": LIVE_NOTE},
         "repos": repos_of(projects, claude_json)}
-    return ClaudePart(section, files, paths_out)
+    return ClaudePart(section, files, paths_out, sel.digest())
 
 
 def _projects(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -1011,8 +1128,10 @@ def guide(manifest: dict[str, Any]) -> str:
     n_files = len(c["files"])
     total = sum(f["size"] for f in c["files"])
     creds = ("The bundle **contains the Claude login** (D-174): whoever has the bundle can use the Claude account. The old "
-             "host must stop using it (it is fenced by a move). The bundle is **not password-protected yet** (D-381: the move "
-             "file's password comes before the move): keep it on the host it was made on, and as private as the account."
+             "host must stop using it (it is fenced by a move). A bundle whose name ends in `.enc` is password-protected "
+             "(D-381: the password typed when it was made is asked again by `verify` and `restore`, or given as "
+             "`--password-file`); a plain `.tar.gz` is **not**: keep it as private as the account and make the next one with "
+             "`--password-file` or `--ask-password`."
              if c["credentials"] else
              "The bundle holds **no credentials** (they were unticked): sign Claude in for the new config dir at step 6.")
     live = c["live_transcripts"]["sessions"]
@@ -1072,11 +1191,12 @@ def guide(manifest: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def guide_of_bundle(bundle: str) -> str:
-    """The guide of a bundle, rendered from its manifest (the manifest alone, no extraction)."""
+def guide_of_bundle(bundle: str, password: Optional[bytes] = None) -> str:
+    """The guide of a bundle, rendered from its manifest (the manifest alone, no extraction). `password`: of a
+    password-protected bundle."""
     import backup
     try:
-        with tarfile.open(bundle, "r:gz") as tar:
+        with backup._open_tar(bundle, password) as tar:
             mf = tar.extractfile(backup.MANIFEST)
             if mf is None:
                 raise ExportError("the bundle has no manifest")
@@ -1092,9 +1212,10 @@ def guide_of_bundle(bundle: str) -> str:
 
 def make(out_dir: str, credentials: bool = True, shared_selection: bool = False, accept: Optional[str] = None,
          db: Optional[str] = None, kit: Optional[Kit] = None, confirm: Optional[Callable[[str], bool]] = None,
-         echo: Callable[[str], None] = print) -> dict[str, Any]:
+         echo: Callable[[str], None] = print, password: Optional[bytes] = None) -> dict[str, Any]:
     """The export bundle in out_dir (backup.create kind export). The staged Claude files live in a private directory in
-    out_dir for the span and are removed again."""
+    out_dir for the span and are removed again. `password` (bytes): the bundle is written inside the password envelope
+    (bundle_crypt, `.tar.gz.enc`), D-381."""
     import backup
     import store
     out_dir = os.path.abspath(out_dir)
@@ -1103,7 +1224,7 @@ def make(out_dir: str, credentials: bool = True, shared_selection: bool = False,
     conn = store.connect(db)
     try:
         part = build_part(kit or BridgeKit(), conn, work, credentials, out_dir, shared_selection, accept, confirm, echo)
-        return backup.create(out_dir, db, kind="export", claude=part)
+        return backup.create(out_dir, db, kind="export", claude=part, password=password)
     finally:
         conn.close()
         shutil.rmtree(work, ignore_errors=True)
@@ -1114,10 +1235,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     import backup
     try:
         if args[:1] == ["guide"]:
-            if len(args) != 2:
-                print("usage: export.py guide BUNDLE", file=sys.stderr)
+            rest = args[1:]
+            pwfile = None
+            if len(rest) == 3 and rest[1] == "--password-file":
+                rest, pwfile = rest[:1], rest[2]
+            if len(rest) != 1:
+                print("usage: export.py guide BUNDLE [--password-file FILE]", file=sys.stderr)
                 return 2
-            print(guide_of_bundle(args[1]), end="")
+            print(guide_of_bundle(rest[0], backup.bundle_password(rest[0], pwfile)), end="")
             return 0
         ap = argparse.ArgumentParser(prog="afclaude export", description="The export bundle: the DB bundle plus the Claude data "
                                      "(config dir, working root files) and a generated reinstate guide (phase 5d X4).")
@@ -1132,18 +1257,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         "covers every file path, so it only holds while no session writes: on a live install use the prompt; a move "
                         "pauses first)")
         ap.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
+        pw = ap.add_mutually_exclusive_group()
+        pw.add_argument("--password-file", metavar="FILE", default=None,
+                        help="protect the bundle with the password in this file (mode 600, read once): <name>.tar.gz.enc; "
+                             "never given on the command line (D-381)")
+        pw.add_argument("--ask-password", action="store_true",
+                        help="protect the bundle with a password typed twice at the terminal")
         a = ap.parse_args(args)
+        password = (bundle_crypt.password_for(a.password_file, True, "the export") if a.password_file or a.ask_password else None)
 
         def ask(text: str) -> bool:
             if not sys.stdin.isatty():
                 return False
             return input("Export exactly this selection? [yes/N] ").strip().lower() == "yes"
         out = make(a.out, not a.no_credentials, a.shared_selection, a.accept, a.db, confirm=ask,
-                   echo=lambda t: print(t, file=sys.stderr))
+                   echo=lambda t: print(t, file=sys.stderr), password=password)
     except SelectionPending as e:
         print(f"not exported: {e}", file=sys.stderr)
         return 3
-    except (ExportError, backup.BackupError) as e:
+    except (ExportError, backup.BackupError, bundle_crypt.CryptError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     print(json.dumps({k: out[k] for k in ("path", "sha256", "size")}, indent=2))
