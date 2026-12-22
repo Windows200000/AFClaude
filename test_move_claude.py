@@ -476,6 +476,47 @@ class SupersetRule(ClaudeMove):
         self.assertTrue(any("credentials" in p for p in export.compare_selection(confirmed, changed)))
         with self.assertRaises(export.ExportError):
             export.compare_selection({"nonsense": 1}, now)
+        with self.assertRaisesRegex(export.ExportError, "links"):                  # a list confirmed without them
+            export.check_summary({k: v for k, v in confirmed.items() if k != "links"})
+
+    def link(self, sid: str, name: str, target: str) -> str:
+        """A link in that session's subagents dir of AFClaude's project dir -> its member path."""
+        rel = f"projects/{export.encode_cwd(self.proj)}/{sid}/subagents/{name}"
+        path = os.path.join(self.cdir, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.lexists(path):
+            os.remove(path)
+        os.symlink(os.path.join(self.cdir, "projects", export.encode_cwd(self.proj), target), path)
+        return rel
+
+    def test_a_link_that_changed_after_the_confirmation_stops_before_the_fence(self) -> None:
+        link = self.link(te.SID_A, "agent-9.jsonl", f"{te.SID_A}/subagents/agent-1.jsonl")
+        confirmed, digest = self.summary(), self.digest()
+        self.assertEqual(confirmed["links"], {link: link.replace("agent-9", "agent-1")})
+        self.link(te.SID_A, "agent-9.jsonl", f"{te.SID_F}.jsonl")                # now another session's transcript (the owner's)
+        self.assertNotEqual(self.digest(), digest)
+        with self.assertRaisesRegex(move.MoveError, "changed since it was confirmed"):
+            self.mv(claude=self.opts(accept=digest))
+        with self.assertRaisesRegex(move.MoveError, "confirmed link .*agent-9.jsonl is gone or resolves to another file"):
+            self.mv(claude=self.opts(confirmed=confirmed, accept=None))
+        os.remove(os.path.join(self.cdir, link))
+        with self.assertRaisesRegex(move.MoveError, "confirmed link .*agent-9.jsonl is gone"):
+            self.mv(claude=self.opts(confirmed=confirmed, accept=None))
+        self.unchanged()
+
+    def test_a_new_link_passes_only_to_a_file_that_is_carried_anyway(self) -> None:
+        confirmed = self.summary()
+        sid = "55555555-0000-4000-8000-0000000000dd"
+        te.put(os.path.join(self.cdir, "projects", export.encode_cwd(self.proj), sid + ".jsonl"), "after a /clear")
+        self.sql(lambda c: store.upsert_driven_session(c, sid, kind="review", tmux="x", config_dir="default", cwd=self.proj))
+        self.link(sid, "agent-9.jsonl", f"{te.SID_F}.jsonl")
+        with self.assertRaisesRegex(move.MoveError, "new link .*agent-9.jsonl brings .*, which is not carried"):
+            self.mv(claude=self.opts(confirmed=confirmed, accept=None))
+        self.unchanged()
+        link = self.link(sid, "agent-9.jsonl", f"{te.SID_A}/subagents/agent-1.jsonl")   # as Claude Code links after a /clear
+        res = self.mv(claude=self.opts(confirmed=confirmed, accept=None))
+        self.assertEqual(res["selection"]["rule"], "superset")
+        self.assertIn(f"claude/config/{link}", res["manifest"]["files"])
 
     def test_a_digest_that_does_not_match_stops_before_the_fence(self) -> None:
         with self.assertRaisesRegex(move.MoveError, "changed since it was confirmed"):

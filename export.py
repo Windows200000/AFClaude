@@ -505,7 +505,7 @@ class Selection:
         body = {"mode": self.mode, "credentials": self.credentials or login_too, "items": sorted(members),
                 "sessions": [(s.session_id, s.included, s.project_dir) for s in self.sessions],
                 "project_dirs": self.project_dirs, "foreign": self.foreign, "memory": self.memory_dirs,
-                "owner_memory": self.owner_memory}
+                "owner_memory": self.owner_memory, "links": self.linked()}      # a link pointed elsewhere is another list
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
 
     def listing_text(self) -> str:
@@ -1050,15 +1050,16 @@ def config_bytes(config: Listing, sel: Selection) -> int:
 
 def selection_summary(sel: Selection) -> dict[str, Any]:
     """What the owner confirmed, in a form that can be compared later (the move's superset rule, 5e E2): per session its
-    id, kind, whether it is carried and its project dir, the project and memory dirs, and the files that belong to no
-    session (settings, hooks, CLAUDE.md, the .claude.json subset, the history, the root's files)."""
+    id, kind, whether it is carried and its project dir, the project and memory dirs, the files that belong to no
+    session (settings, hooks, CLAUDE.md, the .claude.json subset, the history, the root's files) and the carried links with
+    the file each resolves to."""
     extras = sorted(i.member for i in sel.items if "/projects/" not in i.member and "/file-history/" not in i.member
                     and "/tasks/" not in i.member)
     return {"digest": sel.digest(), "mode": sel.mode, "credentials": sel.credentials,
             "sessions": [{"session_id": s.session_id, "kind": s.kind, "included": s.included, "project_dir": s.project_dir}
                          for s in sorted(sel.sessions, key=lambda s: s.session_id)],
             "project_dirs": sorted(sel.project_dirs), "memory_dirs": sorted(sel.memory_dirs), "extras": extras,
-            "foreign": {d: sorted(v) for d, v in sorted(sel.foreign.items())}}
+            "foreign": {d: sorted(v) for d, v in sorted(sel.foreign.items())}, "links": dict(sorted(sel.linked().items()))}
 
 
 SUMMARY_LISTS = ("sessions", "project_dirs", "memory_dirs", "extras")
@@ -1066,7 +1067,7 @@ SUMMARY_LISTS = ("sessions", "project_dirs", "memory_dirs", "extras")
 
 def check_summary(s: Any) -> dict[str, Any]:
     """A confirmed selection summary read from a file: the shape selection_summary writes (a 16-hex digest, the mode, the
-    credentials choice, the lists and the foreign map), checked BEFORE the fence so that nothing odd reaches the audit row
+    credentials choice, the lists, the foreign map and the links), checked BEFORE the fence so that nothing odd reaches the audit row
     of a finished move. -> the summary; ExportError otherwise."""
     if not isinstance(s, dict):
         raise ExportError("the confirmed selection is not a selection summary (a JSON object)")
@@ -1085,6 +1086,10 @@ def check_summary(s: Any) -> dict[str, Any]:
     f = s.get("foreign")
     if not isinstance(f, dict) or not all(isinstance(v, list) and all(isinstance(i, str) for i in v) for v in f.values()):
         raise ExportError("the confirmed selection's foreign must map project dirs to session ids")
+    links = s.get("links")
+    if not isinstance(links, dict) or not all(isinstance(v, str) for v in links.values()):
+        raise ExportError("the confirmed selection's links must map each link to its file (a list confirmed without them is "
+                          "confirmed again)")
     return s
 
 
@@ -1094,12 +1099,24 @@ def without_login(summary: dict[str, Any]) -> dict[str, Any]:
     return {**summary, "credentials": False, "extras": [m for m in summary["extras"] if m != LOGIN_MEMBER]}
 
 
+def _carried_target(target: str, summary: dict[str, Any]) -> bool:
+    """Shared mode: is this link's target a file the selection `summary` carries under its own name (a carried session's, or an
+    AFClaude memory dir's)?"""
+    parts = target.split("/")
+    if len(parts) < 3 or parts[0] != "projects" or parts[1] not in summary["project_dirs"]:
+        return False
+    if parts[2] == "memory" and len(parts) > 3:
+        return parts[1] in summary["memory_dirs"]
+    return session_of(target) in {s["session_id"] for s in summary["sessions"] if s["included"]}
+
+
 def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> list[str]:
     """The move's superset rule (docs/phase5e_plan.md §3.2): the current selection may differ from the one the owner
     confirmed only by AFClaude sessions of a confirmed kind, in a confirmed project dir, started since. -> the problems
     (empty: accepted). No new project dir, nothing the owner confirmed missing or changed in kind, no other file, no
     session that is not AFClaude's in those dirs that the owner did not see (it is never carried, but it is news), the
-    same credentials choice."""
+    same credentials choice. A confirmed link is still there and resolves to the same file; a new link only to a file that
+    is carried anyway (a link's content is what its target holds: any other target was never confirmed)."""
     try:
         problems: list[str] = []
         if (confirmed["mode"], confirmed["credentials"]) != (current["mode"], current["credentials"]):
@@ -1124,6 +1141,12 @@ def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> lis
             new_ids = sorted(set(ids) - set(confirmed["foreign"].get(d, [])))
             if new_ids:
                 problems.append(f"a session that is not AFClaude's appeared in {d}: {new_ids[0]}")
+        for link, target in sorted(confirmed["links"].items()):
+            if current["links"].get(link) != target:
+                problems.append(f"the confirmed link {link} is gone or resolves to another file")
+        for link, target in sorted(current["links"].items()):
+            if link not in confirmed["links"] and not _carried_target(target, current):
+                problems.append(f"the new link {link} brings {target}, which is not carried as itself")
         for key, what in (("project_dirs", "project dirs"), ("memory_dirs", "memory dirs"), ("extras", "settings, hook and root files")):
             added, gone = sorted(set(current[key]) - set(confirmed[key])), sorted(set(confirmed[key]) - set(current[key]))
             if added:

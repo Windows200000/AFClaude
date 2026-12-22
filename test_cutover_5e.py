@@ -231,7 +231,7 @@ class Base(unittest.TestCase):
     def summary(self, digest="0123456789abcdef", credentials=True):
         """A selection summary of the shape export.selection_summary writes (export.check_summary accepts it)."""
         return {"digest": digest, "mode": "shared", "credentials": credentials, "sessions": [], "project_dirs": [], "memory_dirs": [], "extras": [],
-                "foreign": {}}
+                "foreign": {}, "links": {}}
 
     def refused(self, needle, c=None):
         c = c or self.make()
