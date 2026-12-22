@@ -55,7 +55,7 @@ import store
 import workroot
 
 VERSION = 1
-STEPS = ("restore", "host_checks", "working_root", "config_mode", "claude_plan", "provision")
+STEPS = ("restore", "host_checks", "working_root", "config_mode", "claude_plan", "provision", "pause")
 STOP_BEFORE = ("services",)
 REQUIRED = ("version", "data_dir", "working_root", "claude_config_mode", "restore", "credentials")
 OPTIONAL = ("claude_plan", "time_zone")
@@ -276,9 +276,8 @@ def run(path: str, *, say: Callable[[str], None], environ: Optional[Mapping[str,
         if a.data_dir != mount:
             raise AnswersError(f"the answers name the data folder {a.data_dir} but this container's is {mount}: they must be the same "
                                "folder (it is chosen once, D-180)")
-        for what, p in (("bundle", a.bundle), ("password file", a.password_file)):
-            if not os.path.isfile(p):
-                raise AnswersError(f"the {what} {p} is not a file")
+        if not os.path.isfile(a.bundle):
+            raise AnswersError(f"the bundle {a.bundle} is not a file")
         actor = identity.cli_actor()
         db = os.path.join(a.data_dir, backup.DB_NAME)
         if os.path.lexists(db):
@@ -286,6 +285,8 @@ def run(path: str, *, say: Callable[[str], None], environ: Optional[Mapping[str,
             _same_restore(conn, a.bundle)
             say("The data folder holds the restore of this bundle: continuing there.")
         else:
+            if not os.path.isfile(a.password_file):          # only a restore that runs needs it: a re-run after the driver deleted it continues
+                raise AnswersError(f"the password file {a.password_file} is not a file")
             pw = backup.bundle_password(a.bundle, a.password_file)
             say(f"Restoring {os.path.basename(a.bundle)} into {a.data_dir} (the Claude part into {a.working_root}) ...")
             old = os.environ.get("AFCLAUDE_DATA")
@@ -310,7 +311,7 @@ def run(path: str, *, say: Callable[[str], None], environ: Optional[Mapping[str,
         funcs = dict(setup_steps.STEP_FUNCS)
         funcs["config_mode"] = _config_mode
         funcs["claude_plan"] = _plan_and_zone(a)
-        for name in STEPS[1:]:
+        for name in STEPS[1:-1]:
             current = name
             if name in recorded:
                 res.steps[name] = "done"
@@ -318,9 +319,10 @@ def run(path: str, *, say: Callable[[str], None], environ: Optional[Mapping[str,
             say(f"== {name}")
             _run_step(senv, name, funcs[name])
             res.steps[name] = "done"
-        current = "restore"
+        current = "pause"
         if not actions.get_setting(conn, "automation_paused"):
             senv.perform("automation.set", {"paused": True, "reason": "set up from an answers file: check the host, then resume (D-173)"})
+        res.steps["pause"] = "done"
         res.restore_record = restore_record(conn)
         res.paused = bool(actions.get_setting(conn, "automation_paused"))
     except (AnswersError, setup_steps.StepError, backup.BackupError, claudehome.ClaudeHomeError, export.ExportError,

@@ -1870,6 +1870,13 @@ class MainTest(Base):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.plan_save(None, "--claude-plan", "unset")
 
+    def test_a_failed_setup_alerts_with_the_json_error_not_the_start_of_the_progress(self):
+        progress = "Restoring x into /d ...\n== host_checks\n" + "  [ok] check\n" * 40 + "error: ProgressTail\n"
+        r = subprocess.CompletedProcess([], 1, stdout=json.dumps({"steps": [], "error": "StepError: the host checks did not pass"}), stderr=progress)
+        self.assertEqual(Cutover.setup_failure(r), "StepError: the host checks did not pass")
+        r = subprocess.CompletedProcess([], 1, stdout="", stderr=progress)
+        self.assertIn("ProgressTail", Cutover.setup_failure(r))
+
     def test_the_preflight_refuses_answers_without_a_plan_and_the_setup_answers_carry_it(self):
         self.write_answers(claude_plan=None)
         c = self.make()

@@ -298,7 +298,7 @@ class Resuming(Answering):
         self.check_result = outcomes(bridge="fail")
         res = self.go()
         self.assertEqual(self.statuses(res), {"restore": "done", "host_checks": "failed", "working_root": "pending", "config_mode": "pending",
-                                              "claude_plan": "pending", "provision": "pending"})
+                                              "claude_plan": "pending", "provision": "pending", "pause": "pending"})
         self.assertIn("host checks did not pass", res.error or "")
         self.assertIsNotNone(res.restore_record)                       # the restore is done and its record is there
         self.assertIs(res.paused, True)
@@ -342,6 +342,28 @@ class Resuming(Answering):
         conn.close()
         res = self.go()
         self.assertIn("not a restore", res.error or "")
+
+    def test_a_rerun_after_the_restore_needs_no_password_file(self) -> None:
+        self.check_result = outcomes(bridge="fail")
+        self.go()
+        os.remove(self.pwfile)                                          # the driver deletes it only when every step is done, but a re-run must not need it
+        self.check_result = outcomes()
+        res = self.go()
+        self.assertTrue(res.ok, res.error)
+
+    def test_a_failed_final_pause_is_its_own_step(self) -> None:
+        self.sql(lambda c: actions.perform(c, "setting.set", {"key": "restore_starts_paused", "value": False}, actor="cli", via="cli"))
+        self.bundle = self.make(password=PASSWORD.encode())["path"]
+        real = actions.perform
+
+        def perform(conn: sqlite3.Connection, name: str, *a: Any, **kw: Any) -> Any:
+            if name == "automation.set":
+                raise ValueError("no pause today")
+            return real(conn, name, *a, **kw)
+        with mock.patch.object(actions, "perform", perform):
+            res = self.go()
+        self.assertEqual((res.steps["restore"], res.steps["provision"], res.steps["pause"]), ("done", "done", "failed"))
+        self.assertIn("no pause today", res.error or "")
 
     def test_a_finished_run_can_be_run_again_and_changes_nothing(self) -> None:
         self.go()

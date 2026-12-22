@@ -1243,8 +1243,8 @@ class Cutover:
             self.out(f"  wrote {dst} ({', '.join(fl)})")
 
     def setup_answers_text(self) -> str:
-        """The versioned answers file of X3b (docs/phase5e_plan.md §5): no prompt, the plan and the time zone as carried in the bundle (the keys are
-        left out), the password as the file's container path."""
+        """The versioned answers file of X3b (docs/phase5e_plan.md §5): no prompt, the plan as recorded by `plan --save` (D-229), the time zone as
+        carried in the bundle (the key is left out), the password as the file's container path."""
         ans = self.state.get("answers") or {}
         return json.dumps({"version": 1, "data_dir": CONTAINER_DATA, "working_root": self.new_root, "claude_config_mode": "separate",
                            "claude_plan": ans.get("claude_plan"),
@@ -1254,13 +1254,15 @@ class Cutover:
 
     def do_setup(self) -> None:
         """One step (X3b): B7's restore, X5's path-map claude-restore, X2's apply and the settle; every step it makes is recorded in the new database,
-        so a re-run (--continue-run) continues where it stopped. The install is left paused; the password file goes once the restore is done."""
+        so a re-run (--continue-run) continues where it stopped. The install is left paused; the password file goes once every step is done (D-397)."""
         if self.apply:
             cutover_5b.replace_file(self.run_path(SETUP_ANSWERS), self.setup_answers_text())
         argv, env = self.oneoff(True, self.setup_argv(), [self.run_mount("ro")])
-        r = self.step(argv, "the setup with the restore on the new install", timeout=RESTORE_LIMIT, env=env)
+        r = self.act(argv, timeout=RESTORE_LIMIT, env=env)
         if r is None:
             return
+        if r.returncode != 0:
+            raise CutoverError(f"the setup with the restore on the new install failed (rc {r.returncode}): `{self.render(argv)}`: {self.setup_failure(r)}")
         try:
             doc = json.loads(r.stdout)
             steps = list(doc["steps"])
@@ -1278,6 +1280,18 @@ class Cutover:
         if self.apply and self.state["restore_record"] is not None:
             cutover_5b.replace_file(self.run_path(RESTORE_RECORD), json.dumps(self.state["restore_record"], indent=2, sort_keys=True) + "\n")
         self.delete_password()
+
+    @staticmethod
+    def setup_failure(r: "subprocess.CompletedProcess[str]") -> str:
+        """Why setup failed: the `error` of its JSON answer (the step that failed and the reason), else the END of stderr (under --json the
+        start of it is progress output)."""
+        try:
+            doc = json.loads(r.stdout or "")
+            if isinstance(doc, dict) and doc.get("error"):
+                return str(doc["error"])[:600]
+        except ValueError:
+            pass
+        return ((r.stderr or r.stdout) or "").strip()[-400:]
 
     def delete_password(self) -> None:
         """D-397: the password file lives only until the move is done (the setup, with the restore, worked), or is dropped when nothing was
