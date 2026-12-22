@@ -2211,6 +2211,21 @@ def install_working_root(conn: sqlite3.Connection, ctx: Ctx, root: Any, origin: 
     return Result(after, root, before, after, changed=before != after)
 
 
+SETUP_SETTINGS = ("claude_plan", "window_tz", "claude_config_mode")      # what `afclaude setup --answers` may set (phase 5d X3b)
+
+
+@action("install.setup_setting", "install", owner_only=True)
+def install_setup_setting(conn: sqlite3.Connection, ctx: Ctx, key: Any, value: Any) -> Result:
+    """A setting the setup's answers file names (the Claude plan, the time zone, the config mode's own row; `afclaude setup --answers`, phase 5d X3b), written
+    under an `install.*` audit action because the cut-over driver counts every other action after a restore as work a rollback would
+    lose. The same checks and the same row as setting.set; only these keys. -> the setting."""
+    if key not in SETUP_SETTINGS:
+        raise ValueError(f"key must be one of {', '.join(SETUP_SETTINGS)}")
+    if value is None:
+        raise ValueError("value must not be null")
+    return _write_setting(conn, ctx, str(key), value, None)
+
+
 PATH_MAP_AFCLAUDE_KINDS = ("task-manager", "review", "request", "own")     # driven_sessions kinds that are AFClaude's own (export.AFCLAUDE_KINDS)
 PATH_MAP_LIST_MAX = 200
 RESTORE_RECORD_META = "restore_record"

@@ -591,7 +591,7 @@ class Autonomous(Base):
                   # decision.confirm is not here: decision_autonomous refuses an autonomous session without an owner
                   # message naming the id (phase 4b Q2, owner_words.py), D-104/D-285
                   "install.stamp", "install.restored", "install.legacy_root", "install.claude_config",   # phase 5c: backup.py; 5d X1, X2
-                  "install.setup_step", "install.working_root", "install.path_map",   # 5d X3, X5
+                  "install.setup_step", "install.working_root", "install.path_map", "install.setup_setting",   # 5d X3, X5, X3b
                   "install.validation",                                         # 5d X6
                   "install.moved", "install.unfenced",                          # phase 5c B6: move.py
                   "writers.set",                                                # K5 part 2b (D-344)
@@ -1262,6 +1262,7 @@ class EveryAction(Base):
                 "hooks_root_index": 1, "hooks": [{"name": "guard.sh", "source": "/srv/o/.claude/hooks/guard.sh",
                                                   "sha256": "d" * 64, "copied_at": "2026-12-21T10:00:00Z"}]}}),
             ("install.setup_step", {"step": "data_dir", "detail": {}}),      # 5d X3: the setup's first step
+            ("install.setup_setting", {"key": "claude_plan", "value": "team"}),   # 5d X3b: the answers file's plan
             ("install.moved", {"bundle": "afclaude-move-x.tar.gz", "sha256": "a" * 64, "undo_history": "leave"}),
             ("install.unfenced", {}),
             ("writers.set", {"value": "host"}),     # a marked database (set below): the rollback changes it

@@ -611,16 +611,18 @@ def _restored(db: str, facts: dict[str, Any], actor: str) -> dict[str, Any]:
         conn.close()
 
 
-def settle_runner(conn: sqlite3.Connection, why: str, actor: str, via: str = "cli") -> None:
+def settle_runner(conn: sqlite3.Connection, why: str, actor: str, via: str = "cli", state_actor: str | None = None) -> None:
     """The runner's state on a database that replaces the one its processes ran on (a rollback, the restore of a move
     bundle): the runs still marked running are ended `interrupted` with `why` (the runner would otherwise rerun them),
     its clean-exit mark is set (what replaced it stopped it) and its heartbeat is now: the window starts in between ran
-    on the install before, the first boot must not take them as missed (alert + pause, D-257)."""
+    on the install before, the first boot must not take them as missed (alert + pause, D-257). `state_actor`: who the writes of the
+    runner's own state are audited as (default `actor`): a restore passes a runner actor, so that the cut-over driver's "used"
+    check (tools/cutover_5e.py) reads them as the runner's upkeep and not as work done on the new install (5d X3b)."""
     for r in store.running_runs(conn):
         actions.run_end(conn, int(r["id"]), "interrupted", actor=str(r["actor"]), via="runner", error=why)
     now = store.now_iso()
-    actions.runner_state_put(conn, {"clean_exit": True, "exited_at": now}, actor=actor, via=via)
-    actions.runner_job_set(conn, actions.RUNNER_ROW, actor=actor, via=via, heartbeat_at=now)
+    actions.runner_state_put(conn, {"clean_exit": True, "exited_at": now}, actor=state_actor or actor, via=via)
+    actions.runner_job_set(conn, actions.RUNNER_ROW, actor=state_actor or actor, via=via, heartbeat_at=now)
 
 
 def _failed(db: str, token: str, swapping: bool, e: BaseException, actor: str) -> None:
