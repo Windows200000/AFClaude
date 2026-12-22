@@ -109,8 +109,10 @@ def test_key(reset: datetime) -> str:
 
 
 def fill_rate(rows: Sequence[Any], n: int = RECENT_RUNS) -> tuple[float, str]:
-    """-> (session-%/h, source): the median rate of the last n runs that have one, else DEFAULT_RATE."""
-    rated = [r for r in rows if isinstance(r, dict) and (_num(r.get("rate_pct_per_h")) or 0) > 0]
+    """-> (session-%/h, source): the median rate of the last n runs that have one, else DEFAULT_RATE. A sprint's runs
+    don't count (D-403, sprint plan §3.7: not a night run's pace)."""
+    rated = [r for r in rows if isinstance(r, dict) and r.get("kind") != "sprint"
+             and (_num(r.get("rate_pct_per_h")) or 0) > 0]
     rated.sort(key=lambda r: str(r.get("start") or ""))
     rates = [float(r["rate_pct_per_h"]) for r in rated[-n:]]
     if not rates:

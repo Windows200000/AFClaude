@@ -47,6 +47,11 @@ class Computation(unittest.TestCase):
         self.assertEqual(r, 100.0)
         self.assertIn("10 runs", src)
 
+    def test_rate_leaves_sprint_runs_out(self):
+        sprint = {"kind": "sprint", "rate_pct_per_h": 10.0, "start": "2027-01-01T00:00:00+00:00"}
+        self.assertEqual(fillup.fill_rate(rows(60, 70, 50) + [sprint])[0], 60.0)
+        self.assertEqual(fillup.fill_rate([sprint])[0], fillup.DEFAULT_RATE)
+
     def test_rate_fallback(self):
         self.assertEqual(fillup.fill_rate([])[0], fillup.DEFAULT_RATE)
         self.assertEqual(fillup.fill_rate([{"rate_pct_per_h": None}, "junk"])[0], fillup.DEFAULT_RATE)
