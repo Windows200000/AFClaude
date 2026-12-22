@@ -1029,14 +1029,60 @@ class RunStartedInChat(Env):
                 self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_chat_run")
                 self.assertNotIn("No run is going on", self.sent[-1][1])
 
-    def test_a_fired_run_with_a_timer_left_ends_as_before(self):
-        """D-224: a fired run says itself that it stops; its quiet end stays an end."""
-        self.paused_run()
+    def fired(self, **fields):
+        """The recorded run becomes one the keep-alive started, with these fields."""
         st = ka.load_state()
         (rec,) = st["handled"].values()
         del rec["kind"]
+        rec.update({"prompt": "continue", "reason": "window start"}, **fields)
         ka.save_state(st)
-        self.assertEqual(self.compact()[0].trigger, "run-end")
+        ka.budget_eval = lambda *a, **k: {"mode": "gate", "text": "budget for this run: about +3 weekly %"}
+
+    def test_a_fired_run_that_waits_for_its_timer_goes_on_too(self):
+        """D-417: no difference to a run started in chat; the text carries its budget (D-307)."""
+        self.paused_run()
+        self.fired()
+        d, rec = self.compact()
+        self.assertEqual((d.due, d.trigger), (True, "mid-run"), d.reason)
+        self.assertEqual(rec["status"], "compacted", rec.get("error"))
+        after = self.sent[-1][1]
+        self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_run")
+        self.assertIn("(window start); budget for this run: about +3 weekly %", after)
+        self.assertIn("if it was only waiting", after)
+        self.assertNotIn("No run is going on", after)
+        self.assertEqual(ka.run_active(NEW, datetime.now(UTC)), self.asked)
+
+    def test_a_fired_run_that_is_over_is_told_so(self):
+        for stopped in (True, False):                # --run-stopped with a timer left; nothing is open any more
+            with self.subTest(stopped=stopped):
+                self.tearDown()
+                self.setUp()
+                self.paused_run(stopped=not stopped)
+                self.fired()
+                if stopped:
+                    ka.mark_run_stopped(SID, self.ago(20))
+                self.assertEqual(self.compact()[0].trigger, "run-end")
+                self.assertIn("No run is going on now", self.sent[-1][1])
+
+    def test_a_fired_run_that_waits_past_its_window(self):
+        """The window's end has passed: the pace names the live one's, a fill-up isn't told to work until the reset
+        any more. Past its 5 h the budget it was granted is over too: the text of a run without one."""
+        now = datetime.now(UTC)
+        self.paused_run()
+        self.fired(prompt="fillup", run_end=self.ago(30).isoformat())
+        text = ka.mid_run_text(SID, 150_000, now)
+        self.assertEqual(text["reason"], "window start")
+        self.assertIn("budget", text)
+        self.assertIn(ka._hm(self.reset), text["pace"])
+        st = ka.load_state()
+        (rec,) = st["handled"].values()
+        rec["at"] = self.ago(330).isoformat()
+        ka.save_state(st)
+        d, _ = self.compact()
+        self.assertEqual((d.due, d.trigger), (True, "mid-run"), d.reason)
+        self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_chat_run")
+        self.assertIn(f"(went on by itself after the last run's end); it counts since {ka._hm(self.ago(30))}",
+                      self.sent[-1][1])
 
     def test_the_bookings_leave_it_out(self):
         """Step 1 of docs/chat_run_plan.md: no run row, no fire of the usage model or the split, no fill-up."""

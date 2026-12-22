@@ -2,6 +2,8 @@
 
 Plan for D-417: a run the owner starts in chat behaves exactly like one AFClaude fired. Step 1 (§5) is built; the rest is design. It replaces the narrower idea of an extra /clear trigger for "no run, but workers".
 
+**Status.** Step 1 merged into batch5. Step 2 on branch `chat-booking`: a fired run that waits on its own timer gets the mid-run clear (done); booking (open); prompts typed during a turn in the split and the sampler, the driver of a proposal notice (open).
+
 ## 0. The cause
 
 "A run" is a fire record: an entry in the keep-alive state's `handled` with a result in `RUN_RESULTS`. Only AFClaude's own starts write one. A run that begins with the owner's chat message has no record, so everything that asks `run_active()` or `latest_run_fire()` takes it for an idle chat. The same happens to a fired run that works on after its 5 h cap or after a session limit.
@@ -57,7 +59,7 @@ A dashboard message AFClaude types into the session (`[AFClaude inbox #N]`) is t
 | event | what happens |
 |---|---|
 | idle gap, then more work | the record is still there; `run_active` sees the new writes, as for a fired run |
-| the session waits for something of its own (a timer until the next window, a long test run) | it is paused, not over: quiet, so `run_active` says no after 15 min, but its hand-off + /clear is a mid-run one (`chat_run_waits`). Its timer goes on with it in the new session. Also past the 5 h of its record, for as long as something it launched in the last 5 h is open (a run with its own timers goes on over several windows) |
+| the session waits for something of its own (a timer until the next window, a long test run) | it is paused, not over: quiet, so `run_active` says no after 15 min, but its hand-off + /clear is a mid-run one (`run_waits`; the same for a run AFClaude started, past its 5 h with the text of a run without a budget). Its timer goes on with it in the new session. Also past the 5 h of its record, for as long as something it launched in the last 5 h is open (a run with its own timers goes on over several windows) |
 | clean stop | ends it; from then on only a new message of the owner can start a run, and only work launched after it counts. Late worker reports start none, whatever their turns launch. The same after our /clear at a run's end or in an idle chat |
 | session limit | ends it; the runner continues nothing (D-204). If the session goes on by its own timer (D-402), the next sign writes a new record |
 | 5 h cap | as after a limit: a new record for the new window at the next launch of a turn of its own; this also covers a fired run that works on. Until that launch the dashboard shows no run |
