@@ -184,6 +184,26 @@ class Lifecycle(Base):
         with self.assertRaises(store.InvalidTransition):
             store.finishing_task(self.conn, a["id"], "y")
 
+    def test_finishing_can_be_blocked_for_the_owner(self):
+        t = store.add_task(self.conn, "x")
+        store.start_task(self.conn, t["id"], SID)
+        store.finishing_task(self.conn, t["id"], "a night")
+        t = store.block_task(self.conn, t["id"], "Which way?")
+        self.assertEqual((t["status"], t["blocked_question"], t["waits_for"]), ("blocked", "Which way?", None))
+
+    def test_an_agent_taking_up_a_finishing_stage_keeps_its_assignment(self):
+        import actions
+        t = store.add_task(self.conn, "x", project="/p")["id"]
+        store.start_task(self.conn, t, SID)
+        store.finishing_task(self.conn, t, "a night")
+        r = actions.perform(self.conn, "task.update", {"task_id": t, "status": "in_progress", "session": SID2},
+                            actor=f"agent:{SID}:a1", via="mcp")
+        self.assertEqual((r["status"], r["assigned_session"]), ("in_progress", SID))
+        store.finishing_task(self.conn, t, "again")
+        r = actions.perform(self.conn, "task.update", {"task_id": t, "status": "in_progress", "session": SID2},
+                            actor="cli", via="cli")          # the task-manager / a human may hand it on
+        self.assertEqual(r["assigned_session"], SID2)
+
     def test_set_project_priority_covers_finishing(self):
         t = store.add_task(self.conn, "x", project="/p")
         store.start_task(self.conn, t["id"], SID)

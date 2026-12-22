@@ -554,12 +554,15 @@ def open_stages(conn: sqlite3.Connection) -> list[Stage]:
 
 
 def done_stages(conn: sqlite3.Connection) -> list[tuple[int, datetime, datetime]]:
-    """(id, first started, done) of every finished stage that has both times."""
-    rows = conn.execute("SELECT t.id, t.done_at, MIN(e.ts) FROM tasks t JOIN task_events e ON e.task_id = t.id "
+    """(id, first started, done) of every finished stage that has both times. A stage that went finishing
+    (D-394/D-395) ends at its last finishing event: the wait after it is no work (a resume in between counts)."""
+    rows = conn.execute("SELECT t.id, t.done_at, MIN(e.ts), "
+                        "(SELECT MAX(f.ts) FROM task_events f WHERE f.task_id = t.id AND f.event = 'finishing') "
+                        "FROM tasks t JOIN task_events e ON e.task_id = t.id "
                         "AND e.event = 'started' WHERE t.status = 'done' AND t.kind = 'task' GROUP BY t.id")
     out = []
-    for tid, d, s in rows:
-        a, b = _ts(s), _ts(d)
+    for tid, d, s, fin in rows:
+        a, b = _ts(s), _ts(fin) or _ts(d)
         if a is not None and b is not None:
             out.append((int(tid), a, b))
     return out

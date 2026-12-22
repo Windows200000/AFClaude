@@ -119,6 +119,22 @@ echo "started $T"
 """
 
 
+class FinishingTaskOf(unittest.TestCase):
+    """D-394: a finishing stage still belongs to its session for the D-204 guard (task_of)."""
+
+    def test_task_of_sees_a_finishing_stage(self):
+        with tempfile.TemporaryDirectory() as d:
+            conn = store.connect(os.path.join(d, "t.db"), create=True)
+            try:
+                t = store.add_task(conn, "x", project="/p")["id"]
+                store.start_task(conn, t, "sess-1")
+                store.finishing_task(conn, t, "a night")
+                self.assertEqual(dp.task_of(conn, "sess-1")["id"], t)
+                self.assertIsNone(dp.task_of(conn, "sess-2"))
+            finally:
+                conn.close()
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         testenv.unpause()            # a failure in an earlier test paused automation (D-234/D-235)

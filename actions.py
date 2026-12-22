@@ -1044,7 +1044,9 @@ def task_update(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, fields: Any = 
             elif status == "blocked":
                 store.block_task(conn, task_id, note)
             elif status == "in_progress":
-                store.start_task(conn, task_id, session)
+                # D-394: an agent taking up a finishing stage keeps its assignment (it is not handed to another session)
+                keep = cur["status"] == "finishing" and ctx.actor.startswith("agent:")
+                store.start_task(conn, task_id, cur["assigned_session"] if keep else session)
             elif status == "finishing":
                 store.finishing_task(conn, task_id, note)
             elif status == "pending":

@@ -3183,9 +3183,9 @@ def block_task(conn: sqlite3.Connection, task_id: int, question: object, blocked
     that blocked it (phase 5a A4): the question reaches the human inbox only once the agent's task-manager
     forwards it (forward_task); NULL = a human or the task-manager itself (straight to the inbox)."""
     q = _text(question, "question", required=True)
-    return _transition(conn, task_id, ("pending", "in_progress"), "blocked", "blocked", {"question": q},
+    return _transition(conn, task_id, ("pending", "in_progress", "finishing"), "blocked", "blocked", {"question": q},
                        blocked_question=q, blocked_at=NOW, answer=None, answered_at=None,
-                       blocked_by=blocked_by, forwarded_at=None)
+                       blocked_by=blocked_by, forwarded_at=None, waits_for=None)
 
 
 def forward_task(conn: sqlite3.Connection, task_id: int) -> Row:

@@ -320,6 +320,30 @@ def tearDownModule():
         conn.close()
 
 
+class FinishingDoneStages(unittest.TestCase):
+    """D-394: done_stages() (history default, --score) ends a stage at its last finishing event."""
+
+    def test_the_wait_after_finishing_is_not_work(self):
+        with tempfile.TemporaryDirectory() as d:
+            conn = store.connect(os.path.join(d, "t.db"), create=True)
+            try:
+                a = store.add_task(conn, "one", project="/p")["id"]
+                b = store.add_task(conn, "two", project="/p")["id"]
+                for t in (a, b):
+                    store.start_task(conn, t, "s")
+                store.finishing_task(conn, a, "three nights")
+                store.finish_task(conn, a, "ok")
+                store.finish_task(conn, b, "ok")
+                ev = {e["event"]: se._ts(e["ts"]) for e in store.task_events(conn, a)}
+                conn.execute("UPDATE tasks SET done_at = '2999-01-01T00:00:00.000Z' WHERE id = ?", (a,))   # a long wait
+                conn.commit()
+                got = {i: (s, e) for i, s, e in se.done_stages(conn)}
+                self.assertEqual(got[a], (ev["started"], ev["finishing"]))
+                self.assertEqual(got[b][1], se._ts(store.get_task(conn, b)["done_at"]))   # no finishing: as before
+            finally:
+                conn.close()
+
+
 class FinishingWindow(unittest.TestCase):
     """D-394: active_stage_windows() (own DB: GatherShare's setUp starts a stage in the shared one each test)."""
 
