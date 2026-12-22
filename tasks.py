@@ -59,6 +59,8 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py worker hold ID... | go ID...|--all | wait [ID] [--max S] | list
                                            hold background workers' reports across the hand-off + /clear
                                            (D-340, worker_hold.py): wait exits 0 = report now, 3 = still held, 4 = run from a worktree (use the main checkout)
+    tasks.py worker carry ID... [--session S]  after a /clear: copy finished workers into this session so SendMessage
+                                           can continue them (D-340, worker_carry.py); copies of the same project only
     tasks.py proposals [--project P] [--all | --status S] [--shadow] [--show ID]   agents' proposals for the
                                            task-manager (phase 5a A4, D-182): the open ones (proposed +
                                            postponed); --all: every one incl. the decided; --shadow: also the
@@ -187,6 +189,7 @@ import host as host_mod  # noqa: E402  (register-host is refused in the containe
 import proposals  # noqa: E402  (phase 5a A4: the run summary text)
 import delivery  # noqa: E402  (phase 5a A5: run summaries into the task-manager's context)
 import worker_hold  # noqa: E402  (D-340: hold workers across the hand-off + /clear)
+import worker_carry  # noqa: E402  (D-340: continue a finished worker after a /clear)
 
 BERLIN = ZoneInfo("Europe/Berlin")
 
@@ -1728,6 +1731,10 @@ def parser():
     q.add_argument("id", nargs="?", metavar="AGENT_ID", help="your agent id (default: $AFCLAUDE_AGENT_ID)")
     q.add_argument("--max", type=float, default=worker_hold.WAIT_MAX, help="seconds to poll (default %(default)s)")
     wks.add_parser("list", help="the held workers")
+    q = wks.add_parser("carry", help="the task-manager, after a /clear: copy finished workers into this session so "
+                                     "SendMessage can continue them")
+    q.add_argument("ids", nargs="+", metavar="AGENT_ID")
+    q.add_argument("--session", help="the current session's id (default: $CLAUDE_CODE_SESSION_ID)")
     p = sub.add_parser("automation", help="the automation pause (D-234/D-235): status | resume | pause")
     ats = p.add_subparsers(dest="automation_cmd")
     ats.add_parser("status", parents=[js], help="paused or not, why, since when; every paused project (the default)")
@@ -2025,6 +2032,8 @@ def main(argv=None):
 
 def _entry(argv=None):
     args = parser().parse_args(argv)
+    if args.cmd == "worker" and args.worker_cmd == "carry":    # transcripts only: no data folder, any checkout
+        return worker_carry.cli(args)
     if args.cmd == "worker":   # no connection: a waiting worker holds none
         main_checkout = linked_worktree_without_db(args, dir_only=True)
         if main_checkout is not None:       # the holds are in the main checkout's data folder, not here: say so, don't guess

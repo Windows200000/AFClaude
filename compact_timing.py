@@ -72,6 +72,7 @@ import models  # noqa: E402  (model ids and their versions)
 import owner_words  # noqa: E402  (the prefix list and the owner-prompt rule)
 import store  # noqa: E402
 import txsource  # noqa: E402  (AFCLAUDE_READERS=bridge: the transcripts through the host kit)
+import worker_carry  # noqa: E402  (D-340: a carried worker's copy is not counted again)
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -677,6 +678,8 @@ def all_requests(projects_dir: str, since: datetime) -> list[Request]:
         reqs: dict[str, Request] = {}
         try:
             for e in _iter_entries(path):
+                if worker_carry.carried_line(path, e):     # a carried worker's copy: counted where written
+                    continue
                 got = request_of(e)
                 if got and got[1].ts >= since:
                     key, r = got
