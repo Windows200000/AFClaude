@@ -6,11 +6,13 @@ terminal, after a resume or by a non-owner (D-383). No test touches docker, git,
 is a stub that records argv and answers from a table."""
 import testenv  # noqa: F401  (first: the hermetic DB and data dirs)
 import contextlib
+import fcntl
 import io
 import json
 import os
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1964,6 +1966,14 @@ class Rehearsal(unittest.TestCase):
         common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
         self.checkout = os.path.dirname(common)                       # the live checkout this worktree belongs to
         self.assertNotEqual(self.checkout, HERE, "run it from a worktree, never from the live checkout")
+        lock = open(os.path.join(self.scratch, "r1.lock"), "w")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)               # one run at a time: a leftover below is a killed run's, never a running one's
+        for name in os.listdir(self.scratch):
+            if name.startswith("r1-"):
+                self.wipe(os.path.join(self.scratch, name))
+        term = signal.signal(signal.SIGTERM, lambda *_a: sys.exit("terminated"))      # so the run folder goes then too
+        self.addCleanup(signal.signal, signal.SIGTERM, term)
 
     def git(self, *args):
         return subprocess.run(["git", "-C", HERE, *args], capture_output=True, text=True, check=True).stdout.strip()
