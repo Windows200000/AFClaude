@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tarfile
 import threading
 from dataclasses import dataclass
@@ -41,11 +42,22 @@ PROJECTS = "claude/config/projects/"
 KIT_COMMAND = "claude-restore"
 # What the kit's `claude-restore` writes under the config dir (D-400, D-338): state only, never anything Claude Code or its tools run.
 # Mirrors docker/host-kit/host_exec.py RESTORE_CONFIG_* (the kit enforces; this side sorts the rest into the record as not restored).
-CONFIG_STATE_DIRS = ("projects", "file-history", "todos", "tasks")
+CONFIG_STATE_DIRS = ("file-history", "todos", "tasks")          # + projects/, checked by projects_ok
 CONFIG_STATE_FILES = ("history.jsonl", ".credentials.json", ".claude.json")
-JSON_TOP_DENY = ("hooks", "apiKeyHelper", "permissions", "env", "statusLine", "enabledPlugins", "extraKnownMarketplaces",
-                 "awsAuthRefresh", "awsCredentialExport", "otelHeadersHelper", "mcpServers")      # mcpServers: apply sets afclaude's
-JSON_PROJECT_DENY = ("mcpServers", "allowedTools", "enabledMcpjsonServers", "disabledMcpjsonServers", "mcpContextUris", "hooks", "env")
+CREDENTIALS_FILE = ".credentials.json"
+# The carried .claude.json is an allowlist of known state keys (D-401); mirrors RESTORE_JSON_* of the kit. mcpServers is not carried:
+# `claude-config apply` sets afclaude's entry. The login keys only when the bundle's manifest says the credentials were included
+# (D-174); primaryApiKey and customApiKeyResponses never. Everything else is dropped here and listed in the record.
+JSON_KEYS = ("hasCompletedOnboarding", "lastOnboardingVersion", "theme", "numStartups", "firstStartTime", "firstStartVersion",
+             "installMethod", "autoUpdates", "migrationVersion", "tipsHistory", "tipsHistoryByCommand", "tipLifetimeShownCounts",
+             "promptQueueUseCount", "seenNotifications", "githubRepoPaths", "projects")
+JSON_LOGIN_KEYS = ("oauthAccount", "userID", "managedSettingsNoticeSeenOrg")
+JSON_NEVER = ("primaryApiKey", "customApiKeyResponses")
+JSON_PROJECT_KEYS = ("hasTrustDialogAccepted", "hasCompletedProjectOnboarding", "projectOnboardingSeenCount",
+                     "hasClaudeMdExternalIncludesApproved", "hasClaudeMdExternalIncludesWarningShown", "lastSessionId")
+PROJECT_DIR_RE = re.compile(r"^-[A-Za-z0-9-]+\Z")        # an encoded project dir; mirrors the kit's PROJECT_DIR / SAFE_NAME
+DATA_SUFFIXES = (".jsonl", ".json", ".txt", ".md", ".log", ".csv")        # the kit's DATA_SUFFIXES
+SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 RUNS_CODE = ("agents", "skills", "plugins")
 MAPPED_DIR = ".mapped"                 # in the staging directory: the files this module rewrote
 UNMAPPED_MAX = 200
@@ -67,7 +79,8 @@ class Member:
 class RestoreKit(Protocol):
     def check(self) -> None: ...
     def host_config(self) -> dict[str, Any]: ...
-    def restore(self, config_id: str, root_index: int, members: Sequence[Member]) -> dict[str, str]: ...
+    def host_id(self) -> str: ...
+    def restore(self, config_id: str, root_index: int, members: Sequence[Member], credentials: bool) -> dict[str, str]: ...
 
 
 def write_tar(out: IO[bytes], members: Sequence[Member]) -> None:
@@ -82,7 +95,7 @@ def write_tar(out: IO[bytes], members: Sequence[Member]) -> None:
 
 
 class BridgeRestoreKit(export.BridgeKit):
-    """The kit over the bridge: `claude-restore <id> <root index>` with the tar on stdin."""
+    """The kit over the bridge: `claude-restore <id> <root index> [credentials]` with the tar on stdin."""
 
     def check(self) -> None:
         try:
@@ -92,8 +105,8 @@ class BridgeRestoreKit(export.BridgeKit):
         if info is None or KIT_COMMAND not in info.get("commands", []):
             raise export.KitUnavailable(f"{export.KIT_MISSING}: the installed kit lacks {KIT_COMMAND}")
 
-    def restore(self, config_id: str, root_index: int, members: Sequence[Member]) -> dict[str, str]:
-        proc = self._call([KIT_COMMAND, config_id, str(root_index)])
+    def restore(self, config_id: str, root_index: int, members: Sequence[Member], credentials: bool) -> dict[str, str]:
+        proc = self._call([KIT_COMMAND, config_id, str(root_index), *(["credentials"] if credentials else [])])
         timer = threading.Timer(export.FETCH_TIMEOUT, proc.kill)
         timer.start()
         failed: list[BaseException] = []
@@ -197,12 +210,31 @@ def encoded_dirs(pm: pathmap.PathMap, candidates: Sequence[str], names: Sequence
     return out, [n for n in names if n not in out]
 
 
-def state_member(member: str) -> bool:
-    """Is the bundle member state the kit restores (a `claude/root/` member is the project-local files, checked by the kit)?"""
+def projects_ok(rest: Sequence[str]) -> bool:
+    """`rest` below `projects/`: `<encoded dir>/<name>.jsonl`, `<dir>/memory/<name>.md`, and below `<dir>/<session>/` the session data
+    files `subagents/**` (.jsonl/.json) and `tool-results/**` (DATA_SUFFIXES) (D-401); the kit's restore_projects_ok."""
+    if len(rest) < 2 or not PROJECT_DIR_RE.match(rest[0]) or not all(SAFE_NAME_RE.match(p) for p in rest[1:]):
+        return False
+    tail = rest[1:]
+    if len(tail) == 1:
+        return tail[0].endswith(".jsonl")
+    if tail[0] == "memory":
+        return len(tail) == 2 and tail[1].endswith(".md")
+    return len(tail) >= 3 and tail[1] in ("subagents", "tool-results") and tail[-1].endswith(DATA_SUFFIXES) \
+        and (tail[1] == "tool-results" or tail[-1].endswith((".jsonl", ".json")))
+
+
+def state_member(member: str, credentials: bool = True) -> bool:
+    """Is the bundle member state the kit restores? A `claude/root/` member is a project's BACKLOG.md or a *.md below its backlog/
+    (the kit checks the clone); `.credentials.json` only when the bundle carries the credentials (D-401)."""
     parts = member.split("/")
     if parts[1] == "root":
-        return True
+        return member.endswith(".md")
     rest = parts[2:]
+    if rest == [CREDENTIALS_FILE]:
+        return credentials
+    if rest[0] == "projects":
+        return projects_ok(rest[1:])
     return (len(rest) == 1 and rest[0] in CONFIG_STATE_FILES) or (len(rest) >= 2 and rest[0] in CONFIG_STATE_DIRS)
 
 
@@ -219,11 +251,12 @@ def not_restored(members: Sequence[str]) -> dict[str, Any]:
                       "anything else), D-400"}
 
 
-def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropped: list[str]) -> bytes:
-    """`.claude.json` with the `projects` keys and every path-like value mapped (the trust marks and the repo paths follow the
-    new places); a key that two old paths map to is an error. Keys that make Claude Code run or allow something (hooks, helpers,
-    MCP servers, allow rules: the kit refuses them) are dropped and listed in `dropped`; `claude-config apply` sets AFClaude's own
-    MCP entry. The file is rewritten as JSON (Claude Code rewrites it anyway)."""
+def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropped: list[str], credentials: bool = True) -> bytes:
+    """`.claude.json` reduced to the allowlist of state keys (JSON_KEYS; the login keys with `credentials`; per project the trust and
+    last-session keys) with the `projects` keys and every path-like value mapped (the trust marks and the repo paths follow the new
+    places); a key that two old paths map to is an error. Every other key (hooks, helpers, MCP servers, allow rules, caches,
+    primaryApiKey, customApiKeyResponses, a login the bundle does not carry) is dropped and listed in `dropped`; `claude-config apply`
+    sets AFClaude's own MCP entry. The file is rewritten as JSON (Claude Code rewrites it anyway)."""
     try:
         doc = json.loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as e:
@@ -231,8 +264,9 @@ def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropp
     if not isinstance(doc, dict):
         raise RestoreError("the carried .claude.json is not an object")
     out: dict[str, Any] = {}
+    seen_project_keys: set[str] = set()
     for k, v in doc.items():
-        if k in JSON_TOP_DENY:
+        if k in JSON_NEVER or not (k in JSON_KEYS or (credentials and k in JSON_LOGIN_KEYS)):
             dropped.append(k)
         elif k == "projects" and isinstance(v, dict):
             projs: dict[str, Any] = {}
@@ -244,13 +278,15 @@ def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropp
                 if new in projs:
                     raise RestoreError(f".claude.json projects: two paths map to {new}")
                 if isinstance(entry, dict):
-                    gone = [x for x in JSON_PROJECT_DENY if x in entry]
-                    dropped.extend(f"projects[{path}].{x}" for x in gone)
-                    entry = {x: y for x, y in entry.items() if x not in gone}
+                    seen_project_keys |= {x for x in entry if x not in JSON_PROJECT_KEYS}
+                    entry = {x: y for x, y in entry.items() if x in JSON_PROJECT_KEYS}
                 projs[new] = pm.walk(entry, f".claude.json projects[{path}]", unmapped)
             out[k] = projs
+        elif k == "projects":
+            dropped.append(k)
         else:
             out[k] = pm.walk(v, f".claude.json {k}", unmapped)
+    dropped.extend(f"projects[*].{x}" for x in sorted(seen_project_keys))
     return (json.dumps(out, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
@@ -305,6 +341,8 @@ class ClaudeRestore:
         self.install_line = ""
         self.old_root = ""
         self.same_host = True
+        self.credentials = False
+        self.written = False
         self._out: list[Member] = []
 
     def preflight(self, manifest: Mapping[str, Any]) -> None:
@@ -324,12 +362,21 @@ class ClaudeRestore:
         import setup_steps
         self.install_line = setup_steps.install_line(self.root, self.config_dir, conf)
         roots = [r for r in (conf.get("roots") or []) if isinstance(r, str)]
-        # the old install is on this host when the kit lists its workspace beside the new folder (D-400): only then must the new folder
-        # keep clear of it; on another server the same folder layout is fine (the kit still refuses a config dir that holds files)
-        self.same_host = any(pathmap._under(c["old_root"], r) or pathmap._under(r, c["old_root"]) for r in roots if r != self.root)
+        # the old install is on this host when the bundle's host identity (the export recorded the hash of /etc/machine-id) is this host's,
+        # or the bundle records none (D-401, fail-fast: unknown counts as the same host), or the kit lists the old workspace beside the
+        # new folder (D-400): only then must the new folder keep clear of it; on another server the same folder layout is fine (the kit
+        # still refuses a config dir that holds files)
+        try:
+            mine = self.kit.host_id()
+        except export.ExportError as e:
+            raise RestoreError(str(e)) from e
+        old_id = c.get("host_id")
+        self.same_host = old_id is None or old_id == mine or any(
+            pathmap._under(c["old_root"], r) or pathmap._under(r, c["old_root"]) for r in roots if r != self.root)
         why = pathmap.new_root_refusal(c["old_root"], self.root, self.same_host)
         if why:
-            raise RestoreError(why)
+            raise RestoreError(why + (" (the bundle records no host identity: it is treated as made on this host)" if old_id is None else
+                                      " (the bundle was made on this host)"))
         try:
             workroot.check_ancestors(self.root, conf)           # the setup's own working-root checks, before anything is written
         except ValueError as e:
@@ -343,13 +390,14 @@ class ClaudeRestore:
     def prepare(self, conn: Any, manifest: Mapping[str, Any], stage: str, *, actor: str, via: str) -> dict[str, Any]:
         c = manifest["claude"]
         self.old_root = c["old_root"]
+        self.credentials = bool(c["credentials"])
         shared = c["mode"] == workroot.MODE_SHARED
         projects = [(r["name"], r["path"]) for r in conn.execute("SELECT name, path FROM projects WHERE path IS NOT NULL")]
         members = sorted(f["member"] for f in c["files"])
         sums = {f["member"]: f for f in c["files"]}
         write_all, owned = claudehome.restorable(members, shared)
-        write = [m for m in write_all if state_member(m)]
-        left_out = [m for m in write_all if not state_member(m)]
+        write = [m for m in write_all if state_member(m, self.credentials)]
+        left_out = [m for m in write_all if not state_member(m, self.credentials)]
         pm = build_map(c, self.root, self.config_dir, projects)
         unmapped: list[str] = []
         dropped: list[str] = []
@@ -374,7 +422,7 @@ class ClaudeRestore:
             if m == CLAUDE_JSON:
                 path = os.path.join(stage, MAPPED_DIR, "claude.json")
                 with open(staged(m), "rb") as fh, open(path, "wb") as fo:
-                    fo.write(map_claude_json(fh.read(), pm, unmapped, dropped))
+                    fo.write(map_claude_json(fh.read(), pm, unmapped, dropped, self.credentials))
             elif m == HISTORY:
                 path = os.path.join(stage, MAPPED_DIR, "history.jsonl")
                 map_history(staged(m), path, pm, unmapped)
@@ -414,16 +462,27 @@ class ClaudeRestore:
         if not out:
             raise RestoreError("write() before prepare()")
         try:
-            done = self.kit.restore(self.config_id, self.root_index, out)
+            done = self.kit.restore(self.config_id, self.root_index, out, self.credentials)
         except RestoreError as e:
             if "clone must be there" in str(e):
                 raise RestoreError(f"{e}. Clone the project from its remote into that place first (the guide lists the remotes), "
                                    "then restore again") from e
+            if "half written" in str(e) or "by hand" in str(e):
+                raise RestoreError(f"{e}. {self.left_on_host()}") from e
             raise
+        self.written = True
         want = {m.name: m.sha256 for m in out}
         if done != want:
             raise RestoreError(f"the kit wrote {len(done)} files, expected {len(want)}, or checksums differ: "
-                               f"{sorted(set(done) ^ set(want))[:5]}: the config dir {self.config_dir} holds what the kit wrote")
+                               f"{sorted(set(done) ^ set(want))[:5]}. {self.left_on_host()}")
+
+    def left_on_host(self) -> str:
+        """What the kit wrote on the host (the config dir and the clones' backlog files), and what the owner removes before a retry:
+        nothing removes it automatically (the kit has no remove command, D-338)."""
+        files = [os.path.join(self.root, m.name[len("root/"):]) for m in self._out if m.name.startswith("root/")]
+        shown = ", ".join(files[:20]) + (f" and {len(files) - 20} more" if len(files) > 20 else "")
+        return (f"The Claude part is on the host: remove the config dir {self.config_dir} (everything in it)"
+                + (f" and these files in the project clones: {shown}" if files else "") + " before restoring again")
 
     def _new_name(self, member: str, pm: pathmap.PathMap, dir_map: Mapping[str, str]) -> str:
         """The kit's member name for a bundle member: the project dir renamed, a project's local file moved into its clone."""
