@@ -1,8 +1,8 @@
 diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
-index cac9217..310bf3e 100755
+index 6677701..53e483c 100755
 --- a/docker/host-kit/host_exec.py
 +++ b/docker/host-kit/host_exec.py
-@@ -79,6 +79,26 @@ Allowed (exact shapes):
+@@ -84,6 +84,26 @@ Allowed (exact shapes):
    claude-config auth-status <config-id>
                             `claude auth status` with CLAUDE_CONFIG_DIR of that config dir (the login of AFClaude's own dir;
                             the same id and path gates as apply; exit 124 after CHECK_TIMEOUT)
@@ -29,7 +29,7 @@ index cac9217..310bf3e 100755
    claude auth status       the login state (the host check); claude doctor: the settings check
    tmux-check               creates and kills the tmux session afc-check (the host check)
    df                       JSON of the free space under the Claude dir and the repo
-@@ -113,10 +133,10 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
+@@ -118,10 +138,10 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
  # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
  # host.json format. host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
  # the container's host check calls `kit-version` against it.
@@ -42,7 +42,7 @@ index cac9217..310bf3e 100755
              "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
              "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-rename", "transcript-read",
              "transcripts", "usage-cache")
-@@ -183,6 +203,242 @@ UINT = re.compile(r"[0-9]{1,16}\Z")                         # a number argument
+@@ -188,6 +208,242 @@ UINT = re.compile(r"[0-9]{1,16}\Z")                         # a number argument
  CHECK_SESSION = "afc-check"                                 # tmux-check's session; names.py never generates it (reserved there)
  CHECK_TIMEOUT = 60                                          # seconds the check commands may run (exit 124)
  MAX_ROOTS = 8
@@ -285,7 +285,7 @@ index cac9217..310bf3e 100755
  
  
  def whitelist_hash() -> str:
-@@ -225,6 +481,7 @@ class Config(NamedTuple):
+@@ -230,6 +486,7 @@ class Config(NamedTuple):
      claude: str          # the Claude binary
      data: str            # the data directory the container mounts read-write: nothing above is allowed inside it
      config_dirs: Tuple[Tuple[str, str], ...] = ()   # optional: (id, Claude config dir) beyond `default` (~/.claude)
@@ -293,7 +293,7 @@ index cac9217..310bf3e 100755
  
  
  class ConfigError(Exception):
-@@ -241,14 +498,20 @@ def _abs_path(v: Any, what: str) -> str:
+@@ -246,14 +503,20 @@ def _abs_path(v: Any, what: str) -> str:
  
  def parse_config(text: str) -> Config:
      """host.json's text -> Config, or ConfigError. These keys: format (CONFIG_FORMAT), roots (1..MAX_ROOTS
@@ -317,7 +317,7 @@ index cac9217..310bf3e 100755
      if d["format"] != CONFIG_FORMAT or isinstance(d["format"], bool):
          raise ConfigError(f"format {d['format']!r}, this kit reads {CONFIG_FORMAT}")
      roots = d["roots"]
-@@ -261,7 +524,7 @@ def parse_config(text: str) -> Config:
+@@ -266,7 +529,7 @@ def parse_config(text: str) -> Config:
                            "'default') to absolute paths")
      return Config([_abs_path(r, "a root") for r in roots], _abs_path(d["repo"], "repo"),
                    _abs_path(d["claude"], "claude"), _abs_path(d["data"], "data"),
@@ -326,7 +326,7 @@ index cac9217..310bf3e 100755
  
  
  def inside(real: str, base: str) -> bool:
-@@ -305,6 +568,8 @@ def config_text(cfg: Config) -> str:
+@@ -310,6 +573,8 @@ def config_text(cfg: Config) -> str:
                           "data": cfg.data}
      if cfg.config_dirs:
          d["config_dirs"] = dict(cfg.config_dirs)
@@ -335,7 +335,7 @@ index cac9217..310bf3e 100755
      return json.dumps(d, indent=2) + "\n"
  
  
-@@ -890,7 +1155,6 @@ CONFIG_STDIN_MAX = 4 * 1024 * 1024                          # bytes of one apply
+@@ -895,7 +1160,6 @@ CONFIG_STDIN_MAX = 4 * 1024 * 1024                          # bytes of one apply
  CONFIG_FILE_MAX = 512 * 1024                                # bytes of one file in it
  CONFIG_FILES = ("settings.json", "CLAUDE.md")               # the whole-file writes of the config dir itself (besides hooks/)
  CONFIG_HOOKS = "hooks"
@@ -343,7 +343,7 @@ index cac9217..310bf3e 100755
  HOOK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.(sh|py)\Z")
  ROOT_FILE = "CLAUDE.md"                                     # the only file written into a root
  ROOT_MARKER = "<!-- afclaude:claude_home -->"               # first line of every CLAUDE.md the apply writes: a file without it is not ours
-@@ -1347,6 +1611,30 @@ def main() -> int:
+@@ -1446,6 +1710,30 @@ def main() -> int:
          emit(claude_config_apply(args, sys.stdin.buffer.read(CONFIG_STDIN_MAX + 1)[:CONFIG_STDIN_MAX + 1]))
          log(f"OK claude-config {' '.join(args)}")
          return 0
@@ -374,7 +374,7 @@ index cac9217..310bf3e 100755
      elif head == "df" and not args:
          emit(df_json())
          log("OK df")
-@@ -1368,7 +1656,8 @@ def main() -> int:
+@@ -1467,7 +1755,8 @@ def main() -> int:
          deny("not whitelisted")
      log(f"OK {shlex.join(cmd)[:300]}")
      run_cwd = root if head == "ka_resume.sh" else safe_cwd()     # (ka_resume.sh moves to its own --cwd)
@@ -384,7 +384,7 @@ index cac9217..310bf3e 100755
      try:
          # no stdin of the client's own (sshd's pipe) for a command that was given none: `claude doctor` waits
          # for a key on an open stdin without a TTY (review k2 L5); the timeout is the other half of that
-@@ -1405,10 +1694,13 @@ def install_args(argv: List[str]) -> int:
+@@ -1506,10 +1795,13 @@ def install_args(argv: List[str]) -> int:
        --check-config <host.json> [--data DIR]   (exit 0 when it passes load_config, else 1 with the reason;
                                                   with --data also when it names that data directory)
        --write-config <host.json> --root DIR... --repo DIR --claude FILE --data DIR [--claude-config-dir DIR]
@@ -398,7 +398,7 @@ index cac9217..310bf3e 100755
        --run <command>                           (tests: main() with <command> as the client's command)"""
      if FORCED:
          deny("install mode over ssh")
-@@ -1430,9 +1722,10 @@ def install_args(argv: List[str]) -> int:
+@@ -1531,9 +1823,10 @@ def install_args(argv: List[str]) -> int:
          opts: Dict[str, str] = {}
          rest = argv[2:]
          while rest:
@@ -411,7 +411,7 @@ index cac9217..310bf3e 100755
                  return 2
              if rest[0] == "--root":
                  roots.append(rest[1])
-@@ -1444,8 +1737,11 @@ def install_args(argv: List[str]) -> int:
+@@ -1545,8 +1838,11 @@ def install_args(argv: List[str]) -> int:
                  raise ConfigError(f"{argv[1]} exists")
              if not {"--repo", "--claude", "--data"} <= set(opts):
                  raise ConfigError("--repo, --claude and --data are required")
@@ -424,7 +424,7 @@ index cac9217..310bf3e 100755
              if "--claude-config-dir" in opts:
                  new = new._replace(config_dirs=((AFCLAUDE_CONFIG_ID, own_config_dir(opts["--claude-config-dir"], new.roots)),))
              if not os.access(new.claude, os.X_OK):
-@@ -1470,10 +1766,22 @@ def install_args(argv: List[str]) -> int:
+@@ -1571,10 +1867,22 @@ def install_args(argv: List[str]) -> int:
              print(f"host_exec.py: {e}", file=sys.stderr)
              return 1
          return 0
@@ -540,16 +540,16 @@ index a620e5b..6df6a9a 100644
  SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
  _snapshot = {"at": 0.0, "data": None}
 diff --git a/test_host_kit.py b/test_host_kit.py
-index f5247c8..c6d1cef 100644
+index 92b4827..4626a9c 100644
 --- a/test_host_kit.py
 +++ b/test_host_kit.py
 @@ -40,7 +40,10 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-                 "9": {"whitelist": "0833b959cb50fd56", "host_exec.py": "e093a2c6f4215f7d9c4847177b2ece25e6f7909d0ba63d2717ce60a4eee20110",  # public-check: allow (sha256 pin)
+                 "9": {"whitelist": "0833b959cb50fd56", "host_exec.py": "a5af164b1645b1ff0bc288544693cc77afb9a4c09f5f33962ac4a6e8de012d18",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
 -                      "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 +                      "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-+                "10": {"whitelist": "f016cd284829d2a4", "host_exec.py": "842d6075933f30d6aab7ac11c0517c89dcbdd01d05e175c790612d52ff5bf43a",  # public-check: allow (sha256 pin)
++                "10": {"whitelist": "f016cd284829d2a4", "host_exec.py": "07d0644ad380705376cc0cfecfcb6dde46df96662fd71344c854451570414630",  # public-check: allow (sha256 pin)
 +                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
 +                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
  SID = "abcdef01-0000-4000-8000-000000000001"
@@ -608,7 +608,7 @@ index f5247c8..c6d1cef 100644
      def test_claude_config_dir_is_written_by_the_install_new_or_into_a_kept_host_json(self):
          """phase 5d X2: the owner writes host.json only through the install (D-338): --claude-config-dir sets config_dirs
          `afclaude` on a new file and on an existing one, whose other keys and other config dirs stay."""
-@@ -783,7 +832,7 @@ class InstallScript(unittest.TestCase):
+@@ -784,7 +833,7 @@ class InstallScript(unittest.TestCase):
          # a newer kit is installed first; the next install's final check fails -> link and file as before
          self.assertEqual(self.run_install().returncode, 0)
          before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
@@ -617,7 +617,7 @@ index f5247c8..c6d1cef 100644
          # the stub ssh-keygen cannot read the key from authorized_keys: the line check fails
          stub = os.path.join(self.tmp, "bin")
          os.mkdir(stub)
-@@ -801,7 +850,7 @@ class InstallScript(unittest.TestCase):
+@@ -802,7 +851,7 @@ class InstallScript(unittest.TestCase):
          the link are back, nothing is left over."""
          self.assertEqual(self.run_install().returncode, 0)
          before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
@@ -626,7 +626,7 @@ index f5247c8..c6d1cef 100644
          stub = os.path.join(self.tmp, "bin")
          os.mkdir(stub)
          real, once = shutil.which("mv"), os.path.join(self.tmp, "mv-failed")
-@@ -864,7 +913,7 @@ class InstallScript(unittest.TestCase):
+@@ -865,7 +914,7 @@ class InstallScript(unittest.TestCase):
          """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 9 beside it:
          host.json and the key line stay, version 6 stays as it was, `current` moves, the wrapper is installed and linked."""
          kits = os.path.join(self.share, "host-kit")
@@ -635,7 +635,7 @@ index f5247c8..c6d1cef 100644
          self.assertEqual(self.run_install().returncode, 0)
          six = os.path.join(kits, "6")
          os.unlink(os.path.join(six, "afclaude"))                           # kit 6 had no wrapper
-@@ -876,8 +925,8 @@ class InstallScript(unittest.TestCase):
+@@ -877,8 +926,8 @@ class InstallScript(unittest.TestCase):
          shutil.copy(os.path.join(HERE, "docker", "host-kit", "host_exec.py"), os.path.join(self.src, "docker", "host-kit"))
          r = self.run_install(args=["--data", self.data])                   # the install of the checkout with kit 8
          self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -646,7 +646,7 @@ index f5247c8..c6d1cef 100644
          self.assertEqual({n: open(os.path.join(six, n), "rb").read() for n in os.listdir(six)}, before6)
          with open(os.path.join(self.share, "host.json"), "rb") as fh:
              self.assertEqual(fh.read(), conf)
-@@ -886,7 +935,7 @@ class InstallScript(unittest.TestCase):
+@@ -887,7 +936,7 @@ class InstallScript(unittest.TestCase):
          cur = os.path.join(kits, "current", "host_exec.py")
          env = {"SSH_ORIGINAL_COMMAND": "kit-version", "PATH": os.environ["PATH"], "HOME": self.home}
          info = json.loads(subprocess.run([cur], env=env, capture_output=True, text=True, timeout=60).stdout)
@@ -655,7 +655,7 @@ index f5247c8..c6d1cef 100644
  
      def test_a_failure_after_the_wrapper_link_is_made_puts_the_old_link_back(self):
          """K5: the final check fails after the bin link was switched: it points where it did before (or is gone)."""
-@@ -1188,7 +1237,7 @@ class LegacyBridge(unittest.TestCase):
+@@ -1189,7 +1238,7 @@ class LegacyBridge(unittest.TestCase):
          he = load_he(os.devnull)
          self.assertEqual(set(he.COMMANDS) - host.LEGACY_HEADS,
                           {"kit-version", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check",
