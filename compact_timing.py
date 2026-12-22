@@ -68,6 +68,7 @@ from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import models  # noqa: E402  (model ids and their versions)
 import owner_words  # noqa: E402  (the prefix list and the owner-prompt rule)
 import store  # noqa: E402
 import txsource  # noqa: E402  (AFCLAUDE_READERS=bridge: the transcripts through the host kit)
@@ -93,7 +94,8 @@ KEEPALIVE_PREFIXES = owner_words.KEEPALIVE_PREFIXES   # owner_words.py holds the
 # USD per 1M tokens: (input, 5-min cache write, 1-hour cache write, cache read, output). The
 # prices the evaluation's calibration used (14.10.2026); a fit converts every model's tokens to
 # API dollars with them, and the weights of a non-reference model are the reference weights
-# scaled by these ratios. A model missing here fails the fit (add it; no guessed price).
+# scaled by these ratios. A newer version missing here takes the price of the version before it in its class
+# (D-408; price_base, shown as "preset from"), until its own row is added; any other model fails the fit.
 PRICES: dict[str, tuple[float, float, float, float, float]] = {
     "claude-opus-5-5": (4.0, 5.0, 8.0, 0.2, 20.0),
     "claude-opus-5": (5.0, 6.25, 10.0, 0.5, 25.0),
@@ -193,11 +195,28 @@ def store_model(doc: Mapping[str, Any], actor: str | None = None, via: str = "cl
         conn.close()
 
 
+def price_base(model: str) -> Optional[str]:
+    """The model whose PRICES row prices `model`: itself, else (a preset, D-408/D-410) the highest version below
+    it in its class; None = no price."""
+    if model in PRICES:
+        return model
+    got = models.parse(model)
+    if got is None:
+        return None
+    lower = [(p[1], m) for m in PRICES if (p := models.parse(m)) and p[0] == got[0] and p[1] < got[1]]
+    return max(lower)[1] if lower else None
+
+
+def preset_prices(ids: Iterable[str]) -> dict[str, str]:
+    """{model: the model its price is taken from} of the ids priced by a preset (price_base)."""
+    return {m: b for m in sorted(set(ids)) if (b := price_base(m)) is not None and b != m}
+
+
 def _price(model: str) -> tuple[float, float, float, float, float]:
-    p = PRICES.get(model)
-    if p is None:
+    base = price_base(model)
+    if base is None:
         raise FitError(f"no price for model {model!r} in compact_timing.PRICES (add it)")
-    return p
+    return PRICES[base]
 
 
 def per_token(m: Mapping[str, Any], model: Optional[str] = None) -> dict[str, float]:

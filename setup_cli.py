@@ -22,10 +22,14 @@ or relative path is refused. A folder that is already chosen is never changed he
 restore with its own steps, design §11.3/§11.4).
 
   setup_cli.py [--env-file FILE]      interactive; FILE defaults to docker/.env of this checkout
+  setup_cli.py --answers FILE --stop-before services [--json]
+                                      in the container: the restore and the steps up to the services from an answers file, no
+                                      prompt (setup_answers.py, phase 5d X3b; the cut-over driver's call)
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Callable, Mapping
@@ -47,6 +51,10 @@ class SetupError(Exception):
 def _restore(bundle: str, into: str) -> dict[str, Any]:
     import backup          # heavy (store, actions, rollback): only the restore branch loads it
     return backup.restore(bundle, into)
+
+
+def setup_answers_stop() -> tuple[str, ...]:
+    return ("services",)             # setup_answers.STOP_BEFORE, without importing the heavy module for --help
 
 
 def check_folder(path: str) -> str:
@@ -204,11 +212,41 @@ def run(ask: Callable[[str], str] = input, out: Callable[[str], None] = print, *
     return 0
 
 
+def run_answers(path: str, as_json: bool, environ: Mapping[str, str] | None = None, **kw: Any) -> int:
+    """The setup of an answers file (setup_answers.py): progress on stderr under --json (stdout is the one JSON document), else on
+    stdout. -> 0 when every step is done and the install is paused, else 1 with the reason on stderr (the JSON says it too)."""
+    import setup_answers
+
+    def say(line: str) -> None:
+        print(line, file=sys.stderr if as_json else sys.stdout, flush=True)
+    res = setup_answers.run(path, say=say, environ=environ, **kw)
+    if as_json:
+        print(json.dumps(res.doc(), sort_keys=True))
+    else:
+        print("steps: " + ", ".join(f"{n} {s}" for n, s in res.steps.items()) + ("" if res.error else "; the install is paused"))
+    if res.error:
+        print(f"error: {res.error}", file=sys.stderr)
+    return 0 if res.ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="afclaude setup: the data folder (phase 5c B7, on the host) and the rest "
                                  "(phase 5d X3, in the container).")
     ap.add_argument("--env-file", default=None, help="the environment file to save AFCLAUDE_DATA in (default: docker/.env)")
+    ap.add_argument("--answers", default=None, metavar="FILE",
+                    help="in the container: restore and set up from this versioned JSON file, never asking (phase 5d X3b: the restore "
+                         "with the path map, host checks, working folder, config mode, plan, provisioning; the install stays paused)")
+    ap.add_argument("--stop-before", default=None, choices=setup_answers_stop(),
+                    help="with --answers: end before this part (services: nothing here starts one; the sign-in, the permissions and "
+                         "the machine are the owner's, in the interactive setup that resumes after them)")
+    ap.add_argument("--json", action="store_true", help="with --answers: one JSON document on stdout, progress on stderr")
     a = ap.parse_args(argv)
+    if a.answers is None and (a.stop_before or a.json):
+        ap.error("--stop-before and --json belong to --answers")
+    if a.answers is not None:
+        if a.env_file or a.stop_before != "services":
+            ap.error("--answers needs --stop-before services (the only end it has) and takes no --env-file")
+        return run_answers(a.answers, a.json)
     try:
         return run(env_file=a.env_file)
     except SetupError as e:

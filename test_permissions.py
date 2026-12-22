@@ -52,6 +52,7 @@ def exp(string):
 OWNER_GLOBAL = exp("A A R R R R R R R R R R R".replace(" ", ""))
 DEPLOY = exp("A A R R R R R R R R A R A".replace(" ", ""))
 INTERNAL = exp("A R R R R R R R R R R R A".replace(" ", ""))
+OWNER_RUNNER = exp("A A R R R R R R R R R R A".replace(" ", ""))
 PROJECT_WRITE = exp("A A A A R R A R A R R P R".replace(" ", ""))        # an agent proposes
 TASK_START = exp("A A A A R R A R A R R A R".replace(" ", ""))           # an agent starts a pending task directly
 NO_AGENT_NO_TM = exp("A A A A R R A R R R R R R".replace(" ", ""))       # editors and up only (answers, the box)
@@ -60,15 +61,16 @@ CLASSES = [
     (("project.add project.move project.delete project.manager_launch session.decide session.clear rule.add "
       "rule.remove setting.set setting.reset window.set prompt.set prompt.reset user.rename user.revoke "
       "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code decision.confirm install.unfenced "
-      "install.setup_step install.working_root install.path_map"
+      "install.setup_step install.working_root install.path_map install.setup_setting"
       ).split(), OWNER_GLOBAL),
     (("question.import setting.import install.stamp install.legacy_root install.claude_config install.restored install.moved prompt.defaults_sync prompt_var.migrate "
       "decision.import decision.seed decision.activate_own").split(), DEPLOY),
-    (["writers.set", "start_insert.set"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
+    (["install.validation"], OWNER_RUNNER),                            # 5d X6: the owner and a runner
+    (["writers.set", "start_insert.set", "models.forget"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
     (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
       "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear "
-      "notice.post_once start_insert.consume").split(), INTERNAL),
+      "notice.post_once start_insert.consume sprint.start sprint.update sprint.end").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
       "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
       "decision.add decision.edit decision.delete decision.expire decision.keywords decision.topics "
@@ -224,6 +226,22 @@ class Rules(Base):
         self.assertEqual([t["id"] for t in seen], [q])
         vis = permissions.visible_projects(self.conn, self.actor["viewer"])
         self.assertEqual(vis, frozenset({self.A}))
+
+    def test_who_may_dismiss_a_notice_may_reply_to_it(self):
+        """D-409: the reply is scoped by the notice's project, not by the parameters; install-wide: owners."""
+        own = self.notice
+        other = self.cli("notice.post", title="b", text="x", project=self.B)["id"]
+        wide = self.cli("notice.post", title="w", text="x")["id"]
+        for who in ORDER:
+            for nid in (own, other, wide):
+                self.assertEqual(permissions.check(self.conn, "inbox.post", {"notice": nid}, self.actor[who]).outcome,
+                                 permissions.check(self.conn, "notice.dismiss", {"notice_id": nid},
+                                                   self.actor[who]).outcome, f"{who} on notice {nid}")
+        for nid, want in ((own, "allowed"), (other, "refused"), (wide, "refused")):
+            got = permissions.check(self.conn, "inbox.post", {"notice": nid}, self.actor["editor"]).outcome
+            self.assertEqual(got, want, nid)
+        self.assertEqual(permissions.check(self.conn, "inbox.post", {"notice": wide}, self.actor["owner"]).outcome,
+                         "allowed")
 
     def test_only_managers_and_owners_force(self):
         for who, want in (("owner", "allowed"), ("manager", "allowed"), ("editor", "refused"),

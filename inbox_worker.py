@@ -380,7 +380,7 @@ def triage_text(conn: Any, m: dict[str, Any]) -> str:
         asked = (", which asked the owner something or waited for their decision"
                  if inbox.answers_needs_input(conn, m) else "")
         return f"(the owner's follow-up to the task-manager's reply on inbox #{m['parent_id']}{asked})\n{m['text']}"
-    about = inbox.question_about(conn, m)
+    about = inbox.question_about(conn, m, short=True)    # a reply to a notice: its title is enough here (D-409)
     if about is None:
         return str(m["text"])
     return "(" + about.replace("your question", "the task-manager's question", 1) + ")\n" + str(m["text"])

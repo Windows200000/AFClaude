@@ -41,17 +41,17 @@ class Base(unittest.TestCase):
         self.conn.commit()
 
 
-class Checks(unittest.TestCase):
+class Checks(Base):
     def test_choices(self):
-        self.assertEqual((ml.DEFAULT_MODEL, ml.DEFAULT_EFFORT), (ka.LAUNCH["model"], ka.LAUNCH["effort"]))
-        self.assertIn(ml.DEFAULT_MODEL, ml.MODELS)
+        self.assertEqual((None, ml.DEFAULT_EFFORT), (ka.LAUNCH["model"], ka.LAUNCH["effort"]))
+        self.assertEqual(ml.default_model(self.conn), "claude-opus-5-6")
+        self.assertEqual(ml.FAMILIES, ("opus", "sonnet"))
         self.assertIn(ml.DEFAULT_EFFORT, ml.EFFORTS)
-        self.assertFalse([m for m in ml.MODELS if "haiku" in m])
-        self.assertEqual(ml.check_model(" claude-sonnet-5-5 "), "claude-sonnet-5-5")
+        self.assertEqual(ml.check_model(self.conn, " claude-sonnet-5-5 "), "claude-sonnet-5-5")
         self.assertEqual(ml.check_effort("MAX"), "max")
-        for bad in ("opus", "", None, "claude-haiku-5-5", 3):
-            with self.assertRaisesRegex(ValueError, "model must be one of", msg=repr(bad)):
-                ml.check_model(bad)
+        for bad in ("opus", "", None, "claude-haiku-5-5", 3, "claude-opus-5-7", "claude-opus-6", "claude-opus-4-8"):
+            with self.assertRaisesRegex(ValueError, "model must be a full model id", msg=repr(bad)):
+                ml.check_model(self.conn, bad)
         for bad in ("", "ultra", None, 1):
             with self.assertRaisesRegex(ValueError, "effort must be one of", msg=repr(bad)):
                 ml.check_effort(bad)
@@ -76,9 +76,9 @@ class ForSession(Base):
         self.project("P", effort="max")
         self.assertEqual(ml.for_session(self.conn, SID), {"effort": "max"})
         self.do("project.manager_launch", project="P", model="claude-sonnet-5-5")
-        self.assertEqual(ml.for_session(self.conn, SID), {"model": "claude-sonnet-5-5", "effort": "max"})
+        self.assertEqual(ml.for_session(self.conn, SID), {"model": "claude-sonnet-5-6", "effort": "max"})
         self.project("Q", model="claude-sonnet-5-5", effort="max")     # same session, same launch: fine
-        self.assertEqual(ml.for_session(self.conn, SID), {"model": "claude-sonnet-5-5", "effort": "max"})
+        self.assertEqual(ml.for_session(self.conn, SID), {"model": "claude-sonnet-5-6", "effort": "max"})
 
     def test_invalid_stored_value_raises(self):
         self.project("P")
@@ -118,7 +118,7 @@ class Fire(Base):
         """The stored tmux name goes along; no --name (ka_resume.sh: the Remote Control name is the
         tmux name, 3b S2)."""
         ka.fire(SID, "/tmp", "go", "resume", driver="auto", prompt="test")
-        self.assertEqual(self.flags(), {"model": "claude-opus-5-5", "effort": "high", "tmux": "afc-p-task-manager"})
+        self.assertEqual(self.flags(), {"model": "claude-opus-5-6", "effort": "high", "tmux": "afc-p-task-manager"})
 
     def test_no_stored_name_aborts_before_any_host_call(self):
         """3b S2 (D-235): a session without its driven_sessions row is an error, never a ka- guess."""
@@ -130,13 +130,13 @@ class Fire(Base):
     def test_project_launch_wins(self):
         self.project("P", model="claude-sonnet-5-5", effort="xhigh")
         ka.fire(SID, "/tmp", "go", "resume", name="mgr", model="claude-opus-5", driver="auto", prompt="test")   # e.g. the dispatcher's
-        self.assertEqual(self.flags(), {"model": "claude-sonnet-5-5", "effort": "xhigh", "name": "mgr",
+        self.assertEqual(self.flags(), {"model": "claude-sonnet-5-6", "effort": "xhigh", "name": "mgr",
                                         "tmux": "afc-p-task-manager"})
         ka.fire(OTHER, "/tmp", "go", "resume", model="claude-opus-5", driver="auto", prompt="test")             # not a task-manager
         self.assertEqual(self.flags()["model"], "claude-opus-5")
         self.do("project.manager_launch", project="P", model="default")           # back to LAUNCH's model
         ka.fire(SID, "/tmp", "go", "send-keys", driver="auto", prompt="test")
-        self.assertEqual((self.flags()["model"], self.flags()["effort"]), ("claude-opus-5-5", "xhigh"))
+        self.assertEqual((self.flags()["model"], self.flags()["effort"]), ("claude-opus-5-6", "xhigh"))
 
     def test_invalid_launch_aborts_before_any_host_call(self):
         self.project("P")
@@ -151,10 +151,10 @@ class Export(Base):
         self.project("P", model="claude-sonnet-5-5")
         self.project("Q", manager=None)
         b = qv.manager_launch_block()
-        self.assertEqual(b["default"], {"model": "claude-opus-5-5", "effort": "high"})
+        self.assertEqual(b["default"], {"model": "claude-opus-5-6", "effort": "high"})
         self.assertEqual({p["name"]: (p["model"], p["effort"], p["source"]) for p in b["projects"]},
-                         {"P": ("claude-sonnet-5-5", "high", {"model": "project", "effort": "default"}),
-                          "Q": ("claude-opus-5-5", "high", {"model": "default", "effort": "default"})})
+                         {"P": ("claude-sonnet-5-6", "high", {"model": "project", "effort": "default"}),
+                          "Q": ("claude-opus-5-6", "high", {"model": "default", "effort": "default"})})
 
 
 if __name__ == "__main__":

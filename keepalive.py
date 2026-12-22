@@ -143,11 +143,12 @@ TAKE_OVER_WAIT = 30                       # seconds for a SIGTERMed holder to ex
 
 IGNORE_WINDOW = False  # --now: skip the window-start-hour gate (budget rule still applies)
 TAKE_OVER_IDLE = False  # opt-in: SIGTERM an idle interactive holder (e.g. an open terminal)
-# Core AFClaude sessions run on Opus 5.5 with high effort (user rule, 2026-09-26); subagents they
+# Core AFClaude sessions run on the newest Opus (model None: launch_for asks models.py, D-408) with high effort
+# (user rule, 2026-09-26, D-043); subagents they
 # spawn may use other models. A project can give its task-manager another model / effort (D-260,
 # manager_launch.py): launch_for() puts that on top of this for the session it manages.
 # name: the Remote Control display name; None = the session's tmux name (ka_resume.sh, 3b S2).
-LAUNCH = {"model": manager_launch.DEFAULT_MODEL, "effort": manager_launch.DEFAULT_EFFORT, "name": None}
+LAUNCH = {"model": None, "effort": manager_launch.DEFAULT_EFFORT, "name": None}
 
 SCRUBBED_ENV = {
     "HOME": os.path.expanduser("~"),
@@ -589,12 +590,12 @@ def call_usage(kind, at, out):
 POKES_KEPT = 20
 
 
-def record_poke(at, out):
-    """A token-refresh request's call record (call_usage) in the usage state's "pokes" (the last POKES_KEPT),
+def record_poke(at, out, kind="token_refresh"):
+    """A token-refresh request's (or a models.py probe's) call record (call_usage) in the usage state's "pokes" (the last POKES_KEPT),
     read back by auto_calls_pending. The state is re-read first: the throttle write before the request and
     other callers' writes stay."""
     st = _load_usage_state()
-    st["pokes"] = ((st.get("pokes") or []) + [call_usage("token_refresh", at, out)])[-POKES_KEPT:]
+    st["pokes"] = ((st.get("pokes") or []) + [call_usage(kind, at, out)])[-POKES_KEPT:]
     _save_usage_state(st)
 
 
@@ -1352,9 +1353,29 @@ def launch_for(session_id, name=None, model=None):
     conn = store.connect()
     try:
         project = manager_launch.for_session(conn, session_id)
+        default = {} if LAUNCH.get("model") else {"model": manager_launch.default_model(conn)}
     finally:
         conn.close()
-    return {**LAUNCH, **({"name": name} if name else {}), **({"model": model} if model else {}), **project}
+    return {**LAUNCH, **default, **({"name": name} if name else {}), **({"model": model} if model else {}), **project}
+
+
+def adopted_hint(session_id):
+    """For the alert about a start without a reply (D-408): the model it runs on when AFClaude adopted that one by
+    itself, and the way back; "" for a built-in one. Never raises: the alert goes out without it."""
+    try:
+        import models
+        import store
+        model = launch_for(session_id)["model"]
+        conn = store.connect()
+        try:
+            family = models.adopted(conn, model)
+        finally:
+            conn.close()
+    except Exception as e:   # noqa: BLE001 - logged; the failure itself is what the alert is about
+        log(f"the model of {session_id[:8]} could not be read for the alert: {type(e).__name__}: {e}")
+        return ""
+    return (f"; it runs on {model}, which AFClaude adopted by itself: if the model is the cause, "
+            f"`python3 models.py forget {family}` goes back to the version before it") if family else ""
 
 
 TYPED_DRIVERS = ("auto", "owner")    # fire(driver=): who the text is from (usage split S2, §3.1)
@@ -2918,7 +2939,7 @@ def abort_start(sid, key, st, reason, plan, why, detail="", record=None, stall=N
     save_state(st)
     progress_note(f"start {key} of {sid[:8]} ABORTED ({reason}): {why}; automation paused until the owner "
                   "clears it (D-234/D-235)")
-    fail_stop(f"start of {sid[:8]} aborted: {why}", detail)
+    fail_stop(f"start of {sid[:8]} aborted: {why}", detail + (adopted_hint(sid) if record else ""))
 
 
 # ---------------------------------------------------------------- project selection at a start (3b S4)
@@ -3237,7 +3258,7 @@ def _first_start(pick, stall, reason, st, args, key, night):
     progress_note(f"created the task-manager {c['session'][:8]} of project {pick['name']}: {result['result']} ({reason})")
     if not c["reply"]:
         fail_stop(f"the new task-manager of {pick['name']} ({c['session'][:8]}) did not reply",
-                  f"no reply within {VERIFY_TIMEOUT} after its first message (tmux {c['tmux']})")
+                  f"no reply within {VERIFY_TIMEOUT} after its first message (tmux {c['tmux']})" + adopted_hint(c["session"]))
     return None
 
 
@@ -3344,7 +3365,7 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
         log(f"VERIFY FAILED: {result['result']}")
         errors.insert(0, (f"keep-alive continue of {sid[:8]} failed: {result['result']}",
                           f"plan={plan} rc={rc} (no reply within {VERIFY_TIMEOUT} after the continue if rc=0) "
-                          f"stdout={out.strip()[:300]} stderr={err.strip()[:500]}"))
+                          f"stdout={out.strip()[:300]} stderr={err.strip()[:500]}" + adopted_hint(sid)))
     st["handled"][key] = result
     save_state(st)
     progress_note(f"fired continue for {sid[:8]} via {plan}: {result.get('result')} ({reason})")
@@ -5727,7 +5748,7 @@ def main():
                          "checkout's root tell it to run (rules_command.md)")
     ap.add_argument("--take-over-idle", action="store_true",
                     help="if an idle interactive process (e.g. an open terminal) holds the session, SIGTERM it and resume in tmux")
-    ap.add_argument("--model", default=LAUNCH["model"], help="model to relaunch with (tmux resume)")
+    ap.add_argument("--model", default=LAUNCH["model"], help="model to relaunch with (tmux resume; default: the newest Opus)")
     ap.add_argument("--effort", default=LAUNCH["effort"], help="effort to relaunch with")
     ap.add_argument("--name", default=LAUNCH["name"], help="Remote Control display name (default: the tmux name)")
     ap.add_argument("--rename-tmux", nargs=2, metavar=("OLD", "NEW"),

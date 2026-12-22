@@ -25,7 +25,7 @@
 
 ### 5.2 One continuation path (D-147)
 - Every project has exactly one task-manager (D-189), and AFClaude's own task-manager is just the task-manager of the AFClaude project (`projects.manager_session` holds its session), continued like every other project's, only at starts: the session-window start and the last-stretch slot starts (D-205), plus compaction (§5.5) and the fill-up run of a run that ended early (§5.1, D-212); never a stall continue at a limit reset (D-204). There is no global task-manager. The keep-alive watcher's continuation path and its exclusion list (`keepalive_sessions`) go away. `keepalive.py` keeps only reusable pieces (transcript parsing, preflight, budget wiring).
-- Per-project session settings: model and effort (default for task-manager sessions: Opus 5.5, high, D-043), permission mode (auto; dontAsk for Haiku, D-047), guard bypass with the hook rules in context (D-044), no `--bg` (D-045), take-over-idle (D-046), archive at the end (D-050), trusted dirs (D-051).
+- Per-project session settings: model and effort (default for task-manager sessions: the newest Opus, high, D-043/D-408), permission mode (auto; dontAsk for Haiku, D-047), guard bypass with the hook rules in context (D-044), no `--bg` (D-045), take-over-idle (D-046), archive at the end (D-050), trusted dirs (D-051).
 
 - **As built (phase 3b S3-S6):** the task-managers are the registry (`projects.manager_session`, `store.task_managers`); the machine setting `manager_session` / `AFCLAUDE_MANAGER_SESSION` and the watcher's continuation are gone (S6). `keepalive.py` keeps the start passes (`--window-start`, `--run-stopped`, `--decide`) that the runner calls.
 

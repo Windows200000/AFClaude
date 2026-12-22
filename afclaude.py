@@ -12,8 +12,11 @@ which module does what.
     afclaude hook session-rules|decisions|identity ...           the session hooks (keepalive.py, decisions.py, identity_hook.py)
     afclaude host check [name ...] [--blocking] | status          the host checks (hostcheck.py; K6)
     afclaude export --out DIR [--no-credentials] [--shared-selection] | guide BUNDLE   the export bundle with the Claude data (export.py; 5d X4)
+    afclaude validate --part a|b|c --json [--restore-record PATH]  the post-restore validation of a restored install (validate_restore.py; 5d X6)
+    afclaude status                                              the stored validation result (validate_restore.py --status; 5d X6)
     afclaude workroot legacy-root [--root DIR]                    the working-root deploy step (workroot.py; 5d X1)
     afclaude setup [--env-file FILE]                              the data folder: choose it, new install or restore (setup_cli.py; 5c B7; on the host); in the container: the rest of the setup, resumed where it stopped (setup_steps.py; 5d X3)
+    afclaude setup --answers FILE --stop-before services [--json]  in the container: the restore and the setup up to the services from an answers file, no prompt (setup_answers.py; 5d X3b; the cut-over driver's call)
     afclaude setup --reapply [--force] [--hooks-root N]           write AFClaude's own Claude config dir again from the templates, between runs (claudehome.py; 5d X2)
     afclaude key                                                 not built yet (K4, 5d/6a): refused with a message
 
@@ -54,7 +57,9 @@ ROUTES: dict[str, Route] = {
     "host": Route("hostcheck.py", help="host check [name ...] [--blocking]: validate the host setup (hostcheck.py); status"),
     "export": Route("export.py", help="--out DIR [--no-credentials] [--shared-selection [--accept DIGEST]] | guide BUNDLE: the export bundle (5d X4)"),
     "restore": Route("backup.py", ("restore",), help="BUNDLE --into DATA_DIR [--working-root DIR]: restore a backup, export or move bundle; --working-root puts its Claude part into the new working folder with the path map (5d X5)"),
-    "setup": Route("setup_cli.py", help="on the host: choose the data folder (no default), new install or restore (5c B7); in the container: host checks, working folder, plan, sign-in ... (5d X3)"),
+    "setup": Route("setup_cli.py", help="on the host: choose the data folder (no default), new install or restore (5c B7); in the container: host checks, working folder, plan, sign-in ... (5d X3); --answers FILE --stop-before services [--json]: the restore and the steps up to the services from a file, never asking (5d X3b)"),
+    "validate": Route("validate_restore.py", help="--part a|b|c --json [--restore-record PATH]: post-restore validation of a restored install (5d X6)"),
+    "status": Route("validate_restore.py", ("--status",), help="the stored post-restore validation result and what keeps the pause (5d X6)"),
     "workroot": Route("workroot.py", help="legacy-root [--root DIR]: record this install's launch root as its working root (5d X1)"),
 }
 # `afclaude hook <name>`: the session hooks the repo's .claude/settings.json runs (K5 moves them here).

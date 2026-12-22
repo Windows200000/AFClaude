@@ -1501,7 +1501,8 @@ class UnixHTTP(http.client.HTTPConnection):
         self.sock.connect(self.path_)
 
 
-class Endpoint(DB):
+class Served(DB):
+    """The web service on a temp socket."""
     KEY = "k" * 40
 
     def setUp(self):
@@ -1534,6 +1535,9 @@ class Endpoint(DB):
         c.close()
         return out
 
+
+
+class Endpoint(Served):
     def test_socket_mode(self):
         self.assertEqual(os.stat(self.sock).st_mode & 0o777, 0o666)
         self.assertEqual(os.stat(os.path.dirname(self.sock)).st_mode & 0o777, 0o755)
@@ -1679,6 +1683,51 @@ class Endpoint(DB):
 
 
 # ---------------------------------------------------------------- the CLI and the quickview
+
+class NoticeReplyEndpoint(Served):
+    """D-409: the reply field of a notice card posts to the message box's endpoint with `notice`."""
+
+    def setUp(self):
+        testenv.fresh_db(self)                       # notices stay: none from or for another module
+        super().setUp()
+        self.addCleanup(testenv.managed_project("PN", SID))
+        self.nid = actions.perform(self.conn, "notice.post", {"title": "Backup failed", "text": "Disk full.",
+                                                              "project": "PN"}, actor="cli", via="cli")["id"]
+
+    def test_post_reply_read_back_and_dismiss(self):
+        status, m = self.call("POST", body={"text": "Which disk?", "notice": self.nid})
+        self.assertEqual((status, m["state"], m["waiting"]), (201, "sorting", True))
+        self.assertEqual((self.row(m["id"])["notice_id"], self.row(m["id"])["session_id"]), (self.nid, SID))
+        self.assertTrue(self.wake.is_set())
+        status, box = self.call("GET")
+        self.assertEqual((status, box["messages"], [r["text"] for r in box["notices"][0]["thread"]["rows"]]),
+                         (200, [], ["Which disk?"]))
+        for body, code in (({"text": "x", "notice": 999}, 404), ({"text": "x", "notice": self.nid, "parent": m["id"]}, 400),
+                           ({"text": "x", "notice": self.nid, "nope": 1}, 400)):
+            self.assertEqual(self.call("POST", body=body)[0], code, body)
+        self.assertEqual(self.call("POST", body={"text": "x", "notice": self.nid}, key=None)[0], 401)
+        self.assertEqual(self.call("POST", path=f"/afclaude/api/inbox/{m['id']}/dismiss", body={})[0], 409)
+        self.assertEqual(self.call("POST", path=f"/afclaude/api/inbox/notice/{self.nid}/dismiss", body={})[0], 200)
+        self.assertEqual(self.call("POST", body={"text": "x", "notice": self.nid})[0], 409)
+
+    def test_a_notice_id_past_the_databases_range_is_refused(self):
+        self.assertEqual(self.call("POST", body={"text": "x", "notice": 10 ** 30})[0], 400)
+
+    def test_dismiss_takes_what_the_card_showed(self):
+        path = f"/afclaude/api/inbox/notice/{self.nid}/dismiss"
+        m = self.call("POST", body={"text": "Which disk?", "notice": self.nid})[1]
+        for body in ({"seen": "1"}, {"nope": 1}):
+            self.assertEqual(self.call("POST", path=path, body=body)[0], 400, body)
+        actions.perform(self.conn, "inbox.triage", {"message_id": m["id"], "verdict": "now", "reason": "r"},
+                        actor="runner:inbox", via="runner")
+        actions.perform(self.conn, "inbox.deliver", {"message_id": m["id"], "plan": "send-keys"}, actor="runner:inbox",
+                        via="runner")
+        actions.perform(self.conn, "inbox.reply", {"message_id": m["id"], "answer": "The data disk."}, actor="cli",
+                        via="cli")
+        self.assertEqual(self.call("POST", path=path, body={"seen": 0})[0], 200)
+        box = self.call("GET")[1]
+        self.assertEqual((box["notices"], [t["id"] for t in box["threads"]]), ([], [m["id"]]))
+
 
 class CLI(DB):
     def setUp(self):
