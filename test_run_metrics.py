@@ -379,6 +379,17 @@ class ChatRuns(unittest.TestCase):
         self.assertEqual(self.fires(**{"window-start-b": self.rec(F, session="other"),
                                        "chat-run-c": self.rec(M(400), chat_run.WENT_ON)})[1], ("chat-run-c", "chat", True))
 
+    def test_went_on_across_a_clear_keeps_the_origin(self):
+        """Fired, cleared mid-run at 150k (D-328), still going past its session length: AFClaude's own run."""
+        import chat_run
+        cleared = {"old": {"to": "mid", "at": M(100).isoformat()}, "mid": {"to": SID, "at": M(200).isoformat()}}
+        for first, by_owner in ((self.rec(F, session="old"), False), (self.rec(F, chat_run.BY_OWNER, session="old"), True)):
+            handled = {"first": first, "chat-run-c": self.rec(M(320), chat_run.WENT_ON),
+                       "chat-run-d": self.rec(M(620), chat_run.WENT_ON, session="other")}
+            for states in ([{"handled": handled, "cleared": cleared}], [{"handled": handled}, {"cleared": cleared}]):
+                got = {f["key"]: f["by_owner"] for f in rm.fires_from_states(states)}
+                self.assertEqual(got, {"first": by_owner, "chat-run-c": by_owner, "chat-run-d": True})
+
     def test_a_chat_run_is_never_merged_with_another_fire(self):
         import chat_run
         fires = rm.fires_from_states([{"handled": {"chat-run-a": self.rec(F, chat_run.BY_OWNER),

@@ -147,11 +147,13 @@ def fires_from_states(states, default_session=None):
     {key, at, kind, session, usage (the cache at the fire, if recorded), result, by_owner}. A run started
     in chat (chat_run.py, D-417) counts like a fire: its row is of kind "chat". by_owner: the owner's
     message started it; one that went on by itself (chat_run.WENT_ON) takes it from the session's run
-    before (a fired one: False; none known: True, the owner's chat as it was counted before D-417). The
-    forecast alone tells them apart (pacing.fired_rows)."""
+    before, also from before a /clear (session_chain; a fired one: False; none known: True, the owner's chat
+    as it was counted before D-417). The forecast alone tells them apart (pacing.fired_rows)."""
     import chat_run
-    seen = {}
+    import keepalive as ka
+    seen, links = {}, {}
     for st in states:
+        links.update((st or {}).get("cleared") or {})
         for key, rec in ((st or {}).get("handled") or {}).items():
             if not isinstance(rec, dict) or rec.get("result") not in RUN_RESULTS or key in seen:
                 continue
@@ -164,9 +166,10 @@ def fires_from_states(states, default_session=None):
                          "went_on": chat_run.is_chat(rec) and rec.get("reason") == chat_run.WENT_ON}
     out, before = sorted(seen.values(), key=lambda f: f["at"]), {}
     for f in out:
+        root = f["session"] and ka.session_chain(f["session"], {"cleared": links})[-1]
         if f.pop("went_on"):
-            f["by_owner"] = before.get(f["session"], True)
-        before[f["session"]] = f["by_owner"]
+            f["by_owner"] = before.get(root, True)
+        before[root] = f["by_owner"]
     return out
 
 
