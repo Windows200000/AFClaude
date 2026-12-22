@@ -111,7 +111,7 @@ class FakeRun:
             return Done(HEALTHY)
         if argv[:2] == ["docker", "ps"]:
             return Done(self.ps_out)
-        if len(argv) == 3 and argv[1] == "-c":
+        if len(argv) == 4 and argv[1:3] == ["-I", "-c"]:
             return Done("", 0 if self.t.reader_ok else 1)
         if argv[-1:] == ["--help"] and os.path.basename(argv[1]) in ("afclaude.py", "tasks.py", "backup.py"):
             return Done(self.t.help_text.get(" ".join(argv[2:]), ""), 0 if " ".join(argv[2:]) in self.t.help_text else 2)
@@ -568,10 +568,11 @@ class PreflightTest(Base):
         self.assertIn("start_insert_for", " ".join(probe()))
         self.assertIn("the start-insert step", " ".join(probe()))
         c = self.make()
-        self.assertTrue(is_read_only([sys.executable, "-c", cutover_5e.reader_code(self.old)]))
-        self.assertFalse(is_read_only([sys.executable, "-c", "import os; os.system('x')"]))
-        self.assertFalse(is_read_only([sys.executable, "-c", cutover_5e.reader_code("/x").replace("import keepalive", "import os; import keepalive")]))
-        self.assertFalse(is_read_only([sys.executable, "-c", "import sys; sys.path.insert(0, '/x'); import os; os.system('y')" + cutover_5e.READER_TAIL]))
+        self.assertTrue(is_read_only([sys.executable, "-I", "-c", cutover_5e.reader_code(self.old)]))
+        self.assertFalse(is_read_only([sys.executable, "-I", "-c", "import os; os.system('x')"]))
+        self.assertFalse(is_read_only([sys.executable, "-I", "-c", cutover_5e.reader_code("/x").replace("import keepalive", "import os; import keepalive")]))
+        self.assertFalse(is_read_only([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, '/x'); import os; os.system('y')" + cutover_5e.READER_TAIL]))
+        self.assertFalse(is_read_only([sys.executable, "-c", cutover_5e.reader_code(self.old)]))               # without -I the current folder could stand in
         self.assertFalse(is_read_only(["python3", "/r/tasks.py", "start-insert", "add", "--", "--help"]))     # review: `-- --help` is not a help probe
 
     def test_the_running_image_must_be_head_and_pushed(self):

@@ -166,7 +166,7 @@ def is_read_only(argv: List[str], env: Optional[Mapping[str, str]] = None) -> bo
     if len(argv) >= 3 and argv[-1] == "--help" and "--" not in argv and os.path.basename(argv[1]) in ("afclaude.py", "tasks.py", "backup.py") \
             and os.path.basename(argv[0]).startswith("python"):
         return True                                  # argparse prints its help and exits: the probe of a stubbed interface
-    if len(argv) == 3 and argv[1] == "-c" and os.path.basename(argv[0]).startswith("python") and is_reader_code(argv[2]):
+    if len(argv) == 4 and argv[1:3] == ["-I", "-c"] and os.path.basename(argv[0]).startswith("python") and is_reader_code(argv[3]):
         return True                                  # the probe of the start insert's reader: it imports keepalive and looks, nothing more
     if argv[:3] == ["claude", "auth", "status"]:
         return len(argv) == 3
@@ -459,7 +459,7 @@ class Cutover:
             if not good:
                 missing.append(f"{what}: not available yet ({step})")
         try:
-            r = self.read([sys.executable, "-c", reader_code(self.old)], timeout=120)
+            r = self.read([sys.executable, "-I", "-c", reader_code(self.old)], timeout=120)
             reader = r.returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             reader = False
@@ -1008,7 +1008,7 @@ class Cutover:
         for p in self.projects() or [{"slug": "<slug>", "remote": "<remote>", "branch": "<branch>"}]:
             self.cmd(["git", "clone", "--branch", p["branch"], p["remote"], os.path.join(self.new_root, p["slug"])])
         self.cmd(["git", "-C", self.new_checkout(), "config", "core.hooksPath", ".githooks"])
-        self.cmd([sys.executable, "-m", "venv", os.path.join(self.new_checkout(), ".venv")])
+        self.cmd([sys.executable, "-I", "-m", "venv", os.path.join(self.new_checkout(), ".venv")])
         self.out(f"    writes {self.new_env_file()} (the old one's lines, AFCLAUDE_DATA/AFCLAUDE_HOST_REPO/AFCLAUDE_READERS=bridge flipped) and "
                  f"{os.path.join(self.new_checkout(), 'quickview', '.env')} (AFCLAUDE_DATA)")
 
@@ -1243,7 +1243,7 @@ class Cutover:
                 raise CutoverError(f"the clone of {p['name']} is at {got[:7]}, the old checkout was at {p['sha'][:7]}: push or fix the remote")
         co = self.new_checkout()
         self.step(["git", "-C", co, "config", "core.hooksPath", ".githooks"], "setting core.hooksPath", timeout=60)
-        self.step([sys.executable, "-m", "venv", os.path.join(co, ".venv")], "making the venv", timeout=VENV_LIMIT)
+        self.step([sys.executable, "-I", "-m", "venv", os.path.join(co, ".venv")], "making the venv", timeout=VENV_LIMIT)
         self.step([os.path.join(co, ".venv", "bin", "pip"), "install", "-q", "-r", os.path.join(co, "requirements-dev.txt"), "-r",
                    os.path.join(co, "requirements-dashboard.txt")], "installing the venv's requirements", timeout=VENV_LIMIT)
         self.write_env_files()

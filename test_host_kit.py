@@ -57,7 +57,7 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
                 # 14 = 13 + claude-verify and --no-tools (X6), the model settings, the model probe, autoContinueAtUsageLimit (D-407, D-408)
                 "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "c2d07add093847fdab6077ad44fc5170b618f484880617dc089080b4d036358c",  # public-check: allow (sha256 pin)
-                       "ka_resume.sh": "e57f334ed712cfb07b148b22935b788bd1f842730ae1183409a6e04964426ca9",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "80f940efbbab8de342404e4e7f034eff7d0e7425a52e0a8c890561b607d50539",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
@@ -590,7 +590,7 @@ class InstallScript(unittest.TestCase):
             shutil.copy(os.path.join(HERE, rel), os.path.join(self.src, rel))
         self.share = os.path.join(self.home, ".local", "share", "afclaude")
 
-    def run_install(self, *extra, args=None, src=None, env_extra=None, path=None):
+    def run_install(self, *extra, args=None, src=None, env_extra=None, path=None, cwd=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("AFCLAUDE_", "XDG_", "SSH_"))}
         env["HOME"] = self.home
         env.update(env_extra or {})
@@ -598,7 +598,7 @@ class InstallScript(unittest.TestCase):
             env["PATH"] = path + ":" + env["PATH"]
         a = args if args is not None else ["--root", self.root, "--data", self.data, "--claude", self.claude]
         return subprocess.run(["bash", os.path.join(src or self.src, "docker", "install_host_bridge.sh"), *a, *extra],
-                              env=env, capture_output=True, text=True, timeout=120)
+                              env=env, cwd=cwd, capture_output=True, text=True, timeout=120)
 
     def pubkey(self, comment):
         path = os.path.join(self.tmp, "k-" + re.sub(r"\W", "", comment))
@@ -935,6 +935,29 @@ class InstallScript(unittest.TestCase):
         kits = os.path.join(self.share, "host-kit")
         self.assertEqual(os.readlink(os.path.join(kits, "current")), before_link)
         self.assertEqual([f for f in os.listdir(kits) if f.startswith(".")], [])
+
+    def test_no_module_from_the_current_folder_or_pythonpath_runs(self):
+        """A json.py (os, re, ...) in the folder the install is started from would run as the owner."""
+        planted, ran = os.path.join(self.tmp, "planted"), os.path.join(self.tmp, "ran")
+        os.mkdir(planted)
+        for name in ("json", "secrets", "stat", "argparse", "shlex", "tempfile", "subprocess", "datetime", "re"):
+            with open(os.path.join(planted, name + ".py"), "w") as fh:
+                fh.write(f"open({ran!r}, 'a').write('{name} ')\nraise SystemExit(0)\n")
+        for extra in ([], ["--add-data", os.path.join(self.tmp, "d2"), "--claude-config-mode", "shared"]):       # a first run, and one that edits
+            r = self.run_install(*extra, cwd=planted, env_extra={"PYTHONPATH": planted})
+            self.assertFalse(os.path.exists(ran), os.path.exists(ran) and open(ran).read())
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_the_host_side_scripts_run_python_isolated(self):
+        """Every python3 with a program from stdin or -c in a script that runs on the host has -I (tools/test_compact_live.sh's own
+        checkout imports excepted); every python3 of the installer has it."""
+        for rel in ("docker/install_host_bridge.sh", "ka_resume.sh", "trust_dirs.sh", "tools/rollback_rehearsal.sh", "tools/test_compact_live.sh"):
+            with open(os.path.join(HERE, rel)) as fh:
+                lines = [x for x in fh.read().splitlines() if not x.lstrip().startswith("#")]
+            bad = [x for x in lines if re.search(r"\bpython3 (- |-c )", x) and 'cd "$REPO" && ' not in x]
+            if rel == "docker/install_host_bridge.sh":
+                bad += [x for x in lines if re.search(r'\bpython3 "', x)]
+            self.assertEqual(bad, [], rel)
 
     def raw_ak(self, data=None):
         if data is not None:

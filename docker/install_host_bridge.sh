@@ -74,7 +74,9 @@
 #      end prints the way back to the kit that was current before
 # The OLD bridge line (the pre-kit install, comment "afclaude-host-bridge") is never removed here: it stays
 # until the new one works; the closing message says how to remove it.
+# Every python3 here runs with -I: without it a json.py in the folder this is started from, or on PYTHONPATH, would run as the owner.
 set -Eeuo pipefail
+unset PYTHONPATH PYTHONHOME      # (for the kit's files, which run by their own first line as sshd runs them)
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$DIR")"
@@ -109,7 +111,7 @@ BASE="$SHARE/afclaude"; KITS="$BASE/host-kit"; HOSTJSON="$BASE/host.json"; AK="$
 
 resolve_old() {   # reads only. Prints "<option> TAB <value> TAB <where from>" per option of an existing install that was not given;
   # exit 1 with one line per value that is unreadable, missing or ambiguous. Nothing printed: no install yet, the defaults hold
-  python3 - "$KITS" "$HOSTJSON" "$AK" "$HOME" "$GIVEN" "$CLAUDE_BIN" ${ROOTS[@]+"${ROOTS[@]}"} <<'PY'
+  python3 -I - "$KITS" "$HOSTJSON" "$AK" "$HOME" "$GIVEN" "$CLAUDE_BIN" ${ROOTS[@]+"${ROOTS[@]}"} <<'PY'
 import json, os, re, sys
 kits, hostjson, ak, home, given, claude = sys.argv[1:7]
 want = [o for o in ("from", "bin", "data", "claude") if o not in given.split()]
@@ -230,7 +232,7 @@ command -v ssh-keygen >/dev/null || die "ssh-keygen is needed"
 
 SRC_EXEC="$DIR/host-kit/host_exec.py"; SRC_KA="$REPO/ka_resume.sh"; SRC_AF="$DIR/host-kit/afclaude_host.py"
 [ -f "$SRC_EXEC" ] && [ -f "$SRC_KA" ] && [ -f "$SRC_AF" ] || die "kit sources not found ($SRC_EXEC, $SRC_KA, $SRC_AF)"
-VERSION="$(python3 "$SRC_EXEC" --print-version)"
+VERSION="$(python3 -I "$SRC_EXEC" --print-version)"
 [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || die "bad kit version '$VERSION'"
 VDIR="$KITS/$VERSION"
 KEYDIR="$BASE/bridge-key"; KEY="$KEYDIR/host_bridge_ed25519"   # host-only: the container never sees this directory
@@ -264,7 +266,7 @@ trap 'exit 130' INT TERM HUP
 selftest() {   # $1: a kit directory; host_exec.py exactly as sshd runs it: SSH_ORIGINAL_COMMAND, no arguments
   local out rc
   out="$(SSH_ORIGINAL_COMMAND=kit-version "$1/host_exec.py")" || { echo "  allowed command (kit-version): FAILED" >&2; return 1; }
-  python3 -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1])["kit_version"] == sys.argv[2] else 1)' "$out" "$VERSION" \
+  python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1])["kit_version"] == sys.argv[2] else 1)' "$out" "$VERSION" \
     || { echo "  kit-version does not report $VERSION: FAILED" >&2; return 1; }
   echo "  allowed command: OK"
   [ -x "$1/afclaude" ] && [ "$(head -c 2 "$1/afclaude")" = "#!" ] || { echo "  wrapper $1/afclaude missing, not executable or no script: FAILED" >&2; return 1; }
@@ -278,7 +280,7 @@ publish_key() {   # $1: a data folder. The private key into <data>/bridge/ for t
   # every step goes through a directory fd opened with O_NOFOLLOW (data itself, then bridge/), the new file is
   # created O_EXCL|O_NOFOLLOW under a temporary name and renamed over the target (a rename replaces a link, it
   # never follows one); a target that is a symlink or not a regular file is refused, not replaced
-  python3 - "$1" "$KEY" <<'PY' || die "could not put the bridge key into $1/bridge (a symlink or a stray file there?)"
+  python3 -I - "$1" "$KEY" <<'PY' || die "could not put the bridge key into $1/bridge (a symlink or a stray file there?)"
 import os, secrets, stat, sys
 data, src = sys.argv[1:3]
 with open(src, "rb") as fh:
@@ -321,7 +323,7 @@ PY
 }
 
 check_new_ak() {   # $NEWAK is $AK without the bridge key's lines, byte for byte, plus $LINE
-  python3 - "$AK" "$NEWAK" " $BLOB" "$LINE" <<'PY'
+  python3 -I - "$AK" "$NEWAK" " $BLOB" "$LINE" <<'PY'
 import os, sys
 old, new = (open(p, "rb").read() for p in sys.argv[1:3])
 key, line = (os.fsencode(a) for a in sys.argv[3:5])
@@ -337,7 +339,7 @@ PY
 verify_edits() {   # $1: a kit directory; host.json as the kit answers `host-config get` holds the added and not the dropped entries
   local out
   out="$(SSH_ORIGINAL_COMMAND="host-config get" "$1/host_exec.py")" || { echo "  host-config get: FAILED" >&2; return 1; }
-  python3 - "$out" "$DATA" "${#ADD_ROOTS[@]}" "${#ADD_DATA[@]}" "${#ADD_CFG[@]}" "${#ADD_REPO[@]}" ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"} ${ADD_CFG[@]+"${ADD_CFG[@]}"} \
+  python3 -I - "$out" "$DATA" "${#ADD_ROOTS[@]}" "${#ADD_DATA[@]}" "${#ADD_CFG[@]}" "${#ADD_REPO[@]}" ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"} ${ADD_CFG[@]+"${ADD_CFG[@]}"} \
       ${ADD_REPO[@]+"${ADD_REPO[@]}"} -- ${DROP_DATA[@]+"${DROP_DATA[@]}"} -- ${DROP_REPO[@]+"${DROP_REPO[@]}"} <<'PY'
 import json, os, sys
 conf = json.loads(sys.argv[1])
@@ -389,7 +391,7 @@ fi
 mkdir -p "$DATA"
 SET_EDIT=0; HOSTJSON_KEPT=0
 if [ -e "$HOSTJSON" ] || [ -L "$HOSTJSON" ]; then
-  python3 "$SRC_EXEC" --check-config "$HOSTJSON" --data "$DATA" || die "$HOSTJSON exists and is not valid for this install: fix or delete it, then run the install again"
+  python3 -I "$SRC_EXEC" --check-config "$HOSTJSON" --data "$DATA" || die "$HOSTJSON exists and is not valid for this install: fix or delete it, then run the install again"
   echo "host.json kept: $HOSTJSON"
   HOSTJSON_KEPT=1
   # an older kit refuses a host.json with a key it does not know: the mode is written into the kept file only after the
@@ -397,7 +399,7 @@ if [ -e "$HOSTJSON" ] || [ -L "$HOSTJSON" ]; then
   SET_CCM="$CCM"
   SET_CCD="$CCD"
   if [ "${#EDITS[@]}" -gt 0 ]; then   # checked now, written later (same reason): a bad entry stops here, nothing has changed yet
-    python3 "$SRC_EXEC" --edit-config "$HOSTJSON" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options do not fit $HOSTJSON: nothing was changed"
+    python3 -I "$SRC_EXEC" --edit-config "$HOSTJSON" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options do not fit $HOSTJSON: nothing was changed"
     SET_EDIT=1
   fi
 else
@@ -409,11 +411,11 @@ else
   [ -z "$CCM" ] || args+=(--claude-config-mode "$CCM")
   [ -z "$CCDAYS" ] || args+=(--shared-days "$CCDAYS")
   [ -z "$CCD" ] || args+=(--claude-config-dir "$CCD")
-  python3 "$SRC_EXEC" "${args[@]}" || die "could not write $HOSTJSON"
+  python3 -I "$SRC_EXEC" "${args[@]}" || die "could not write $HOSTJSON"
   if [ "${#EDITS[@]}" -gt 0 ]; then
-    python3 "$SRC_EXEC" --edit-config "$HJNEW" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options do not fit the new host.json: nothing was written"
+    python3 -I "$SRC_EXEC" --edit-config "$HJNEW" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options do not fit the new host.json: nothing was written"
     for d in ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"}; do mkdir -p "$d"; done
-    python3 "$SRC_EXEC" --edit-config "$HJNEW" "${EDITS[@]}" || die "could not apply the --add-... options to the new host.json"
+    python3 -I "$SRC_EXEC" --edit-config "$HJNEW" "${EDITS[@]}" || die "could not apply the --add-... options to the new host.json"
   fi
   mv -T "$HJNEW" "$HOSTJSON"; HJNEW=""
   echo "host.json written: $HOSTJSON"
@@ -483,12 +485,12 @@ echo "  authorized_keys line: OK"
 [ "$(readlink "$BIN_LINK")" = "$KITS/current/afclaude" ] && [ -x "$BIN_LINK" ] || die "$BIN_LINK does not lead to the installed wrapper"
 echo "  wrapper link: OK"
 if [ -n "${SET_CCM:-}" ]; then
-  python3 "$KITS/current/host_exec.py" --set-config-mode "$HOSTJSON" "$SET_CCM" ${CCDAYS:+"$CCDAYS"} || die "could not set claude_config_mode in $HOSTJSON"
+  python3 -I "$KITS/current/host_exec.py" --set-config-mode "$HOSTJSON" "$SET_CCM" ${CCDAYS:+"$CCDAYS"} || die "could not set claude_config_mode in $HOSTJSON"
   selftest "$KITS/current" || die "the kit fails its self-test with claude_config_mode $SET_CCM in $HOSTJSON"
   echo "  host.json: claude_config_mode $SET_CCM (the other keys unchanged)"
 fi
 if [ "$SET_EDIT" = 1 ]; then
-  python3 "$KITS/current/host_exec.py" --edit-config "$HOSTJSON" "${EDITS[@]}" || die "could not apply the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options to $HOSTJSON"
+  python3 -I "$KITS/current/host_exec.py" --edit-config "$HOSTJSON" "${EDITS[@]}" || die "could not apply the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options to $HOSTJSON"
   selftest "$KITS/current" || die "the kit fails its self-test with the changed $HOSTJSON"
 fi
 if [ "${#EDITS[@]}" -gt 0 ]; then
@@ -496,11 +498,11 @@ if [ "${#EDITS[@]}" -gt 0 ]; then
   echo "  host.json: the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options are in (the other keys unchanged)"
 fi
 if [ -n "${SET_CCD:-}" ]; then
-  python3 "$KITS/current/host_exec.py" --set-config-dir "$HOSTJSON" "$SET_CCD" || die "could not set config_dirs afclaude in $HOSTJSON"
+  python3 -I "$KITS/current/host_exec.py" --set-config-dir "$HOSTJSON" "$SET_CCD" || die "could not set config_dirs afclaude in $HOSTJSON"
   selftest "$KITS/current" || die "the kit fails its self-test with config_dirs afclaude in $HOSTJSON"
   echo "  host.json: config_dirs afclaude -> $SET_CCD (the other keys unchanged)"
 fi
-SHARED_LINE="$(python3 "$KITS/current/host_exec.py" --shared-line "$HOSTJSON")" || die "the kit can't read $HOSTJSON"
+SHARED_LINE="$(python3 -I "$KITS/current/host_exec.py" --shared-line "$HOSTJSON")" || die "the kit can't read $HOSTJSON"
 DONE=1
 
 mapfile -t OLDBAKS < <(ls -1t "$AK".bak-afclaude-* 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)))

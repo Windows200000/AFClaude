@@ -775,7 +775,7 @@ class KaResume(unittest.TestCase):
         self.json = os.path.join(self.home, ".claude.json")
         write_json(self.json, {})
 
-    def run_ka(self, *args, env=None, drop=()):
+    def run_ka(self, *args, env=None, drop=(), cwd=None):
         base = {"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.home, "USER": "tester",
                 "AFCLAUDE_KIT_RUN": self.run_dir, "KA_TRUST_ROOT": self.root}
         base.update(env or {})
@@ -783,7 +783,7 @@ class KaResume(unittest.TestCase):
             base.pop(k, None)
         a = list(args) or ["--cwd", self.root]
         return subprocess.run(["bash", KA_RESUME, "--session", SID, "--tmux", "afc-t", "--message", "hi",
-                               "--model", "haiku", *a], env=base,
+                               "--model", "haiku", *a], env=base, cwd=cwd,
                               capture_output=True, text=True, timeout=60)
 
     def script(self):
@@ -801,6 +801,14 @@ class KaResume(unittest.TestCase):
         r = self.run_ka()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("started afc-t", r.stdout)
+
+    def test_no_module_from_the_current_folder_runs(self):
+        ran = os.path.join(self.tmp, "ran")
+        with open(os.path.join(self.root, "json.py"), "w") as fh:
+            fh.write(f"open({ran!r}, 'w').write('x')\nraise SystemExit(0)\n")
+        r = self.run_ka(cwd=self.root)
+        self.assertFalse(os.path.exists(ran))
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_no_baked_in_folder_is_left(self):
         with open(KA_RESUME) as fh:

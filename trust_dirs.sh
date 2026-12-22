@@ -23,7 +23,7 @@ if [ $# -eq 0 ]; then
 fi
 mkdir -p "$@"
 cp -p ~/.claude.json ~/.claude.json.bak-trust
-python3 - "$ROOT" "$@" <<'PY'
+python3 -I - "$ROOT" "$@" <<'PY'
 import json, os, sys, tempfile
 root = os.path.realpath(sys.argv[1])
 path = os.path.expanduser("~/.claude.json")
