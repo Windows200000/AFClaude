@@ -151,14 +151,19 @@ class Detect(unittest.TestCase):
         self.assertEqual(got, cr.ChatRun(m(359), cr.WENT_ON))
 
     def test_a_run_waits_as_long_as_something_of_its_own_is_open(self):
-        def waits(at, *es):
+        def waits(at, *es, end=300):
             es = [e for x in es for e in (x if isinstance(x, list) else [x])]
-            return cr.waits(run_metrics.main_work(es, T - timedelta(days=1), m(at)), m(at), L)
+            return cr.waits(run_metrics.main_work(es, T - timedelta(days=1), m(at)), m(at), L, m(end))
         self.assertTrue(waits(40, owner(0), timer(1)))                          # 22.12. 19:12: until the next window
         self.assertTrue(waits(40, owner(0), worker(1)))
         self.assertFalse(waits(45, owner(0), timer(1), report(41, "b1")))
         self.assertFalse(waits(40, owner(0)))
         self.assertFalse(waits(302, owner(0), timer(1)))                        # died with its process: never reports
+        chat = [owner(0), worker(1), report(30), owner(400), timer(401)]
+        self.assertFalse(waits(420, *chat))                                     # a plain chat after the run's cap
+        self.assertTrue(waits(420, *chat, end=401))                             # in the run: the owner's order for it
+        self.assertTrue(waits(420, owner(0), worker(280), report(400), timer(401)))       # its own turn
+        self.assertFalse(waits(120, owner(0), worker(1), report(30), owner(100), timer(101), end=60))     # a limit
 
     def test_the_owners_message_that_started_it(self):
         sid = "abcdefgh-1"

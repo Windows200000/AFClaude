@@ -2377,6 +2377,12 @@ def _hm(t):
     return t.astimezone(BERLIN).strftime("%H:%M %Z")
 
 
+def _day_hm(t, now):
+    """_hm with the date before it when that isn't today's."""
+    t = t.astimezone(BERLIN)
+    return (f"{t:%d.%m.} " if t.date() != now.astimezone(BERLIN).date() else "") + _hm(t)
+
+
 def run_pace_text(sid, stall, now, u):
     """D-274/D-275: the pacing lines of a start's continue: fill the session window and finish
     only in its last hour (run_pace.md; the window's end: stall["run_end"], else the end of the
@@ -4893,17 +4899,19 @@ def run_waits(sid, path, st, now):
     and what it did afterwards would have counted as no run until the owner wrote again (chat_run.last). A session
     limit is no stop: its own timer goes on after the reset (D-402). Also past the record's 5 h, for as long as
     something is open: a run with timers of its own goes on over several session windows, and only the next launch
-    of a turn of its own gets it a new record (note_chat_run)."""
+    of a turn of its own gets it a new record (note_chat_run). A timer set in a plain chat after the run's 5 h (or
+    after a limit hit) doesn't bring a run back that never got its --run-stopped."""
     import chat_run
     import run_metrics
     fire = latest_run_fire(sid, st, now)
     if fire is None:
         return False
-    _, stops, _, comps = run_marks(session_chain(sid, st), st)
+    _, stops, hits, comps = run_marks(session_chain(sid, st), st)
     if any(fire <= t <= now for t in stops + comps):
         return False
+    end = min([t for t in hits if t >= fire] + [fire + afclaude_config.SESSION_LENGTH])
     work = run_metrics.main_work(iter_entries(path), datetime.min.replace(tzinfo=UTC), now)
-    return chat_run.waits(work, now, afclaude_config.SESSION_LENGTH)
+    return chat_run.waits(work, now, afclaude_config.SESSION_LENGTH, end)
 
 
 def run_ended(sid, sc, st, now):
@@ -5147,7 +5155,7 @@ def mid_run_text(sid, threshold, now):
     elif budget:
         reason += MID_RUN_KIND.get(rec.get("prompt"), "")
     pace = run_pace_text(sid, {"run_end": run_end} if run_end else {}, now, u)
-    return {"threshold": f"{threshold / 1000:.0f}k", "started": _hm(fire),
+    return {"threshold": f"{threshold / 1000:.0f}k", "started": _day_hm(fire, now),
             "reason": reason, "pace": pace, **budget}
 
 
