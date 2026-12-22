@@ -5483,7 +5483,8 @@ def _act_sprint(sid, now, args, key):
 # restart is never rerun (D-257: its run key is settled). The watcher's in-memory timing is stored
 # instead: a HOLD's recheck, the owner-busy retry and a planned start are the act's `at`; the next
 # last-stretch slot start and the fill-up's usage refresh ahead of its start are the watch tick's
-# next_due. Sprint mode S2: the `sprint` act (the section above), planned by the watch tick too. Its log-once memory (MEMO) is kept in the same state between the runs. Since S9 the watcher's
+# next_due. Sprint mode S2: the `sprint` act (the section above) is planned by the watch tick too. Its
+# log-once memory (MEMO) is kept in the same state between the runs. Since S9 the watcher's
 # STOP and PAUSED files hold nothing: automation_paused (D-235) is the one switch (the jobs' paused
 # policy, runner.JOBS, and the passes' own pause checks).
 
