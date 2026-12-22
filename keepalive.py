@@ -1742,10 +1742,12 @@ def note_chat_run(sid, now, st):
     `handled` record a start would have written, kind "chat". From then on it is a run for every
     reader (run_active: the mid-run /clear, the dashboard, run-now, chaining, the usage readings). Nothing
     is typed and no fire is counted (st["fires"]: the night's cap; usage_model, run_metrics and pacing
-    leave the kind out). Decided from the state as it is in the DB, and checked again right before the
-    write (a start or a stop may have come meanwhile; a later start is newer and wins anyway); the key
-    comes from the transcript, so a second look writes nothing new. An idle chat costs no transcript
-    read. A failure raises (watch_tick: fail_stop). -> the record's key, None: no new run."""
+    leave the kind out). While a sprint runs (from its answered start message on) none is written: its work
+    is the sprint's, whose start and resume write records of their own. Decided from the state as it is in
+    the DB, and checked again right before the write (a start or a stop may have come meanwhile; a later
+    start is newer and wins anyway); the key comes from the transcript, so a second look writes nothing
+    new. An idle chat costs no transcript read. A failure raises (watch_tick: fail_stop). -> the record's
+    key, None: no new run."""
     import chat_run
     import inbox_worker
     import run_metrics
@@ -1765,6 +1767,9 @@ def note_chat_run(sid, now, st):
     files = [path] + chain_subagent_files(path, session_chain(sid, disk))
     newest = max((datetime.fromtimestamp(file_mtime(f), UTC) for f in files if os.path.exists(f)), default=None)
     if newest is None or now - newest > RUN_IDLE:
+        return None
+    row = sprint_of(sid)
+    if row is not None and _sprint_parts(row["id"]).get("started"):   # D-403: the work is the sprint's (plan step 4)
         return None
     work = run_metrics.main_work(iter_entries(path), datetime.min.replace(tzinfo=UTC), now)
     run = chat_run.detect(work, now, known, newest, RUN_IDLE, length)
@@ -4861,6 +4866,36 @@ def latest_run_fire(sid, st, now):
     return max(fired) if fired else None
 
 
+def latest_run_record(sid, st, now):
+    """The record of latest_run_fire -> (its time, the record), (None, None) without one."""
+    fire = latest_run_fire(sid, st, now)
+    chain = session_chain(sid, st)
+    return fire, next((v for v in (st.get("handled") or {}).values()
+                       if fire and isinstance(v, dict) and v.get("result") in RUN_RESULTS and v.get("session") in chain
+                       and parse_ts(v.get("at")) == fire), None)
+
+
+def chat_run_waits(sid, path, sc, st, now):
+    """D-417: the session's latest run was ordered in chat and is only paused: no clean stop and no /clear at a
+    run's end since, and something of its own is still open (chat_run.waits: a timer until the next session
+    window, a long test run). It is quiet for more than RUN_IDLE, so run_active says None, but its hand-off +
+    /clear is a mid-run one: on 22.12. at 19:12 a paused run was told that no run is going on, and what it did
+    afterwards would have counted as no run until the owner wrote again (chat_run.last). A session limit is no
+    stop: its own timer goes on after the reset (D-402). Not once the session worked past the run's cap: what
+    goes on then is a run of its own (note_chat_run). A fired run is told to stop with --run-stopped, so its
+    quiet end stays one (D-224)."""
+    import chat_run
+    import run_metrics
+    fire, rec = latest_run_record(sid, st, now)
+    if not chat_run.is_chat(rec) or not sc.requests or sc.requests[-1].ts > fire + afclaude_config.SESSION_LENGTH:
+        return False
+    _, stops, _, comps = run_marks(session_chain(sid, st), st)
+    if any(fire <= t <= now for t in stops + comps):
+        return False
+    work = run_metrics.main_work(iter_entries(path), datetime.min.replace(tzinfo=UTC), now)
+    return chat_run.waits(work, now, afclaude_config.SESSION_LENGTH)
+
+
 def run_ended(sid, sc, st, now):
     """D-238 (a): the session's latest run (run_active None: the caller checks) did something and
     the session's last prompt since its fire was the run's (a keep-alive message, a task
@@ -5014,7 +5049,7 @@ def compaction_plan(sid, now, args):
         note_auto_compactions(sid, sc, now)
     state = ct.context_state(sc, model, now, threshold)
     st = load_state()
-    using = run_active(sid, now, st) is not None
+    using = run_active(sid, now, st) is not None or (state["above"] and chat_run_waits(sid, path, sc, st, now))
     mid = ct.mid_run_hold(sc, now, threshold) if using and state["above"] else ct.MID_RUN_UNCHECKED
     d = ct.decide(now, state, run_using=using, run_ended=not using and run_ended(sid, sc, st, now),
                   busy=compaction_busy_reason(path, now, subagents=not using, sid=sid, st=st), mid_run_hold=mid)
@@ -5082,10 +5117,8 @@ def mid_run_text(sid, threshold, now):
     import chat_run
     import failstop
     st = load_state()
-    fire = latest_run_fire(sid, st, now)
-    rec = next((v for v in (st.get("handled") or {}).values()
-                if isinstance(v, dict) and v.get("result") in RUN_RESULTS and parse_ts(v.get("at")) == fire), None)
-    if fire is None or rec is None:
+    fire, rec = latest_run_record(sid, st, now)
+    if rec is None:
         raise failstop.Failed("no run to go on with after a mid-run compaction", f"no run fire of {sid[:8]} found")
     u = usage_cache_checked()
     budget = {}
@@ -5095,6 +5128,8 @@ def mid_run_text(sid, threshold, now):
             raise failstop.Failed("the run's budget could not be evaluated for the mid-run compaction", b["reason"])
         budget = {"budget": b["text"]}
     run_end = parse_ts(rec.get("run_end")) if rec.get("run_end") else None
+    if run_end and run_end <= now and chat_run.is_chat(rec):    # it waited past its window's end (chat_run_waits)
+        run_end = None
     pace = run_pace_text(sid, {"run_end": run_end} if run_end else {}, now, u)
     return {"threshold": f"{threshold / 1000:.0f}k", "started": _hm(fire),
             "reason": " ".join(str(rec.get("reason") or "").split())[:300] + MID_RUN_KIND.get(rec.get("prompt"), ""),

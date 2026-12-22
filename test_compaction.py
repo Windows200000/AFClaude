@@ -921,6 +921,66 @@ class RunStartedInChat(Env):
         self.assertNotIn("is in a run since", self.progress())
         self.assertEqual(len(self.watch()), 1)
 
+    def paused_run(self, command="until [ $(date +%d%H%M) -ge 222150 ]; do sleep 30; done; echo go on", stopped=False):
+        """The case of 22.12. 19:12: the recorded run stands at its session stop, its workers have reported, and since
+        20 min only a background command of the session's own is open."""
+        self.watch()
+        use = assistant(self.ago(21), stop="tool_use", content=[
+            {"type": "tool_use", "id": "ut1", "name": "Bash", "input": {"command": command, "run_in_background": True}}])
+        started = entry("user", self.ago(20.9), toolUseResult={"backgroundTaskId": "t1"}, message={
+            "role": "user", "content": [{"type": "tool_result", "tool_use_id": "ut1", "content": "started"}]})
+        end = [self.report(20.5, "t1")] if stopped else []
+        self.write([owner(self.asked), assistant(self.ago(99), ctx=60_000), self.launch(98, "a1"), self.report(23, "a1"),
+                    assistant(self.ago(22), ctx=155_000), use, started] + end + [assistant(self.ago(20), ctx=156_000)])
+        for f in [self.path, os.path.join(self.path[:-len(".jsonl")], "subagents", "agent-a3.jsonl")]:
+            os.utime(f, (self.ago(20).timestamp(),) * 2)
+        self.assertIsNone(ka.run_active(SID, datetime.now(UTC)))         # quiet for more than RUN_IDLE
+
+    def test_a_run_that_waits_for_its_timer_is_not_told_it_is_over(self):
+        for command in (None, "python3 -m unittest > suite.log"):        # a timer; a long test run of its own
+            with self.subTest(command=command):
+                self.tearDown()
+                self.setUp()
+                self.paused_run(*filter(None, [command]))
+                d, rec = self.compact()
+                self.assertEqual((d.due, d.trigger), (True, "mid-run"), d.reason)
+                self.assertEqual(rec["status"], "compacted", rec.get("error"))
+                after = self.sent[-1][1]
+                self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_chat_run")
+                self.assertIn("If the run was only waiting", after)
+                self.assertNotIn("No run is going on", after)
+                self.assertNotIn("READY", after)
+                # what its timer starts afterwards belongs to the run, without a new message of the owner
+                self.assertEqual(ka.run_active(NEW, datetime.now(UTC)), self.asked)
+
+    def test_a_run_that_is_over_is_told_so(self):
+        """The timer ended, or the task-manager ran --run-stopped with one still open, or the session worked on past
+        the run's cap without a new record: the run-end message as before."""
+        for case in ("timer ended", "stopped", "past the cap"):
+            with self.subTest(case=case):
+                self.tearDown()
+                self.setUp()
+                self.paused_run(stopped=case == "timer ended")
+                if case == "stopped":
+                    ka.mark_run_stopped(SID, self.ago(20))
+                elif case == "past the cap":
+                    st = ka.load_state()
+                    (rec,) = st["handled"].values()
+                    rec["at"] = self.ago(330).isoformat()
+                    ka.save_state(st)
+                d, rec = self.compact()
+                self.assertEqual((d.due, d.trigger), (True, "run-end"), d.reason)
+                self.assertIn("No run is going on now", self.sent[-1][1])
+
+    def test_a_fired_run_with_a_timer_left_ends_as_before(self):
+        """D-224: a fired run says itself that it stops; its quiet end stays an end."""
+        self.paused_run()
+        st = ka.load_state()
+        (rec,) = st["handled"].values()
+        del rec["kind"]
+        ka.save_state(st)
+        self.assertEqual(self.compact()[0].trigger, "run-end")
+
     def test_the_bookings_leave_it_out(self):
         """Step 1 of docs/chat_run_plan.md: no run row, no fire of the usage model or the split, no fill-up."""
         import pacing

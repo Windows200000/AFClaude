@@ -914,5 +914,55 @@ class Job(World):
         self.assertEqual(len(self.alerts), 1)
 
 
+class SprintAndChatRun(World):
+    """A run started in chat (D-417, keepalive.note_chat_run) and a sprint never claim the same work."""
+
+    def raw(self, t, **e):
+        with open(self.path(SID), "a") as f:
+            f.write(json.dumps(dict(e, timestamp=t.isoformat(), sessionId=SID)) + "\n")
+
+    def worked(self, start):
+        """The owner ordered work at `start`; its worker still runs 16 min later."""
+        self.raw(at(start), type="user", origin={"kind": "human"}, message={"role": "user", "content": "build it"})
+        self.raw(at(start + 1), type="user", toolUseResult={"status": "async_launched", "agentId": f"w{start}"},
+                 message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "u1", "content": "ok"}]})
+        self.write(SID, "assistant", at(start + 16))
+        self.now = at(start + 17)
+        self.job("watch")
+        return [k for k, v in (ka.load_state().get("handled") or {}).items() if v.get("kind") == "chat"]
+
+    def test_no_message_of_the_job_is_the_owners_chat(self):
+        """Start, keep-warm and resume as the job really types them, also as a paste: none is a sign of a chat run
+        and none starts the 10 min of quiet after the owner's last message (D-307)."""
+        import compact_timing
+        self.open(started=False)
+        self.run_until(RESET + 60 * MIN)
+        self.assertEqual({p for _, p, _ in self.typed}, {"run_sprint", "sprint_ping", "sprint_resume"})
+        for _, prompt, msg in self.typed:
+            for text in (msg, f"  <pasted_content id=\"5ef3\">\n{msg}\n</pasted_content>\n"):
+                e = {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}
+                self.assertEqual(compact_timing.prompt_kind(e, text), "keepalive", prompt)
+        turns = run_metrics.main_work(ka.iter_entries(self.path(SID)), T0, self.now)["turns"]
+        self.assertEqual({k for _, k in turns}, {"keepalive"})
+        self.assertEqual(len(turns), len(self.typed))
+        self.assertFalse([k for k, v in ka.load_state()["handled"].items() if v.get("kind") == "chat"])
+
+    def test_a_running_sprint_keeps_its_work(self):
+        """Also past the 5 h of its start's record, when no run is open any more."""
+        self.open()
+        self.assertEqual(self.worked(10), [])
+        self.assertEqual(self.worked(400), [])
+
+    def test_a_chat_run_goes_on_until_the_sprint_has_started(self):
+        self.assertEqual(len(self.worked(10)), 1)                       # no sprint: the control
+        self.open(started=False)
+        self.assertEqual(len(self.worked(400)), 2)                      # its start still waits for an idle session
+        self.run_until(at(425))
+        self.assertEqual([p for _, p, _ in self.typed], ["run_sprint"])
+        runs = {k: ka.parse_ts(v["at"]) for k, v in ka.load_state()["handled"].items()}
+        self.assertEqual(len(runs), 3)
+        self.assertTrue(max(runs, key=runs.get).startswith("sprint:"), runs)     # the newest record is the run
+
+
 if __name__ == "__main__":
     unittest.main()

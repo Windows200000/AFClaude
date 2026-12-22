@@ -18,6 +18,10 @@ the owner's nor a sign. A quick look-up by one worker stays a chat.
 After a clean stop (--run-stopped) or the /clear at a run's end the session has no new run until the owner
 writes again: late reports of the old run's workers start none, whatever their turns launch. After a
 session limit or the 5 h cap work that goes on by itself is a new run from its first turn after that end.
+
+A run that stands still because the session waits for something of its own (a timer until the next session
+window, a long test run) is only paused (waits): a hand-off + /clear must not tell it that no run is going on
+(22.12. 19:12). While a sprint runs, its work is the sprint's, not a chat's (keepalive.note_chat_run).
 """
 from __future__ import annotations
 
@@ -81,6 +85,13 @@ def last(fires: Iterable[datetime], stops: Iterable[datetime], limits: Iterable[
     if quit_at is not None and fire is not None and quit_at < fire:
         quit_at = None
     return Before(max(ends, default=None), quit_at, False)
+
+
+def waits(work: Mapping[str, Sequence[Any]], now: datetime, length: timedelta) -> bool:
+    """Background work the session launched within the last `length` is still open: a timer, a command or a
+    worker whose notice will wake it. An older one may have died with its process and never reports."""
+    return any(now - length <= launched <= now and (finished is None or finished > now)
+               for launched, finished, _, _ in work["tasks"])
 
 
 def detect(work: Mapping[str, Sequence[Any]], now: datetime, before: Before, newest: datetime,

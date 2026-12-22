@@ -150,6 +150,16 @@ class Detect(unittest.TestCase):
         got = self.run_at(400, *chat)
         self.assertEqual(got, cr.ChatRun(m(359), cr.WENT_ON))
 
+    def test_a_run_waits_as_long_as_something_of_its_own_is_open(self):
+        def waits(at, *es):
+            es = [e for x in es for e in (x if isinstance(x, list) else [x])]
+            return cr.waits(run_metrics.main_work(es, T - timedelta(days=1), m(at)), m(at), L)
+        self.assertTrue(waits(40, owner(0), timer(1)))                          # 22.12. 19:12: until the next window
+        self.assertTrue(waits(40, owner(0), worker(1)))
+        self.assertFalse(waits(45, owner(0), timer(1), report(41, "b1")))
+        self.assertFalse(waits(40, owner(0)))
+        self.assertFalse(waits(302, owner(0), timer(1)))                        # died with its process: never reports
+
     def test_the_key_is_the_transcripts_time(self):
         self.assertEqual(cr.key_of(T, SID), "chat-run-2026-12-22T09:00:00+00:00-abcdef01")
         self.assertEqual(cr.key_of(T.astimezone(timezone(timedelta(hours=1))), SID), cr.key_of(T, SID))

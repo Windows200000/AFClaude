@@ -57,6 +57,7 @@ A dashboard message AFClaude types into the session (`[AFClaude inbox #N]`) is t
 | event | what happens |
 |---|---|
 | idle gap, then more work | the record is still there; `run_active` sees the new writes, as for a fired run |
+| the session waits for something of its own (a timer until the next window, a long test run) | it is paused, not over: quiet, so `run_active` says no after 15 min, but its hand-off + /clear is a mid-run one (`chat_run_waits`). Its timer goes on with it in the new session |
 | clean stop | ends it; from then on only a new message of the owner can start a run, and only work launched after it counts. Late worker reports start none, whatever their turns launch. The same after our /clear at a run's end or in an idle chat |
 | session limit | ends it; the runner continues nothing (D-204). If the session goes on by its own timer (D-402), the next sign writes a new record |
 | 5 h cap | as after a limit: a new record for the new window; this also covers a fired run that works on |
@@ -71,7 +72,7 @@ A dashboard message AFClaude types into the session (`[AFClaude inbox #N]`) is t
 
 **Not touched:** an owner-driven chat without workers still waits for the idle trigger; sessions that are not a project's task-manager are never looked at.
 
-**Sprints.** An open sprint does not count as `run_active` on its branch: its start and resume write a record, but keep-warm pings don't, and the record ends after 5 h or 15 min of quiet. The detector covers a working sprint without touching the sprint code. A sprint waiting at its stop is quiet, so the run-end clear applies there, which is right.
+**Sprints.** An open sprint does not count as `run_active`: its start and resume write a record, keep-warm pings don't, and the record ends after 5 h or 15 min of quiet. The sprint's messages are AFClaude's own, never the owner's chat. From the sprint's answered start message on its work is the sprint's and the detector writes nothing; before that a chat run goes on as one. Two gaps stay for step 4, both before a sprint can be started (`actions.SPRINT_READY`): a sprint that works on past 5 h without a resume has no open record, so its clear at 150k is held while workers run; and a sprint waiting at its stop gets the run-end clear with "no run is going on".
 
 ## 3. Hand-off + /clear at 150k
 
@@ -103,6 +104,14 @@ So the gap is now 20 min and counts only from our own clears (D-418). The rule "
 
 That session ran Opus 5.5, for which this Claude Code (2.1.312, the version the live session still runs) uses a 1M window: no automatic compaction up to 424k. All later ones came after the switch to Opus 5.6 at 14:33; the first hit at once, at 237k. 2.1.312 does not contain the name of the 5.6 model, so it most likely assumes a 200k window and compacts at ~168k. That last step is inferred, not proven. Whether a newer Claude Code gives 5.6 the larger window is unknown; restarting the task-manager on the installed newer version would show it.
 
+### The paused run of 22.12., 19:12
+
+The run stood at its session stop, workers idle, a timer set for 21:50. Without a record the check took the last fired run (19.12.) as ended, cleared the session at 19:10 and told the new one "No run is going on now, don't start any work, reply READY". The task-manager noticed and set its timers again anyway.
+
+Step 1 over the same transcript: noted at 18:49 as a run since 18:42 (the owner's last message). It passed 150k at 19:01, and the mid-run clear was free to come from then on, with `compact_after_chat_run.md` ("The run goes on"). That alone would have failed had the clear been held until 15 min after the last turn (19:20): the run would have counted as ended, and the work after it as no run until the owner wrote again. So a chat run with something of its own still open, and no clean stop, stays a mid-run case, and the text says to set the timers again and start nothing before they are due.
+
+Not covered: the owner orders something for later in chat and only a timer is set. That is no run yet, so an idle clear still says that none is going on (step 3).
+
 ## 4. Conflicts with earlier decisions
 
 1. **Booking (D-266, D-325 against D-417).** Counted as runs, most of today's "design chats" become runs. The night gate's chat forecast (~30% a week, D-325) would then shrink, and more nights would start on their own, leaving less room for runs ordered in chat. D-325's reason ("so nights leave room for them") holds for both, so the forecast counts chats and chat-started runs together (D-418); shown and booked, a chat-started run is a run.
@@ -119,5 +128,5 @@ Each step is one brief on a live-code branch, with an Opus review (D-411).
 1. **The record and the clear (built).** `chat_run.py` (pure detector, mypy --strict), its call in the watch pass before the compaction check, the kind `chat`, the new prompt, the progress line for automatic compactions. Dashboard, run-now, proposals, triage, chaining and 5-min readings follow from the record. Booking stays as it is until step 2: `run_metrics`, `pacing` and `usage_split` leave `chat` records out, and `usage_model.fire_times` always does (the owner's prompt is not a message AFClaude typed). The fill-up leaves them out until step 3. The shorter gap of §3 (D-418).
    Tests: the 22.12. sequence failing first, each guard, a quick look-up stays a chat, stop / limit / 5 h / restart, no fire counted, the runner path.
 2. **Booking.** Run rows of kind `chat`, the split and the usage driver, the ETA, the forecast over chats and chat-started runs together. Existing rows are not rewritten.
-3. **Fill-up and pace.** The fill-up after a chat-started run; the pace and window end given to the task-manager once when its chat becomes a run, through the prompt hook if it also runs for worker reports (to check), else with the next message; no extra typed turn.
-4. **Sprint.** After the sprint branch is merged: records made during an open sprint get the kind `sprint`; tests for a sprint past 5 h and at its stop.
+3. **Fill-up and pace.** The fill-up after a chat-started run; the pace and window end given to the task-manager once when its chat becomes a run, through the prompt hook if it also runs for worker reports (to check), else with the next message; no extra typed turn. Also: a chat that only set a timer for later (§3) must not be told after a clear that nothing goes on.
+4. **Sprint.** Before a sprint can be started (with S4 of docs/sprint_plan.md): work of a running sprint past its record's 5 h gets a record of kind `sprint`, a sprint at its stop is a run that waits; tests for both.
