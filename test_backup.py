@@ -1095,6 +1095,14 @@ class Format2(Base):
                 backup.restore(bundle, into)
         self.assertEqual(os.listdir(into), [])
 
+    def test_the_manifest_limit_fits_a_long_undo_history_and_create_refuses_more_than_a_restore_reads(self):
+        name = "wal-archive/ltx/9/" + "0" * 16 + "-" + "0" * 16 + ".ltx"
+        entry = json.dumps({"files": {name: {"mtime": 1765000000, "sha256": "0" * 64, "size": 1 << 30}}}, indent=2)
+        self.assertGreater(backup.MANIFEST_MAX, 30000 * len(entry))
+        with mock.patch.object(backup, "MANIFEST_MAX", 500), self.assertRaisesRegex(backup.BackupError, "manifest would be too large"):
+            backup.create(self.out, self.src)
+        self.assertEqual(os.listdir(self.out), [])
+
     def fake_read(self, clash):
         real = backup._read
         def read(bundle, into, archives_into=None, **kw):

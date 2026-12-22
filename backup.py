@@ -131,7 +131,8 @@ ARCHIVE_COPY_TRIES = 3                          # Litestream deletes files it co
 SUFFIX = ".tar.gz"
 ENC_SUFFIX = ".enc"                 # the password envelope around the tar.gz (bundle_crypt, 5e E2): afclaude-move-....tar.gz.enc
 DB_NAME = "afclaude.db"
-MANIFEST_MAX = 1024 * 1024          # bytes: a manifest is a few kB; anything larger is not ours
+MANIFEST_MAX = 16 * 1024 * 1024     # bytes: it lists every file: ~250 per WAL archive file, thousands of them after a few days (R1, 5e E5)
+                                    # and per file of the Claude part; create refuses to write what a restore would not read
 CHUNK = 1024 * 1024
 MANIFEST_KEYS = ("format", "format_version", "install_id", "install_epoch", "app_version", "schema_version",
                  "created_at", "kind", "row_counts", "files", "master_key", "wal_archive")
@@ -466,6 +467,8 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
             raise BackupError(f"{final} already exists")
         partial = final + ".partial"
         body = json.dumps(manifest, indent=2, sort_keys=True).encode()
+        if len(body) > MANIFEST_MAX:
+            raise BackupError(f"the manifest would be too large: {len(body)} bytes for {len(files)} files, at most {MANIFEST_MAX}")
         with _open_private(partial) as fh:
             writer = None if password is None else bundle_crypt.EncryptWriter(fh, password)
             with tarfile.open(fileobj=fh if writer is None else writer, mode="w:gz", compresslevel=6) as tar:
