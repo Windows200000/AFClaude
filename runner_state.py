@@ -9,7 +9,7 @@ own_session_add); this module is the runners' one door to them:
   runner_state 'keepalive' (handled, fires, limit_hits, run_stops per entry)  keepalive/keepalive_state.json
   runner_state 'keepalive.deferred' (one row per postponed start)  keepalive/keepalive_deferred.json
   runner_state 'keepalive.fillup'                                  keepalive/keepalive_fillup.json
-  runner_state 'keepalive.watch' (acts, memo per entry; phase 3a S6)  none (new in the DB era)
+  runner_state 'keepalive.watch' (acts, memo, sprint per entry; phase 3a S6)  none (new in the DB era)
   runner_state 'keepalive.usage_refresh' (window_start per entry)  keepalive/usage_refresh_state.json
   runner_state 'dispatcher' (sessions, handled, starts, alerted, rc_held per entry)  dispatcher_state.json
   runner_state 'sampler' (offsets, sessions per entry)             sampler_state.json

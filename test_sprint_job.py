@@ -1,0 +1,918 @@
+#!/usr/bin/env python3
+"""Offline tests for sprint mode S2 (docs/sprint_plan.md §3.2, §3.9; D-309, D-402, D-403, D-412): the pure plan
+(sprint.observe / next_act / next_try) and the job itself (keepalive.plan_sprint_act in the watch tick, _act_sprint)
+as the runner calls them, against a fake session (World): a transcript file, a usage meter and a clock of its own; what
+is typed lands in the transcript and is answered, or not. No claude, no tmux, no live DB."""
+import asyncio
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import testenv  # noqa: E402  (hermetic DB / data dir)
+import actions  # noqa: E402
+import failstop  # noqa: E402
+import keepalive as ka  # noqa: E402
+import run_metrics  # noqa: E402
+import runner  # noqa: E402
+import runner_state  # noqa: E402
+import sprint  # noqa: E402
+import store  # noqa: E402
+import test_runner  # noqa: E402  (its fake outcome and schedule)
+
+UTC = timezone.utc
+SID = "5b5b5b5b-0000-4000-8000-000000000001"
+NEW = "5b5b5b5b-1111-4000-8000-000000000002"          # the session after a hand-off + /clear
+T0 = datetime(2026, 12, 22, 4, 0, tzinfo=UTC)         # 05:00 Berlin
+RESET = datetime(2026, 12, 22, 8, 0, tzinfo=UTC)      # 09:00 Berlin, as on 22.12.
+WEEK = T0 + timedelta(days=4)
+MIN = timedelta(minutes=1)
+WARM = 50 * MIN
+GRACE = timedelta(seconds=90)
+OPEN = sprint.Record(started=True)
+
+
+def at(minutes):
+    return T0 + minutes * MIN
+
+
+class Plan(unittest.TestCase):
+    """sprint.py's pure plan."""
+
+    def act(self, rec, seen, now, status="open"):
+        rec = sprint.observe(rec, seen, now)
+        a = sprint.next_act(7, status, T0, rec, seen, now, keepwarm=WARM, grace=GRACE)
+        return a and (a.kind, a.at)
+
+    def test_the_start_waits_for_an_idle_session_and_for_a_limit(self):
+        new = sprint.Record()
+        self.assertEqual(self.act(new, sprint.Seen(), at(0)), ("start", at(0)))
+        self.assertIsNone(self.act(new, sprint.Seen(at(0), running=True), at(1)))
+        limited = sprint.Seen(at(0), notice_at=at(1), notice_reset=RESET)
+        self.assertEqual(self.act(new, limited, at(2)), ("start", RESET + GRACE))
+
+    def test_a_ping_is_due_after_the_silence_only(self):
+        seen = sprint.Seen(at(10), cached_reset=RESET)
+        self.assertEqual(self.act(OPEN, seen, at(20)), ("ping", at(60)))
+        self.assertIsNone(self.act(OPEN, sprint.Seen(at(10), running=True, cached_reset=RESET), at(20)))
+        self.assertEqual(self.act(OPEN, sprint.Seen(at(55), cached_reset=RESET), at(60)), ("ping", at(105)))
+
+    def test_the_resume_is_the_keep_warm_when_it_comes_soon(self):
+        seen = sprint.Seen(RESET - 20 * MIN, cached_reset=RESET)
+        self.assertEqual(self.act(OPEN, seen, RESET - 10 * MIN), ("resume", RESET + GRACE))
+        seen = sprint.Seen(RESET - 53 * MIN, cached_reset=RESET)          # 54.5 min: no ping 4 min before it
+        self.assertEqual(self.act(OPEN, seen, RESET - 10 * MIN), ("resume", RESET + GRACE))
+        seen = sprint.Seen(RESET - 58 * MIN, cached_reset=RESET)          # 59.5 min: too close to the cache's end
+        self.assertEqual(self.act(OPEN, seen, RESET - 10 * MIN), ("ping", RESET - 8 * MIN))
+
+    def test_a_limit_holds_everything_until_its_reset(self):
+        seen = sprint.Seen(at(10), notice_at=at(15), notice_reset=RESET, cached_reset=RESET)
+        for now in (at(100), RESET, RESET + MIN, RESET + 5 * MIN):         # also in the grace after it: no overdue ping
+            self.assertEqual(self.act(OPEN, seen, now), ("resume", RESET + GRACE))
+        self.assertEqual(self.act(sprint.Record(), seen, RESET + MIN), ("start", RESET + GRACE))
+
+    def test_a_passed_reset_stays_due_until_a_sprint_message_was_answered(self):
+        rec = sprint.Record(window=RESET, started=True)
+        later = RESET + timedelta(hours=5)
+        seen = sprint.Seen(RESET - 30 * MIN, cached_reset=later)           # another session opened the next window
+        self.assertEqual(self.act(rec, seen, RESET + 200 * MIN), ("resume", RESET + GRACE))
+        for m in (0, 1, 3, 20):                    # the session's own requests don't settle it: it idles now
+            seen = sprint.Seen(RESET + m * MIN, cached_reset=later)
+            self.assertEqual(self.act(rec, seen, RESET + 30 * MIN), ("resume", RESET + GRACE))
+            self.assertEqual(sprint.observe(rec, seen, RESET + 30 * MIN).window, RESET)
+        seen = sprint.Seen(RESET + 20 * MIN, running=True, cached_reset=later)
+        self.assertIsNone(self.act(rec, seen, RESET + 21 * MIN))            # it works by itself: only deferred
+        seen = sprint.Seen(RESET + 2 * MIN, cached_reset=later)
+        before = sprint.Record(window=RESET, started=True, sent=RESET - MIN)     # read before the reset: at the stop
+        self.assertEqual(self.act(before, seen, RESET + 3 * MIN), ("resume", RESET + GRACE))
+        sent = sprint.Record(window=RESET, started=True, sent=RESET + 2 * MIN)
+        self.assertEqual(self.act(sent, seen, RESET + 3 * MIN), ("ping", RESET + 52 * MIN))
+        self.assertEqual(sprint.observe(sent, seen, RESET + 3 * MIN).window, later)
+
+    def test_a_request_after_the_notice_ends_the_limit(self):
+        rec = sprint.Record(window=RESET, full_until=RESET, full_at=at(15), started=True)
+        self.assertEqual(self.act(rec, sprint.Seen(at(40), cached_reset=RESET), at(50)), ("ping", at(90)))
+
+    def test_only_an_open_sprint_is_driven(self):
+        for status in ("waiting_extra_reset", "ended", "failed"):
+            self.assertIsNone(self.act(OPEN, sprint.Seen(at(0)), at(300), status))
+
+    def test_a_notice_just_after_its_reset_is_not_tomorrows(self):
+        length = timedelta(hours=5)
+        stale = sprint.notice_reset(RESET + MIN, RESET + timedelta(days=1), False, length)
+        self.assertEqual(stale, RESET)
+        self.assertEqual(sprint.notice_reset(at(0), RESET, False, length), RESET)
+        self.assertEqual(sprint.notice_reset(at(0), WEEK, True, length), WEEK)
+
+    def test_a_retry_waits_for_the_reply_of_the_attempt_before(self):
+        wait = ka.VERIFY_TIMEOUT
+        self.assertEqual(sprint.next_try(None, "k", False, wait), (0, None))
+        self.assertEqual(sprint.next_try(sprint.Try("other", 2, at(0), True), "k", True, wait), (0, None))
+        self.assertEqual(sprint.next_try(sprint.Try("k", 1, at(0), True), "k", True, wait), (1, at(0) + wait))
+        self.assertEqual(sprint.next_try(sprint.Try("k", 1, at(0), True), "k", False, wait), (1, at(2)))
+        self.assertEqual(sprint.next_try(sprint.Try("k", 1, at(0), False), "k", False, wait), (1, at(1)))
+        slow = sprint.Try("k", 1, at(0), False, sprint.METER_RETRY)
+        self.assertEqual(sprint.next_try(slow, "k", False, wait), (1, at(0) + sprint.METER_RETRY))
+        self.assertGreaterEqual((sprint.TRIES - 1) * sprint.METER_RETRY, 15 * MIN)
+
+    def test_a_reading_without_a_percentage_has_none(self):
+        r = sprint.reading_from_usage({"session": {"percent": 0.0, "percent_missing": True, "resets_at": None},
+                                       "weekly": {"percent": 0.0, "resets_at": None}}, T0)
+        self.assertEqual((r.session_pct, r.week_pct), (None, 0.0))
+
+    def test_the_job_keeps_the_constants_of_the_watcher(self):
+        self.assertEqual(ka._round_reset(RESET + timedelta(milliseconds=700)), sprint._minute(RESET + timedelta(milliseconds=700)))
+        self.assertLess(sprint.WARM_FOR, timedelta(hours=1))
+
+
+class World(unittest.TestCase):
+    """The fake session and its host; run(until) is the runner: the watch tick each minute, then the act when due."""
+
+    def setUp(self):
+        testenv.fresh_db(self)
+        self.addCleanup(testenv.unpause)
+        testenv.clear_watch()
+        self.addCleanup(testenv.clear_watch)
+        self.dir = tempfile.mkdtemp(prefix="afclaude-sprint-job-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        testenv.set_setting("sprint_keepwarm_min", 50)
+        proj = os.path.join(self.dir, "alpha")
+        os.makedirs(proj)
+        testenv.managed_project("alpha", SID, path=proj)
+        self.now, self.sid = T0, SID
+        self.session, self.week = 20.0, 30.0
+        self.reset, self.week_reset = RESET, WEEK
+        self.mode = "reply"                 # what a typed message gets: reply | silent | lost | limit | die
+        self.typed, self.alerts, self.reads, self.logs = [], [], [], []
+        self.usage_ok, self.owner, self.locked, self.preflight = True, None, False, (True, [], "send-keys")
+        self.write(SID, "assistant", T0 - 10 * MIN)
+        p = {
+            "PROJECTS_DIR": self.dir, "STATE_FILE": os.path.join(self.dir, "st.json"),
+            "PROGRESS_FILE": os.path.join(self.dir, "P.md"),
+            "read_usage_cache": lambda: self.usage(), "fresh_usage": self.fresh, "_fire_usage": lambda: None,
+            "budget_eval": lambda u, now, display=False: {"go": False, "postpone": False, "recheck_at": None,
+                                                         "reason": "HOLD: test", "text": ""},
+            "last_mile_next_start": lambda now, usage=None: None,
+            "fillup_decision": lambda sid, now, usage=None: {"status": "off", "reason": "off"},
+            "log": self.logs.append, "alert": lambda subject, body="": self.alerts.append((self.now, subject, body)),
+            "preflight": lambda sid: self.preflight, "owner_typing": lambda sid, now: self.owner,
+            "session_lock": lambda sid, wait=None: None if self.locked else object(), "release_lock": lambda fh: None,
+            "note_late_clear": lambda sid, now: [], "current_session": lambda sid: self.sid,
+            "agent_entries": lambda sid: [], "launch_cwd": lambda a, sid, path: proj, "rules_hooked": lambda cwd: True,
+            "fire": self.fire, "verify_reply": self.verify,
+        }
+        for name, value in p.items():
+            m = mock.patch.object(ka, name, value)
+            m.start()
+            self.addCleanup(m.stop)
+        m = mock.patch.object(actions, "SPRINT_READY", True)
+        m.start()
+        self.addCleanup(m.stop)
+
+    # ---- the fake session
+
+    def path(self, sid):
+        return os.path.join(self.dir, "alpha", f"{sid}.jsonl")
+
+    def write(self, sid, kind, t, text="ok"):
+        """One transcript entry at `t`: assistant (a model request), user, limit (the notice), tool (mid-turn)."""
+        ts = t.isoformat().replace("+00:00", "Z")
+        n = len(self.logs) if hasattr(self, "logs") else 0
+        e = {"timestamp": ts, "uuid": f"u-{t.timestamp()}-{kind}-{n}", "sessionId": sid, "isSidechain": False}
+        if kind == "user":
+            e.update(type="user", message={"role": "user", "content": text})
+        else:
+            model = "<synthetic>" if kind == "limit" else "claude-opus-5-6"
+            e.update(type="assistant", requestId=f"r-{t.timestamp()}", isApiErrorMessage=kind == "limit", message={
+                "id": f"m-{t.timestamp()}-{kind}", "role": "assistant", "model": model,
+                "stop_reason": "tool_use" if kind == "tool" else "stop_sequence" if kind == "limit" else "end_turn",
+                "content": [{"type": "text", "text": text}],
+                "usage": {"input_tokens": 2, "output_tokens": 5, "cache_read_input_tokens": 90000,
+                          "cache_creation_input_tokens": 100}})
+            if kind == "limit":
+                e["error"] = "rate_limit"
+        with open(self.path(sid), "a") as f:
+            f.write(json.dumps(e) + "\n")
+        os.utime(self.path(sid), (t.timestamp(), t.timestamp()))
+
+    def limit(self, t):
+        self.session = 100.0
+        self.write(self.sid, "limit", t, f"You've hit your session limit · resets {self.reset:%-I:%M%p} (UTC)".replace("AM", "am")
+                   .replace("PM", "pm"))
+
+    def usage(self):
+        if self.now >= self.reset and self.session_resets:
+            self.session, self.reset = 0.0, self.reset + timedelta(hours=5)
+        return {"fetched_at": self.now, "session": {"percent": self.session, "resets_at": self.reset},
+                "weekly": {"percent": self.week, "resets_at": self.week_reset}}
+
+    session_resets = True
+
+    def fresh(self, now, force=False, display=False):
+        self.reads.append((self.now, display))
+        if not self.usage_ok:
+            if not display:
+                ka.fail_stop("usage reading failed", "test")
+            return None
+        return self.usage()
+
+    def fire(self, sid, cwd, msg, plan, driver="auto", prompt=None):
+        self.typed.append((self.now, prompt, msg))
+        if self.mode == "fail":
+            return 1, "", "tmux says no"
+        if self.mode != "lost":
+            self.write(sid, "user", self.now + timedelta(seconds=1), msg)
+        if self.mode == "die":
+            raise KeyboardInterrupt            # the child is killed right after typing
+        if self.mode == "reply":
+            self.write(sid, "assistant", self.now + timedelta(seconds=5))
+        elif self.mode == "limit":
+            self.limit(self.now + timedelta(seconds=5))
+        elif self.mode == "silent":            # its turn ends without a model reply
+            self.write(sid, "user", self.now + timedelta(seconds=5), "<local-command-stdout></local-command-stdout>")
+        return 0, "", ""
+
+    def verify(self, path, since, timeout=None):
+        for e in ka.iter_entries(path):
+            if ka.is_real_reply(e) and ka.parse_ts(e["timestamp"]) > self.now:
+                return e
+        self.now += ka.VERIFY_TIMEOUT
+        return None
+
+    # ---- the runner
+
+    def open(self, mode="week-full", started=True):
+        conn = store.connect()
+        try:
+            r = actions.perform(conn, "sprint.start", {"project": "alpha", "mode": mode}, actor="owner", via="cli")
+            store.update_sprint(conn, r["id"], started_at=T0.isoformat())
+        finally:
+            conn.close()
+        if started:
+            ka._sprint_note(r["id"], started=True)
+        return r["id"]
+
+    def row(self):
+        conn = store.connect()
+        try:
+            return dict(conn.execute("SELECT * FROM sprints ORDER BY id DESC LIMIT 1").fetchone())
+        finally:
+            conn.close()
+
+    def job(self, name, key=None):
+        """One child of the runner; its clock is the world's (verify moves it)."""
+        with mock.patch.object(testenv, "SID", self.sid):
+            with mock.patch.object(ka, "registry_sessions", lambda: [{"session": self.sid, "name": "alpha"}]), \
+                    mock.patch.object(ka, "_now", lambda: self.now):
+                return ka.runner_pass(name, key)
+
+    def act(self):
+        return (ka.load_watch().get("acts") or {}).get(ka.act_name("sprint", self.sid))
+
+    def run_until(self, t, act=True):
+        while self.now < t:
+            self.job("watch")
+            a = self.act()
+            if act and a and ka.parse_ts(a["at"]) <= self.now and not failstop.paused(session=self.sid)["paused"]:
+                self.job("sprint", a["run"])
+            # the watch ticks each minute; a stretch where nothing can come due is skipped over
+            ahead = ka.parse_ts(a["at"]) - self.now if a else MIN if ka.sprint_of(self.sid) else 5 * MIN
+            self.now = max(self.now + MIN, min(self.now + 10 * MIN, self.now + ahead // MIN * MIN, t))
+
+    def kinds(self):
+        return [(p, t) for t, p, _ in self.typed]
+
+
+class Job(World):
+    def test_without_an_open_sprint_nothing_happens(self):
+        """No act, no typing, no usage reading, and the state gets no row, also with an ended sprint."""
+        self.run_until(at(120))
+        with mock.patch.object(ka, "_sprint_seen", side_effect=AssertionError("not without a sprint")):
+            self.run_until(at(130))
+        self.assertEqual((self.typed, self.reads, self.alerts), ([], [], []))
+        self.assertFalse(ka.load_watch().get("sprint"))
+        self.assertIsNone(self.act())
+
+    def test_another_projects_sprint_leaves_this_session_alone(self):
+        self.open()
+        self.sid = NEW
+        self.write(NEW, "assistant", T0)
+        self.run_until(at(70))
+        self.assertEqual(self.typed, [])
+
+    def test_the_start_message_goes_out_once(self):
+        self.open(started=False)
+        self.run_until(at(30))
+        self.assertEqual(self.kinds(), [("run_sprint", T0)])
+        msg = self.typed[0][2]
+        self.assertIn("[keep-alive] Sprint (D-403)", msg)
+        self.assertIn("session 20% (stop 93% until 08:20, then 99%), resets 09:00; week 30% of 99%", msg)
+        handled = ka.load_state()["handled"]
+        self.assertEqual([run_metrics.fire_kind(k) for k in handled if k.startswith("sprint:")], ["sprint"])
+
+    def test_a_keep_warm_goes_out_when_due_and_not_before(self):
+        self.open()                                         # the last request: 10 min before T0
+        self.run_until(at(40))
+        self.assertEqual(self.typed, [])
+        self.run_until(at(41))
+        self.assertEqual(self.kinds(), [("sprint_ping", at(40))])
+        self.run_until(at(91))
+        self.assertEqual(self.kinds(), [("sprint_ping", at(40))])
+        self.run_until(at(93))
+        self.assertEqual(len(self.typed), 2)                # 50 min after the reply to the first one
+        self.assertFalse(ka.load_state().get("handled"))     # a ping is no run start
+
+    def test_the_sessions_own_requests_push_the_ping_back(self):
+        self.open()
+        self.run_until(at(35))
+        self.write(SID, "assistant", at(35))
+        self.run_until(at(85))
+        self.assertEqual(self.typed, [])
+
+    def test_a_busy_session_is_never_typed_into(self):
+        self.open()
+        self.run_until(at(39))
+        self.write(SID, "tool", at(39))                     # a turn runs: its request also kept the cache warm
+        for m in range(39, 95):                             # it goes on writing without a request of its own
+            self.write(SID, "user", at(m), "tool output")
+            self.run_until(at(m + 1))
+        self.assertEqual(self.typed, [])
+        self.write(SID, "assistant", at(95))
+        self.run_until(at(140))
+        self.assertEqual(self.typed, [])
+        self.run_until(at(147))
+        self.assertEqual(self.kinds(), [("sprint_ping", at(145))])
+
+    def test_a_turn_that_hangs_is_reported_and_not_typed_into(self):
+        self.open()
+        self.write(SID, "tool", T0)                         # its process is gone: no more entries
+        self.run_until(at(120))
+        self.assertEqual(self.typed, [])
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn("not kept warm yet", self.alerts[0][1])
+
+    def test_a_dead_session_that_ended_mid_turn_is_kept_warm(self):
+        """The same without a process: the plan is a resume, so nothing runs that the message could disturb."""
+        self.open()
+        self.preflight = (True, [], "resume")
+        self.write(SID, "tool", T0)
+        self.run_until(at(60))
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_ping", at(50))], []))
+
+    def test_a_dead_session_that_ended_mid_turn_is_resumed(self):
+        self.open()
+        self.preflight = (True, [], "resume")
+        self.run_until(RESET - 20 * MIN)
+        self.typed.clear()
+        self.write(SID, "tool", RESET - 20 * MIN)
+        self.run_until(RESET + 30 * MIN)
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_resume", RESET + 2 * MIN)], []))
+
+    def test_a_dead_session_that_ended_mid_turn_is_started(self):
+        self.write(SID, "tool", T0)
+        self.preflight = (True, [], "resume")
+        self.open(started=False)
+        self.run_until(at(30))
+        self.assertEqual((self.kinds(), self.alerts), ([("run_sprint", T0 + ka.SPRINT_TURN_HUNG)], []))
+
+    def test_a_turn_the_owner_broke_off_is_over(self):
+        self.open()
+        self.write(SID, "assistant", at(19))
+        self.write(SID, "user", at(20), "[Request interrupted by user for tool use]")
+        self.run_until(at(75))
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_ping", at(69))], []))
+
+    def test_the_owner_typing_still_holds_a_message_after_an_interrupt(self):
+        self.open()
+        self.write(SID, "user", at(0), "[Request interrupted by user]")
+        self.owner = "the owner is typing"
+        self.run_until(at(60))
+        self.assertEqual(self.typed, [])
+
+    def between(self, then):
+        """A ping is due at 40; `then` happens during its usage reading, once."""
+        self.open()
+        self.run_until(at(39))
+        real, done = self.fresh, []
+
+        def fresh(now, force=False, display=False):
+            u = real(now, force, display)
+            if not done:
+                done.append(self.now)
+                then()
+            return u
+        with mock.patch.object(ka, "fresh_usage", fresh):
+            self.run_until(at(42))
+        self.assertEqual(done, [at(40)])
+        self.assertEqual(self.typed, [])
+        self.assertNotIn("try", ka._sprint_parts(self.row()["id"]))      # not an attempt
+
+    def test_the_owner_starts_typing_during_the_usage_reading(self):
+        self.between(lambda: setattr(self, "owner", "the owner is typing"))
+        self.owner = None
+        self.run_until(at(47))
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_ping", at(45))], []))
+
+    def test_a_turn_starts_during_the_usage_reading(self):
+        self.between(lambda: self.write(SID, "user", self.now, "the owner's question"))
+        self.write(SID, "assistant", at(43))
+        self.run_until(at(95))
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_ping", at(93))], []))
+
+    def test_a_pause_during_the_usage_reading(self):
+        self.between(lambda: ka.fail_stop("something else", "test", session=SID))
+
+    def test_the_sprint_is_stopped_during_the_usage_reading(self):
+        def stop():
+            conn = store.connect()
+            actions.perform(conn, "sprint.end", {"sprint_id": self.row()["id"], "reason": "owner stop"}, actor="owner",
+                            via="cli")
+            conn.close()
+        self.between(stop)
+        self.assertEqual((self.row()["status"], self.alerts), ("ended", []))
+
+    def test_the_session_is_cleared_during_the_usage_reading(self):
+        self.between(lambda: setattr(self, "sid", NEW))
+
+    def test_a_start_is_checked_again_too(self):
+        real = self.fresh
+
+        def fresh(now, force=False, display=False):
+            self.owner = "the owner is typing" if self.now == T0 else None
+            return real(now, force, display)
+        self.open(started=False)
+        with mock.patch.object(ka, "fresh_usage", fresh):
+            self.run_until(at(1))
+            self.owner = None
+            self.run_until(at(10))
+        self.assertEqual((self.kinds(), self.alerts), ([("run_sprint", at(5))], []))
+
+    def test_an_open_row_is_not_driven_while_sprint_mode_is_off(self):
+        self.open()
+        with mock.patch.object(actions, "SPRINT_READY", False):
+            self.run_until(at(120))
+        self.assertEqual((self.typed, self.reads, self.alerts), ([], [], []))
+        self.assertIsNone(self.act())
+
+    def test_a_clear_that_landed_late_ends_the_sprint_with_its_follow_up_command(self):
+        """note_late_clear reports it once: a retry would lose what to do about it."""
+        self.open()
+        found = [("compaction: its /clear landed late", "x" * 600 + ": " + ka.follow_by_hand(SID, NEW))]
+        with mock.patch.object(ka, "note_late_clear", lambda sid, now: [found.pop()] if found else []):
+            self.run_until(at(60))
+        self.assertEqual((self.typed, self.row()["status"]), ([], "failed"))
+        (when, _, body), = self.alerts
+        self.assertEqual(when, at(40))
+        self.assertIn(ka.follow_by_hand(SID, NEW), body)
+        self.assertTrue(failstop.paused(session=SID)["paused"])
+
+    def test_the_owner_typing_holds_the_message(self):
+        self.open()
+        self.owner = "the owner is typing"
+        self.run_until(at(46))
+        self.assertEqual(self.typed, [])
+        self.owner = None
+        self.run_until(at(52))
+        self.assertEqual(self.kinds(), [("sprint_ping", at(50))])
+        self.assertEqual(self.alerts, [])
+
+    def test_the_limit_hit_early_holds_the_pings_and_resumes_at_the_reset(self):
+        """22.12.: 100% at 08:15, the reset at 09:00; no turn of the session is needed."""
+        self.open()
+        t = RESET - 45 * MIN
+        self.run_until(t - 5 * MIN)
+        self.write(SID, "assistant", t - 5 * MIN)
+        self.run_until(t)
+        self.typed.clear()
+        self.limit(t)
+        self.run_until(RESET + 2 * MIN)
+        self.assertEqual(self.typed, [])
+        self.run_until(RESET + 4 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 2 * MIN)])
+        self.assertIn("the session window was reset at", self.typed[0][2])
+        self.run_until(RESET + 30 * MIN)
+        self.assertEqual(len(self.typed), 1)
+        self.assertEqual(self.alerts, [])
+
+    def test_a_limit_hit_hours_early_sends_nothing_into_the_limit(self):
+        self.open()
+        self.limit(at(20))
+        self.run_until(RESET + 10 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 2 * MIN)])
+
+    def test_the_stop_at_93_is_resumed_at_the_reset_too(self):
+        """No limit notice at all: the session idles at the sprint stop, kept warm, and goes on at the reset (D-402)."""
+        self.open()
+        self.session = 93.0
+        self.run_until(RESET + 10 * MIN)
+        kinds = self.kinds()
+        self.assertEqual({k for k, _ in kinds[:-1]}, {"sprint_ping"})
+        self.assertEqual(kinds[-1], ("sprint_resume", RESET + 2 * MIN))
+        times = [T0 - 10 * MIN] + [t for _, t in kinds]
+        self.assertLess(max(b - a for a, b in zip(times, times[1:])), timedelta(hours=1))
+        self.assertIn("at the sprint stop: start no new load", self.typed[0][2])
+
+    def test_the_last_40_minutes_have_the_higher_stop(self):
+        self.open()
+        self.session = 95.0
+        self.run_until(RESET - 90 * MIN, act=False)
+        self.write(SID, "assistant", RESET - 91 * MIN)
+        self.run_until(RESET - 39 * MIN)
+        t, _, msg = self.typed[0]
+        self.assertEqual(t, RESET - 41 * MIN)
+        self.assertIn("at the sprint stop", msg)            # 41 min before the reset: still 93%
+        self.typed.clear()
+        self.write(SID, "assistant", RESET - 80 * MIN)
+        ka._sprint_note(self.row()["id"], window=None)
+        r = sprint.reading_from_usage(self.usage(), self.now)
+        line = ka._sprint_line(self.row(), r, RESET - 40 * MIN)
+        self.assertNotIn("at the sprint stop", line)
+        self.assertIn("stop 99% in the last 40 min", line)
+
+    def test_a_reset_passed_while_the_runner_was_down(self):
+        self.open()
+        self.run_until(RESET - 60 * MIN)
+        self.typed.clear()
+        self.now = RESET + 200 * MIN                         # no tick in between; the window after it is open already
+        self.session, self.reset = 40.0, RESET + timedelta(hours=5)
+        self.run_until(RESET + 203 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 200 * MIN)])
+        self.run_until(RESET + 230 * MIN)
+        self.assertEqual(len(self.typed), 1)
+
+    def after_own_request(self, t, sid=SID):
+        """The session idles at the stop; its only request after the reset is one of its own at `t`."""
+        self.open()
+        self.session = 93.0
+        self.run_until(min(t, RESET))
+        self.typed.clear()
+        self.now = max(self.now, t)
+        self.write(sid, "assistant", t, "at the stop")
+
+    def test_a_request_in_flight_at_the_reset_does_not_cancel_the_resume(self):
+        self.after_own_request(RESET + timedelta(seconds=5))
+        self.now = RESET + MIN
+        self.run_until(RESET + 40 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 2 * MIN)])
+
+    def test_a_workers_notice_taken_after_the_reset_does_not_cancel_the_resume(self):
+        self.after_own_request(RESET + 4 * MIN)
+        self.run_until(RESET + 40 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 5 * MIN)])
+
+    def test_a_hand_off_and_clear_over_the_reset_does_not_cancel_the_resume(self):
+        self.open()
+        self.session = 93.0
+        self.run_until(RESET - 3 * MIN)
+        self.typed.clear()
+        self.locked = True
+        self.run_until(RESET + 4 * MIN)
+        self.locked, self.sid = False, NEW
+        self.write(NEW, "assistant", RESET + 3 * MIN)
+        conn = store.connect()
+        store.update_project(conn, "alpha", manager_session=NEW)
+        conn.close()
+        self.run_until(RESET + 40 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 4 * MIN)])
+
+    def test_a_session_that_works_through_the_reset_gets_the_resume_once_it_idles(self):
+        self.open()
+        self.run_until(RESET - 5 * MIN)
+        self.typed.clear()
+        for m in range(-5, 30):
+            self.write(SID, "tool", RESET + m * MIN)
+            self.run_until(RESET + (m + 1) * MIN)
+        self.assertEqual((self.typed, self.alerts), ([], []))
+        self.write(SID, "assistant", RESET + 30 * MIN)
+        self.run_until(RESET + 75 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 31 * MIN)])
+
+    def test_a_down_runner_that_never_saw_the_limit_resumes_from_the_notice(self):
+        self.open()
+        self.limit(at(20))
+        self.now = RESET + 90 * MIN
+        self.run_until(RESET + 93 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 90 * MIN)])
+
+    def test_a_resume_without_a_reply_is_retried_then_fails_loudly(self):
+        self.open()
+        self.limit(RESET - 45 * MIN)
+        self.mode = "silent"
+        self.run_until(RESET + 120 * MIN)
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_resume"] * sprint.TRIES)
+        self.assertEqual(self.row()["status"], "failed")
+        self.assertIn("no-reply", self.row()["end_reason"])
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn("resume given up after 3 attempts", self.alerts[0][1])
+        self.assertTrue(failstop.paused(session=SID)["paused"])
+        self.assertFalse(failstop.paused()["paused"])        # its project only
+
+    def test_a_resume_answered_at_the_second_try_goes_on(self):
+        self.open()
+        self.limit(RESET - 45 * MIN)
+        self.mode = "silent"
+        self.run_until(RESET + 3 * MIN)
+        self.mode = "reply"
+        self.run_until(RESET + 40 * MIN)
+        self.assertEqual(len(self.typed), 2)
+        self.assertEqual((self.row()["status"], self.alerts), ("open", []))
+
+    def test_a_ping_the_launcher_refuses_fails_after_its_tries(self):
+        self.open()
+        self.mode = "fail"
+        self.run_until(at(60))
+        self.assertEqual(len(self.typed), sprint.TRIES)
+        self.assertEqual(self.row()["status"], "failed")
+        self.assertIn("tmux says no", self.row()["end_reason"])
+
+    def test_a_ping_that_runs_into_the_limit_is_no_failure(self):
+        self.open()
+        self.mode = "limit"
+        self.run_until(at(60))
+        self.mode = "reply"
+        self.run_until(RESET + 5 * MIN)
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_ping", "sprint_resume"])
+        self.assertEqual((self.row()["status"], self.alerts), ("open", []))
+
+    def test_an_unread_usage_is_retried_then_fails(self):
+        self.open()
+        self.usage_ok = False
+        self.run_until(at(60))
+        self.assertEqual(self.typed, [])                     # never blind
+        self.assertEqual([d for _, d in self.reads], [True, True, False])
+        self.assertEqual(self.row()["status"], "failed")
+        self.assertTrue(self.alerts)
+
+    def test_a_reset_that_slips_is_waited_for(self):
+        self.open()
+        self.session_resets = False
+        self.limit(RESET - 45 * MIN)
+        self.run_until(RESET + 8 * MIN)
+        self.assertEqual(self.typed, [])
+        self.session_resets = True
+        self.run_until(RESET + 10 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 8 * MIN)])
+
+    def test_a_reset_that_never_shows_fails_the_sprint(self):
+        self.open()
+        self.session_resets = False
+        self.limit(RESET - 45 * MIN)
+        self.run_until(RESET + 60 * MIN)
+        self.assertEqual((self.typed, self.row()["status"]), ([], "failed"))
+        self.assertEqual(len(self.alerts), 1)
+
+    def test_a_reset_that_slips_at_the_stop_is_waited_for_too(self):
+        """Below 100%: sent into the old window the resume would only say "start no new load", and be used up."""
+        self.open()
+        self.session, self.session_resets = 95.0, False
+        self.run_until(RESET + 6 * MIN)
+        self.assertNotIn("sprint_resume", [k for k, _ in self.kinds()])
+        self.typed.clear()
+        self.session_resets = True
+        self.run_until(RESET + 30 * MIN)
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_resume", RESET + 6 * MIN)], []))
+        self.assertNotIn("at the sprint stop", self.typed[0][2])
+
+    def test_a_reset_that_never_shows_at_the_stop_fails_the_sprint(self):
+        self.open()
+        self.session, self.session_resets = 95.0, False
+        self.run_until(RESET + 60 * MIN)
+        self.assertNotIn("sprint_resume", [k for k, _ in self.kinds()])
+        self.assertEqual(self.row()["status"], "failed")
+        self.assertIn("still shows the session at 95%", self.row()["end_reason"])
+
+    def test_below_the_stop_a_slipped_reset_holds_nothing(self):
+        self.open()
+        self.session, self.session_resets = 60.0, False
+        self.run_until(RESET + 6 * MIN)
+        self.assertEqual(self.kinds()[-1], ("sprint_resume", RESET + 2 * MIN))
+
+    def without_a_session_meter(self, back):
+        """At the limit; from the reset on the usage has no session meter, until `back`."""
+        self.open()
+        self.limit(RESET - 45 * MIN)
+        real = self.usage
+
+        def usage():
+            u = real()
+            if RESET <= self.now < back:
+                u.pop("session")
+            return u
+        with mock.patch.object(self, "usage", usage):
+            self.run_until(RESET + 40 * MIN)
+        self.assertEqual([t for t, _ in self.reads], [RESET + m * MIN for m in (2, 10, 18)])
+
+    def test_a_session_meter_missing_after_the_reset_is_waited_for(self):
+        self.without_a_session_meter(RESET + 12 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 18 * MIN)])
+        self.assertEqual((self.row()["status"], self.alerts), ("open", []))
+
+    def test_a_session_meter_that_never_comes_fails_the_sprint(self):
+        self.without_a_session_meter(RESET + 90 * MIN)
+        self.assertEqual((self.typed, self.row()["status"], len(self.alerts)), ([], "failed", 1))
+        self.assertIn("lacks a meter", self.row()["end_reason"])
+
+    def test_a_meter_at_0_without_a_reset_time_is_fine(self):
+        self.open()
+        self.limit(RESET - 45 * MIN)
+        real = self.usage
+
+        def usage():
+            u = real()
+            if self.now >= RESET and not self.typed:          # no window is open yet
+                u["session"] = {"percent": 0.0, "resets_at": None}
+            return u
+        with mock.patch.object(self, "usage", usage):
+            self.run_until(RESET + 5 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 2 * MIN)])
+
+    def test_nothing_is_typed_without_its_attempt_on_record(self):
+        self.open()
+        self.run_until(at(41), act=False)
+        run = self.act()["run"]
+        with mock.patch.object(runner_state, "save", lambda *a, **k: False):
+            with self.assertRaisesRegex(RuntimeError, "could not be saved"):     # the runner: alert + pause
+                self.job("sprint", run)
+        self.assertEqual(self.typed, [])
+
+    def test_the_runners_own_loop_drives_it_across_a_restart(self):
+        """runner.Runner plans and starts the children (watch, sprint) itself: a ping, the resume at the reset's
+        second, each once, also with a new runner in between."""
+        world = self
+
+        class Children:
+            async def run(self, argv, timeout_s, on_pid):
+                name, key = argv[3], argv[5] if "--key" in argv else None
+                world.job(name, key)
+                return test_runner.ok()
+
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        fails = []
+
+        def boot():
+            r = runner.Runner(conn, owns=frozenset({"watch", "sprint"}), clock=lambda: self.now, log_fn=self.logs.append,
+                              fail=lambda *a, **k: fails.append(a), schedule_cfg=test_runner.CFG, supervise={},
+                              spawner=Children(), sock=os.path.join(self.dir, "r.sock"))
+            r.boot()
+            return r
+
+        async def drive(r, until):
+            while self.now < until:
+                for due in r.plan(self.now):
+                    r.start(due, self.now)
+                    while r.tasks:
+                        await asyncio.gather(*r.tasks.values())
+                self.now += timedelta(seconds=30)
+
+        async def go():
+            r = boot()
+            await drive(r, at(60))
+            self.assertEqual([k for k, _ in self.kinds()], ["sprint_ping"])
+            self.limit(self.now)
+            self.typed.clear()
+            await drive(r, RESET - 2 * MIN)
+            self.assertEqual(self.typed, [])
+            actions.runner_state_put(conn, {"clean_exit": True}, actor="runner", via="runner")      # a deploy's restart
+            r = boot()
+            await drive(r, RESET + 45 * MIN)
+        self.open()
+        with mock.patch.object(runner, "_signal_group", side_effect=AssertionError("no signals")):
+            asyncio.run(go())
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + GRACE)])
+        self.assertEqual((fails, self.alerts, self.row()["status"]), ([], [], "open"))
+
+    def test_paused_nothing_is_sent_and_the_resume_waits_for_the_pause(self):
+        self.open()
+        self.limit(RESET - 45 * MIN)
+        self.run_until(RESET - 5 * MIN)
+        ka.fail_stop("something else", "test", session=SID)
+        self.alerts.clear()
+        self.run_until(RESET + 30 * MIN)
+        self.assertIsNone(self.act())
+        self.assertEqual((self.typed, self.reads), ([], []))
+        conn = store.connect()
+        actions.perform(conn, "automation.set_project", {"project": "alpha", "paused": False}, actor="owner", via="cli")
+        conn.close()
+        self.run_until(RESET + 33 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 30 * MIN)])
+
+    def test_a_pause_between_plan_and_act(self):
+        self.open()
+        self.run_until(at(41), act=False)
+        run = self.act()["run"]
+        ka.fail_stop("something else", "test", session=SID)
+        self.job("sprint", run)
+        self.assertEqual(self.typed, [])
+
+    def test_a_hand_off_and_clear_in_progress(self):
+        """The /clear holds the session's lock: nothing is typed; the sprint goes on with the new session."""
+        self.open()
+        self.locked = True
+        self.run_until(at(48))
+        self.assertEqual(self.typed, [])
+        self.locked = False
+        self.sid = NEW                                       # cleared, the registry follows at the next tick
+        self.write(NEW, "assistant", at(48))
+        conn = store.connect()
+        store.update_project(conn, "alpha", manager_session=NEW)
+        conn.close()
+        self.run_until(at(97))
+        self.assertEqual(self.typed, [])
+        self.run_until(at(100))
+        self.assertEqual(self.kinds(), [("sprint_ping", at(98))])
+
+    def test_an_id_the_session_was_cleared_from_is_not_typed_into(self):
+        self.open()
+        self.run_until(at(41), act=False)
+        run = self.act()["run"]
+        with mock.patch.object(ka, "current_session", lambda sid: NEW):
+            self.job("sprint", run)
+        self.assertEqual(self.typed, [])
+
+    def die_while_typing(self, landed):
+        """The act's child is killed between typing and the reply, as a crash does; a new runner takes over (the
+        runner's own alert + pause for the cut-off run, D-257, cleared by then)."""
+        self.open()
+        self.limit(RESET - 45 * MIN)
+        self.run_until(RESET + 2 * MIN)
+        self.job("watch")
+        self.mode = "die"
+        with self.assertRaises(KeyboardInterrupt):
+            self.job("sprint", self.act()["run"])
+        if not landed:
+            lines = open(self.path(SID)).read().splitlines(True)[:-1]
+            open(self.path(SID), "w").writelines(lines)
+            t = (RESET - 45 * MIN).timestamp()
+            os.utime(self.path(SID), (t, t))
+        self.mode = "reply"
+        self.typed.clear()
+        self.now += MIN
+
+    def test_a_restart_after_typing_does_not_type_twice(self):
+        self.die_while_typing(landed=True)
+        self.write(SID, "assistant", self.now)               # the session answers on its own
+        self.run_until(self.now + 30 * MIN)
+        self.assertEqual((self.typed, self.alerts), ([], []))
+
+    def test_a_restart_before_the_message_landed_sends_it_once_more(self):
+        t = RESET + 2 * MIN
+        self.die_while_typing(landed=False)
+        self.run_until(self.now + 30 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", t + sprint.LANDED_AFTER)])
+
+    def test_a_restart_with_an_unanswered_message_retries_after_the_reply_wait(self):
+        t = RESET + 2 * MIN
+        self.die_while_typing(landed=True)
+        self.write(SID, "user", self.now, "<local-command-stdout></local-command-stdout>")
+        self.run_until(t + 9 * MIN)
+        self.assertEqual(self.typed, [])
+        self.run_until(t + 13 * MIN)
+        self.assertEqual(len(self.typed), 1)
+
+    def test_a_start_cut_off_after_typing_counts_once_it_was_answered(self):
+        self.open(started=False)
+        self.job("watch")
+        self.mode = "die"
+        with self.assertRaises(KeyboardInterrupt):
+            self.job("sprint", self.act()["run"])
+        self.mode = "reply"
+        self.write(SID, "assistant", self.now + timedelta(seconds=20))
+        self.now += MIN
+        self.run_until(at(40))
+        self.assertEqual([k for k, _ in self.kinds()], ["run_sprint"])
+
+    def test_a_tick_during_a_running_act_plans_nothing_twice(self):
+        self.open()
+        self.run_until(at(41), act=False)
+        a = self.act()
+        self.job("watch")
+        self.assertEqual(self.act(), a)
+
+    def test_the_record_of_an_older_sprint_goes(self):
+        first = self.open()
+        self.run_until(at(2))
+        self.assertTrue(any(k.startswith(f"{first}:") for k in ka.load_watch()["sprint"]))
+        conn = store.connect()
+        actions.perform(conn, "sprint.end", {"sprint_id": first, "reason": "test"}, actor="owner", via="cli")
+        conn.close()
+        second = self.open()
+        self.run_until(at(4))
+        self.assertEqual({k.split(":")[0] for k in ka.load_watch()["sprint"]}, {str(second)})
+
+    def test_a_plan_that_fails_pauses_the_project_only(self):
+        self.open()
+        with mock.patch.object(ka, "_sprint_seen", side_effect=OSError("disk")):
+            self.job("watch")
+        self.assertTrue(failstop.paused(session=SID)["paused"])
+        self.assertEqual(len(self.alerts), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

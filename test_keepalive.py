@@ -38,7 +38,7 @@ _CFG_DIR = tempfile.TemporaryDirectory()
 import pacing as budget  # noqa: E402
 
 _OLD_FILES = (budget.SAMPLES_FILE, ka.DEFER_FILE, budget.FIRE_FILES, ka.USAGE_STATE_FILE, ka.alert,
-              ka.compaction_pass)
+              ka.compaction_pass, ka.FILLUP_FILE)
 
 
 setcfg = testenv.setcfg     # the DB settings for a test: the code defaults, then kw
@@ -64,7 +64,7 @@ def setUpModule():
 def tearDownModule():
     testenv.clear_settings()
     (budget.SAMPLES_FILE, ka.DEFER_FILE, budget.FIRE_FILES, ka.USAGE_STATE_FILE, ka.alert,
-     ka.compaction_pass) = _OLD_FILES
+     ka.compaction_pass, ka.FILLUP_FILE) = _OLD_FILES
     _CFG_DIR.cleanup()
 
 
