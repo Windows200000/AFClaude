@@ -51,7 +51,7 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
                 # 13 = 9..12 folded (X2, X4, E1, X5) + 5e E3: data_dirs, --edit-config, ka_resume.sh's required --cwd/KA_TRUST_ROOT
-                "13": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "4f1e07a5e394bf9e649aa2f64dbac3e4b998e659c72cb5d0621228eb86d47514",  # public-check: allow (sha256 pin)
+                "13": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "13b78cc8be687b7cd950db16ce9f831f82a9e1bb46f27956d52cc24952237a2a",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "0dac95895ffdc8890911a2d9219fdbcf59282b24d1ddba5ca4eac22b34d219ea",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"

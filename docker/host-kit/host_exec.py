@@ -19,7 +19,9 @@ values (data dir, allowed roots, repo, Claude binary) are in <share>/afclaude/ho
 a missing or malformed file refuses every command. host.json is written only by the owner's install on
 the host (D-338): there is no command that changes it. Python 3.9 compatible (the host's python3).
 
-Allowed (exact shapes):
+Allowed (exact shapes), each optionally behind `--repo <checkout>` (the checkout the caller works on: AFCLAUDE_HOST_REPO;
+accepted only when host.json's `repo` or `repos` lists it, else a denial; append-note, doc-files read, df and ka_resume.sh's
+KA_REPO use it, none given = `repo`; D-406):
   ka_resume.sh --session <uuid> --tmux <name> --message <text> [--cwd <dir under a root>] [--name <t>]
                [--model <m>] [--effort low|medium|high|xhigh|max] [--config-dir <a host.json config_dirs path>]
                [--new] [--no-remote-control]
@@ -559,6 +561,8 @@ class Config(NamedTuple):
     config_mode: str = "separate"   # optional `claude_config_mode`: "shared" opens the export of the default config dir (D-165, D-338)
     data_dirs: Tuple[str, ...] = ()  # optional: more container-writable data folders beside `data` (a same-host move lists the old
                                      # and the new one side by side, phase 5e E3); each is refused exactly as `data` is
+    repos: Tuple[str, ...] = ()      # optional: more AFClaude checkouts beside `repo` (the new clone next to the old one, D-406); the
+                                     # kit uses the one the container names (`--repo DIR` before the command), only if listed
 
 
 class ConfigError(Exception):
@@ -568,6 +572,19 @@ class ConfigError(Exception):
 def data_folders(cfg_: Config) -> List[str]:
     """Every container-writable data folder host.json names: `data`, then `data_dirs`."""
     return [cfg_.data, *cfg_.data_dirs]
+
+
+def repo_folders(cfg_: Config) -> List[str]:
+    """Every AFClaude checkout host.json names: `repo`, then `repos`."""
+    return [cfg_.repo, *cfg_.repos]
+
+
+_named_repo: Optional[str] = None      # the checkout the caller named with `--repo DIR` (main sets it; only a listed one)
+
+
+def repo_path() -> str:
+    """The checkout this call works on: the one the container named (already checked to be listed), else host.json's `repo`."""
+    return _named_repo or cfg().repo
 
 
 def in_data(real: str) -> bool:
@@ -586,16 +603,17 @@ def _abs_path(v: Any, what: str) -> str:
 def parse_config(text: str) -> Config:
     """host.json's text -> Config, or ConfigError. These keys: format (CONFIG_FORMAT), roots (1..MAX_ROOTS
     absolute paths), repo, claude, data (absolute paths), and optionally config_dirs ({id: absolute path}),
-    data_dirs (more data folders, MAX_ROOTS at most, none twice or equal to `data`) and claude_config_mode ("shared"|"separate", written by the owner only: claude-export reads the default config dir
+    data_dirs (more data folders, MAX_ROOTS at most, none twice or equal to `data`), repos (more checkouts, same rules
+    against `repo`) and claude_config_mode ("shared"|"separate", written by the owner only: claude-export reads the default config dir
     and ~/.claude.json only while it says shared)."""
     try:
         d = json.loads(text)
     except ValueError as e:
         raise ConfigError(f"not JSON: {e}")
     base = {"format", "roots", "repo", "claude", "data"}
-    if not isinstance(d, dict) or not base <= set(d) <= base | {"config_dirs", "claude_config_mode", "data_dirs"}:
+    if not isinstance(d, dict) or not base <= set(d) <= base | {"config_dirs", "claude_config_mode", "data_dirs", "repos"}:
         raise ConfigError("must be an object with the keys format, roots, repo, claude, data (and optionally config_dirs, "
-                          "data_dirs, claude_config_mode)")
+                          "data_dirs, repos, claude_config_mode)")
     mode = d.get("claude_config_mode", "separate")
     if mode not in ("shared", "separate"):
         raise ConfigError("claude_config_mode must be shared or separate")
@@ -616,9 +634,16 @@ def parse_config(text: str) -> Config:
     extra = tuple(_abs_path(x, "a data_dirs entry") for x in more)
     if len(set(extra) | {data}) != len(extra) + 1:
         raise ConfigError("data_dirs lists a folder twice or the one `data` already names")
-    return Config([_abs_path(r, "a root") for r in roots], _abs_path(d["repo"], "repo"),
+    repo = _abs_path(d["repo"], "repo")
+    more_repos = d.get("repos", [])
+    if not isinstance(more_repos, list) or len(more_repos) > MAX_ROOTS:
+        raise ConfigError(f"repos must be a list of at most {MAX_ROOTS} paths")
+    extra_repos = tuple(_abs_path(x, "a repos entry") for x in more_repos)
+    if len(set(extra_repos) | {repo}) != len(extra_repos) + 1:
+        raise ConfigError("repos lists a checkout twice or the one `repo` already names")
+    return Config([_abs_path(r, "a root") for r in roots], repo,
                   _abs_path(d["claude"], "claude"), data,
-                  tuple((k, _abs_path(v, f"config dir {k}")) for k, v in sorted(dirs.items())), mode, extra)
+                  tuple((k, _abs_path(v, f"config dir {k}")) for k, v in sorted(dirs.items())), mode, extra, extra_repos)
 
 
 def inside(real: str, base: str) -> bool:
@@ -631,7 +656,7 @@ def check_outside_data(cfg_: Config) -> None:
     a data folder (`data` or one of `data_dirs`) or below it: the container writes there, so anything the host
     executes, appends to or reads as its own from there is the container's. A root that merely contains a data
     folder is fine (the data folder itself is refused as a cwd or doc dir at use)."""
-    things = [("claude", cfg_.claude), ("repo", cfg_.repo)] + [("a root", r) for r in cfg_.roots] \
+    things = [("claude", cfg_.claude)] + [("repo", r) for r in repo_folders(cfg_)] + [("a root", r) for r in cfg_.roots] \
         + [(f"config dir {k}", v) for k, v in cfg_.config_dirs]
     for data_dir in data_folders(cfg_):
         data = os.path.realpath(data_dir)
@@ -670,6 +695,8 @@ def config_text(cfg: Config) -> str:
         d["config_dirs"] = dict(cfg.config_dirs)
     if cfg.data_dirs:
         d["data_dirs"] = list(cfg.data_dirs)
+    if cfg.repos:
+        d["repos"] = list(cfg.repos)
     if cfg.config_mode != "separate":
         d["claude_config_mode"] = cfg.config_mode
     return json.dumps(d, indent=2) + "\n"
@@ -773,17 +800,20 @@ def kit_version_json() -> str:
 def _owned_dir(path: str, may_be_new: bool = False) -> str:
     """`path` resolved, for the install's `--write-config`: an existing directory of this user, not the home,
     an ancestor of it or inside a dot-directory of it (~/.ssh, ~/.claude, ...). `may_be_new` (the install's dry run of
-    --edit-config, before it makes the folder): a missing path is accepted when its parent is a directory of this user."""
+    --edit-config, before it makes the folder): a missing path is accepted when its nearest existing folder above is a directory of this user."""
     real = os.path.realpath(_abs_path(path, "a root"))
     try:
         st = os.stat(real)
     except FileNotFoundError:
         if not may_be_new:
             raise ConfigError(f"{path}: No such file or directory")
+        above = os.path.dirname(real)
+        while not os.path.lexists(above) and above != os.sep:
+            above = os.path.dirname(above)
         try:
-            st = os.stat(os.path.dirname(real))
+            st = os.stat(above)
         except OSError as e:
-            raise ConfigError(f"{path}: its parent folder: {e.strerror}")
+            raise ConfigError(f"{path}: the folder above it ({above}): {e.strerror}")
     except OSError as e:
         raise ConfigError(f"{path}: {e.strerror}")
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
@@ -1193,7 +1223,7 @@ def doc_files_json(args: List[str]) -> str:
         deny("doc-files read <dir> <name>... (names: " + ", ".join(DOC_NAMES) + ")")
     real = under_roots(args[1])
     if real is None and args[1].startswith("/") and "\0" not in args[1] and \
-            os.path.realpath(args[1]) == os.path.realpath(cfg().repo):
+            os.path.realpath(args[1]) == os.path.realpath(repo_path()):
         real = os.path.realpath(args[1])      # the repo is outside the data dir (check_outside_data)
     if real is None:
         deny("doc-files: directory outside the allowed roots (or in the data directory)")
@@ -1225,7 +1255,7 @@ def doc_files_json(args: List[str]) -> str:
 def df_json() -> str:
     """Free space under the Claude dir and the repo (host.json's), the two the host check watches."""
     out: Dict[str, Any] = {}
-    for key, path in (("claude_dir", os.path.join(HOME, ".claude")), ("repo", cfg().repo)):
+    for key, path in (("claude_dir", os.path.join(HOME, ".claude")), ("repo", repo_path())):
         try:
             v = os.statvfs(path)
         except OSError as e:
@@ -1962,6 +1992,7 @@ def claude_restore(args: List[str], stream: Any) -> str:
 
 
 def main() -> int:
+    global _named_repo
     config = cfg()          # first: no host.json (or a malformed one) refuses every command
     raw = os.environ.get("SSH_ORIGINAL_COMMAND", "")
     try:
@@ -1970,6 +2001,10 @@ def main() -> int:
         deny("unparsable")
     if not argv:
         deny("empty")
+    if argv[0] == "--repo":        # the checkout the container works on (AFCLAUDE_HOST_REPO), accepted only when host.json lists it (D-406)
+        if len(argv) < 3 or argv[1] not in repo_folders(config):
+            deny(f"repo {argv[1] if len(argv) > 1 else ''!r} is not one of host.json's repo/repos; re-run the host kit install (--add-repo)")
+        _named_repo, argv = argv[1], argv[2:]
     head, args = argv[0], argv[1:]
     if head not in COMMANDS:
         deny("not whitelisted")
@@ -1985,7 +2020,7 @@ def main() -> int:
         # the script's own check of --cwd / --config-dir against the container-writable folders (every data folder of
         # host.json, newline-separated), and the checkout whose keepalive.py --rules-for a session may run unasked
         ENV["KA_DATA_DIRS"] = "\n".join(os.path.realpath(d) for d in data_folders(config))
-        ENV["KA_REPO"] = config.repo
+        ENV["KA_REPO"] = repo_path()
     elif head == "claude" and args in (["agents", "--json"], ["agents", "--json", "--all"]):
         cmd = [config.claude] + args
     elif head == "claude" and args == ["-p", "--no-session-persistence", "--permission-mode", "dontAsk", "/usage"]:
@@ -2059,7 +2094,7 @@ def main() -> int:
         except UnicodeDecodeError:
             deny("append-note not UTF-8")
         try:      # O_NOFOLLOW: a symlink in the repo is refused, not followed (the repo is outside the data dir)
-            fd = os.open(os.path.join(config.repo, args[0]), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+            fd = os.open(os.path.join(repo_path(), args[0]), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
         except OSError as e:
             deny(f"append-note {args[0]}: {e.strerror}")
         with os.fdopen(fd, "w") as fh:
@@ -2192,7 +2227,8 @@ def own_config_dir(path: str, roots: List[str]) -> str:
 
 
 def edit_config(old: Config, add_roots: List[str], add_data: List[str], add_config_dirs: List[str], drop_data: List[str],
-                dry_run: bool) -> Tuple[Config, List[str]]:
+                dry_run: bool, add_repos: Optional[List[str]] = None,
+                drop_repos: Optional[List[str]] = None) -> Tuple[Config, List[str]]:
     """The install's `--edit-config` (phase 5e E3): `old` with roots and data folders added, config dirs added (ID=DIR) and
     data folders dropped, every other key as it is. -> the new Config and a line per change (nothing for an entry that is
     already there: a re-run with the same arguments changes nothing). All or nothing: any bad entry raises ConfigError, and the
@@ -2200,7 +2236,8 @@ def edit_config(old: Config, add_roots: List[str], add_data: List[str], add_conf
     them; added config dirs as `--claude-config-dir` checks its (directly in a root); an id that already names another dir
     is refused, not replaced; a dropped folder must be listed, may not be one that was just added, and at least one data
     folder stays (dropping `data` promotes the first of `data_dirs`). `dry_run`: folders that do not exist yet are fine
-    (the install makes them next)."""
+    (the install makes them next). Checkouts (`--add-repo`, `--drop-repo`, D-406) work like data folders, with `repos` beside
+    `repo`, except that an added one need not exist yet (the cut-over's driver clones it later)."""
     changes: List[str] = []
     roots = list(old.roots)
     for r in add_roots:
@@ -2233,6 +2270,30 @@ def edit_config(old: Config, add_roots: List[str], add_data: List[str], add_conf
         else:
             more.remove(listed[0])
         changes.append(f"data folder {listed[0]} dropped (the folder and its bridge/ key copy stay where they are)")
+    repo = old.repo
+    repos = list(old.repos)
+    added_repos: List[str] = []
+    for r in add_repos or []:
+        real = _owned_dir(r, True)
+        if real in [os.path.realpath(x) for x in [repo, *repos]]:
+            continue
+        repos.append(real)
+        added_repos.append(real)
+        changes.append(f"repo {real} added")
+    for r in drop_repos or []:
+        real = os.path.realpath(_abs_path(r, "a repo to drop"))
+        if real in added_repos:
+            raise ConfigError(f"{r} is added and dropped in the same call")
+        listed = [x for x in [repo, *repos] if os.path.realpath(x) == real]
+        if not listed:
+            raise ConfigError(f"{r} is not one of host.json's repo/repos {[repo, *repos]}")
+        if len(repos) == 0:
+            raise ConfigError(f"{r} is the only repo: at least one stays")
+        if listed[0] == repo:
+            repo, repos = repos[0], repos[1:]
+        else:
+            repos.remove(listed[0])
+        changes.append(f"repo {listed[0]} dropped (the checkout stays where it is)")
     dirs = dict(old.config_dirs)
     probe = old._replace(roots=roots)
     for spec in add_config_dirs:
@@ -2247,7 +2308,8 @@ def edit_config(old: Config, add_roots: List[str], add_data: List[str], add_conf
             continue
         dirs[ident] = path
         changes.append(f"config dir {ident} -> {path} added")
-    new = old._replace(roots=roots, data=data, data_dirs=tuple(more), config_dirs=tuple(sorted(dirs.items())))
+    new = old._replace(roots=roots, data=data, data_dirs=tuple(more), repo=repo, repos=tuple(repos),
+                       config_dirs=tuple(sorted(dirs.items())))
     parse_config(config_text(new))      # the same checks a reader makes: counts, duplicates, shapes
     check_outside_data(new)
     return new, changes
@@ -2269,11 +2331,12 @@ def install_args(argv: List[str]) -> int:
       --set-config-mode <host.json> shared|separate   (rewrites an existing host.json with that claude_config_mode and every
                                                 other key as it is; the install's `--claude-config-mode`)
       --edit-config <host.json> [--dry-run] [--add-root DIR]... [--add-data DIR]... [--add-config-dir ID=DIR]...
-                                                [--drop-data DIR]...
+                                                [--drop-data DIR]... [--add-repo DIR]... [--drop-repo DIR]...
                                                 (rewrites an existing host.json with those changes, every other key as it is, in
                                                 one step: any bad entry changes nothing; `data_dirs` is where the added data
-                                                folders go. --dry-run only checks; the install's --add-root, --add-data,
-                                                --add-config-dir and --drop-data)
+                                                folders go, `repos` for the added checkouts (D-406: the kit works on the
+                                                one the container names, only if listed). --dry-run only checks; the install's
+                                                --add-root, --add-data, --add-config-dir, --drop-data, --add-repo, --drop-repo)
       --run <command>                           (tests: main() with <command> as the client's command)"""
     if FORCED:
         deny("install mode over ssh")
@@ -2352,7 +2415,8 @@ def install_args(argv: List[str]) -> int:
             return 1
         return 0
     if len(argv) >= 2 and argv[0] == "--edit-config":
-        flags = {"--add-root": "roots", "--add-data": "data", "--add-config-dir": "dirs", "--drop-data": "drop"}
+        flags = {"--add-root": "roots", "--add-data": "data", "--add-config-dir": "dirs", "--drop-data": "drop",
+                 "--add-repo": "repos", "--drop-repo": "drop_repos"}
         got: Dict[str, List[str]] = {k: [] for k in flags.values()}
         dry = False
         rest = argv[2:]
@@ -2365,11 +2429,12 @@ def install_args(argv: List[str]) -> int:
                 rest = rest[2:]
             else:
                 print("usage: --edit-config FILE [--dry-run] [--add-root DIR] [--add-data DIR] [--add-config-dir ID=DIR] "
-                      "[--drop-data DIR]", file=sys.stderr)
+                      "[--drop-data DIR] [--add-repo DIR] [--drop-repo DIR]", file=sys.stderr)
                 return 2
         try:
             old = load_config(argv[1])                 # a valid file of this user, or nothing is touched
-            new, changes = edit_config(old, got["roots"], got["data"], got["dirs"], got["drop"], dry)
+            new, changes = edit_config(old, got["roots"], got["data"], got["dirs"], got["drop"], dry, got["repos"],
+                                       got["drop_repos"])
             if not dry and new != old:
                 write_config(argv[1], new)
                 load_config(argv[1])

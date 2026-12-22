@@ -7,6 +7,7 @@
 #   docker/install_host_bridge.sh --root DIR [--root DIR ...] [--data DIR] [--from CIDR] [--claude FILE] [--bin DIR]
 #                                   [--claude-config-mode shared|separate] [--claude-config-dir DIR]
 #                                   [--add-root DIR]... [--add-data DIR]... [--add-config-dir ID=DIR]... [--drop-data DIR]...
+#                                   [--add-repo DIR]... [--drop-repo DIR]...
 #     --root    an allowed root (a launch's cwd must be inside one); at least one; only used when
 #               host.json does not exist yet (to change it, delete the file and run the install again)
 #     --data    the data directory the container mounts read-write (default: <checkout>/data); a copy of the
@@ -34,9 +35,14 @@
 #               under an id (not `default`; directly inside a root); an id that names another dir is refused, not replaced.
 #               --drop-data: the folder leaves host.json (`data` is replaced by the first of `data_dirs`; at least one stays);
 #               the folder and its bridge/ key copy stay on disk. Entries already there are left as they are, so a re-run with the
-#               same arguments changes nothing (give --drop-data once: a folder that is not listed is refused). The move to new
-#               folders, once: --add-root NEW_ROOT --add-data NEW_DATA --add-config-dir afc=NEW_ROOT/.claude-afclaude (with the
-#               --from, --bin and --claude-config-mode you gave before); the narrowing later: --data NEW_DATA --drop-data OLD_DATA
+#               same arguments changes nothing (give --drop-data once: a folder that is not listed is refused).
+#               --add-repo (D-406): one more AFClaude checkout beside the one this script lives in, listed in host.json's `repos`:
+#               the kit works on the checkout the container names (AFCLAUDE_HOST_REPO) and only if it is listed, so the new clone
+#               of the cut-over is added here, before it exists (its parent folder must; nothing is made); --drop-repo is the
+#               narrowing (the first of `repos` becomes `repo` when `repo` is dropped; the checkout itself stays). The move to new
+#               folders, once: --add-root NEW_ROOT --add-data NEW_DATA --add-config-dir afc=NEW_ROOT/.claude-afclaude --add-repo NEW_CHECKOUT
+#               (with the --from, --bin and --claude-config-mode you gave before); the narrowing later:
+#               --data NEW_DATA --drop-data OLD_DATA --drop-repo OLD_CHECKOUT (run from the new checkout)
 #
 # What it does, in this order (docs/phase5b_plan.md §3.2):
 #   1. copies the kit (host_exec.py, ka_resume.sh, and docker/host-kit/afclaude_host.py as `afclaude`, the
@@ -62,7 +68,7 @@ set -Eeuo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$DIR")"
-CCM=""; CCD=""; ROOTS=(); ADD_ROOTS=(); ADD_DATA=(); ADD_CFG=(); DROP_DATA=(); HJNEW=""; DATA="$REPO/data"; FROM="${AFCLAUDE_BRIDGE_FROM:-172.28.0.0/24}"; CLAUDE_BIN="$HOME/.local/bin/claude"; BINDIR="$HOME/.local/bin"
+CCM=""; CCD=""; ROOTS=(); ADD_ROOTS=(); ADD_DATA=(); ADD_CFG=(); DROP_DATA=(); ADD_REPO=(); DROP_REPO=(); HJNEW=""; DATA="$REPO/data"; FROM="${AFCLAUDE_BRIDGE_FROM:-172.28.0.0/24}"; CLAUDE_BIN="$HOME/.local/bin/claude"; BINDIR="$HOME/.local/bin"
 KEEP_BACKUPS=10
 die() { echo "install_host_bridge: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
@@ -78,6 +84,8 @@ while [ $# -gt 0 ]; do
     --add-data) [ $# -ge 2 ] || die "--add-data needs a directory"; ADD_DATA+=("$2"); shift 2;;
     --add-config-dir) [ $# -ge 2 ] || die "--add-config-dir needs ID=DIR"; ADD_CFG+=("$2"); shift 2;;
     --drop-data) [ $# -ge 2 ] || die "--drop-data needs a directory"; DROP_DATA+=("$2"); shift 2;;
+    --add-repo) [ $# -ge 2 ] || die "--add-repo needs a directory"; ADD_REPO+=("$2"); shift 2;;
+    --drop-repo) [ $# -ge 2 ] || die "--drop-repo needs a directory"; DROP_REPO+=("$2"); shift 2;;
     -h|--help) sed -n '2,/^set -Eeuo/p' "$0" | sed '$d'; exit 0;;
     *) die "unknown argument $1 (see --help)";;
   esac
@@ -86,8 +94,8 @@ done
 [ -z "$CCM" ] || [ "$CCM" = shared ] || [ "$CCM" = separate ] || die "--claude-config-mode must be shared or separate, got '$CCM'"
 [ -z "$CCD" ] || [[ "$CCD" == /* ]] || die "--claude-config-dir must be an absolute path"
 [[ "$DATA" == /* && "$CLAUDE_BIN" == /* && "$BINDIR" == /* ]] || die "--data, --claude and --bin must be absolute paths"
-for d in ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"} ${DROP_DATA[@]+"${DROP_DATA[@]}"}; do
-  [[ "$d" == /* ]] || die "--add-root, --add-data and --drop-data must be absolute paths, got '$d'"
+for d in ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"} ${DROP_DATA[@]+"${DROP_DATA[@]}"} ${ADD_REPO[@]+"${ADD_REPO[@]}"} ${DROP_REPO[@]+"${DROP_REPO[@]}"}; do
+  [[ "$d" == /* ]] || die "--add-root, --add-data, --drop-data, --add-repo and --drop-repo must be absolute paths, got '$d'"
 done
 for d in ${ADD_CFG[@]+"${ADD_CFG[@]}"}; do
   [[ "$d" =~ ^[a-z0-9][a-z0-9-]{0,31}=/ ]] || die "--add-config-dir takes ID=DIR with an absolute DIR, got '$d'"
@@ -95,11 +103,16 @@ done
 for d in ${DROP_DATA[@]+"${DROP_DATA[@]}"}; do
   [ "$(realpath -m -- "$d")" != "$(realpath -m -- "$DATA")" ] || die "--drop-data $d is the --data of this run: name the folder that stays with --data"
 done
+for d in ${DROP_REPO[@]+"${DROP_REPO[@]}"}; do
+  [ "$(realpath -m -- "$d")" != "$(realpath -m -- "$REPO")" ] || die "--drop-repo $d is the checkout this script runs from: run the install from the checkout that stays"
+done
 EDITS=()   # the kit's --edit-config arguments for the options above
 for d in ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"}; do EDITS+=(--add-root "$d"); done
 for d in ${ADD_DATA[@]+"${ADD_DATA[@]}"}; do EDITS+=(--add-data "$d"); done
 for d in ${ADD_CFG[@]+"${ADD_CFG[@]}"}; do EDITS+=(--add-config-dir "$d"); done
 for d in ${DROP_DATA[@]+"${DROP_DATA[@]}"}; do EDITS+=(--drop-data "$d"); done
+for d in ${ADD_REPO[@]+"${ADD_REPO[@]}"}; do EDITS+=(--add-repo "$d"); done
+for d in ${DROP_REPO[@]+"${DROP_REPO[@]}"}; do EDITS+=(--drop-repo "$d"); done
 SHARE="${XDG_DATA_HOME:-$HOME/.local/share}"
 [[ "$SHARE" == /* ]] || die "the share directory '$SHARE' is not absolute"
 command -v python3 >/dev/null || die "python3 is needed"
@@ -201,15 +214,15 @@ PY
 verify_edits() {   # $1: a kit directory; host.json as the kit answers `host-config get` holds the added and not the dropped entries
   local out
   out="$(SSH_ORIGINAL_COMMAND="host-config get" "$1/host_exec.py")" || { echo "  host-config get: FAILED" >&2; return 1; }
-  python3 - "$out" "$DATA" "${#ADD_ROOTS[@]}" "${#ADD_DATA[@]}" "${#ADD_CFG[@]}" ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"} ${ADD_CFG[@]+"${ADD_CFG[@]}"} \
-      -- ${DROP_DATA[@]+"${DROP_DATA[@]}"} <<'PY'
+  python3 - "$out" "$DATA" "${#ADD_ROOTS[@]}" "${#ADD_DATA[@]}" "${#ADD_CFG[@]}" "${#ADD_REPO[@]}" ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"} ${ADD_CFG[@]+"${ADD_CFG[@]}"} \
+      ${ADD_REPO[@]+"${ADD_REPO[@]}"} -- ${DROP_DATA[@]+"${DROP_DATA[@]}"} -- ${DROP_REPO[@]+"${DROP_REPO[@]}"} <<'PY'
 import json, os, sys
 conf = json.loads(sys.argv[1])
 data = sys.argv[2]
-nr, nd, nc = (int(x) for x in sys.argv[3:6])
-rest = sys.argv[6:]
-sep = rest.index("--")
-adds, drops = rest[:sep], rest[sep + 1:]
+nr, nd, nc, np_ = (int(x) for x in sys.argv[3:7])
+rest = sys.argv[7:]
+adds, tail = rest[:rest.index("--")], rest[rest.index("--") + 1:]
+drops, drop_repos = tail[:tail.index("--")], tail[tail.index("--") + 1:]
 real = os.path.realpath
 roots, datas = [real(r) for r in conf["roots"]], [real(d) for d in [conf["data"], *conf.get("data_dirs", [])]]
 bad = [f"root {r}" for r in adds[:nr] if real(r) not in roots]
@@ -219,6 +232,9 @@ for spec in adds[nr + nd:nr + nd + nc]:
     if real(conf.get("config_dirs", {}).get(ident, "/nonexistent")) != real(path):
         bad.append(f"config dir {spec}")
 bad += [f"dropped data folder {d} (still listed)" for d in drops if real(d) in datas]
+repos = [real(r) for r in [conf["repo"], *conf.get("repos", [])]]
+bad += [f"repo {r}" for r in adds[nr + nd + nc:nr + nd + nc + np_] if real(r) not in repos]
+bad += [f"dropped repo {r} (still listed)" for r in drop_repos if real(r) in repos]
 if bad:
     sys.exit("missing or still there: " + ", ".join(bad))
 PY
@@ -257,7 +273,7 @@ if [ -e "$HOSTJSON" ] || [ -L "$HOSTJSON" ]; then
   SET_CCM="$CCM"
   SET_CCD="$CCD"
   if [ "${#EDITS[@]}" -gt 0 ]; then   # checked now, written later (same reason): a bad entry stops here, nothing has changed yet
-    python3 "$SRC_EXEC" --edit-config "$HOSTJSON" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data options do not fit $HOSTJSON: nothing was changed"
+    python3 "$SRC_EXEC" --edit-config "$HOSTJSON" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options do not fit $HOSTJSON: nothing was changed"
     SET_EDIT=1
   fi
 else
@@ -270,7 +286,7 @@ else
   [ -z "$CCD" ] || args+=(--claude-config-dir "$CCD")
   python3 "$SRC_EXEC" "${args[@]}" || die "could not write $HOSTJSON"
   if [ "${#EDITS[@]}" -gt 0 ]; then
-    python3 "$SRC_EXEC" --edit-config "$HJNEW" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data options do not fit the new host.json: nothing was written"
+    python3 "$SRC_EXEC" --edit-config "$HJNEW" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options do not fit the new host.json: nothing was written"
     for d in ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"}; do mkdir -p "$d"; done
     python3 "$SRC_EXEC" --edit-config "$HJNEW" "${EDITS[@]}" || die "could not apply the --add-... options to the new host.json"
   fi
@@ -344,12 +360,12 @@ if [ -n "${SET_CCM:-}" ]; then
   echo "  host.json: claude_config_mode $SET_CCM (the other keys unchanged)"
 fi
 if [ "$SET_EDIT" = 1 ]; then
-  python3 "$KITS/current/host_exec.py" --edit-config "$HOSTJSON" "${EDITS[@]}" || die "could not apply the --add-root/--add-data/--add-config-dir/--drop-data options to $HOSTJSON"
+  python3 "$KITS/current/host_exec.py" --edit-config "$HOSTJSON" "${EDITS[@]}" || die "could not apply the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options to $HOSTJSON"
   selftest "$KITS/current" || die "the kit fails its self-test with the changed $HOSTJSON"
 fi
 if [ "${#EDITS[@]}" -gt 0 ]; then
   verify_edits "$KITS/current" || die "$HOSTJSON, as the kit reads it, does not hold what the options asked for"
-  echo "  host.json: the --add-root/--add-data/--add-config-dir/--drop-data options are in (the other keys unchanged)"
+  echo "  host.json: the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options are in (the other keys unchanged)"
 fi
 if [ -n "${SET_CCD:-}" ]; then
   python3 "$KITS/current/host_exec.py" --set-config-dir "$HOSTJSON" "$SET_CCD" || die "could not set config_dirs afclaude in $HOSTJSON"

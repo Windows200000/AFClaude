@@ -8,6 +8,7 @@ import testenv  # noqa: F401  (first: hermetic env)
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -19,6 +20,9 @@ import test_host_kit as thk
 from test_host_kit import HERE, SID, TempDir, load_he, run_exec, write_json  # noqa: E402
 
 KA_RESUME = os.path.join(HERE, "ka_resume.sh")
+with open(thk.HOST_EXEC) as _fh:
+    KIT = re.search(r'^HOST_KIT_VERSION = "(\d+)"', _fh.read(), re.M).group(1)      # the kit version under test, whatever it is
+NEXT_KIT = str(int(KIT) + 1)
 
 
 class SecondDataFolder(TempDir):
@@ -112,6 +116,171 @@ class WorkingRootAgainstHostJson(unittest.TestCase):
         workroot.check_ancestors("/v/new-data/work", old_shape)                  # (without data_dirs nothing names it)
 
 
+class Repos(TempDir):
+    """host.json `repos` (D-406): the kit works on the checkout the container names with `--repo`, only if host.json lists it."""
+
+    def setUp(self):
+        super().setUp()
+        self.old = os.path.join(self.tmp, "old-repo")
+        self.new = os.path.join(self.tmp, "new-repo")
+        os.mkdir(self.old)
+        os.mkdir(self.new)
+        self.write()
+
+    def write(self, **kw):
+        kw.setdefault("repo", self.old)
+        kw.setdefault("repos", [self.new])
+        kw.setdefault("roots", [self.tmp])
+        write_json(self.hj, self.config(**kw))
+
+    def test_the_config_is_read_answered_and_written_back_only_when_there(self):
+        got = json.loads(run_exec("host-config get", self.hj).stdout)
+        self.assertEqual((got["repo"], got["repos"]), (self.old, [self.new]))
+        self.write(repos=[])
+        self.assertNotIn("repos", json.loads(run_exec("host-config get", self.hj).stdout))
+
+    def test_bad_shapes_and_a_checkout_in_a_data_folder_are_refused(self):
+        for why, v in (("a string", self.new), ("relative", ["new"]), ("the same as repo", [self.old]),
+                       ("twice", [self.new, self.new]), ("nine", [os.path.join(self.tmp, f"r{i}") for i in range(9)]),
+                       ("in the data folder", [os.path.join(self.data, "clone")])):
+            self.write(repos=v)
+            r = run_exec("kit-version", self.hj)
+            self.assertEqual(r.returncode, 126, (why, r.stderr))
+
+    def test_append_note_and_doc_files_follow_the_named_checkout_and_only_a_listed_one(self):
+        for repo, other in ((self.new, self.old), (self.old, self.new)):
+            r = run_exec(f"--repo {repo} append-note PROGRESS.md", self.hj, stdin=b"hello\n")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(os.path.join(repo, "PROGRESS.md")) as fh:
+                self.assertEqual(fh.read(), "hello\n")
+            self.assertFalse(os.path.exists(os.path.join(other, "PROGRESS.md")))
+            os.unlink(os.path.join(repo, "PROGRESS.md"))
+        r = run_exec(f"append-note PROGRESS.md", self.hj, stdin=b"default\n")       # none named: `repo`
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.old, "PROGRESS.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.new, "PROGRESS.md")))
+        for bad in (os.path.join(self.tmp, "elsewhere"), self.data, self.new + "/", self.new + "/../new-repo", "relative"):
+            r = run_exec(f"--repo {bad} append-note PROGRESS.md", self.hj, stdin=b"x")
+            self.assertEqual(r.returncode, 126, bad)
+            self.assertIn(b"not one of host.json", r.stderr)
+        for cmd in ("--repo", f"--repo {self.new}"):
+            self.assertEqual(run_exec(cmd, self.hj).returncode, 126, cmd)
+        with open(os.path.join(self.new, "GOALS.md"), "w") as fh:
+            fh.write("g")
+        os.mkdir(os.path.join(self.tmp, "x"))
+        r = run_exec(f"--repo {self.new} doc-files read {self.new} GOALS.md", self.hj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("GOALS.md", r.stdout.decode())
+
+    def test_a_checkout_that_is_not_a_root_is_read_only_through_doc_files_when_named(self):
+        """The repo is allowed as a doc dir because it is the named one; an unnamed second checkout outside the roots is not."""
+        self.write(roots=[self.root])
+        with open(os.path.join(self.new, "GOALS.md"), "w") as fh:
+            fh.write("g")
+        r = run_exec(f"doc-files read {self.new} GOALS.md", self.hj)
+        self.assertEqual(r.returncode, 126)
+        r = run_exec(f"--repo {self.new} doc-files read {self.new} GOALS.md", self.hj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_kit_passes_the_named_checkout_to_ka_resume(self):
+        kit = os.path.join(self.tmp, "kit")
+        os.mkdir(kit)
+        shutil.copy(thk.HOST_EXEC, os.path.join(kit, "host_exec.py"))
+        out = os.path.join(self.tmp, "env.txt")
+        write_json(os.path.join(kit, "ka_resume.sh"), f'#!/bin/sh\nprintf "%s" "$KA_REPO" > {out}\n', 0o755)
+        env = {k: v for k, v in os.environ.items() if k != "SSH_ORIGINAL_COMMAND"}
+        env.update(AFCLAUDE_HOST_JSON=self.hj, AFCLAUDE_HOST_EXEC_LOG=os.devnull)
+        for named, want in ((f"--repo {self.new} ", self.new), ("", self.old)):
+            r = subprocess.run([sys.executable, os.path.join(kit, "host_exec.py"), "--run",
+                                f"{named}ka_resume.sh --session {SID} --tmux afc-t --message hi --cwd {self.tmp}"],
+                               env=env, capture_output=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(out) as fh:
+                self.assertEqual(fh.read(), want)
+
+    def test_the_image_names_its_checkout_for_the_commands_that_use_one(self):
+        import host
+        from unittest import mock
+        env = {"AFCLAUDE_IN_CONTAINER": "1", "AFCLAUDE_HOST_REPO": self.new}
+        with mock.patch.dict(os.environ, env):
+            for remote, prefixed in ((["append-note", "PROGRESS.md"], True), (["doc-files", "read", "/x", "GOALS.md"], True),
+                                     (["df"], True), (["ka_resume.sh", "--session", SID], True), (["kit-version"], False),
+                                     (["host-config", "get"], False), (["tmux-has", "afc-a"], False), (["clock"], False)):
+                want = ["--repo", self.new, *remote] if prefixed else remote
+                self.assertEqual(host.repo_prefixed(remote), want, remote)
+            seen = []
+
+            def fake(argv, **kw):
+                seen.append(argv)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            with mock.patch.object(host.subprocess, "run", fake):
+                host.run_on_host(["append-note", "PROGRESS.md"], input="x")
+            self.assertIn("--repo " + self.new + " append-note PROGRESS.md", " ".join(seen[0]))
+
+    def test_check_host_accepts_the_container_checkout_when_it_is_listed_anywhere(self):
+        import host
+        from unittest import mock
+        info = {"kit_version": host.HOST_KIT_VERSION, "commands": [], "files": host.kit_source_hashes()}
+        for conf, ok in (({"repo": "/srv/old", "repos": ["/srv/new"]}, True), ({"repo": "/srv/new"}, True),
+                         ({"repo": "/srv/old"}, False), ({"repo": "/srv/old", "repos": ["/srv/else"]}, False),
+                         ({"repos": ["/srv/new"]}, True)):
+            with mock.patch.dict(os.environ, {"AFCLAUDE_IN_CONTAINER": "1", "AFCLAUDE_HOST_REPO": "/srv/new"}), \
+                    mock.patch.object(host, "check_kit", return_value=info), mock.patch.object(host, "host_config", return_value=conf):
+                if ok:
+                    self.assertEqual(host.check_host(), info, conf)
+                else:
+                    with self.assertRaises(host.HostKitError, msg=conf):
+                        host.check_host()
+
+
+class EditRepos(TempDir):
+    def setUp(self):
+        super().setUp()
+        self.root2 = os.path.join(self.tmp, "newroot")           # does not exist yet: the clone goes there later
+        self.new = os.path.join(self.root2, "AFClaude")
+
+    def edit(self, *args):
+        return subprocess.run([sys.executable, thk.HOST_EXEC, "--edit-config", self.hj, *args], capture_output=True, text=True,
+                              timeout=60)
+
+    def conf(self):
+        with open(self.hj) as fh:
+            return json.load(fh)
+
+    def test_add_accepts_a_checkout_that_does_not_exist_yet_and_keeps_the_old_one(self):
+        before = self.conf()
+        for dry in (["--dry-run"], []):
+            r = self.edit(*dry, "--add-repo", self.new)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(self.new))                  # nothing is made
+        after = self.conf()
+        self.assertEqual((after["repo"], after["repos"]), (before["repo"], [self.new]))
+        r = self.edit("--add-repo", self.new)                      # again: nothing changes
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertEqual(self.conf(), after)
+
+    def test_bad_checkouts_change_nothing(self):
+        with open(self.hj) as fh:
+            before = fh.read()
+        for why, a in {"in a data folder": ("--add-repo", self.data + "/clone"), "relative": ("--add-repo", "rel"),
+                       "in a dot dir of the home": ("--add-repo", os.path.expanduser("~/.afc/clone")),
+                       "no folder above": ("--add-repo", "/nonexistent-top/x/clone"),
+                       "not listed": ("--drop-repo", self.new), "the only one": ("--drop-repo", thk.HERE),
+                       "added and dropped": ("--add-repo", self.new, "--drop-repo", self.new)}.items():
+            r = self.edit("--add-root", self.root, *a)
+            self.assertNotEqual(r.returncode, 0, why)
+            with open(self.hj) as fh:
+                self.assertEqual(fh.read(), before, why)
+
+    def test_drop_promotes_the_first_extra_checkout(self):
+        self.assertEqual(self.edit("--add-repo", self.new).returncode, 0)
+        r = self.edit("--drop-repo", thk.HERE)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = self.conf()
+        self.assertEqual(got["repo"], self.new)
+        self.assertNotIn("repos", got)
+
+
 class EditConfig(TempDir):
     """`host_exec.py --edit-config`: all or nothing, the other keys as they are."""
 
@@ -196,7 +365,7 @@ class EditConfig(TempDir):
         with open(self.hj) as fh:
             self.assertEqual(fh.read(), before)
         self.assertNotEqual(self.edit("--add-data", new).returncode, 0)        # for real it must exist: the install makes it first
-        self.assertNotEqual(self.edit("--dry-run", "--add-data", os.path.join(new, "a", "b")).returncode, 0)
+        self.assertEqual(self.edit("--dry-run", "--add-data", os.path.join(new, "a", "b")).returncode, 0)   # (the install makes them)
 
     def test_drop_promotes_the_first_extra_folder_and_keeps_at_least_one(self):
         self.assertEqual(self.edit("--add-data", self.data2).returncode, 0)
@@ -287,7 +456,7 @@ class Install(thk.InstallScript):
         text, ak = self.conf_text(), self.lines()
         os.unlink(os.path.join(self.share, "host-kit", "current"))      # (so a changed link would show)
         os.unlink(self.bridge_key())
-        self.patch_kit('HOST_KIT_VERSION = "13"', 'HOST_KIT_VERSION = "14"')        # a new kit version: its stage must be cleaned
+        self.patch_kit(f'HOST_KIT_VERSION = "{KIT}"', f'HOST_KIT_VERSION = "{NEXT_KIT}"')        # a new kit version: its stage must be cleaned
         for why, a in {"a root inside the new data folder": ["--add-data", self.data2, "--add-root", self.data2 + "/r"],
                        "a config dir not in a root": ["--add-config-dir", f"afc={self.tmp}/elsewhere/.c"],
                        "an id with no dir": ["--add-config-dir", "afc"],
@@ -302,7 +471,7 @@ class Install(thk.InstallScript):
             self.assertFalse(os.path.exists(self.bridge_key()), why)             # no key was published
             self.assertFalse(os.path.exists(self.data2), why)                    # no folder was made
             self.assertFalse(os.path.exists(self.root2), why)
-            self.assertEqual([n for n in os.listdir(os.path.join(self.share, "host-kit")) if n != "13"], [], why)
+            self.assertEqual([n for n in os.listdir(os.path.join(self.share, "host-kit")) if n != KIT], [], why)
 
     def test_a_bad_entry_on_a_new_install_writes_no_host_json(self):
         r = self.run_install("--add-data", self.data2, "--add-root", self.data2 + "/r")
@@ -316,7 +485,7 @@ class Install(thk.InstallScript):
     def test_a_failure_after_the_edit_is_undone_like_any_other_late_failure(self):
         self.assertEqual(self.run_install().returncode, 0)
         before, link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "13"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit(f'HOST_KIT_VERSION = "{KIT}"', 'HOST_KIT_VERSION = "99"')
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
         real = shutil.which("python3")
@@ -343,6 +512,30 @@ class Install(thk.InstallScript):
         self.assertTrue(os.path.exists(marker))
         self.assertTrue(os.path.exists(self.bridge_key()))
         self.assertEqual(self.derived(self.key2()), self.derived(self.host_key()))
+
+    def test_add_repo_lists_the_new_clone_before_it_exists_and_the_narrowing_drops_the_old_one(self):
+        clone = os.path.join(self.root2, "AFClaude")
+        r = self.run_install(*self.move, "--add-repo", clone)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        conf = self.host_json()
+        self.assertEqual((conf["repo"], conf["repos"]), (os.path.join(self.src), [clone]))
+        self.assertFalse(os.path.exists(clone))                                  # the install makes no checkout
+        text = self.conf_text()
+        r = self.run_install(*self.move, "--add-repo", clone, args=["--data", self.data])
+        self.assertEqual((r.returncode, self.conf_text()), (0, text), r.stderr)
+        r = self.run_install("--drop-repo", self.src, args=["--data", self.data])    # the script's own checkout may not go
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("checkout that stays", r.stderr)
+        self.assertEqual(self.conf_text(), text)
+        r = self.run_install("--drop-repo", self.src, args=["--data", self.data], src=self.clone_src(clone))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.host_json()["repo"], clone)
+        self.assertNotIn("repos", self.host_json())
+
+    def clone_src(self, clone):
+        """A second copy of the kit sources standing where the new clone will be: the narrowing runs from there."""
+        shutil.copytree(self.src, clone, ignore=shutil.ignore_patterns("__pycache__"))
+        return clone
 
     def test_the_kits_own_self_test_reads_host_json_with_two_data_folders(self):
         r = self.run_install(*self.move)

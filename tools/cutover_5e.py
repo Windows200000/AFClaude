@@ -602,9 +602,10 @@ class Cutover:
 
     def install_line(self) -> str:
         return ("docker/install_host_bridge.sh " + f"--data {shlex.quote(self.old_data())} --add-root {shlex.quote(self.new_root)} "
-                f"--add-data {shlex.quote(self.new_data)} --add-config-dir afc={shlex.quote(self.config_dir())} --claude-config-mode shared"
+                f"--add-data {shlex.quote(self.new_data)} --add-config-dir afc={shlex.quote(self.config_dir())} "
+                f"--add-repo {shlex.quote(self.new_checkout())} --claude-config-mode shared"
                 "   (E3: keeps the other keys; add the --from, --bin, --claude and --root you gave the first install; the roots then are "
-                "the workspace folder and the new one, the data folders the old and the new, and the move may read your default Claude "
+                "the workspace folder and the new one, the data folders and the checkouts the old and the new, and the move may read your default Claude "
                 "folder until the narrowing line later)")
 
     # --- preflight ---------------------------------------------------------------------------------------------
@@ -749,6 +750,9 @@ class Cutover:
             lack.append(f"data folder {self.new_data}")
         if self.config_dir() not in cdirs:
             lack.append(f"config dir {self.config_dir()}")
+        repos = [os.path.normpath(r) for r in [conf.get("repo"), *(conf.get("repos") or [])] if isinstance(r, str)]
+        if self.new_checkout() not in repos:
+            lack.append(f"checkout {self.new_checkout()} (repos)")
         if conf.get("claude_config_mode") != "shared":
             lack.append("claude_config_mode shared (the move reads the default Claude folder)")
         if os.path.normpath(self.old_data()) not in datas:

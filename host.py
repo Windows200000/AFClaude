@@ -313,6 +313,15 @@ def bridge_argv(argv):
     raise ValueError(f"no host_exec.py shape for {shlex.join(argv)[:200]!r}")
 
 
+REPO_COMMANDS = ("append-note", "doc-files", "df", "ka_resume.sh")      # the kit commands that work on an AFClaude checkout
+
+
+def repo_prefixed(remote):
+    """`remote` (a kit shape) with `--repo <AFCLAUDE_HOST_REPO>` in front when the command works on a checkout (D-406): the kit
+    then uses that checkout, and only if host.json lists it (`repo` or `repos`), instead of always its first one."""
+    return ["--repo", repo_dir(), *remote] if remote and remote[0] in REPO_COMMANDS else remote
+
+
 def run_on_host(argv, input=None, cwd=None, env=None, timeout=None, multiplex=True):
     """subprocess.run(argv, capture_output=True, text=True) on the host.
     Returns a CompletedProcess (stdout/stderr are str). In the container `cwd` and
@@ -325,7 +334,7 @@ def run_on_host(argv, input=None, cwd=None, env=None, timeout=None, multiplex=Tr
             argv = [argv[0], "--setting-sources", "user", *argv[1:]]
         return subprocess.run(argv, input=input, cwd=cwd, env=env, capture_output=True, text=True,
                               timeout=timeout)
-    remote = bridge_argv(argv)
+    remote = repo_prefixed(bridge_argv(argv))
     r = subprocess.run(ssh_argv(remote, multiplex), input=input, capture_output=True, text=True, timeout=timeout,
                        stdin=subprocess.DEVNULL if input is None else None)
     if r.returncode == 126 and "not whitelisted" in r.stderr:
@@ -417,7 +426,7 @@ def check_host(timeout=30):
     """The bridge half of the host check (D-164), run by a runner job or the dashboard, never at import or
     per request: kit_info(), and for an installed kit its version (HOST_KIT_VERSION), the sha256 of each kit
     file against this code's own copies (a ka_resume.sh or argument-shape change without a version bump
-    shows here) and host.json's `repo` against repo_dir() (AFCLAUDE_HOST_REPO). Any difference raises
+    shows here) and repo_dir() (AFCLAUDE_HOST_REPO) against host.json's `repo` / `repos`. Any difference raises
     HostKitError: the caller alerts and pauses (D-235, D-257). -> the kit info, or None while no kit is
     installed yet (the pre-kit bridge)."""
     info = check_kit(timeout)
@@ -429,10 +438,11 @@ def check_host(timeout=30):
         raise HostKitError(f"the installed host kit {info['kit_version']!r} has other files than this code "
                            f"(kit {theirs!r}, here {mine!r}): re-run the host kit install "
                            "(docker/install_host_bridge.sh), and bump HOST_KIT_VERSION if the files changed")
-    repo = host_config(timeout).get("repo")
-    if not isinstance(repo, str) or os.path.normpath(repo) != repo_dir():
-        raise HostKitError(f"host.json's repo is {repo!r} but AFCLAUDE_HOST_REPO is {repo_dir()!r}: fix docker/.env "
-                           "or re-run the host kit install with the right checkout")
+    conf = host_config(timeout)
+    listed = [r for r in [conf.get("repo"), *(conf.get("repos") or [])] if isinstance(r, str)]
+    if not listed or repo_dir() not in [os.path.normpath(r) for r in listed]:
+        raise HostKitError(f"host.json's repo/repos are {listed!r} but AFCLAUDE_HOST_REPO is {repo_dir()!r}: fix docker/.env "
+                           "or re-run the host kit install with the right checkout (--add-repo)")
     return info
 
 

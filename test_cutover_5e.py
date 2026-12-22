@@ -152,7 +152,8 @@ class Base(unittest.TestCase):
         self.rundir = os.path.join(self.old_data, "cutover-5e")
         self.config_dir = os.path.join(self.new_root, ".claude-afclaude")
         self.host_json = {"roots": [self.ws, self.new_root], "data": self.old_data, "data_dirs": [self.new_data],
-                          "config_dirs": {"afc": self.config_dir}, "claude_config_mode": "shared"}
+                          "config_dirs": {"afc": self.config_dir}, "claude_config_mode": "shared",
+                          "repos": [os.path.join(self.new_root, "AFClaude")]}
         self.alerts, self.pushes, self.lines, self.slept = [], [], [], []
         self.fenced = False
         self.new_running = []
@@ -486,9 +487,10 @@ class PreflightTest(Base):
 
     def test_host_json_must_list_every_new_folder_and_the_old_data(self):
         for key, val in (("roots", [self.ws]), ("data_dirs", []), ("config_dirs", {}), ("data", "/elsewhere"),
-                         ("claude_config_mode", "separate")):
+                         ("claude_config_mode", "separate"), ("repos", [])):
             self.host_json = {"roots": [self.ws, self.new_root], "data": self.old_data, "data_dirs": [self.new_data],
-                              "config_dirs": {"afc": self.config_dir}, "claude_config_mode": "shared"}
+                              "config_dirs": {"afc": self.config_dir}, "claude_config_mode": "shared",
+                              "repos": [os.path.join(self.new_root, "AFClaude")]}
             self.host_json[key] = val
             self.refused("host.json")
             self.problems_reset = True
@@ -1844,6 +1846,7 @@ class MainTest(Base):
         self.assertIn("--add-config-dir afc=", text)
         self.assertIn(f"--data {self.old_data} ", text)
         self.assertIn("--claude-config-mode shared", text)
+        self.assertIn("--add-repo ", text)
         with open(os.path.join(self.old_data, "cutover-5e", "answers.json")) as fh:
             self.assertEqual(json.load(fh), {"credentials": "none", "selection_digest": "dd"})
 

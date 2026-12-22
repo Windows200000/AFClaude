@@ -4,13 +4,16 @@
 # every reply lands in the SAME transcript (no fork) and that the process has the
 # hook bypass env. Alerts via notify.py on failure. Exit 0 = PASS.
 # NOT a unit test: it starts a real Claude session and writes ~/.claude.json (trust entry).
-# Run it only on purpose: AFCLAUDE_E2E=1 ./test_e2e_tmux.sh
+# Run it only on purpose: AFCLAUDE_E2E=1 KA_TRUST_ROOT=<folder above this checkout> ./test_e2e_tmux.sh
 if [ "${AFCLAUDE_E2E:-}" != "1" ]; then
     echo "test_e2e_tmux.sh is a REAL end-to-end test (starts a Claude session, edits ~/.claude.json); set AFCLAUDE_E2E=1 to run it" >&2
     exit 2
 fi
 set -uo pipefail
 DIR="$(dirname "$(readlink -f "$0")")"
+# ka_resume.sh knows no default trust root (phase 5e E3): the caller names it, and the probe dir must lie inside it
+: "${KA_TRUST_ROOT:?set KA_TRUST_ROOT to a folder that holds the probe dir of this checkout}"
+export KA_TRUST_ROOT
 CWD="$DIR/probe"; mkdir -p "$CWD"
 SID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
 T="afc-e2e-test-${SID:0:8}"     # ka_resume.sh --tmux (3b S2: the caller names the tmux session)
