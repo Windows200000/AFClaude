@@ -292,20 +292,23 @@ class Decide(unittest.TestCase):
 
 class MidRunHold(unittest.TestCase):
     """D-307's loop and owner guards (compact_timing.mid_run_hold)."""
-    def scan(self, reqs, prompts=(), compactions=()):
+    def scan(self, reqs, prompts=(), compactions=(), clears=()):
         return ct.Scan(requests=[ct.Request(ts=t, model="claude-opus-5-5", read=c) for t, c in reqs],
-                       prompts=[ct.Prompt(t, k) for t, k in prompts], compactions=list(compactions))
+                       prompts=[ct.Prompt(t, k) for t, k in prompts], compactions=sorted([*compactions, *clears]), clears=list(clears))
 
     def test_no_compaction_yet(self):
         s = self.scan([(T0, 100_000), (T0 + timedelta(minutes=30), 200_000)])
         self.assertIsNone(ct.mid_run_hold(s, T0 + timedelta(minutes=31), 150_000))
 
-    def test_not_within_an_hour_of_the_last_compaction(self):
+    def test_not_within_20_minutes_of_the_last_clear(self):
+        """D-418: counted from the /clear; a compaction by Claude Code itself after it moves nothing."""
         c = T0 + timedelta(minutes=10)
-        s = self.scan([(T0, 300_000), (c + timedelta(minutes=5), 60_000), (c + timedelta(minutes=50), 160_000)],
-                      compactions=[c])
-        self.assertIn("not again before", ct.mid_run_hold(s, c + timedelta(minutes=59), 150_000))
-        self.assertIsNone(ct.mid_run_hold(s, c + timedelta(minutes=60), 150_000))
+        reqs = [(T0, 300_000), (c + timedelta(minutes=5), 60_000), (c + timedelta(minutes=18), 160_000)]
+        for auto in ((), (c + timedelta(minutes=4),)):
+            s = self.scan(reqs, clears=[c], compactions=auto)
+            self.assertIn("not again before", ct.mid_run_hold(s, c + timedelta(minutes=19), 150_000))
+            self.assertIsNone(ct.mid_run_hold(s, c + timedelta(minutes=20), 150_000))
+        self.assertIsNone(ct.mid_run_hold(self.scan(reqs, compactions=[c]), c + timedelta(minutes=19), 150_000))
 
     def test_only_once_the_context_grew_past_the_threshold_anew(self):
         """A compaction that left the context above the threshold would repeat: held until a request
