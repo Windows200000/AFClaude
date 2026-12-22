@@ -1539,6 +1539,33 @@ class UsedByTheDriverTest(Base):
         self.assertIn("doc files were changed", self.text())
         self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
 
+    def test_what_a_runner_writes_on_its_own_is_not_use_and_the_same_by_a_session_is(self):
+        """The real actions on the real database: the backup's banner, the key check, a model notice and a held triage."""
+        self.make_new_db()
+        conn = store.connect(self.db)
+        self.addCleanup(conn.close)
+        owner = {"actor": "owner", "via": "dashboard"}
+        project = conn.execute("SELECT id FROM projects WHERE name = 'AFClaude'").fetchone()[0]
+        conn.execute("UPDATE projects SET manager_session = ? WHERE id = ?", (SESSION_OF_THE_TASK_MANAGER["CLAUDE_CODE_SESSION_ID"], project))
+        conn.commit()
+        actions.perform(conn, "inbox.post", {"project": project, "text": "a message"}, **owner)
+        message = conn.execute("SELECT MAX(id) FROM inbox_messages").fetchone()[0]
+        before = len(cutover_5e.db_facts(self.db)["writes"])
+        for name, params, actor in (
+                ("backup.problem_set", {"source": "backup", "kind": "scheduled", "cause": "other", "subject": "s", "detail": "d"}, "runner:backup"),
+                ("backup.problem_clear", {"source": "backup"}, "runner:backup"),
+                ("masterkey.check", {"value": "a" * 64, "key_id": "k"}, "runner:masterkey"),
+                ("notice.post_once", {"title": "A newer model is in use", "text": "AFClaude now uses it.", "source": "models:x"}, "runner:models"),
+                ("inbox.triage_hold", {"message_id": message, "reason": "login expired", "retry_after": "2099-01-01T00:00:00Z"}, "runner:inbox")):
+            with self.subTest(name):
+                actions.perform(conn, name, params, actor=actor, via="runner")
+                self.assertIn(name, [r[0] for r in conn.execute("SELECT action FROM audit_log")])
+                self.assertEqual(cutover_5e.db_facts(self.db)["writes"][before:], [])
+        actions.perform(conn, "notice.post_once", {"title": "Another one", "text": "From a session.", "source": "models:y"}, **owner)
+        self.assertEqual(cutover_5e.db_facts(self.db)["writes"][before:], ["notice.post_once"])
+        for name in ("inbox.deliver", "driven.set", "driven.launched", "request.add", "request.wake", "request.start", "request.finish"):
+            self.assertNotIn(name, cutover_5e.UPKEEP_ACTIONS)
+
     def test_a_database_only_the_container_writes_still_gets_its_first_start(self):
         """The real deploy.main on a real DB marked writers=container, before any runner container exists."""
         self.make_new_db()
