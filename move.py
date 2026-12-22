@@ -368,7 +368,7 @@ def plan(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
          claude: Optional[ClaudeOpts] = None) -> dict[str, Any]:
     """The dry run: the facts and the plan of `move`, nothing changed: the database is opened read-only throughout
     (rollback._open), so even its journal mode stays (a bridge that can't answer is told, not refused)."""
-    db = os.path.abspath(db or store.DB_PATH)
+    db = os.path.abspath(db or store.current_db())
     cfg = _windows(db, cfg)
     facts = _preflight(os.path.abspath(out_dir), db, undo_history, force, True, cfg, claude=claude)
     directory = rollback.data_dir(db)
@@ -467,12 +467,12 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
          catch_up_timeout: float = wal_archive.CATCH_UP_S, cfg: Optional[schedule.Config] = None,
          alive: Callable[[str], bool] = driven.tmux_alive, claude: Optional[ClaudeOpts] = None,
          password: Optional[bytes] = None, destination: Optional[str] = None) -> dict[str, Any]:
-    """Move the install of `db` (default store.DB_PATH): the module doc's sequence. -> {bundle, size, sha256, manifest,
+    """Move the install of `db` (default store.current_db()): the module doc's sequence. -> {bundle, size, sha256, manifest,
     undo_history, sessions, fence, next_steps, note}. Refusals (step 0) change nothing and raise MoveError.
     `claude` (5e E2): the move file also carries the Claude part, read through the host kit after the fence (step 6a), and
     and every move needs `password` (bytes, D-381): the file is `<bundle>.tar.gz.enc`; none is a refusal (step 0).
     `destination`: the new data folder when it is on this host, named in the fence's words."""
-    db = os.path.abspath(db or store.DB_PATH)
+    db = os.path.abspath(db or store.current_db())
     out_dir = os.path.abspath(out_dir)
     directory = rollback.data_dir(db)
     actor = actor or identity.cli_actor(db)
@@ -584,7 +584,7 @@ def unfence(db: Optional[str] = None, confirmed: bool = False, actor: Optional[s
     """End a move fence (an aborted move: the only way back): refused without `confirmed` (`--new-server-not-running`).
     The fence ends, then the audited install.unfenced clears the moved_* meta. Automation stays paused. With no fence
     but meta.moved_at still set (the record failed after the release) only the record is written."""
-    db = os.path.abspath(db or store.DB_PATH)
+    db = os.path.abspath(db or store.current_db())
     if not confirmed:
         raise MoveError("unfence is refused without --new-server-not-running: an install that was restored on the new "
                         "server and ran there must stay fenced (one Claude login used on two servers logs one out, and "
@@ -700,7 +700,7 @@ def main(argv: list[str]) -> int:
                 out = plan(a.out, a.db, choice, a.force, claude=opts)
             else:
                 if choice is None and sys.stdin.isatty():
-                    db = os.path.abspath(a.db or store.DB_PATH)
+                    db = os.path.abspath(a.db or store.current_db())
                     facts = {"archive": archive_facts(db, rollback.data_dir(db), strict=False)}
                     choice = ask_undo_history(facts)
                 out = move(a.out, a.db, choice, a.force, a.live_sessions_saved, a.no_session_check,

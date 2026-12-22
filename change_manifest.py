@@ -71,7 +71,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_DB = os.environ.get("AFCLAUDE_DB", os.path.join(HERE, "data", "afclaude.db"))
 
 # Code the live system imports (the worker rules; D-243 3a): full hunks in section 3a.
 LIVE_FILES = ("keepalive.py", "store.py", "stalled.py", "usage_sampler.py", "export_quickview.py",
@@ -1417,7 +1416,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--mapping", metavar="FILE", help="the worker's 'symbol: D-xxx|none' list")
     ap.add_argument("--decisions", default=None,
                     help="a DECISIONS.md-like file (default: the DB decision store at --db, D-242)")
-    ap.add_argument("--db", default=DEFAULT_DB, help="the AFClaude DB, opened read-only")
+    ap.add_argument("--db", default=None, help="the AFClaude DB, opened read-only (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     ap.add_argument("--live-hunks", action="store_true",
                     help=f"also the full hunks of the live-imported files ({', '.join(LIVE_FILES)}); off by "
                          "default (D-243): their decision-matched symbols are in 3b anyway")
@@ -1432,6 +1431,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="compact view only: also a word diff of the remaining docs/*.md (not prompts, "
                          "already full); no effect with --full or --sections (section 2 already has them)")
     a = ap.parse_args(argv)
+    if a.db is None:
+        import store as _store
+        try:
+            a.db = _store.current_db()
+        except ValueError as e:         # store.DataDirError: AFCLAUDE_DATA is not set (no default, D-180)
+            ap.error(str(e))
     try:
         if a.snapshot:
             snap = take_snapshot(a.db)

@@ -274,7 +274,7 @@ class ThreeServicesInContainers(unittest.TestCase):
         require_files(cls.keyfile)
         # an initialised database: nothing creates one implicitly (D-163)
         subprocess.run([sys.executable, os.path.join(HERE, "store.py"), "init", "--db", os.path.join(cls.data, "afclaude.db")],
-                       check=True, capture_output=True, env=dict(os.environ, AFCLAUDE_DATA_DIR=cls.data))
+                       check=True, capture_output=True, env=dict(os.environ, AFCLAUDE_DATA=cls.data))
         cls.compose("build", "afclaude-runner", timeout=900, check=True)
         r = cls.compose("up", "-d", "--wait", "--wait-timeout", "240", timeout=300)
         cls.up = r
@@ -417,7 +417,7 @@ class ThreeServicesInContainers(unittest.TestCase):
         try:
             os.chmod(other, 0o700)
             subprocess.run([sys.executable, os.path.join(HERE, "store.py"), "init", "--db", os.path.join(other, "afclaude.db")],
-                           check=True, capture_output=True, env=dict(os.environ, AFCLAUDE_DATA_DIR=other))
+                           check=True, capture_output=True, env=dict(os.environ, AFCLAUDE_DATA=other))
             cmd = ["docker", "run", "--rm", "--read-only", "--cap-drop", "ALL", "--tmpfs", "/tmp:mode=1777",
                    "-e", "AFCLAUDE_LAYOUT=services", "-e", "AFCLAUDE_HOST_REPO=/srv/afclaude", "-v", f"{other}:/app/data",
                    f"afclaude:{self.tag}", "web"]
@@ -531,7 +531,7 @@ class SingleLayoutInContainer(unittest.TestCase):
         cls.env.update(AFCLAUDE_HOST_REPO=cls.repo, HOST_HOME=cls.home, AFCLAUDE_BRIDGE_USER="nobody",
                        AFCLAUDE_SCHEDULER="runner", AFCLAUDE_SUBNET=free_subnet(), AFCLAUDE_CODE_VERSION=cls.tag)
         subprocess.run([sys.executable, os.path.join(HERE, "store.py"), "init", "--db", os.path.join(cls.data, "afclaude.db")],
-                       check=True, capture_output=True, env=dict(os.environ, AFCLAUDE_DATA_DIR=cls.data))
+                       check=True, capture_output=True, env=dict(os.environ, AFCLAUDE_DATA=cls.data))
         cfg = cls.compose("config", "--format", "json", check=True)
         names = json.loads(cfg.stdout)
         svc = names["services"]["afclaude"]

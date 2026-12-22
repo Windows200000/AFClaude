@@ -335,7 +335,7 @@ def _master_key_text(db_dir: str, check: str | None) -> tuple[str, bytes] | None
 
 def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind: str = "backup",
            claude: Any = None, password: bytes | None = None) -> dict[str, Any]:
-    """Write a bundle of the database `db` (default store.DB_PATH) into out_dir. -> {path, sha256,
+    """Write a bundle of the database `db` (default store.current_db()) into out_dir. -> {path, sha256,
     size, manifest}. Refuses a database without meta.install_id (`backup.py stamp` gives it one).
     with_archive: the WAL archive next to the database (<data dir>/wal-archive) goes in as the members
     `wal-archive/...` (design §11.1: a restored or moved install can still roll back within the window), with the kept
@@ -373,7 +373,7 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
         raise BackupError("a daily bundle is not password-protected (D-287): only a move file or an export is")
     if kind == "move" and password is None:
         raise BackupError("a move file is protected with a password (D-381): none was given")
-    db = os.path.abspath(db or store.DB_PATH)
+    db = os.path.abspath(db or store.current_db())
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
     work = tempfile.mkdtemp(prefix=WORK_PREFIX, dir=out_dir)
@@ -955,7 +955,7 @@ def _remove_made(paths: list[str]) -> None:
 
 
 def stamp(db: str | None = None, actor: Optional[str] = None, via: str = "cli") -> dict[str, Any]:
-    """install.stamp on the database at db (default store.DB_PATH): its one-off install_id."""
+    """install.stamp on the database at db (default store.current_db()): its one-off install_id."""
     conn = store.connect(db)
     try:
         actor = actor or identity.cli_actor(db)
@@ -981,7 +981,7 @@ PROBLEM_SOURCE = "backup"   # backup_problems.source of the bundles (the WAL arc
 def backup_dir() -> str:
     """Where the scheduled bundles live: <data dir>/backups, next to the database (data dir permissions;
     the directory itself and every bundle are private to the owner)."""
-    return os.path.join(os.path.dirname(os.path.abspath(store.DB_PATH)), BACKUP_SUBDIR)
+    return os.path.join(os.path.dirname(os.path.abspath(store.current_db())), BACKUP_SUBDIR)
 
 
 def tier_for(conn: sqlite3.Connection, now: datetime) -> str:
@@ -1051,7 +1051,7 @@ def run_scheduled(manual: bool = False, now: Optional[datetime] = None) -> dict[
     out_dir = backup_dir()
     os.makedirs(out_dir, mode=0o700, exist_ok=True)
     os.chmod(out_dir, 0o700)
-    db = os.path.abspath(store.DB_PATH)
+    db = os.path.abspath(store.current_db())
     if not os.path.isfile(db):
         raise BackupError(f"no database at {db}")
     with open(os.path.join(out_dir, LOCK_NAME), "a") as lock:
@@ -1266,7 +1266,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create", help="write a bundle of the database into DIR")
     c.add_argument("--out", required=True, metavar="DIR")
-    c.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    c.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     c.add_argument("--with-wal-archive", action="store_true",
                    help="also put the WAL archive in the bundle (about a week of changes: big; not for daily bundles)")
     v = sub.add_parser("verify", help="check a bundle as a restore would, writing nothing")
@@ -1286,7 +1286,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     r.add_argument("--at", default=None, metavar="MOMENT",
                    help="the moment inside the bundle's WAL archive, ISO 8601 with a time zone (default: the bundle's own time)")
     s = sub.add_parser("stamp", help="give a database that predates the install marker its install_id")
-    s.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    s.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     n = sub.add_parser("run", help="make, verify and record one backup in the backup directory now")
     n.add_argument("--manual", action="store_true", help="tier manual, recorded as you, no prune")
     q = sub.add_parser("prune", help="delete the recorded bundles past retention (never the protected floor)")

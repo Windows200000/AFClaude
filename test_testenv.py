@@ -67,7 +67,7 @@ class Guard(unittest.TestCase):
 
     def test_a_child_aimed_at_the_live_data_is_refused(self):
         cmd = [sys.executable, os.path.join(HERE, "tasks.py")]
-        for var in ("AFCLAUDE_DB", "AFCLAUDE_DATA_DIR"):
+        for var in ("AFCLAUDE_DB", "AFCLAUDE_DATA"):
             with self.assertRaises(testenv.LiveStoreTouched):
                 testenv._audit("subprocess.Popen", (cmd[0], cmd, None, {var: LIVE_DB if var == "AFCLAUDE_DB" else LIVE}))
         for env in (None, {"PATH": "/usr/bin"}, {"AFCLAUDE_DB": os.environ["AFCLAUDE_DB"]}):

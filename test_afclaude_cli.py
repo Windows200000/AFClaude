@@ -36,8 +36,12 @@ class Routes(unittest.TestCase):
                          [py, os.path.join(HERE, "decisions.py"), "hook", "--part", "1", "--of", "3"])
         self.assertEqual(afclaude.resolve(["hook", "identity", "bash"]), [py, os.path.join(HERE, "identity_hook.py"), "bash"])
 
+    def test_setup_runs_the_data_folder_setup(self):
+        self.assertEqual(afclaude.resolve(["setup", "--env-file", "f"]),
+                         [sys.executable, os.path.join(HERE, "setup_cli.py"), "--env-file", "f"])
+
     def test_the_planned_commands_and_unknown_ones_are_refused(self):
-        for cmd in ("key", "setup"):
+        for cmd in ("key",):
             with self.assertRaises(SystemExit) as cm:
                 afclaude.resolve([cmd, "x"])
             self.assertIn("not built yet", str(cm.exception.code))

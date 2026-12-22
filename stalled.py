@@ -370,7 +370,7 @@ def cmd_history(conn, args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--db", help=f"SQLite file (default {store.DB_PATH})")
+    ap.add_argument("--db", help="SQLite file (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     ap.add_argument("--projects-dir", help=f"transcripts root (default {ka.PROJECTS_DIR})")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("scan", help="incremental scan, one-line summary")

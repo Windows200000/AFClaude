@@ -16,10 +16,13 @@ The owner types a message on the temp dashboard (the quickview page); inbox_api.
         area, collapsed after ui_chat_reset_hours of quiet, until dismissed. A message that has no reply yet
         (on its way, noted) shows in yellow (D-378) with a "Follow up" field (D-377): the follow-up is a message
         of its own with parent_id = that message, so the two become one card, yellow while any of them waits.
-  note  it waits in the DB; the next message the keep-alive sends into the session (a run's
-        continue, a fill-up, the message after a compaction, or a "now" message) lists the
-        noted ones verbatim and marks them included, so the session never wakes (and re-reads
-        its whole context after the cache expired, D-237/D-238) just for a note.
+  note  it waits in the DB; the next message that goes into the session lists the noted ones
+        verbatim and marks them included, so the session never wakes (and re-reads its whole
+        context after the cache expired, D-237/D-238) just for a note. That message is the
+        keep-alive's (a run's continue, a fill-up, the message after a compaction, or a "now"
+        message) or the owner's own next prompt in the task-manager's session: the UserPromptSubmit
+        hook (hooks/delegation_reminder.py, D-393) adds them to the prompt's context at once, the
+        same line (notes_insert), the same audited inclusion (inbox.include).
 
 No triage while the task-manager is active (D-252): a keep-alive run going, a turn or subagent
 running or a recent request makes a message "now" without the Haiku call. The keep-alive's

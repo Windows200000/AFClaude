@@ -210,7 +210,7 @@ class Serve(unittest.TestCase):
         db = os.path.join(data, "afclaude.db")
         store.connect(db, create=True).close()
         sock = os.path.join(self.tmp.name, "child", "inbox.sock")
-        env = dict(os.environ, AFCLAUDE_DB=db, AFCLAUDE_DATA_DIR=data, AFCLAUDE_INBOX_SOCKET=sock,
+        env = dict(os.environ, AFCLAUDE_DB=db, AFCLAUDE_DATA=data, AFCLAUDE_INBOX_SOCKET=sock,
                    AFCLAUDE_INBOX_KEY_FILE=self.keyfile(), AFCLAUDE_IN_CONTAINER="")
         proc = subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "web.py"), "serve", "--socket", sock],
                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

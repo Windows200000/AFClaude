@@ -33,6 +33,7 @@ POLL = 15                          # seconds
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")   # identity_hook.ID_RE
 AGENT_VAR = "AFCLAUDE_AGENT_ID"    # identity.AGENT_VAR (exported for a subagent's CLI calls)
 EXIT_GO, EXIT_HELD, EXIT_ERROR = 0, 3, 2
+EXIT_WRONG_CHECKOUT = 4      # `tasks.py worker ...` run from a worktree: tasks.py answers, see cli()
 
 
 def hold_dir(db_path: str) -> str:
@@ -125,7 +126,10 @@ def _hm(t: datetime) -> str:
 
 
 def cli(args: Any, db_path: str) -> int:
-    """`tasks.py worker hold|go|wait|list` (no database connection: a waiting worker holds none)."""
+    """`tasks.py worker hold|go|wait|list` (no database connection: a waiting worker holds none). Exit codes of `wait`:
+    0 send your report now, EXIT_HELD (3) still held, run it again; tasks.py itself adds EXIT_WRONG_CHECKOUT (4) when
+    it runs from a git worktree (no data folder: the holds live in the main checkout's): the D-340 loop must NOT treat
+    4 as free or held, but run the same command again from the main checkout named in the message."""
     d = hold_dir(db_path)
     try:
         if args.worker_cmd == "hold":

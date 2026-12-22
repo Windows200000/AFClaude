@@ -74,7 +74,11 @@ RUN set -eu; cd "${APP}"; rm -f CODE_VERSION; \
 
 # HOME is the container user's own; compose.yml sets it to the host user's home (a host path, from
 # docker/.env) while the host's transcript dirs are mounted at the same path.
+# AFCLAUDE_DATA is the data directory as the code sees it: the mount point compose (or `docker run -v`) puts the
+# owner's chosen host folder on. The code has no default for it (D-180); the entrypoint refuses to start when
+# nothing is mounted there.
 ENV AFCLAUDE_IN_CONTAINER=1 \
+    AFCLAUDE_DATA=${APP}/data \
     KEEPALIVE_STATE_DIR=${APP}/data/keepalive \
     AFCLAUDE_BRIDGE_KEY=/run/secrets/host_bridge_ed25519 \
     AFCLAUDE_BRIDGE_KNOWN_HOSTS=/tmp/afclaude_known_hosts \

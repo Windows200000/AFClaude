@@ -1,7 +1,7 @@
 """Hermetic environment for the offline tests (import it BEFORE any AFClaude module).
 
-Points the DB ($AFCLAUDE_DB), the local config ($AFCLAUDE_CONFIG) and the data dirs
-($AFCLAUDE_DATA_DIR, $DISPATCHER_DATA_DIR) at a fresh temp directory, so a test run in
+Points the DB ($AFCLAUDE_DB), the local config ($AFCLAUDE_CONFIG) and the data directory
+($AFCLAUDE_DATA, which has no default in the code, D-180) at a fresh temp directory, so a test run in
 the main checkout never reads the live settings or triggers the one-time settings import
 on the live data/ (afclaude_config). The temp DB starts empty (every setting = its code
 default); set_setting() / clear_settings() change it. $AFCLAUDE_CONFIG is an empty identity file
@@ -42,7 +42,7 @@ def _live_dirs():
             line = fh.readline().strip()
         if line.startswith("gitdir:"):
             dirs.append(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(line[7:].strip()))), "data"))
-    for var in ("AFCLAUDE_DB", "AFCLAUDE_DATA_DIR", "DISPATCHER_DATA_DIR", "KEEPALIVE_STATE_DIR", "AFCLAUDE_DATA"):
+    for var in ("AFCLAUDE_DB", "AFCLAUDE_DATA", "KEEPALIVE_STATE_DIR"):
         v = os.environ.get(var)
         if v:
             dirs.append(os.path.dirname(v) if var == "AFCLAUDE_DB" else v)
@@ -76,7 +76,7 @@ def _refuse_popen(args):
     cmd, env = args[1], args[3]
     if env is None:
         return
-    for var in ("AFCLAUDE_DB", "AFCLAUDE_DATA_DIR", "DISPATCHER_DATA_DIR", "KEEPALIVE_STATE_DIR"):
+    for var in ("AFCLAUDE_DB", "AFCLAUDE_DATA", "KEEPALIVE_STATE_DIR"):
         if live_path(dict(env).get(var)):
             raise LiveStoreTouched(f"a test started {list(cmd)[:3]} with ${var} aimed at the live data")
 
@@ -106,7 +106,7 @@ def _audit(event, args):
 
 sys.addaudithook(_audit)
 os.environ.update(AFCLAUDE_DB=os.path.join(DIR, "afclaude.db"), AFCLAUDE_CONFIG=os.path.join(DIR, "afclaude.json"),
-                  AFCLAUDE_DATA_DIR=DIR, DISPATCHER_DATA_DIR=DIR,
+                  AFCLAUDE_DATA=DIR,
                   KEEPALIVE_LOCK_DIR=DIR)   # the keep-alive's session locks (compaction vs start, D-238)
 os.environ["AFCLAUDE_DECISIONS_FILE"] = os.path.join(DIR, "DECISIONS.md")   # no file: the repo's own is never read
 # the host kit's config (docker/host_exec.py reads it on every call; a missing one refuses everything): a root
