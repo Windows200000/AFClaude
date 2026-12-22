@@ -584,8 +584,8 @@ def deliver(conn: Any, m: dict[str, Any], now: datetime, verify: Callable[..., A
             cwd = ka.launch_cwd(conn, sid, path)   # 5e: the row's (mapped) cwd; none that exists is a failure (D-235)
             msg, ids = build(conn, m, plan, cwd)
             offset = ka.file_size(path)
-            driver = "auto" if m["origin"] == store.PROPOSAL_ORIGIN else "owner"      # usage split S2: who wrote it
-            rc, out, err = ka.fire(sid, cwd, msg, plan, driver=driver, prompt="inbox", actor=ACTOR)
+            rc, out, err = ka.fire(sid, cwd, msg, plan, prompt="inbox", actor=ACTOR,     # usage split S2: who wrote it
+                                   driver="auto" if m["origin"] == store.PROPOSAL_ORIGIN else "owner")
         except Exception as e:   # noqa: BLE001 - an error on the message (D-235)
             failed(conn, m, "inbox message not delivered", f"{type(e).__name__}: {e}")
             return "failed"
