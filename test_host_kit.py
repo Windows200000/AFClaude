@@ -936,6 +936,43 @@ class InstallScript(unittest.TestCase):
         self.assertEqual(os.readlink(os.path.join(kits, "current")), before_link)
         self.assertEqual([f for f in os.listdir(kits) if f.startswith(".")], [])
 
+    def raw_ak(self, data=None):
+        if data is not None:
+            with open(self.ak, "wb") as fh:
+                fh.write(data)
+        with open(self.ak, "rb") as fh:
+            return fh.read()
+
+    def test_every_other_line_stays_whatever_bytes_the_file_holds(self):
+        """grep calls a file with a NUL or a non-UTF-8 byte binary and then prints none of its lines, with exit 0."""
+        other, old = self.OTHER.encode(), self.OLD.encode()
+        for why, data in {"latin-1 comment": other + b" caf\xe9\n" + old + b"\n", "NUL": other + b" \0x\n" + old + b"\n",
+                          "only a comment": b"# K\xfcche\n", "no final newline": other + b"\n" + old, "CRLF and empty lines": other + b"\r\n\n\n" + old + b"\r\n\n",
+                          "empty": b""}.items():
+            for locale in ("C", "C.UTF-8"):
+                with self.subTest(why, locale=locale):
+                    self.raw_ak(data)
+                    want = data if not data or data.endswith(b"\n") else data + b"\n"
+                    for _ in range(2):                       # the second run replaces the bridge's own line and no other
+                        r = self.run_install("--from", "10.20.0.0/16", env_extra={"LC_ALL": locale})
+                        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                        got = self.raw_ak()
+                        self.assertEqual(got[:len(want)], want)
+                        self.assertRegex(got[len(want):], rb'^command="[^\n]*",restrict ssh-ed25519 [^\n]* afclaude-host-bridge-kit\n$')
+                    self.assertEqual("old bridge line(s)" in r.stdout, old + b"\n" in want, r.stdout)
+
+    def test_a_rewrite_that_would_lose_a_line_never_replaces_the_file(self):
+        stub = os.path.join(self.tmp, "bin")
+        os.mkdir(stub)
+        write_json(os.path.join(stub, "grep"),                # drops the owner's first line, with exit 0
+                   f'#!/bin/sh\ncase "$1" in -*v*) shift; exec {shutil.which("sed")} 1d "$3";; esac\nexec {shutil.which("grep")} "$@"\n', 0o755)
+        before = self.raw_ak()
+        r = self.run_install(path=stub)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("would not hold every other line", r.stderr)
+        self.assertEqual(self.raw_ak(), before)
+        self.assertFalse(os.path.lexists(os.path.join(self.share, "host-kit", "current")))
+
     def test_a_failure_on_a_first_install_removes_the_link_and_restores_the_file(self):
         before = self.lines()
         stub = os.path.join(self.tmp, "bin")

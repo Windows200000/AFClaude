@@ -67,7 +67,7 @@
 #      (container-writable) is ever read, chmod-ed or fed to ssh-keygen by path (review k2 N1)
 #   4. self-test of the new kit directly (host_exec.py as sshd would run it: allowed and rejected command)
 #   5. puts ONE restricted line into ~/.ssh/authorized_keys (command=current/host_exec.py, from=, restrict); a
-#      line with the same key is replaced, every other line stays; then points <share>/afclaude/host-kit/current
+#      line with the same key is replaced, every other line stays (checked byte for byte before the file is replaced); then points <share>/afclaude/host-kit/current
 #      at the version, and links <bin>/afclaude to current/afclaude (a plain file of that name there is
 #      refused, as is a link to anything outside the kit directory). Everything after the first change is undone (authorized_keys and
 #      a kept host.json from their timestamped backups, the links) when ANY later step fails, and the script exits 1. The
@@ -320,6 +320,20 @@ finally:
 PY
 }
 
+check_new_ak() {   # $NEWAK is $AK without the bridge key's lines, byte for byte, plus $LINE
+  python3 - "$AK" "$NEWAK" " $BLOB" "$LINE" <<'PY'
+import os, sys
+old, new = (open(p, "rb").read() for p in sys.argv[1:3])
+key, line = (os.fsencode(a) for a in sys.argv[3:5])
+keep = [x for x in old.split(b"\n") if key not in x]
+if keep and old[-1:] in (b"", b"\n"):
+    keep.pop()                               # what follows the last newline is no line
+want = b"".join(x + b"\n" for x in [*keep, line])
+if new != want:
+    sys.exit(f"install_host_bridge: {len(keep)} other line(s) in authorized_keys, the rewritten file differs ({len(new)} bytes, wanted {len(want)})")
+PY
+}
+
 verify_edits() {   # $1: a kit directory; host.json as the kit answers `host-config get` holds the added and not the dropped entries
   local out
   out="$(SSH_ORIGINAL_COMMAND="host-config get" "$1/host_exec.py")" || { echo "  host-config get: FAILED" >&2; return 1; }
@@ -446,7 +460,9 @@ AK_SAVED="$AK.bak-afclaude-$TS-$$"; cp -p "$AK" "$AK_SAVED"
 AK_TOUCHED=1
 NEWAK="$(mktemp "$AK.XXXXXX")"
 LINE="command=\"$KITS/current/host_exec.py\",from=\"$FROM\",restrict $PUBLINE"
-{ grep -vF -- " $BLOB" "$AK" || true; printf '%s\n' "$LINE"; } > "$NEWAK"
+# LC_ALL=C and -a: else grep calls a file with a NUL or a non-UTF-8 byte binary, prints no line of it and still exits 0
+{ LC_ALL=C grep -avF -- " $BLOB" "$AK" || true; printf '%s\n' "$LINE"; } > "$NEWAK"
+check_new_ak || die "the new $AK would not hold every other line as it is: not written"
 chmod 600 "$NEWAK"; mv "$NEWAK" "$AK"; NEWAK=""
 LINK_SWITCHED=1
 ln -s "$VERSION" "$KITS/.current.$$"; mv -T "$KITS/.current.$$" "$KITS/current"
@@ -459,7 +475,7 @@ echo "self-test of the line:"
 FP="$(ssh-keygen -lf "$PUBTMP" | cut -d' ' -f2)"
 FPS="$(ssh-keygen -lf "$AK" || true)"      # (captured: a `| grep -q` under pipefail can fail on SIGPIPE)
 grep -qF -- "$FP" <<<"$FPS" || die "the key is not readable from $AK"
-KEYLINES="$(grep -F -- " $BLOB" "$AK" || true)"
+KEYLINES="$(LC_ALL=C grep -aF -- " $BLOB" "$AK" | tr -d '\0' || true)"
 grep -qF -- "command=\"$KITS/current/host_exec.py\",from=\"$FROM\",restrict " <<<"$KEYLINES" || die "the line in $AK is not the one written"
 [ "$(wc -l <<<"$KEYLINES")" = 1 ] || die "more than one line carries the bridge key"
 selftest "$KITS/current" || die "the kit behind the current link fails its self-test"
@@ -501,7 +517,7 @@ if [ -n "$HJ_SAVED" ] && [ -n "$PREV_LINK" ] && [ "$PREV_LINK" != "$VERSION" ]; 
   echo "  the way back to kit $PREV_LINK (host.json as it was, then the link):"
   echo "    cp -p $HJ_SAVED $HOSTJSON && ln -sfn $PREV_LINK $KITS/current"
 fi
-OLD="$(grep -c ' afclaude-host-bridge$' "$AK" || true)"
+OLD="$(LC_ALL=C grep -ac ' afclaude-host-bridge$' "$AK" || true)"
 if [ "$OLD" != 0 ]; then
   echo
   echo "$OLD old bridge line(s) (the pre-kit install, comment 'afclaude-host-bridge') are still in $AK."
