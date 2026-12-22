@@ -447,8 +447,8 @@ def check_clock(ctx: Ctx) -> Result:
 
 # ------------------------------------------------------------------ working root and config dir (phase 5d X7)
 
-KIT_REINSTALL = ("re-run the host kit installer on the host (docker/install_host_bridge.sh, D-121): `afclaude setup` prints the "
-                 "line")
+KIT_REINSTALL = ("re-run the host kit installer on the host (docker/install_host_bridge.sh, D-121) with the --root and --data of "
+                 "the install's host.json; on a new install `afclaude setup` prints the line")
 LEGACY_FIX = "the move to a root chosen at setup (phase 5e) replaces it"
 
 
@@ -534,6 +534,8 @@ def _config_login(ctx: Ctx) -> Result:
         with _budget_kit(ctx) as kit:
             place = claudehome.place(ctx.conn, kit)
             rc, text = kit.auth_status(place.config_id)
+        if kit.expired:      # auth_status returns the killed call's rc -9 instead of raising: the budget ran out (D-234)
+            raise subprocess.TimeoutExpired("host check", ctx.budget)
     except (export.ExportError, claudehome.ClaudeHomeError) as e:
         res = _kit_error(e, "AFClaude's own Claude folder's login can't be read")
         return Result("warn", res.detail, res.fix) if unfinished else res
@@ -597,8 +599,9 @@ def check_working_root(ctx: Ctx) -> Result:
     otherwise: the kit refuses a cwd outside its roots); a root the setup chose is not an ancestor of the data folder, the repo
     or another root. The legacy origin warns until the move (5e). With the kit's `claude-export`: the root exists on the host
     (a fail otherwise) and has its CLAUDE.md (a warn). Not read: whether it is writable (the kit has no read-only answer for
-    it; the config apply writes into it) and the trust mark (every launch marks it and stops before tmux when that fails, so
-    it is enforced where it matters)."""
+    it; the config apply writes into it) and the trust mark (reading it would copy the account block into the container every
+    hour; ka_resume.sh only warns when the mark fails, so a session could stop at the trust prompt: E3 asks the kit to stop
+    the launch there)."""
     root, origin = ctx.setting("working_root"), ctx.setting("working_root_origin")
     if root is None:
         return Result("warn", "no working root is chosen yet: no session starts before the setup chose one (D-187)",

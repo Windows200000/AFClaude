@@ -247,6 +247,18 @@ class Logins(RootBase):
             with self.subTest(kw=kw):
                 self.assertEqual(self.login(**kw).status, "fail")
 
+    def test_a_killed_auth_status_call_is_a_budget_fail_not_no_status(self):
+        self.start(profile=SEPARATE)
+
+        def killed(kit, config_id):
+            kit.expired = True                  # what _BudgetKit._stop sets; the real call returns rc -9 and no text
+            return -9, ""
+        with mock.patch.object(claudehome, "place", return_value=claudehome.Place(ROOT, CDIR, "afclaude", 0)), \
+                mock.patch.object(hostcheck._BudgetKit, "auth_status", killed):
+            o = self.run_with_kit("logged_in")
+        self.assertEqual(o.status, "fail")
+        self.assertIn("no answer within 40 s", o.detail)
+
     def test_a_console_login_is_a_warn(self):
         o = self.login(doc={"loggedIn": True, "authMethod": "console", "configDirectory": CDIR})
         self.assertEqual(o.status, "warn")
