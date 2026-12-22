@@ -1,0 +1,493 @@
+#!/usr/bin/env python3
+"""Offline tests for the host kit's second data folder and the installer's options for a same-host move (phase 5e E3, kit
+version 13): host.json `data_dirs` (every entry refused as a root, config dir, launch cwd or doc dir exactly as `data` is),
+`--edit-config` and the installer's --add-root / --add-data / --add-config-dir / --drop-data with the bridge key copied per
+data folder, and ka_resume.sh's required --cwd and KA_TRUST_ROOT, its refusal of any data folder, its failed trust mark and
+its pre-allowed `keepalive.py --rules-for`. Temporary directories only."""
+import testenv  # noqa: F401  (first: hermetic env)
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import test_host_kit as thk
+from test_host_kit import HERE, SID, TempDir, load_he, run_exec, write_json  # noqa: E402
+
+KA_RESUME = os.path.join(HERE, "ka_resume.sh")
+
+
+class SecondDataFolder(TempDir):
+    """A root that holds both data folders: what a use-time check must refuse in either."""
+
+    def setUp(self):
+        super().setUp()
+        self.data2 = os.path.join(self.tmp, "data2")
+        os.mkdir(self.data2)
+        self.write(roots=[self.tmp])
+
+    def write(self, **kw):
+        kw.setdefault("data_dirs", [self.data2])
+        kw.setdefault("roots", [self.tmp])
+        write_json(self.hj, self.config(**kw))
+
+    def refused(self, why, **kw):
+        self.write(**kw)
+        r = run_exec("kit-version", self.hj)
+        self.assertEqual(r.returncode, 126, (why, r.stderr))
+        self.assertIn(b"host config", r.stderr, why)
+        return r.stderr.decode()
+
+    def test_a_config_with_data_dirs_is_read_and_answered(self):
+        r = run_exec("host-config get", self.hj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual((got["data"], got["data_dirs"]), (self.data, [self.data2]))
+
+    def test_no_data_dirs_is_the_old_shape_and_is_not_written_back(self):
+        self.write(data_dirs=[])
+        got = json.loads(run_exec("host-config get", self.hj).stdout)
+        self.assertNotIn("data_dirs", got)
+
+    def test_bad_shapes_are_refused(self):
+        for why, v in (("a string", self.data2), ("relative", ["data2"]), ("the same as data", [self.data]),
+                       ("twice", [self.data2, self.data2]), ("not normalized", [self.data2 + "/../data2"]),
+                       ("a number", [3]), ("nine", [os.path.join(self.tmp, f"d{i}") for i in range(9)])):
+            self.refused(why, data_dirs=v)
+
+    def test_everything_the_kit_trusts_is_refused_inside_the_second_data_folder_too(self):
+        inside = os.path.join(self.data2, "x")
+        os.mkdir(inside)
+        self.assertIn("data directory", self.refused("a root", roots=[self.tmp, inside]))
+        self.assertIn("config dir afc", self.refused("a config dir", config_dirs={"afc": inside}))
+        self.assertIn("repo", self.refused("the repo", repo=inside))
+        self.assertIn("claude", self.refused("the claude binary", claude=os.path.join(inside, "claude")))
+        os.symlink(self.data2, os.path.join(self.root, "link"))           # a root that reaches the folder through a link
+        self.assertIn("data directory", self.refused("a linked root", roots=[os.path.join(self.root, "link", "")[:-1]]))
+        hooks = os.path.join(self.tmp, ".claude", "hooks")                 # a data folder where the kit reads hooks from
+        os.makedirs(hooks)
+        self.assertIn(".claude", self.refused("below a root's .claude", data_dirs=[hooks]))
+
+    def test_a_launch_dir_and_a_doc_dir_inside_either_data_folder_are_refused(self):
+        for d in (self.data, self.data2):
+            sub = os.path.join(d, "proj")
+            os.makedirs(sub, exist_ok=True)
+            r = run_exec(f"ka_resume.sh --session {SID} --tmux afc-abc --message hi --cwd {sub}", self.hj)
+            self.assertEqual(r.returncode, 126, (d, r.stderr))
+            self.assertIn(b"outside the allowed roots", r.stderr)
+            with open(os.path.join(sub, "PROGRESS.md"), "w") as fh:
+                fh.write("x")
+            r = run_exec(f"doc-files read {sub} PROGRESS.md", self.hj)
+            self.assertEqual(r.returncode, 126, (d, r.stdout, r.stderr))
+        r = run_exec(f"doc-files read {self.root} PROGRESS.md", self.hj)          # outside both: not refused
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_in_data_covers_every_folder_and_nothing_else(self):
+        he = load_he(self.hj)
+        self.assertTrue(he.in_data(os.path.realpath(self.data2)))
+        self.assertTrue(he.in_data(os.path.join(os.path.realpath(self.data2), "a", "b")))
+        self.assertTrue(he.in_data(os.path.realpath(self.data)))
+        self.assertFalse(he.in_data(os.path.realpath(self.root)))
+        self.assertFalse(he.in_data(os.path.realpath(self.data2) + "-not"))
+        self.assertEqual(he.data_folders(he.cfg()), [self.data, self.data2])
+
+
+class WorkingRootAgainstHostJson(unittest.TestCase):
+    """The container's own check of a working root against the installed host.json sees every data folder."""
+
+    CONF = {"data": "/v/old/data", "data_dirs": ["/v/new-data"], "repo": "/v/old/repo", "roots": ["/v/old", "/v/new-root"]}
+
+    def test_a_root_holding_or_inside_a_second_data_folder_is_refused(self):
+        import workroot
+        workroot.check_ancestors("/v/new-root", self.CONF)                       # listed already: fine
+        workroot.check_ancestors("/w/fresh", self.CONF)
+        for root in ("/v", "/v/new-data/work", "/v/new-data"):
+            with self.assertRaises(ValueError, msg=root):
+                workroot.check_ancestors(root, {**self.CONF, "roots": ["/v/old"]})
+        old_shape = {k: v for k, v in self.CONF.items() if k != "data_dirs"}
+        workroot.check_ancestors("/v/new-data/work", old_shape)                  # (without data_dirs nothing names it)
+
+
+class EditConfig(TempDir):
+    """`host_exec.py --edit-config`: all or nothing, the other keys as they are."""
+
+    def setUp(self):
+        super().setUp()
+        self.root2 = os.path.join(self.tmp, "root2")
+        self.data2 = os.path.join(self.tmp, "data2")
+        os.mkdir(self.root2)
+        os.mkdir(self.data2)
+        write_json(self.hj, self.config(config_dirs={"afclaude": os.path.join(self.root, ".claude-afclaude")},
+                                        claude_config_mode="shared"))
+
+    def edit(self, *args):
+        return subprocess.run([sys.executable, thk.HOST_EXEC, "--edit-config", self.hj, *args], capture_output=True, text=True,
+                              timeout=60)
+
+    def conf(self):
+        with open(self.hj) as fh:
+            return json.load(fh)
+
+    def test_adds_keep_every_other_key(self):
+        before = self.conf()
+        r = self.edit("--add-root", self.root2, "--add-data", self.data2, "--add-config-dir",
+                      f"afc={os.path.join(self.root2, '.claude-afclaude')}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        after = self.conf()
+        self.assertEqual(after["roots"], [self.root, self.root2])
+        self.assertEqual((after["data"], after["data_dirs"]), (self.data, [self.data2]))
+        self.assertEqual(after["config_dirs"], {"afc": os.path.join(self.root2, ".claude-afclaude"),
+                                                "afclaude": os.path.join(self.root, ".claude-afclaude")})
+        for k in ("format", "repo", "claude", "claude_config_mode"):
+            self.assertEqual(after[k], before[k], k)
+        self.assertEqual(stat.S_IMODE(os.stat(self.hj).st_mode), 0o600)
+        self.assertIn(f"root {self.root2} added", r.stdout)
+
+    def test_the_same_arguments_again_change_nothing(self):
+        args = ("--add-root", self.root2, "--add-data", self.data2, "--add-config-dir", f"afc={self.root2}/.claude-a")
+        self.assertEqual(self.edit(*args).returncode, 0)
+        with open(self.hj) as fh:
+            first = fh.read()
+        r = self.edit(*args)
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        with open(self.hj) as fh:
+            self.assertEqual(fh.read(), first)
+
+    def test_a_bad_entry_changes_nothing_not_even_the_good_ones(self):
+        with open(self.hj) as fh:
+            before = fh.read()
+        inside = os.path.join(self.data2, "root3")
+        os.mkdir(inside)
+        cases = {
+            "a root inside the new data folder": ("--add-data", self.data2, "--add-root", inside),
+            "a missing root": ("--add-root", os.path.join(self.tmp, "nope", "deeper")),
+            "a relative root": ("--add-root", "relative"),
+            "the default id": ("--add-config-dir", f"default={self.root}/.c"),
+            "a config dir not directly in a root": ("--add-config-dir", f"afc={self.tmp}/elsewhere/.c"),
+            "a config dir inside a data folder": ("--add-root", self.root2, "--add-data", self.root2 + "/d",
+                                                  "--add-config-dir", f"afc={self.root2}/d"),
+            "an id for another dir": ("--add-config-dir", f"afclaude={self.root}/.other"),
+            "no =": ("--add-config-dir", "afc"),
+            "a folder that is not listed": ("--drop-data", self.data2),
+            "the only data folder": ("--drop-data", self.data),
+            "added and dropped": ("--add-data", self.data2, "--drop-data", self.data2),
+            "an unknown option": ("--bogus", "x"),
+        }
+        for why, a in cases.items():
+            r = self.edit("--add-root", self.root2, *a)                 # a good first entry rides along
+            self.assertNotEqual(r.returncode, 0, why)
+            with open(self.hj) as fh:
+                self.assertEqual(fh.read(), before, why)
+        os.chmod(self.hj, 0o644)                                       # not a 0600 file of this user
+        self.assertNotEqual(self.edit("--add-root", self.root2).returncode, 0)
+        os.chmod(self.hj, 0o600)
+
+    def test_dry_run_writes_nothing_and_accepts_a_folder_that_does_not_exist_yet(self):
+        with open(self.hj) as fh:
+            before = fh.read()
+        new = os.path.join(self.tmp, "newdata")
+        r = self.edit("--dry-run", "--add-data", new)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(new))
+        with open(self.hj) as fh:
+            self.assertEqual(fh.read(), before)
+        self.assertNotEqual(self.edit("--add-data", new).returncode, 0)        # for real it must exist: the install makes it first
+        self.assertNotEqual(self.edit("--dry-run", "--add-data", os.path.join(new, "a", "b")).returncode, 0)
+
+    def test_drop_promotes_the_first_extra_folder_and_keeps_at_least_one(self):
+        self.assertEqual(self.edit("--add-data", self.data2).returncode, 0)
+        r = self.edit("--drop-data", self.data)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = self.conf()
+        self.assertEqual(got["data"], self.data2)
+        self.assertNotIn("data_dirs", got)
+        self.assertTrue(os.path.isdir(self.data))                              # nothing on disk is touched
+        self.assertNotEqual(self.edit("--drop-data", self.data2).returncode, 0)
+        data3 = os.path.join(self.tmp, "data3")
+        os.mkdir(data3)
+        self.assertEqual(self.edit("--add-data", data3, "--add-data", self.data).returncode, 0)
+        self.assertEqual(self.edit("--drop-data", data3).returncode, 0)
+        self.assertEqual((self.conf()["data"], self.conf()["data_dirs"]), (self.data2, [self.data]))
+
+    def test_check_config_takes_any_listed_data_folder(self):
+        self.assertEqual(self.edit("--add-data", self.data2).returncode, 0)
+        for d, rc in ((self.data, 0), (self.data2, 0), (self.root, 1)):
+            r = subprocess.run([sys.executable, thk.HOST_EXEC, "--check-config", self.hj, "--data", d], capture_output=True)
+            self.assertEqual(r.returncode, rc, (d, r.stderr))
+
+    def test_not_over_ssh(self):
+        env = dict(os.environ, SSH_ORIGINAL_COMMAND="x", AFCLAUDE_HOST_EXEC_LOG=os.devnull)
+        r = subprocess.run([sys.executable, thk.HOST_EXEC, "--edit-config", self.hj, "--add-root", self.root2], env=env,
+                           capture_output=True)
+        self.assertEqual(r.returncode, 126)
+        self.assertNotIn(self.root2, json.dumps(self.conf()))
+
+
+class Install(thk.InstallScript):
+    """docker/install_host_bridge.sh with the move options, run for real with a temporary HOME."""
+
+    def setUp(self):
+        super().setUp()
+        self.root2 = os.path.join(self.tmp, "newroot")           # not made: the install makes it
+        self.data2 = os.path.join(self.tmp, "newdata")
+        self.cdir2 = os.path.join(self.root2, ".claude-afclaude")
+        self.move = ["--add-root", self.root2, "--add-data", self.data2, "--add-config-dir", f"afc={self.cdir2}"]
+
+    def conf_text(self):
+        with open(os.path.join(self.share, "host.json")) as fh:
+            return fh.read()
+
+    def key2(self):
+        return os.path.join(self.data2, "bridge", "host_bridge_ed25519")
+
+    def assert_nothing_changed(self, ak_before, why):
+        self.assertEqual(self.lines(), ak_before, why)
+        self.assertFalse(os.path.exists(os.path.join(self.share, "host-kit", "current")), why)
+
+    def test_a_new_install_with_the_move_options_writes_everything_and_copies_the_key_per_data_folder(self):
+        r = self.run_install(*self.move)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        conf = self.host_json()
+        self.assertEqual(conf["roots"], [self.root, self.root2])
+        self.assertEqual((conf["data"], conf["data_dirs"]), (self.data, [self.data2]))
+        self.assertEqual(conf["config_dirs"], {"afc": self.cdir2})
+        for key in (self.bridge_key(), self.key2()):
+            self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600, key)
+            self.assertEqual(self.derived(key), self.derived(self.host_key()), key)
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(key)).st_mode), 0o700, key)
+        self.assertTrue(os.path.isdir(self.root2))
+        self.assertIn("are in (the other keys unchanged)", r.stdout)
+        self.assertEqual(os.listdir(self.data2), ["bridge"])                     # the cut-over's check allows only this in it
+        self.assertEqual([n for n in os.listdir(os.path.dirname(os.path.join(self.share, "host.json"))) if ".new." in n], [])
+
+    def test_a_kept_host_json_gets_the_options_in_one_step_and_a_rerun_changes_nothing(self):
+        self.assertEqual(self.run_install("--claude-config-dir", os.path.join(self.root, ".claude-afclaude"),
+                                          "--claude-config-mode", "shared").returncode, 0)
+        before = self.host_json()
+        r = self.run_install(*self.move, args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        after = self.host_json()
+        self.assertEqual(after["roots"], [self.root, self.root2])
+        self.assertEqual(after["data_dirs"], [self.data2])
+        self.assertEqual(after["config_dirs"], {"afclaude": before["config_dirs"]["afclaude"], "afc": self.cdir2})
+        for k in ("format", "repo", "claude", "data", "claude_config_mode"):
+            self.assertEqual(after[k], before[k], k)
+        text = self.conf_text()
+        r = self.run_install(*self.move, args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.conf_text(), text)
+        self.assertEqual(self.derived(self.key2()), self.derived(self.host_key()))
+
+    def test_a_bad_entry_stops_the_install_before_anything_changes(self):
+        self.assertEqual(self.run_install().returncode, 0)
+        text, ak = self.conf_text(), self.lines()
+        os.unlink(os.path.join(self.share, "host-kit", "current"))      # (so a changed link would show)
+        os.unlink(self.bridge_key())
+        self.patch_kit('HOST_KIT_VERSION = "13"', 'HOST_KIT_VERSION = "14"')        # a new kit version: its stage must be cleaned
+        for why, a in {"a root inside the new data folder": ["--add-data", self.data2, "--add-root", self.data2 + "/r"],
+                       "a config dir not in a root": ["--add-config-dir", f"afc={self.tmp}/elsewhere/.c"],
+                       "an id with no dir": ["--add-config-dir", "afc"],
+                       "a relative data folder": ["--add-data", "newdata"],
+                       "a folder that is not listed": ["--drop-data", self.data2],
+                       "the folder this run installs for": ["--drop-data", self.data]}.items():
+            r = self.run_install(*a, args=["--data", self.data])
+            self.assertNotEqual(r.returncode, 0, why)
+            self.assertEqual(self.conf_text(), text, why)
+            self.assertEqual(self.lines(), ak, why)
+            self.assertFalse(os.path.lexists(os.path.join(self.share, "host-kit", "current")), why)
+            self.assertFalse(os.path.exists(self.bridge_key()), why)             # no key was published
+            self.assertFalse(os.path.exists(self.data2), why)                    # no folder was made
+            self.assertFalse(os.path.exists(self.root2), why)
+            self.assertEqual([n for n in os.listdir(os.path.join(self.share, "host-kit")) if n != "13"], [], why)
+
+    def test_a_bad_entry_on_a_new_install_writes_no_host_json(self):
+        r = self.run_install("--add-data", self.data2, "--add-root", self.data2 + "/r")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.share, "host.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.share, "host.json.new")))
+        self.assertEqual([n for n in os.listdir(self.share) if "host.json" in n], [])
+        self.assertFalse(os.path.exists(self.data2))
+        self.assertEqual(self.lines(), [self.OTHER, self.OLD])
+
+    def test_a_failure_after_the_edit_is_undone_like_any_other_late_failure(self):
+        self.assertEqual(self.run_install().returncode, 0)
+        before, link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
+        self.patch_kit('HOST_KIT_VERSION = "13"', 'HOST_KIT_VERSION = "99"')
+        stub = os.path.join(self.tmp, "bin")
+        os.mkdir(stub)
+        real = shutil.which("python3")
+        write_json(os.path.join(stub, "python3"),            # the real edit (after the link switch) fails; the dry run does not
+                   f'#!/bin/sh\ncase "$*" in *--dry-run*) ;; *--edit-config*) exit 1;; esac\nexec {real} "$@"\n', 0o755)
+        r = self.run_install(*self.move, args=["--data", self.data], path=stub)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("could not apply", r.stderr)
+        self.assertIn("back as they were", r.stderr)
+        self.assertEqual(self.lines(), before)
+        self.assertEqual(os.readlink(os.path.join(self.share, "host-kit", "current")), link)
+        self.assertNotIn("data_dirs", self.host_json())
+
+    def test_the_narrowing_drops_the_old_folder_and_leaves_its_key_and_files(self):
+        self.assertEqual(self.run_install(*self.move).returncode, 0)
+        marker = os.path.join(self.data, "keep-me")
+        with open(marker, "w") as fh:
+            fh.write("x")
+        r = self.run_install("--drop-data", self.data, args=["--data", self.data2])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        conf = self.host_json()
+        self.assertEqual(conf["data"], self.data2)
+        self.assertNotIn("data_dirs", conf)
+        self.assertTrue(os.path.exists(marker))
+        self.assertTrue(os.path.exists(self.bridge_key()))
+        self.assertEqual(self.derived(self.key2()), self.derived(self.host_key()))
+
+    def test_the_kits_own_self_test_reads_host_json_with_two_data_folders(self):
+        r = self.run_install(*self.move)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = subprocess.run([os.path.join(self.share, "host-kit", "current", "host_exec.py")],
+                             env={"SSH_ORIGINAL_COMMAND": "host-config get", "HOME": self.home, "PATH": os.environ["PATH"]},
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout)["data_dirs"], [self.data2])
+
+    def test_the_options_must_be_absolute_and_well_formed(self):
+        for a in (["--add-root", "rel"], ["--add-data", "rel"], ["--drop-data", "rel"], ["--add-config-dir", "afc"],
+                  ["--add-config-dir", "afc=rel"], ["--add-root"]):
+            r = self.run_install(*a)
+            self.assertNotEqual(r.returncode, 0, a)
+            self.assertFalse(os.path.exists(os.path.join(self.share, "host.json")), a)
+
+
+for _name in list(vars(thk.InstallScript)):          # only this file's tests, not the base class's again
+    if _name.startswith("test_"):
+        setattr(Install, _name, None)
+
+
+class KaResume(unittest.TestCase):
+    """ka_resume.sh run directly, as the kit runs it (HOME, tmux and the kit's environment are the test's)."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="ka-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, "home")
+        self.root = os.path.join(self.tmp, "root")
+        self.data2 = os.path.join(self.tmp, "data2")
+        self.run_dir = os.path.join(self.tmp, "run")
+        self.bin = os.path.join(self.tmp, "bin")
+        for d in (self.home, self.root, self.data2, self.bin):
+            os.mkdir(d)
+        tmux = os.path.join(self.bin, "tmux")        # no session yet; a new one "starts"
+        write_json(tmux, '#!/bin/sh\ncase "$1" in has-session) exit 1;; new-session) exit 0;; esac\nexit 0\n', 0o755)
+        self.json = os.path.join(self.home, ".claude.json")
+        write_json(self.json, {})
+
+    def run_ka(self, *args, env=None, drop=()):
+        base = {"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.home, "USER": "tester",
+                "AFCLAUDE_KIT_RUN": self.run_dir, "KA_TRUST_ROOT": self.root}
+        base.update(env or {})
+        for k in drop:
+            base.pop(k, None)
+        a = list(args) or ["--cwd", self.root]
+        return subprocess.run(["bash", KA_RESUME, "--session", SID, "--tmux", "afc-t", "--message", "hi", *a], env=base,
+                              capture_output=True, text=True, timeout=60)
+
+    def script(self):
+        with open(os.path.join(self.run_dir, "afc-t.sh")) as fh:
+            return fh.read()
+
+    def test_cwd_and_the_trust_root_are_required(self):
+        r = self.run_ka("--name", "x")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("need --cwd", r.stderr)
+        r = self.run_ka(drop=("KA_TRUST_ROOT",))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("KA_TRUST_ROOT", r.stderr)
+        self.assertFalse(os.path.exists(self.run_dir))
+        r = self.run_ka()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("started afc-t", r.stdout)
+
+    def test_no_baked_in_folder_is_left(self):
+        with open(KA_RESUME) as fh:
+            text = fh.read()
+        self.assertNotIn("/mnt/", text)
+
+    def test_a_cwd_or_config_dir_in_any_data_folder_is_refused(self):
+        sub = os.path.join(self.data2, "proj")
+        os.mkdir(sub)
+        for flag, path in (("--cwd", sub), ("--cwd", self.data2)):
+            r = self.run_ka(flag, path, env={"KA_DATA_DIRS": f"{os.path.join(self.tmp, 'other')}\n{self.data2}"})
+            self.assertEqual(r.returncode, 2, (flag, path, r.stderr))
+            self.assertIn("inside the container-writable data dir", r.stderr)
+        r = self.run_ka("--cwd", self.root, "--config-dir", sub, env={"KA_DATA_DIRS": self.data2})
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("inside the container-writable data dir", r.stderr)
+        r = self.run_ka("--cwd", self.root, env={"KA_DATA_DIRS": self.data2})
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_trust_mark_that_cannot_be_written_stops_the_launch_in_the_default_dir_too(self):
+        os.unlink(self.json)                                   # no ~/.claude.json: the account is not set up
+        r = self.run_ka()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("not started", r.stderr)
+        self.assertFalse(os.path.exists(self.run_dir))
+        write_json(self.json, {})
+        r = self.run_ka("--cwd", self.tmp)                    # outside the trust root
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not started", r.stderr)
+        write_json(self.json, "{not json")
+        r = self.run_ka()
+        self.assertEqual(r.returncode, 1)
+        self.assertFalse(os.path.exists(self.run_dir))
+        write_json(self.json, {})
+        self.assertEqual(self.run_ka().returncode, 0)
+        with open(self.json) as fh:
+            self.assertTrue(json.load(fh)["projects"][self.root]["hasTrustDialogAccepted"])
+
+    def test_the_standing_rules_command_is_pre_allowed_for_the_kits_repo_only(self):
+        repo = os.path.join(self.tmp, "afclaude-checkout")
+        r = self.run_ka(env={"KA_REPO": repo})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.script()
+        text = text.replace("\\", "")
+        self.assertIn(f"Bash(python3 {repo}/keepalive.py --rules-for:*)", text)
+        self.assertIn("claude agents:*", text)
+        self.assertEqual(text.count("--rules-for"), 1)
+
+    def test_without_KA_REPO_it_is_the_scripts_own_dir_and_a_path_the_rule_syntax_cannot_hold_is_refused(self):
+        self.assertEqual(self.run_ka().returncode, 0)
+        self.assertIn(f"Bash(python3 {os.path.dirname(KA_RESUME)}/keepalive.py --rules-for:*)", self.script().replace("\\", ""))
+        for bad in ("relative", "/a,b", "/a(b", "/a)b"):
+            r = self.run_ka(env={"KA_REPO": bad})
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn("KA_REPO", r.stderr)
+
+    def test_the_kit_passes_both_through_to_the_script(self):
+        """host_exec.py's environment for a launch: the trust root, every data folder and the repo (stubbed script)."""
+        tmp = self.tmp
+        kit = os.path.join(tmp, "kit")
+        os.mkdir(kit)
+        shutil.copy(thk.HOST_EXEC, os.path.join(kit, "host_exec.py"))
+        out = os.path.join(tmp, "env.txt")
+        write_json(os.path.join(kit, "ka_resume.sh"), f'#!/bin/sh\nprintf "%s\\n--\\n%s\\n--\\n%s\\n" "$KA_TRUST_ROOT" "$KA_DATA_DIRS" '
+                                                       f'"$KA_REPO" > {out}\n', 0o755)
+        data = os.path.join(tmp, "data")
+        os.mkdir(data)
+        hj = os.path.join(tmp, "host.json")
+        write_json(hj, thk.good_config(self.root, data, data_dirs=[self.data2], roots=[self.root]))
+        env = {k: v for k, v in os.environ.items() if k != "SSH_ORIGINAL_COMMAND"}
+        env.update(AFCLAUDE_HOST_JSON=hj, AFCLAUDE_HOST_EXEC_LOG=os.devnull)
+        r = subprocess.run([sys.executable, os.path.join(kit, "host_exec.py"), "--run",
+                            f"ka_resume.sh --session {SID} --tmux afc-t --message hi --cwd {self.root}"],
+                           env=env, capture_output=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(out) as fh:
+            trust, dirs, repo = (p.strip() for p in fh.read().split("--\n"))
+        self.assertEqual((trust, dirs.split("\n"), repo), (self.root, [data, self.data2], thk.HERE))
+
+
+if __name__ == "__main__":
+    unittest.main()

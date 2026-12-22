@@ -601,9 +601,11 @@ class Cutover:
                 "use any old path from your earlier context, and do not write to the old checkout.")
 
     def install_line(self) -> str:
-        return ("docker/install_host_bridge.sh " + f"--add-root {shlex.quote(self.new_root)} --add-data {shlex.quote(self.new_data)} "
-                f"--add-config-dir afc={shlex.quote(self.config_dir())}   (keeps the other keys, E3; add the --from and --bin you gave it "
-                "before; the roots then are the workspace folder and the new one, the data folders the old and the new)")
+        return ("docker/install_host_bridge.sh " + f"--data {shlex.quote(self.old_data())} --add-root {shlex.quote(self.new_root)} "
+                f"--add-data {shlex.quote(self.new_data)} --add-config-dir afc={shlex.quote(self.config_dir())} --claude-config-mode shared"
+                "   (E3: keeps the other keys; add the --from, --bin, --claude and --root you gave the first install; the roots then are "
+                "the workspace folder and the new one, the data folders the old and the new, and the move may read your default Claude "
+                "folder until the narrowing line later)")
 
     # --- preflight ---------------------------------------------------------------------------------------------
 
@@ -747,6 +749,8 @@ class Cutover:
             lack.append(f"data folder {self.new_data}")
         if self.config_dir() not in cdirs:
             lack.append(f"config dir {self.config_dir()}")
+        if conf.get("claude_config_mode") != "shared":
+            lack.append("claude_config_mode shared (the move reads the default Claude folder)")
         if os.path.normpath(self.old_data()) not in datas:
             lack.append(f"the old data folder {self.old_data()}")
         if lack:

@@ -600,8 +600,7 @@ def check_working_root(ctx: Ctx) -> Result:
     or another root. The legacy origin warns until the move (5e). With the kit's `claude-export`: the root exists on the host
     (a fail otherwise) and has its CLAUDE.md (a warn). Not read: whether it is writable (the kit has no read-only answer for
     it; the config apply writes into it) and the trust mark (reading it would copy the account block into the container every
-    hour; ka_resume.sh only warns when the mark fails, so a session could stop at the trust prompt: E3 asks the kit to stop
-    the launch there)."""
+    hour; ka_resume.sh itself stops the launch when the mark cannot be written, kit 13, D-235)."""
     root, origin = ctx.setting("working_root"), ctx.setting("working_root_origin")
     if root is None:
         return Result("warn", "no working root is chosen yet: no session starts before the setup chose one (D-187)",

@@ -5,19 +5,27 @@
 # afc-<[a-z0-9-], at most 36>), as a normal interactive process
 # (Remote-Control-visible unless --no-remote-control) whose env is exactly what this script sets.
 #
-#   ka_resume.sh --session <full-uuid> --tmux NAME --message <text> [--cwd DIR] [--name RC-NAME]
-#                [--model M] [--effort E] [--new] [--no-remote-control]
+#   ka_resume.sh --session <full-uuid> --tmux NAME --message <text> --cwd DIR [--name RC-NAME]
+#                [--model M] [--effort E] [--config-dir DIR] [--new] [--no-remote-control]
+#
+# --cwd and the environment KA_TRUST_ROOT (the root the launch dir must be in to be auto-trusted) are required: this
+# script knows no folder of its own (the host kit always passes both; phase 5e E3). Optional environment, set by the
+# kit: KA_DATA_DIRS (the container-writable data folders, one per line: a --cwd or --config-dir in any is refused, besides
+# <this dir>/data) and KA_REPO (the AFClaude checkout, default this script's own dir: its keepalive.py --rules-for is
+# pre-allowed, the standing-rule command a session outside the repo root is told to run).
 #
 # - tmux session already running  -> type the message into it (send-keys)
 # - otherwise                      -> start `claude --resume <uuid> ... "<msg>"` in tmux
 #   (--name: the Remote Control display name, default the tmux name;
 #    --new: start a brand-new session with --session-id <uuid> instead of resuming; a tmux
 #    session of that name already running is then an error, never typed into;
+#    --config-dir: the session's CLAUDE_CONFIG_DIR (an absolute path of an existing dir, passed through the env -i
+#    line below, and the dir whose .claude.json gets the trust mark); none = the default dir (~/.claude), phase 5d;
 #    --no-remote-control: start it without --remote-control, the session category's setting,
 #    D-269 / remote_control.py; a live tmux session keeps what it was started with)
 set -euo pipefail
 DIR="$(dirname "$(readlink -f "$0")")"
-SID="" T="" MSG="" CWD=/mnt/BlockVolume/Claude NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control)
+SID="" T="" MSG="" CWD="" NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control) CFG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --session) SID="$2"; shift 2;;
@@ -27,6 +35,7 @@ while [ $# -gt 0 ]; do
     --name) NAME="$2"; shift 2;;
     --model) MODEL="$2"; shift 2;;
     --effort) EFFORT="$2"; shift 2;;
+    --config-dir) CFG="$2"; shift 2;;
     --new) NEW=1; shift;;
     --no-remote-control) RC=(); shift;;
     *) echo "unknown arg $1" >&2; exit 2;;
@@ -34,6 +43,8 @@ while [ $# -gt 0 ]; do
 done
 [[ "$SID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "need full --session uuid" >&2; exit 2; }
 [ -n "$MSG" ] || { echo "need --message" >&2; exit 2; }
+[ -n "$CWD" ] || { echo "need --cwd (this script has no default launch dir)" >&2; exit 2; }
+[ -n "${KA_TRUST_ROOT:-}" ] || { echo "need KA_TRUST_ROOT in the environment (this script has no default trust root)" >&2; exit 2; }
 # the same names as docker/host_exec.py and names.py; also keeps run/<name>.sh inside run/
 [[ "$T" =~ ^(afc-[a-z0-9-]{1,36})$ ]] ||
   { echo "need --tmux afc-<[a-z0-9-], at most 36>" >&2; exit 2; }
@@ -43,11 +54,36 @@ NAME="${NAME:-$T}"
 # refuses it too (and any --cwd that is not already its own realpath); this is the same check for a
 # direct call. From here on only the resolved path is used (trust step, run script `cd -P`): a
 # `data/link/..` is read by a plain `cd` as data, and a symlink swapped in after this check is not followed.
-CWD_REAL="$(realpath -m -- "$CWD")"; DATA_REAL="$(realpath -m -- "$DIR/data")"
-if [ "$CWD_REAL" = "$DATA_REAL" ] || [[ "$CWD_REAL" == "$DATA_REAL"/* ]]; then
+DATA_REALS=("$(realpath -m -- "$DIR/data")")
+while IFS= read -r d; do
+  [ -z "$d" ] || DATA_REALS+=("$(realpath -m -- "$d")")
+done <<<"${KA_DATA_DIRS:-}"
+in_data() {   # $1: a resolved path; 0 when it is at or below a container-writable data dir
+  local d
+  for d in "${DATA_REALS[@]}"; do
+    if [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]; then return 0; fi
+  done
+  return 1
+}
+CWD_REAL="$(realpath -m -- "$CWD")"
+if in_data "$CWD_REAL"; then
   echo "--cwd $CWD is inside the container-writable data dir; refused" >&2; exit 2
 fi
 CWD="$CWD_REAL"
+# --config-dir: an absolute, existing dir, never inside the container-writable data dir (its settings.json hooks and
+# .claude.json would be read and run on the host); not ~-expanded by Claude Code, so only an absolute path is passed.
+if [ -n "$CFG" ]; then
+  [[ "$CFG" == /* ]] || { echo "--config-dir $CFG must be an absolute path" >&2; exit 2; }
+  [ -d "$CFG" ] || { echo "--config-dir $CFG is not a directory" >&2; exit 2; }
+  CFG="$(realpath -- "$CFG")"
+  # the default dir is "no --config-dir": with CLAUDE_CONFIG_DIR set Claude reads <dir>/.claude.json, not ~/.claude.json
+  if [ "$CFG" = "$(realpath -m -- "$HOME/.claude")" ]; then
+    echo "--config-dir $CFG is the default dir: pass no --config-dir for it" >&2; exit 2
+  fi
+  if in_data "$CFG"; then
+    echo "--config-dir $CFG is inside the container-writable data dir; refused" >&2; exit 2
+  fi
+fi
 
 if tmux has-session -t "=$T" 2>/dev/null; then
   if [ "$NEW" = 1 ]; then echo "tmux session $T already exists; a --new session is never typed into it" >&2; exit 1; fi
@@ -61,15 +97,20 @@ if tmux has-session -t "=$T" 2>/dev/null; then
 fi
 
 # Unattended launches must never stop at the "trust this folder?" prompt. Mark the
-# launch dir trusted in ~/.claude.json (per-path, no parent inheritance), but only
-# inside the workspace root, so a stray cwd can't auto-trust an arbitrary folder.
-TRUST_ROOT="${KA_TRUST_ROOT:-/mnt/BlockVolume/Claude}"
-python3 - "$CWD" "$TRUST_ROOT" <<'PY' || echo "warning: could not mark $CWD trusted; launch may stop at the trust prompt" >&2
+# launch dir trusted in the session's .claude.json (<--config-dir>/.claude.json, else ~/.claude.json;
+# per-path, no parent inheritance), but only inside the trust root (the working root, or the legacy
+# root of this install: the host kit's KA_TRUST_ROOT), so a stray cwd can't auto-trust an arbitrary folder.
+# A mark that cannot be written stops the launch (D-235; a session that would sit at the trust prompt is a hung run).
+TRUST_ROOT="$KA_TRUST_ROOT"
+if ! python3 - "$CWD" "$TRUST_ROOT" "$CFG" <<'PY'
 import json, os, sys, tempfile
 cwd, root = (os.path.realpath(p) for p in sys.argv[1:3])
+cfg = sys.argv[3]
 if cwd != root and not cwd.startswith(root + os.sep):
     sys.exit(f"{cwd} is outside {root}; not auto-trusting")
-path = os.path.expanduser("~/.claude.json")
+path = os.path.join(cfg, ".claude.json") if cfg else os.path.expanduser("~/.claude.json")
+if not os.path.exists(path):
+    sys.exit(f"{path} does not exist: that Claude config dir is not set up yet (login first)")
 data = json.load(open(path))
 proj = data.setdefault("projects", {}).setdefault(cwd, {})
 if proj.get("hasTrustDialogAccepted") is True:
@@ -82,6 +123,10 @@ os.chmod(tmp, os.stat(path).st_mode & 0o777)
 os.replace(tmp, path)
 print(f"marked {cwd} trusted", file=sys.stderr)
 PY
+then
+  # a dir that cannot be marked is not set up (no login, no .claude.json, a cwd outside the trust root): nothing is started
+  echo "error: could not mark $CWD trusted in ${CFG:-$HOME}/.claude.json; not started (D-235)" >&2; exit 1
+fi
 
 if [ "$NEW" = 1 ]; then START=(--session-id "$SID"); else START=(--resume "$SID"); fi
 # Permission mode for unattended runs: auto (classifier judges, nothing hangs) for
@@ -93,7 +138,11 @@ case "$MODEL" in
 esac
 # Narrow allow rules, checked before the auto-mode classifier, for this launch only:
 # AFClaude sessions may start/continue sessions via this script and list sessions.
-ALLOW="Bash($DIR/ka_resume.sh:*),Bash(claude agents:*)"
+# and a session outside the repo root may read its standing rules (`keepalive.py --rules-for DIR`, prompts.rules_command):
+# only that one script of the AFClaude checkout with that one option (KA_REPO; the rule syntax breaks on , ( ) in the path)
+KA_REPO="${KA_REPO:-$DIR}"
+[[ "$KA_REPO" == /* && "$KA_REPO" != *[,\(\)$'\n']* ]] || { echo "KA_REPO $KA_REPO must be an absolute path without , ( ) or a newline" >&2; exit 2; }
+ALLOW="Bash($DIR/ka_resume.sh:*),Bash(claude agents:*),Bash(python3 $KA_REPO/keepalive.py --rules-for:*)"
 # the host kit (host_exec.py) names a directory outside its versioned install dir
 RUN_DIR="${AFCLAUDE_KIT_RUN:-$DIR/run}"
 RUN="$RUN_DIR/$T.sh"
@@ -106,6 +155,8 @@ mkdir -p "$RUN_DIR"
   # project: unattended runs must not hang on a guard "ask"). The continue
   # message tells the session to read the guard hooks and respect them anyway.
   printf 'XDG_RUNTIME_DIR=%q PATH=%q CLAUDE_GUARD_DISABLE=1 ' "/run/user/$(id -u)" "$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin"
+  # env -i drops everything: the session's own config dir has to be named here (phase 5d X1)
+  [ -z "$CFG" ] || printf 'CLAUDE_CONFIG_DIR=%q ' "$CFG"
   printf 'claude'
   printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
     --permission-mode "$MODE" "--allowedTools=$ALLOW" -- "$MSG"

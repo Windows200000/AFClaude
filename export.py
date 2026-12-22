@@ -8,8 +8,8 @@ continue on another server: members `claude/config/...` (the Claude config dir's
 root's), the manifest's `claude` section (mode, old config dir, old root, credentials yes/no, Claude Code version,
 every file with sha256 / size / mtime, what was left out and why, the live-transcript note) and GUIDE.md, generated
 from the manifest. Nothing is exported by hand and nothing is a local file besides the bundle (D-181): the files are
-read from the host through the kit (`claude-export`, `claude-purge-dry-run`: docs/phase5d_x4_kit_claude_export.patch,
-kit version 10), staged in a private directory next to the bundle and removed again.
+read from the host through the kit (`claude-export`, `claude-purge-dry-run`: kit version 10),
+staged in a private directory next to the bundle and removed again.
 
   separate mode  the whole config dir (<root>/.claude-afclaude) minus EXCLUDES (each with its reason), plus the root's
                  CLAUDE.md. New state files a later Claude Code adds go along by default.
@@ -104,7 +104,7 @@ class SelectionPending(ExportError):
 
 
 class KitUnavailable(ExportError):
-    """The host kit lacks the export commands (an older kit than docs/phase5d_x4_kit_claude_export.patch)."""
+    """The host kit lacks the export commands (an older kit than version 10)."""
 
 
 # ------------------------------------------------------------------ what is left out (separate mode), each with its reason

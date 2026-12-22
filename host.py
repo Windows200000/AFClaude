@@ -40,19 +40,22 @@ whitelist. So every host call is mapped onto one of those shapes here:
                                            switch's mirror, txsource.py; kit version 6)
   subagent-meta ID PATH                   (one subagent's agent-<id>.meta.json, parsed, <= 64 KB; usage_report's
                                            labels in bridge mode; kit version 8)
+  ka_resume.sh ... --config-dir DIR       (the session's CLAUDE_CONFIG_DIR, only a dir host.json's config_dirs
+                                           lists; phase 5d X1, kit version 9)
   claude-config apply|auth-status ID      (AFClaude's own config dir: the spec on stdin writes the template files and
                                            key-level merges, claudehome.py; the login state of that dir; phase 5d X2, kit
-                                           version 9 (docs/phase5d_x2_kit_config_dir.patch))
+                                           version 9)
   claude auth status | claude doctor | tmux-check | df | clock       (the host checks; kit version 2)
 
 Anything else raises ValueError instead of being sent: it would be denied anyway.
 Settings (env, set by docker/compose.yml): AFCLAUDE_BRIDGE_HOST, AFCLAUDE_BRIDGE_USER,
 AFCLAUDE_BRIDGE_KEY, AFCLAUDE_BRIDGE_KNOWN_HOSTS.
 
-The export's kit commands (phase 5d X4, kit version 10: docs/phase5d_x4_kit_claude_export.patch; export.py reads the Claude
+The export's kit commands (phase 5d X4, kit version 10; export.py reads the Claude
 files with them):
-  claude-export list|tar SCOPE ID ... | version   (SCOPE config|json: ID a config id; root: ID the index of host.json's roots)
+  claude-export list|tar SCOPE ID ... | version | host-id   (SCOPE config|json: ID a config id; root: ID the index of host.json's roots)
   claude-purge-dry-run ID PATH            (`claude purge --dry-run` of one project path in a config dir, read-only)
+  claude-restore ID INDEX [credentials]   (the mapped Claude part of a restore as a tar on stdin: AFClaude's new config dir and the projects' BACKLOG.md / backlog/, phase 5d X5)
 
 The code runs from /app in the image, so a path the HOST must understand (the project of "this
 checkout", the cwd of a launch, a path in a message to a session) is never the code's own directory:
@@ -106,7 +109,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
                   "Afterwards reply with the tool's result word for word.\nBEGIN\n{text}\nEND")
 # The host kit this code was written for (docker/host_exec.py's HOST_KIT_VERSION; test_host_kit.py compares
 # them): a kit with another version is the first host check's fail, "re-run the host kit install".
-HOST_KIT_VERSION = "8"
+HOST_KIT_VERSION = "13"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
 _snapshot = {"at": 0.0, "data": None}
@@ -292,12 +295,15 @@ def bridge_argv(argv):
     if head == "subagent-meta" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and META_PATH.match(rest[1]) \
             and not {".", ".."} & set(rest[1].split("/")):
         return argv
-    if head == "claude-export" and (rest == ["version"] or (
+    if head == "claude-export" and (rest in (["version"], ["host-id"]) or (
             len(rest) >= 3 and rest[0] in ("list", "tar") and rest[1] in EXPORT_SCOPE and EXPORT_SCOPE[rest[1]].match(rest[2])
             and (rest[0] == "list" or len(rest) == 3) and all(_export_prefix(x) for x in rest[3:]))):
         return argv
     if head == "claude-config" and len(rest) == 2 and rest[0] in ("apply", "auth-status") and CONFIG_ID.match(rest[1]):
         return argv                       # apply: the spec on stdin (claudehome.py, phase 5d X2, kit version 9)
+    if head == "claude-restore" and len(rest) in (2, 3) and CONFIG_ID.match(rest[0]) and DIGITS.match(rest[1]) \
+            and rest[2:] in ([], ["credentials"]):
+        return argv                       # the mapped members as a tar on stdin (restore_claude.py, phase 5d X5, kit version 12)
     if head == "claude-purge-dry-run" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and rest[1].startswith("/") \
             and "\0" not in rest[1] and not {".", ".."} & set(rest[1].split("/")):
         return argv

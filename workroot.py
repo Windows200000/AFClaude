@@ -34,7 +34,7 @@ ORIGINS = (ORIGIN_SETUP, ORIGIN_RESTORE, ORIGIN_LEGACY)
 DEFAULT_DIR = "default"                  # driven_sessions.config_dir of a launch in ~/.claude (the kit's id for it)
 CONFIG_SUBDIR = ".claude-afclaude"       # AFClaude's own config dir, <working root>/.claude-afclaude (plan §0)
 STALL_KIND = "stall"                     # the owner's approved stalled sessions: F2, resumed in the default dir
-# Separate mode needs the host kit to pass --config-dir (kit version 9, docs/phase5d_x2_kit_config_dir.patch) and X0's
+# Separate mode needs the host kit to pass --config-dir (kit version 9) and X0's
 # findings on where Claude keeps .claude.json under CLAUDE_CONFIG_DIR (it is in the dir; X2 flipped this on). A kit that
 # cannot pass --config-dir (kit 8) denies the call (host_exec.py's argument check) and keepalive.fire's alert applies; the
 # `separate` setting stays refused while the working root is the legacy one, so no live launch is affected until 5e.
@@ -92,7 +92,8 @@ def check_ancestors(root: str, conf: Mapping[str, Any]) -> None:
     data folder, the repo or another root (X1 review, note 8: `/home` or `/mnt` would hold them), nor inside the repo or the
     data folder or another root (a root inside the data folder is the container's to write). The setup and the host check
     share it. A ValueError says why."""
-    others = [p for p in [conf.get("data"), conf.get("repo"), *(r for r in (conf.get("roots") or []) if r != root)]
+    others = [p for p in [conf.get("data"), *(conf.get("data_dirs") or []), conf.get("repo"),
+                          *(r for r in (conf.get("roots") or []) if r != root)]
               if isinstance(p, str) and p]       # the root itself may be listed already (the installer ran before)
     for p in others:
         if p == root or p.startswith(root.rstrip("/") + "/"):

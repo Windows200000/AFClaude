@@ -1,3 +1,6 @@
+FOLDED into the real kit files (docker/host-kit/, ka_resume.sh, docker/install_host_bridge.sh, host.py) by phase 5e E3, which
+bumps the kit to version 13 (see docs/phase5e_plan.md E3). Kept as history of what kit version 12 added: do not apply it.
+
 diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
 index 2369a97..35842b3 100755
 --- a/docker/host-kit/host_exec.py

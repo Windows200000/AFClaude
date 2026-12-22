@@ -297,6 +297,135 @@ class Plan(unittest.TestCase):
         self.assertIsNone(self.plan(claude_config_mode="shared", bridge_readers=False).config_arg)
 
 
+class KaResume(unittest.TestCase):
+    """A copy of ka_resume.sh with a stub tmux: the run script carries CLAUDE_CONFIG_DIR through env -i, and the trust
+    mark goes to that dir's .claude.json."""
+
+    def setUp(self):
+        self.d = os.path.realpath(tempfile.mkdtemp(prefix="ka-cfg-"))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        shutil.copy(os.path.join(HERE, "ka_resume.sh"), self.d)
+        os.makedirs(os.path.join(self.d, "bin"))
+        tmux = os.path.join(self.d, "bin", "tmux")
+        with open(tmux, "w") as fh:
+            fh.write('#!/bin/sh\ncase "$1" in has-session) exit 1;; esac\nexit 0\n')
+        os.chmod(tmux, 0o755)
+        self.cwd = os.path.join(self.d, "root", "p")
+        self.cfg = os.path.join(self.d, "cfg")
+        os.makedirs(self.cwd)
+        os.makedirs(self.cfg)
+        for path in (os.path.join(self.d, ".claude.json"), os.path.join(self.cfg, ".claude.json")):
+            with open(path, "w") as fh:
+                json.dump({"projects": {}}, fh)
+
+    def run_ka(self, *extra):
+        env = dict(os.environ, PATH=os.path.join(self.d, "bin") + ":" + os.environ["PATH"], HOME=self.d,
+                   KA_TRUST_ROOT=os.path.join(self.d, "root"))
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        return subprocess.run(["bash", os.path.join(self.d, "ka_resume.sh"), "--session", SID, "--tmux", "afc-cfg-test",
+                               "--message", "go", "--cwd", self.cwd, *extra], env=env, capture_output=True, text=True,
+                              timeout=60)
+
+    def script(self):
+        with open(os.path.join(self.d, "run", "afc-cfg-test.sh")) as fh:
+            return [ln for ln in fh.read().splitlines() if "env -i" in ln][0]
+
+    def trusted(self, path):
+        with open(path) as fh:
+            return json.load(fh)["projects"].get(self.cwd, {}).get("hasTrustDialogAccepted")
+
+    def test_the_config_dir_goes_through_the_env_i_line_and_trust_into_its_claude_json(self):
+        r = self.run_ka("--config-dir", self.cfg)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        line = self.script()
+        self.assertIn(f"CLAUDE_CONFIG_DIR={self.cfg} ", line)
+        self.assertLess(line.index("env -i"), line.index("CLAUDE_CONFIG_DIR="))      # inside the env -i line
+        self.assertLess(line.index("CLAUDE_CONFIG_DIR="), line.index(" claude "))
+        self.assertIs(self.trusted(os.path.join(self.cfg, ".claude.json")), True)
+        self.assertIsNone(self.trusted(os.path.join(self.d, ".claude.json")))            # not the home's
+
+    def test_without_it_nothing_changes(self):
+        r = self.run_ka()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("CLAUDE_CONFIG_DIR", self.script())
+        self.assertIs(self.trusted(os.path.join(self.d, ".claude.json")), True)
+        self.assertIsNone(self.trusted(os.path.join(self.cfg, ".claude.json")))
+
+    def test_a_bad_config_dir_is_refused_before_anything_runs(self):
+        for bad, why in (("relative/cfg", "absolute"), (os.path.join(self.d, "missing"), "not a directory"),
+                         (os.path.join(self.d, "data"), "not a directory")):
+            r = self.run_ka("--config-dir", bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn(why, r.stderr)
+        inside = os.path.join(self.d, "data", "cfg")                          # the container-writable data dir
+        os.makedirs(inside)
+        r = self.run_ka("--config-dir", inside)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("data dir", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "run", "afc-cfg-test.sh")))
+
+    def test_a_dir_without_a_claude_json_is_not_started(self):
+        os.unlink(os.path.join(self.cfg, ".claude.json"))
+        r = self.run_ka("--config-dir", self.cfg)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not set up yet", r.stderr)
+        self.assertIn("not started", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "run", "afc-cfg-test.sh")))
+
+    def test_the_default_dir_is_no_config_dir(self):
+        default = os.path.join(self.d, ".claude")
+        os.makedirs(default)
+        r = self.run_ka("--config-dir", default)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("default dir", r.stderr)
+
+    def test_a_failed_trust_mark_stops_the_launch_with_or_without_the_flag(self):
+        """E3 (D-235): a mark that cannot be written is an error and nothing is started, in the default dir as in an own one."""
+        os.unlink(os.path.join(self.d, ".claude.json"))
+        r = self.run_ka()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("not started", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "run", "afc-cfg-test.sh")))
+
+
+class HostKit(unittest.TestCase):
+    """The kit's whitelist takes --config-dir only for a dir host.json lists."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="kit-cfg-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root, self.data, self.cfg = (os.path.join(self.tmp, n) for n in ("root", "hostdata", "cfg"))
+        for d in (self.root, self.data, self.cfg):
+            os.mkdir(d)
+        self.hj = os.path.join(self.tmp, "host.json")
+        write_json(self.hj, good_config(self.root, self.data, config_dirs={"afclaude": self.cfg}))
+        self.he = load_he(self.hj)
+
+    def args(self, *extra):
+        return ["--session", SID, "--tmux", "afc-abcdef01", "--message", "go", "--cwd", self.root, *extra]
+
+    def test_a_listed_dir_goes_through(self):
+        out = self.he.check_ka_resume(self.args("--config-dir", self.cfg))
+        self.assertEqual(out[out.index("--config-dir") + 1], self.cfg)
+
+    def test_an_unlisted_dir_is_denied(self):
+        for bad in (os.path.join(self.tmp, "other"), self.cfg + "/", os.path.join(self.data, "cfg"), "~/x", "default"):
+            with self.assertRaises(SystemExit, msg=bad):
+                self.he.check_ka_resume(self.args("--config-dir", bad))
+
+    def test_the_default_dir_is_denied_even_when_listed(self):
+        he = load_he(self.hj, home=self.tmp)
+        default = os.path.join(self.tmp, ".claude")
+        os.mkdir(default)
+        write_json(self.hj, good_config(self.root, self.data, config_dirs={"afclaude": self.cfg, "owner": default}))
+        he = load_he(self.hj, home=self.tmp)
+        with self.assertRaises(SystemExit):
+            he.check_ka_resume(self.args("--config-dir", default))
+
+    def test_no_dir_is_still_fine(self):
+        self.he.check_ka_resume(self.args())
+
+
 class Fire(DB):
     """keepalive.fire with stubs: no start while the root is unset, the row's config_dir and cwd, the argument."""
 

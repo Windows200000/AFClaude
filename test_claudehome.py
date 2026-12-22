@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for AFClaude's own Claude config dir (claudehome.py, phase 5d step X2 of docs/phase5d_plan.md §5; D-173, D-296,
 D-051, D-217, D-103, D-338, D-235). The host kit is a stub over temporary directories that does what the real
-`claude-config apply` does with a spec (the real command is tested with docs/phase5d_x2_kit_config_dir.patch): the
+`claude-config apply` does with a spec (the real command is tested in test_host_kit_claude_config.py): the
 templates, the spec, one apply twice (idempotent), the guard-hook copies with checksum and source in meta.claude_config
 (audited), drift against a changed original or a tampered copy, a rendered settings.json with no host path, the refusals
 (legacy / shared mode, a root or config dir host.json does not list, a kit without the command), `--reapply` and its start

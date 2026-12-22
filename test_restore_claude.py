@@ -2,8 +2,8 @@
 """Tests for the restore with the path map (restore_claude.py, pathmap.py, actions install.path_map; phase 5d step X5 of
 docs/phase5d_plan.md §5; D-165, D-187, D-161, D-173, D-338, D-235). Export bundles of the fixture installs of test_export.py
 (separate and shared mode) are restored into a new data folder and a new working root, with the host kit as a stub over
-temporary directories (the real `claude-restore` is tested by docs/phase5d_x5_kit_claude_restore.patch; set AFCLAUDE_X5_KIT to a
-patched host_exec.py to run the round trip through it as well). Temp DBs and directories only; nothing is signalled."""
+temporary directories, and through the real `claude-restore` of docker/host-kit/host_exec.py (class ThroughTheRealKit; kit 13
+folds X5's former patch). Temp DBs and directories only; nothing is signalled."""
 import testenv  # noqa: F401  (first: a temp DB, no live settings)
 
 import hashlib
@@ -649,7 +649,6 @@ class RollbackKeepsSetup(unittest.TestCase):
             self.assertEqual(r["steps"], [], kind)
 
 
-@unittest.skipUnless(os.environ.get("AFCLAUDE_X5_KIT"), "AFCLAUDE_X5_KIT names a host_exec.py of kit 12 (the patched copy)")
 class ThroughTheRealKit(Restoring):
     """The same restore through the real `claude-restore` of the patched kit in its test mode (a throwaway host.json)."""
 
@@ -665,7 +664,7 @@ class ThroughTheRealKit(Restoring):
         os.chmod(self.hj, 0o600)
 
     def exec_kit(self, machine_id: str = "machine-one") -> Any:
-        hj, he = self.hj, os.environ["AFCLAUDE_X5_KIT"]
+        hj, he = self.hj, os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker", "host-kit", "host_exec.py")
         mid = os.path.join(self.tmp, "machine-id-" + machine_id)
         put(mid, machine_id + "\n")
 

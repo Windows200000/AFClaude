@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the `claude/` part of the export bundle (export.py, phase 5d step X4 of docs/phase5d_plan.md §5; D-165, D-174,
 D-161, D-181, D-235). The host kit is a stub over temporary directories (the real kit commands are tested with
-docs/phase5d_x4_kit_claude_export.patch): fixture config dirs in both modes, the AFClaude sessions of the shared dir
+test_host_kit_claude_export.py): fixture config dirs in both modes, the AFClaude sessions of the shared dir
 only (a foreign session in the same project dir stays out), every exclude, credentials on and off (the account block
 follows the tick), the purge cross-check (a planted unknown file, a path outside the dir), a file that changes under the
 read, a symlink, the manifest, verify, the guide, and a kit that lacks the commands. Temp DBs and directories only; no
@@ -644,9 +644,9 @@ class Shared(SharedFixture):
         self.assertEqual(export.project_local_prefixes(export.gather_facts(store.connect(self.db))),
                          ["work/AFClaude/BACKLOG.md", "work/AFClaude/backlog"])
 
-    def test_local_files_the_kit_patch_names_the_same_lists(self) -> None:
+    def test_local_files_the_kit_names_the_same_lists(self) -> None:
         import project_docs
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs", "phase5e_e1_kit_project_local.patch")) as fh:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker", "host-kit", "host_exec.py")) as fh:
             text = fh.read()
         self.assertIn(f"PROJECT_LOCAL_FILES = {project_docs.PROJECT_LOCAL_FILES!r}".replace("'", '"'), text)
         self.assertIn(f"PROJECT_LOCAL_DIRS = {project_docs.PROJECT_LOCAL_DIRS!r}".replace("'", '"'), text)
