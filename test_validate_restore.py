@@ -18,6 +18,7 @@ import actions
 import afclaude
 import export
 import hostcheck
+import keepalive as ka
 import store
 import validate_restore as vr
 import workroot
@@ -67,9 +68,8 @@ class StubProbes(vr.Probes):
         self.dispatch: Any = "would continue 0, would clean up 0, 0 skipped (usage not read: 0 would continue)"
         self.bridge = True
         self.transcripts: dict[str, str | None] = {SID_TM: "/mirror/p1/tm.jsonl"}
-        self.launch = f"{NEW}/p1"
+        self.launch: Any = f"{NEW}/p1"
         self.recorded: str | None = f"{NEW}/p1"
-        self.exists = True
         self.turn: tuple[bool, str] = (True, "a Haiku session started in tmux, replied and was killed")
         self.turns: list[tuple[str, str, str]] = []
 
@@ -87,11 +87,10 @@ class StubProbes(vr.Probes):
     def transcript(self, session_id: str) -> str | None:
         return self.transcripts.get(session_id)
 
-    def launch_cwd(self, session_id: str, path: str) -> str:
-        return self.launch
-
-    def cwd_exists(self, cwd: str) -> bool:
-        return self.exists
+    def launch_cwd(self, conn: Any, session_id: str, path: str) -> str:
+        if isinstance(self.launch, Exception):
+            raise self.launch
+        return str(self.launch)
 
     def resume_turn(self, conn: Any, session_id: str, cwd: str, config_dir: str) -> tuple[bool, str]:
         self.turns.append((session_id, cwd, config_dir))
@@ -284,11 +283,21 @@ class PartB(Restored):
         self.conn.commit()
         self.assertIn("row cwd is empty", self.failed(self.run_part("b"))[8])
 
-    def test_a_launch_cwd_that_does_not_exist_fails_item_8(self) -> None:
+    def test_a_launch_cwd_error_is_the_failure_detail_of_item_8(self) -> None:
         self.conn.execute("UPDATE driven_sessions SET config_dir=?", (CDIR,))
         self.conn.commit()
-        self.probes.exists = False
-        self.assertIn("does not exist", self.failed(self.run_part("b"))[8])
+        for exc in (ka.LaunchCwdGone("/srv/newroot/p1 is not an existing directory"),
+                    ka.LaunchCwdError("/srv/newroot/p1 could not be checked on the host")):
+            self.probes.launch = exc
+            with self.subTest(exc=exc):
+                self.assertIn(str(exc), self.failed(self.run_part("b"))[8])
+
+    def test_the_real_launch_cwd_probe_takes_the_row_cwd_and_checks_it(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            self.conn.execute("UPDATE driven_sessions SET cwd=?", (d,))
+            self.assertEqual(vr.Probes().launch_cwd(self.conn, SID_TM, "/no/transcript.jsonl"), d)
+        with self.assertRaises(ka.LaunchCwdGone):                    # the directory is removed now
+            vr.Probes().launch_cwd(self.conn, SID_TM, "/no/transcript.jsonl")
 
     def test_resume_turn_runs_per_task_manager_in_the_launch_cwd_and_fails_item_8(self) -> None:
         self.conn.execute("UPDATE driven_sessions SET config_dir=?", (CDIR,))
