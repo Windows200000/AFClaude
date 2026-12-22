@@ -80,6 +80,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -3713,23 +3714,36 @@ class LaunchCwdError(RuntimeError):
     repo in its place."""
 
 
+class LaunchCwdGone(LaunchCwdError):
+    """The launch cwd was checked and is not there; a plain LaunchCwdError also covers one that could not be
+    checked (bridge down, timeout) or that the kit refuses."""
+
+
 def check_host_dir(path):
-    """Raise LaunchCwdError unless the host directory `path` exists. On the host, and in the container for
+    """Raise LaunchCwdGone when the host directory `path` is not there and LaunchCwdError when that could not be
+    checked or the kit refuses the path; return when it exists. On the host, and in the container for
     a path at or under the repo (host.local_path), the directory is looked at; any other path in the
     container is asked of the kit with its read-only `doc-files read <dir> PROGRESS.md` (D-338: no new host
     command, nothing written), which resolves the directory under the allowed roots and denies one that is
-    not a directory, outside the roots or in the data directory. A denial and a failed bridge call both
-    raise: a launch there could not work either way (ka_resume.sh takes only a cwd under the root)."""
+    not a directory, outside the roots or in the data directory (ka_resume.sh takes only a cwd under the root)."""
     p = os.path.normpath(path)
     repo = host.repo_dir()
     if not host.in_container() or p == repo or p.startswith(repo + os.sep):
-        if not os.path.isdir(host.local_path(p)):
-            raise LaunchCwdError(f"{p} is not an existing directory")
+        try:
+            there = stat.S_ISDIR(os.stat(host.local_path(p)).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            there = False
+        except OSError as e:
+            raise LaunchCwdError(f"{p} could not be checked: {e}") from None
+        if not there:
+            raise LaunchCwdGone(f"{p} is not an existing directory")
         return
     try:
         txsource.read_docs(p, ("PROGRESS.md",))
-    except txsource.TxError as e:
-        raise LaunchCwdError(f"{p} is not an existing directory under the kit's roots ({e})") from None
+    except txsource.DirGone as e:
+        raise LaunchCwdGone(f"{p} is not an existing directory ({e})") from None
+    except (txsource.TxError, host.HostKitError, subprocess.TimeoutExpired, OSError) as e:
+        raise LaunchCwdError(f"{p} could not be checked on the host: {type(e).__name__}: {e}") from None
 
 
 def launch_cwd(conn, session_id, path=None):
@@ -3756,7 +3770,7 @@ def launch_cwd(conn, session_id, path=None):
     try:
         check_host_dir(cwd)
     except LaunchCwdError as e:
-        raise LaunchCwdError(f"session {session_id[:8]}: the launch cwd from {src}: {e}") from None
+        raise type(e)(f"session {session_id[:8]}: the launch cwd from {src}: {e}") from None
     return cwd
 
 

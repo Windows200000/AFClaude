@@ -71,6 +71,7 @@ import store  # noqa: E402
 import runner_state  # noqa: E402  (phase 2d: the state in the DB only, D-161; the log dual-written)
 import afclaude_config  # noqa: E402  (settings from the DB; local identity: the task-manager session)
 import failstop  # noqa: E402  (D-234/D-235: a failure is an error the owner sees, automation paused)
+import workroot  # noqa: E402  (STALL_KIND: the row kind of an owner's approved stalled session)
 import claude_auth  # noqa: E402  (D-320: an expired Claude login is reported plainly)
 import rc_continue  # noqa: E402  (an approved continue of a live `claude rc` thread, D-288)
 
@@ -280,8 +281,8 @@ def is_afclaude_cwd(cwd):
 
 def session_cwd(conn, sid):
     """The cwd to continue `sid` in. A driven_sessions row with a cwd decides (5e, X6 review: a move or restore
-    rewrites it, the transcript keeps its old cwd): ka.launch_cwd, which raises LaunchCwdError when that
-    directory is gone (D-235). Without one, as before: the transcript's last cwd or the sessions row's,
+    rewrites it, the transcript keeps its old cwd): ka.launch_cwd, which raises LaunchCwdGone when that
+    directory is gone, LaunchCwdError when it could not be checked (D-235). Without one, as before: the transcript's last cwd or the sessions row's,
     whichever the runner sees, else None (not resumable)."""
     if (store.get_driven_session(conn, sid) or {}).get("cwd"):
         return ka.launch_cwd(conn, sid)
@@ -413,7 +414,12 @@ class Pass:
             return ("failed" if action == "USAGE_FAILED" else "refused"), f"{action}: {detail}"
         try:
             cwd = session_cwd(self.conn, sid)
-        except ka.LaunchCwdError as e:   # its row names a directory that is gone: an error (D-235), alerted, paused
+        except ka.LaunchCwdError as e:   # gone or not checkable: an error (D-235), alerted, paused
+            kind = (store.get_driven_session(self.conn, sid) or {}).get("kind")
+            if kind == workroot.STALL_KIND and isinstance(e, ka.LaunchCwdGone):
+                # the owner's own session, whose folder they removed: not resumable, no failure of AFClaude's
+                self.skip(label, f"not resumable: {e}"[:300])
+                return "refused", f"not resumable: {e}"[:300]
             if self.arm:
                 self.st["handled"][key] = {"at": store.iso(self.now), "result": "cwd-error", "error": str(e)[:300]}
                 self.alert_once(f"cwd:{key}", f"dispatcher did NOT continue {sid[:8]}: no launch cwd", str(e)[:500])

@@ -4,6 +4,7 @@ without one, and neither (or a directory that is gone) is an error, never the re
 Every start path: the keep-alive's starts (_fire_start), its compaction, the inbox wake and the dispatcher."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import types
@@ -19,6 +20,7 @@ import host  # noqa: E402
 import inbox_worker as iw  # noqa: E402
 import keepalive as ka  # noqa: E402
 import store  # noqa: E402
+import txsource  # noqa: E402
 import test_compaction as tc  # noqa: E402  (its Env: a fake tmux session and transcript)
 
 UTC = timezone.utc
@@ -121,9 +123,28 @@ class HostDirInContainer(Dirs):
         self.assertEqual(self.calls, [["doc-files", "read", "/srv/work/proj", "PROGRESS.md"]])
 
     def test_a_kit_denial_is_an_error(self):
-        self.answer = types.SimpleNamespace(returncode=126, stdout="", stderr="denied: doc-files: not a directory")
-        with self.assertRaisesRegex(ka.LaunchCwdError, "not a directory"):
+        self.answer = types.SimpleNamespace(returncode=126, stdout="", stderr=txsource.GONE_DIR + "\n")
+        with self.assertRaisesRegex(ka.LaunchCwdGone, "not an existing directory"):
             ka.check_host_dir("/srv/work/gone")
+
+    def test_the_gone_answer_is_the_kits_own(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker", "host-kit", "host_exec.py")) as fh:
+            src = fh.read()
+        self.assertIn('deny("doc-files: not a directory")', src)
+        self.assertIn('print(f"host_exec: denied ({why})", file=sys.stderr)', src)
+
+    def test_an_unchecked_directory_is_an_error_but_not_gone(self):
+        outside = "host_exec: denied (doc-files: directory outside the allowed roots (or in the data directory))"
+        for rc, err in ((255, "ssh: connection refused"), (255, txsource.GONE_DIR), (1, "not a directory"), (126, outside)):
+            self.answer = types.SimpleNamespace(returncode=rc, stdout="", stderr=err)
+            with self.subTest(rc=rc, err=err), self.assertRaisesRegex(ka.LaunchCwdError, "could not be checked") as c:
+                ka.check_host_dir("/srv/work/proj")
+            self.assertNotIsInstance(c.exception, ka.LaunchCwdGone)
+        for exc in (subprocess.TimeoutExpired("ssh", 20), host.HostKitError("old kit")):
+            with self.subTest(exc=exc), mock.patch.object(host, "run_on_host", mock.Mock(side_effect=exc)), \
+                    self.assertRaisesRegex(ka.LaunchCwdError, "could not be checked") as c:
+                ka.check_host_dir("/srv/work/proj")
+            self.assertNotIsInstance(c.exception, ka.LaunchCwdGone)
 
     def test_the_repo_is_looked_at_locally(self):
         ka.check_host_dir(host.repo_dir())
@@ -284,13 +305,37 @@ class Dispatcher(Dirs):
         self.assertEqual(self.go(), ("refused", "no existing working directory recorded; not resumable"))
         self.assertEqual((self.fired, self.alerts), ([], []))
 
-    def test_a_gone_row_cwd_fails_and_alerts(self):
+    def test_an_owner_session_whose_folder_is_gone_is_a_quiet_refusal(self):
         set_row_cwd(OTHER, os.path.join(self.tmpd.name, "gone"), kind="stall")
         outcome, detail = self.go()
-        self.assertEqual(outcome, "failed")
+        self.assertEqual(outcome, "refused")
         self.assertIn("not an existing directory", detail)
-        self.assertEqual(self.fired, [])
-        self.assertEqual(len(self.alerts), 1)
+        self.assertEqual((self.fired, self.alerts), ([], []))
+
+    def test_a_gone_folder_of_afclaudes_own_row_fails_and_alerts(self):
+        for kind in ("task-manager", "review"):
+            with self.subTest(kind=kind):
+                with store.transaction(self.conn):
+                    self.conn.execute("DELETE FROM driven_sessions WHERE session_id=?", (OTHER,))
+                self.alerts.clear()
+                set_row_cwd(OTHER, os.path.join(self.tmpd.name, "gone"), kind=kind)
+                with self.assertRaises(ka.LaunchCwdGone):
+                    dispatcher.session_cwd(self.conn, OTHER)
+                self.assertEqual(self.go()[0], "failed")
+                self.assertEqual((self.fired, len(self.alerts)), ([], 1))
+
+    def test_a_folder_that_could_not_be_checked_is_an_error_for_an_owner_session_too(self):
+        set_row_cwd(OTHER, "/srv/work/proj", kind="stall")
+        down = types.SimpleNamespace(returncode=255, stdout="", stderr="ssh: connection refused")
+        for name, run in (("bridge down", mock.Mock(return_value=down)),
+                          ("timeout", mock.Mock(side_effect=subprocess.TimeoutExpired("ssh", 20)))):
+            self.alerts.clear()
+            with self.subTest(name), mock.patch.object(host, "in_container", lambda: True), \
+                    mock.patch.object(host, "run_on_host", run):
+                outcome, detail = self.go()
+                self.assertEqual(outcome, "failed")
+                self.assertIn("could not be checked", detail)
+                self.assertEqual((self.fired, len(self.alerts)), ([], 1))
 
 
 if __name__ == "__main__":

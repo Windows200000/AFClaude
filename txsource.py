@@ -64,6 +64,7 @@ MIRROR_GRACE = 3600          # ... but never one touched within this many second
 PRUNE_EVERY = 3600           # seconds between two prunes of the mirror
 GONE = "host_exec: denied (transcript-read: No such file or directory)"   # the kit's own answer for a missing file
 GONE_META = "host_exec: denied (subagent-meta: No such file or directory)"
+GONE_DIR = "host_exec: denied (doc-files: not a directory)"   # ... for a directory that is not there
 
 _listing: tuple[float, dict[str, tuple[int, float]]] | None = None
 _rel_cfg: dict[str, str] = {}                        # transcript path -> the kit's config id it was listed in
@@ -75,6 +76,10 @@ _pruned_at: float | None = None
 
 class TxError(RuntimeError):
     """A bridge read failed or answered something a reader must not use (D-235)."""
+
+
+class DirGone(TxError):
+    """The kit answered that the directory of a `doc-files read` is not there (GONE_DIR): checked, not a failed call."""
 
 
 def mode() -> str:
@@ -197,6 +202,8 @@ def _call(argv: list[str]) -> Any:
     r = run(argv, timeout=CALL_TIMEOUT)
     if r.returncode != 0:
         err = (r.stderr or r.stdout or "").strip()[:300]
+        if argv[0] == "doc-files" and r.returncode == 126 and GONE_DIR in (r.stderr or "").splitlines():
+            raise DirGone(f"{argv[2]}: not a directory on the host ({err})")
         gone = {"transcript-read": GONE, "subagent-meta": GONE_META}.get(argv[0])
         if gone and r.returncode == 126 and gone in (r.stderr or "").splitlines():
             raise FileNotFoundError(f"{argv[2]}: gone on the host ({err})")
