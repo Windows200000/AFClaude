@@ -254,7 +254,7 @@ class Cutover:
                  now: Callable[[], datetime] = utcnow,
                  environ: Optional[Mapping[str, str]] = None,
                  task_manager: Optional[str] = None,
-                 old_checkout: str = HERE,
+                 old_checkout: Optional[str] = None,
                  isatty: Callable[[], bool] = lambda: sys.stdin.isatty() and sys.stdout.isatty(),
                  ask: Callable[[str], str] = input):
         if mode not in ("cutover", "rehearse"):
@@ -270,7 +270,7 @@ class Cutover:
         self.now = now
         self.environ = dict(os.environ if environ is None else environ)
         self.task_manager = task_manager if task_manager is not None else self.environ.get("CLAUDE_CODE_SESSION_ID")
-        self.old = os.path.abspath(old_checkout)
+        self.old = os.path.abspath(HERE if old_checkout is None else old_checkout)
         self.isatty = isatty
         self.ask = ask
         self.problems: List[str] = []
@@ -401,11 +401,12 @@ class Cutover:
     def live_sessions(self) -> List[dict[str, Any]]:
         """The AFClaude tmux sessions alive now: the driven_sessions rows of the old database read through a READ-ONLY connection (never
         store.connect: it runs the schema and migrations on a live database) and asked of tmux (a bridge that cannot answer is an error)."""
+        import driven
         import move
         conn = sqlite3.connect(f"file:{os.path.join(self.old_data(), deploy.DB_NAME)}?mode=ro", uri=True, timeout=30)
         conn.row_factory = sqlite3.Row
         try:
-            return list(move.live_sessions(conn))
+            return list(move.live_sessions(conn, driven.tmux_alive))  # looked up now: move's own default is bound when move is first imported
         finally:
             conn.close()
 
