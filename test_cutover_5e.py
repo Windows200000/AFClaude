@@ -14,13 +14,16 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "tools"))
+import actions  # noqa: E402
 import cutover_5e  # noqa: E402
+import store  # noqa: E402
 import deploy  # noqa: E402
 from cutover_5e import Cutover, CutoverError, RunLock, is_read_only  # noqa: E402
 
@@ -52,6 +55,7 @@ class FakeRun:
         self.upstream = SHA
         self.setup_out = json.dumps({"steps": [{"name": "restore", "status": "done"}, {"name": "provision", "status": "done"}],
                                      "restore_record": {"mapped": 3}, "paused": True})
+        self.validate_rc = 0
         self.validate_out = {"a": None, "b": None}                 # an override of the answer per part
         self.upstream_by = {}
         self.ps_out = ""
@@ -92,6 +96,8 @@ class FakeRun:
             return Done(HEALTHY)
         if argv[:2] == ["docker", "ps"]:
             return Done(self.ps_out)
+        if len(argv) == 3 and argv[1] == "-c":
+            return Done("", 0 if self.t.reader_ok else 1)
         if argv[-1:] == ["--help"] and os.path.basename(argv[1]) in ("afclaude.py", "tasks.py", "backup.py"):
             return Done(self.t.help_text.get(" ".join(argv[2:]), ""), 0 if " ".join(argv[2:]) in self.t.help_text else 2)
         if argv[:3] == ["claude", "auth", "status"]:
@@ -108,7 +114,8 @@ class FakeRun:
                 return Done(self.setup_out)
             if "afclaude.py" in argv and "validate" in argv:
                 part = argv[argv.index("--part") + 1]
-                return Done(self.validate_out[part] or json.dumps({"part": part, "ok": True, "items": [{"item": 1, "name": "x", "ok": True, "detail": ""}]}))
+                return Done(self.validate_out[part] or json.dumps({"part": part, "ok": True, "items": [{"item": 1, "name": "x", "ok": True, "detail": ""}]}),
+                            self.validate_rc)
         return Done("")
 
     def commands(self):
@@ -148,8 +155,10 @@ class Base(unittest.TestCase):
                           "config_dirs": {"afc": self.config_dir}}
         self.alerts, self.pushes, self.lines, self.slept = [], [], [], []
         self.fenced = False
+        self.new_running = []
         self.guard = self.kit = True
         self.interfaces = []
+        self.reader_ok = True
         self.live = []
         self.holds = []
         self.free = 50 * 1024 ** 3
@@ -183,6 +192,8 @@ class Base(unittest.TestCase):
                 fh.write("x")
             if "--move" in argv:
                 self.fenced = True
+        if "afclaude.py" in argv and "setup" in argv:
+            os.makedirs(self.config_dir, exist_ok=True)
         if "unfence" in argv:
             self.fenced = False
 
@@ -191,10 +202,33 @@ class Base(unittest.TestCase):
             json.dump({"commit": commit, "streak": streak}, fh)
 
     def write_answers(self, **kw):
-        doc = {"credentials": "carry", "selection_digest": "abc"}
+        doc = {"credentials": "carry", "selection_digest": "abc", "new_data": self.new_data, "new_root": self.new_root}
         doc.update(kw)
         with open(os.path.join(self.rundir, "answers.json"), "w") as fh:
             json.dump(doc, fh)
+
+    def summary(self, digest="0123456789abcdef", credentials=True):
+        """A selection summary of the shape export.selection_summary writes (export.check_summary accepts it)."""
+        return {"digest": digest, "mode": "shared", "credentials": credentials, "sessions": [], "project_dirs": [], "memory_dirs": [], "extras": [],
+                "foreign": {}}
+
+    def refused(self, needle, c=None):
+        c = c or self.make()
+        self.assertFalse(c.preflight(), self.text())
+        self.assertIn(needle, " ".join(c.problems))
+
+    def real_db(self, name="x.db"):
+        """A database made by the real write path (store.connect + actions.perform), so the audit rows have their real shape: one task add
+        before the restore, then the restore's stamp, then what the test adds."""
+        path = os.path.join(self.tmp, name)
+        conn = store.connect(path, create=True)
+        actions.perform(conn, "task.add", {"title": "before"}, actor="cli", via="cli")
+        time.sleep(0.02)
+        store.set_meta(conn, "restored_at", store.now_iso())
+        store.set_meta(conn, "install_epoch", 3)
+        conn.commit()
+        time.sleep(0.02)
+        return path, conn
 
     def make(self, apply=False, mode="cutover", run=None, **kw):
         outer = self
@@ -242,6 +276,9 @@ class Base(unittest.TestCase):
 
             def old_fenced(s):
                 return outer.fenced
+
+            def new_side_running(s):
+                return list(outer.new_running)
 
             def is_human_owner(s):
                 return outer.human
@@ -357,11 +394,6 @@ class PreflightTest(Base):
         super().setUp()
         self.ready()
 
-    def refused(self, needle, c=None):
-        c = c or self.make()
-        self.assertFalse(c.preflight(), self.text())
-        self.assertIn(needle, " ".join(c.problems))
-
     def test_all_good(self):
         self.assertTrue(self.make().preflight(), self.text())
 
@@ -420,6 +452,26 @@ class PreflightTest(Base):
         self.free = 1024 ** 3
         self.refused("GB free")
 
+    def test_the_move_file_needs_room_in_the_run_folder_too(self):
+        outer = self
+
+        class C(Cutover):
+            pass
+        c = self.make()
+        c.disk_free = lambda path: 50 * 1024 ** 3 if "olddata" not in path else 1024 ** 3
+        self.refused("for the move file in the run folder", c)
+
+    def test_no_quickview_env_is_a_refusal_not_a_failure_after_the_fence(self):
+        os.unlink(os.path.join(self.old, "quickview", ".env"))
+        self.refused("no quickview/.env")
+
+    def test_a_session_that_is_the_starting_task_manager_under_another_id_is_named(self):
+        self.live = [{"session_id": "tm-other-id", "kind": "task-manager", "tmux": "t0"}]
+        c = self.make()
+        self.refused("still running", c)
+        self.assertIn("tm-other-id", " ".join(c.problems))
+        self.assertIn("--task-manager", " ".join(c.problems))
+
     def test_the_system_disk_is_refused(self):
         self.system_disk = True
         self.refused("system disk")
@@ -453,7 +505,7 @@ class PreflightTest(Base):
 
     def test_missing_interfaces_runs_the_real_commands_help(self):
         self.interfaces = None
-        good = {"setup --help": "usage: --answers F --stop-before X --json", "validate --help": "usage: --part a --json",
+        good = {"setup --help": "usage: --answers F --stop-before X --json", "validate --help": "usage: --part a --json --restore-record P",
                 "start-insert add --help": "--session S --text T"}
         self.help_text = dict(good)
 
@@ -473,8 +525,23 @@ class PreflightTest(Base):
         self.assertIn("X3b", " ".join(probe()))
         self.help_text = dict(good)
         self.assertIn("E6 prerequisite", " ".join(probe("rehearse")))        # create --with-claude without a fence
+        # M3: every option the rehearsal's create call uses is probed, not only the first two
         self.help_text["create --help"] = "--with-claude --password-file F"
+        self.assertIn("--no-credentials", " ".join(probe("rehearse")))
+        self.help_text["create --help"] = "--with-claude --no-credentials --password-file F --accept-selection D --confirmed-selection F"
+        self.assertIn("--resume-turn", " ".join(probe("rehearse")))          # X6 part b's one-turn resume (E6)
+        self.help_text["validate --help"] += " --resume-turn"
         self.assertEqual(probe("rehearse"), [])
+        # M2: the start insert's reader is looked up by importing keepalive, not read from a help text
+        self.reader_ok = False
+        self.assertIn("start_insert_for", " ".join(probe()))
+        self.assertIn("the start-insert step", " ".join(probe()))
+        c = self.make()
+        self.assertTrue(is_read_only([sys.executable, "-c", cutover_5e.reader_code(self.old)]))
+        self.assertFalse(is_read_only([sys.executable, "-c", "import os; os.system('x')"]))
+        self.assertFalse(is_read_only([sys.executable, "-c", cutover_5e.reader_code("/x").replace("import keepalive", "import os; import keepalive")]))
+        self.assertFalse(is_read_only([sys.executable, "-c", "import sys; sys.path.insert(0, '/x'); import os; os.system('y')" + cutover_5e.READER_TAIL]))
+        self.assertFalse(is_read_only(["python3", "/r/tasks.py", "start-insert", "add", "--", "--help"]))     # review: `-- --help` is not a help probe
 
     def test_the_running_image_must_be_head_and_pushed(self):
         self.run.code_version = "bbbbbbb"
@@ -539,20 +606,31 @@ class PreflightTest(Base):
 
     def test_a_selection_file_must_be_the_one_the_owner_confirmed(self):
         sel = os.path.join(self.tmp, "sel.json")
-        for body, why in (({"digest": "ffffffffffffffff", "credentials": True}, "is not the confirmed"), ({"credentials": True}, "is not the confirmed"),
-                          ({"digest": "0123456789abcdef", "credentials": False}, "credentials choice"), ([1], "is not the confirmed")):
+        shapeless = {"digest": "0123456789abcdef", "credentials": True}
+        for body, why in ((self.summary("ffffffffffffffff"), "is not the confirmed"), (self.summary(credentials=False), "credentials choice"),
+                          (shapeless, "is not a selection summary"), ([1], "is not a selection summary")):
             with open(sel, "w") as fh:
                 json.dump(body, fh)
             self.write_answers(selection_digest="0123456789abcdef", selection_file=sel)
             self.refused(why)
         self.write_answers(selection_digest="0123456789abcdef", selection_file=os.path.join(self.tmp, "nope.json"))
-        self.refused("is not the selection the owner confirmed")
+        self.refused("is not a selection summary")
         with open(sel, "w") as fh:
-            json.dump({"digest": "0123456789abcdef", "credentials": True}, fh)
+            json.dump(self.summary(), fh)
         self.write_answers(selection_digest="0123456789abcdef", selection_file=sel)
         self.assertTrue(self.make().preflight(), self.text())
         self.write_answers(selection_digest=None, selection_file=sel)       # a file without the confirmed digest proves nothing
         self.refused("digest is not recorded")
+
+    def test_the_two_folders_must_be_chosen_and_recorded_not_defaulted(self):
+        self.write_answers(new_data=None, new_root=None)
+        c = self.make()
+        self.assertFalse(c.preflight())
+        t = " ".join(c.problems)
+        self.assertIn("data folder: the new data folder is not recorded (D-187", t)
+        self.assertIn("plan --save --new-root " + self.new_root, t)
+        self.write_answers(new_root=os.path.join(self.tmp, "Elsewhere"))
+        self.refused("is not the folder this run was given")
 
     def test_quickview_env_must_name_the_data_folder(self):
         with open(os.path.join(self.old, "quickview", ".env"), "w") as fh:
@@ -583,7 +661,9 @@ class PreflightTest(Base):
         self.live = [{"session_id": "x", "kind": "review", "tmux": "t"}]
         self.assertTrue(self.make(mode="rehearse").preflight(), self.text())
         os.unlink(os.path.join(self.rundir, "answers.json"))
-        self.refused("credentials", self.make(mode="rehearse"))
+        c = self.make(mode="rehearse")
+        self.refused("selection", c)
+        self.assertNotIn("credentials", " ".join(c.problems))               # a rehearsal never carries a login: X0's verdict is not needed
 
 
 class ApplyTest(Base):
@@ -646,10 +726,18 @@ class ApplyTest(Base):
         self.assertNotIn("time_zone", ans)                      # as carried: the key is left out, never a placeholder string
         self.assertNotIn("carried", json.dumps(ans))
 
+    def test_the_real_run_never_takes_the_resume_turn_and_hands_validate_the_restore_record(self):
+        self.apply()
+        cmds = self.run.commands()
+        self.assertFalse([x for x in cmds if "--resume-turn" in x])
+        self.assertTrue(all("--restore-record /cutover/restore-record.json" in x for x in cmds if "afclaude.py validate" in x))
+        with open(os.path.join(self.rundir, "restore-record.json")) as fh:
+            self.assertEqual(json.load(fh), {"mapped": 3})
+
     def test_no_credentials_and_a_selection_file_reach_the_move(self):
         sel = os.path.join(self.tmp, "sel.json")
         with open(sel, "w") as fh:
-            json.dump({"digest": "0123456789abcdef", "credentials": False}, fh)
+            json.dump(self.summary(credentials=False), fh)
         self.write_answers(credentials="none", selection_digest="0123456789abcdef", selection_file=sel)
         self.apply()
         move = [c for c in self.run.commands() if "backup.py create" in c][0]
@@ -767,6 +855,45 @@ class ApplyTest(Base):
         c, rc = self.apply()
         self.assertEqual(rc, 1)
         self.assertIn("item 3 claude files: x missing", self.state()["failed"]["reason"])
+
+    def test_the_contracts_exit_1_still_stores_the_items_and_names_the_failed_ones(self):
+        """X6 exits 1 on a failed item: the JSON is read first (it used to be lost behind 300 characters of raw output)."""
+        self.run.validate_rc = 1
+        self.run.validate_out["a"] = json.dumps({"part": "a", "ok": False, "items": [{"item": 1, "name": "ok one", "ok": True, "detail": ""},
+                                                                                       {"item": 3, "name": "claude files", "ok": False, "detail": "x missing"}]})
+        c, rc = self.apply()
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(self.state()["validation"]["a"]), 2)
+        self.assertIn("item 3 claude files: x missing", self.state()["failed"]["reason"])
+        self.assertIn("rc 1", self.state()["failed"]["reason"])
+        self.reset_world()
+        self.run.validate_rc = 1
+        self.run.validate_out["a"] = "Traceback ..."                      # exit 1 with no JSON: the run itself failed
+        c, rc = self.apply()
+        self.assertEqual(rc, 1)
+        self.assertIn("did not answer the JSON of X6's contract (rc 1", self.state()["failed"]["reason"])
+
+    def test_an_alert_that_cannot_be_written_after_the_fence_is_said_and_goes_into_the_new_install(self):
+        """Post-fence the old database refuses writes: the alert failing must not hide the failure, the push still goes, and the same alert is
+        written into the NEW install's alerts doc once its database exists."""
+        self.run.fail = lambda cmd: 1 if "--part a" in cmd else 0
+        outer = self
+
+        def bad_alert(subject, body):
+            raise RuntimeError("the database is fenced")
+        self.new_facts = {"task_managers": ["sid-1"], "paused": True, "writes": []}
+        c = self.make(apply=True)
+        c.alert = bad_alert
+        self.assertEqual(c.go(foreground=True), 1)
+        self.assertIn("the alert could not be written (RuntimeError: the database is fenced)", self.text())
+        self.assertTrue([p for p in self.pushes if "stopped" in p])
+        doc = [x for x in self.run.commands() if "tasks.py doc append" in x]
+        self.assertEqual(len(doc), 1)
+        self.assertIn("--project AFClaude alerts", doc[0])
+        env = [kw["env"] for a, kw in self.run.calls if "doc" in a and "append" in a][0]
+        self.assertEqual(env["AFCLAUDE_DATA"], self.new_data)                                  # the NEW side's one-off
+        self.assertIn("validation part A", doc[0])
+        self.assertTrue(outer.state()["failed"])
 
     def test_setup_that_leaves_steps_open_or_the_install_running_fails_and_keeps_the_password(self):
         self.run.setup_out = json.dumps({"steps": [{"name": "restore", "status": "done"}, {"name": "provision", "status": "failed"}], "paused": True})
@@ -1046,6 +1173,25 @@ class FailureTest(Base):
         self.assertEqual(c.go(foreground=True), 1)
         self.assertIn("STILL RUNNING", self.state()["failed"]["reason"])
 
+    def test_a_docker_ps_that_fails_does_not_report_the_container_as_removed(self):
+        self.run.timeouts = {"backup.py create"}
+        self.run.fail = lambda cmd: 1 if cmd.startswith("docker ps -a") else 0
+        c = self.make(apply=True)
+        self.assertEqual(c.go(foreground=True), 1)
+        self.assertIn("could NOT be shown gone", self.state()["failed"]["reason"])
+        self.assertNotIn("was removed", self.state()["failed"]["reason"])
+
+    def test_a_failed_move_file_names_status_and_rollback_not_a_move_file_nobody_can_use(self):
+        self.run.fail = lambda cmd: 1 if "backup.py create" in cmd else 0
+        self.fenced = True                                           # the move may have placed the fence before it failed
+        c = self.make(apply=True)
+        self.assertEqual(c.go(foreground=True), 1)
+        nxt = self.state()["failed"]["next_step"]
+        self.assertNotIn("task-manager", nxt)
+        self.assertIn("status", nxt)
+        self.assertIn("rollback", nxt)
+        self.assertIn("start a new run", nxt)
+
     def test_every_one_off_container_is_named(self):
         self.apply = None
         c = self.make(apply=True)
@@ -1088,6 +1234,22 @@ class ContinueRunTest(Base):
         self.assertTrue([x for x in cmds if "afclaude.py setup" in x])
         self.assertTrue(self.state()["finished"])
         self.assertNotIn("failed", self.state())
+
+    def test_continue_run_refuses_other_folders_than_the_run_was_started_with(self):
+        """A changed `plan --save` between the failure and the continue would clone and restore elsewhere than the fence's --destination."""
+        self.run.fail = lambda cmd: 1 if "afclaude.py setup" in cmd else 0
+        self.make(apply=True).go(foreground=True)
+        self.run = FakeRun(self)
+        self.fenced = True
+        other = os.path.join(self.tmp, "Other-data")
+        self.write_answers(new_data=other)
+        self.new_data = other
+        self.host_json["data_dirs"] = [other]
+        c = self.make(apply=True)
+        self.assertEqual(c.go(continue_run=True, foreground=True), 1)
+        self.assertIn("are not the ones this run was started with", self.text())
+        self.assertIn("new_data", self.text())
+        self.assertEqual(self.run.changing(), [])
 
     def test_continue_run_needs_a_move_file(self):
         c = self.make(apply=True)
@@ -1171,6 +1333,47 @@ class RollbackTest(Base):
             fh.write("secret")
         os.makedirs(os.path.join(self.new_root, "AFClaude"))
 
+    def test_a_failure_pause_by_the_runner_does_not_block_the_rollback_and_a_task_change_does(self):
+        """H2: the audit rows are made by the real write path: the new install pausing itself after a failure (D-235) is exactly when the owner
+        wants the old copy back."""
+        path, conn = self.real_db("new.db")
+        actions.perform(conn, "automation.set", {"paused": True, "reason": "the runner failed"}, actor="runner:keepalive", via="runner")
+        self.new_facts = cutover_5e.db_facts(path)
+        self.assertEqual(self.make().rollback(), 0, self.text())
+        self.fenced = True
+        self.lines.clear()
+        actions.perform(conn, "task.add", {"title": "work the old copy lacks"}, actor="cli", via="cli")
+        self.new_facts = cutover_5e.db_facts(path)
+        self.assertEqual(self.make().rollback(), 1)
+        self.assertIn("writes since the restore: task.add", self.text())
+        conn.close()
+
+    def test_a_later_restore_on_the_new_install_cannot_make_it_look_unused(self):
+        """H1: a restore resets meta.restored_at, so the audit window is empty again; the install epoch moved, and the state latch holds."""
+        with open(os.path.join(self.rundir, "state.json"), "w") as fh:
+            json.dump({"fenced": True, "phases": {}, "restore_record": {"install_epoch": 3}}, fh)
+        self.new_facts = {"task_managers": [], "paused": True, "writes": [], "resumed": False, "install_epoch": 4}
+        self.assertEqual(self.make().rollback(), 1)
+        self.assertIn("restored again since the setup (install epoch 4, the setup recorded 3)", self.text())
+        self.assertTrue(self.state()["resumed"])                                  # latched: found used once, used for good
+        self.new_facts = {"task_managers": [], "paused": True, "writes": [], "resumed": False, "install_epoch": 3}
+        self.lines.clear()
+        self.assertEqual(self.make().rollback(), 1)
+        self.assertIn("found used earlier", self.text())
+
+    def test_a_resume_followed_by_a_pause_still_counts(self):
+        self.new_facts = {"task_managers": [], "paused": True, "writes": [], "resumed": True}
+        self.assertEqual(self.make().rollback(), 1)
+        self.assertIn("resumed once", self.text())
+
+    def test_a_rollback_during_the_login_wait_says_how_to_end_the_driver(self):
+        lock = RunLock(os.path.join(self.rundir, "run.lock"))
+        lock.acquire()
+        self.addCleanup(lock.release)
+        self.assertEqual(self.make().rollback(), 1)
+        self.assertIn(f"kill-session -t {cutover_5e.TMUX_SESSION}", self.text())
+        self.assertIn(os.path.join(self.rundir, "tmux.sock"), self.text())
+
     def test_refused_by_a_non_owner(self):
         self.human = False
         c = self.make()
@@ -1201,11 +1404,11 @@ class RollbackTest(Base):
     def test_refused_when_the_state_says_resumed(self):
         with open(os.path.join(self.rundir, "state.json")) as fh:
             st = json.load(fh)
-        st["resumed"] = True
+        st["resumed"] = "automation was resumed"
         with open(os.path.join(self.rundir, "state.json"), "w") as fh:
             json.dump(st, fh)
         self.assertEqual(self.make().rollback(), 1)
-        self.assertIn("was resumed", self.text())
+        self.assertIn("found used earlier", self.text())
 
     def test_refused_when_the_old_install_is_not_fenced(self):
         self.fenced = False
@@ -1316,7 +1519,7 @@ class StatusAndCleanTest(Base):
             json.dump({"mode": "cutover", "finished": False, "phases": {"move_file": {"status": "done"}}, "fenced": True}, fh)
         self.fenced = True
         self.assertEqual(self.make(apply=True).clean(), 1)
-        self.assertIn("fenced by an unfinished cut-over", self.text())
+        self.assertIn("reached the fence and did not finish", self.text())
         self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
         # after a rollback it is allowed again
         with open(os.path.join(self.rundir, "state.json"), "w") as fh:
@@ -1324,6 +1527,53 @@ class StatusAndCleanTest(Base):
         self.fenced = False
         self.assertEqual(self.make(apply=True).clean(), 0)
         self.assertEqual(os.listdir(self.new_root), [])
+
+    def test_clean_refuses_after_a_finished_cutover_that_was_not_rolled_back(self):
+        """H1: the old install is closed for good and the new folders are the one that runs: whatever `finished` says, and even before the first
+        resume (no audit rows, paused), they are not emptied."""
+        os.makedirs(os.path.join(self.new_root, "AFClaude"))
+        phases = {"move_file": {"status": "done"}, "ready": {"status": "done"}}
+        with open(os.path.join(self.rundir, "state.json"), "w") as fh:
+            json.dump({"mode": "cutover", "finished": True, "phases": phases, "fenced": True}, fh)
+        self.fenced = True
+        self.new_facts = {"task_managers": [], "paused": True, "writes": [], "resumed": False}
+        self.assertEqual(self.make(apply=True).clean(), 1)
+        self.assertIn("reached the fence and finished", self.text())
+        self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
+        # even when the state file is gone, a fenced old database is enough
+        os.unlink(os.path.join(self.rundir, "state.json"))
+        self.lines.clear()
+        self.assertEqual(self.make(apply=True).clean(), 1)
+        self.assertIn("old database is fenced", self.text())
+        self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
+
+    def test_clean_refuses_while_a_container_of_the_new_side_runs(self):
+        os.makedirs(os.path.join(self.new_root, "AFClaude"))
+        self.new_running = ["afclaude-afclaude-runner"]
+        self.assertEqual(self.make(apply=True).clean(), 1)
+        self.assertIn("a container of the new side runs", self.text())
+        self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
+
+    def test_the_new_side_containers_are_told_from_the_old_ones_by_their_data_mount(self):
+        """The old and the new services carry the same names: only the one mounting the new data folder (or a driver one-off named -new-) counts."""
+        mounts = {"afclaude-afclaude-runner": f"true {self.old_data} /x", "afclaude-afclaude-web": f"true {self.new_data} /x"}
+        orig = self.run.__call__
+
+        def run(argv, **kw):
+            if argv[:2] == ["docker", "inspect"]:
+                return Done(mounts.get(argv[-1], ""), 0 if argv[-1] in mounts else 1)
+            if argv[:2] == ["docker", "ps"]:
+                return Done("afclaude-cutover-5e-new-afclaude.py-setup\n")
+            return orig(argv, **kw)
+
+        class C(Cutover):
+            def new_services(s):
+                return ["afclaude-afclaude-runner", "afclaude-afclaude-web", "afclaude-afclaude-gone"]
+        c = C(run, apply=False, old_checkout=self.old, new_data=self.new_data, new_root=self.new_root)
+        self.assertEqual(c.new_side_running(), ["afclaude-cutover-5e-new-afclaude.py-setup", "afclaude-afclaude-web"])
+        self.run.fail = lambda cmd: 1 if "docker ps" in cmd else 0
+        with self.assertRaises(CutoverError):
+            Cutover(self.run, apply=False, old_checkout=self.old, new_data=self.new_data).new_side_running()
 
     def test_clean_refused_after_the_new_install_was_resumed(self):
         self.new_facts = {"task_managers": [], "paused": False, "writes": []}
@@ -1378,22 +1628,85 @@ class RehearseTest(Base):
         self.assertNotIn("old_down", phases)
         self.assertIn("skipped", phases["login"]["detail"])                          # X0 part 2 has not said a copied login is safe
 
+    def throwaway(self, with_login=True):
+        """X0 part 2's throwaway Claude folder: signed in (a login file and the account block of its .claude.json)."""
+        d = os.path.join(self.tmp, "throwaway")
+        os.makedirs(d, exist_ok=True)
+        if with_login:
+            with open(os.path.join(d, ".credentials.json"), "w") as fh:
+                fh.write('{"token": "THROWAWAY"}')
+            with open(os.path.join(d, ".claude.json"), "w") as fh:
+                json.dump({"oauthAccount": {"email": "throwaway@example.invalid"}, "theme": "dark"}, fh)
+        return d
+
     def test_the_login_copy_check_runs_only_when_x0_says_it_is_safe(self):
-        self.write_answers(x0_login_copy="safe")
+        self.write_answers(x0_login_copy="safe", x0_throwaway_dir=self.throwaway())
         self.run.login_rc = 1
         c = self.make(apply=True, mode="rehearse")
         self.assertEqual(c.go(foreground=True), 1)
         self.assertEqual(self.state()["failed"]["phase"], "login")
         self.run = FakeRun(self)
         self.reset_world_rehearsal()
-        self.write_answers(x0_login_copy="safe")
+        self.write_answers(x0_login_copy="safe", x0_throwaway_dir=self.throwaway())
         self.assertEqual(self.make(apply=True, mode="rehearse").go(foreground=True), 0)
         self.assertIn("signed in", self.state()["phases"]["login"]["detail"])
+
+    def test_the_throwaway_login_is_copied_into_the_rehearsals_config_dir_and_never_the_owners(self):
+        """M1: the bundle carries no login (always --no-credentials, whatever X0's verdict), the login phase copies the throwaway folder's, and
+        `claude auth status` is asked of the rehearsal's config dir only."""
+        self.write_answers(credentials="carry", x0_login_copy="safe", x0_throwaway_dir=self.throwaway())
+        seen = {}
+        orig = self.run.__call__
+
+        def run(argv, **kw):
+            if argv[:3] == ["claude", "auth", "status"]:
+                seen["env"] = kw["env"]["CLAUDE_CONFIG_DIR"]
+                seen["cred"] = open(os.path.join(self.config_dir, ".credentials.json")).read()
+                seen["account"] = json.load(open(os.path.join(self.config_dir, ".claude.json")))
+                seen["mode"] = stat.S_IMODE(os.stat(os.path.join(self.config_dir, ".credentials.json")).st_mode)
+            return orig(argv, **kw)
+        c = self.make(apply=True, mode="rehearse", run=run)
+        self.assertEqual(c.go(foreground=True), 0, self.text())
+        create = [x for x in self.run.commands() if "backup.py create" in x][0]
+        self.assertIn("--no-credentials", create)
+        with open(os.path.join(self.rundir, "setup-answers.json")) as fh:
+            self.assertEqual(json.load(fh)["credentials"], "none")            # setup restores no login either, whatever X0 said
+        self.assertEqual(seen["env"], self.config_dir)
+        self.assertEqual(seen["cred"], '{"token": "THROWAWAY"}')
+        self.assertEqual(seen["account"], {"oauthAccount": {"email": "throwaway@example.invalid"}})   # the account block only, not the theme
+        self.assertEqual(seen["mode"], 0o600)
+        self.assertEqual(os.listdir(self.new_root), [])                                          # the copy went with the folder
+
+    def test_a_safe_verdict_without_the_throwaway_folder_is_refused_before_anything_runs(self):
+        self.write_answers(x0_login_copy="safe", x0_throwaway_dir=self.throwaway(with_login=False))
+        self.refused("throwaway login", self.make(mode="rehearse"))
+        self.write_answers(x0_login_copy="safe")
+        self.refused("throwaway login", self.make(mode="rehearse"))
+
+    def test_the_rehearsals_validation_b_takes_the_one_turn_resume_and_the_real_one_does_not(self):
+        c = self.make(apply=True, mode="rehearse")
+        self.assertEqual(c.go(foreground=True), 0, self.text())
+        parts = {x.split("--part ")[1].split()[0]: x for x in self.run.commands() if "afclaude.py validate" in x}
+        self.assertIn("--resume-turn", parts["b"])
+        self.assertNotIn("--resume-turn", parts["a"])
+        self.assertIn("--restore-record /cutover/restore-record.json", parts["b"])
 
     def reset_world_rehearsal(self):
         for f in os.listdir(self.rundir):
             p = os.path.join(self.rundir, f)
             shutil.rmtree(p) if os.path.isdir(p) else os.unlink(p)
+
+    def test_a_rehearsal_cleanup_that_fails_in_any_way_is_still_alerted(self):
+        self.run.fail = lambda cmd: 1 if "afclaude.py setup" in cmd else 0
+        c = self.make(apply=True, mode="rehearse")
+
+        def boom():
+            raise RuntimeError("disk gone")
+        c.rehearsal_cleanup = boom
+        self.assertEqual(c.go(foreground=True), 1)
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn("the clean-up failed: RuntimeError: disk gone", self.alerts[0][1])
+        self.assertIn("by hand", self.alerts[0][1])
 
     def test_the_streak_counts_runs_on_one_commit(self):
         for want in (1, 2):
@@ -1429,28 +1742,45 @@ class DefaultsTest(Base):
         with mock.patch.object(Cutover, "old_data", return_value=self.old_data):
             self.assertEqual(c.worker_holds(), ["agent-7"])
 
-    def test_db_facts_reads_a_database_read_only(self):
+    def test_db_facts_counts_real_audit_rows_a_pause_and_a_runners_upkeep_are_not_use(self):
         import sqlite3
-        db = os.path.join(self.tmp, "x.db")
-        conn = sqlite3.connect(db)
+        path, conn = self.real_db()
+        # the runner's own D-235 pause of a failing new install, an owner's pause, a project pause, a runner's upkeep: none is use
+        actions.perform(conn, "automation.set", {"paused": True, "reason": "backup failed"}, actor="runner:keepalive", via="runner")
+        actions.perform(conn, "automation.set", {"paused": True, "reason": "owner"}, actor="owner", via="cli")
+        conn.execute("INSERT INTO audit_log(ts, actor, via, action) VALUES (?, 'runner:retention', 'runner', 'log.prune')", (store.now_iso(),))
+        conn.commit()
+        shapes = [json.loads(r[0]) for r in conn.execute("SELECT after FROM audit_log WHERE action = 'automation.set' ORDER BY id")]
+        self.assertEqual(shapes[0], {"reason": "backup failed", "value": True})  # the real shape; the second only changes the reason: no flag
+        self.assertNotIn("value", shapes[1])
+        f = cutover_5e.db_facts(path)
+        self.assertEqual((f["writes"], f["paused"], f["resumed"], f["install_epoch"]), ([], True, False, 3))
+        # an owner's task change after the restore is use
+        actions.perform(conn, "task.add", {"title": "after"}, actor="cli", via="cli")
+        self.assertEqual(cutover_5e.db_facts(path)["writes"], ["task.add"])
+        # a resume is use even when a pause follows it
+        actions.perform(conn, "automation.set", {"paused": False}, actor="owner", via="cli")
+        actions.perform(conn, "automation.set", {"paused": True, "reason": "again"}, actor="runner:keepalive", via="runner")
+        f = cutover_5e.db_facts(path)
+        self.assertEqual((f["paused"], f["resumed"]), (True, True))
+        conn.close()
+        with self.assertRaises(sqlite3.OperationalError):             # read-only: a write is refused
+            c2 = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            c2.execute("DELETE FROM meta")
+
+    def test_db_facts_with_an_unreadable_audit_log_raises_instead_of_reading_as_unused(self):
+        import sqlite3
+        path = os.path.join(self.tmp, "z.db")
+        conn = sqlite3.connect(path)
         conn.executescript("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);"
-                           "CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT, rank INTEGER, path TEXT, manager_session TEXT);"
-                           "CREATE TABLE audit_log (id INTEGER PRIMARY KEY, ts TEXT, action TEXT, after TEXT);"
-                           "INSERT INTO settings VALUES ('working_root', '\"/w\"'), ('automation_paused', 'true');"
-                           "INSERT INTO meta VALUES ('restored_at', '2026-12-25T10:00:00Z');"
-                           "INSERT INTO projects VALUES (1, 'P', 1, '/p', 'tm1'), (2, 'Q', 2, NULL, NULL);"
-                           "INSERT INTO audit_log VALUES (1, '2026-12-25T09:00:00Z', 'task.answer', NULL),"          # before the restore
-                           "(2, '2026-12-25T10:01:00Z', 'install.setup_step', NULL), (3, '2026-12-25T10:02:00Z', 'automation.set', '{\"paused\": true}'),"
-                           "(4, '2026-12-25T10:03:00Z', 'start_insert.set', NULL), (5, '2026-12-25T11:00:00Z', 'task.answer', NULL),"
-                           "(6, '2026-12-25T11:01:00Z', 'automation.set', '{\"automation_paused\": false}');")
+                           "CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT, rank INTEGER, path TEXT, manager_session TEXT);")
         conn.commit()
         conn.close()
-        f = cutover_5e.db_facts(db)
-        self.assertEqual(f, {"working_root": "/w", "projects": [{"name": "P", "path": "/p"}], "task_managers": ["tm1"], "paused": True,
-                             "writes": ["task.answer", "automation.set"]})
-        with self.assertRaises(sqlite3.OperationalError):             # read-only: a write is refused
-            c2 = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-            c2.execute("DELETE FROM meta")
+        with self.assertRaises(CutoverError) as cm:
+            cutover_5e.db_facts(path)
+        self.assertIn("not taken for unused", str(cm.exception))
+        with self.assertRaises(CutoverError):
+            cutover_5e.db_facts(os.path.join(self.tmp, "missing", "none.db"))
 
     def test_the_default_live_sessions_reads_read_only_and_never_runs_the_stores_init(self):
         import sqlite3

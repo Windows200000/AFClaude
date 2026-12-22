@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """The phase 5e cut-over of this install to new folders on the SAME host (docs/phase5e_plan.md §3.4, §3.6, §5 E4; D-396, D-397,
-D-381, D-375, D-379, D-380, D-383, D-173, D-165, D-161, D-187, D-338, D-345/D-347, D-234/D-235). A checked driver, DRY-RUN
+D-381, D-375, D-379, D-380, D-383, D-388, D-173, D-165, D-161, D-187, D-338, D-345/D-347, D-234/D-235). A checked driver, DRY-RUN
 by default, modelled on tools/cutover_5b.py:
 
     python3 tools/cutover_5e.py plan [--save ...]      the folders, the owner's recorded answers, the host.json install line, disk
     python3 tools/cutover_5e.py preflight              read-only checks; any failure is exit 1 and nothing is touched
-    python3 tools/cutover_5e.py rehearse [--apply]     E6: no fence, no session end, no services: bundle -> clone -> restore -> setup
-                                                       -> validation A, then the target folders emptied again
+    python3 tools/cutover_5e.py rehearse [--apply]     E6: no fence, no session end, no services: bundle -> verify -> clone -> setup (with the
+                                                       restore) -> validation A -> the throwaway login copied in -> validation B (with the
+                                                       one-turn resume), then the target folders emptied again
     python3 tools/cutover_5e.py cutover [--apply]      without --apply: the preflight and every step. With it: detached in its own
                                                        tmux session on a PRIVATE socket (--foreground runs it here); a second --apply
                                                        is refused while one runs (flock) or its tmux session exists
@@ -30,12 +31,16 @@ call goes through ONE injectable runner (`Cutover.run`, no default); tests stub 
 
 Interfaces of steps not built yet are STUBBED and probed for real in the preflight by `missing_interfaces()` (`--help` of the real command, never
 a word in a file; the cut-over refuses until they exist, D-235); their contracts are in docs/phase5e_plan.md §5 "E4 fix round": `afclaude setup
---answers FILE --stop-before services --json` (X3b), `afclaude validate --part a|b|c --json` (X6), `tasks.py start-insert add` (the one-time
-start insert), and for a rehearsal `backup.py create --with-claude` without a fence. host.json `data_dirs` is checked through `host-config get`.
+--answers FILE --stop-before services --json` (X3b), `afclaude validate --part a|b|c --json [--restore-record PATH] [--resume-turn]` (X6),
+`tasks.py start-insert add` with its reader `keepalive.start_insert_for` (the one-time start insert; the reader is looked up by importing
+keepalive), and for a rehearsal `backup.py create --with-claude --no-credentials ...` without a fence. host.json `data_dirs` is checked through
+`host-config get`. The two folders are chosen and recorded (`plan --save`, D-187), the rehearsal never carries the owner's login (a throwaway login
+is copied in), and `clean` and `rollback` share one "was the new install used" check (`resumed_reason`: real audit shapes, a latch in the state).
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import fcntl
 import glob
@@ -59,6 +64,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bundle_crypt  # noqa: E402  (D-397: the password and its private file)
 import cutover_5b  # noqa: E402  (the read-only whitelist, atomic file writes and .env edits: one implementation)
 import deploy  # noqa: E402
+import export  # noqa: E402  (the selection summary's own check, so the driver and the move agree)
 import identity  # noqa: E402
 import schedule  # noqa: E402
 import workroot  # noqa: E402
@@ -75,6 +81,7 @@ LOCK_FILE = "run.lock"
 REHEARSAL_FILE = "rehearsal.json"
 ANSWERS_FILE = "answers.json"          # the owner's recorded answers (plan --save)
 SETUP_ANSWERS = "setup-answers.json"
+RESTORE_RECORD = "restore-record.json"   # what setup returned, for validate --restore-record
 PASSWORD_FILE = "move.pw"
 MOVE_DIR = "move"
 TMUX_SOCKET = "tmux.sock"
@@ -89,6 +96,7 @@ LOGIN_REMIND = timedelta(hours=12)
 LOGIN_POLL = 60.0
 HEALTH_WAIT = timedelta(minutes=6)
 PEAK_BYTES = 6 * 1024 ** 3             # §3.9
+MOVE_FILE_BYTES = 4 * 1024 ** 3        # the move file (~1.4 GB) and its staging, in the run folder inside the OLD data folder
 REHEARSALS_NEEDED = 2                  # §4: E6 passed twice in a row on this commit
 MOVE_LIMIT = 3600
 RESTORE_LIMIT = 3600
@@ -106,14 +114,36 @@ ENV_KEYS_NEW = ("AFCLAUDE_HOST_REPO", "AFCLAUDE_DATA", "AFCLAUDE_READERS", "AFCL
 PROBES = (          # (what, script, args, text its --help must show, the step that builds it): the REAL command is run
     ("`afclaude setup --answers FILE --stop-before services --json` (setup alone does the restore)", "afclaude.py", ("setup", "--help"),
      ("--answers", "--stop-before", "--json"), "X3b"),
-    ("`afclaude validate --part a|b|c --json` (post-restore validation)", "afclaude.py", ("validate", "--help"), ("--part", "--json"), "X6"),
+    ("`afclaude validate --part a|b|c --json [--restore-record PATH]` (post-restore validation)", "afclaude.py", ("validate", "--help"),
+     ("--part", "--json", "--restore-record"), "X6"),
     ("`tasks.py start-insert add` (the one-time start insert for the first continue)", "tasks.py", ("start-insert", "add", "--help"),
      ("--session", "--text"), "the start-insert step"),
 )
+START_INSERT_READER = "start_insert_for"   # keepalive.start_insert_for(sid): the reader of those records, joined into the run start (plan §5)
+READER_TAIL = f"; import keepalive; sys.exit(0 if callable(getattr(keepalive, {START_INSERT_READER!r}, None)) else 1)"
+
+
+def reader_code(old_checkout: str) -> str:
+    """The one-line program of the reader probe (run in the old checkout's python: keepalive importable and the reader defined)."""
+    return f"import sys; sys.path.insert(0, {old_checkout!r}){READER_TAIL}"
 REHEARSAL_PROBES = (
-    ("`backup.py create --with-claude --password-file` without a fence (the rehearsal's move file)", "backup.py", ("create", "--help"),
-     ("--with-claude", "--password-file"), "E6 prerequisite"),
+    ("`backup.py create --with-wal-archive --with-claude --no-credentials --password-file F --accept-selection D | --confirmed-selection F` "
+     "without a fence (the rehearsal's move file)", "backup.py", ("create", "--help"),
+     ("--with-claude", "--no-credentials", "--password-file", "--accept-selection", "--confirmed-selection"), "E6 prerequisite"),
+    ("`afclaude validate --part b --resume-turn` (one real Haiku `--resume` of a copied task-manager transcript, rehearsal only)", "afclaude.py",
+     ("validate", "--help"), ("--resume-turn",), "E6 prerequisite (X6)"),
 )
+
+
+def is_reader_code(code: str) -> bool:
+    head = "import sys; sys.path.insert(0, "
+    if not (code.startswith(head) and code.endswith(")" + READER_TAIL)):
+        return False
+    try:
+        path = ast.literal_eval(code[len(head):-len(READER_TAIL) - 1])
+    except (ValueError, SyntaxError):
+        return False
+    return isinstance(path, str) and code == reader_code(path)
 
 
 class CutoverError(RuntimeError):
@@ -131,9 +161,11 @@ def is_read_only(argv: List[str], env: Optional[Mapping[str, str]] = None) -> bo
                 return True
             return sub[:2] in (["worktree", "list"], ["remote", "get-url"])
         return False
-    if len(argv) >= 3 and argv[-1] == "--help" and os.path.basename(argv[1]) in ("afclaude.py", "tasks.py", "backup.py") \
+    if len(argv) >= 3 and argv[-1] == "--help" and "--" not in argv and os.path.basename(argv[1]) in ("afclaude.py", "tasks.py", "backup.py") \
             and os.path.basename(argv[0]).startswith("python"):
         return True                                  # argparse prints its help and exits: the probe of a stubbed interface
+    if len(argv) == 3 and argv[1] == "-c" and os.path.basename(argv[0]).startswith("python") and is_reader_code(argv[2]):
+        return True                                  # the probe of the start insert's reader: it imports keepalive and looks, nothing more
     if argv[:3] == ["claude", "auth", "status"]:
         return len(argv) == 3
     if argv[:1] == ["tmux"]:
@@ -304,6 +336,8 @@ class Cutover:
                             timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
             return f"; the container {name} could NOT be removed ({e}): `docker rm -f {name}` by hand before anything else"
+        if left.returncode != 0:
+            return f"; the container {name} could NOT be shown gone (`docker ps` rc {left.returncode}): `docker rm -f {name}` by hand before anything else"
         if name in (left.stdout or "").split():
             return f"; the container {name} is STILL RUNNING after `docker rm -f`: remove it by hand before anything else"
         return f"; the container {name} was removed"
@@ -409,7 +443,8 @@ class Cutover:
 
     def missing_interfaces(self) -> List[str]:
         """The stubbed interfaces (PROBES): each real command is asked for its `--help` (rc 0 and the options it must show), so a word
-        somewhere in a file is never taken for the command; each missing one is named with the step that builds it."""
+        somewhere in a file is never taken for the command; the start insert's reader is looked up by importing keepalive (READER_TAIL); each
+        missing one is named with the step that builds it."""
         missing = []
         for what, script, args, needles, step in PROBES + (REHEARSAL_PROBES if self.mode == "rehearse" else ()):
             try:
@@ -420,6 +455,14 @@ class Cutover:
                 good = False
             if not good:
                 missing.append(f"{what}: not available yet ({step})")
+        try:
+            r = self.read([sys.executable, "-c", reader_code(self.old)], timeout=120)
+            reader = r.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            reader = False
+        if not reader:
+            missing.append(f"`keepalive.{START_INSERT_READER}(session_id)` (the reader of the start insert records, joined into a run's start): "
+                           "not available yet (the start-insert step)")
         return missing
 
     # --- paths -----------------------------------------------------------------------------------------------------
@@ -485,16 +528,18 @@ class Cutover:
         return (self.rundir, CONTAINER_RUN, mode)
 
     def move_argv(self) -> List[str]:
-        """`create --move` for the cut-over; for a rehearsal the same call without the fence (`--with-wal-archive` instead of `--move`): the
-        Claude part and the password envelope are exercised too (E6, review 3)."""
+        """`create --move` for the cut-over; for a rehearsal the same call without the fence (`--with-wal-archive` instead of `--move`) and
+        ALWAYS `--no-credentials`: the owner's real login never goes into a rehearsal's bundle (the throwaway login is copied in by the login
+        phase). The Claude part and the password envelope are exercised too (E6, review 3). Every option here is named in the plan's E6
+        contract and probed (REHEARSAL_PROBES)."""
         ans = self.state.get("answers") or {}
         argv = ["backup.py", "create", "--out", f"{CONTAINER_RUN}/{MOVE_DIR}", "--with-claude", "--password-file", f"{CONTAINER_RUN}/{PASSWORD_FILE}"]
         if self.mode == "rehearse":
-            argv.append("--with-wal-archive")
+            argv += ["--with-wal-archive", "--no-credentials"]
         else:
             argv += ["--move", "--undo-history", "take", "--destination", self.new_data]
-        if ans.get("credentials") == "none":
-            argv.append("--no-credentials")
+            if ans.get("credentials") == "none":
+                argv.append("--no-credentials")
         if ans.get("selection_file"):
             argv += ["--confirmed-selection", f"{CONTAINER_RUN}/{os.path.basename(str(ans['selection_file']))}"]
         elif ans.get("selection_digest"):
@@ -523,7 +568,14 @@ class Cutover:
         return ["afclaude.py", "setup", "--answers", f"{CONTAINER_RUN}/{SETUP_ANSWERS}", "--stop-before", "services", "--json"]
 
     def validate_argv(self, part: str) -> List[str]:
-        return ["afclaude.py", "validate", "--part", part, "--json"]
+        """X6; the restore record setup returned goes in (kept as a file in the run folder), and a rehearsal's part b makes the one real
+        Haiku `--resume` turn of each copied task-manager transcript (the real run never does: it would add to the transcript it resumes)."""
+        argv = ["afclaude.py", "validate", "--part", part, "--json"]
+        if self.state.get("restore_record") is not None:
+            argv += ["--restore-record", f"{CONTAINER_RUN}/{RESTORE_RECORD}"]
+        if self.mode == "rehearse" and part == "b":
+            argv.append("--resume-turn")
+        return argv
 
     def start_insert_argv(self, sid: str) -> List[str]:
         return ["tasks.py", "start-insert", "add", "--session", sid, "--source", "cutover-5e", "--text", self.continue_line()]
@@ -609,7 +661,10 @@ class Cutover:
         self.check_host_json()
         self.check_code()
         self.check_projects()
-        good, why = self.captured(lambda: deploy.check_quickview_env(os.path.join(self.old, "quickview", ".env"), self.old_data()))
+        qenv = os.path.join(self.old, "quickview", ".env")
+        good, why = self.captured(lambda: deploy.check_quickview_env(qenv, self.old_data()))
+        if good and not os.path.isfile(qenv):
+            good, why = False, "there is no quickview/.env, but old_down takes the old quickview down with it (`--env-file`), after the fence"
         (self.ok if good else self.fail)("quickview/.env", why or "AFCLAUDE_DATA there equals docker/.env's (the old quickview is taken down with it)")
         if self.mode == "cutover":
             self.check_sessions()
@@ -663,6 +718,10 @@ class Cutover:
         for p in (self.new_data, self.new_root):
             if self.on_system_disk(p):
                 self.fail("disk", f"{p} is on the system disk: the new folders go on the volume AFClaude uses today (D-396)")
+        run_free = self.disk_free(os.path.dirname(self.rundir))
+        if run_free < MOVE_FILE_BYTES:
+            self.fail("disk", f"{run_free / 1024 ** 3:.1f} GB free for the move file in the run folder {self.rundir}, it needs about "
+                      f"{MOVE_FILE_BYTES / 1024 ** 3:.0f} GB with its staging")
         free = self.disk_free(self.new_data)
         if free < PEAK_BYTES:
             self.fail("disk", f"{free / 1024 ** 3:.1f} GB free for the new folders, the peak needs about {PEAK_BYTES / 1024 ** 3:.0f} GB (§3.9)")
@@ -773,8 +832,12 @@ class Cutover:
         if holds:
             self.fail("workers", f"worker hold(s) of {', '.join(holds)} (D-340): workers never span the cut-over; release or end them")
         if live:
+            hint = ""
+            if self.task_manager is not None:
+                hint = (f" (the starting task-manager is taken as session {self.task_manager}; if it is one of these under another id, name its "
+                        "driven_sessions row's id with --task-manager)")
             self.fail("sessions", "AFClaude session(s) still running besides the task-manager that starts the driver: "
-                      + ", ".join(f"{s['kind']} {s['tmux']}" for s in live))
+                      + ", ".join(f"{s['kind']} {s['tmux']} ({s['session_id']})" for s in live) + hint)
         if self.task_manager is None:
             self.fail("task-manager", "the starting task-manager's session id is unknown (--task-manager, or CLAUDE_CODE_SESSION_ID)")
         if not holds and not live and self.task_manager is not None:
@@ -788,30 +851,52 @@ class Cutover:
             doc = json.load(fh)
         return dict(doc) if isinstance(doc, dict) else {}
 
+    def selection_problem(self, path: str, digest: str, credentials: Optional[str]) -> Optional[str]:
+        """Why the summary file at `path` is not the selection the owner confirmed (None = it is): its shape (export.check_summary, the move's own
+        check), its digest field equal to the recorded confirmed digest, and its credentials choice equal to the verdict."""
+        try:
+            with open(path, encoding="utf-8") as fh:
+                summary = export.check_summary(json.load(fh))
+        except (OSError, ValueError, export.ExportError) as e:
+            return f"{path} is not a selection summary: {e}"
+        if summary["digest"] != digest:
+            return f"{path}: its digest {summary['digest']!r} is not the confirmed {digest!r}"
+        if credentials in CREDENTIALS and summary["credentials"] != (credentials == "carry"):
+            return f"{path}: its credentials choice is not the recorded verdict"
+        return None
+
     def check_answers(self) -> None:
-        """X0's credentials verdict and the owner's confirmed selection (E2's note: a summary file must be the one the owner confirmed: it
-        carries a 16-hex digest that must equal the recorded confirmed digest, and its credentials choice must match the verdict)."""
+        """What the owner chose and X0 found, recorded with `plan --save`: the two folders (D-187: chosen, not defaulted; D-396 names the
+        derived ones, which `plan` proposes), X0's credentials verdict (the cut-over; a rehearsal never carries a login), the confirmed
+        selection (a summary file must be the one the owner confirmed), and for a rehearsal's login the throwaway folder."""
         ans = self.answers()
         self.state["answers"] = ans
         before = len(self.problems)
-        if ans.get("credentials") not in CREDENTIALS:
+        d, w = derive_folders(str(self.facts["working_root"]))
+        for key, what, flag, proposed in (("new_data", "data folder", "--new-data", d), ("new_root", "working folder", "--new-root", w)):
+            if not ans.get(key):
+                self.fail(what, f"the new {what} is not recorded (D-187: chosen, not defaulted): `cutover_5e.py plan --save {flag} {proposed}` "
+                          "(D-396 names this one)")
+            elif os.path.normpath(str(ans[key])) != os.path.normpath(getattr(self, key)):
+                self.fail(what, f"the recorded {ans[key]} is not the folder this run was given ({getattr(self, key)})")
+        if self.mode == "cutover" and ans.get("credentials") not in CREDENTIALS:
             self.fail("credentials", f"X0's verdict is not recorded: `cutover_5e.py plan --save --credentials {'|'.join(CREDENTIALS)}`")
         sel, digest = ans.get("selection_file"), ans.get("selection_digest")
         if not digest:
             self.fail("selection", "the owner's confirmed selection digest is not recorded: `plan --save --selection-digest D` (with --selection-file F "
                       "to let the current list grow by sessions of confirmed kinds, §3.2)")
         elif sel:
-            try:
-                with open(str(sel), encoding="utf-8") as fh:
-                    summary = json.load(fh)
-                if not isinstance(summary, dict) or summary.get("digest") != digest:
-                    raise ValueError(f"its digest {summary.get('digest') if isinstance(summary, dict) else None!r} is not the confirmed {digest!r}")
-                if ans.get("credentials") in CREDENTIALS and bool(summary.get("credentials")) != (ans["credentials"] == "carry"):
-                    raise ValueError("its credentials choice is not the recorded verdict")
-            except (OSError, ValueError) as e:
-                self.fail("selection", f"{sel} is not the selection the owner confirmed: {e}")
+            why = self.selection_problem(str(sel), str(digest), ans.get("credentials") if self.mode == "cutover" else None)
+            if why:
+                self.fail("selection", why)
+        if self.mode == "rehearse" and ans.get("x0_login_copy") == "safe":
+            src = str(ans.get("x0_throwaway_dir") or "")
+            if not src or not os.path.isfile(os.path.join(src, export.CREDENTIALS_FILE)):
+                self.fail("throwaway login", "X0 part 2 says a copied login is safe, but its throwaway folder with the signed-in login is not "
+                          f"recorded or has no {export.CREDENTIALS_FILE}: `plan --save --x0-throwaway-dir DIR`")
         if len(self.problems) == before:
-            self.ok("answers", f"credentials: {ans.get('credentials')}; the confirmed selection is recorded" + (" and its file matches" if sel else ""))
+            self.ok("answers", f"folders recorded; credentials: {ans.get('credentials')}; the confirmed selection is recorded"
+                    + (" and its file matches" if sel else ""))
 
     def rehearsals(self) -> dict[str, Any]:
         path = self.run_path(REHEARSAL_FILE)
@@ -997,6 +1082,12 @@ class Cutover:
         if continue_run:
             if not old or not (old.get("phases") or {}).get(FENCE_PHASE, {}).get("status") == "done" or old.get("rolled_back"):
                 raise CutoverError("--continue-run needs a run whose move file was made and that was not rolled back: start a new one without it")
+            paths = old.get("paths") or {}
+            mine = {"new_data": self.new_data, "new_root": self.new_root, "rundir": self.rundir}
+            moved = [f"{k}: the run used {paths.get(k)}, now {v}" for k, v in mine.items() if os.path.normpath(str(paths.get(k))) != os.path.normpath(v)]
+            if moved:
+                raise CutoverError("the folders are not the ones this run was started with (" + "; ".join(moved) + "): the fence's --destination "
+                                   "and the restore must meet in the same folders; undo the `plan --save` change, or roll this run back")
             self.state = old
             self.state.pop("failed", None)
             return
@@ -1153,7 +1244,7 @@ class Cutover:
         return json.dumps({"version": 1, "data_dir": CONTAINER_DATA, "working_root": self.new_root, "claude_config_mode": "separate",
                            "restore": {"bundle": self.bundle_in_container(), "password_file": f"{CONTAINER_RUN}/{PASSWORD_FILE}",
                                        "undo_history": "take"},
-                           "credentials": ans.get("credentials")}, indent=2, sort_keys=True) + "\n"
+                           "credentials": "none" if self.mode == "rehearse" else ans.get("credentials")}, indent=2, sort_keys=True) + "\n"
 
     def do_setup(self) -> None:
         """One step (X3b): B7's restore, X5's path-map claude-restore, X2's apply and the settle; every step it makes is recorded in the new database,
@@ -1174,36 +1265,35 @@ class Cutover:
         if paused is not True or notdone:
             raise CutoverError("setup stopped before the end or left the install running: " + ("; ".join(notdone) or f"paused={paused!r}"))
         self.state["restore_record"] = doc.get("restore_record")
+        if self.apply and self.state["restore_record"] is not None:
+            cutover_5b.replace_file(self.run_path(RESTORE_RECORD), json.dumps(self.state["restore_record"], indent=2, sort_keys=True) + "\n")
         self.delete_password()
 
-    def drop_password(self) -> None:
-        path = self.run_path(PASSWORD_FILE)
-        if self.apply and os.path.lexists(path):
-            os.unlink(path)
-
     def delete_password(self) -> None:
-        """D-397: the password file lives only until the move is done (the setup, with the restore, worked)."""
+        """D-397: the password file lives only until the move is done (the setup, with the restore, worked), or is dropped when nothing was
+        moved; the rehearsal's goes with its bundle."""
         path = self.run_path(PASSWORD_FILE)
         if self.apply and os.path.lexists(path):
             os.unlink(path)
             self.out("  the password file is deleted (D-397)")
 
     def validate(self, part: str) -> None:
-        """`afclaude validate --part X --json` (X6): {"part", "ok", "items": [{"item", "name", "ok", "detail"}]}; stored in the state; a failed
-        item (or a non-zero exit) fails the phase with the items named."""
+        """`afclaude validate --part X --json` (X6): {"part", "ok", "items": [{"item", "name", "ok", "detail"}]}; exit 1 on a failed item. The items
+        are stored in the state first and each failed one is named (a non-zero exit with no JSON is the failure of the run itself)."""
         argv, env = self.oneoff(True, self.validate_argv(part), [self.run_mount("ro")])
-        r = self.step(argv, f"validation part {part.upper()}", timeout=CHECK_LIMIT * 4, env=env)
+        r = self.act(argv, timeout=CHECK_LIMIT * 4, env=env)
         if r is None:
             return
         try:
             doc = json.loads(r.stdout)
             items = list(doc["items"])
         except (ValueError, KeyError, TypeError) as e:
-            raise CutoverError(f"validation part {part.upper()} did not answer the JSON of X6's contract ({type(e).__name__}: {e})")
+            raise CutoverError(f"validation part {part.upper()} did not answer the JSON of X6's contract (rc {r.returncode}; {type(e).__name__}: {e}): "
+                               f"{((r.stderr or r.stdout) or '').strip()[:300]}")
         self.state.setdefault("validation", {})[part] = items
         bad = [f"item {i.get('item')} {i.get('name')}: {i.get('detail')}" for i in items if not i.get("ok")]
-        if bad or doc.get("ok") is False:
-            raise CutoverError(f"validation part {part.upper()} failed: " + "; ".join(bad or ["not ok"]))
+        if bad or doc.get("ok") is False or r.returncode != 0:
+            raise CutoverError(f"validation part {part.upper()} failed (rc {r.returncode}): " + "; ".join(bad or ["not ok"]))
 
     def do_validate_a(self) -> None:
         self.validate("a")
@@ -1252,9 +1342,10 @@ class Cutover:
         password file and both target folders (the restored copy)."""
         if not self.apply:
             return
-        self.drop_password()
-        for f in glob.glob(self.run_path(MOVE_DIR, "afclaude-*")):
-            os.unlink(f)
+        self.delete_password()
+        for f in glob.glob(self.run_path(MOVE_DIR, "afclaude-*")) + [self.run_path(RESTORE_RECORD)]:
+            if os.path.lexists(f):
+                os.unlink(f)
         self.wipe_targets()
 
     def do_services_up(self) -> None:
@@ -1276,12 +1367,41 @@ class Cutover:
         r = self.read(["claude", "auth", "status"], env={"CLAUDE_CONFIG_DIR": self.config_dir()})
         return r.returncode == 0
 
+    def copy_throwaway_login(self) -> None:
+        """E6: X0 part 2's throwaway folder (kept signed in and idle) stands in for guide step 6, without touching the owner's or AFClaude's
+        login: its `.credentials.json` and the account block of its `.claude.json` are copied into the rehearsal's config dir. The rehearsal's
+        bundle carried no login (move_argv), so nothing of the owner's is there. The copy goes with the folder when the rehearsal empties it."""
+        src = str((self.state.get("answers") or {}).get("x0_throwaway_dir") or "")
+        dst = self.config_dir()
+        if not os.path.isdir(dst):
+            raise CutoverError(f"the rehearsal's config dir {dst} does not exist after the setup: no place for the throwaway login")
+        try:
+            with open(os.path.join(src, export.CREDENTIALS_FILE), "rb") as fh:
+                cred = fh.read()
+            account: dict[str, Any] = {}
+            cj = os.path.join(src, export.CLAUDE_JSON)
+            if os.path.isfile(cj):
+                with open(cj, encoding="utf-8") as fh:
+                    account = {k: v for k, v in json.load(fh).items() if k in export.ACCOUNT_KEYS}
+            target = os.path.join(dst, export.CLAUDE_JSON)
+            have: dict[str, Any] = {}
+            if os.path.isfile(target):
+                with open(target, encoding="utf-8") as fh:
+                    have = dict(json.load(fh))
+        except (OSError, ValueError) as e:
+            raise CutoverError(f"the throwaway login in {src or '(not recorded)'} could not be read: {e}")
+        cutover_5b.replace_file(os.path.join(dst, export.CREDENTIALS_FILE), cred.decode("utf-8"))
+        os.chmod(os.path.join(dst, export.CREDENTIALS_FILE), 0o600)
+        cutover_5b.replace_file(target, json.dumps({**have, **account}, indent=2, sort_keys=True) + "\n")
+        self.out(f"  the throwaway login of {src} is copied into {dst} (the folder is emptied with the rest; sign the throwaway folder out after E6)")
+
     def do_login(self) -> None:
         if self.mode == "rehearse":
             if (self.state.get("answers") or {}).get("x0_login_copy") != "safe":
                 self.state["last_detail"] = "skipped: X0 part 2 has not recorded that a copied login is safe (`plan --save --x0-login-copy safe`)"
                 self.out(f"  login: {self.state['last_detail']}")
                 return
+            self.copy_throwaway_login()
             if not self.login_ok():
                 raise CutoverError("the throwaway login copied into the rehearsal's config dir is not signed in")
             self.state["last_detail"] = "the copied throwaway login is signed in"
@@ -1346,15 +1466,17 @@ class Cutover:
             self.record_rehearsal(False)
             try:
                 self.rehearsal_cleanup()
-            except (CutoverError, OSError) as e:
-                where += f" (the clean-up failed: {e}: empty {self.new_data} and {self.new_root} by hand)"
+            except Exception as e:  # noqa: BLE001 - named in the alert below, never allowed to hide it (D-235)
+                where += (f" (the clean-up failed: {type(e).__name__}: {e}: delete the bundle and password file in {self.run_path(MOVE_DIR)} "
+                          f"and empty {self.new_data} and {self.new_root} by hand)")
         elif phase == "pause":
             where = "The old install may NOT be paused; nothing was moved."
             nxt = f"check `python3 {os.path.join(self.old, 'tasks.py')} automation`, pause or resume as you see fit, then start again."
         elif fenced and phase == FENCE_PHASE:
             where = "The move itself stopped, and the old copy may be closed (fenced); the new copy was not started."
-            nxt = (f"look at {self.run_path(MOVE_DIR)}: a move file there can still be used (ask the task-manager); otherwise, at a terminal, "
-                   f"`{self.cmd_line('rollback')}` opens the old copy again.")
+            nxt = (f"`{self.cmd_line('status')}` shows whether the old copy is closed. If it is, at a terminal `{self.cmd_line('rollback')}` opens "
+                   "it again (a half-made move file is not continued by the driver: after the rollback start a new run); if it is not, resume the "
+                   f"old copy (`python3 {os.path.join(self.old, 'tasks.py')} automation resume`) and start again.")
             self.state["fenced"] = True
         elif fenced:
             where = "The old copy is closed (fenced) and the new copy is not finished (paused)."
@@ -1365,14 +1487,37 @@ class Cutover:
             where = "Nothing was moved: the old copy is paused by the driver (not closed)."
             nxt = (f"after looking at the cause, resume the old copy (`python3 {os.path.join(self.old, 'tasks.py')} automation resume`) or fix it "
                    "and start again.")
-            self.drop_password()          # D-397: nothing was moved, so no move file needs it; the next attempt picks a new one
+            self.delete_password()          # D-397: nothing was moved, so no move file needs it; the next attempt picks a new one
         self.state["failed"] = {"phase": phase, "reason": reason, "state": where, "next_step": nxt}
         self.phase_set(phase, "failed", reason)
         self.out(f"FAILED in {phase}: {reason}")
         self.out(f"  {where} Next: {nxt}")
         if self.apply:
-            self.alert(f"5e cut-over failed in {phase}", f"{reason}. {where} Next: {nxt}")
+            text = f"{reason}. {where} Next: {nxt}"
+            try:
+                self.alert(f"5e cut-over failed in {phase}", text)
+            except Exception as e:  # noqa: BLE001 - after the fence the old database refuses writes: said, and put where the next install reads it
+                self.notes.append(f"the alert could not be written ({type(e).__name__}: {e})")
+                self.out(f"!! the alert could not be written ({type(e).__name__}: {e}); it is in the state file, the log and the push")
+            if self.state.get("fenced") and self.mode == "cutover":
+                self.alert_new_install(f"5e cut-over failed in {phase}", text)
         self.push(f"AFClaude's move to the new folders stopped at '{PHASE_TEXT[phase]}': {reason[:200]}. {where} What to do: {nxt}")
+
+    def alert_new_install(self, subject: str, text: str) -> None:
+        """After the fence the old install's alerts are closed: when the new database exists (the restore worked), the same alert goes into ITS
+        alerts doc (a one-off `tasks.py doc append alerts` on the new side), so the owner sees it where AFClaude runs next. Not possible
+        before the restore: the push and the state file carry it then."""
+        try:
+            if self.new_db_facts() is None:
+                return
+            argv, env = self.oneoff(True, ["tasks.py", "doc", "append", "--project", self.aff_name(), "alerts", f"- **{subject}**\n  {text[:1400]}"])
+            self.step(argv, "writing the alert into the new install", timeout=STEP_LIMIT, env=env)
+        except Exception as e:  # noqa: BLE001 - the push and the state file still carry it; said, not swallowed
+            self.out(f"!! the alert could not be written into the new install: {type(e).__name__}: {e}")
+
+    def aff_name(self) -> str:
+        p = self.aff_project()
+        return str(p["name"]) if p else "AFClaude"
 
     def safe_old_fenced(self) -> bool:
         try:
@@ -1429,21 +1574,54 @@ class Cutover:
         return 0
 
     def resumed_reason(self) -> str:
-        """Why the new install counts as used ('' = never): the state says so, automation is not paused, or the audit log holds writes after the
-        restore that are not setup's (an owner answer, an inbox message, a task change: work the old copy lacks and a rollback would lose)."""
+        """Why the new install counts as used ('' = never): the state says so (a latch, set the first time this found a reason), automation is
+        not paused or was resumed, the install was restored again since setup (its install_epoch moved: a later restore resets
+        meta.restored_at, so the audit window below would be empty), or the audit log holds writes after the restore that are neither setup's
+        (`install.*`, X3b's contract), the driver's own (`start_insert.*`), a pause, nor a runner's own upkeep: an owner answer, an inbox message, a
+        task change are work the old copy lacks and a rollback would lose. A database that cannot be read raises (D-235)."""
         if self.state.get("resumed"):
-            return "the state file says it was resumed"
+            return f"it was found used earlier: {self.state['resumed']}"
         facts = self.new_db_facts()
         if facts is None:
             return ""
+        why = ""
+        rec = self.state.get("restore_record")
+        want = rec.get("install_epoch") if isinstance(rec, dict) else None
         if facts.get("paused") is False:
-            return "automation was resumed"
-        if facts.get("writes"):
-            return "it has writes since the restore: " + ", ".join(sorted(set(facts["writes"]))[:8])
-        return ""
+            why = "automation was resumed"
+        elif facts.get("resumed"):
+            why = "automation was resumed once (and paused again)"
+        elif want is not None and facts.get("install_epoch") != want:
+            why = f"it was restored again since the setup (install epoch {facts.get('install_epoch')}, the setup recorded {want})"
+        elif facts.get("writes"):
+            why = "it has writes since the restore: " + ", ".join(sorted(set(facts["writes"]))[:8])
+        return why
+
+    def latch_resumed(self, why: str) -> None:
+        """Remember in the state file that the new install was found used, so a later restore on it (which resets the audit window) cannot make
+        it look unused again."""
+        if why and self.state and not self.state.get("resumed") and os.path.isfile(self.run_path(STATE_FILE)):
+            self.state["resumed"] = why
+            cutover_5b.replace_file(self.run_path(STATE_FILE), json.dumps(self.state, indent=2, sort_keys=True, default=str) + "\n")
 
     def new_resumed(self) -> bool:
         return bool(self.resumed_reason())
+
+    def new_side_running(self) -> List[str]:
+        """The containers of the NEW side that run now: the driver's own named one-offs (`afclaude-cutover-5e-new-*`) and the services whose data
+        mount is the new data folder (the new and the old services carry the same names). Read-only; a docker that cannot answer raises."""
+        found: List[str] = []
+        r = self.read(["docker", "ps", "--filter", f"name=^{TMUX_SESSION}-new-", "--format", "{{.Names}}"], timeout=60)
+        if r.returncode != 0:
+            raise CutoverError(f"`docker ps` failed (rc {r.returncode}): the containers of the new side cannot be listed")
+        found += (r.stdout or "").split()
+        for c in self.new_services():
+            r = self.read(["docker", "inspect", "--format", "{{.State.Running}} {{range .Mounts}}{{.Source}} {{end}}", c], timeout=60)
+            if r.returncode == 0:
+                running, _, mounts = (r.stdout or "").strip().partition(" ")
+                if running == "true" and os.path.normpath(self.new_data) in [os.path.normpath(m) for m in mounts.split()]:
+                    found.append(c)
+        return found
 
     def rollback(self) -> int:
         """§3.6: after the fence, while the new install was never resumed; the owner, at a terminal (D-383)."""
@@ -1459,9 +1637,12 @@ class Cutover:
             if not st or not self.old_fenced():
                 raise CutoverError("nothing to roll back: the old install is not fenced")
             if RunLock(self.run_path(LOCK_FILE)).held_elsewhere():
-                raise CutoverError("a cut-over run is going: wait for it to stop (`status`)")
+                raise CutoverError("a cut-over run is going (for instance in its 24 hour wait for the sign-in): let it stop, or end it with "
+                                   f"`tmux -S {self.run_path(TMUX_SOCKET)} kill-session -t {TMUX_SESSION}`, then run the rollback again (`status` "
+                                   "shows where it is)")
             why = self.resumed_reason()
             if why:
+                self.latch_resumed(why)
                 raise CutoverError(f"the new install was resumed or used ({why}): it has work the old copy lacks, so there is no rollback; fix "
                                    f"forward (`{self.cmd_line('cutover --apply --continue-run')}`) or move again")
         except (CutoverError, OSError, sqlite3.Error) as e:
@@ -1512,20 +1693,31 @@ class Cutover:
 
     def clean(self) -> int:
         """Empty the two target folders (D-396: AFClaude may empty them) before another attempt: only those two (assert_targets: not the old data
-        folder, checkout or working root, nothing the run was not given), never while a run goes, never after the new install was resumed or
-        used, and never during a fenced, unfinished cut-over (the state file would still mark its phases done): roll it back first."""
+        folder, checkout or working root, nothing the run was not given), never while a run goes or a container of the new side runs, never
+        once this run's state reached the fence and was not rolled back (a finished cut-over included: the new folders are then the install that
+        will run, the old one is closed for good), never while the old database is fenced, and never after the new install was resumed or
+        used. A rolled-back run, or no cut-over at all, may be cleaned."""
         try:
             self.derive()
             self.state = self.load_state() or {}
             if RunLock(self.run_path(LOCK_FILE)).held_elsewhere():
                 raise CutoverError("a cut-over run is going")
             st = self.state
-            if st and st.get("mode") == "cutover" and not st.get("finished") and not st.get("rolled_back") and self.old_fenced():
-                raise CutoverError("the old install is fenced by an unfinished cut-over: its new folders hold what the next phases build on. "
-                                   f"Continue it (`{self.cmd_line('cutover --apply --continue-run')}`) or roll it back first "
-                                   f"(`{self.cmd_line('rollback')}`)")
+            reached = (st.get("phases") or {}).get(FENCE_PHASE, {}).get("status") == "done" or bool(st.get("fenced"))
+            if st and st.get("mode") == "cutover" and reached and not st.get("rolled_back"):
+                raise CutoverError("this cut-over reached the fence" + (" and finished" if st.get("finished") else " and did not finish") + ": the old "
+                                   "install is closed and the new folders are the install that runs (or is being built). Only after a rollback "
+                                   f"(`{self.cmd_line('rollback')}`) are they emptied")
+            if self.old_fenced():
+                raise CutoverError("the old database is fenced (a move was made): its new folders are not the driver's to empty; roll the move "
+                                   f"back first (`{self.cmd_line('rollback')}`)")
+            running = self.new_side_running()
+            if running:
+                raise CutoverError("a container of the new side runs (" + ", ".join(running) + "): nothing is emptied under it")
             why = self.resumed_reason()
             if why:
+                if self.apply:
+                    self.latch_resumed(why)
                 raise CutoverError(f"the new install was resumed or used ({why}): its folders hold live work and are not emptied by the driver")
             self.assert_targets()
         except (CutoverError, OSError, sqlite3.Error) as e:
@@ -1547,38 +1739,61 @@ PHASE_TEXT = {
 }
 
 
+AUDIT_PAUSES = ("automation.set", "automation.set_project")     # after = {"value": bool, ...} (install-wide), {"paused": bool, ...} (one project)
+
+
 def db_facts(db: str) -> dict[str, Any]:
     """From a database, read-only (a separate connection, never the app's own): the working root, the projects with a path, each project's
-    task-manager session (manager_session), whether automation is paused (None when unset), and the audit actions written since the restore
-    that are not setup's or a pause (`writes`: work a rollback would lose)."""
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
+    task-manager session (manager_session), whether automation is paused (None when unset) and was ever resumed since the restore, the install
+    epoch, and the audit actions written since the restore (`writes`: work a rollback would lose). Not counted: setup's own (`install.*`, X3b's
+    contract: setup's writes after the restore are those only), the driver's (`start_insert.*`), a PAUSE (the real audit shape: `automation.set`
+    after `{"value": true}`, `automation.set_project` after `{"paused": true}`: the runner pauses a failing install itself, D-235) and the runners'
+    own upkeep (an `audit_log.actor` of `runner:*` writes backups, prunes, imports while the install sits paused; whatever a runner does
+    for a session needs a resume or an owner message first, and both are counted). A database that cannot be read is an error (D-235)."""
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
+    except sqlite3.Error as e:
+        raise CutoverError(f"{db} cannot be opened: {e}") from e
     try:
         def setting(key: str) -> Any:
             row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
             return None if row is None else json.loads(row[0])
-        projects = [{"name": n, "path": p} for n, p in conn.execute("SELECT name, path FROM projects WHERE path IS NOT NULL AND path != '' "
-                                                                      "ORDER BY rank")]
-        tms = [r[0] for r in conn.execute("SELECT manager_session FROM projects WHERE manager_session IS NOT NULL AND manager_session != ''")]
-        paused = setting("automation_paused")
-        writes: List[str] = []
         try:
+            projects = [{"name": n, "path": p} for n, p in conn.execute("SELECT name, path FROM projects WHERE path IS NOT NULL AND path != '' "
+                                                                          "ORDER BY rank")]
+            tms = [r[0] for r in conn.execute("SELECT manager_session FROM projects WHERE manager_session IS NOT NULL AND manager_session != ''")]
+            paused = setting("automation_paused")
+            writes: List[str] = []
+            resumed = False
             row = conn.execute("SELECT value FROM meta WHERE key = 'restored_at'").fetchone()
-            if row is not None and row[0]:
-                for action, after in conn.execute("SELECT action, after FROM audit_log WHERE ts > ?", (row[0],)):
-                    if action.startswith(("install.", "start_insert.")):
+            since = row[0] if row is not None and row[0] else ""      # no restore stamp: everything counts (the safe side)
+            epoch_row = conn.execute("SELECT value FROM meta WHERE key = 'install_epoch'").fetchone()
+            for action, actor, after in conn.execute("SELECT action, actor, after FROM audit_log WHERE ts > ? ORDER BY id", (since,)):
+                if action.startswith(("install.", "start_insert.")):
+                    continue
+                if action in AUDIT_PAUSES:
+                    try:
+                        a = json.loads(after) if after else {}
+                    except ValueError:
+                        a = None
+                    if isinstance(a, dict):
+                        # `after` holds the CHANGED fields only: a pause that was already set (a new reason) has no flag at all
+                        flag = a.get("value") if action == "automation.set" else a.get("paused")
+                        resumed = resumed or flag is False
                         continue
-                    if action in ("automation.set", "automation.set_project"):
-                        try:
-                            a = json.loads(after) if after else {}
-                        except ValueError:
-                            a = {}
-                        if (a.get("automation_paused", a.get("paused")) is True) or a.get("paused") is True:
-                            continue
-                    writes.append(action)
-        except sqlite3.OperationalError:
-            pass            # an old or foreign database without the tables: no restore stamp, no audit rows to count
+                if str(actor).startswith("runner:"):
+                    continue
+                writes.append(action)
+        except sqlite3.Error as e:
+            raise CutoverError(f"{db} could not be read for the 'used' check ({type(e).__name__}: {e}): it is not taken for unused") from e
+        epoch: Any = None
+        if epoch_row is not None and epoch_row[0] not in (None, ""):
+            try:
+                epoch = int(json.loads(epoch_row[0]))
+            except (ValueError, TypeError):
+                epoch = str(epoch_row[0])
         return {"working_root": setting("working_root"), "projects": projects, "task_managers": tms,
-                "paused": None if paused is None else bool(paused), "writes": writes}
+                "paused": None if paused is None else bool(paused), "resumed": resumed, "install_epoch": epoch, "writes": writes}
     finally:
         conn.close()
 
@@ -1615,6 +1830,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             p.add_argument("--credentials", choices=CREDENTIALS, default=None, help="X0's verdict: carry the Claude login in the move file, or none")
             p.add_argument("--selection-digest", default=None, help="the digest of the selection the owner confirmed")
             p.add_argument("--selection-file", default=None, help="the confirmed selection summary (a JSON file whose digest must equal --selection-digest)")
+            p.add_argument("--x0-throwaway-dir", default=None, help="X0 part 2's throwaway Claude folder (kept signed in and idle): its login is "
+                           "copied into a REHEARSAL's config dir (never the owner's or AFClaude's login)")
             p.add_argument("--x0-login-copy", choices=("safe", "unsafe"), default=None, help="X0 part 2's verdict: a copied login does (safe) or does not "
                            "log out the other folder; only `safe` lets a rehearsal use a throwaway login, else it says it skipped that")
     a = ap.parse_args(argv)
@@ -1635,8 +1852,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 1
         if a.save:
             save_answers(c.rundir, credentials=a.credentials, selection_digest=a.selection_digest, selection_file=a.selection_file,
-                         x0_login_copy=a.x0_login_copy, new_data=a.new_data, new_root=a.new_root)
+                         x0_login_copy=a.x0_login_copy, x0_throwaway_dir=a.x0_throwaway_dir, new_data=a.new_data, new_root=a.new_root)
+        d, w = derive_folders(str(c.facts["working_root"]))
         c.out(f"new data folder {c.new_data}\nnew working folder {c.new_root}\nclaude config dir {c.config_dir()}\nrun folder {c.rundir}")
+        c.out(f"D-396 names {d} and {w}; the preflight needs the two folders you chose recorded: plan --save --new-data DIR --new-root DIR (D-187)")
         c.out(f"the owner's install line (once, before the dress rehearsal):\n  {c.install_line()}")
         c.out("answers recorded: " + json.dumps(c.answers(), sort_keys=True))
         c.out(f"disk: peak about {PEAK_BYTES / 1024 ** 3:.0f} GB on the volume of the new folders; the old folders stay untouched")
