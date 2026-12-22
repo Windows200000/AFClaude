@@ -11,8 +11,18 @@ One command makes the old install read-only for good and writes a move bundle in
 can land between the bundle and the fence and two installs never drive the same Claude account and repos. The bundle
 is the one `backup.create(kind="move")` writes (format 2: snapshot, master key, with "take" the WAL archive and the
 kept lineages inside the retention); restoring it on the new server is `backup.py restore` (backup.restore, brief 1).
-Until 5d's export (X4) the bundle holds AFClaude's own data only (DB, undo history, master key): the Claude
-credentials, transcripts and settings are not in it, and the result says so.
+Every move file is inside the password envelope (D-381: it holds the whole database and the master key): the password is
+typed twice at a terminal or read from `--password-file`, and a move without one is refused before anything changes. Without
+`--with-claude` the bundle holds AFClaude's own data only (DB, undo history, master key): the Claude
+credentials, transcripts and settings are not in it, and the result says so. With `--with-claude [--no-credentials]`
+(phase 5e E2, docs/phase5e_plan.md §3.2; D-381, D-397, D-392) the move file also carries the Claude part (export.py's
+selection): shared mode needs the owner's confirmation of the list BEFORE the fence (`--accept-selection DIGEST`, `--confirmed-selection
+FILE` with the superset rule of export.compare_selection, or the terminal prompt; refused otherwise, nothing changed), the
+part is read through the host kit right after the archive catch-up (step 6a: the drained, fenced install can no longer
+write, so the transcripts, hand-offs and the DB snapshot belong to one moment; a failure follows the rule of steps 4-7),
+and the file is written inside the password envelope (bundle_crypt.py, `<name>.tar.gz.enc`; the password never in argv or env). The audit row of
+install.moved records the confirmed and the carried selection digest. `--destination DIR` (a move to a new data folder on
+this host) puts the folder in the fence's words.
 
 The undo history (D-375: the user decides whether the last `db_wal_retention_days` of the WAL archive come along;
 D-379): at a terminal without `--undo-history` one question names the archive's size, window and the extra free
@@ -36,6 +46,7 @@ The sequence (everything that can fail without harm runs before the fence):
   5. the writers are gone (rollback.hold_locks) and one BEGIN IMMEDIATE (released at once) shows an in-flight write ended;
   6. "take": the archive is caught up (wal_archive.catch_up: Litestream once more until it has every WAL frame, then
      SIGTERM), phase `archived`;
+  6a. `--with-claude`: the Claude part is read (export.build_part) with the selection confirmed in step 0;
   7. the bundle (backup.create kind "move": snapshot, key, archive + its newest moment checked against the snapshot,
      `.partial`, own verify, rename), phase `bundled`;
   8. record (action install.moved on the old DB only, after the bundle; audited), phase `moved`; this process stops
@@ -60,10 +71,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sqlite3
+import stat
 import sys
+import tempfile
 import time
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Callable, Optional
 
@@ -72,7 +87,9 @@ sys.path.insert(0, HERE)
 
 import actions  # noqa: E402
 import backup  # noqa: E402
+import bundle_crypt  # noqa: E402
 import driven  # noqa: E402
+import export  # noqa: E402
 import failstop  # noqa: E402
 import identity  # noqa: E402
 import rollback  # noqa: E402
@@ -85,11 +102,80 @@ FAIL_SUBJECT = "moving AFClaude to another server failed"
 PAUSE_REASON = "moving to another server (D-161)"
 FENCE_REASON = "moving to another server"
 NO_5D_NOTE = ("this bundle holds AFClaude's own data only (database, undo history, master key): the Claude "
-              "credentials, transcripts, settings and hooks are not in it until phase 5d's export")
+              "credentials, transcripts, settings and hooks are not in it unless the move is made with --with-claude; the "
+              "file is password-protected either way (D-381)")
+
+
+CLAUDE_NOTE = ("the move file carries the Claude part (login unless --no-credentials, transcripts, settings, hooks) inside "
+               "the password envelope: restore it once, on one server only, with the same password")
 
 
 class MoveError(backup.BackupError):
     """A move or unfence that was refused or failed."""
+
+
+@dataclass
+class ClaudeOpts:
+    """`create --move --with-claude` (5e E2): the Claude part goes into the move file after the fence, read through the host
+    kit (`kit`, default the bridge). Shared mode needs the owner's confirmation of the selection before the fence, one of:
+    `accept` (the digest of the list), `confirmed` (the summary of a list confirmed earlier; the current one passes when
+    export.compare_selection finds only new sessions of confirmed kinds in confirmed project dirs) or `confirm` (the prompt)."""
+    credentials: bool = True
+    kit: Optional[export.Kit] = None
+    accept: Optional[str] = None
+    confirmed: Optional[dict[str, Any]] = None
+    confirm: Optional[Callable[[str], bool]] = None
+
+
+def _look_at_claude(opts: ClaudeOpts, db: str, dry_run: bool) -> dict[str, Any]:
+    """Before the fence (reads only): what the kit shows of the Claude data and whether the selection may be carried.
+    -> {mode, digest, listing, summary, how (None: not confirmed), problems, claude_bytes, confirmed}. A confirmed list the
+    current one does not fit, an accepted digest that differs, or no confirmation (not a dry run) is a MoveError: the move
+    stops before the fence and asks (docs/phase5e_plan.md §3.2)."""
+    kit = opts.kit or export.BridgeKit()
+    conn = rollback._open(db, True)
+    try:
+        with tempfile.TemporaryDirectory(prefix="afclaude-claude-look-") as work:
+            try:
+                ch = export.choose(kit, conn, work, opts.credentials)
+            except export.ExportError as e:
+                raise MoveError(f"the Claude data can't be read: {e}") from e
+    finally:
+        conn.close()
+    sel = ch.sel
+    summary = export.selection_summary(sel)
+    wanted = {i.path for i in sel.items if i.scope.kind == "config"}
+    out: dict[str, Any] = {"mode": sel.mode, "digest": sel.digest(), "listing": sel.listing_text(), "summary": summary,
+                           "how": None, "rule": None, "problems": [], "confirmed": None,
+                           "claude_bytes": sum(e.size for e in ch.config.files() if e.path in wanted)}
+    if sel.mode != "shared":
+        out["how"], out["rule"] = "separate: the whole config dir, nothing to pick", "separate"
+        return out
+    if opts.accept is not None:
+        if opts.accept != sel.digest():
+            raise MoveError(f"the selection changed since it was confirmed (digest {sel.digest()}, accepted {opts.accept}): "
+                            "look at it again and confirm the new one")
+        out["how"], out["rule"], out["confirmed"] = "the confirmed digest", "digest", opts.accept
+    elif opts.confirmed is not None:
+        try:
+            export.check_summary(opts.confirmed)          # the shape and the digest, before the fence: they reach the audit row
+            problems = export.compare_selection(opts.confirmed, summary)
+        except export.ExportError as e:
+            raise MoveError(str(e)) from e
+        out["problems"], out["confirmed"] = problems, opts.confirmed["digest"]
+        if problems:
+            raise MoveError("the Claude selection differs from the confirmed one by more than new sessions of the confirmed kinds "
+                            f"in the confirmed project dirs: {'; '.join(problems[:4])}"
+                            + (f" (+{len(problems) - 4} more)" if len(problems) > 4 else "")
+                            + f". Nothing was changed. Current digest {sel.digest()}: confirm the new list first")
+        out["how"], out["rule"] = "a superset of the confirmed list (new sessions of confirmed kinds in confirmed project dirs)", "superset"
+    elif opts.confirm is not None and not dry_run and opts.confirm(out["listing"]):
+        out["how"], out["rule"], out["confirmed"] = "confirmed at the prompt", "prompt", sel.digest()
+    elif not dry_run:
+        raise MoveError("claude_config_mode is shared: the owner confirms the selection first. Nothing was changed. Pass "
+                        f"--accept-selection {sel.digest()} (the list as it is now), --confirmed-selection FILE (the summary of a "
+                        "list confirmed earlier) or run at a terminal to see the list and confirm it:\n" + out["listing"])
+    return out
 
 
 def _free_dir(path: str) -> str:
@@ -195,10 +281,12 @@ def _windows(db: str, cfg: Optional[schedule.Config]) -> schedule.Config:
 
 
 def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, dry_run: bool,
-               cfg: schedule.Config, actor: Optional[str] = None) -> dict[str, Any]:
+               cfg: schedule.Config, actor: Optional[str] = None, claude: Optional[ClaudeOpts] = None,
+               password: Optional[bytes] = None) -> dict[str, Any]:
     """Step 0: every refusal that changes nothing. -> the facts (also what the dry run prints). `cfg`: the install's
     session windows, resolved once by the entry point (plan, move). `actor`: whose permission for install.moved is
-    checked first (D-383); None (the dry run) checks none."""
+    checked first (D-383); None (the dry run) checks none. `claude` (5e E2): the Claude part is looked at here (reads only)
+    and, unless a dry run, must have a password (D-381) and a confirmed selection."""
     directory = rollback.data_dir(db)
     if rollback.inside_service():
         raise MoveError("this is a service container (runner, web or mcp): the service exits on the move fence, the "
@@ -249,8 +337,21 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
         conn.close()
     if check is not None:
         backup._master_key_text(directory, check)     # unreadable key / no `cryptography`: before the fence
+    looked: Optional[dict[str, Any]] = None
+    if password is None and not dry_run:
+        raise MoveError("a move file is protected with a password (D-381): none was given. Type it at a terminal (twice), or "
+                        "pass --password-file FILE")
+    if password is not None:
+        try:
+            bundle_crypt.check_password_text(password)         # before the fence, not at the bundle step
+        except bundle_crypt.CryptError as e:
+            raise MoveError(str(e)) from e
+    if claude is not None:
+        looked = _look_at_claude(claude, db, dry_run)
     size = os.path.getsize(db) + (os.path.getsize(db + "-wal") if os.path.exists(db + "-wal") else 0)
     extra = 2 * archive["bytes"] if take else 0
+    if looked is not None:
+        extra += int(export.SPACE_FACTOR * looked["claude_bytes"])
     free_in = _free_dir(out_dir)
     backup._check_space(free_in, db)
     need = backup.FREE_FACTOR * size + extra
@@ -259,17 +360,19 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
         raise backup.DiskSpaceError(f"not enough free space in {free_in} for the move: {free} bytes free, {need} needed "
                                     f"({backup.FREE_FACTOR} x the database + {'twice the archive' if take else 'no archive'})")
     return {"db": db, "install_id": live["install_id"], "install_epoch": live["install_epoch"], "archive": archive,
-            "undo_history": undo_history, "expected_bytes": size + (archive["bytes"] if take else 0),
-            "free_bytes": free, "needed_bytes": need, "window_start_near": near}
+            "undo_history": undo_history, "expected_bytes": size + (archive["bytes"] if take else 0)
+            + (looked["claude_bytes"] if looked is not None else 0),
+            "free_bytes": free, "needed_bytes": need, "window_start_near": near, "claude": looked}
 
 
 def plan(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = None, force: bool = False,
-         cfg: Optional[schedule.Config] = None, alive: Callable[[str], bool] = driven.tmux_alive) -> dict[str, Any]:
+         cfg: Optional[schedule.Config] = None, alive: Callable[[str], bool] = driven.tmux_alive,
+         claude: Optional[ClaudeOpts] = None) -> dict[str, Any]:
     """The dry run: the facts and the plan of `move`, nothing changed: the database is opened read-only throughout
     (rollback._open), so even its journal mode stays (a bridge that can't answer is told, not refused)."""
-    db = os.path.abspath(db or store.DB_PATH)
+    db = os.path.abspath(db or store.current_db())
     cfg = _windows(db, cfg)
-    facts = _preflight(os.path.abspath(out_dir), db, undo_history, force, True, cfg)
+    facts = _preflight(os.path.abspath(out_dir), db, undo_history, force, True, cfg, claude=claude)
     directory = rollback.data_dir(db)
     conn = rollback._open(db, True)
     try:
@@ -288,9 +391,49 @@ def plan(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
                 window_start_near=wal_archive._iso(near) if near is not None else None,
                 steps=["pause automation and drain the runner", "refuse live AFClaude sessions unless confirmed saved",
                        "take the move fence (writes refused, reads go on)", "wait for the writers to be gone",
-                       "catch the WAL archive up (take only)", "write and verify the move bundle",
+                       "catch the WAL archive up (take only)",
+                       *(["read the Claude part through the host kit (the AFClaude selection)"] if claude is not None else []),
+                       "write and verify the move bundle" + (" (inside the password envelope)" if claude is not None else ""),
                        "record install.moved, keep the fence for good"],
-                note=NO_5D_NOTE)
+                note=NO_5D_NOTE if claude is None else CLAUDE_NOTE)
+
+
+STAGING_NAME = re.compile(r"^\.backup-(claude-)?[a-z0-9_]{8}$")      # what tempfile.mkdtemp makes of WORK_PREFIX (+ "claude-")
+
+
+def _marked_staging(p: str, install_id: str) -> bool:
+    """True for a directory that is a staging directory of a MOVE of this install: the exact name pattern, a real directory of
+    ours with mode 0700, and the marker file (a regular file) naming this install and the purpose "move"."""
+    try:
+        st = os.lstat(p)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+            return False
+        marker = os.path.join(p, backup.STAGING_MARKER)
+        if not stat.S_ISREG(os.lstat(marker).st_mode):
+            return False
+        with open(marker, encoding="utf-8") as fh:
+            m = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(m, dict) and m.get("install_id") == install_id and m.get("purpose") == "move"
+
+
+def _sweep_leftovers(out_dir: str, db: str, install_id: str) -> list[str]:
+    """Under the fence and the locks (one move at a time): remove the plain staging directories (the Claude part, the database
+    copy) a killed move of this install left in `out_dir` (D-235: the login must not stay on disk). Only directories that carry
+    the move's marker and the exact name pattern: never a user's `.backup-photos`, an export's or a daily backup's staging, a
+    file or a finished bundle; never the daily backup directory of `db`'s data folder (its own sweep, its own lock).
+    -> the names removed (the result lists them)."""
+    if not os.path.isdir(out_dir) or os.path.realpath(out_dir) == os.path.realpath(
+            os.path.join(rollback.data_dir(db), backup.BACKUP_SUBDIR)):
+        return []
+    gone = []
+    for n in sorted(os.listdir(out_dir)):
+        p = os.path.join(out_dir, n)
+        if STAGING_NAME.match(n) and _marked_staging(p, install_id):
+            shutil.rmtree(p)
+            gone.append(n)
+    return gone
 
 
 def _bundle_since(out_dir: str, install_id: str, since: float) -> Optional[str]:
@@ -303,7 +446,7 @@ def _bundle_since(out_dir: str, install_id: str, since: float) -> Optional[str]:
         return None
     for n in names:
         path = os.path.join(out_dir, n)
-        if n.startswith(prefix) and n.endswith(backup.SUFFIX) and os.path.getmtime(path) >= since:
+        if n.startswith(prefix) and n.endswith((backup.SUFFIX, backup.SUFFIX + backup.ENC_SUFFIX)) and os.path.getmtime(path) >= since:
             return path
     return None
 
@@ -347,15 +490,19 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
          sessions_saved: bool = False, no_session_check: bool = False, actor: Optional[str] = None,
          wait: float = rollback.LOCK_WAIT_S, max_wait_drain: Optional[timedelta] = None,
          catch_up_timeout: float = wal_archive.CATCH_UP_S, cfg: Optional[schedule.Config] = None,
-         alive: Callable[[str], bool] = driven.tmux_alive) -> dict[str, Any]:
-    """Move the install of `db` (default store.DB_PATH): the module doc's sequence. -> {bundle, size, sha256, manifest,
-    undo_history, sessions, fence, next_steps, note}. Refusals (step 0) change nothing and raise MoveError."""
-    db = os.path.abspath(db or store.DB_PATH)
+         alive: Callable[[str], bool] = driven.tmux_alive, claude: Optional[ClaudeOpts] = None,
+         password: Optional[bytes] = None, destination: Optional[str] = None) -> dict[str, Any]:
+    """Move the install of `db` (default store.current_db()): the module doc's sequence. -> {bundle, size, sha256, manifest,
+    undo_history, sessions, fence, next_steps, note}. Refusals (step 0) change nothing and raise MoveError.
+    `claude` (5e E2): the move file also carries the Claude part, read through the host kit after the fence (step 6a), and
+    and every move needs `password` (bytes, D-381): the file is `<bundle>.tar.gz.enc`; none is a refusal (step 0).
+    `destination`: the new data folder when it is on this host, named in the fence's words."""
+    db = os.path.abspath(db or store.current_db())
     out_dir = os.path.abspath(out_dir)
     directory = rollback.data_dir(db)
     actor = actor or identity.cli_actor(db)
     cfg = _windows(db, cfg)
-    facts = _preflight(out_dir, db, undo_history, force, False, cfg, actor)
+    facts = _preflight(out_dir, db, undo_history, force, False, cfg, actor, claude, password)
     take = undo_history == "take"
     token: Optional[str] = None
     bundle: Optional[str] = None
@@ -383,7 +530,7 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
                                 + ". A session left running can still push to a repo or use the Claude login: let each "
                                 "write its hand-off and push, then run the move again with --live-sessions-saved "
                                 "(the names go into the audit row)")
-        token = store.fence_acquire(db, FENCE_REASON, kind="move")
+        token = store.fence_acquire(db, FENCE_REASON, kind="move", destination=destination)
         locks = rollback.hold_locks(directory, wait)
         conn = store.connect(db)              # the holder: let through its own fence
         try:
@@ -391,11 +538,34 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
             conn.rollback()
         finally:
             conn.close()
+        swept = _sweep_leftovers(out_dir, db, facts["install_id"])
         caught: Optional[dict[str, Any]] = None
         if take:
             caught = wal_archive.catch_up(db, directory, catch_up_timeout)
         store.fence_phase(db, token, "archived")
-        made = backup.create(out_dir, db, with_archive=take, kind="move")
+        part: Optional[export.ClaudePart] = None
+        look = facts["claude"]
+        if claude is not None:
+            # 6a: no AFClaude process can write now (drained, fenced), so the transcripts, the hand-offs and the DB snapshot
+            # belong to one moment; the selection is checked once more against what was confirmed (a failure here follows
+            # the rule of steps 4-7: the fence ends, the install stays paused)
+            os.makedirs(out_dir, exist_ok=True)
+            work = tempfile.mkdtemp(prefix=backup.WORK_PREFIX + "claude-", dir=out_dir)
+            backup.mark_staging(work, facts["install_id"], "move")
+            conn = store.connect(db)
+            try:
+                part = export.build_part(claude.kit or export.BridgeKit(), conn, work, claude.credentials, out_dir, True,
+                                         # the confirmed list (or, for a digest or the prompt, the list of step 0) with the
+                                         # superset rule: a new file in a carried session is no reason to fail after the fence
+                                         confirmed=(claude.confirmed if look["rule"] == "superset" else
+                                                    look["summary"] if look["rule"] in ("digest", "prompt") else None),
+                                         echo=lambda t: None)
+                made = backup.create(out_dir, db, with_archive=take, kind="move", claude=part, password=password)
+            finally:
+                conn.close()
+                shutil.rmtree(work, ignore_errors=True)
+        else:
+            made = backup.create(out_dir, db, with_archive=take, kind="move", password=password)
         bundle = made["path"]
         store.fence_phase(db, token, "bundled")
         conn = store.connect(db)
@@ -403,7 +573,10 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
             actions.perform(conn, "install.moved",
                             {"bundle": os.path.basename(made["path"]), "sha256": made["sha256"],
                              "undo_history": undo_history, "sessions_confirmed": sessions if sessions_saved else None,
-                             "session_check": "skipped" if no_session_check else "checked"},
+                             "session_check": "skipped" if no_session_check else "checked",
+                             "selection": None if part is None else {
+                                 "mode": look["mode"], "confirmed": look["confirmed"], "current": part.selection_digest,
+                                 "rule": look["rule"], "credentials": claude.credentials if claude is not None else None}},
                             actor=actor, via="cli")
         finally:
             conn.close()
@@ -411,14 +584,18 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
         store.fence_handoff(db)
         return {"bundle": made["path"], "size": made["size"], "sha256": made["sha256"], "manifest": made["manifest"],
                 "undo_history": undo_history, "sessions_confirmed": sessions if sessions_saved else [],
-                "session_check": "skipped" if no_session_check else "checked", "catch_up": caught,
+                "session_check": "skipped" if no_session_check else "checked", "catch_up": caught, "swept": swept,
                 "fence": store.fence_file(db), "expected_bytes": facts["expected_bytes"],
-                "next_steps": [f"copy {made['path']} to the new server and check it there: `python3 backup.py verify BUNDLE`",
+                "encrypted": made["encrypted"], "selection": None if part is None else {
+                    "mode": look["mode"], "confirmed": look["confirmed"], "current": part.selection_digest, "rule": look["rule"]},
+                "next_steps": [f"copy {made['path']} to the new server and check it there: `python3 backup.py verify BUNDLE`"
+                               + (" --password-file FILE" if made["encrypted"] else ""),
                                "stop the containers here: `docker compose down` (the fence keeps them read-only if they "
                                "start again)",
-                               "restore on the new server, once: `python3 backup.py restore BUNDLE --into <data dir>` "
+                               "restore on the new server, once: `python3 backup.py restore BUNDLE --into <data dir>"
+                               + (" --password-file FILE" if made["encrypted"] else "") + "` "
                                "(an empty data folder, before the first start of the services)"],
-                "note": NO_5D_NOTE + "; restore the bundle once, on one server only"}
+                "note": (NO_5D_NOTE if claude is None else CLAUDE_NOTE) + ("" if claude is not None else "; restore the bundle once, on one server only")}
     except BaseException as e:
         if bundle is None and token is not None:
             bundle = _bundle_since(out_dir, facts["install_id"], started)   # create finished its rename, then it was interrupted
@@ -433,7 +610,7 @@ def unfence(db: Optional[str] = None, confirmed: bool = False, actor: Optional[s
     """End a move fence (an aborted move: the only way back): refused without `confirmed` (`--new-server-not-running`).
     The fence ends, then the audited install.unfenced clears the moved_* meta. Automation stays paused. With no fence
     but meta.moved_at still set (the record failed after the release) only the record is written."""
-    db = os.path.abspath(db or store.DB_PATH)
+    db = os.path.abspath(db or store.current_db())
     if not confirmed:
         raise MoveError("unfence is refused without --new-server-not-running: an install that was restored on the new "
                         "server and ran there must stay fenced (one Claude login used on two servers logs one out, and "
@@ -494,6 +671,23 @@ def main(argv: list[str]) -> int:
     c.add_argument("--wait", type=float, default=rollback.LOCK_WAIT_S, help="seconds the running services get to stop")
     c.add_argument("--max-wait-drain", type=float, default=None, metavar="MIN",
                    help="minutes to wait for running session runs to end (default: the drain's own span)")
+    c.add_argument("--with-claude", action="store_true",
+                   help="also carry the Claude part (login, transcripts, settings, hooks: the export's selection), read after "
+                        "the fence; the move file is then password-protected (D-381)")
+    c.add_argument("--no-credentials", action="store_true",
+                   help="with --with-claude: leave the Claude login out (D-174); by default it is IN the move file")
+    c.add_argument("--password-file", default=None, metavar="FILE",
+                   help="the password of the move file in a file only you can read (mode 600; read once; the same-host move, "
+                        "D-397); without it the password is asked at the terminal, typed twice (D-381). Never on the command line")
+    c.add_argument("--destination", default=None, metavar="DIR",
+                   help="a move to a new data folder on THIS host: named in the words of this install's fence")
+    sx = c.add_mutually_exclusive_group()
+    sx.add_argument("--accept-selection", default=None, metavar="DIGEST",
+                    help="with --with-claude in shared mode: the digest of the selection the owner confirmed (the dry run prints it)")
+    sx.add_argument("--confirmed-selection", default=None, metavar="FILE",
+                    help="with --with-claude in shared mode: a JSON file with the summary of a selection confirmed earlier (the "
+                         "dry run's claude.summary); the current one passes when it only adds sessions of confirmed kinds "
+                         "in confirmed project dirs")
     g = c.add_mutually_exclusive_group()
     g.add_argument("--live-sessions-saved", action="store_true",
                    help="live AFClaude sessions exist and each wrote its hand-off and pushed")
@@ -508,17 +702,39 @@ def main(argv: list[str]) -> int:
             out: Any = unfence(a.db, a.new_server_not_running)
         else:
             choice = a.undo_history
+            opts: Optional[ClaudeOpts] = None
+            password: Optional[bytes] = None
+            if a.with_claude:
+                confirmed = None
+                if a.confirmed_selection is not None:
+                    with open(a.confirmed_selection, encoding="utf-8") as fh:
+                        confirmed = json.load(fh)
+                    if not isinstance(confirmed, dict):
+                        raise MoveError(f"{a.confirmed_selection} is not a selection summary (a JSON object)")
+
+                def ask_selection(text: str) -> bool:
+                    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+                        return False
+                    print(text, file=sys.stderr)
+                    return input("Carry exactly this selection? [yes/N] ").strip().lower() == "yes"
+                opts = ClaudeOpts(not a.no_credentials, accept=a.accept_selection, confirmed=confirmed, confirm=ask_selection)
+            elif a.no_credentials or a.accept_selection or a.confirmed_selection:
+                raise MoveError("--no-credentials, --accept-selection and --confirmed-selection belong to --with-claude")
+            if not a.dry_run:
+                password = bundle_crypt.password_for(a.password_file, True, "the move file")
             if a.dry_run:
-                out = plan(a.out, a.db, choice, a.force)
+                out = plan(a.out, a.db, choice, a.force, claude=opts)
             else:
                 if choice is None and sys.stdin.isatty():
-                    db = os.path.abspath(a.db or store.DB_PATH)
+                    db = os.path.abspath(a.db or store.current_db())
                     facts = {"archive": archive_facts(db, rollback.data_dir(db), strict=False)}
                     choice = ask_undo_history(facts)
                 out = move(a.out, a.db, choice, a.force, a.live_sessions_saved, a.no_session_check,
                            wait=a.wait, max_wait_drain=timedelta(minutes=a.max_wait_drain)
-                           if a.max_wait_drain is not None else None)
-    except (backup.BackupError, wal_archive.WalArchiveError, store.DBError, OSError, ValueError, sqlite3.Error) as e:
+                           if a.max_wait_drain is not None else None, claude=opts, password=password,
+                           destination=a.destination)
+    except (backup.BackupError, wal_archive.WalArchiveError, store.DBError, OSError, ValueError, sqlite3.Error,
+            export.ExportError, bundle_crypt.CryptError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     print(json.dumps(out, indent=2, sort_keys=True, default=str))

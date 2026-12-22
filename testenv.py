@@ -349,3 +349,5 @@ def runner_act(ka, job, now=None, session=SID):
     if a is None:
         return None
     return runner_pass(ka, job, a["run"], now, session)
+
+MOVE_PW = b"a-test-move-password"      # every move file is password-protected (D-381, 5e E2): the tests' one
