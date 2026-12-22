@@ -25,14 +25,14 @@ def setUpModule():
 HEADER = "PID                 COMMAND"
 IDLE = [HEADER,
        "1       /usr/bin/tini -- /usr/local/bin/afclaude-entrypoint",
-       "2       /usr/local/bin/supercronic -passthrough-logs /mnt/BlockVolume/Claude/work/AFClaude/docker/crontab",
-       "3       python3 -u /mnt/BlockVolume/Claude/work/AFClaude/inbox_api.py serve",
+       "2       /usr/local/bin/supercronic -passthrough-logs /srv/afclaude/docker/crontab",
+       "3       python3 -u /srv/afclaude/inbox_api.py serve",
        "4       ssh: /tmp/afclaude-ssh-deadbeef [mux]"]
-SAMPLER = IDLE + ["5       flock -n data/.sampler.lock python3 /mnt/BlockVolume/Claude/work/AFClaude/usage_sampler.py"]
+SAMPLER = IDLE + ["5       flock -n data/.sampler.lock python3 /srv/afclaude/usage_sampler.py"]
 BRIDGE_CALL = IDLE + ["6       ssh -T -i /app/data/bridge/host_bridge_ed25519 -o ControlMaster=auto -- "
                      "claude -p --no-session-persistence --permission-mode dontAsk /usage"]
 UNITTEST = IDLE + ["7       python3 -m unittest test_keepalive"]
-REVIEW = IDLE + ["8       python3 /mnt/BlockVolume/Claude/work/AFClaude/usage_review.py"]
+REVIEW = IDLE + ["8       python3 /srv/afclaude/usage_review.py"]
 
 
 class FakeCompleted:
@@ -72,7 +72,7 @@ class BusyTest(unittest.TestCase):
     def test_afclaude_itself_is_not_mistaken_for_claude(self):
         # "afclaude"/"AFCLAUDE_DIR" contain the letters "claude" but never as a whole word.
         lines = ["1    /usr/local/bin/afclaude-entrypoint",
-                "2    AFCLAUDE_DIR=/mnt/BlockVolume/Claude/work/AFClaude python3 keepalive.py --arm"]
+                "2    AFCLAUDE_DIR=/srv/afclaude python3 keepalive.py --arm"]
         self.assertEqual(deploy.busy(lines), [])
 
 
@@ -295,6 +295,22 @@ class ThreeServicesTest(unittest.TestCase):
             with mock.patch("builtins.print") as out:
                 self.assertFalse(deploy.check_mcp_profile("services", mode=broken))
             self.assertIn("unusable", out.call_args[0][0])
+
+    def test_check_quickview_env_needs_the_same_data_folder_as_docker_env(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch("builtins.print") as out:
+            qv = os.path.join(d, "qv.env")
+            self.assertTrue(deploy.check_quickview_env(qv, "/srv/data"))            # no quickview here
+            with open(qv, "w") as fh:
+                fh.write("AFCLAUDE_QUICKVIEW_HOST=x\n")
+            self.assertFalse(deploy.check_quickview_env(qv, "/srv/data"))
+            self.assertIn("not set", out.call_args[0][0])
+            with open(qv, "w") as fh:
+                fh.write("AFCLAUDE_DATA=/srv/other\n")
+            self.assertFalse(deploy.check_quickview_env(qv, "/srv/data"))
+            with open(qv, "w") as fh:
+                fh.write("AFCLAUDE_DATA=/srv/data/\n")
+            self.assertTrue(deploy.check_quickview_env(qv, "/srv/data"))
 
     def test_check_data_refuses_unset_and_a_directory_without_a_database(self):
         import tempfile

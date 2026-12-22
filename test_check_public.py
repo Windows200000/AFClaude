@@ -149,7 +149,7 @@ class UnitTests(unittest.TestCase):
         for line in [
             'ARG X_SHA256=02aa0cb229ba09050cba6638059dadb9eedc2276632ea43d6a57a2f8c1629dd5',
             '<script integrity="sha384-/TQbtLCAerC3jgaim+N78RZSDYV7ryeoBCVqTuzRrFec2akfBkHS7ACQ3PQhvMVi">',
-            "path /home/user/.claude/projects/-mnt-BlockVolume-Claude/memory/task_plan.md",
+            "path /home/user/.claude/projects/-srv-workspace/memory/task_plan.md",
             "FROM=172.16.0.0/12 and version 2.1.284",
             "session a954f3c8-e15e-41dd-9b25-b2f8b1a88a06",
         ]:

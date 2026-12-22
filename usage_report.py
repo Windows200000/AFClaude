@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import datadir  # noqa: E402  (AFCLAUDE_DATA, no default: phase 5e G1, the data folder is not next to the code)
 import keepalive as ka  # noqa: E402  (usage cache, PROJECTS_DIR, berlin/parse_ts helpers)
 import telemetry  # noqa: E402  (phase 2c: --record also writes the DB table usage_reports)
 import identity  # noqa: E402  (the actor of its records: who runs it)
@@ -53,7 +54,7 @@ import txsource  # noqa: E402  (AFCLAUDE_READERS=bridge: the transcripts through
 
 UTC = timezone.utc
 BERLIN = ka.BERLIN
-DATA = os.path.join(HERE, "data")
+DATA = datadir.import_dir()     # AFCLAUDE_DATA, no default (D-180; 5e G1)
 REPORTS_FILE = os.path.join(DATA, "usage_reports.jsonl")
 RUNNING_MAX_AGE = 300  # seconds since last transcript entry -> still "running"
 

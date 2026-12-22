@@ -1516,7 +1516,7 @@ class Handoffs(Base):
         self.assertEqual(store.last_given_back_handoff(self.conn, SID2, h["project_id"])["id"], first["id"])
 
     def test_working_notes_carry_over_unless_dropped(self):
-        """The previous hand-off's working notes are kept (the lost ovm3 note, 02.11.), minus the
+        """The previous hand-off's working notes are kept (the lost website-host note, 02.11.), minus the
         numbers in drop_working_notes; the base is the hand-off last given back, not a newer unconsumed one."""
         def write(**kw):
             return self.do("handoff.write", session_id=SID, body=dict({"summary": "s"}, **kw))["body"]

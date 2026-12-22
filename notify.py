@@ -26,13 +26,14 @@ from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import datadir  # noqa: E402  (AFCLAUDE_DATA, no default: phase 5e G1, the data folder is not next to the code)
 import claude_auth  # noqa: E402  (D-320: an expired Claude login is told apart)
 import host  # noqa: E402  (host calls: local on the host, the SSH bridge inside the container)
 import owner_text  # noqa: E402  (D-345/D-347: the push says plain words, not the technical subject)
 import project_docs  # noqa: E402  (the alert into the DB: doc.append)
 ACTOR = "runner:notify"
 BERLIN = ZoneInfo("Europe/Berlin")
-ENV = {"HOME": os.path.expanduser("~"), "USER": "opc", "PATH": os.path.expanduser("~/.local/bin") + ":/usr/bin:/bin",
+ENV = {"HOME": os.path.expanduser("~"), "USER": host.login_name(), "PATH": os.path.expanduser("~/.local/bin") + ":/usr/bin:/bin",
        "LANG": "C.UTF-8"}
 
 
@@ -65,7 +66,7 @@ def push(text):
 
 def notify(subject: str, body: str = "", do_push: bool = True) -> str:
     now = datetime.now(BERLIN).strftime("%Y-%m-%d %H:%M")
-    os.makedirs(os.path.join(HERE, "data"), exist_ok=True)
+    os.makedirs(datadir.import_dir(), exist_ok=True)
     told = owner_text.push_line(subject)
     result = push(told) if do_push else "push skipped"
     project_docs.append_note("alerts", f"- **{now}** {subject}\n  {body.strip()[:1500]}\n"

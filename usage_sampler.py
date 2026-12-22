@@ -57,6 +57,7 @@ from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import datadir  # noqa: E402  (AFCLAUDE_DATA, no default: phase 5e G1, the data folder is not next to the code)
 import keepalive as ka  # noqa: E402  (usage cache parsing, scrubbed env)
 import txsource  # noqa: E402  (the reader switch, K4: AFCLAUDE_READERS=bridge reads the transcripts through the kit)
 import host  # noqa: E402  (host calls: local on the host, the SSH bridge inside the container)
@@ -72,7 +73,7 @@ import compact_timing  # noqa: E402  (the stored cost model: usage split S3)
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
-DATA = os.path.join(HERE, "data")
+DATA = datadir.import_dir()     # AFCLAUDE_DATA, no default (D-180; 5e G1)
 STATE = os.path.join(DATA, "sampler_state.json")
 SAMPLES = os.path.join(DATA, "samples.jsonl")
 HAIKU_LOG = os.path.join(DATA, "haiku.jsonl")

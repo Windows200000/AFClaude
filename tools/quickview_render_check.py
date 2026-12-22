@@ -7,7 +7,7 @@ The host has no node or browser; this runs inside the Playwright image (throwawa
     sh -c 'pip install -q playwright==1.48.0 && python3 tools/quickview_render_check.py \\
            [--page quickview/AFClaude.html] [--status data/quickview/status.json] [--browsers chromium,firefox,webkit]'
 
-The page is served at /private/AFClaude.html as on ovm3, status.json and an empty inbox under
+The page is served at /private/AFClaude.html as on the website host, status.json and an empty inbox under
 /private/AFClaude-data/ (the CDN scripts load for real when there is network, else the page's
 plain-text fallback). Fails (exit 1) on any page error, a load error shown on the page, or a
 Session / Week tile without a percentage while status.json has the numbers. Exit 2 = could not run.

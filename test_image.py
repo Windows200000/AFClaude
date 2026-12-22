@@ -160,6 +160,55 @@ class NoMachineIdentityInTheContainer(unittest.TestCase):
                 self.assertNotIn("machine", str(vol.get("source", "")), name)
 
 
+class ComposeDataFolder(unittest.TestCase):
+    """Phase 5e G7/G4: the quickview compose mounts ${AFCLAUDE_DATA} (no checkout-relative data/), and the services pass
+    AFCLAUDE_READERS through with the old behaviour (`mount`) as the default."""
+    QV = os.path.join(HERE, "quickview", "docker-compose.yml")
+
+    def render(self, files, **extra):
+        if not shutil.which("docker"):
+            self.skipTest("no docker")
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")}
+        env.update(extra)
+        argv = ["docker", "compose", "--env-file", "/dev/null"]
+        for f in files:
+            argv += ["-f", f]
+        r = subprocess.run(argv + ["config", "--format", "json"], capture_output=True, text=True, timeout=60, env=env)
+        if r.returncode != 0 and "docker compose" in r.stderr and "unknown" in r.stderr:
+            self.skipTest("no docker compose")
+        return r
+
+    def test_the_quickview_compose_mounts_the_data_folder(self):
+        import json
+        r = self.render([self.QV], AFCLAUDE_DATA="/srv/some-data", AFCLAUDE_QUICKVIEW_HOST="qv.example")
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        vols = {v["target"]: v["source"] for v in json.loads(r.stdout)["services"]["quickview"]["volumes"]}
+        self.assertEqual(vols["/srv/quickview"], "/srv/some-data/quickview")
+        self.assertEqual(vols["/run/afclaude-api"], "/srv/some-data/api")
+        self.assertFalse([s for s in vols.values() if "/data" in s and not s.startswith("/srv/some-data")])
+
+    def test_the_quickview_compose_needs_the_data_folder(self):
+        r = self.render([self.QV], AFCLAUDE_QUICKVIEW_HOST="qv.example")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("AFCLAUDE_DATA", r.stderr)
+
+    def test_no_compose_or_quickview_file_names_the_checkouts_data_folder(self):
+        with open(self.QV) as fh:
+            text = fh.read()
+        self.assertNotIn("../data", text)
+
+    def test_the_services_default_to_the_mount_readers_and_pass_bridge_through(self):
+        import json
+        svc = os.path.join(HERE, "docker", "compose.services.yml")
+        r = self.render([svc], AFCLAUDE_DATA="/srv/some-data")
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        for name, s in json.loads(r.stdout)["services"].items():
+            self.assertEqual(s["environment"].get("AFCLAUDE_READERS"), "mount", name)
+        r = self.render([svc], AFCLAUDE_DATA="/srv/some-data", AFCLAUDE_READERS="bridge")
+        for name, s in json.loads(r.stdout)["services"].items():
+            self.assertEqual(s["environment"].get("AFCLAUDE_READERS"), "bridge", name)
+
+
 class Pinned(unittest.TestCase):
     def test_the_base_image_is_pinned_by_digest(self):
         with open(os.path.join(HERE, "docker", "Dockerfile")) as fh:

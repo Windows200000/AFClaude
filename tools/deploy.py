@@ -397,6 +397,23 @@ def check_data() -> Optional[str]:
     return db
 
 
+def check_quickview_env(quickview_env: Optional[str] = None, data: Optional[str] = None) -> bool:
+    """Phase 5e G7: the quickview compose mounts ${AFCLAUDE_DATA} from quickview/.env, a second copy of the value in docker/.env.
+    No quickview/.env: no quickview here, fine. One without the line, or with another folder, would serve a stale or no
+    folder (or stop compose) at its next `docker compose up`: refused before anything is drained (D-180: no default)."""
+    path = quickview_env or os.path.join(HERE, "quickview", ".env")
+    if not os.path.isfile(path):
+        return True
+    mine = env_value("AFCLAUDE_DATA", path, {})
+    want = data if data is not None else env_value("AFCLAUDE_DATA")
+    if not mine or os.path.normpath(mine) != os.path.normpath(want):
+        print(f"deploy refused: quickview/.env has AFCLAUDE_DATA={mine or '(not set)'} but docker/.env says {want or '(not set)'}: "
+              "the quickview compose mounts that folder, so both files must name the data directory (setup and the cut-over "
+              "write both). Nothing was drained.")
+        return False
+    return True
+
+
 def old_container_running(run: Callable[..., "subprocess.CompletedProcess[str]"] = subprocess.run,
                           prefix: Optional[str] = None) -> bool:
     """True when the single container of the old layout is running. Its name is fixed in compose.yml
@@ -637,7 +654,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     if not check_scheduler_mode():             # before anything: --force does not skip it
         return 1
-    if lay == "services" and (check_data() is None or not check_old_container()):
+    if lay == "services" and (check_data() is None or not check_quickview_env() or not check_old_container()):
         return 1
     if not check_mcp_profile(lay):
         return 1

@@ -523,7 +523,8 @@ def _refuse_link(scope_name: str, e: Entry) -> ExportError:
                        "can't be carried as a file (remove it, or put its content there), the export stops (D-235)")
 
 
-def select_separate(config: Listing, root: Listing, credentials: bool, config_id: str, root_id: str) -> Selection:
+def select_separate(config: Listing, root: Listing, credentials: bool, config_id: str, root_id: str,
+                    local: Sequence[str] = ()) -> Selection:
     """The whole config dir minus EXCLUDES (and, unticked, the credentials), plus the root's CLAUDE.md. `.claude.json` is read
     through its own scope (it is the one file that gets rewritten)."""
     sel = Selection(workroot.MODE_SEPARATE, credentials)
@@ -548,7 +549,37 @@ def select_separate(config: Listing, root: Listing, credentials: bool, config_id
             if e.kind != "f":
                 raise _refuse_link("root", e)
             sel.items.append(Item("claude/root/CLAUDE.md", rscope, e.path))
+    sel.items += project_local_items(root, local, rscope)
     return sel
+
+
+def project_local_prefixes(facts: Facts) -> list[str]:
+    """Phase 5e G2: the root-relative paths of the gitignored files AFClaude reads in each registered project's directory
+    (project_docs.PROJECT_LOCAL_FILES / _DIRS: BACKLOG.md, backlog/), listed beside the root's own files so the export
+    carries them. A project outside the working root can't be read through the root scope: the export stops (D-235)."""
+    import project_docs
+    names = (*project_docs.PROJECT_LOCAL_FILES, *project_docs.PROJECT_LOCAL_DIRS)
+    out: list[str] = []
+    for path in facts.project_paths:
+        if path == facts.root or not path.startswith(facts.root.rstrip("/") + "/"):
+            raise ExportError(f"the project directory {path} is not inside the working root {facts.root}: its local "
+                              f"files ({', '.join(names)}) can't be read through the root scope")
+        rel = path[len(facts.root.rstrip("/")) + 1:]
+        out += [f"{rel}/{n}" for n in names]
+    return out
+
+
+def project_local_items(root: Listing, prefixes: Sequence[str], rscope: Scope) -> list[Item]:
+    """The Items of the root listing that lie at or below a project_local_prefixes path (files only; a link or special
+    file there stops the export, as everywhere else)."""
+    out: list[Item] = []
+    for e in sorted(root.entries, key=lambda x: x.path):
+        if not any(e.path == q or e.path.startswith(q + "/") for q in prefixes) or e.kind == "d":
+            continue
+        if e.kind != "f":
+            raise _refuse_link("root", e)
+        out.append(Item(f"claude/root/{e.path}", rscope, e.path))
+    return out
 
 
 _PROJECT_FILE = re.compile(r"^projects/([^/]+)/(.+)$")
@@ -578,7 +609,7 @@ def ours_paths(facts: Facts, sessions: Sequence[SessionRef]) -> list[str]:
 
 
 def select_shared(config: Listing, root: Listing, facts: Facts, credentials: bool, config_id: str,
-                  root_id: str, claude_json: dict[str, Any]) -> Selection:
+                  root_id: str, claude_json: dict[str, Any], local: Sequence[str] = ()) -> Selection:
     """Per AFClaude session and project dir out of the shared default dir (design §11.2/§11.5)."""
     sel = Selection(workroot.MODE_SHARED, credentials, sessions=[SessionRef(**s.__dict__) for s in facts.sessions])
     cscope, rscope = Scope("config", config_id), Scope("root", root_id)
@@ -652,6 +683,7 @@ def select_shared(config: Listing, root: Listing, facts: Facts, credentials: boo
     for rel in sorted(rfiles):
         if rel in SHARED_ROOT_FILES or rel.startswith(".claude/hooks/"):
             sel.items.append(Item(f"claude/root/{rel}", rscope, rel))
+    sel.items += project_local_items(root, local, rscope)
     return sel
 
 
@@ -883,7 +915,8 @@ def choose(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool) -> 
     kit.check()
     cscope, rscope, jscope, cid = resolve_scopes(kit, facts)
     config = kit.listing(cscope)
-    root = kit.listing(rscope, SHARED_ROOT_PREFIXES)
+    local = project_local_prefixes(facts)
+    root = kit.listing(rscope, (*SHARED_ROOT_PREFIXES, *local))
     jlist = kit.listing(jscope, (CLAUDE_JSON,))
     if not any(e.path == CLAUDE_JSON and e.kind == "f" for e in jlist.entries):
         raise ExportError(f"no {CLAUDE_JSON} for the config dir {facts.config_dir}: nothing to continue from")
@@ -897,9 +930,9 @@ def choose(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool) -> 
     except ValueError as e:
         raise ExportError(f"{CLAUDE_JSON} on the host is not a JSON object: {e}") from None
     if facts.mode == workroot.MODE_SEPARATE:
-        sel = select_separate(config, root, credentials, cscope.ident, rscope.ident)
+        sel = select_separate(config, root, credentials, cscope.ident, rscope.ident, local)
     else:
-        sel = select_shared(config, root, facts, credentials, cscope.ident, rscope.ident, claude_json)
+        sel = select_shared(config, root, facts, credentials, cscope.ident, rscope.ident, claude_json, local)
     return Chosen(facts, cscope, rscope, cid, config, claude_json, jfetch, sel, stage)
 
 

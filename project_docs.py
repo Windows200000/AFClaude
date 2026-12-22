@@ -70,6 +70,12 @@ import actions  # noqa: E402  (every write)
 FILES = (("progress", "PROGRESS.md"), ("goals", "GOALS.md"), ("exceptions", "EXCEPTIONS.md"),
          ("alerts", "ALERTS.md"))
 BUILD_LOG = ("progress", "goals", "exceptions")      # the public build log: the only docs written out (D-181)
+# The gitignored files AFClaude itself reads in a project's directory that are in no doc and in no repo (phase 5e G2,
+# D-161/D-173: BACKLOG.md stays a file until gate 8d). THE list: the export carries exactly these per project
+# (export.project_local_prefixes), the host kit's root scope allows exactly these names (docker/host-kit/host_exec.py
+# PROJECT_LOCAL_*, pinned equal by test_export); a new one is added here and nowhere else.
+PROJECT_LOCAL_FILES = ("BACKLOG.md",)
+PROJECT_LOCAL_DIRS = ("backlog",)
 IMPORT_ACTOR = "runner:import"
 CONFLICT_MARK = "docs_conflict_alerted:"      # meta key prefix (+ project/name): the --cron alert's episode
 NOTE_PAYLOAD_MAX = 64 * 1024                 # characters of a note kept in the fallback file
