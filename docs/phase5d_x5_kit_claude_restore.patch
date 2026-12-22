@@ -1,8 +1,8 @@
 diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
-index 2369a97..1945331 100755
+index 2369a97..79c3f49 100755
 --- a/docker/host-kit/host_exec.py
 +++ b/docker/host-kit/host_exec.py
-@@ -99,6 +99,16 @@ Allowed (exact shapes):
+@@ -99,6 +99,21 @@ Allowed (exact shapes):
                             the resolved base with O_NOFOLLOW (no link anywhere in it), a file whose size or mtime
                             changed during its read is read once more, then the call fails ("changed during the read")
    claude-export version    the output of `claude --version`
@@ -10,16 +10,21 @@ index 2369a97..1945331 100755
 +                           stdin: a pax tar (phase 5d X5, kit 12), members `config/<rel>` and `root/<rel>`, each a regular
 +                           file with its sha256 in the header AFCLAUDE.sha256, already mapped to the new places. `config/`
 +                           is written under the new config dir (a host.json config_dirs id, never `default`, directly in the
-+                           root of that index; the dir must be missing or empty); `root/` takes only a project's BACKLOG.md
-+                           and backlog/** into its existing clone below that root. Files are made with O_EXCL and
-+                           O_NOFOLLOW from the resolved base (an existing file is a denial; nothing is overwritten), checked
-+                           against their sha256, given the header's mtime. Never written: the root's CLAUDE.md, anything
-+                           below a `.claude` (the owner's originals are read from there). A denial removes everything this
-+                           call made. JSON answer: {config, root, files: {member: sha256}}
++                           root of that index; the dir must be missing or empty) and takes STATE only: projects/**,
++                           file-history/**, todos/**, tasks/**, history.jsonl, .credentials.json and a .claude.json that holds no
++                           hooks, helpers, allow rules or MCP servers (mcpServers absent or exactly the afclaude stdio entry);
++                           settings*.json, CLAUDE.md, hooks/, agents/, skills/, plugins/, commands/ and every other name are
++                           refused (what runs is written by `claude-config apply` from the spec, D-338). `root/` takes only
++                           a project's BACKLOG.md and backlog/** into the top level of an existing git clone (a `.git` in
++                           it, none above it) below that root. At least one config/ member is required. Files are made with
++                           O_EXCL and O_NOFOLLOW from the resolved base (an existing file is a denial; nothing is
++                           overwritten), checked against their sha256, given the header's mtime. Never written: the root's
++                           CLAUDE.md, anything below a `.claude`. A denial removes everything this call made and names what
++                           it could not remove. JSON answer: {config, root, files: {member: sha256}}
    claude-purge-dry-run <config-id> <path>
                             `claude purge --dry-run <path>` with CLAUDE_CONFIG_DIR of that config dir (nothing is
                             deleted; <path> at or below an allowed root, resolved: Claude Code records a project by its
-@@ -138,10 +148,10 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
+@@ -138,10 +153,10 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
  # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
  # host.json format. host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
  # the container's host check calls `kit-version` against it.
@@ -32,13 +37,80 @@ index 2369a97..1945331 100755
              "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
              "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-rename", "transcript-read",
              "transcripts", "usage-cache")
-@@ -1602,6 +1612,172 @@ def _apply_writes(target: str, texts: Dict[str, str], hooks: Dict[str, bytes], w
+@@ -261,18 +276,22 @@ PROJECT_LOCAL_FILES = ("BACKLOG.md",)      # the gitignored files AFClaude reads
+ PROJECT_LOCAL_DIRS = ("backlog",)          # the same lists as project_docs.PROJECT_LOCAL_* (test_export pins them equal)
+ 
+ 
+-def project_local_ok(rel: str) -> bool:
+-    """A project directory's local file: the project directory is one or two components below the root (`<project>` after the
+-    move, `work/<project>` in the legacy workspace), and in it `BACKLOG.md` itself, or `backlog` and anything in it. No hidden
+-    component, so `.git/` and `.claude/` of a project are never reached through it."""
+-    parts = rel.split("/")
++def project_local_depth(parts: List[str]) -> Optional[int]:
++    """How many directories lie above a project's local file or directory in `parts`: the project directory is one or two
++    components below the root (`<project>` after the move, `work/<project>` in the legacy workspace), and in it comes `BACKLOG.md`
++    itself, or `backlog` and anything in it. No hidden component, so `.git/` and `.claude/` of a project are never reached.
++    None when `parts` is no such path."""
+     if any(p.startswith(".") for p in parts):
+-        return False
++        return None
+     for depth in (1, 2):
+         rest = parts[depth:]
+         if rest and (rest == list(PROJECT_LOCAL_FILES) or rest[0] in PROJECT_LOCAL_DIRS):
+-            return True
+-    return False
++            return depth
++    return None
++
++
++def project_local_ok(rel: str) -> bool:
++    return project_local_depth(rel.split("/")) is not None
+ 
+ 
+ def root_file_ok(rel: str) -> bool:
+@@ -1602,6 +1621,243 @@ def _apply_writes(target: str, texts: Dict[str, str], hooks: Dict[str, bytes], w
      return json.dumps({"config": ident, "results": results, "sha256": sums}, sort_keys=True) + "\n"
  
  
 +RESTORE_SCOPES = ("config", "root")                         # the member prefixes of claude-restore: config/<rel>, root/<rel>
 +RESTORE_DIR_MODE, RESTORE_FILE_MODE = 0o700, 0o600          # the config dir's files (credentials, transcripts)
 +ROOT_DIR_MODE, ROOT_FILE_MODE = 0o755, 0o644                # a project's local files in its clone (the runner's container reads them)
++# What a restore may put under the new config dir: state and data, never anything Claude Code or its tools RUN (a compromised container
++# must not plant code the host executes, D-338, D-400). settings*.json, CLAUDE.md, hooks/, agents/, skills/, plugins/, commands/ and
++# every other name are refused here; `claude-config apply` writes the AFClaude settings, hooks and CLAUDE.md from the spec.
++RESTORE_CONFIG_DIRS = ("projects", "file-history", "todos", "tasks")      # transcripts, subagents, tool-results, memory, file history
++RESTORE_CONFIG_FILES = ("history.jsonl", ".credentials.json", CLAUDE_JSON)
++RESTORE_JSON_MAX = 16 * 1024 * 1024                          # bytes of the carried .claude.json
++# keys of a carried .claude.json that make Claude Code run or allow something (hooks, helpers, MCP servers, allow rules): refused
++RESTORE_JSON_TOP_DENY = ("hooks", "apiKeyHelper", "permissions", "env", "statusLine", "enabledPlugins", "extraKnownMarketplaces",
++                         "awsAuthRefresh", "awsCredentialExport", "otelHeadersHelper")
++RESTORE_JSON_PROJECT_DENY = ("mcpServers", "allowedTools", "enabledMcpjsonServers", "disabledMcpjsonServers", "mcpContextUris",
++                             "hooks", "env")
++
++
++def restore_json_check(data: bytes) -> None:
++    """The carried .claude.json holds nothing that runs or allows something: no hooks or helpers, mcpServers absent or exactly
++    {afclaude: MCP_AFCLAUDE} (what `claude-config apply` sets), no per-project MCP servers or allow rules. Else a denial."""
++    try:
++        doc = json.loads(data.decode("utf-8"))
++    except (ValueError, UnicodeDecodeError):
++        deny("claude-restore: the carried .claude.json is not JSON")
++    if not isinstance(doc, dict):
++        deny("claude-restore: the carried .claude.json is not an object")
++    bad = [k for k in RESTORE_JSON_TOP_DENY if k in doc]
++    if bad:
++        deny(f"claude-restore: .claude.json key {bad[0]!r} is not restored")
++    if doc.get("mcpServers", {}) not in ({}, {"afclaude": MCP_AFCLAUDE}):
++        deny("claude-restore: .claude.json mcpServers may be absent or hold only the afclaude stdio entry")
++    projects = doc.get("projects", {})
++    if not isinstance(projects, dict):
++        deny("claude-restore: .claude.json projects is not an object")
++    for path, entry in projects.items():
++        if not isinstance(entry, dict):
++            deny("claude-restore: a .claude.json projects entry is not an object")
++        bad = [k for k in RESTORE_JSON_PROJECT_DENY if k in entry]
++        if bad:
++            deny(f"claude-restore: .claude.json projects[...] key {bad[0]!r} is not restored")
 +
 +
 +class _Made:
@@ -50,7 +122,9 @@ index 2369a97..1945331 100755
 +    def add(self, base: str, parts: List[str], is_dir: bool) -> None:
 +        self.items.append((base, tuple(parts), is_dir))
 +
-+    def undo(self) -> None:
++    def undo(self) -> List[str]:
++        """Remove what was made, newest first. -> the paths (relative to their base) that could not be removed."""
++        left: List[str] = []
 +        for base, parts, is_dir in reversed(self.items):
 +            try:
 +                cur = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
@@ -66,10 +140,11 @@ index 2369a97..1945331 100755
 +                else:
 +                    os.rmdir(base)
 +            except OSError:
-+                pass                    # best effort: the denial that got us here is the error the caller sees
++                left.append("/".join(parts) or os.path.basename(base))
 +            finally:
 +                for f in fds:
 +                    os.close(f)
++        return left
 +
 +
 +def restore_member(name: str) -> Tuple[str, List[str]]:
@@ -87,32 +162,48 @@ index 2369a97..1945331 100755
 +    rel = "/".join(parts[1:])
 +    if parts[0] == "root" and not project_local_ok(rel):
 +        deny("claude-restore: the root scope takes a project's BACKLOG.md and backlog/** only")
++    if parts[0] == "config" and not ((len(parts) == 2 and parts[1] in RESTORE_CONFIG_FILES) or (
++            len(parts) >= 3 and parts[1] in RESTORE_CONFIG_DIRS)):
++        deny(f"claude-restore: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
++             f"{', '.join(RESTORE_CONFIG_FILES)})")
 +    return parts[0], parts[1:]
++
++
++def _has_git(dfd: int) -> bool:
++    try:
++        os.stat(".git", dir_fd=dfd, follow_symlinks=False)
++        return True
++    except OSError:
++        return False
 +
 +
 +def _restore_create(base: str, parts: List[str], scope: str, made: "_Made") -> Tuple[int, List[int]]:
 +    """Walk `parts[:-1]` below the resolved `base` with O_NOFOLLOW and open the file `parts[-1]` for writing with O_EXCL (an
-+    existing file is a denial). The config scope makes the directories it needs; the root scope only below `backlog` (the
-+    project's clone must be there already). -> (the file's fd, every fd opened)."""
++    existing file is a denial). The config scope makes the directories it needs. The root scope writes only into a clone's TOP
++    level: the directory that holds BACKLOG.md / backlog must exist and hold a `.git`, no directory above it may (a clone inside
++    another clone, or a plain folder that only looks like one, is no place), and only directories below `backlog` are made.
++    -> (the file's fd, every fd opened)."""
 +    dmode = RESTORE_DIR_MODE if scope == "config" else ROOT_DIR_MODE
 +    fmode = RESTORE_FILE_MODE if scope == "config" else ROOT_FILE_MODE
++    top = 0 if scope == "config" else (project_local_depth(parts) or 0)     # the dirs parts[:top] must exist already
 +    fds: List[int] = []
 +    try:
 +        cur = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
 +        fds.append(cur)
-+        below_backlog = scope == "config"
 +        for i, part in enumerate(parts[:-1]):
 +            try:
 +                cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
 +            except FileNotFoundError:
-+                if not below_backlog and part not in PROJECT_LOCAL_DIRS:
++                if i < top:
 +                    deny(f"claude-restore: {'/'.join(parts[:i + 1])} does not exist (the project's clone must be there)")
 +                os.mkdir(part, dmode, dir_fd=cur)
 +                made.add(base, parts[:i + 1], True)
 +                cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
 +            fds.append(cur)
-+            if part in PROJECT_LOCAL_DIRS:
-+                below_backlog = True
++            if i < top - 1 and _has_git(cur):
++                deny(f"claude-restore: {'/'.join(parts[:i + 1])} is a git clone and holds the project: a project's files go into a clone's top level only")
++            if i == top - 1 and not _has_git(cur):
++                deny(f"claude-restore: {'/'.join(parts[:i + 1])} is not a git clone (no .git): a project's files go into a clone's top level only")
 +        fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, fmode, dir_fd=cur)
 +        made.add(base, parts, False)
 +        fds.append(fd)
@@ -121,6 +212,15 @@ index 2369a97..1945331 100755
 +        for f in fds:
 +            os.close(f)
 +        deny(f"claude-restore: {'/'.join(parts)}: {e.strerror}")
++
++
++def _undo_report(made: "_Made") -> None:
++    """Undo what claude-restore made; what could not be removed is named on stderr and in the log (never claimed as clean)."""
++    left = made.undo()
++    if left:
++        msg = f"NOT removed: {', '.join(left[:5])}{' ...' if len(left) > 5 else ''}"
++        log(f"RESTORE-LEFT {msg}")
++        print(f"host_exec: {msg}", file=sys.stderr)
 +
 +
 +def claude_restore(args: List[str], stream: Any) -> str:
@@ -173,11 +273,18 @@ index 2369a97..1945331 100755
 +                src = tar.extractfile(ti)
 +                if src is None:
 +                    deny(f"claude-restore: {ti.name[:80]!r} can't be read")
++                blocks: Any = None
++                if scope == "config" and parts == [CLAUDE_JSON]:
++                    payload = src.read(RESTORE_JSON_MAX + 1)
++                    if len(payload) > RESTORE_JSON_MAX:
++                        deny(f"claude-restore: the carried .claude.json is over {RESTORE_JSON_MAX} bytes")
++                    restore_json_check(payload)
++                    blocks = [payload]
 +                fd, fds = _restore_create(target if scope == "config" else root_real, parts, scope, made)
 +                try:
 +                    h = hashlib.sha256()
 +                    with os.fdopen(fd, "wb", closefd=False) as out:
-+                        for block in iter(lambda: src.read(EXPORT_BLOCK), b""):
++                        for block in blocks if blocks is not None else iter(lambda: src.read(EXPORT_BLOCK), b""):
 +                            h.update(block)
 +                            out.write(block)
 +                        out.flush()
@@ -191,13 +298,13 @@ index 2369a97..1945331 100755
 +                if h.hexdigest() != want:
 +                    deny(f"claude-restore: {ti.name[:80]!r} does not match its sha256 (damaged in transit)")
 +                files[ti.name] = want
-+        if not files:
-+            deny("claude-restore: the stream holds no member")
++        if not any(n.startswith("config/") for n in files):
++            deny("claude-restore: the stream holds no config/ member (a call that makes no config file could be repeated for ever)")
 +    except (tarfile.TarError, EOFError) as e:
-+        made.undo()
++        _undo_report(made)
 +        deny(f"claude-restore: the tar stream is damaged ({type(e).__name__})")
 +    except BaseException:
-+        made.undo()                 # a denial (SystemExit) or an error: what this call made goes again
++        _undo_report(made)          # a denial (SystemExit) or an error: what this call made goes again
 +        raise
 +    return json.dumps({"config": args[0], "root": idx, "files": files}, sort_keys=True) + "\n"
 +
@@ -205,7 +312,7 @@ index 2369a97..1945331 100755
  def main() -> int:
      config = cfg()          # first: no host.json (or a malformed one) refuses every command
      raw = os.environ.get("SSH_ORIGINAL_COMMAND", "")
-@@ -1759,6 +1935,10 @@ def main() -> int:
+@@ -1759,6 +2015,10 @@ def main() -> int:
          emit(r.stdout)
          log("OK claude-export version")
          return 0
@@ -247,7 +354,7 @@ index a62c725..9e8292c 100644
              and "\0" not in rest[1] and not {".", ".."} & set(rest[1].split("/")):
          return argv
 diff --git a/test_host_kit.py b/test_host_kit.py
-index 3ce181f..7b3b822 100644
+index 3ce181f..98547c6 100644
 --- a/test_host_kit.py
 +++ b/test_host_kit.py
 @@ -45,6 +45,9 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
@@ -256,7 +363,7 @@ index 3ce181f..7b3b822 100644
                  "11": {"whitelist": "f016cd284829d2a4", "host_exec.py": "28ccbd580748cb8d1211978cb0a88e62c1eeeab6a02cafa82ddcce0aa0995269",  # public-check: allow (sha256 pin)
 +                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
 +                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-+                "12": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "3fd62a215f6a143fffb723f410bb60c9bd46091c5ebf894b5ba2b7795b657c00",  # public-check: allow (sha256 pin)
++                "12": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "862e462c0985044bc3579d92841615dde2e747b48d79a8b65925c7d67ea42534",  # public-check: allow (sha256 pin)
                         "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
                         "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
  SID = "abcdef01-0000-4000-8000-000000000001"
@@ -318,10 +425,10 @@ index 3ce181f..7b3b822 100644
          shapes = ([["tmux", verb, *rest] for verb, rest in (
 diff --git a/test_host_kit_claude_restore.py b/test_host_kit_claude_restore.py
 new file mode 100644
-index 0000000..72633d9
+index 0000000..64742a8
 --- /dev/null
 +++ b/test_host_kit_claude_restore.py
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,269 @@
 +#!/usr/bin/env python3
 +"""Offline tests for the host kit's `claude-restore` (phase 5d X5, kit version 12): the mapped members of a restored Claude part
 +written under the new config dir and into the projects' clones, never overwriting, never through a link, never into a root's
@@ -337,7 +444,7 @@ index 0000000..72633d9
 +import unittest
 +
 +import host
-+from test_host_kit import TempDir, run_exec, write_json  # noqa: E402
++from test_host_kit import TempDir, load_he, run_exec, write_json  # noqa: E402
 +
 +
 +def tar_of(members, sha_override=None, drop_sha=()):
@@ -376,7 +483,7 @@ index 0000000..72633d9
 +        super().setUp()
 +        self.cdir = os.path.join(self.root, ".claude-afclaude")
 +        self.proj = os.path.join(self.root, "alpha")
-+        os.makedirs(self.proj)
++        os.makedirs(os.path.join(self.proj, ".git"))              # a clone's top level
 +        write_json(self.hj, self.config(config_dirs={"afc": self.cdir}))
 +
 +    def run_cmd(self, members, cmd="claude-restore afc 0", **kw):
@@ -389,12 +496,12 @@ index 0000000..72633d9
 +
 +    def assert_untouched(self):
 +        self.assertFalse(os.path.lexists(self.cdir))
-+        self.assertEqual(sorted(tree(self.proj)), [])
++        self.assertEqual(sorted(tree(self.proj)), [".git"])
 +
 +
 +class Writes(Restore):
 +    def test_a_restore_writes_config_and_a_projects_local_files(self):
-+        r = self.run_cmd([("config/projects/-x/a.jsonl", b'{"a":1}\n', 1700000000), ("config/.claude.json", b"{}", 1700000001),
++        r = self.run_cmd([("config/projects/-x/a.jsonl", b'{"a":1}\n', 1700000000), ("config/.claude.json", b'{"projects": {"/x": {"hasTrustDialogAccepted": true}}, "mcpServers": {}}', 1700000001),
 +                          ("root/alpha/BACKLOG.md", b"# b\n", 1700000002), ("root/alpha/backlog/n/x.md", b"x", 1700000003)])
 +        self.assertEqual(r.returncode, 0, r.stderr)
 +        ans = json.loads(r.stdout)
@@ -411,13 +518,13 @@ index 0000000..72633d9
 +
 +    def test_an_empty_existing_config_dir_is_filled(self):
 +        os.mkdir(self.cdir, 0o700)
-+        r = self.run_cmd([("config/settings.json", b"{}", 1)])
++        r = self.run_cmd([("config/history.jsonl", b"{}\n", 1)])
 +        self.assertEqual(r.returncode, 0, r.stderr)
-+        self.assertTrue(os.path.isfile(os.path.join(self.cdir, "settings.json")))
++        self.assertTrue(os.path.isfile(os.path.join(self.cdir, "history.jsonl")))
 +
 +    def test_a_project_two_levels_down_is_found(self):
-+        os.makedirs(os.path.join(self.root, "work", "beta"))
-+        r = self.run_cmd([("root/work/beta/BACKLOG.md", b"b", 1)])
++        os.makedirs(os.path.join(self.root, "work", "beta", ".git"))
++        r = self.run_cmd([("config/history.jsonl", b"{}\n", 1), ("root/work/beta/BACKLOG.md", b"b", 1)])
 +        self.assertEqual(r.returncode, 0, r.stderr)
 +
 +
@@ -425,48 +532,48 @@ index 0000000..72633d9
 +    def test_a_config_dir_with_files_is_never_written_into(self):
 +        os.mkdir(self.cdir)
 +        write(os.path.join(self.cdir, "old"), "keep")
-+        self.assert_denied(self.run_cmd([("config/a", b"1", 1)]), "holds files")
++        self.assert_denied(self.run_cmd([("config/projects/p/a", b"1", 1)]), "holds files")
 +        self.assertEqual(os.listdir(self.cdir), ["old"])
 +
 +    def test_an_existing_file_in_a_clone_stops_the_restore_and_removes_what_it_made(self):
 +        write(os.path.join(self.proj, "BACKLOG.md"), "mine")
-+        self.assert_denied(self.run_cmd([("config/a", b"1", 1), ("root/alpha/backlog/x.md", b"1", 1),
++        self.assert_denied(self.run_cmd([("config/projects/p/a", b"1", 1), ("root/alpha/backlog/x.md", b"1", 1),
 +                                         ("root/alpha/BACKLOG.md", b"2", 1)]), "File exists")
 +        self.assertEqual(read(os.path.join(self.proj, "BACKLOG.md")), "mine")
-+        self.assertEqual(os.listdir(self.proj), ["BACKLOG.md"])
++        self.assertEqual(sorted(os.listdir(self.proj)), [".git", "BACKLOG.md"])
 +        self.assertFalse(os.path.lexists(self.cdir))
 +
 +    def test_member_names_that_escape_or_hit_forbidden_places(self):
-+        for name in ("config/../escape", "config/a/../../b", "config//a", "config/./a", "/etc/x", "config", "other/a",
++        for name in ("config/../escape", "config/projects/../../b", "config//a", "config/./a", "/etc/x", "config", "other/a",
 +                     "root/CLAUDE.md", "root/.claude/settings.json", "root/.claude/hooks/g.sh", "root/alpha/.git/config",
-+                     "root/alpha/src/x.py", "root/alpha/.claude/settings.json", "config/a\x01b"):
++                     "root/alpha/src/x.py", "root/alpha/.claude/settings.json", "config/projects/a\x01b"):
 +            r = self.run_cmd([(name, b"1", 1)])
 +            self.assertEqual(r.returncode, 126, name)
 +            self.assert_untouched()
 +
 +    def test_a_missing_clone_stops_with_its_path(self):
-+        self.assert_denied(self.run_cmd([("config/a", b"1", 1), ("root/nope/BACKLOG.md", b"1", 1)]), "nope does not exist")
++        self.assert_denied(self.run_cmd([("config/projects/p/a", b"1", 1), ("root/nope/BACKLOG.md", b"1", 1)]), "nope does not exist")
 +        self.assert_untouched()
 +
 +    def test_a_link_in_the_way_is_not_followed(self):
 +        outside = os.path.join(self.tmp, "outside")
 +        os.mkdir(outside)
 +        os.symlink(outside, os.path.join(self.proj, "backlog"))
-+        self.assert_denied(self.run_cmd([("root/alpha/backlog/x.md", b"1", 1)]))
++        self.assert_denied(self.run_cmd([("config/history.jsonl", b"{}\n", 1), ("root/alpha/backlog/x.md", b"1", 1)]))
 +        self.assertEqual(os.listdir(outside), [])
 +        os.unlink(os.path.join(self.proj, "backlog"))
 +        os.symlink(outside, os.path.join(self.root, "beta"))
-+        self.assert_denied(self.run_cmd([("root/beta/BACKLOG.md", b"1", 1)]))
++        self.assert_denied(self.run_cmd([("config/history.jsonl", b"{}\n", 1), ("root/beta/BACKLOG.md", b"1", 1)]))
 +        self.assertEqual(os.listdir(outside), [])
 +
 +    def test_a_damaged_member_removes_everything_the_call_made(self):
 +        good = hashlib.sha256(b"1").hexdigest()
-+        self.assert_denied(self.run_cmd([("config/a", b"1", 1), ("root/alpha/BACKLOG.md", b"1", 1), ("config/b", b"2", 1)],
-+                                        sha_override={"config/b": good}), "sha256")
++        self.assert_denied(self.run_cmd([("config/projects/p/a", b"1", 1), ("root/alpha/BACKLOG.md", b"1", 1), ("config/projects/p/b", b"2", 1)],
++                                        sha_override={"config/projects/p/b": good}), "sha256")
 +        self.assert_untouched()
 +
 +    def test_a_member_without_a_checksum_and_a_stream_that_is_no_tar(self):
-+        self.assert_denied(self.run_cmd([("config/a", b"1", 1)], drop_sha=("config/a",)), "no sha256")
++        self.assert_denied(self.run_cmd([("config/projects/p/a", b"1", 1)], drop_sha=("config/projects/p/a",)), "no sha256")
 +        self.assert_untouched()
 +        self.assert_denied(self.run_cmd(b"not a tar" * 100))
 +        self.assert_untouched()
@@ -474,18 +581,18 @@ index 0000000..72633d9
 +        self.assert_untouched()
 +
 +    def test_a_cut_stream_removes_what_it_made(self):
-+        data = tar_of([("config/a", b"x" * 5000, 1), ("config/b", b"y" * 5000, 1)])
++        data = tar_of([("config/projects/p/a", b"x" * 5000, 1), ("config/projects/p/b", b"y" * 5000, 1)])
 +        self.assert_denied(self.run_cmd(data[:len(data) // 2 + 100]))
 +        self.assert_untouched()
 +
 +    def test_a_member_twice(self):
-+        self.assert_denied(self.run_cmd([("config/a", b"1", 1), ("config/a", b"1", 1)]))
++        self.assert_denied(self.run_cmd([("config/projects/p/a", b"1", 1), ("config/projects/p/a", b"1", 1)]))
 +        self.assert_untouched()
 +
 +    def test_ids_and_roots(self):
 +        for cmd in ("claude-restore default 0", "claude-restore afc 1", "claude-restore nope 0", "claude-restore afc x", "claude-restore afc",
 +                    "claude-restore afc 0 extra"):
-+            r = self.run_cmd([("config/a", b"1", 1)], cmd=cmd)
++            r = self.run_cmd([("config/projects/p/a", b"1", 1)], cmd=cmd)
 +            self.assertEqual(r.returncode, 126, cmd)
 +        self.assert_untouched()
 +
@@ -493,22 +600,91 @@ index 0000000..72633d9
 +        other = os.path.join(self.tmp, "root2")
 +        os.mkdir(other)
 +        write_json(self.hj, self.config(config_dirs={"afc": self.cdir}, roots=[self.root, other]))
-+        self.assert_denied(self.run_cmd([("config/a", b"1", 1)], cmd="claude-restore afc 1"), "directly in the root")
++        self.assert_denied(self.run_cmd([("config/projects/p/a", b"1", 1)], cmd="claude-restore afc 1"), "directly in the root")
 +        self.assert_untouched()
 +
 +    def test_a_config_dir_with_a_dot_claude_component_is_not_ours(self):
 +        bad = os.path.join(self.root, ".claude")
 +        os.mkdir(bad)
 +        write_json(self.hj, self.config(config_dirs={"afc": os.path.join(bad, "x")}))
-+        self.assert_denied(self.run_cmd([("config/a", b"1", 1)]))
++        self.assert_denied(self.run_cmd([("config/projects/p/a", b"1", 1)]))
 +        self.assertEqual(os.listdir(bad), [])
 +
 +    def test_the_default_dir_listed_by_another_name_is_refused(self):
 +        home = os.path.join(self.tmp, "home")
 +        os.makedirs(os.path.join(home, ".claude"))
 +        write_json(self.hj, self.config(config_dirs={"afc": os.path.join(home, ".claude")}))
-+        r = run_exec("claude-restore afc 0", self.hj, stdin=tar_of([("config/a", b"1", 1)]), home=home)
++        r = run_exec("claude-restore afc 0", self.hj, stdin=tar_of([("config/projects/p/a", b"1", 1)]), home=home)
 +        self.assertEqual(r.returncode, 126)
++
++
++class Allowlist(Restore):
++    """What a compromised container must not get the host to run (D-338, D-400): a config member outside the state allowlist, a
++    .claude.json that allows or starts something, a project file outside a clone's top level, a call that makes no config file."""
++
++    def test_each_refused_config_member(self):
++        for name in ("config/settings.json", "config/settings.local.json", "config/CLAUDE.md", "config/hooks/g.sh",
++                     "config/agents/a.md", "config/skills/s/SKILL.md", "config/plugins/p/x", "config/commands/c.md",
++                     "config/output-styles/o.md", "config/plans/p.md", "config/projects", "config/stats-cache.json",
++                     "config/.credentials.json.bak", "config/sessions/1.json"):
++            r = self.run_cmd([("config/history.jsonl", b"{}\n", 1), (name, b"{}", 1)])
++            self.assertEqual(r.returncode, 126, name)
++            self.assertIn("not state a restore writes", r.stderr.decode(), name)
++            self.assert_untouched()
++
++    def test_the_state_allowlist_is_written(self):
++        r = self.run_cmd([("config/projects/-a/s.jsonl", b"1", 1), ("config/projects/-a/memory/MEMORY.md", b"m", 1),
++                          ("config/projects/-a/s/subagents/agent-1.jsonl", b"1", 1), ("config/projects/-a/s/tool-results/t", b"t", 1),
++                          ("config/file-history/s/h", b"h", 1), ("config/todos/t.json", b"{}", 1), ("config/tasks/s/1.json", b"{}", 1),
++                          ("config/history.jsonl", b"{}\n", 1), ("config/.credentials.json", b"{}", 1)])
++        self.assertEqual(r.returncode, 0, r.stderr)
++
++    def test_a_carried_claude_json_that_runs_or_allows_something_is_refused(self):
++        bad = [{"hooks": {"SessionStart": []}}, {"apiKeyHelper": "/x"}, {"permissions": {"allow": ["Bash(*)"]}}, {"env": {"A": "b"}},
++               {"statusLine": {}}, {"enabledPlugins": {}}, {"mcpServers": {"evil": {"command": "/bin/sh"}}},
++               {"mcpServers": {"afclaude": {"command": "/bin/sh"}}},
++               {"projects": {"/p": {"mcpServers": {"x": {}}}}}, {"projects": {"/p": {"allowedTools": ["Bash(*)"]}}},
++               {"projects": {"/p": {"enabledMcpjsonServers": ["x"]}}}, {"projects": {"/p": {"hooks": {}}}}, {"projects": []}, [1]]
++        for doc in bad:
++            r = self.run_cmd([("config/.claude.json", json.dumps(doc).encode(), 1)])
++            self.assertEqual(r.returncode, 126, doc)
++            self.assert_untouched()
++        r = self.run_cmd([("config/.claude.json", b"not json", 1)])
++        self.assertEqual(r.returncode, 126)
++        ok = {"mcpServers": {"afclaude": {"type": "stdio", "command": "afclaude", "args": ["mcp", "stdio"], "env": {}}},
++              "projects": {"/p": {"hasTrustDialogAccepted": True}}, "numStartups": 3}
++        self.assertEqual(self.run_cmd([("config/.claude.json", json.dumps(ok).encode(), 1)]).returncode, 0)
++
++    def test_project_files_go_only_into_a_clones_top_level(self):
++        os.makedirs(os.path.join(self.proj, "src"))
++        os.makedirs(os.path.join(self.root, "plain"))                 # no .git
++        os.makedirs(os.path.join(self.root, "work", "inner", ".git"))
++        os.makedirs(os.path.join(self.root, "outer", ".git"))
++        os.makedirs(os.path.join(self.root, "outer", "nested", ".git"))
++        first = ("config/history.jsonl", b"{}\n", 1)
++        for name in ("root/alpha/src/backlog/evil.py", "root/alpha/src/BACKLOG.md", "root/plain/BACKLOG.md", "root/plain/backlog/x",
++                     "root/backlog/x/BACKLOG.md", "root/backlog/x", "root/outer/nested/BACKLOG.md", "root/work/backlog/x"):
++            r = self.run_cmd([first, (name, b"1", 1)])
++            self.assertEqual(r.returncode, 126, name)
++            self.assertFalse(os.path.lexists(self.cdir), name)
++        self.assertEqual(os.listdir(os.path.join(self.proj, "src")), [])
++        self.assertFalse(os.path.exists(os.path.join(self.root, "backlog")))
++        self.assertEqual(self.run_cmd([first, ("root/work/inner/BACKLOG.md", b"1", 1)]).returncode, 0)
++
++    def test_a_call_with_no_config_member_is_refused_and_leaves_nothing_to_repeat(self):
++        r = self.run_cmd([("root/alpha/backlog/x.md", b"1", 1)])
++        self.assertEqual(r.returncode, 126)
++        self.assertIn("no config/ member", r.stderr.decode())
++        self.assert_untouched()
++
++    def test_what_cannot_be_removed_is_named(self):
++        he = load_he(self.hj)
++        made = he._Made()
++        made.add(self.root, ["nope", "x"], False)                    # already gone / not removable: reported, not swallowed
++        write(os.path.join(self.root, "real"), "r")
++        made.add(self.root, ["real"], False)
++        self.assertEqual(made.undo(), ["nope/x"])
++        self.assertFalse(os.path.exists(os.path.join(self.root, "real")))
 +
 +
 +class Shape(unittest.TestCase):

@@ -39,6 +39,14 @@ CLAUDE_JSON = "claude/config/.claude.json"
 HISTORY = "claude/config/history.jsonl"
 PROJECTS = "claude/config/projects/"
 KIT_COMMAND = "claude-restore"
+# What the kit's `claude-restore` writes under the config dir (D-400, D-338): state only, never anything Claude Code or its tools run.
+# Mirrors docker/host-kit/host_exec.py RESTORE_CONFIG_* (the kit enforces; this side sorts the rest into the record as not restored).
+CONFIG_STATE_DIRS = ("projects", "file-history", "todos", "tasks")
+CONFIG_STATE_FILES = ("history.jsonl", ".credentials.json", ".claude.json")
+JSON_TOP_DENY = ("hooks", "apiKeyHelper", "permissions", "env", "statusLine", "enabledPlugins", "extraKnownMarketplaces",
+                 "awsAuthRefresh", "awsCredentialExport", "otelHeadersHelper", "mcpServers")      # mcpServers: apply sets afclaude's
+JSON_PROJECT_DENY = ("mcpServers", "allowedTools", "enabledMcpjsonServers", "disabledMcpjsonServers", "mcpContextUris", "hooks", "env")
+RUNS_CODE = ("agents", "skills", "plugins")
 MAPPED_DIR = ".mapped"                 # in the staging directory: the files this module rewrote
 UNMAPPED_MAX = 200
 
@@ -92,7 +100,8 @@ class BridgeRestoreKit(export.BridgeKit):
 
         def feed() -> None:
             try:
-                assert proc.stdin is not None
+                if proc.stdin is None:
+                    raise RestoreError("the bridge call has no stdin")
                 with proc.stdin:
                     write_tar(proc.stdin, members)
             except BrokenPipeError:
@@ -103,7 +112,8 @@ class BridgeRestoreKit(export.BridgeKit):
         writer = threading.Thread(target=feed, daemon=True)
         writer.start()
         try:
-            assert proc.stdout is not None and proc.stderr is not None
+            if proc.stdout is None or proc.stderr is None:
+                raise RestoreError("the bridge call has no stdout or stderr")
             out, err = proc.stdout.read(), proc.stderr.read()
             rc = proc.wait()
         finally:
@@ -119,15 +129,20 @@ class BridgeRestoreKit(export.BridgeKit):
         except export.ExportError as e:
             if isinstance(e, export.KitUnavailable):
                 raise
+            if b"NOT removed" in err:                  # the kit could not undo everything it made: never claim a clean host
+                raise RestoreError(f"{e}; {err.decode('utf-8', 'replace').strip()[-300:]}: the config dir "
+                                   "and the clones' files named there must be removed by hand before a retry") from e
             raise RestoreError(f"{e}; the kit removed what it had made: nothing of the Claude part is on the host") from e
         try:
             answer = json.loads(out.decode("utf-8"))
             files = answer["files"]
-            assert isinstance(files, dict) and answer["config"] == config_id and answer["root"] == root_index
-            return {str(k): str(v) for k, v in files.items()}
-        except (ValueError, KeyError, AssertionError, TypeError) as e:
+        except (ValueError, KeyError, TypeError) as e:
             raise RestoreError(f"claude-restore answered something this code does not understand ({type(e).__name__}): "
                                "the config dir may be half written") from e
+        if not isinstance(files, dict) or answer.get("config") != config_id or answer.get("root") != root_index:
+            raise RestoreError("claude-restore answered for another config dir or root, or without a file list: the config dir "
+                               "may be half written")
+        return {str(k): str(v) for k, v in files.items()}
 
 
 # ------------------------------------------------------------------ the path map
@@ -182,9 +197,33 @@ def encoded_dirs(pm: pathmap.PathMap, candidates: Sequence[str], names: Sequence
     return out, [n for n in names if n not in out]
 
 
-def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str]) -> bytes:
+def state_member(member: str) -> bool:
+    """Is the bundle member state the kit restores (a `claude/root/` member is the project-local files, checked by the kit)?"""
+    parts = member.split("/")
+    if parts[1] == "root":
+        return True
+    rest = parts[2:]
+    return (len(rest) == 1 and rest[0] in CONFIG_STATE_FILES) or (len(rest) >= 2 and rest[0] in CONFIG_STATE_DIRS)
+
+
+def not_restored(members: Sequence[str]) -> dict[str, Any]:
+    """The config members the kit does not take, for the restore record: per top-level name the number of files; `agents`,
+    `skills` and `plugins` (code Claude Code runs) are named as such: a restore must not let a compromised container plant code the
+    host runs (D-338), and AFClaude's own agent definitions live in the repo."""
+    counts: dict[str, int] = {}
+    for m in members:
+        top = m.split("/")[2]
+        counts[top] = counts.get(top, 0) + 1
+    return {"files_per_name": counts, "runs_code": sorted(n for n in counts if n in RUNS_CODE),
+            "reason": "not state: written by claude-config apply (settings, hooks, CLAUDE.md) or left to the owner (agents, skills, plugins, "
+                      "anything else), D-400"}
+
+
+def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropped: list[str]) -> bytes:
     """`.claude.json` with the `projects` keys and every path-like value mapped (the trust marks and the repo paths follow the
-    new places); a key that two old paths map to is an error. The file is rewritten as JSON (Claude Code rewrites it anyway)."""
+    new places); a key that two old paths map to is an error. Keys that make Claude Code run or allow something (hooks, helpers,
+    MCP servers, allow rules: the kit refuses them) are dropped and listed in `dropped`; `claude-config apply` sets AFClaude's own
+    MCP entry. The file is rewritten as JSON (Claude Code rewrites it anyway)."""
     try:
         doc = json.loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as e:
@@ -193,7 +232,9 @@ def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str]) -> by
         raise RestoreError("the carried .claude.json is not an object")
     out: dict[str, Any] = {}
     for k, v in doc.items():
-        if k == "projects" and isinstance(v, dict):
+        if k in JSON_TOP_DENY:
+            dropped.append(k)
+        elif k == "projects" and isinstance(v, dict):
             projs: dict[str, Any] = {}
             for path, entry in v.items():
                 new = pm.map(path) if pathmap.looks_like_path(path) else None
@@ -202,6 +243,10 @@ def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str]) -> by
                     new = path
                 if new in projs:
                     raise RestoreError(f".claude.json projects: two paths map to {new}")
+                if isinstance(entry, dict):
+                    gone = [x for x in JSON_PROJECT_DENY if x in entry]
+                    dropped.extend(f"projects[{path}].{x}" for x in gone)
+                    entry = {x: y for x, y in entry.items() if x not in gone}
                 projs[new] = pm.walk(entry, f".claude.json projects[{path}]", unmapped)
             out[k] = projs
         else:
@@ -247,8 +292,9 @@ def _read(path: str) -> bytes:
 # ------------------------------------------------------------------ the restore
 
 class ClaudeRestore:
-    """What backup.restore calls for a bundle with a Claude part: `preflight` (before anything is extracted), `apply` (on the
-    restored database in the work area, before it is put in place)."""
+    """What backup.restore calls for a bundle with a Claude part: `preflight` (before anything is extracted), `prepare` (on the
+    restored database in the work area: the map, the members, the database's paths; writes nothing on the host) and `write` (the
+    kit call, the last step that can fail: backup.restore runs every other check before it)."""
 
     def __init__(self, working_root: str, kit: Optional[RestoreKit] = None) -> None:
         self.root = working_root
@@ -258,6 +304,8 @@ class ClaudeRestore:
         self.root_index = -1
         self.install_line = ""
         self.old_root = ""
+        self.same_host = True
+        self._out: list[Member] = []
 
     def preflight(self, manifest: Mapping[str, Any]) -> None:
         c = manifest.get("claude")
@@ -268,9 +316,6 @@ class ClaudeRestore:
             workroot.check_root(self.root)
         except ValueError as e:
             raise RestoreError(f"the working folder {self.root!r}: {e}") from e
-        why = pathmap.new_root_refusal(c["old_root"], self.root)
-        if why:
-            raise RestoreError(why)
         try:
             self.kit.check()
             conf = self.kit.host_config()
@@ -279,22 +324,35 @@ class ClaudeRestore:
         import setup_steps
         self.install_line = setup_steps.install_line(self.root, self.config_dir, conf)
         roots = [r for r in (conf.get("roots") or []) if isinstance(r, str)]
+        # the old install is on this host when the kit lists its workspace beside the new folder (D-400): only then must the new folder
+        # keep clear of it; on another server the same folder layout is fine (the kit still refuses a config dir that holds files)
+        self.same_host = any(pathmap._under(c["old_root"], r) or pathmap._under(r, c["old_root"]) for r in roots if r != self.root)
+        why = pathmap.new_root_refusal(c["old_root"], self.root, self.same_host)
+        if why:
+            raise RestoreError(why)
+        try:
+            workroot.check_ancestors(self.root, conf)           # the setup's own working-root checks, before anything is written
+        except ValueError as e:
+            raise RestoreError(f"the working folder {self.root!r}: {e}") from e
         ids = [k for k, v in (conf.get("config_dirs") or {}).items() if v == self.config_dir]
         if self.root not in roots or len(ids) != 1:
             raise RestoreError(f"the host kit does not list the new working folder and its config dir (host.json is the owner's, "
                                f"D-338: nothing here writes it). Run on the host: {self.install_line}")
         self.config_id, self.root_index = ids[0], roots.index(self.root)
 
-    def apply(self, conn: Any, manifest: Mapping[str, Any], stage: str, *, actor: str, via: str) -> dict[str, Any]:
+    def prepare(self, conn: Any, manifest: Mapping[str, Any], stage: str, *, actor: str, via: str) -> dict[str, Any]:
         c = manifest["claude"]
         self.old_root = c["old_root"]
         shared = c["mode"] == workroot.MODE_SHARED
         projects = [(r["name"], r["path"]) for r in conn.execute("SELECT name, path FROM projects WHERE path IS NOT NULL")]
         members = sorted(f["member"] for f in c["files"])
         sums = {f["member"]: f for f in c["files"]}
-        write, owned = claudehome.restorable(members, shared)
+        write_all, owned = claudehome.restorable(members, shared)
+        write = [m for m in write_all if state_member(m)]
+        left_out = [m for m in write_all if not state_member(m)]
         pm = build_map(c, self.root, self.config_dir, projects)
         unmapped: list[str] = []
+        dropped: list[str] = []
 
         def staged(m: str) -> str:
             return os.path.join(stage, *m.split("/")[1:])               # claude/config/x -> <stage>/config/x
@@ -316,7 +374,7 @@ class ClaudeRestore:
             if m == CLAUDE_JSON:
                 path = os.path.join(stage, MAPPED_DIR, "claude.json")
                 with open(staged(m), "rb") as fh, open(path, "wb") as fo:
-                    fo.write(map_claude_json(fh.read(), pm, unmapped))
+                    fo.write(map_claude_json(fh.read(), pm, unmapped, dropped))
             elif m == HISTORY:
                 path = os.path.join(stage, MAPPED_DIR, "history.jsonl")
                 map_history(staged(m), path, pm, unmapped)
@@ -336,13 +394,24 @@ class ClaudeRestore:
                                      hooks_root_index=self.root_index, project_paths=[])
         record = {"mode": c["mode"], "old_config_dir": c["old_config_dir"], "config_id": self.config_id, "root_index": self.root_index,
                   "dir_map": dir_map, "unmapped_dirs": unmapped_dirs, "rewritten": rewritten, "written": len(out),
-                  "bytes": sum(m.size for m in out), "not_written": owned,
+                  "bytes": sum(m.size for m in out), "not_written": owned, "not_restored": not_restored(left_out),
+                  "claude_json_dropped": dropped,
                   "differences": claudehome.carried_differences(spec, carried),
                   "files_unmapped": unmapped[:UNMAPPED_MAX], "files_unmapped_count": len(unmapped),
                   "transcripts": "contents unchanged: --resume finds a session by id in every project dir (docs/phase5d_x0_spike.md)",
                   "install_line": self.install_line}
         actions.perform(conn, "install.path_map", {"map": pm.to_json(), "old_root": c["old_root"], "new_root": self.root,
-                                                   "new_config_dir": self.config_dir, "claude": record}, actor=actor, via=via)
+                                                   "new_config_dir": self.config_dir, "claude": record,
+                                                   "same_host": self.same_host}, actor=actor, via=via)
+        self._out = out
+        return record
+
+    def write(self) -> None:
+        """The kit writes the mapped members (the config dir, the projects' local files): the last step that can fail. A failure
+        here, or a kit that answers something else than was sent, leaves the host as the kit left it (it removes what it made)."""
+        out = self._out
+        if not out:
+            raise RestoreError("write() before prepare()")
         try:
             done = self.kit.restore(self.config_id, self.root_index, out)
         except RestoreError as e:
@@ -353,8 +422,7 @@ class ClaudeRestore:
         want = {m.name: m.sha256 for m in out}
         if done != want:
             raise RestoreError(f"the kit wrote {len(done)} files, expected {len(want)}, or checksums differ: "
-                               f"{sorted(set(done) ^ set(want))[:5]}")
-        return record
+                               f"{sorted(set(done) ^ set(want))[:5]}: the config dir {self.config_dir} holds what the kit wrote")
 
     def _new_name(self, member: str, pm: pathmap.PathMap, dir_map: Mapping[str, str]) -> str:
         """The kit's member name for a bundle member: the project dir renamed, a project's local file moved into its clone."""

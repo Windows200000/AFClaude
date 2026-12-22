@@ -937,7 +937,7 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
                                           "the install before the move" if manifest["kind"] == "move" else
                                           f"restored from a backup (bundle of {moment}): its processes belong to the "
                                           "install that was backed up"), actor, via=via)
-            claude_record = (claude.apply(conn, manifest, claude_into, actor=actor, via=via) if claude is not None else None)
+            claude_record = (claude.prepare(conn, manifest, claude_into, actor=actor, via=via) if claude is not None else None)
             check = _meta(conn, "master_key_check")
             conn.execute("PRAGMA journal_mode=DELETE")       # fold the WAL in: one file to move
         finally:
@@ -951,6 +951,8 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
                 if not os.path.lexists(lock):
                     made.append(lock)
                 _check_restore_key(into, check, manifest["master_key"] is not None)
+            if claude is not None:
+                claude.write()           # the host kit writes the Claude part: after every check above, the last step that can fail
             os.link(db, target)          # fails if a database appeared at target meanwhile: never overwritten
             linked = True
         finally:

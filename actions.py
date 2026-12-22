@@ -2210,20 +2210,25 @@ def restore_record(conn: sqlite3.Connection) -> dict[str, Any] | None:
 
 @action("install.path_map", "install", owner_only=True)
 def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any, new_root: Any, new_config_dir: Any,
-                     claude: Any = None) -> Result:
+                     claude: Any = None, same_host: Any = True) -> Result:
     """The DB side of a restore into a new working root (phase 5d X5, docs/phase5d_plan.md §3.5; D-187, D-165): `map`
     (pathmap.PathMap.to_json) is applied to projects.path, driven_sessions.cwd, the prompt variables' values and the settings'
     values; the config dir of AFClaude's own session kinds becomes `new_config_dir` (a `stall` row, the owner's, keeps its own);
     working_root = `new_root` (origin `restore`, claude_config_mode `separate`); meta.restore_record keeps the report: every
     mapped table, every path-like value no pair covers and every one kept on purpose, never silently (D-235), plus `claude`
     (restore_claude.py's part: the renamed project dirs, rewritten files with both checksums, spec-owned members not written,
-    the carried differences). The new root must pass the working root's own checks and may not be, hold or lie inside `old_root`.
+    the carried differences). The new root must pass the working root's own checks and, when the bundle's old install is on this
+    host (`same_host`, D-400: the caller checked host.json), may not be, hold or lie inside `old_root`. Rows of `sessions`
+    (the transcript index), `scheduled_jobs.cmd` and `standing_rules.match` that name an old path are listed in `kept` (derived or
+    the owner's own); `scheduled_jobs.cwd` is mapped.
     -> {mapped, unmapped, kept, working_root}."""
     for k, v in (("old_root", old_root), ("new_root", new_root), ("new_config_dir", new_config_dir)):
         if not isinstance(v, str) or not v.startswith("/"):
             raise ValueError(f"{k} must be an absolute path")
     pm = pathmap.PathMap.from_json(map)
-    why = pathmap.new_root_refusal(old_root, new_root)
+    if not isinstance(same_host, bool):
+        raise ValueError("same_host must be true or false")
+    why = pathmap.new_root_refusal(old_root, new_root, same_host)
     if why:
         raise ValueError(why)
     if new_config_dir != workroot.afclaude_config_dir(new_root):
@@ -2255,6 +2260,20 @@ def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any
         if new != r["value"]:
             conn.execute("UPDATE prompt_vars SET value=? WHERE project_id=? AND name=?", (new, r["project_id"], r["name"]))
             mapped["prompt_vars"] += 1
+    for r in conn.execute("SELECT id, cwd FROM scheduled_jobs WHERE cwd IS NOT NULL").fetchall():
+        new = pm.walk(r["cwd"], f"scheduled_jobs.cwd of job {r['id']}", unmapped)
+        if new != r["cwd"]:
+            conn.execute("UPDATE scheduled_jobs SET cwd=? WHERE id=?", (new, r["id"]))
+            mapped["scheduled_jobs"] = mapped.get("scheduled_jobs", 0) + 1
+    olds = pm.olds()
+    for table, cols, why_kept in (("sessions", ("path", "project_dir", "cwd"), "the transcript index: rebuilt by the scan of the new config dir"),
+                                  ("scheduled_jobs", ("cmd",), "a pending job's command line is not rewritten: look at it"),
+                                  ("standing_rules", ("match",), "the owner's own rule: kept as it is")):
+        for col in cols:
+            n = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE " + " OR ".join([f"instr({col}, ?) > 0"] * len(olds)),
+                             tuple(olds)).fetchone()[0] if olds else 0
+            if n:
+                kept.append(f"{table}.{col}: {n} row(s) name an old path; {why_kept}")
     own = ("working_root", "working_root_origin", "claude_config_mode")
     for r in conn.execute("SELECT key, value FROM settings").fetchall():
         if r["key"] in own:
@@ -2320,7 +2339,7 @@ def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any, live_host:
     reason "restored from a backup of <time>: check and resume" (a pause the backup already carried is kept; a move
     bundle's own pause, set by the move, is not: "moved from another server (bundle of <time>): check the host setup,
     then resume").
-    A rollback keeps a finished or half-done setup (phase 5d X5, the X3 review note): the epoch bump alone would make
+    A rollback that does not cross a move (rollback.py passes `live_host` only then) keeps a finished or half-done setup (phase 5d X5, the X3 review note): the epoch bump alone would make
     meta.setup_state count as none and the owner would answer root, mode, plan and sign-in again, for a database that
     is the same install's on the same host with the same folders. `live_host` (rollback.py: the live database's
     working_root and claude_config_mode) must equal the restored database's own values, and the record must be valid for
@@ -2351,7 +2370,11 @@ def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any, live_host:
         paused = True
     setup_kept = False
     if src["kind"] == "rollback" and isinstance(live_host, dict):
-        rec = setupstate.parse(store.get_meta(conn, setupstate.META_KEY), iid, old_epoch)    # valid for the restored epoch, else empty
+        try:
+            rec = setupstate.parse(store.get_meta(conn, setupstate.META_KEY), iid, old_epoch)    # valid for the restored epoch, else empty
+        except setupstate.SetupStateError as e:      # a rollback must not fail after the swap over a record the epoch bump drops anyway
+            logging.getLogger(__name__).warning("rollback: meta.setup_state is damaged (%s): not kept, the setup runs again", e)
+            rec = setupstate.empty(iid, old_epoch)
         same = live_host == {k: get_setting(conn, k) for k in ("working_root", "claude_config_mode")}
         if rec["steps"] and same:
             store.set_meta(conn, setupstate.META_KEY, json.dumps(dict(rec, install_epoch=epoch)))

@@ -57,11 +57,17 @@ class PathMap:
             pairs[k] = tuple((r[0], r[1]) for r in rows)
         return PathMap(pairs["prefix"], pairs["exact"])
 
+    def olds(self) -> list[str]:
+        return [o for o, _n in (*self.exact, *self.prefix)]
+
     def walk(self, value: Any, where: str, unmapped: list[str]) -> Any:
         """`value` (JSON data) with every path-like string mapped; a path-like string no pair covers is listed in `unmapped`
-        as `<where>: <it>` and kept (the restore record names it: nothing is silently kept)."""
+        as `<where>: <it>` and kept (the restore record names it: nothing is silently kept); free text that holds an old path is
+        listed the same way (not rewritten)."""
         if isinstance(value, str):
             if not looks_like_path(value):
+                if any(o in value for o in self.olds()):          # free text, a path with a space: not rewritten, never silent
+                    unmapped.append(f"{where}: embedded old path in text: {value[:120]}")
                 return value
             new = self.map(value)
             if new is None:
@@ -75,10 +81,13 @@ class PathMap:
         return value
 
 
-def new_root_refusal(old_root: str, new_root: str) -> Optional[str]:
-    """Why `new_root` can't take the restore of a bundle made at `old_root`, or None (D-187; phase 5d X5 (d)): the same folder,
+def new_root_refusal(old_root: str, new_root: str, same_host: bool = True) -> Optional[str]:
+    """Why `new_root` can't take the restore of a bundle made at `old_root`, or None (D-187, D-400; phase 5d X5 (d)): the same folder,
     a folder inside the old workspace or one that holds it. The old and the new sessions, transcripts and clones would not be
-    separable (the move leaves the old tree untouched, 5e)."""
+    separable (the move leaves the old tree untouched, 5e). Only on the same host: on another server the old tree is not there and
+    the same folder layout is fine (`same_host` False: nothing is refused)."""
+    if not same_host:
+        return None
     if _under(new_root, old_root):
         return (f"the new working folder {new_root} is the old one or inside it ({old_root}): the old tree stays as it is "
                 "(a move never touches it), so the new folder must be somewhere else")

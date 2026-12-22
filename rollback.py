@@ -603,7 +603,7 @@ def _restored(db: str, facts: dict[str, Any], actor: str) -> dict[str, Any]:
         source = {"install_id": facts["install_id"], "install_epoch": facts["live_epoch"],
                   "created_at": facts["at"], "app_version": actions._code_version(),
                   "schema_version": facts["schema_version"], "bundle_sha256": backup._sha256(db), "kind": "rollback"}
-        res: dict[str, Any] = actions.perform(conn, "install.restored", {"source": source, "live_host": facts.get("live_host")},
+        res: dict[str, Any] = actions.perform(conn, "install.restored", {"source": source, "live_host": None if facts.get("crosses_move") else facts.get("live_host")},
                                               actor=actor, via="cli")
         settle_runner(conn, f"ended by a rollback to {facts['at']}: its process belongs to the install before it", actor)
         return res
