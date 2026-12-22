@@ -9,6 +9,8 @@ import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
 
+import testenv  # noqa: F401  (first: a temp DB and data dir, no live settings)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "tools"))
 import deploy  # noqa: E402
