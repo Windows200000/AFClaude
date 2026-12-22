@@ -425,7 +425,17 @@ def steps(st: Stage) -> None:
         look = st.timed("selection", lambda: st.selection(cut))
         with open(st.secret, "w", encoding="utf-8") as fh:
             json.dump(look, fh, indent=1)
-        cut.state["answers"] = {"credentials": "none", "selection_digest": look["claude"]["digest"], "claude_plan": PLAN}
+        # confirmed as the owner does it, days before the move: the summary's file, so sessions of the confirmed kinds may have started since (§3.2)
+        summary, confirmed = look["claude"]["summary"], cut.run_path("selection.json")
+        write_private(confirmed, json.dumps(summary))
+        cut.state["answers"] = {"credentials": "none", "selection_digest": summary["digest"], "selection_file": confirmed, "claude_plan": PLAN}
+        why = cut.selection_problem(confirmed, summary["digest"], "none")
+        if why:
+            raise RehearsalError(f"the driver refuses the summary of the dry run: {why}")
+        st.m["selection"] = {"sessions": len(summary["sessions"]), "carried": sum(s["included"] for s in summary["sessions"]),
+                             "foreign": sum(len(v) for v in summary["foreign"].values()), "project_dirs": len(summary["project_dirs"]),
+                             "memory_dirs": len(summary["memory_dirs"]), "extras": len(summary["extras"]),
+                             "bytes": look["claude"]["claude_bytes"]}
         st.timed("move_file", cut.do_move_file)
         st.m["bundle_bytes"] = os.path.getsize(cut.state["bundle"])
         fence = store.fence_read(os.path.join(cut.old_data(), "afclaude.db"))
