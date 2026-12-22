@@ -288,6 +288,8 @@ class NoticeReplyPage(unittest.TestCase):
                      "esc(n.title)", "md(n.text)"):
             self.assertIn(part, card)
         self.assertIn('api("", { text: text, notice: id })', page)      # the message box's endpoint, with its key
+        self.assertIn('data-seen="\' + seen + \'"', card)              # Dismiss says how many replies it showed
+        self.assertIn("api(path(id), seen === null ? {} : { seen: Number(seen) })", page)
         self.assertIn(".item.ntc.wait { border-left-color: #f59e0b; }", page)
         self.assertIn('notice: "Notice"', page)
 

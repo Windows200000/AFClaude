@@ -728,12 +728,13 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   function noticeItem(n) {
     var src = (n.source && n.source.indexOf("/review:") >= 0 ? "review" : "notice") + (n.project ? " · " + esc(n.project) : "") + " · " +
       esc(n.updated_berlin || n.posted_berlin);
-    var t = n.thread, wait = t && t.waiting;
+    var t = n.thread, wait = t && t.waiting,
+      seen = t ? t.rows.reduce(function (a, r) { return a + (r.replies || []).length; }, 0) : 0;   // sent with Dismiss
     return '<div class="item ntc' + (wait ? " wait" : "") + '"><div class="src">' + src + "</div><strong>" + esc(n.title) + "</strong>" + md(n.text) +
       (t ? t.rows.map(msgItem).join("") : "") +
       '<div class="thr-reply">' + draft("r" + n.id, 2, "Your reply to this notice") +
       '<button type="button" data-reply-notice="' + n.id + '">Send</button></div>' +
-      '<div class="thr-end"><span class="t"></span><button type="button" data-notice="' + n.id + '"' +
+      '<div class="thr-end"><span class="t"></span><button type="button" data-notice="' + n.id + '" data-seen="' + seen + '"' +
       (wait ? ' data-tip="The answer to your reply will show in the message box"' : "") + '>Dismiss</button></div></div>';
   }
   // D-324: a thread card's content: the first message and its reply, the follow-ups, a reply field for this
@@ -818,7 +819,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       b.addEventListener("click", function () {
         var id = Number(b.getAttribute(attr));
         b.disabled = true;
-        api(path(id), {}).then(function () {
+        var seen = b.getAttribute("data-seen");       // a notice card: a reply it did not show stays in view (D-409)
+        api(path(id), seen === null ? {} : { seen: Number(seen) }).then(function () {
           drop(id);
           pollMessages(false);
           if ($("past-box").open) loadPast();

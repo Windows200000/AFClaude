@@ -1710,6 +1710,24 @@ class NoticeReplyEndpoint(Served):
         self.assertEqual(self.call("POST", path=f"/afclaude/api/inbox/notice/{self.nid}/dismiss", body={})[0], 200)
         self.assertEqual(self.call("POST", body={"text": "x", "notice": self.nid})[0], 409)
 
+    def test_a_notice_id_past_the_databases_range_is_refused(self):
+        self.assertEqual(self.call("POST", body={"text": "x", "notice": 10 ** 30})[0], 400)
+
+    def test_dismiss_takes_what_the_card_showed(self):
+        path = f"/afclaude/api/inbox/notice/{self.nid}/dismiss"
+        m = self.call("POST", body={"text": "Which disk?", "notice": self.nid})[1]
+        for body in ({"seen": "1"}, {"nope": 1}):
+            self.assertEqual(self.call("POST", path=path, body=body)[0], 400, body)
+        actions.perform(self.conn, "inbox.triage", {"message_id": m["id"], "verdict": "now", "reason": "r"},
+                        actor="runner:inbox", via="runner")
+        actions.perform(self.conn, "inbox.deliver", {"message_id": m["id"], "plan": "send-keys"}, actor="runner:inbox",
+                        via="runner")
+        actions.perform(self.conn, "inbox.reply", {"message_id": m["id"], "answer": "The data disk."}, actor="cli",
+                        via="cli")
+        self.assertEqual(self.call("POST", path=path, body={"seen": 0})[0], 200)
+        box = self.call("GET")[1]
+        self.assertEqual((box["notices"], [t["id"] for t in box["threads"]]), ([], [m["id"]]))
+
 
 class CLI(DB):
     def setUp(self):

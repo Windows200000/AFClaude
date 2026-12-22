@@ -3188,7 +3188,7 @@ def _inbox_audit(m: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """A message for the audit row: every field but the texts, which are named by size and sha256."""
     if m is None:
         return None
-    out = {k: v for k, v in m.items() if k not in ("text", "answer", "answer_parts", "triage_usage")}
+    out = {k: v for k, v in m.items() if k not in ("text", "answer", "answer_parts", "triage_usage", "notice_quote")}
     out.update(text=_digest(m.get("text")), answer=_digest(m.get("answer")))
     return out
 
@@ -3235,6 +3235,11 @@ def _notice_session(conn: sqlite3.Connection, n: Mapping[str, Any]) -> str:
     return _inbox_session(conn, int(pid))
 
 
+def _notice_quote(n: Mapping[str, Any]) -> str:
+    """D-409: the notice's title and text as stored with a reply to it (inbox_messages.notice_quote)."""
+    return json.dumps({"title": n["title"], "text": n["text"]}, ensure_ascii=False)
+
+
 @action("inbox.post", "inbox", owner_only=True)
 def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = None, project: Any = None,
                parent: Any = None, notice: Any = None) -> Result:
@@ -3249,7 +3254,7 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
     starts the notice's thread (notices of no project: AFClaude's task-manager), later ones follow it up."""
     if session_id is not None and project is not None:
         raise ValueError("name a project or a session, not both")
-    root_id = notice_id = sid = None
+    root_id = notice_id = sid = quote = None
     if notice is not None:
         if session_id is not None or project is not None or parent is not None:
             raise ValueError("a reply to a notice goes to the notice's task-manager: name no project, session "
@@ -3259,7 +3264,7 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
             raise store.InvalidTransition(f"notice #{n['id']} was dismissed: write it in the message box instead")
         root = store.inbox_notice_root(conn, n["id"])
         if root is None:
-            sid, notice_id = _notice_session(conn, n), n["id"]
+            sid, notice_id, quote = _notice_session(conn, n), n["id"], _notice_quote(n)
         else:
             parent = root["id"]
     if parent is not None:
@@ -3270,9 +3275,12 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
         if root["status"] == "error":
             raise store.InvalidTransition(f"inbox message #{root['id']} failed: retry it before following it up")
         sid, root_id = current_session(conn, root["session_id"]), root["id"]
+        if root["notice_id"] is not None:    # D-409: what the owner saw: the notice if shown, else the card's quote
+            shown = store.get_notice(conn, root["notice_id"])
+            quote = _notice_quote(shown) if shown is not None and shown["dismissed_at"] is None else root["notice_quote"]
     elif sid is None:
         sid = session_id if session_id is not None else _inbox_session(conn, project)
-    m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=root_id, notice_id=notice_id)
+    m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=root_id, notice_id=notice_id, notice_quote=quote)
     return Result(m, m["id"], None, _inbox_audit(m))
 
 
@@ -3535,21 +3543,25 @@ def notice_post_once(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, 
 
 
 @action("notice.dismiss", "notice", owner_only=True)
-def notice_dismiss(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any) -> Result:
+def notice_dismiss(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any, seen: Any = None) -> Result:
     """The owner dismisses a notice: it leaves the dashboard (D-306). Its reply thread (D-409) goes with it to the
     past items when it is answered and nothing in it waits; else it stays as a thread card in the message area, so
-    the task-manager's reply still reaches the owner."""
+    the task-manager's reply still reaches the owner. `seen`: how many replies the dismissed card showed; when
+    the thread has more by now (the page can be minutes old), it stays as a card too. None (the CLI): not checked."""
+    if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int) or seen < 0):
+        raise ValueError(f"seen must be a number of replies, got {seen!r}")
     before = store.notice_row(conn, notice_id)
     if before["dismissed_at"] is not None:
         raise store.InvalidTransition(f"notice #{before['id']} is already dismissed")
     after = store.update_notice(conn, before["id"], dismissed_at=store.now_iso())
-    _dismiss_notice_thread(conn, ctx, before["id"])
+    _dismiss_notice_thread(conn, ctx, before["id"], seen)
     return Result(after, after["id"], before, after)
 
 
-def _dismiss_notice_thread(conn: sqlite3.Connection, ctx: Ctx, notice_id: int) -> None:
+def _dismiss_notice_thread(conn: sqlite3.Connection, ctx: Ctx, notice_id: int, seen: int | None) -> None:
     """D-409: the thread on a notice just dismissed leaves with it (audited as inbox.dismiss), unless it has no
-    reply yet or a message of it still waits for one (inbox.waiting, as the card showed it in yellow)."""
+    reply yet, a message of it still waits for one (inbox.waiting, as the card showed it in yellow) or failed
+    (its error and Retry stay in view), or it has more replies than the card showed (`seen`)."""
     root = store.inbox_notice_root(conn, notice_id)
     if root is None or not store.inbox_thread_answered(conn, root["id"]):
         return
@@ -3557,7 +3569,9 @@ def _dismiss_notice_thread(conn: sqlite3.Connection, ctx: Ctx, notice_id: int) -
     rows = store.inbox_thread_rows(conn, root["id"])
     covered = inbox.covered(rows)
     reset = timedelta(hours=float(get_setting(conn, "ui_chat_reset_hours")))
-    if any(m["id"] not in covered and inbox.waiting(m, reset=reset) for m in rows):
+    if any(m["status"] == "error" or (m["id"] not in covered and inbox.waiting(m, reset=reset)) for m in rows):
+        return
+    if seen is not None and sum(len(store.inbox_replies(m)) for m in rows) > seen:
         return
     done = store.update_inbox(conn, root["id"], ("pending", "delivered", "noted", "included", "answered", "error"),
                               dismissed_at=store.now_iso())

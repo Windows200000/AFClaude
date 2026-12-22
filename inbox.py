@@ -218,11 +218,16 @@ def replied_before(conn: sqlite3.Connection, m: dict[str, Any]) -> bool:
     return any(r["answered_at"] for r in store.inbox_thread_rows(conn, m["parent_id"]) if r["id"] < m["id"])
 
 
-def notice_about(conn: sqlite3.Connection, notice_id: int, short: bool = False) -> str:
+def quoted(m: dict[str, Any]) -> dict[str, str] | None:
+    """D-409: the notice's title and text stored with a message of a notice's thread, else None."""
+    return json.loads(m["notice_quote"]) if m.get("notice_quote") else None
+
+
+def notice_about(notice_id: int, n: dict[str, str], short: bool = False) -> str:
     """D-409: what a reply's delivery says about the notice: its number and its title and text on one line (the
-    text cut at NOTICE_QUOTE_MAX), so it reads without a lookup; `short`: the title only."""
-    n = store.notice_row(conn, notice_id)
-    head = f"the dashboard notice #{n['id']}"
+    text cut at NOTICE_QUOTE_MAX), so it reads without a lookup; `short`: the title only. `n`: the notice as it
+    stood when the owner wrote (quoted)."""
+    head = f"the dashboard notice #{notice_id}"
     if short:
         return f"{head} \"{one_line(n['title'])}\""
     text = one_line(n["text"])
@@ -240,13 +245,15 @@ def question_about(conn: sqlite3.Connection, m: dict[str, Any], short: bool = Fa
     if m.get("parent_id") is not None:
         root = store.get_inbox(conn, m["parent_id"])
         nid = root.get("notice_id") if root is not None else None
-        on = f"; the thread is about {notice_about(conn, nid, short)}" if nid is not None else ""
+        saw = quoted(m) or (quoted(root) if root is not None else None)
+        on = f"; the thread is about {notice_about(nid, saw, short)}" if nid is not None and saw else ""
         if not replied_before(conn, m):                    # D-377: added to a message that has no reply yet
             return (f"follow-up to the owner's own message inbox #{m['parent_id']}, which you have not answered yet "
                     f"(python3 tasks.py inbox show {m['parent_id']}){on}")
         return f"follow-up to your reply on inbox #{m['parent_id']} (python3 tasks.py inbox show {m['parent_id']}){on}"
-    if m.get("notice_id") is not None:
-        return "reply to " + notice_about(conn, m["notice_id"], short)
+    own = quoted(m)
+    if m.get("notice_id") is not None and own:
+        return "reply to " + notice_about(m["notice_id"], own, short)
     qid = m.get("question_id")
     if qid is None:
         return None
@@ -623,7 +630,7 @@ def thread_view(conn: sqlite3.Connection, rows: list[dict[str, Any]], now: datet
     the owner followed it up, D-377)."""
     root = rows[0]
     q = store.get_task(conn, root["question_id"]) if root.get("question_id") is not None else None
-    n = store.get_notice(conn, root["notice_id"]) if root.get("notice_id") is not None else None
+    n = quoted(root)
     needs = thread_needs_input(rows)
     last = max(activity(m) for m in rows)
     reset = reset if reset is not None else timedelta(hours=float(actions.get_setting(conn, "ui_chat_reset_hours")))
@@ -635,7 +642,7 @@ def thread_view(conn: sqlite3.Connection, rows: list[dict[str, Any]], now: datet
             "activity_berlin": berlin(last.isoformat(), VIEW_FMT),
             "question": ({"id": q["id"], "title": q["title"], "text": q["blocked_question"]}
                          if q is not None else None),
-            "notice": ({"id": n["id"], "title": n["title"], "text": n["text"]} if n is not None else None)}
+            "notice": ({"id": root["notice_id"], **n} if n is not None else None)}
 
 
 def notice_view(n: dict[str, Any], thread: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -726,10 +733,13 @@ def past(conn: sqlite3.Connection) -> dict[str, Any]:
         root = rows[0]
         asked = store.get_task(conn, root["question_id"]) if root.get("question_id") is not None else None
         parts = [("question", asked["blocked_question"] or "")] if asked is not None else []
-        note = store.get_notice(conn, root["notice_id"]) if root.get("notice_id") is not None else None
-        if note is not None:                                   # D-409: the thread shows what was replied to
-            parts.append(("notice", f"{note['title']}\n\n{note['text']}"))
+        note = quoted(root)
+        shown = None
         for m in rows:
+            saw = quoted(m)                  # D-409: what was replied to, again where the notice changed in between
+            if saw is not None and saw != shown:
+                parts.append(("notice", f"{saw['title']}\n\n{saw['text']}"))
+                shown = saw
             parts.append(("you", m["text"]))
             parts.extend(("task-manager", r["text"]) for r in store.inbox_replies(m))     # D-387: one each
         found.append(_past_item("thread", f"inbox #{root['id']}", root["dismissed_at"],

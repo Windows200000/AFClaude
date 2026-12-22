@@ -3,6 +3,7 @@
 notice.dismiss, audited), the review docs' own notices (doc.set / doc.sync of review:*), the
 inbox view, and the CLI. The inbox API's dismiss route and the page: test_inbox.py; the MCP
 tool: test_mcp_server.py."""
+import json
 import os
 import sys
 import types
@@ -164,9 +165,7 @@ class Replies(Env):
         about = inbox.question_about(self.conn, m)
         self.assertEqual(about, f"reply to the dashboard notice #{self.n['id']}, which read (not the owner's words): "
                                 '"The backup failed: The disk is **full**. ⏎ Free some space."')
-        with store.transaction(self.conn):
-            self.conn.execute("UPDATE notices SET text=? WHERE id=?", ("x" * 2000, self.n["id"]))
-        long = inbox.question_about(self.conn, m)
+        long = inbox.question_about(self.conn, dict(m, notice_quote=json.dumps({"title": "T", "text": "x" * 2000})))
         self.assertIn("x" * inbox.NOTICE_QUOTE_MAX + "... (cut; the full text: python3 tasks.py notice list --all)", long)
         self.assertNotIn("x" * (inbox.NOTICE_QUOTE_MAX + 1), long)
         self.assertEqual(inbox.question_about(self.conn, m, short=True),
@@ -247,6 +246,49 @@ class Replies(Env):
         self.assertEqual([(t["id"], t["notice"]["title"]) for t in v["threads"]], [(m["id"], "The backup failed")])
         self.do("inbox.dismiss", actor="owner", via="dashboard", message_id=m["id"])   # now like any thread
         self.assertEqual(inbox.view(self.conn)["threads"], [])
+
+    def test_a_failed_follow_up_keeps_the_thread_as_a_card(self):
+        a = self.post("How much space?")
+        self.answer(a["id"])
+        b = self.post("And the old backups?")
+        self.do("inbox.triage", actor="runner:inbox", via="runner", message_id=b["id"], verdict="now", reason="r")
+        self.do("inbox.fail", actor="runner:inbox", via="runner", message_id=b["id"], error="session gone")
+        self.do("notice.dismiss", actor="owner", via="dashboard", notice_id=self.n["id"])
+        self.assertIsNone(store.get_inbox(self.conn, a["id"])["dismissed_at"])
+        v = inbox.view(self.conn)
+        self.assertEqual([(r["text"], r["status"]) for t in v["threads"] for r in t["rows"]],
+                         [("How much space?", "answered"), ("And the old backups?", "error")])
+
+    def test_a_reply_the_card_did_not_show_keeps_the_thread(self):
+        m = self.post("How much space?")
+        self.answer(m["id"])
+        with self.assertRaises(ValueError):
+            self.do("notice.dismiss", actor="owner", via="dashboard", notice_id=self.n["id"], seen=-1)
+        self.do("notice.dismiss", actor="owner", via="dashboard", notice_id=self.n["id"], seen=0)   # a stale card
+        self.assertIsNone(store.get_inbox(self.conn, m["id"])["dismissed_at"])
+        self.assertEqual([t["id"] for t in inbox.view(self.conn)["threads"]], [m["id"]])
+
+    def test_a_card_that_showed_every_reply_takes_the_thread_along(self):
+        m = self.post("How much space?")
+        self.answer(m["id"])
+        self.do("notice.dismiss", actor="owner", via="dashboard", notice_id=self.n["id"], seen=1)
+        self.assertIsNotNone(store.get_inbox(self.conn, m["id"])["dismissed_at"])
+
+    def test_the_quote_is_the_notice_as_it_stood_when_the_owner_wrote(self):
+        m = self.post("How much space?")
+        store.update_notice(self.conn, self.n["id"], text="Shall I delete all old backups?")
+        self.assertIn("Free some space.", inbox.question_about(self.conn, m))
+        self.assertNotIn("old backups", inbox.question_about(self.conn, m))
+        self.answer(m["id"])
+        f = self.post("Which ones?")                              # written after the change: it quotes the new text
+        self.assertIn("old backups", inbox.question_about(self.conn, f))
+        self.answer(f["id"], "The oldest.")
+        self.do("notice.dismiss", actor="owner", via="dashboard", notice_id=self.n["id"])
+        parts = [p for p in inbox.past(self.conn)["items"] if p["kind"] == "thread"][0]["parts"]
+        self.assertEqual([x["who"] for x in parts],
+                         ["notice", "you", "task-manager", "notice", "you", "task-manager"])
+        self.assertIn("Free some space.", parts[0]["text"])
+        self.assertIn("old backups", parts[3]["text"])
 
     def test_a_review_notice_refresh_keeps_the_thread(self):
         self.do("doc.set", project="Proj", name="review:2026-11-01", text=REVIEW)

@@ -17,7 +17,8 @@ nothing new is published and the request has passed nginx's X-AFClaude-Key check
                                          (D-409); a dismissed notice is refused (409)
   POST /afclaude/api/inbox/<id>/retry    a failed message again -> 200
   POST /afclaude/api/inbox/<id>/dismiss  an answered thread (its first message's id) leaves the dashboard (D-304) -> 200
-  POST /afclaude/api/inbox/notice/<id>/dismiss   a notice leaves the questions section (D-306) -> 200
+  POST /afclaude/api/inbox/notice/<id>/dismiss   a notice leaves the questions section (D-306) -> 200;
+                                         {"seen"?: n}: the replies the card showed (D-409)
   POST /afclaude/api/questions/<id>/answer   {"answer": "..."} or {"option": i} (the 0-based index of one of
                                          its options; the server stores the option's text) -> 200: a plain
                                          question is answered
@@ -188,8 +189,14 @@ def route(conn: Any, method: str, path: str, headers: Mapping[str, str], raw: by
     if notice:
         if method != "POST":
             raise HTTPError(405, "method not allowed")
-        body_of()
-        n = actions.perform(conn, "notice.dismiss", {"notice_id": int(notice.group(1))}, actor=ACTOR, via=VIA)
+        body = body_of()
+        extra = set(body) - {"seen"}
+        if extra:
+            raise HTTPError(400, f"unknown field(s) {sorted(extra)}")
+        params = {"notice_id": int(notice.group(1))}
+        if "seen" in body:                       # how many replies the card showed (D-409)
+            params["seen"] = body["seen"]
+        n = actions.perform(conn, "notice.dismiss", params, actor=ACTOR, via=VIA)
         log(f"notice #{n['id']}: dismissed by the owner")
         return 200, inbox.notice_view(n)
     hit = MSG_RE.match(path)
