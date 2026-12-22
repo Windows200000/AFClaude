@@ -24,7 +24,7 @@ guess (D-235): the runner must not act blind.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Literal, Mapping, Optional
 from zoneinfo import ZoneInfo
@@ -49,6 +49,8 @@ WARM_FOR = timedelta(minutes=55)        # a resume this soon after the last requ
 TRIES = 3                               # sends of one act (a start, a resume, a ping) without a reply or that failed,
                                         # then the sprint fails with an alert (never silently)
 RETRY_AFTER = timedelta(minutes=1)      # ... this far apart (after a send: its reply was waited for already)
+METER_RETRY = timedelta(minutes=8)      # ... and this far after a usage reading without a meter: right after a reset the
+                                        # session meter can be missing for a while, so the tries span over 15 min
 LANDED_AFTER = timedelta(minutes=2)     # a message typed right before a restart is in the transcript by then, or never
 NOTICE_SLACK = timedelta(minutes=15)    # a notice written this long before its window's start still names that window
 
@@ -82,13 +84,13 @@ def _ts(x: Any) -> Optional[datetime]:
 
 
 def _pct(meter: Any) -> Optional[float]:
-    p = meter.get("percent") if isinstance(meter, Mapping) else None
+    p = meter.get("percent") if isinstance(meter, Mapping) and not meter.get("percent_missing") else None
     return float(p) if isinstance(p, (int, float)) and not isinstance(p, bool) else None
 
 
 def reading_from_usage(usage: Mapping[str, Any], at: datetime) -> Reading:
     """A Reading from `fresh_usage`'s shape: {"session": {"percent", "resets_at"}, "weekly": {...}} (a missing
-    meter gives None fields; end_decision refuses a reading without the weekly %)."""
+    meter or percentage gives None fields; end_decision refuses a reading without the weekly %)."""
     s, w = usage.get("session"), usage.get("weekly")
     return Reading(at, _pct(s), _ts(s.get("resets_at")) if isinstance(s, Mapping) else None,
                    _pct(w), _ts(w.get("resets_at")) if isinstance(w, Mapping) else None)
@@ -223,13 +225,14 @@ class Act:
 @dataclass(frozen=True)
 class Record:
     """What the job remembers of a sprint (keepalive keeps it in the runner state, so a restart loses nothing):
-    `window`: the session reset it waits for (kept after it has passed, until a request shows the session goes on);
+    `window`: the session reset it waits for (kept after it has passed, until a sprint message was answered);
     `full_until` / `full_at`: the meters are used up until then, known since; `started`: the start message was
-    answered."""
+    answered; `sent`: when the usage was read for the last message that was answered."""
     window: Optional[datetime] = None
     full_until: Optional[datetime] = None
     full_at: Optional[datetime] = None
     started: bool = False
+    sent: Optional[datetime] = None
 
 
 def _minute(t: datetime) -> datetime:
@@ -247,21 +250,22 @@ def notice_reset(at: datetime, reset: datetime, weekly: bool, session_length: ti
 
 
 def observe(rec: Record, seen: Seen, now: datetime) -> Record:
-    """The record after this look. A window that has passed is replaced only once the session went on after it (a
-    request): a reset nobody answered yet stays due, whatever the cache says by then (the runner was down, another
-    session opened the next window)."""
+    """The record after this look. A window that has passed is replaced only once a sprint message on a later reading
+    was answered: until then the reset stays due, whatever the cache says by then (the runner was down, another
+    session opened the next window) and whatever the session did (a request in flight at the reset, a worker's notice
+    taken at the stop, the end of a hand-off + /clear: none of them tells it that the window is open again)."""
     window, until, at = rec.window, rec.full_until, rec.full_at
     last = seen.last_request
     if seen.notice_at is not None and seen.notice_reset is not None:
         until, at = _minute(seen.notice_reset), seen.notice_at
     elif until is not None and at is not None and last is not None and last > at:
         until = at = None                       # it works again: an extra reset, or a request after the reset
-    settled = window is None or window > now or (last is not None and last >= window)
+    settled = window is None or window > now or (rec.sent is not None and rec.sent >= window)
     if until is not None and (until > now or window is None):
         window = until
     elif settled and seen.cached_reset is not None and seen.cached_reset > now:
         window = _minute(seen.cached_reset)
-    return Record(window, until, at, rec.started)
+    return replace(rec, window=window, full_until=until, full_at=at)
 
 
 def next_act(sprint_id: int, status: str, started_at: datetime, rec: Record, seen: Seen, now: datetime, *,
@@ -270,8 +274,9 @@ def next_act(sprint_id: int, status: str, started_at: datetime, rec: Record, see
     cache warm itself). `rec` is observe()'s. In this order:
       at a limit      nothing until its reset + `grace`, then the resume (or the start, when it is still due)
       not started     the start message, now
-      a session reset with no request after it: the resume at reset + `grace`, also when the session stopped
-                      before the limit (D-402: idling at the sprint stop); a request after the reset cancels it
+      a session reset with no answered sprint message since: the resume at reset + `grace`, also when the session
+                      stopped before the limit (D-402: idling at the sprint stop); a session that works again by
+                      itself gets it once it idles (a running turn only defers it)
       else            the ping at the last request + `keepwarm`, unless the resume comes within WARM_FOR of it"""
     if status != "open":
         return None
@@ -282,8 +287,10 @@ def next_act(sprint_id: int, status: str, started_at: datetime, rec: Record, see
             return Act("start", f"{key}:s:{_stamp(full)}", full + grace)
         return None if seen.running else Act("start", key, now)
     last = seen.last_request or started_at
-    window = rec.window if rec.window is not None and rec.window > last else None
+    window = rec.window if rec.window is not None and (rec.sent is None or rec.window > rec.sent) else None
     resume = None if window is None else Act("resume", f"{key}:r:{_stamp(window)}", window + grace)
+    if resume is not None and full is None and resume.at <= now and seen.running:
+        return None
     if resume is not None and (full is not None or resume.at - grace <= now or resume.at - last <= WARM_FOR):
         return resume
     ping = Act("ping", f"{key}:p:{_stamp(last)}", last + keepwarm)
@@ -298,18 +305,20 @@ def _stamp(t: datetime) -> str:
 
 @dataclass(frozen=True)
 class Try:
-    """The attempts at one act so far: its key, how many, when the last one was, and whether its message went out."""
+    """The attempts at one act so far: its key, how many, when the last one was, whether its message went out, and
+    how long to wait after one that failed before that."""
     key: str
     n: int
     at: datetime
     sent: bool = False
+    retry: timedelta = RETRY_AFTER
 
 
 def next_try(tried: Optional[Try], key: str, landed: bool, reply_wait: timedelta) -> tuple[int, Optional[datetime]]:
     """-> (the attempts at `key` so far, the earliest time of the next one or None = now). A message that landed
     gets the full reply wait before it is typed once more (a restart cut the wait short); one that is not in the
-    transcript LANDED_AFTER; a failure before anything went out RETRY_AFTER."""
+    transcript LANDED_AFTER; a failure before anything went out its own `retry`."""
     if tried is None or tried.key != key:
         return 0, None
-    wait = RETRY_AFTER if not tried.sent else reply_wait if landed else LANDED_AFTER
+    wait = tried.retry if not tried.sent else reply_wait if landed else LANDED_AFTER
     return tried.n, tried.at + wait

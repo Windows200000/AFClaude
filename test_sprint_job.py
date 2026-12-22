@@ -3,6 +3,7 @@
 (sprint.observe / next_act / next_try) and the job itself (keepalive.plan_sprint_act in the watch tick, _act_sprint)
 as the runner calls them, against a fake session (World): a transcript file, a usage meter and a clock of its own; what
 is typed lands in the transcript and is answered, or not. No claude, no tmux, no live DB."""
+import asyncio
 import json
 import os
 import shutil
@@ -19,8 +20,11 @@ import actions  # noqa: E402
 import failstop  # noqa: E402
 import keepalive as ka  # noqa: E402
 import run_metrics  # noqa: E402
+import runner  # noqa: E402
+import runner_state  # noqa: E402
 import sprint  # noqa: E402
 import store  # noqa: E402
+import test_runner  # noqa: E402  (its fake outcome and schedule)
 
 UTC = timezone.utc
 SID = "5b5b5b5b-0000-4000-8000-000000000001"
@@ -73,14 +77,23 @@ class Plan(unittest.TestCase):
             self.assertEqual(self.act(OPEN, seen, now), ("resume", RESET + GRACE))
         self.assertEqual(self.act(sprint.Record(), seen, RESET + MIN), ("start", RESET + GRACE))
 
-    def test_a_passed_reset_stays_due_until_the_session_went_on(self):
+    def test_a_passed_reset_stays_due_until_a_sprint_message_was_answered(self):
         rec = sprint.Record(window=RESET, started=True)
         later = RESET + timedelta(hours=5)
         seen = sprint.Seen(RESET - 30 * MIN, cached_reset=later)           # another session opened the next window
         self.assertEqual(self.act(rec, seen, RESET + 200 * MIN), ("resume", RESET + GRACE))
-        seen = sprint.Seen(RESET + 1 * MIN, cached_reset=later)
-        self.assertEqual(self.act(rec, seen, RESET + 2 * MIN), ("ping", RESET + 51 * MIN))
-        self.assertEqual(sprint.observe(rec, seen, RESET + 2 * MIN).window, later)
+        for m in (0, 1, 3, 20):                    # the session's own requests don't settle it: it idles now
+            seen = sprint.Seen(RESET + m * MIN, cached_reset=later)
+            self.assertEqual(self.act(rec, seen, RESET + 30 * MIN), ("resume", RESET + GRACE))
+            self.assertEqual(sprint.observe(rec, seen, RESET + 30 * MIN).window, RESET)
+        seen = sprint.Seen(RESET + 20 * MIN, running=True, cached_reset=later)
+        self.assertIsNone(self.act(rec, seen, RESET + 21 * MIN))            # it works by itself: only deferred
+        seen = sprint.Seen(RESET + 2 * MIN, cached_reset=later)
+        before = sprint.Record(window=RESET, started=True, sent=RESET - MIN)     # read before the reset: at the stop
+        self.assertEqual(self.act(before, seen, RESET + 3 * MIN), ("resume", RESET + GRACE))
+        sent = sprint.Record(window=RESET, started=True, sent=RESET + 2 * MIN)
+        self.assertEqual(self.act(sent, seen, RESET + 3 * MIN), ("ping", RESET + 52 * MIN))
+        self.assertEqual(sprint.observe(sent, seen, RESET + 3 * MIN).window, later)
 
     def test_a_request_after_the_notice_ends_the_limit(self):
         rec = sprint.Record(window=RESET, full_until=RESET, full_at=at(15), started=True)
@@ -104,6 +117,14 @@ class Plan(unittest.TestCase):
         self.assertEqual(sprint.next_try(sprint.Try("k", 1, at(0), True), "k", True, wait), (1, at(0) + wait))
         self.assertEqual(sprint.next_try(sprint.Try("k", 1, at(0), True), "k", False, wait), (1, at(2)))
         self.assertEqual(sprint.next_try(sprint.Try("k", 1, at(0), False), "k", False, wait), (1, at(1)))
+        slow = sprint.Try("k", 1, at(0), False, sprint.METER_RETRY)
+        self.assertEqual(sprint.next_try(slow, "k", False, wait), (1, at(0) + sprint.METER_RETRY))
+        self.assertGreaterEqual((sprint.TRIES - 1) * sprint.METER_RETRY, 15 * MIN)
+
+    def test_a_reading_without_a_percentage_has_none(self):
+        r = sprint.reading_from_usage({"session": {"percent": 0.0, "percent_missing": True, "resets_at": None},
+                                       "weekly": {"percent": 0.0, "resets_at": None}}, T0)
+        self.assertEqual((r.session_pct, r.week_pct), (None, 0.0))
 
     def test_the_job_keeps_the_constants_of_the_watcher(self):
         self.assertEqual(ka._round_reset(RESET + timedelta(milliseconds=700)), sprint._minute(RESET + timedelta(milliseconds=700)))
@@ -261,7 +282,7 @@ class World(unittest.TestCase):
             if act and a and ka.parse_ts(a["at"]) <= self.now and not failstop.paused(session=self.sid)["paused"]:
                 self.job("sprint", a["run"])
             # the watch ticks each minute; a stretch where nothing can come due is skipped over
-            ahead = (ka.parse_ts(a["at"]) - self.now) if a else 5 * MIN
+            ahead = ka.parse_ts(a["at"]) - self.now if a else MIN if ka.sprint_of(self.sid) else 5 * MIN
             self.now = max(self.now + MIN, min(self.now + 10 * MIN, self.now + ahead // MIN * MIN, t))
 
     def kinds(self):
@@ -335,6 +356,121 @@ class Job(World):
         self.assertEqual(self.typed, [])
         self.assertEqual(len(self.alerts), 1)
         self.assertIn("not kept warm yet", self.alerts[0][1])
+
+    def test_a_dead_session_that_ended_mid_turn_is_kept_warm(self):
+        """The same without a process: the plan is a resume, so nothing runs that the message could disturb."""
+        self.open()
+        self.preflight = (True, [], "resume")
+        self.write(SID, "tool", T0)
+        self.run_until(at(60))
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_ping", at(50))], []))
+
+    def test_a_dead_session_that_ended_mid_turn_is_resumed(self):
+        self.open()
+        self.preflight = (True, [], "resume")
+        self.run_until(RESET - 20 * MIN)
+        self.typed.clear()
+        self.write(SID, "tool", RESET - 20 * MIN)
+        self.run_until(RESET + 30 * MIN)
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_resume", RESET + 2 * MIN)], []))
+
+    def test_a_dead_session_that_ended_mid_turn_is_started(self):
+        self.write(SID, "tool", T0)
+        self.preflight = (True, [], "resume")
+        self.open(started=False)
+        self.run_until(at(30))
+        self.assertEqual((self.kinds(), self.alerts), ([("run_sprint", T0 + ka.SPRINT_TURN_HUNG)], []))
+
+    def test_a_turn_the_owner_broke_off_is_over(self):
+        self.open()
+        self.write(SID, "assistant", at(19))
+        self.write(SID, "user", at(20), "[Request interrupted by user for tool use]")
+        self.run_until(at(75))
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_ping", at(69))], []))
+
+    def test_the_owner_typing_still_holds_a_message_after_an_interrupt(self):
+        self.open()
+        self.write(SID, "user", at(0), "[Request interrupted by user]")
+        self.owner = "the owner is typing"
+        self.run_until(at(60))
+        self.assertEqual(self.typed, [])
+
+    def between(self, then):
+        """A ping is due at 40; `then` happens during its usage reading, once."""
+        self.open()
+        self.run_until(at(39))
+        real, done = self.fresh, []
+
+        def fresh(now, force=False, display=False):
+            u = real(now, force, display)
+            if not done:
+                done.append(self.now)
+                then()
+            return u
+        with mock.patch.object(ka, "fresh_usage", fresh):
+            self.run_until(at(42))
+        self.assertEqual(done, [at(40)])
+        self.assertEqual(self.typed, [])
+        self.assertNotIn("try", ka._sprint_parts(self.row()["id"]))      # not an attempt
+
+    def test_the_owner_starts_typing_during_the_usage_reading(self):
+        self.between(lambda: setattr(self, "owner", "the owner is typing"))
+        self.owner = None
+        self.run_until(at(47))
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_ping", at(45))], []))
+
+    def test_a_turn_starts_during_the_usage_reading(self):
+        self.between(lambda: self.write(SID, "user", self.now, "the owner's question"))
+        self.write(SID, "assistant", at(43))
+        self.run_until(at(95))
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_ping", at(93))], []))
+
+    def test_a_pause_during_the_usage_reading(self):
+        self.between(lambda: ka.fail_stop("something else", "test", session=SID))
+
+    def test_the_sprint_is_stopped_during_the_usage_reading(self):
+        def stop():
+            conn = store.connect()
+            actions.perform(conn, "sprint.end", {"sprint_id": self.row()["id"], "reason": "owner stop"}, actor="owner",
+                            via="cli")
+            conn.close()
+        self.between(stop)
+        self.assertEqual((self.row()["status"], self.alerts), ("ended", []))
+
+    def test_the_session_is_cleared_during_the_usage_reading(self):
+        self.between(lambda: setattr(self, "sid", NEW))
+
+    def test_a_start_is_checked_again_too(self):
+        real = self.fresh
+
+        def fresh(now, force=False, display=False):
+            self.owner = "the owner is typing" if self.now == T0 else None
+            return real(now, force, display)
+        self.open(started=False)
+        with mock.patch.object(ka, "fresh_usage", fresh):
+            self.run_until(at(1))
+            self.owner = None
+            self.run_until(at(10))
+        self.assertEqual((self.kinds(), self.alerts), ([("run_sprint", at(5))], []))
+
+    def test_an_open_row_is_not_driven_while_sprint_mode_is_off(self):
+        self.open()
+        with mock.patch.object(actions, "SPRINT_READY", False):
+            self.run_until(at(120))
+        self.assertEqual((self.typed, self.reads, self.alerts), ([], [], []))
+        self.assertIsNone(self.act())
+
+    def test_a_clear_that_landed_late_ends_the_sprint_with_its_follow_up_command(self):
+        """note_late_clear reports it once: a retry would lose what to do about it."""
+        self.open()
+        found = [("compaction: its /clear landed late", "x" * 600 + ": " + ka.follow_by_hand(SID, NEW))]
+        with mock.patch.object(ka, "note_late_clear", lambda sid, now: [found.pop()] if found else []):
+            self.run_until(at(60))
+        self.assertEqual((self.typed, self.row()["status"]), ([], "failed"))
+        (when, _, body), = self.alerts
+        self.assertEqual(when, at(40))
+        self.assertIn(ka.follow_by_hand(SID, NEW), body)
+        self.assertTrue(failstop.paused(session=SID)["paused"])
 
     def test_the_owner_typing_holds_the_message(self):
         self.open()
@@ -410,6 +546,53 @@ class Job(World):
         self.run_until(RESET + 230 * MIN)
         self.assertEqual(len(self.typed), 1)
 
+    def after_own_request(self, t, sid=SID):
+        """The session idles at the stop; its only request after the reset is one of its own at `t`."""
+        self.open()
+        self.session = 93.0
+        self.run_until(min(t, RESET))
+        self.typed.clear()
+        self.now = max(self.now, t)
+        self.write(sid, "assistant", t, "at the stop")
+
+    def test_a_request_in_flight_at_the_reset_does_not_cancel_the_resume(self):
+        self.after_own_request(RESET + timedelta(seconds=5))
+        self.now = RESET + MIN
+        self.run_until(RESET + 40 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 2 * MIN)])
+
+    def test_a_workers_notice_taken_after_the_reset_does_not_cancel_the_resume(self):
+        self.after_own_request(RESET + 4 * MIN)
+        self.run_until(RESET + 40 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 5 * MIN)])
+
+    def test_a_hand_off_and_clear_over_the_reset_does_not_cancel_the_resume(self):
+        self.open()
+        self.session = 93.0
+        self.run_until(RESET - 3 * MIN)
+        self.typed.clear()
+        self.locked = True
+        self.run_until(RESET + 4 * MIN)
+        self.locked, self.sid = False, NEW
+        self.write(NEW, "assistant", RESET + 3 * MIN)
+        conn = store.connect()
+        store.update_project(conn, "alpha", manager_session=NEW)
+        conn.close()
+        self.run_until(RESET + 40 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 4 * MIN)])
+
+    def test_a_session_that_works_through_the_reset_gets_the_resume_once_it_idles(self):
+        self.open()
+        self.run_until(RESET - 5 * MIN)
+        self.typed.clear()
+        for m in range(-5, 30):
+            self.write(SID, "tool", RESET + m * MIN)
+            self.run_until(RESET + (m + 1) * MIN)
+        self.assertEqual((self.typed, self.alerts), ([], []))
+        self.write(SID, "assistant", RESET + 30 * MIN)
+        self.run_until(RESET + 75 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 31 * MIN)])
+
     def test_a_down_runner_that_never_saw_the_limit_resumes_from_the_notice(self):
         self.open()
         self.limit(at(20))
@@ -483,6 +666,127 @@ class Job(World):
         self.run_until(RESET + 60 * MIN)
         self.assertEqual((self.typed, self.row()["status"]), ([], "failed"))
         self.assertEqual(len(self.alerts), 1)
+
+    def test_a_reset_that_slips_at_the_stop_is_waited_for_too(self):
+        """Below 100%: sent into the old window the resume would only say "start no new load", and be used up."""
+        self.open()
+        self.session, self.session_resets = 95.0, False
+        self.run_until(RESET + 6 * MIN)
+        self.assertNotIn("sprint_resume", [k for k, _ in self.kinds()])
+        self.typed.clear()
+        self.session_resets = True
+        self.run_until(RESET + 30 * MIN)
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_resume", RESET + 6 * MIN)], []))
+        self.assertNotIn("at the sprint stop", self.typed[0][2])
+
+    def test_a_reset_that_never_shows_at_the_stop_fails_the_sprint(self):
+        self.open()
+        self.session, self.session_resets = 95.0, False
+        self.run_until(RESET + 60 * MIN)
+        self.assertNotIn("sprint_resume", [k for k, _ in self.kinds()])
+        self.assertEqual(self.row()["status"], "failed")
+        self.assertIn("still shows the session at 95%", self.row()["end_reason"])
+
+    def test_below_the_stop_a_slipped_reset_holds_nothing(self):
+        self.open()
+        self.session, self.session_resets = 60.0, False
+        self.run_until(RESET + 6 * MIN)
+        self.assertEqual(self.kinds()[-1], ("sprint_resume", RESET + 2 * MIN))
+
+    def without_a_session_meter(self, back):
+        """At the limit; from the reset on the usage has no session meter, until `back`."""
+        self.open()
+        self.limit(RESET - 45 * MIN)
+        real = self.usage
+
+        def usage():
+            u = real()
+            if RESET <= self.now < back:
+                u.pop("session")
+            return u
+        with mock.patch.object(self, "usage", usage):
+            self.run_until(RESET + 40 * MIN)
+        self.assertEqual([t for t, _ in self.reads], [RESET + m * MIN for m in (2, 10, 18)])
+
+    def test_a_session_meter_missing_after_the_reset_is_waited_for(self):
+        self.without_a_session_meter(RESET + 12 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 18 * MIN)])
+        self.assertEqual((self.row()["status"], self.alerts), ("open", []))
+
+    def test_a_session_meter_that_never_comes_fails_the_sprint(self):
+        self.without_a_session_meter(RESET + 90 * MIN)
+        self.assertEqual((self.typed, self.row()["status"], len(self.alerts)), ([], "failed", 1))
+        self.assertIn("lacks a meter", self.row()["end_reason"])
+
+    def test_a_meter_at_0_without_a_reset_time_is_fine(self):
+        self.open()
+        self.limit(RESET - 45 * MIN)
+        real = self.usage
+
+        def usage():
+            u = real()
+            if self.now >= RESET and not self.typed:          # no window is open yet
+                u["session"] = {"percent": 0.0, "resets_at": None}
+            return u
+        with mock.patch.object(self, "usage", usage):
+            self.run_until(RESET + 5 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 2 * MIN)])
+
+    def test_nothing_is_typed_without_its_attempt_on_record(self):
+        self.open()
+        self.run_until(at(41), act=False)
+        run = self.act()["run"]
+        with mock.patch.object(runner_state, "save", lambda *a, **k: False):
+            with self.assertRaisesRegex(RuntimeError, "could not be saved"):     # the runner: alert + pause
+                self.job("sprint", run)
+        self.assertEqual(self.typed, [])
+
+    def test_the_runners_own_loop_drives_it_across_a_restart(self):
+        """runner.Runner plans and starts the children (watch, sprint) itself: a ping, the resume at the reset's
+        second, each once, also with a new runner in between."""
+        world = self
+
+        class Children:
+            async def run(self, argv, timeout_s, on_pid):
+                name, key = argv[3], argv[5] if "--key" in argv else None
+                world.job(name, key)
+                return test_runner.ok()
+
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        fails = []
+
+        def boot():
+            r = runner.Runner(conn, owns=frozenset({"watch", "sprint"}), clock=lambda: self.now, log_fn=self.logs.append,
+                              fail=lambda *a, **k: fails.append(a), schedule_cfg=test_runner.CFG, supervise={},
+                              spawner=Children(), sock=os.path.join(self.dir, "r.sock"))
+            r.boot()
+            return r
+
+        async def drive(r, until):
+            while self.now < until:
+                for due in r.plan(self.now):
+                    r.start(due, self.now)
+                    while r.tasks:
+                        await asyncio.gather(*r.tasks.values())
+                self.now += timedelta(seconds=30)
+
+        async def go():
+            r = boot()
+            await drive(r, at(60))
+            self.assertEqual([k for k, _ in self.kinds()], ["sprint_ping"])
+            self.limit(self.now)
+            self.typed.clear()
+            await drive(r, RESET - 2 * MIN)
+            self.assertEqual(self.typed, [])
+            actions.runner_state_put(conn, {"clean_exit": True}, actor="runner", via="runner")      # a deploy's restart
+            r = boot()
+            await drive(r, RESET + 45 * MIN)
+        self.open()
+        with mock.patch.object(runner, "_signal_group", side_effect=AssertionError("no signals")):
+            asyncio.run(go())
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + GRACE)])
+        self.assertEqual((fails, self.alerts, self.row()["status"]), ([], [], "open"))
 
     def test_paused_nothing_is_sent_and_the_resume_waits_for_the_pause(self):
         self.open()

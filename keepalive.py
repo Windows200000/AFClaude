@@ -500,7 +500,8 @@ _CACHE_ERROR = None   # why the last read_usage_cache() failed (usage_cache_chec
 
 def read_usage_cache():
     """Parse ~/.claude.json cachedUsageUtilization -> dict or None (no cache, or the read failed:
-    the file, the bridge, a timeout, bad JSON; the read-only views use this)."""
+    the file, the bridge, a timeout, bad JSON; the read-only views use this). A meter without a percentage reads
+    as 0 and says so (percent_missing: the sprint job refuses it)."""
     global _CACHE_ERROR
     _CACHE_ERROR = None
     try:
@@ -519,12 +520,14 @@ def read_usage_cache():
         key = {"session": "session", "weekly_all": "weekly"}.get(lim.get("kind"))
         if key:
             out[key] = {"percent": float(lim.get("percent") or 0),
-                        "resets_at": parse_ts(lim.get("resets_at"))}
+                        "resets_at": parse_ts(lim.get("resets_at")),
+                        **({"percent_missing": True} if lim.get("percent") is None else {})}
     util = (c.get("utilization") or {})
     for key, src in (("session", "five_hour"), ("weekly", "seven_day")):
         if key not in out and util.get(src):
             out[key] = {"percent": float(util[src].get("utilization") or 0),
-                        "resets_at": parse_ts(util[src].get("resets_at"))}
+                        "resets_at": parse_ts(util[src].get("resets_at")),
+                        **({"percent_missing": True} if util[src].get("utilization") is None else {})}
     return out
 
 
@@ -5160,11 +5163,13 @@ def _compact_now(sid, path, d, rec, head):
 # ping after sprint_keepwarm_min of main-thread silence), the act sends it. On 22.12. the session's own timers all
 # died at a session limit and nothing woke it at the reset (4 h 48 lost), so nothing here needs the session to have
 # a turn: the reset is remembered in the runner state ('keepalive.watch', part "sprint": <id>:window, :full,
-# :started, :try, one row each), survives a restart, and stays due until a request shows the session goes on.
-# An act types only into an idle session (send_to_idle) and reads the usage live first (never blind). A failed
+# :started, :sent, :try, one row each), survives a restart, and stays due until a sprint message after it was answered.
+# An act types only into an idle session (send_to_idle, checked again right before it types) and reads the usage live
+# first (never blind). A failed
 # attempt, or one with no reply, is a counted one (sprint.TRIES, on record before the message is typed): then the
 # sprint fails: row -> failed, alert, the project paused (D-235/D-282). While paused nothing is sent; an open sprint
-# goes on once the pause is cleared. No open sprint: one DB read per tick, nothing else.
+# goes on once the pause is cleared. No open sprint: one DB read per tick, nothing else (none while
+# actions.SPRINT_READY is off: then an open row is not driven either).
 SPRINT_BUSY_RECHECK = timedelta(minutes=1)    # a turn runs, a hand-off + /clear, another sender
 SPRINT_HELD_ALERT = timedelta(minutes=15)     # an act that can't be sent for this long (the owner holds the session, a
                                               # turn hangs) is alerted once, and still waits
@@ -5172,9 +5177,25 @@ SPRINT_TURN_HUNG = timedelta(minutes=15)      # a turn that wrote nothing for th
                                               # no keep-warm any more: its process may be gone, so the ping comes due
 
 
+class SprintOver(RuntimeError):
+    """A failure of the sprint job that is not retried any more."""
+
+
+class SprintMeterMissing(RuntimeError):
+    """A live usage reading without a meter: retried sprint.METER_RETRY apart."""
+
+
+class NotNow(Exception):
+    """Something came between the checks and the typing: (why, when to look again). Nothing was typed."""
+
+
 def sprint_of(sid):
-    """The open sprint (store.open_sprint's row) of the project whose task-manager `sid` is, or None."""
+    """The open sprint (store.open_sprint's row) of the project whose task-manager `sid` is, or None (also while
+    actions.SPRINT_READY is off)."""
+    import actions
     import store
+    if not actions.SPRINT_READY:
+        return None
     conn = store.connect()
     try:
         row = store.retrying(lambda: store.open_sprint(conn), conn)
@@ -5187,8 +5208,9 @@ def sprint_of(sid):
 
 
 def _sprint_note(sprint_id, **parts):
-    """Write the parts (window, full, started, try, wait) of the sprint's record that changed; None drops one. Rows of
-    their own, so the tick and a running act never overwrite each other's; an older sprint's go."""
+    """Write the parts (window, full, started, sent, try, wait, slip) of the sprint's record that changed; None drops
+    one. Rows of their own, so the tick and a running act never overwrite each other's; an older sprint's go. Not
+    stored: raises (nothing is typed without its attempt on record)."""
     doc = load_watch()
     rec = doc.setdefault("sprint", {})
     old = {k: v for k, v in rec.items() if k.startswith(f"{sprint_id}:")}
@@ -5198,12 +5220,23 @@ def _sprint_note(sprint_id, **parts):
         for k in [k for k in rec if k not in new]:
             rec.pop(k)
         rec.update(new)
-        save_watch(doc)
+        if not save_watch(doc):
+            raise RuntimeError(f"sprint #{sprint_id}'s record ({', '.join(parts)}) could not be saved")
 
 
 def _sprint_parts(sprint_id):
     rec = load_watch().get("sprint") or {}
     return {k.split(":", 1)[1]: v for k, v in rec.items() if k.startswith(f"{sprint_id}:")}
+
+
+def _sprint_busy(path, now):
+    """compaction_busy_reason for the sprint job: a turn the owner broke off (Esc) is over; its transcript ends on that
+    note, which session_idle takes for a prompt."""
+    if (path and os.path.exists(path) and now - datetime.fromtimestamp(file_mtime(path), UTC) >= COMPACT_QUIET):
+        last = last_turn_message(path)
+        if last and last.get("type") == "user" and message_text(last).lstrip().startswith("[Request interrupted by user"):
+            return None
+    return compaction_busy_reason(path, now, subagents=False)
 
 
 def _sprint_seen(sid, now):
@@ -5216,7 +5249,7 @@ def _sprint_seen(sid, now):
         return sprint.Seen(cached_reset=cached)
     reqs = compact_timing.scan_cached(path).requests
     _, _, stall = stall_status(sid, now)
-    running = (not session_idle(path, now)
+    running = (_sprint_busy(path, now) is not None
                and now - datetime.fromtimestamp(file_mtime(path), UTC) < SPRINT_TURN_HUNG)
     return sprint.Seen(reqs[-1].ts if reqs else None, running, cached,
                        stall and stall["timestamp"],
@@ -5231,12 +5264,14 @@ def sprint_next(row, sid, now):
     full = p.get("full") or {}
     seen = _sprint_seen(sid, now)
     t = p.get("try") or {}
-    if (not p.get("started") and t.get("sent") and t.get("kind") == "start" and seen.last_request
-            and seen.last_request > parse_ts(t["at"]) and _keepalive_landed(sid, parse_ts(t["at"]))):
-        p["started"] = True                 # a restart cut the wait for its reply short: it was answered
-        _sprint_note(row["id"], started=True)
+    if (t.get("sent") and seen.last_request and seen.last_request > parse_ts(t["at"])
+            and _keepalive_landed(sid, parse_ts(t["at"]))):
+        # a restart cut the wait for its reply short, or the reply came later: it was answered
+        done = {"sent": t["read"], **({"started": True} if t.get("kind") == "start" else {})}
+        p.update(done)
+        _sprint_note(row["id"], **{"try": None}, **done)
     old = sprint.Record(parse_ts(p.get("window")), parse_ts(full.get("until")), parse_ts(full.get("at")),
-                        bool(p.get("started")))
+                        bool(p.get("started")), parse_ts(p.get("sent")))
     rec = sprint.observe(old, seen, now)
     if rec != old:
         _sprint_note(row["id"], window=rec.window and rec.window.isoformat(),
@@ -5258,9 +5293,12 @@ def plan_sprint_act(sid, now):
 
 def send_to_idle(sid, now, send):
     """Type into a session only while nobody else does: the preflight, the session lock (a hand-off + /clear holds
-    it), the /clear guards, the pause, the owner's typing, no turn running; then send(plan) under the lock.
+    it), the /clear guards, the pause, the owner's typing, no turn running (these two only of a live session: a dead
+    one's transcript may end mid-turn); then send(plan, check) under the lock. send calls check() again right before it
+    types (its usage reading takes a while); what came up meanwhile raises NotNow through it.
     -> (None, send's result) or (why not now, when to look again). A preflight refusal other than the owner holding
-    the session raises, like any failed check (D-235)."""
+    the session raises, like any failed check (D-235); a timed-out /clear that landed late ends the sprint
+    (SprintOver: it is reported only once, and only the owner can say which session goes on)."""
     ok, problems, plan = preflight(sid)
     if not ok:
         if owner_holds(problems):
@@ -5269,23 +5307,30 @@ def send_to_idle(sid, now, send):
     lock = session_lock(sid)
     if lock is None:
         return "its lock is held (a hand-off + /clear or a start)", now + SPRINT_BUSY_RECHECK
+
+    def check():
+        t = _now()
+        cur = current_session(sid)
+        if cur != sid:                      # the registry names the new id at the next tick
+            raise NotNow(f"it was cleared into {cur[:8]}", t + SPRINT_BUSY_RECHECK)
+        if automation_paused(f"the message to {sid[:8]}", sid):
+            raise NotNow("automation is paused", t + SPRINT_BUSY_RECHECK)
+        if plan != "send-keys":
+            return
+        busy = _sprint_busy(transcript_path(sid), t)
+        if busy:
+            raise NotNow(busy, t + SPRINT_BUSY_RECHECK)
+        why = owner_typing(sid, t)
+        if why:
+            raise NotNow(why, t + OWNER_BUSY_RECHECK)
     try:
         late = note_late_clear(sid, now)
         if late:
-            raise RuntimeError(f"{sid[:8]}'s timed-out /clear landed late: " + "; ".join(d for _, d in late))
-        cur = current_session(sid)
-        if cur != sid:                      # the registry names the new id at the next tick
-            return f"it was cleared into {cur[:8]}", now + SPRINT_BUSY_RECHECK
-        if automation_paused(f"the message to {sid[:8]}", sid):
-            return "automation is paused", now + SPRINT_BUSY_RECHECK
-        busy = compaction_busy_reason(transcript_path(sid), now, subagents=False)
-        if busy:
-            return busy, now + SPRINT_BUSY_RECHECK
-        if plan == "send-keys":
-            why = owner_typing(sid, now)
-            if why:
-                return why, now + OWNER_BUSY_RECHECK
-        return None, send(plan)
+            raise SprintOver(f"{sid[:8]}'s timed-out /clear landed late: " + "; ".join(d for _, d in late))
+        check()
+        return None, send(plan, check)
+    except NotNow as e:
+        return e.args
     finally:
         release_lock(lock)
 
@@ -5303,16 +5348,20 @@ def _sprint_usage(row, act, now, last):
     look again) at a full meter. A failed reading raises; `last`: the act's last attempt, whose failed reading is
     reported by fresh_usage itself (alert, automation paused).
     Full until a reset ahead: that is the act's new time (the plan's :full). Full although the reset has passed (it
-    slipped): looked at again every minute for sprint_resume_wait_min, then an error (D-234)."""
+    slipped), or a resume that still finds the session at its stop and in the window whose end it waited for (its
+    message would only say: start nothing): looked at again every minute for sprint_resume_wait_min, then an error
+    (D-234)."""
     import sprint
     u = fresh_usage(now, force=True, display=not last)
     if u is None:
         raise RuntimeError("the usage could not be read")
     r = sprint.reading_from_usage(u, now)
     if r.session_pct is None or r.week_pct is None:
-        raise RuntimeError(f"the usage reading lacks a meter (session {r.session_pct}, week {r.week_pct})")
+        raise SprintMeterMissing(f"the usage reading lacks a meter (session {r.session_pct}, week {r.week_pct})")
     until = r.week_reset if r.week_pct >= 100 else r.session_reset if r.session_pct >= 100 else None
-    if r.week_pct < 100 and r.session_pct < 100:
+    slipped = (act.kind == "resume" and r.session_pct >= _sprint_stop(row)
+               and (r.session_reset is None or _round_reset(r.session_reset) <= act.at - RESET_GRACE))
+    if r.week_pct < 100 and r.session_pct < 100 and not slipped:
         _sprint_note(row["id"], slip=None, full=None)
         return r, None
     if until is not None and _round_reset(until) > now:
@@ -5320,6 +5369,7 @@ def _sprint_usage(row, act, now, last):
         _sprint_note(row["id"], slip=None, full={"until": until.isoformat(), "at": now.isoformat()})
         log(f"sprint #{row['id']}: {act.kind} not sent, the usage is at its limit; again at {berlin(until + RESET_GRACE)}")
         return None, until + RESET_GRACE
+    shown = f"the week at {r.week_pct:.0f}%" if r.week_pct >= 100 else f"the session at {r.session_pct:.0f}%"
     slip = _sprint_parts(row["id"]).get("slip") or {}
     since = parse_ts(slip.get("at")) if slip.get("key") == act.key else None
     if since is None:
@@ -5327,22 +5377,23 @@ def _sprint_usage(row, act, now, last):
         _sprint_note(row["id"], slip={"key": act.key, "at": now.isoformat()})
     wait = timedelta(minutes=float(afclaude_config.setting("sprint_resume_wait_min")))
     if now - since >= wait:
-        raise SprintOver(f"the usage still shows 100% {wait.total_seconds() / 60:.0f} min after the reset")
-    log(f"sprint #{row['id']}: the reset has passed, the usage still shows 100%; looking again in a minute")
+        raise SprintOver(f"the usage still shows {shown} {wait.total_seconds() / 60:.0f} min after the reset")
+    log(f"sprint #{row['id']}: the reset has passed, the usage still shows {shown}; looking again in a minute")
     return None, now + SPRINT_BUSY_RECHECK
 
 
-class SprintOver(RuntimeError):
-    """A failure of the sprint job that is not retried any more."""
+def _sprint_stop(row):
+    """The sprint's session stop %: its own, else the setting."""
+    stop = row["stop_pct"] if row["stop_pct"] is not None else afclaude_config.setting("sprint_session_stop_pct")
+    return float(stop)
 
 
 def _sprint_line(row, r, now):
     """sprint.status_line for the row on the reading `r` (§3.3): what every message of the job carries."""
     import sprint
-    stop = row["stop_pct"] if row["stop_pct"] is not None else afclaude_config.setting("sprint_session_stop_pct")
     return sprint.status_line(now=now, session_pct=r.session_pct,
                               session_reset=r.session_reset if r.session_reset and r.session_reset > now else None,
-                              week_pct=r.week_pct, target_pct=afclaude_config.last_stretch_target(), stop_pct=float(stop),
+                              week_pct=r.week_pct, target_pct=afclaude_config.last_stretch_target(), stop_pct=_sprint_stop(row),
                               final_pct=float(afclaude_config.setting("sprint_final_hour_pct")), mode=row["mode"],
                               sprint_id=row["id"])
 
@@ -5350,7 +5401,7 @@ def _sprint_line(row, r, now):
 def sprint_send(row, sid, act, r, now, plan, args, sending):
     """Send the act's message (under the lock): the start and the resume as an ordinary start (_fire_start: the held
     inbox messages, the notes, its `handled` record under the act's key), the ping as a line of its own. sending()
-    is called right before it is typed. -> "" once the session replied, else what went wrong."""
+    is called right before it is typed (it may raise NotNow). -> "" once the session replied, else what went wrong."""
     line = _sprint_line(row, r, now)
     if act.kind != "ping":
         stall = {"run_now": True, "sprint": row["id"], "sending": sending, "budget": line,
@@ -5420,22 +5471,31 @@ def _act_sprint(sid, now, args, key):
     if act.at > now:
         return act.at, f"sprint {key}: not before {berlin(act.at)}"
     p = _sprint_parts(row["id"]).get("try")
-    tried = p and sprint.Try(p["key"], int(p["n"]), parse_ts(p["at"]), bool(p["sent"]))
+    tried = p and sprint.Try(p["key"], int(p["n"]), parse_ts(p["at"]), bool(p["sent"]),
+                             timedelta(minutes=float(p["retry_min"])))
     n, not_before = sprint.next_try(tried or None, key, bool(tried) and _keepalive_landed(sid, tried.at), VERIFY_TIMEOUT)
     if not_before is not None and not_before > now:
         return not_before, f"sprint {key}: attempt {n} waits for its reply until {berlin(not_before)}"
 
-    def attempt(at, sent):
-        _sprint_note(row["id"], **{"try": {"key": key, "kind": act.kind, "n": n + 1, "at": at.isoformat(),
-                                         "sent": sent}})
+    def attempt(at, sent, retry=sprint.RETRY_AFTER):
+        _sprint_note(row["id"], **{"try": {"key": key, "kind": act.kind, "n": n + 1, "at": at.isoformat(), "sent": sent,
+                                         "read": now.isoformat(), "retry_min": retry.total_seconds() / 60}})
 
-    def send(plan):
+    def send(plan, check):
         if n >= sprint.TRIES:               # cut off after its last message: no reply came since
             raise SprintOver("no reply")
         r, again = _sprint_usage(row, act, now, last=n + 1 >= sprint.TRIES)
         if r is None:
             return again
-        return sprint_send(row, sid, act, r, now, plan, args, lambda: attempt(_now(), True))
+
+        def sending():
+            check()
+            cur = sprint_of(sid)
+            if cur is None or cur["id"] != row["id"] or cur["status"] != "open":
+                raise NotNow("the sprint was ended", _now())
+            attempt(_now(), True)
+        return sprint_send(row, sid, act, r, now, plan, args, sending)
+    retry = sprint.RETRY_AFTER
     try:
         why, res = send_to_idle(sid, now, send)
         if why is not None:
@@ -5449,11 +5509,14 @@ def _act_sprint(sid, now, args, key):
         return None, f"sprint {key}: failed ({e})"
     except Exception as e:   # noqa: BLE001 - a failed attempt: counted, logged, retried at most TRIES times
         error = f"{type(e).__name__}: {str(e)[:500]}"
+        if isinstance(e, SprintMeterMissing):
+            retry = sprint.METER_RETRY
         p = _sprint_parts(row["id"]).get("try") or {}
         if p.get("key") != key or p.get("n") != n + 1:      # nothing went out
-            attempt(now, False)
+            attempt(now, False, retry)
     if not error:
-        _sprint_note(row["id"], **{"try": None, "wait": None}, **({"started": True} if act.kind == "start" else {}))
+        _sprint_note(row["id"], sent=now.isoformat(), **{"try": None, "wait": None},
+                     **({"started": True} if act.kind == "start" else {}))
         return None, f"sprint {key}: sent and answered"
     later = _now()
     again = sprint_next(row, sid, later) if sprint_of(sid) else None
@@ -5463,7 +5526,7 @@ def _act_sprint(sid, now, args, key):
     if n + 1 >= sprint.TRIES:
         fail_sprint(row, sid, f"{act.kind} given up after {n + 1} attempts", f"{error} ({key})")
         return None, f"sprint {key}: failed ({error})"
-    return later + sprint.RETRY_AFTER, f"sprint {key}: attempt {n + 1} failed ({error}), again in a minute"
+    return later + retry, f"sprint {key}: attempt {n + 1} failed ({error}), again at {berlin(later + retry)}"
 
 
 # ---------------------------------------------------------------- the passes as runner jobs (phase 3a S6)
@@ -5506,8 +5569,11 @@ def load_watch():
 
 
 def save_watch(d):
-    if not runner_state.save("keepalive.watch", d, WATCH_FILE):
+    """-> stored."""
+    ok = runner_state.save("keepalive.watch", d, WATCH_FILE)
+    if not ok:
         log("the passes' runner state (keepalive.watch) was not saved (recorded in data/ALERTS.fallback.md)")
+    return ok
 
 
 def act_name(job, sid):
