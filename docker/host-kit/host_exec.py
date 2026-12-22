@@ -49,7 +49,8 @@ KA_REPO use it, none given = `repo`; D-406):
   kit-version              JSON {kit_version, whitelist_hash, commands, config_format, files}: the caller
                            compares kit_version and the sha256 of each kit file (`files`) with its own
                            (a mismatch = re-run the install)
-  host-config get          the host.json content (JSON); read-only, the install is its only writer
+  host-config get          the host.json content (JSON) and `claude_config_shared`: {"open": <the default Claude folder can be read
+                           now>, "why": <the reason when not>}; read-only, the install is its only writer
   transcripts <config-dir-id> --changed-since <epoch> [--head N] [--tail N]
                            JSON: every transcript (*.jsonl, recursive) under <config dir>/projects changed
                            since then: path, size, mtime, and the projected first/last entries (the fields
@@ -97,7 +98,8 @@ KA_REPO use it, none given = `repo`; D-406):
                            config-dir id: only the file `.claude.json`, which for `default` lives in $HOME). The `root`
                            scope lists and reads only CLAUDE.md, .claude/settings.json and .claude/hooks/** (a root list
                            needs prefixes); `default` (config and json) is open only while the owner-written host.json
-                           says "claude_config_mode": "shared"
+                           says "claude_config_mode": "shared" and its end date `claude_config_shared_until` (UTC) has not passed;
+                           a missing, malformed or too distant date (over SHARED_DAYS_MAX) counts as passed (D-416)
   claude-export tar <scope> <id>
                            stdin: a JSON list of paths relative to the scope's dir; stdout: a pax tar of those
                            regular files, each with its sha256 in the header AFCLAUDE.sha256. Every path is walked from
@@ -112,14 +114,16 @@ KA_REPO use it, none given = `repo`; D-406):
                            file with its sha256 in the header AFCLAUDE.sha256, already mapped to the new places. `config/`
                            is written under the new config dir (a host.json config_dirs id, never `default`, directly in the
                            root of that index; the dir must be missing or empty) and takes STATE only: projects/<encoded dir>/ with
-                           *.jsonl transcripts, memory/*.md and <session>/subagents|tool-results/** data files (.jsonl .json .txt .md .log .csv), file-history/**, todos/**, tasks/**,
-                           history.jsonl and a .claude.json of known state keys (an allowlist; per-project only the trust and
-                           last-session keys; mcpServers absent or exactly the afclaude stdio entry). The login (.credentials.json and
+                           *.jsonl transcripts, memory/*.md and <session>/subagents|tool-results/** data files (.jsonl .json .txt .md .log .csv; no CLAUDE.md or AGENTS.md anywhere),
+                           file-history/<session id>/<name>, tasks/<session id>/<name or .highwatermark>, todos/<name>.json (exactly
+                           that deep, plain names, nothing hidden), history.jsonl and a .claude.json of known state keys (an allowlist; per-project only the trust mark (for
+                           a path at or below a root) and last-session keys; mcpServers absent or exactly the afclaude stdio entry). The login (.credentials.json and
                            the .claude.json keys oauthAccount, userID, managedSettingsNoticeSeenOrg) only when the third argument
                            `credentials` is given (the bundle's manifest says they were included, D-174/D-401); primaryApiKey and
                            customApiKeyResponses never. settings*.json, CLAUDE.md, hooks/, agents/, skills/, plugins/, commands/ and
                            every other name are refused (what runs is written by `claude-config apply` from the spec, D-338). `root/`
-                           takes only a project's BACKLOG.md and backlog/**/*.md (nothing else: pytest imports a conftest.py) into
+                           takes only a project's BACKLOG.md and backlog/**/*.md (nothing else: pytest imports a conftest.py, a session
+                           follows a CLAUDE.md) into
                            the top level of an existing git clone (a `.git` in it, none above it) below that root. At least one
                            config/ member is required. Files are made with
                            O_EXCL and O_NOFOLLOW from the resolved base (an existing file is a denial; nothing is
@@ -257,16 +261,58 @@ EXPORT_TOTAL_MAX = 16 * 1024 ** 3                           # bytes of one tar s
 EXPORT_SPOOL_MEM = 8 * 1024 * 1024                          # a file up to this size is held in memory, else spooled to SAFE_CWD
 EXPORT_BLOCK = 1024 * 1024
 CLAUDE_JSON = ".claude.json"
+SHARED_DAYS = 14                                            # `shared` ends that many days after the install that wrote it (D-416) ...
+SHARED_DAYS_MAX = 60                                        # ... or after another number, this at most (the installer's CCDAYS_MAX)
+SHARED_FMT = "%Y-%m-%dT%H:%M:%SZ"
+SHARED_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
 # test hook: called after each full read of a file (claude-export tar); None in production
 EXPORT_AFTER_READ: Optional[Any] = None
 
 
+def shared_until_text(days: int) -> str:
+    """The end date the install writes: now plus `days`, UTC."""
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)).strftime(SHARED_FMT)
+
+
+def not_shared_why(c: "Config") -> str:
+    """Why the default Claude dir is closed now, or "" while it is open: host.json says claude_config_mode shared and its end date is
+    ahead, by SHARED_DAYS_MAX days at most. A missing, malformed or too distant date counts as passed (D-416)."""
+    if c.config_mode != "shared":
+        return "the default config dir is exported only while host.json says claude_config_mode shared"
+    raw, how = c.shared_until, "; the owner's install sets a new one (--claude-config-mode shared)"
+    if raw is None:
+        return "claude_config_mode shared has no end date (claude_config_shared_until) in host.json and counts as ended" + how
+    try:
+        if not isinstance(raw, str) or not SHARED_RE.match(raw):
+            raise ValueError
+        end = datetime.datetime.strptime(raw, SHARED_FMT).replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return "claude_config_mode shared: the end date claude_config_shared_until in host.json is malformed and counts as passed" + how
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if end <= now:
+        return f"claude_config_mode shared ended at {raw}" + how
+    if end > now + datetime.timedelta(days=SHARED_DAYS_MAX):
+        return f"claude_config_mode shared: the end date {raw} is more than {SHARED_DAYS_MAX} days ahead and counts as passed" + how
+    return ""
+
+
+def shared_line(c: "Config") -> str:
+    """The line the install prints for a host.json that says shared ("" for separate)."""
+    if c.config_mode != "shared":
+        return ""
+    why = not_shared_why(c)
+    return f"the default Claude folder (login included) stays closed: {why}" if why else \
+        f"the container can read your default Claude folder, login included, until {c.shared_until} (UTC); after that the kit refuses it"
+
+
 def default_dir_gate(real_config_dir: str) -> None:
     """The default Claude dir (~/.claude, with ~/.claude.json beside it) is exported only while the owner-written host.json
-    says claude_config_mode shared: a denial otherwise, whichever id (or a config_dirs entry that points at it) names it."""
-    if cfg().config_mode != "shared" and real_config_dir in (os.path.realpath(os.path.join(HOME, ".claude")),
-                                                               os.path.realpath(HOME)):
-        deny("claude-export: the default config dir is exported only while host.json says claude_config_mode shared")
+    says claude_config_mode shared and the end date there has not passed (not_shared_why): a denial otherwise, whichever id (or a
+    config_dirs entry that points at it) names it."""
+    if real_config_dir in (os.path.realpath(os.path.join(HOME, ".claude")), os.path.realpath(HOME)):
+        why = not_shared_why(cfg())
+        if why:
+            deny(f"claude-export: {why}")
 
 
 def export_base(scope: str, ident: str) -> str:
@@ -320,10 +366,14 @@ def project_local_ok(rel: str) -> bool:
     return project_local_depth(rel.split("/")) is not None
 
 
+INSTRUCTION_FILES = ("claude.md", "claude.local.md", "agents.md")      # casefolded: Claude Code reads one as instructions wherever it lies
+
+
 def project_local_file_ok(rel: str) -> bool:
     """A project's local FILE the export lists and the restore writes: `BACKLOG.md` or a `*.md` below `backlog/` and nothing else
-    (a conftest.py or __init__.py there would be run by the host's pytest, D-401)."""
-    return project_local_ok(rel) and rel.endswith(".md")
+    (a conftest.py or __init__.py there would be run by the host's pytest, D-401), and no instruction file: a CLAUDE.md in
+    `backlog/` would instruct every session that reads there."""
+    return project_local_ok(rel) and rel.endswith(".md") and rel.split("/")[-1].casefold() not in INSTRUCTION_FILES
 
 
 def root_file_ok(rel: str) -> bool:
@@ -578,6 +628,8 @@ class Config(NamedTuple):
                                      # and the new one side by side, phase 5e E3); each is refused exactly as `data` is
     repos: Tuple[str, ...] = ()      # optional: more AFClaude checkouts beside `repo` (the new clone next to the old one, D-406); the
                                      # kit uses the one the container names (`--repo DIR` before the command), only if listed
+    shared_until: Any = None         # optional `claude_config_shared_until`: the end date of `shared`, as it stands in the file (a bad
+                                     # one is no error, it counts as passed: not_shared_why)
 
 
 class ConfigError(Exception):
@@ -620,15 +672,17 @@ def parse_config(text: str) -> Config:
     absolute paths), repo, claude, data (absolute paths), and optionally config_dirs ({id: absolute path}),
     data_dirs (more data folders, MAX_ROOTS at most, none twice or equal to `data`), repos (more checkouts, same rules
     against `repo`) and claude_config_mode ("shared"|"separate", written by the owner only: claude-export reads the default config dir
-    and ~/.claude.json only while it says shared)."""
+    and ~/.claude.json only while it says shared) with claude_config_shared_until, its end date (any value is taken here: a bad one
+    must not stop the kit, not_shared_why treats it as passed)."""
     try:
         d = json.loads(text)
     except ValueError as e:
         raise ConfigError(f"not JSON: {e}")
     base = {"format", "roots", "repo", "claude", "data"}
-    if not isinstance(d, dict) or not base <= set(d) <= base | {"config_dirs", "claude_config_mode", "data_dirs", "repos"}:
+    if not isinstance(d, dict) or not base <= set(d) <= base | {"config_dirs", "claude_config_mode", "claude_config_shared_until", "data_dirs",
+                                                                  "repos"}:
         raise ConfigError("must be an object with the keys format, roots, repo, claude, data (and optionally config_dirs, "
-                          "data_dirs, repos, claude_config_mode)")
+                          "data_dirs, repos, claude_config_mode, claude_config_shared_until)")
     mode = d.get("claude_config_mode", "separate")
     if mode not in ("shared", "separate"):
         raise ConfigError("claude_config_mode must be shared or separate")
@@ -658,7 +712,8 @@ def parse_config(text: str) -> Config:
         raise ConfigError("repos lists a checkout twice or the one `repo` already names")
     return Config([_abs_path(r, "a root") for r in roots], repo,
                   _abs_path(d["claude"], "claude"), data,
-                  tuple((k, _abs_path(v, f"config dir {k}")) for k, v in sorted(dirs.items())), mode, extra, extra_repos)
+                  tuple((k, _abs_path(v, f"config dir {k}")) for k, v in sorted(dirs.items())), mode, extra, extra_repos,
+                  d.get("claude_config_shared_until"))
 
 
 def inside(real: str, base: str) -> bool:
@@ -714,6 +769,8 @@ def config_text(cfg: Config) -> str:
         d["repos"] = list(cfg.repos)
     if cfg.config_mode != "separate":
         d["claude_config_mode"] = cfg.config_mode
+        if cfg.shared_until is not None:            # it belongs to `shared`: gone with it
+            d["claude_config_shared_until"] = cfg.shared_until
     return json.dumps(d, indent=2) + "\n"
 
 
@@ -758,6 +815,13 @@ def under_roots(path: str) -> Optional[str]:
     if in_data(real):
         return None
     return real if root_of(real) is not None else None
+
+
+def in_config_dir(real: str) -> bool:
+    """The resolved path `real` is at or below a Claude config dir: ~/.claude or one host.json lists. No session starts there: the
+    container writes files into them (claude-restore), and ka_resume.sh trusts the folder it starts in, so a `.claude/settings.json`
+    or CLAUDE.md in one would be loaded."""
+    return any(inside(real, os.path.realpath(d)) for d in [os.path.join(HOME, ".claude"), *(d for _, d in cfg().config_dirs)])
 
 
 def root_of(real: str) -> Optional[str]:
@@ -938,6 +1002,8 @@ def check_ka_resume(args: List[str]) -> List[str]:
     cwd = under_roots(seen["--cwd"]) if "--cwd" in seen else cfg().roots[0]
     if cwd is None:
         deny("ka_resume cwd outside the allowed roots")
+    if in_config_dir(os.path.realpath(cwd)):
+        deny("ka_resume cwd is in a Claude config dir")
     if seen.get("--effort", "high") not in ("low", "medium", "high", "xhigh", "max"):
         deny("effort")
     if not MODEL.match(seen.get("--model", "")):      # required: a default here would name an old version one day (D-408)
@@ -1490,6 +1556,13 @@ def check_settings(text: str, hook_meta: Dict[str, Tuple[str, Set[Optional[str]]
                     deny(f"claude-config apply: hook command {cmd[:80]!r} is not one that {event} may run")
 
 
+def trust_path_ok(path: str, roots: List[str]) -> bool:
+    """May a .claude.json from the container mark `path` as trusted: absolute, normalised, at or below one of the (resolved)
+    `roots`, not inside the data directory."""
+    return path.startswith("/") and os.path.normpath(path) == path and "\0" not in path \
+        and any(inside(path, r) for r in roots) and not in_data(os.path.realpath(path))
+
+
 def merge_claude_json(old: Dict[str, Any], want: Dict[str, Any], roots: List[str]) -> Dict[str, Any]:
     """The key-level merge into a config dir's .claude.json: hasCompletedOnboarding true; theme only when the file has
     none; mcpServers.afclaude exactly MCP_AFCLAUDE; projects[<path>].hasTrustDialogAccepted true for absolute paths at or
@@ -1516,8 +1589,7 @@ def merge_claude_json(old: Dict[str, Any], want: Dict[str, Any], roots: List[str
         for path, entry in _json_obj(want["projects"], "projects").items():
             if _json_obj(entry, "a projects entry") != {"hasTrustDialogAccepted": True}:
                 deny("claude-config apply: a projects entry may hold only hasTrustDialogAccepted true")
-            if not path.startswith("/") or os.path.normpath(path) != path or "\0" in path or not any(
-                    inside(path, os.path.realpath(r)) for r in roots) or in_data(os.path.realpath(path)):
+            if not trust_path_ok(path, [os.path.realpath(r) for r in roots]):
                 deny("claude-config apply: a trusted path must be at or below an allowed root, normalised")
             cur = dict(_json_obj(projects.get(path, {}), "a projects entry in the file"))
             cur["hasTrustDialogAccepted"] = True
@@ -1748,7 +1820,7 @@ ROOT_DIR_MODE, ROOT_FILE_MODE = 0o755, 0o644                # a project's local 
 # What a restore may put under the new config dir: state and data, never anything Claude Code or its tools RUN (a compromised container
 # must not plant code the host executes, D-338, D-400). settings*.json, CLAUDE.md, hooks/, agents/, skills/, plugins/, commands/ and
 # every other name are refused here; `claude-config apply` writes the AFClaude settings, hooks and CLAUDE.md from the spec.
-RESTORE_CONFIG_DIRS = ("projects", "file-history", "todos", "tasks")      # transcripts, subagents, tool-results, memory, file history
+RESTORE_CONFIG_DIRS = ("projects", "file-history", "todos", "tasks")      # each with its own exact shapes: restore_state_ok
 RESTORE_CONFIG_FILES = ("history.jsonl", ".credentials.json", CLAUDE_JSON)      # .credentials.json: only with `credentials`
 RESTORE_JSON_MAX = 16 * 1024 * 1024                          # bytes of the carried .claude.json
 # The carried .claude.json is an ALLOWLIST of known state keys (D-401): everything else, notably every key that makes Claude Code run
@@ -1760,17 +1832,21 @@ RESTORE_JSON_KEYS = ("hasCompletedOnboarding", "lastOnboardingVersion", "theme",
 RESTORE_JSON_LOGIN_KEYS = ("oauthAccount", "userID", "managedSettingsNoticeSeenOrg")           # the login: with `credentials` only
 RESTORE_JSON_NEVER = ("primaryApiKey", "customApiKeyResponses")                                  # never restored (D-401)
 RESTORE_JSON_PROJECT_KEYS = ("hasTrustDialogAccepted", "hasCompletedProjectOnboarding", "projectOnboardingSeenCount",
-                             "hasClaudeMdExternalIncludesApproved", "hasClaudeMdExternalIncludesWarningShown", "lastSessionId")
+                             "hasClaudeMdExternalIncludesWarningShown", "lastSessionId")
+RESTORE_JSON_TRUST = "hasTrustDialogAccepted"                # only for a path trust_path_ok lets `claude-config apply` mark too
 CRED_FLAG = "credentials"           # the optional third argument of claude-restore: the bundle's manifest says the login was included
 CRED_FILE = ".credentials.json"
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")           # a file or session directory name below projects/<dir>/
 PROJECT_DIR = re.compile(r"^-[A-Za-z0-9-]+\Z")                     # an encoded project dir (every character but letters and digits is `-`)
+STATE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_@-]*(\.json)?\Z")   # a file in file-history/<session>/ (`<hash>@v<n>`) or tasks/<session>/ (`<n>.json`)
+TASKS_MARK = ".highwatermark"                                       # the one hidden name: tasks/<session>/.highwatermark
 
 
 def restore_json_check(data: bytes, credentials: bool) -> None:
     """The carried .claude.json holds only allowlisted state keys (the login keys only with `credentials`, primaryApiKey and
     customApiKeyResponses never), mcpServers absent or exactly {afclaude: MCP_AFCLAUDE}, and per project only the trust and
-    last-session keys. Else a denial."""
+    last-session keys, the trust mark only for a path at or below an allowed root (trust_path_ok). Else a denial."""
+    roots = [os.path.realpath(r) for r in cfg().roots]
     try:
         doc = json.loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
@@ -1796,6 +1872,8 @@ def restore_json_check(data: bytes, credentials: bool) -> None:
         bad = [k for k in entry if k not in RESTORE_JSON_PROJECT_KEYS]
         if bad:
             deny(f"claude-restore: .claude.json projects[...] key {str(bad[0])[:40]!r} is not a known state key")
+        if RESTORE_JSON_TRUST in entry and not trust_path_ok(path, roots):
+            deny(f"claude-restore: .claude.json trusts {path[:80]!r}, which is not at or below an allowed root")
 
 
 DATA_SUFFIXES = (".jsonl", ".json", ".txt", ".md", ".log", ".csv")     # session data files: never a script, a settings file's name is no suffix here
@@ -1810,10 +1888,22 @@ def restore_projects_ok(parts: List[str]) -> bool:
     rest = parts[1:]
     if len(rest) == 1:
         return rest[0].endswith(".jsonl")
+    if rest[-1].casefold() in INSTRUCTION_FILES:
+        return False
     if rest[0] == "memory":
         return len(rest) == 2 and rest[1].endswith(".md")
     return len(rest) >= 3 and rest[1] in ("subagents", "tool-results") and rest[-1].endswith(DATA_SUFFIXES) \
         and (rest[1] == "tool-results" or rest[-1].endswith((".jsonl", ".json")))
+
+
+def restore_state_ok(parts: List[str]) -> bool:
+    """`parts` below the config dir, for the state dirs beside `projects/`, in exactly the shape and depth Claude Code writes them:
+    `file-history/<session id>/<name>`, `tasks/<session id>/<name or .highwatermark>`, `todos/<name>.json`. A session starts
+    in no such folder (in_config_dir); no `.claude/`, .mcp.json, CLAUDE.md or script gets there in the first place."""
+    if parts[0] == "todos":
+        return len(parts) == 2 and bool(STATE_NAME.match(parts[1])) and parts[1].endswith(".json")
+    return len(parts) == 3 and parts[0] in ("file-history", "tasks") and bool(UUID.match(parts[1])) \
+        and (bool(STATE_NAME.match(parts[2])) or parts[0] == "tasks" and parts[2] == TASKS_MARK)
 
 
 class _Made:
@@ -1864,14 +1954,18 @@ def restore_member(name: str, who: str = "claude-restore") -> Tuple[str, List[st
         deny(f"{who}: member name is not UTF-8")
     rel = "/".join(parts[1:])
     if parts[0] == "root" and not project_local_file_ok(rel):
-        deny(f"{who}: the root scope takes a project's BACKLOG.md and backlog/**/*.md only")
+        deny(f"{who}: the root scope takes a project's BACKLOG.md and backlog/**/*.md only (no CLAUDE.md)")
     if parts[0] == "config":
         if parts[1] == "projects":
             if not restore_projects_ok(parts[2:]):
                 deny(f"{who}: config/{'/'.join(parts[1:])[:80]} is not a transcript, memory or session data file of an encoded "
                      "project dir")
-        elif not ((len(parts) == 2 and parts[1] in RESTORE_CONFIG_FILES) or (len(parts) >= 3 and parts[1] in RESTORE_CONFIG_DIRS)):
-            deny(f"{who}: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
+        elif parts[1] in RESTORE_CONFIG_DIRS:
+            if not restore_state_ok(parts[1:]):
+                deny(f"{who}: config/{'/'.join(parts[1:])[:80]} is no file Claude Code keeps there (file-history/<session id>/<name>, "
+                     "tasks/<session id>/<name>, todos/<name>.json)")
+        elif len(parts) != 2 or parts[1] not in RESTORE_CONFIG_FILES:
+            deny(f"{who}: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}, "
                  f"{', '.join(RESTORE_CONFIG_FILES)})")
     return parts[0], parts[1:]
 
@@ -2318,7 +2412,8 @@ def main() -> int:
         log("OK kit-version")
         return 0
     elif head == "host-config" and args == ["get"]:
-        emit(config_text(config))
+        why = not_shared_why(config)
+        emit(json.dumps({**json.loads(config_text(config)), "claude_config_shared": {"open": not why, "why": why}}, indent=2) + "\n")
         log("OK host-config get")
         return 0
     else:
@@ -2446,6 +2541,12 @@ def edit_config(old: Config, add_roots: List[str], add_data: List[str], add_conf
     return new, changes
 
 
+def shared_days(text: str) -> int:
+    if not UINT.match(text) or not 1 <= int(text) <= SHARED_DAYS_MAX:
+        raise ConfigError(f"the days `shared` lasts must be 1..{SHARED_DAYS_MAX}, got {text!r}")
+    return int(text)
+
+
 def install_args(argv: List[str]) -> int:
     """What this file does when it is run from a shell, with arguments (sshd's forced command never has any,
     and when the client sent a command SSH_ORIGINAL_COMMAND is set, which refuses all of these: FORCED; an
@@ -2454,13 +2555,17 @@ def install_args(argv: List[str]) -> int:
       --check-config <host.json> [--data DIR]   (exit 0 when it passes load_config, else 1 with the reason;
                                                  with --data also when it names that data directory)
       --write-config <host.json> --root DIR... --repo DIR --claude FILE --data DIR [--claude-config-dir DIR]
-                                                [--claude-config-mode shared|separate]
-                                                (a new file; never overwrites; --claude-config-dir: AFClaude's own Claude
+                                                [--claude-config-mode shared|separate] [--shared-days N]
+                                                (a new file; never overwrites; `shared` gets an end date N days ahead,
+                                                default SHARED_DAYS, 1..SHARED_DAYS_MAX, D-416; --claude-config-dir: AFClaude's own Claude
                                                 config dir, host.json's config_dirs `afclaude`, below a root)
       --set-config-dir <host.json> DIR          (rewrites an existing host.json with config_dirs `afclaude` = DIR and every
                                                 other key as it is; the install's `--claude-config-dir` on a kept file)
-      --set-config-mode <host.json> shared|separate   (rewrites an existing host.json with that claude_config_mode and every
-                                                other key as it is; the install's `--claude-config-mode`)
+      --set-config-mode <host.json> shared|separate [N]   (rewrites an existing host.json with that claude_config_mode, for
+                                                `shared` with a new end date N days ahead, and every other key as it is; the
+                                                install's `--claude-config-mode` and `--claude-config-days`)
+      --shared-line <host.json>                 (one line for the owner: until when the default Claude folder can be read, or why it
+                                                can't; nothing for `separate`)
       --edit-config <host.json> [--dry-run] [--add-root DIR]... [--add-data DIR]... [--add-config-dir ID=DIR]...
                                                 [--drop-data DIR]... [--add-repo DIR]... [--drop-repo DIR]...
                                                 (rewrites an existing host.json with those changes, every other key as it is, in
@@ -2491,9 +2596,9 @@ def install_args(argv: List[str]) -> int:
         rest = argv[2:]
         while rest:
             if len(rest) < 2 or rest[0] not in ("--root", "--repo", "--claude", "--data", "--claude-config-mode",
-                                                "--claude-config-dir"):
+                                                "--claude-config-dir", "--shared-days"):
                 print("usage: --write-config FILE --root DIR [--root DIR...] --repo DIR --claude FILE --data DIR "
-                      "[--claude-config-mode shared|separate] [--claude-config-dir DIR]", file=sys.stderr)
+                      "[--claude-config-mode shared|separate] [--shared-days N] [--claude-config-dir DIR]", file=sys.stderr)
                 return 2
             if rest[0] == "--root":
                 roots.append(rest[1])
@@ -2510,6 +2615,10 @@ def install_args(argv: List[str]) -> int:
                 raise ConfigError("--claude-config-mode must be shared or separate")
             new = Config([_owned_dir(r) for r in roots], _owned_dir(opts["--repo"]),
                          _abs_path(opts["--claude"], "claude"), _owned_dir(opts["--data"]), (), mode)
+            if mode == "shared":
+                new = new._replace(shared_until=shared_until_text(shared_days(opts.get("--shared-days", str(SHARED_DAYS)))))
+            elif "--shared-days" in opts:
+                raise ConfigError("--shared-days goes with --claude-config-mode shared only")
             if "--claude-config-dir" in opts:
                 new = new._replace(config_dirs=((AFCLAUDE_CONFIG_ID, own_config_dir(opts["--claude-config-dir"], new.roots)),))
             if not os.access(new.claude, os.X_OK):
@@ -2534,12 +2643,22 @@ def install_args(argv: List[str]) -> int:
             print(f"host_exec.py: {e}", file=sys.stderr)
             return 1
         return 0
-    if len(argv) == 3 and argv[0] == "--set-config-mode":
+    if len(argv) == 2 and argv[0] == "--shared-line":
         try:
-            if argv[2] not in ("shared", "separate"):
-                raise ConfigError("the mode must be shared or separate")
+            line = shared_line(load_config(argv[1]))
+        except ConfigError as e:
+            print(f"host_exec.py: {e}", file=sys.stderr)
+            return 1
+        if line:
+            print(line)
+        return 0
+    if len(argv) in (3, 4) and argv[0] == "--set-config-mode":
+        try:
+            if argv[2] not in ("shared", "separate") or (len(argv) == 4 and argv[2] != "shared"):
+                raise ConfigError("the mode must be shared or separate, and only shared takes a number of days")
+            until = shared_until_text(shared_days(argv[3] if len(argv) == 4 else str(SHARED_DAYS))) if argv[2] == "shared" else None
             old = load_config(argv[1])                 # a valid file of this user, or nothing is touched
-            write_config(argv[1], old._replace(config_mode=argv[2]))
+            write_config(argv[1], old._replace(config_mode=argv[2], shared_until=until))
             load_config(argv[1])
         except ConfigError as e:
             print(f"host_exec.py: {e}", file=sys.stderr)
@@ -2579,7 +2698,7 @@ def install_args(argv: List[str]) -> int:
         os.environ["SSH_ORIGINAL_COMMAND"] = argv[1]
         return main()
     print("usage: host_exec.py --print-version | --check-config FILE [--data DIR] | --write-config ... | --set-config-dir FILE DIR | "
-          "--set-config-mode FILE MODE | --edit-config FILE [options] | --run CMD",
+          "--set-config-mode FILE MODE [DAYS] | --shared-line FILE | --edit-config FILE [options] | --run CMD",
           file=sys.stderr)
     return 2
 

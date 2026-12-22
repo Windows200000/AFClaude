@@ -90,6 +90,26 @@ class SecondDataFolder(TempDir):
         r = run_exec(f"doc-files read {self.root} PROGRESS.md", self.hj)          # outside both: not refused
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_no_session_starts_in_or_below_a_config_dir(self):
+        """Kit 14 review F1: the container fills a config dir (claude-restore), and ka_resume.sh trusts the folder it starts in."""
+        cdir = os.path.join(self.root, ".claude-afclaude")
+        other = os.path.join(self.root, "other-config")
+        home = os.path.join(self.tmp, "home")
+        below = [os.path.join(cdir, "tasks", SID), os.path.join(cdir, "projects", "-x", "s", "tool-results"), os.path.join(other, "tasks")]
+        for d in below:
+            os.makedirs(d)
+        os.symlink(cdir, os.path.join(self.root, "link"))
+        self.write(config_dirs={"afc": cdir, "b": other}, roots=[self.root, home])
+        default = os.path.join(home, ".claude")
+        os.makedirs(os.path.join(default, "tasks"), exist_ok=True)
+        for cwd in (cdir, other, *below, os.path.join(self.root, "link", "tasks"), default, os.path.join(default, "tasks")):
+            r = run_exec(f"ka_resume.sh --session {SID} --tmux afc-abc --message hi --model haiku --cwd {cwd}", self.hj, home=home)
+            self.assertEqual(r.returncode, 126, (cwd, r.stderr))
+            self.assertIn(b"in a Claude config dir", r.stderr, cwd)
+        he = load_he(self.hj)
+        self.assertFalse(he.in_config_dir(cdir + "-not"))
+        self.assertFalse(he.in_config_dir(self.root))
+
     def test_in_data_covers_every_folder_and_nothing_else(self):
         he = load_he(self.hj)
         self.assertTrue(he.in_data(os.path.realpath(self.data2)))
@@ -291,7 +311,7 @@ class EditConfig(TempDir):
         os.mkdir(self.root2)
         os.mkdir(self.data2)
         write_json(self.hj, self.config(config_dirs={"afclaude": os.path.join(self.root, ".claude-afclaude")},
-                                        claude_config_mode="shared"))
+                                        claude_config_mode="shared", claude_config_shared_until="as it stands"))
 
     def edit(self, *args):
         return subprocess.run([sys.executable, thk.HOST_EXEC, "--edit-config", self.hj, *args], capture_output=True, text=True,
@@ -311,7 +331,7 @@ class EditConfig(TempDir):
         self.assertEqual((after["data"], after["data_dirs"]), (self.data, [self.data2]))
         self.assertEqual(after["config_dirs"], {"afc": os.path.join(self.root2, ".claude-afclaude"),
                                                 "afclaude": os.path.join(self.root, ".claude-afclaude")})
-        for k in ("format", "repo", "claude", "claude_config_mode"):
+        for k in ("format", "repo", "claude", "claude_config_mode", "claude_config_shared_until"):
             self.assertEqual(after[k], before[k], k)
         self.assertEqual(stat.S_IMODE(os.stat(self.hj).st_mode), 0o600)
         self.assertIn(f"root {self.root2} added", r.stdout)
@@ -443,7 +463,7 @@ class Install(thk.InstallScript):
         self.assertEqual(after["roots"], [self.root, self.root2])
         self.assertEqual(after["data_dirs"], [self.data2])
         self.assertEqual(after["config_dirs"], {"afclaude": before["config_dirs"]["afclaude"], "afc": self.cdir2})
-        for k in ("format", "repo", "claude", "data", "claude_config_mode"):
+        for k in ("format", "repo", "claude", "data", "claude_config_mode", "claude_config_shared_until"):
             self.assertEqual(after[k], before[k], k)
         text = self.conf_text()
         r = self.run_install(*self.move, args=["--data", self.data])
@@ -476,9 +496,7 @@ class Install(thk.InstallScript):
     def test_a_bad_entry_on_a_new_install_writes_no_host_json(self):
         r = self.run_install("--add-data", self.data2, "--add-root", self.data2 + "/r")
         self.assertNotEqual(r.returncode, 0)
-        self.assertFalse(os.path.exists(os.path.join(self.share, "host.json")))
-        self.assertFalse(os.path.exists(os.path.join(self.share, "host.json.new")))
-        self.assertEqual([n for n in os.listdir(self.share) if "host.json" in n], [])
+        self.assertFalse(os.path.exists(self.share))
         self.assertFalse(os.path.exists(self.data2))
         self.assertEqual(self.lines(), [self.OTHER, self.OLD])
 
@@ -679,6 +697,18 @@ class ReuseInstall(thk.InstallScript):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.lines(), [other, old, own])
 
+    def test_a_host_json_alone_is_an_install_too(self):
+        """The line and the `current` link lost: the bridge must not come back with the default network."""
+        self.install_first()
+        other, old, _ = self.lines()
+        self.write_lines(other, old)
+        os.unlink(os.path.join(self.share, "host-kit", "current"))
+        self.assert_refused("give --from")
+        r = self.run_install("--from", "10.20.0.0/16", args=[], path=self.bin)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('from="10.20.0.0/16",', self.lines()[-1])
+        self.assertEqual(self.host_json()["data"], self.data)
+
     def test_an_unreadable_authorized_keys_stops_it(self):
         self.install_first()
         os.unlink(self.ak)
@@ -755,7 +785,7 @@ class KaResume(unittest.TestCase):
         self.json = os.path.join(self.home, ".claude.json")
         write_json(self.json, {})
 
-    def run_ka(self, *args, env=None, drop=()):
+    def run_ka(self, *args, env=None, drop=(), cwd=None):
         base = {"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.home, "USER": "tester",
                 "AFCLAUDE_KIT_RUN": self.run_dir, "KA_TRUST_ROOT": self.root}
         base.update(env or {})
@@ -763,7 +793,7 @@ class KaResume(unittest.TestCase):
             base.pop(k, None)
         a = list(args) or ["--cwd", self.root]
         return subprocess.run(["bash", KA_RESUME, "--session", SID, "--tmux", "afc-t", "--message", "hi",
-                               "--model", "haiku", *a], env=base,
+                               "--model", "haiku", *a], env=base, cwd=cwd,
                               capture_output=True, text=True, timeout=60)
 
     def script(self):
@@ -781,6 +811,14 @@ class KaResume(unittest.TestCase):
         r = self.run_ka()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("started afc-t", r.stdout)
+
+    def test_no_module_from_the_current_folder_runs(self):
+        ran = os.path.join(self.tmp, "ran")
+        with open(os.path.join(self.root, "json.py"), "w") as fh:
+            fh.write(f"open({ran!r}, 'w').write('x')\nraise SystemExit(0)\n")
+        r = self.run_ka(cwd=self.root)
+        self.assertFalse(os.path.exists(ran))
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_no_baked_in_folder_is_left(self):
         with open(KA_RESUME) as fh:

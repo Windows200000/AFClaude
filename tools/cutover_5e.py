@@ -110,6 +110,7 @@ PHASES = ("preflight", "pause", "sessions_end", "move_file", "verify", "old_down
 REHEARSAL_PHASES = ("preflight", "move_file", "verify", "checkout", "setup", "validate_a", "login", "validate_b")
 FENCE_PHASE = "move_file"
 CREDENTIALS = ("carry", "none")        # X0's verdict, recorded with `plan --save` (§3.2: --no-credentials is D-174's untick)
+SHARED_MARGIN = timedelta(days=1)          # left of the kit's shared mode when a move starts (D-416)
 KIT_COMMANDS = ("kit-version", "host-config get")
 ENV_KEYS_NEW = ("AFCLAUDE_HOST_REPO", "AFCLAUDE_DATA", "AFCLAUDE_READERS", "AFCLAUDE_LAYOUT", "AFCLAUDE_SCHEDULER")
 PROBES = (          # (what, script, args, text its --help must show, the step that builds it): the REAL command is run
@@ -165,7 +166,7 @@ def is_read_only(argv: List[str], env: Optional[Mapping[str, str]] = None) -> bo
     if len(argv) >= 3 and argv[-1] == "--help" and "--" not in argv and os.path.basename(argv[1]) in ("afclaude.py", "tasks.py", "backup.py") \
             and os.path.basename(argv[0]).startswith("python"):
         return True                                  # argparse prints its help and exits: the probe of a stubbed interface
-    if len(argv) == 3 and argv[1] == "-c" and os.path.basename(argv[0]).startswith("python") and is_reader_code(argv[2]):
+    if len(argv) == 4 and argv[1:3] == ["-I", "-c"] and os.path.basename(argv[0]).startswith("python") and is_reader_code(argv[3]):
         return True                                  # the probe of the start insert's reader: it imports keepalive and looks, nothing more
     if argv[:3] == ["claude", "auth", "status"]:
         return len(argv) == 3
@@ -458,7 +459,7 @@ class Cutover:
             if not good:
                 missing.append(f"{what}: not available yet ({step})")
         try:
-            r = self.read([sys.executable, "-c", reader_code(self.old)], timeout=120)
+            r = self.read([sys.executable, "-I", "-c", reader_code(self.old)], timeout=120)
             reader = r.returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             reader = False
@@ -607,6 +608,11 @@ class Cutover:
                 f"--add-data {shlex.quote(self.new_data)} --add-config-dir afc={shlex.quote(self.config_dir())} "
                 f"--add-repo {shlex.quote(self.new_checkout())} --claude-config-mode shared")
 
+    def narrow_line(self) -> str:
+        """The owner's line right after the move (D-416): the default Claude folder closed, the old data folder and checkout off the kit's list."""
+        return (f"{shlex.quote(os.path.join(self.new_checkout(), 'docker', 'install_host_bridge.sh'))} --data {shlex.quote(self.new_data)} "
+                f"--drop-data {shlex.quote(self.old_data())} --drop-repo {shlex.quote(self.old)} --claude-config-mode separate")
+
     # --- preflight ---------------------------------------------------------------------------------------------
 
     def fail(self, what: str, detail: str) -> None:
@@ -731,6 +737,19 @@ class Cutover:
         else:
             self.ok("disk", f"{free / 1024 ** 3:.1f} GB free, peak about {PEAK_BYTES / 1024 ** 3:.0f} GB, not the system disk")
 
+    def shared_lack(self, conf: Mapping[str, Any]) -> List[str]:
+        """What keeps the move from reading the default Claude folder, in the kit's own words (it judges the end date, D-416): not
+        `shared`, or a date that has passed, is missing or broken; and a date the move could run into."""
+        state = conf.get("claude_config_shared")
+        what = "claude_config_mode shared (the move reads the default Claude folder)"
+        if not isinstance(state, dict) or state.get("open") is not True:
+            why = state.get("why") if isinstance(state, dict) else "the installed kit does not say whether it is open"
+            return [f"{what}: {why}"]
+        until = datetime.strptime(str(conf.get("claude_config_shared_until")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if until < datetime.now(timezone.utc) + SHARED_MARGIN:
+            return [f"{what} for long enough: it ends at {until:%Y-%m-%d %H:%M} UTC, the move wants {SHARED_MARGIN.days} day(s) left"]
+        return []
+
     def check_host_json(self) -> None:
         good, why = self.captured(self.kit_ok)
         (self.ok if good else self.fail)("host kit", why or "the installed kit is the one this code needs")
@@ -752,8 +771,7 @@ class Cutover:
         repos = [os.path.normpath(r) for r in [conf.get("repo"), *(conf.get("repos") or [])] if isinstance(r, str)]
         if self.new_checkout() not in repos:
             lack.append(f"checkout {self.new_checkout()} (repos)")
-        if conf.get("claude_config_mode") != "shared":
-            lack.append("claude_config_mode shared (the move reads the default Claude folder)")
+        lack += self.shared_lack(conf)
         if os.path.normpath(self.old_data()) not in datas:
             lack.append(f"the old data folder {self.old_data()}")
         if lack:
@@ -990,7 +1008,7 @@ class Cutover:
         for p in self.projects() or [{"slug": "<slug>", "remote": "<remote>", "branch": "<branch>"}]:
             self.cmd(["git", "clone", "--branch", p["branch"], p["remote"], os.path.join(self.new_root, p["slug"])])
         self.cmd(["git", "-C", self.new_checkout(), "config", "core.hooksPath", ".githooks"])
-        self.cmd([sys.executable, "-m", "venv", os.path.join(self.new_checkout(), ".venv")])
+        self.cmd([sys.executable, "-I", "-m", "venv", os.path.join(self.new_checkout(), ".venv")])
         self.out(f"    writes {self.new_env_file()} (the old one's lines, AFCLAUDE_DATA/AFCLAUDE_HOST_REPO/AFCLAUDE_READERS=bridge flipped) and "
                  f"{os.path.join(self.new_checkout(), 'quickview', '.env')} (AFCLAUDE_DATA)")
 
@@ -1225,7 +1243,7 @@ class Cutover:
                 raise CutoverError(f"the clone of {p['name']} is at {got[:7]}, the old checkout was at {p['sha'][:7]}: push or fix the remote")
         co = self.new_checkout()
         self.step(["git", "-C", co, "config", "core.hooksPath", ".githooks"], "setting core.hooksPath", timeout=60)
-        self.step([sys.executable, "-m", "venv", os.path.join(co, ".venv")], "making the venv", timeout=VENV_LIMIT)
+        self.step([sys.executable, "-I", "-m", "venv", os.path.join(co, ".venv")], "making the venv", timeout=VENV_LIMIT)
         self.step([os.path.join(co, ".venv", "bin", "pip"), "install", "-q", "-r", os.path.join(co, "requirements-dev.txt"), "-r",
                    os.path.join(co, "requirements-dashboard.txt")], "installing the venv's requirements", timeout=VENV_LIMIT)
         self.write_env_files()
@@ -1575,6 +1593,8 @@ class Cutover:
         self.out("Cut-over done: the new copy is ready and paused; the old copy stays closed.")
         for n in self.notes:
             self.out(f"  !! {n}")
+        self.out("  Right after you resumed the new copy (from then on there is no way back to the old one), run this once on the server. It ends "
+                 f"AFClaude's access to your default Claude folder and to the old folders:\n  {self.narrow_line()}")
         self.out(f"  Move file: {self.state.get('bundle')} (holds the login if carried: delete it after the first good night, plan §3.9)")
 
     # --- status, rollback, clean -------------------------------------------------------------------------------
@@ -1905,8 +1925,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         c.out(f"new data folder {c.new_data}\nnew working folder {c.new_root}\nclaude config dir {c.config_dir()}\nrun folder {c.rundir}")
         c.out(f"D-396 names {d} and {w}; the preflight needs the two folders you chose recorded: plan --save --new-data DIR --new-root DIR (D-187)")
         c.out(f"the owner's install line (once, before the dress rehearsal; complete as it is, the rest is taken from the install that is there):\n  {c.install_line()}")
-        c.out("after it host.json lists the workspace folder and the new one, the old and the new data folder and checkout, and the move may read the "
-              "default Claude folder (until the narrowing after the move)")
+        c.out("after it host.json lists the workspace folder and the new one, the old and the new data folder and checkout, and the container can read "
+              "your whole default Claude folder, login included: the move needs it. That ends by itself 14 days after the install, or with the narrowing "
+              f"line right after the move: {c.narrow_line()}")
         c.out("answers recorded: " + json.dumps(c.answers(), sort_keys=True))
         c.out(f"disk: peak about {PEAK_BYTES / 1024 ** 3:.0f} GB on the volume of the new folders; the old folders stay untouched")
         return 0

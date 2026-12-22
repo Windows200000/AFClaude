@@ -53,7 +53,7 @@ REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 T=afc-compacttest
 CWD="$HOME/.local/state/afclaude/compact-test"   # not <repo>/data: the container writes it (review H3)
 LIVE_DB="$REPO/data/afclaude.db"
-SID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+SID="$(python3 -I -c 'import uuid; print(uuid.uuid4())')"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$REPO/run"
 PANE="$REPO/run/test_compact_live-$STAMP.pane.txt"
@@ -74,7 +74,7 @@ trap cleanup EXIT
 command -v tmux >/dev/null || die "tmux not found"
 command -v claude >/dev/null || die "claude not found"
 # the throwaway session's cwd: a private dir of ours (each level 0700), trusted in ~/.claude.json
-python3 - "$CWD" <<'PY' || die "could not set up $CWD"
+python3 -I - "$CWD" <<'PY' || die "could not set up $CWD"
 import json, os, stat, sys, tempfile
 cwd = os.path.realpath(sys.argv[1])
 state = os.path.dirname(cwd)
@@ -186,7 +186,7 @@ wait_reply() {   # wait_reply <iso time> [session id] -> sets REPLY, PATH_T
   return 1
 }
 field() {   # field <python expression over r = the step result> -> prints it ('' if missing)
-  python3 - "$STEP" "$1" <<'PY'
+  python3 -I - "$STEP" "$1" <<'PY'
 import json, sys
 try:
     r = json.load(open(sys.argv[1]))
@@ -397,7 +397,7 @@ CS="NOT checked"
 if [ -n "$SC" ] && [ -n "$NEW_PATH" ]; then
   CS="$(cd "$REPO" && python3 -c "import sys, keepalive as ka; e = ka.clear_marker(sys.argv[1], ka.parse_ts(sys.argv[2])); print('found' if e else 'NOT found')" "$NEW_PATH" "$SC")"
 fi
-LAT="$(python3 -c "
+LAT="$(python3 -I -c "
 import sys
 from datetime import datetime
 a, b = sys.argv[1], sys.argv[2]
@@ -462,7 +462,7 @@ PY
 CONS="$(field 'r.get("consumed")') $(field 'r.get("consumed_at")')"
 if [ "$(field 'r.get("consumed")')" = True ] && [ -n "$(field 'r.get("consumed_at")')" ]; then RES[consume]=PASS
 else RES[consume]=FAIL; FAILS+=("hand-off not consumed: $CONS"); fi
-LIVE_ROWS="$(python3 - "$LIVE_DB" "$SID" <<'PY'
+LIVE_ROWS="$(python3 -I - "$LIVE_DB" "$SID" <<'PY'
 import os, sqlite3, sys
 if not os.path.exists(sys.argv[1]):
     print("no live DB"); sys.exit()

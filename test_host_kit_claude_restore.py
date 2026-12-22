@@ -13,7 +13,7 @@ import tarfile
 import unittest
 
 import host
-from test_host_kit import TempDir, load_he, run_exec, write_json  # noqa: E402
+from test_host_kit import SID, TempDir, load_he, run_exec, write_json  # noqa: E402
 
 
 def tar_of(members, sha_override=None, drop_sha=()):
@@ -70,7 +70,7 @@ class Restore(TempDir):
 
 class Writes(Restore):
     def test_a_restore_writes_config_and_a_projects_local_files(self):
-        r = self.run_cmd([("config/projects/-x/a.jsonl", b'{"a":1}\n', 1700000000), ("config/.claude.json", b'{"projects": {"/x": {"hasTrustDialogAccepted": true}}, "mcpServers": {}}', 1700000001),
+        r = self.run_cmd([("config/projects/-x/a.jsonl", b'{"a":1}\n', 1700000000), ("config/.claude.json", json.dumps({"projects": {self.proj: {"hasTrustDialogAccepted": True}}, "mcpServers": {}}).encode(), 1700000001),
                           ("root/alpha/BACKLOG.md", b"# b\n", 1700000002), ("root/alpha/backlog/n/x.md", b"x", 1700000003)])
         self.assertEqual(r.returncode, 0, r.stderr)
         ans = json.loads(r.stdout)
@@ -204,9 +204,34 @@ class Allowlist(Restore):
     def test_the_state_allowlist_is_written(self):
         r = self.run_cmd([("config/projects/-a/s.jsonl", b"1", 1), ("config/projects/-a/memory/MEMORY.md", b"m", 1),
                           ("config/projects/-a/s/subagents/agent-1.jsonl", b"1", 1),
-                          ("config/file-history/s/h", b"h", 1), ("config/todos/t.json", b"{}", 1), ("config/tasks/s/1.json", b"{}", 1),
+                          (f"config/file-history/{SID}/0123456789abcdef@v2", b"h", 1), (f"config/todos/{SID}-agent-{SID}.json", b"{}", 1),
+                          (f"config/tasks/{SID}/1.json", b"{}", 1), (f"config/tasks/{SID}/.highwatermark", b"1", 1),
                           ("config/history.jsonl", b"{}\n", 1)])
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_state_dirs_take_only_the_exact_shapes_claude_code_writes(self):
+        """Kit 14 review F1: `config/tasks/x/.claude/settings.json` (a SessionStart hook), CLAUDE.md or .mcp.json came through, and a session
+        started in that folder would have run it."""
+        first = ("config/history.jsonl", b"{}\n", 1)
+        for d in ("tasks", "file-history", "todos"):
+            for rel in ("x/.claude/settings.json", f"{SID}/.claude/settings.json", "x/CLAUDE.md", f"{SID}/CLAUDE.md", "x/.mcp.json",
+                        f"{SID}/.mcp.json", f"{SID}/AGENTS.md", f"{SID}/run.sh", f"{SID}/a/b.json", f"{SID}/.lock", "x/1.json", SID,
+                        f"{SID.upper()}/1.json", f"{SID}/a.json.py", f"{SID}/.json", "CLAUDE.md", ".mcp.json", f"{SID}/-x"):
+                r = self.run_cmd([first, (f"config/{d}/{rel}", b"{}", 1)])
+                self.assert_denied(r, "no file Claude Code keeps there")
+                self.assert_untouched()
+        for name in (f"config/file-history/{SID}/.highwatermark", f"config/todos/{SID}/1.json", "config/todos/.highwatermark"):
+            self.assert_denied(self.run_cmd([first, (name, b"{}", 1)]), "no file Claude Code keeps there")
+            self.assert_untouched()
+
+    def test_no_instruction_file_is_restored_anywhere(self):
+        """Kit 14 review F1: Claude Code follows a CLAUDE.md wherever a session reads, so no scope takes one under any case."""
+        first = ("config/history.jsonl", b"{}\n", 1)
+        for name in ("config/projects/-x/s/tool-results/CLAUDE.md", "config/projects/-x/s/tool-results/d/claude.md",
+                     "config/projects/-x/memory/CLAUDE.md", "config/projects/-x/memory/CLAUDE.local.md", "config/projects/-x/s/tool-results/AGENTS.md",
+                     "root/alpha/backlog/CLAUDE.md", "root/alpha/backlog/n/Claude.md", "root/alpha/backlog/AGENTS.md"):
+            self.assert_denied(self.run_cmd([first, (name, b"do x", 1)]))
+            self.assert_untouched()
 
     def test_a_carried_claude_json_that_runs_or_allows_something_is_refused(self):
         bad = [{"hooks": {"SessionStart": []}}, {"apiKeyHelper": "/x"}, {"permissions": {"allow": ["Bash(*)"]}}, {"env": {"A": "b"}},
@@ -221,7 +246,8 @@ class Allowlist(Restore):
         r = self.run_cmd([("config/.claude.json", b"not json", 1)])
         self.assertEqual(r.returncode, 126)
         ok = {"mcpServers": {"afclaude": {"type": "stdio", "command": "afclaude", "args": ["mcp", "stdio"], "env": {}}},
-              "projects": {"/p": {"hasTrustDialogAccepted": True}}, "numStartups": 3}
+              "projects": {self.root: {"hasTrustDialogAccepted": True}, self.proj: {"hasTrustDialogAccepted": True}, "/p": {"lastSessionId": "x"}},
+              "numStartups": 3}
         self.assertEqual(self.run_cmd([("config/.claude.json", json.dumps(ok).encode(), 1)]).returncode, 0)
 
     def test_the_login_is_restored_only_with_the_credentials_argument(self):
@@ -251,6 +277,16 @@ class Allowlist(Restore):
             r = self.run_cmd([("config/.claude.json", json.dumps(doc).encode(), 1)])
             self.assert_denied(r, "known state key" if "mcpServers" not in doc else "mcpServers")
             self.assert_untouched()
+
+    def test_a_trust_mark_is_restored_only_for_a_path_at_or_below_a_root(self):
+        """Kit 14 review F4: as `claude-config apply`; any other path was accepted, and hasClaudeMdExternalIncludesApproved for every path."""
+        for path in ("/", "/p", os.path.expanduser("~"), self.tmp, self.data, os.path.join(self.data, "x"), self.root + "/../x", self.root + "/", "alpha", self.root + "-x"):
+            r = self.run_cmd([("config/.claude.json", json.dumps({"projects": {path: {"hasTrustDialogAccepted": True}}}).encode(), 1)])
+            self.assert_denied(r, "not at or below an allowed root")
+            self.assert_untouched()
+        doc = {"projects": {self.root: {"hasClaudeMdExternalIncludesApproved": True}}}
+        self.assert_denied(self.run_cmd([("config/.claude.json", json.dumps(doc).encode(), 1)]), "known state key")
+        self.assert_untouched()
 
     def test_a_backlog_takes_only_markdown_notes(self):
         """D-401: pytest imports a conftest.py or __init__.py it finds in the clone, so backlog/** takes *.md only."""

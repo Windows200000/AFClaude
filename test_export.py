@@ -171,7 +171,7 @@ class Fixture(unittest.TestCase):
         put(f"{d}/settings.json", '{"cleanupPeriodDays": 90}')
         put(f"{d}/history.jsonl", '{"display":"a","project":"/x/one"}\n{"display":"b","project":"/x/two"}\n')
         put(f"{d}/hooks/guard.sh", "#!/bin/sh\n")
-        put(f"{d}/file-history/{SID_A}/f1", "h")
+        put(f"{d}/file-history/{SID_A}/00000000000000f1@v1", "h")
         put(f"{d}/plans/p.md", "an unknown state dir goes along by default")
         put(f"{d}/.credentials.json", '{"claudeAiOauth": {"accessToken": "secret"}}')
         put(f"{d}/.claude.json", json.dumps({**ACCOUNT, "hasCompletedOnboarding": True, "theme": "dark",
@@ -650,6 +650,7 @@ class Shared(SharedFixture):
             text = fh.read()
         self.assertIn(f"PROJECT_LOCAL_FILES = {project_docs.PROJECT_LOCAL_FILES!r}".replace("'", '"'), text)
         self.assertIn(f"PROJECT_LOCAL_DIRS = {project_docs.PROJECT_LOCAL_DIRS!r}".replace("'", '"'), text)
+        self.assertIn(f"INSTRUCTION_FILES = {project_docs.INSTRUCTION_FILES!r}".replace("'", '"'), text)
 
     def test_local_files_shared_mode_carries_them(self) -> None:
         self.local_files()
@@ -752,6 +753,7 @@ class KitCalls(unittest.TestCase):
         with self.assertRaises(export.ExportError) as cm:
             export.BridgeKit._rc(126, b"host_exec: denied (claude-export: the default config dir is exported only while host.json says claude_config_mode shared)", "x")
         self.assertIn("--claude-config-mode shared", str(cm.exception))
+        self.assertIn("end date", str(cm.exception))
 
     def test_a_denied_call_names_the_reinstall(self) -> None:
         with self.assertRaises(export.KitUnavailable) as cm:

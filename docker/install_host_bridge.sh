@@ -5,10 +5,10 @@
 # no command that changes it.
 #
 #   docker/install_host_bridge.sh --root DIR [--root DIR ...] [--data DIR] [--from CIDR] [--claude FILE] [--bin DIR]
-#                                   [--claude-config-mode shared|separate] [--claude-config-dir DIR]
+#                                   [--claude-config-mode shared|separate] [--claude-config-days N] [--claude-config-dir DIR]
 #                                   [--add-root DIR]... [--add-data DIR]... [--add-config-dir ID=DIR]... [--drop-data DIR]...
 #                                   [--add-repo DIR]... [--drop-repo DIR]...
-#     An install that is already there (its authorized_keys line or its `current` link): a --from, --bin, --data or --claude that is
+#     An install that is already there (its authorized_keys line, its `current` link or its host.json): a --from, --bin, --data or --claude that is
 #               not given is taken from it (its own line, the `afclaude` link in ~/.local/bin or a PATH folder, host.json) and
 #               printed; a given one wins. One that can't be read, or is there twice, stops the run before anything changes and names
 #               the option to give: never the default instead (another from= could cut the bridge off, or open it wider)
@@ -26,7 +26,11 @@
 #               `shared` opens the export of the default Claude dir (~/.claude and ~/.claude.json: this install's move,
 #               phase 5d) and is what an install that still runs in the default dir runs with:
 #               docker/install_host_bridge.sh --root DIR --claude-config-mode shared  (re-run with the same arguments).
-#               Not given: an existing host.json is kept as it is, a new one gets `separate`
+#               Not given: an existing host.json is kept as it is, a new one gets `separate`.
+#               While it is `shared` the container can read that whole folder, the login in it included. So it ends by itself (D-416):
+#               every run with `shared` writes an end date into host.json (claude_config_shared_until) and prints it; after it, or with a
+#               missing or broken date, the kit refuses the folder
+#     --claude-config-days  how long `shared` lasts from this run on, 1 to 60 days (default 14)
 #     --claude-config-dir  AFClaude's own Claude config dir (phase 5d X2; <working root>/.claude-afclaude): written into host.json
 #               as config_dirs `afclaude` (a new file, or an existing one: its other keys stay). It must be below one of the
 #               roots, and is the one dir `claude-config apply` writes and `ka_resume.sh --config-dir` may name. The dir
@@ -39,8 +43,8 @@
 #               every root, config dir, launch dir and doc dir inside any of them. --add-config-dir: one more Claude config dir
 #               under an id (not `default`; directly inside a root); an id that names another dir is refused, not replaced.
 #               --drop-data: the folder leaves host.json (`data` is replaced by the first of `data_dirs`; at least one stays);
-#               the folder and its bridge/ key copy stay on disk. Entries already there are left as they are, so a re-run with the
-#               same arguments changes nothing (give --drop-data once: a folder that is not listed is refused).
+#               the folder and its bridge/ key copy stay on disk. Entries already there are left as they are, so the same options
+#               can be given again (--drop-data only once: a folder that is not listed is refused).
 #               --add-repo (D-406): one more AFClaude checkout beside the one this script lives in, listed in host.json's `repos`:
 #               the kit works on the checkout the container names (AFCLAUDE_HOST_REPO) and only if it is listed, so the new clone
 #               of the cut-over is added here, before it exists (its parent folder must; nothing is made); --drop-repo is the
@@ -56,25 +60,31 @@
 #      installed version means HOST_KIT_VERSION was not bumped, and the install stops
 #   2. writes <share>/afclaude/host.json (mode 0600) unless there is one that passes the kit's own check
 #      and names this --data
-#   3. generates the bridge key in a host-only directory (<share>/afclaude/bridge-key/, 0700) unless it exists,
+#   3. self-test of the new kit directly (host_exec.py as sshd would run it: allowed and rejected command)
+#   4. generates the bridge key in a host-only directory (<share>/afclaude/bridge-key/, 0700) unless it exists,
 #      and DERIVES the public key from it (ssh-keygen -y) on every run; only the key type and base64 body of
 #      that one line are used. A copy of the private key goes to <data>/bridge/host_bridge_ed25519 (0600,
 #      temp file + rename through no-follow directory fds; a symlink there is refused): nothing under <data>
 #      (container-writable) is ever read, chmod-ed or fed to ssh-keygen by path (review k2 N1)
-#   4. self-test of the new kit directly (host_exec.py as sshd would run it: allowed and rejected command)
 #   5. puts ONE restricted line into ~/.ssh/authorized_keys (command=current/host_exec.py, from=, restrict); a
-#      line with the same key is replaced, every other line stays; then points <share>/afclaude/host-kit/current
+#      line with the same key is replaced, every other line stays (checked byte for byte before the file is replaced); then points <share>/afclaude/host-kit/current
 #      at the version, and links <bin>/afclaude to current/afclaude (a plain file of that name there is
-#      refused, as is a link to anything outside the kit directory). Everything after the first change is undone (authorized_keys and
-#      a kept host.json from their timestamped backups, the links) when ANY later step fails, and the script exits 1. The
-#      end prints the way back to the kit that was current before
+#      refused, as is a link to anything outside the kit directory). When ANY step fails, authorized_keys and a
+#      kept host.json are put back from their timestamped backups, a host.json this run wrote is deleted, the links are as
+#      before, and the script exits 1 (what could not be put back is named). Folders it made go too unless something is in them.
+#      What stays after a failure: the bridge key and its copies in the data folders, the version directory once it is
+#      complete, the backups. The end prints the way back to the kit that was current before
+# A re-run with the same arguments leaves the entries of host.json and the lines of authorized_keys as they are; it does write new
+# backups and the key copies again, and with --claude-config-mode shared a new end date
 # The OLD bridge line (the pre-kit install, comment "afclaude-host-bridge") is never removed here: it stays
 # until the new one works; the closing message says how to remove it.
+# Every python3 here runs with -I: without it a json.py in the folder this is started from, or on PYTHONPATH, would run as the owner.
 set -Eeuo pipefail
+unset PYTHONPATH PYTHONHOME      # (for the kit's files, which run by their own first line as sshd runs them)
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$DIR")"
-CCM=""; CCD=""; ROOTS=(); ADD_ROOTS=(); ADD_DATA=(); ADD_CFG=(); DROP_DATA=(); ADD_REPO=(); DROP_REPO=(); HJNEW=""; DATA=""; FROM="${AFCLAUDE_BRIDGE_FROM:-}"; CLAUDE_BIN=""; BINDIR=""
+CCM=""; CCD=""; CCDAYS=""; CCDAYS_MAX=60; ROOTS=(); ADD_ROOTS=(); ADD_DATA=(); ADD_CFG=(); DROP_DATA=(); ADD_REPO=(); DROP_REPO=(); HJNEW=""; DATA=""; FROM="${AFCLAUDE_BRIDGE_FROM:-}"; CLAUDE_BIN=""; BINDIR=""
 GIVEN=" ${AFCLAUDE_BRIDGE_FROM:+from }"          # which of from, bin, data and claude were given (the rest: resolve_old)
 KEEP_BACKUPS=10
 die() { echo "install_host_bridge: $*" >&2; exit 1; }
@@ -86,6 +96,7 @@ while [ $# -gt 0 ]; do
     --claude) [ $# -ge 2 ] || die "--claude needs a file"; CLAUDE_BIN="$2"; GIVEN+="claude "; shift 2;;
     --bin) [ $# -ge 2 ] || die "--bin needs a directory"; BINDIR="$2"; GIVEN+="bin "; shift 2;;
     --claude-config-mode) [ $# -ge 2 ] || die "--claude-config-mode needs shared or separate"; CCM="$2"; shift 2;;
+    --claude-config-days) [ $# -ge 2 ] || die "--claude-config-days needs a number of days"; CCDAYS="$2"; [ -n "$2" ] || CCDAYS=none; shift 2;;
     --claude-config-dir) [ $# -ge 2 ] || die "--claude-config-dir needs a directory"; CCD="$2"; shift 2;;
     --add-root) [ $# -ge 2 ] || die "--add-root needs a directory"; ADD_ROOTS+=("$2"); shift 2;;
     --add-data) [ $# -ge 2 ] || die "--add-data needs a directory"; ADD_DATA+=("$2"); shift 2;;
@@ -104,7 +115,7 @@ BASE="$SHARE/afclaude"; KITS="$BASE/host-kit"; HOSTJSON="$BASE/host.json"; AK="$
 
 resolve_old() {   # reads only. Prints "<option> TAB <value> TAB <where from>" per option of an existing install that was not given;
   # exit 1 with one line per value that is unreadable, missing or ambiguous. Nothing printed: no install yet, the defaults hold
-  python3 - "$KITS" "$HOSTJSON" "$AK" "$HOME" "$GIVEN" "$CLAUDE_BIN" ${ROOTS[@]+"${ROOTS[@]}"} <<'PY'
+  python3 -I - "$KITS" "$HOSTJSON" "$AK" "$HOME" "$GIVEN" "$CLAUDE_BIN" ${ROOTS[@]+"${ROOTS[@]}"} <<'PY'
 import json, os, re, sys
 kits, hostjson, ak, home, given, claude = sys.argv[1:7]
 want = [o for o in ("from", "bin", "data", "claude") if o not in given.split()]
@@ -120,7 +131,7 @@ except OSError as e:
     sys.exit(f"install_host_bridge: {ak} can't be read ({e.strerror}); nothing was changed")
 command = f'command="{kits}/current/host_exec.py"'
 own = [l for l in lines if command in l or l.rstrip().endswith(" afclaude-host-bridge-kit")]
-installed = bool(own) or os.path.lexists(os.path.join(kits, "current"))
+installed = bool(own) or any(os.path.lexists(p) for p in (os.path.join(kits, "current"), hostjson))
 if installed and "from" in want:
     m = re.fullmatch(re.escape(command) + r',from="([0-9A-Fa-f:.,/!-]+)",restrict ssh-ed25519 ([A-Za-z0-9+/]+=*) afclaude-host-bridge-kit',
                      own[0]) if own else None
@@ -196,6 +207,10 @@ done <<<"$OLD_VALUES"
 [[ "$GIVEN" == *" claude "* || -n "$CLAUDE_BIN" ]] || CLAUDE_BIN="$HOME/.local/bin/claude"
 [[ "$FROM" =~ ^[0-9A-Fa-f:.,/!-]+$ ]] || die "--from: only addresses and networks (no wildcards: '*' or '?' would let any host connect), got '$FROM'"
 [ -z "$CCM" ] || [ "$CCM" = shared ] || [ "$CCM" = separate ] || die "--claude-config-mode must be shared or separate, got '$CCM'"
+if [ -n "$CCDAYS" ]; then
+  [ "$CCM" = shared ] || die "--claude-config-days goes with --claude-config-mode shared only"
+  [[ "$CCDAYS" =~ ^[1-9][0-9]?$ ]] && [ "$CCDAYS" -le "$CCDAYS_MAX" ] || die "--claude-config-days must be 1 to $CCDAYS_MAX, got '$CCDAYS'"
+fi
 [ -z "$CCD" ] || [[ "$CCD" == /* ]] || die "--claude-config-dir must be an absolute path"
 [[ "$DATA" == /* && "$CLAUDE_BIN" == /* && "$BINDIR" == /* ]] || die "--data, --claude and --bin must be absolute paths"
 for d in ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"} ${DROP_DATA[@]+"${DROP_DATA[@]}"} ${ADD_REPO[@]+"${ADD_REPO[@]}"} ${DROP_REPO[@]+"${DROP_REPO[@]}"}; do
@@ -221,33 +236,51 @@ command -v ssh-keygen >/dev/null || die "ssh-keygen is needed"
 
 SRC_EXEC="$DIR/host-kit/host_exec.py"; SRC_KA="$REPO/ka_resume.sh"; SRC_AF="$DIR/host-kit/afclaude_host.py"
 [ -f "$SRC_EXEC" ] && [ -f "$SRC_KA" ] && [ -f "$SRC_AF" ] || die "kit sources not found ($SRC_EXEC, $SRC_KA, $SRC_AF)"
-VERSION="$(python3 "$SRC_EXEC" --print-version)"
+VERSION="$(python3 -I "$SRC_EXEC" --print-version)"
 [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || die "bad kit version '$VERSION'"
 VDIR="$KITS/$VERSION"
 KEYDIR="$BASE/bridge-key"; KEY="$KEYDIR/host_bridge_ed25519"   # host-only: the container never sees this directory
 DATA_KEY="$DATA/bridge/host_bridge_ed25519"                   # the copy the container uses
 BIN_LINK="$BINDIR/afclaude"; PREV_BIN=""; BIN_SWITCHED=0   # the wrapper link in <bin>
-STAGE=""; PUBTMP=""; NEWAK=""; PREV_LINK=""; AK_SAVED=""; HJ_SAVED=""; AK_TOUCHED=0; LINK_SWITCHED=0; DONE=0
+STAGE=""; PUBTMP=""; NEWAK=""; PREV_LINK=""; AK_SAVED=""; HJ_SAVED=""; HJ_MADE=0; MADE=(); NEWLOG="$BASE/host_exec.log"; [ ! -e "$NEWLOG" ] || NEWLOG=""; AK_TOUCHED=0; LINK_SWITCHED=0; DONE=0
 
-cleanup() {   # EXIT: temp files go; a run that changed authorized_keys or the link and did not finish undoes both
-  local rc=$?
+mkd() {   # mkdir -p "$1"; a run that does not finish takes the folders made here away again, when nothing is in them (cleanup)
+  local d="$1" new=()
+  while [ ! -e "$d" ] && [ ! -L "$d" ]; do new+=("$d"); d="$(dirname -- "$d")"; done
+  MADE=(${new[@]+"${new[@]}"} ${MADE[@]+"${MADE[@]}"})      # the deepest first
+  mkdir -p -- "$1"
+}
+
+cleanup() {   # EXIT: temp files go; a run that did not finish undoes what it changed and says what it could not undo
+  local rc=$? lost=() d
   set +e
   [ -z "$STAGE" ] || rm -rf "$STAGE"
   [ -z "$PUBTMP" ] || rm -f "$PUBTMP"
   [ -z "$NEWAK" ] || rm -f "$NEWAK"
   [ -z "$HJNEW" ] || rm -f "$HJNEW"
-  [ "$DONE" = 1 ] || rm -f "$KITS/.current.$$" "$BINDIR/.afclaude.$$"
-  if [ "$DONE" != 1 ] && { [ "$AK_TOUCHED" = 1 ] || [ "$LINK_SWITCHED" = 1 ] || [ "$BIN_SWITCHED" = 1 ]; }; then
-    [ "$AK_TOUCHED" = 1 ] && cp -p "$AK_SAVED" "$AK"
-    [ -z "$HJ_SAVED" ] || cp -p "$HJ_SAVED" "$HOSTJSON"      # the older kit refuses a file with keys it does not know
+  [ "$DONE" != 1 ] || return 0
+  rm -f "$KITS/.current.$$" "$BINDIR/.afclaude.$$"
+  if [ "$AK_TOUCHED" = 1 ] || [ "$LINK_SWITCHED" = 1 ] || [ "$BIN_SWITCHED" = 1 ] || [ "$HJ_MADE" = 1 ]; then
+    [ "$AK_TOUCHED" = 0 ] || cp -p "$AK_SAVED" "$AK" || lost+=("$AK (its copy: $AK_SAVED)")
+    [ -z "$HJ_SAVED" ] || cp -p "$HJ_SAVED" "$HOSTJSON" || lost+=("$HOSTJSON (its copy: $HJ_SAVED)")      # the older kit refuses a file with keys it does not know
+    [ "$HJ_MADE" = 0 ] || rm -f "$HOSTJSON" || lost+=("$HOSTJSON (new, to delete)")
     if [ "$LINK_SWITCHED" = 1 ]; then
-      if [ -n "$PREV_LINK" ]; then ln -sfn "$PREV_LINK" "$KITS/.current.$$" && mv -T "$KITS/.current.$$" "$KITS/current"; else rm -f "$KITS/current"; fi
+      if [ -n "$PREV_LINK" ]; then ln -sfn "$PREV_LINK" "$KITS/.current.$$" && mv -T "$KITS/.current.$$" "$KITS/current"; else rm -f "$KITS/current"; fi \
+        || lost+=("$KITS/current (was: ${PREV_LINK:-not there})")
     fi
     if [ "$BIN_SWITCHED" = 1 ]; then
-      if [ -n "$PREV_BIN" ]; then ln -sfn "$PREV_BIN" "$BINDIR/.afclaude.$$" && mv -T "$BINDIR/.afclaude.$$" "$BIN_LINK"; else rm -f "$BIN_LINK"; fi
+      if [ -n "$PREV_BIN" ]; then ln -sfn "$PREV_BIN" "$BINDIR/.afclaude.$$" && mv -T "$BINDIR/.afclaude.$$" "$BIN_LINK"; else rm -f "$BIN_LINK"; fi \
+        || lost+=("$BIN_LINK (was: ${PREV_BIN:-not there})")
     fi
-    echo "install_host_bridge: failed (exit $rc); authorized_keys, host.json, the current link and the afclaude link in $BINDIR are back as they were" >&2
+    if [ "${#lost[@]}" = 0 ]; then
+      echo "install_host_bridge: failed (exit $rc); authorized_keys, host.json, the current link and the afclaude link in $BINDIR are back as they were" >&2
+    else
+      echo "install_host_bridge: failed (exit $rc), and these could NOT be put back, do it by hand:" >&2
+      printf '  %s\n' "${lost[@]}" >&2
+    fi
   fi
+  [ -z "$NEWLOG" ] || rm -f "$NEWLOG"                     # the kit's log, when only this run's self-tests are in it
+  for d in ${MADE[@]+"${MADE[@]}"}; do [ ! -d "$d" ] || rmdir -- "$d" 2>/dev/null; done      # (one with something in it stays)
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
@@ -255,7 +288,7 @@ trap 'exit 130' INT TERM HUP
 selftest() {   # $1: a kit directory; host_exec.py exactly as sshd runs it: SSH_ORIGINAL_COMMAND, no arguments
   local out rc
   out="$(SSH_ORIGINAL_COMMAND=kit-version "$1/host_exec.py")" || { echo "  allowed command (kit-version): FAILED" >&2; return 1; }
-  python3 -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1])["kit_version"] == sys.argv[2] else 1)' "$out" "$VERSION" \
+  python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1])["kit_version"] == sys.argv[2] else 1)' "$out" "$VERSION" \
     || { echo "  kit-version does not report $VERSION: FAILED" >&2; return 1; }
   echo "  allowed command: OK"
   [ -x "$1/afclaude" ] && [ "$(head -c 2 "$1/afclaude")" = "#!" ] || { echo "  wrapper $1/afclaude missing, not executable or no script: FAILED" >&2; return 1; }
@@ -269,7 +302,7 @@ publish_key() {   # $1: a data folder. The private key into <data>/bridge/ for t
   # every step goes through a directory fd opened with O_NOFOLLOW (data itself, then bridge/), the new file is
   # created O_EXCL|O_NOFOLLOW under a temporary name and renamed over the target (a rename replaces a link, it
   # never follows one); a target that is a symlink or not a regular file is refused, not replaced
-  python3 - "$1" "$KEY" <<'PY' || die "could not put the bridge key into $1/bridge (a symlink or a stray file there?)"
+  python3 -I - "$1" "$KEY" <<'PY' || die "could not put the bridge key into $1/bridge (a symlink or a stray file there?)"
 import os, secrets, stat, sys
 data, src = sys.argv[1:3]
 with open(src, "rb") as fh:
@@ -311,10 +344,24 @@ finally:
 PY
 }
 
+check_new_ak() {   # $NEWAK is $AK without the bridge key's lines, byte for byte, plus $LINE
+  python3 -I - "$AK" "$NEWAK" " $BLOB" "$LINE" <<'PY'
+import os, sys
+old, new = (open(p, "rb").read() for p in sys.argv[1:3])
+key, line = (os.fsencode(a) for a in sys.argv[3:5])
+keep = [x for x in old.split(b"\n") if key not in x]
+if keep and old[-1:] in (b"", b"\n"):
+    keep.pop()                               # what follows the last newline is no line
+want = b"".join(x + b"\n" for x in [*keep, line])
+if new != want:
+    sys.exit(f"install_host_bridge: {len(keep)} other line(s) in authorized_keys, the rewritten file differs ({len(new)} bytes, wanted {len(want)})")
+PY
+}
+
 verify_edits() {   # $1: a kit directory; host.json as the kit answers `host-config get` holds the added and not the dropped entries
   local out
   out="$(SSH_ORIGINAL_COMMAND="host-config get" "$1/host_exec.py")" || { echo "  host-config get: FAILED" >&2; return 1; }
-  python3 - "$out" "$DATA" "${#ADD_ROOTS[@]}" "${#ADD_DATA[@]}" "${#ADD_CFG[@]}" "${#ADD_REPO[@]}" ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"} ${ADD_CFG[@]+"${ADD_CFG[@]}"} \
+  python3 -I - "$out" "$DATA" "${#ADD_ROOTS[@]}" "${#ADD_DATA[@]}" "${#ADD_CFG[@]}" "${#ADD_REPO[@]}" ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"} ${ADD_CFG[@]+"${ADD_CFG[@]}"} \
       ${ADD_REPO[@]+"${ADD_REPO[@]}"} -- ${DROP_DATA[@]+"${DROP_DATA[@]}"} -- ${DROP_REPO[@]+"${DROP_REPO[@]}"} <<'PY'
 import json, os, sys
 conf = json.loads(sys.argv[1])
@@ -350,7 +397,7 @@ if [ -L "$BIN_LINK" ]; then
   esac
 fi
 # 1. the kit, as a new version directory
-mkdir -p "$KITS"; chmod 700 "$BASE" "$KITS"
+mkd "$KITS"; chmod 700 "$BASE" "$KITS"
 if [ -d "$VDIR" ]; then
   cmp -s "$SRC_EXEC" "$VDIR/host_exec.py" && cmp -s "$SRC_KA" "$VDIR/ka_resume.sh" && cmp -s "$SRC_AF" "$VDIR/afclaude" \
     || die "kit version $VERSION is installed with different files: bump HOST_KIT_VERSION in docker/host-kit/host_exec.py (a new whitelist command or a changed shape is a new version)"
@@ -363,10 +410,10 @@ else
 fi
 
 # 2. host.json (the data directory first: the kit refuses every path it names inside that directory)
-mkdir -p "$DATA"
+mkd "$DATA"
 SET_EDIT=0; HOSTJSON_KEPT=0
 if [ -e "$HOSTJSON" ] || [ -L "$HOSTJSON" ]; then
-  python3 "$SRC_EXEC" --check-config "$HOSTJSON" --data "$DATA" || die "$HOSTJSON exists and is not valid for this install: fix or delete it, then run the install again"
+  python3 -I "$SRC_EXEC" --check-config "$HOSTJSON" --data "$DATA" || die "$HOSTJSON exists and is not valid for this install: fix or delete it, then run the install again"
   echo "host.json kept: $HOSTJSON"
   HOSTJSON_KEPT=1
   # an older kit refuses a host.json with a key it does not know: the mode is written into the kept file only after the
@@ -374,7 +421,7 @@ if [ -e "$HOSTJSON" ] || [ -L "$HOSTJSON" ]; then
   SET_CCM="$CCM"
   SET_CCD="$CCD"
   if [ "${#EDITS[@]}" -gt 0 ]; then   # checked now, written later (same reason): a bad entry stops here, nothing has changed yet
-    python3 "$SRC_EXEC" --edit-config "$HOSTJSON" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options do not fit $HOSTJSON: nothing was changed"
+    python3 -I "$SRC_EXEC" --edit-config "$HOSTJSON" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options do not fit $HOSTJSON: nothing was changed"
     SET_EDIT=1
   fi
 else
@@ -384,26 +431,31 @@ else
   args=(--write-config "$HJNEW" --repo "$REPO" --claude "$CLAUDE_BIN" --data "$DATA")
   for r in "${ROOTS[@]}"; do args+=(--root "$r"); done
   [ -z "$CCM" ] || args+=(--claude-config-mode "$CCM")
+  [ -z "$CCDAYS" ] || args+=(--shared-days "$CCDAYS")
   [ -z "$CCD" ] || args+=(--claude-config-dir "$CCD")
-  python3 "$SRC_EXEC" "${args[@]}" || die "could not write $HOSTJSON"
+  python3 -I "$SRC_EXEC" "${args[@]}" || die "could not write $HOSTJSON"
   if [ "${#EDITS[@]}" -gt 0 ]; then
-    python3 "$SRC_EXEC" --edit-config "$HJNEW" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options do not fit the new host.json: nothing was written"
-    for d in ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"}; do mkdir -p "$d"; done
-    python3 "$SRC_EXEC" --edit-config "$HJNEW" "${EDITS[@]}" || die "could not apply the --add-... options to the new host.json"
+    python3 -I "$SRC_EXEC" --edit-config "$HJNEW" --dry-run "${EDITS[@]}" || die "the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options do not fit the new host.json: nothing was written"
+    for d in ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"}; do mkd "$d"; done
+    python3 -I "$SRC_EXEC" --edit-config "$HJNEW" "${EDITS[@]}" || die "could not apply the --add-... options to the new host.json"
   fi
-  mv -T "$HJNEW" "$HOSTJSON"; HJNEW=""
+  HJ_MADE=1; mv -T "$HJNEW" "$HOSTJSON"; HJNEW=""
   echo "host.json written: $HOSTJSON"
 fi
 if [ "$SET_EDIT" = 1 ]; then
-  for d in ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"}; do mkdir -p "$d"; done
+  for d in ${ADD_ROOTS[@]+"${ADD_ROOTS[@]}"} ${ADD_DATA[@]+"${ADD_DATA[@]}"}; do mkd "$d"; done
 fi
 
-# 3. the bridge key. The authoritative private key lives in a host-only directory ($BASE/bridge-key, 0700, outside
+# 3. self-test of the new kit before anything points at it, and before a key goes anywhere
+echo "self-test of the kit:"
+selftest "${STAGE:-$VDIR}"
+
+# 4. the bridge key. The authoritative private key lives in a host-only directory ($BASE/bridge-key, 0700, outside
 # the data dir): it is generated, chmod-ed and derived there, and nothing under <data> (the container can swap
 # any path there for a symlink at any moment) is ever read, chmod-ed or fed to ssh-keygen by this script. The
 # container gets a COPY in <data>/bridge/, written without following links (publish_key below)
 [ ! -L "$KEYDIR" ] || die "$KEYDIR is a symlink"
-mkdir -p "$KEYDIR"; chmod 700 "$KEYDIR"
+mkd "$KEYDIR"; chmod 700 "$KEYDIR"
 [ ! -L "$KEY" ] || die "$KEY is a symlink"
 [ -e "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C afclaude-host-bridge-kit -f "$KEY"
 [ -f "$KEY" ] && [ ! -L "$KEY" ] || die "$KEY is not a regular file"
@@ -421,9 +473,6 @@ ssh-keygen -lf "$PUBTMP" >/dev/null || die "the derived public key does not pars
 publish_key "$DATA"
 for d in ${ADD_DATA[@]+"${ADD_DATA[@]}"}; do publish_key "$d"; done      # one copy per data folder (the container mounts one of them)
 
-# 4. self-test of the new kit before anything points at it
-echo "self-test of the kit:"
-selftest "${STAGE:-$VDIR}"
 if [ -n "$STAGE" ]; then mv -T "$STAGE" "$VDIR"; STAGE=""; fi
 
 # 5. authorized_keys line, then the current link; from here on any failure (set -e, a check, a signal) goes
@@ -436,11 +485,13 @@ AK_SAVED="$AK.bak-afclaude-$TS-$$"; cp -p "$AK" "$AK_SAVED"
 AK_TOUCHED=1
 NEWAK="$(mktemp "$AK.XXXXXX")"
 LINE="command=\"$KITS/current/host_exec.py\",from=\"$FROM\",restrict $PUBLINE"
-{ grep -vF -- " $BLOB" "$AK" || true; printf '%s\n' "$LINE"; } > "$NEWAK"
+# LC_ALL=C and -a: else grep calls a file with a NUL or a non-UTF-8 byte binary, prints no line of it and still exits 0
+{ LC_ALL=C grep -avF -- " $BLOB" "$AK" || true; printf '%s\n' "$LINE"; } > "$NEWAK"
+check_new_ak || die "the new $AK would not hold every other line as it is: not written"
 chmod 600 "$NEWAK"; mv "$NEWAK" "$AK"; NEWAK=""
 LINK_SWITCHED=1
 ln -s "$VERSION" "$KITS/.current.$$"; mv -T "$KITS/.current.$$" "$KITS/current"
-mkdir -p "$BINDIR"
+mkd "$BINDIR"
 [ -L "$BIN_LINK" ] && PREV_BIN="$(readlink "$BIN_LINK")"
 BIN_SWITCHED=1
 ln -s "$KITS/current/afclaude" "$BINDIR/.afclaude.$$"; mv -T "$BINDIR/.afclaude.$$" "$BIN_LINK"
@@ -449,7 +500,7 @@ echo "self-test of the line:"
 FP="$(ssh-keygen -lf "$PUBTMP" | cut -d' ' -f2)"
 FPS="$(ssh-keygen -lf "$AK" || true)"      # (captured: a `| grep -q` under pipefail can fail on SIGPIPE)
 grep -qF -- "$FP" <<<"$FPS" || die "the key is not readable from $AK"
-KEYLINES="$(grep -F -- " $BLOB" "$AK" || true)"
+KEYLINES="$(LC_ALL=C grep -aF -- " $BLOB" "$AK" | tr -d '\0' || true)"
 grep -qF -- "command=\"$KITS/current/host_exec.py\",from=\"$FROM\",restrict " <<<"$KEYLINES" || die "the line in $AK is not the one written"
 [ "$(wc -l <<<"$KEYLINES")" = 1 ] || die "more than one line carries the bridge key"
 selftest "$KITS/current" || die "the kit behind the current link fails its self-test"
@@ -457,12 +508,12 @@ echo "  authorized_keys line: OK"
 [ "$(readlink "$BIN_LINK")" = "$KITS/current/afclaude" ] && [ -x "$BIN_LINK" ] || die "$BIN_LINK does not lead to the installed wrapper"
 echo "  wrapper link: OK"
 if [ -n "${SET_CCM:-}" ]; then
-  python3 "$KITS/current/host_exec.py" --set-config-mode "$HOSTJSON" "$SET_CCM" || die "could not set claude_config_mode in $HOSTJSON"
+  python3 -I "$KITS/current/host_exec.py" --set-config-mode "$HOSTJSON" "$SET_CCM" ${CCDAYS:+"$CCDAYS"} || die "could not set claude_config_mode in $HOSTJSON"
   selftest "$KITS/current" || die "the kit fails its self-test with claude_config_mode $SET_CCM in $HOSTJSON"
   echo "  host.json: claude_config_mode $SET_CCM (the other keys unchanged)"
 fi
 if [ "$SET_EDIT" = 1 ]; then
-  python3 "$KITS/current/host_exec.py" --edit-config "$HOSTJSON" "${EDITS[@]}" || die "could not apply the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options to $HOSTJSON"
+  python3 -I "$KITS/current/host_exec.py" --edit-config "$HOSTJSON" "${EDITS[@]}" || die "could not apply the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options to $HOSTJSON"
   selftest "$KITS/current" || die "the kit fails its self-test with the changed $HOSTJSON"
 fi
 if [ "${#EDITS[@]}" -gt 0 ]; then
@@ -470,26 +521,37 @@ if [ "${#EDITS[@]}" -gt 0 ]; then
   echo "  host.json: the --add-root/--add-data/--add-config-dir/--drop-data/--add-repo/--drop-repo options are in (the other keys unchanged)"
 fi
 if [ -n "${SET_CCD:-}" ]; then
-  python3 "$KITS/current/host_exec.py" --set-config-dir "$HOSTJSON" "$SET_CCD" || die "could not set config_dirs afclaude in $HOSTJSON"
+  python3 -I "$KITS/current/host_exec.py" --set-config-dir "$HOSTJSON" "$SET_CCD" || die "could not set config_dirs afclaude in $HOSTJSON"
   selftest "$KITS/current" || die "the kit fails its self-test with config_dirs afclaude in $HOSTJSON"
   echo "  host.json: config_dirs afclaude -> $SET_CCD (the other keys unchanged)"
 fi
+SHARED_LINE="$(python3 -I "$KITS/current/host_exec.py" --shared-line "$HOSTJSON")" || die "the kit can't read $HOSTJSON"
 DONE=1
 
-mapfile -t OLDBAKS < <(ls -1t "$AK".bak-afclaude-* 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)))
-mapfile -t -O "${#OLDBAKS[@]}" OLDBAKS < <(ls -1t "$HOSTJSON".bak-afclaude-* 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)))
-for b in ${OLDBAKS[@]+"${OLDBAKS[@]}"}; do rm -f -- "$b"; done
+prune() {   # $1: a file, $2: this run's backup of it ("" if none): the newest KEEP_BACKUPS stay, this run's always. By the time in the
+  # name (cp -p gives a backup the date of the file it copies); only names this script writes are looked at
+  local b n=0
+  [ -z "$2" ] || n=1
+  while IFS= read -r b; do
+    [ "$b" != "$2" ] || continue
+    n=$((n + 1))
+    [ "$n" -le "$KEEP_BACKUPS" ] || rm -f -- "$b"
+  done < <(printf '%s\n' "$1".bak-afclaude-* | LC_ALL=C grep -aE '\.bak-afclaude-[0-9]{8}-[0-9]{6}-[0-9]+$' | LC_ALL=C sort -r)
+}
+prune "$AK" "$AK_SAVED"
+prune "$HOSTJSON" "$HJ_SAVED"
 
 echo
 echo "host kit $VERSION installed: $VDIR (current -> $VERSION)"
 echo "  authorized_keys: $AK (backup of the state before: $AK_SAVED; the last $KEEP_BACKUPS stay)"
 echo "  host wrapper: $BIN_LINK -> $KITS/current/afclaude (the \`afclaude\` command; $BINDIR must be on PATH)"
 echo "  bridge key for the container: $DATA_KEY (a copy of the host-only $KEY; compose still mounts the old key until the deploy that switches it)"
+[ -z "$SHARED_LINE" ] || echo "  shared mode: $SHARED_LINE"
 if [ -n "$HJ_SAVED" ] && [ -n "$PREV_LINK" ] && [ "$PREV_LINK" != "$VERSION" ]; then
   echo "  the way back to kit $PREV_LINK (host.json as it was, then the link):"
   echo "    cp -p $HJ_SAVED $HOSTJSON && ln -sfn $PREV_LINK $KITS/current"
 fi
-OLD="$(grep -c ' afclaude-host-bridge$' "$AK" || true)"
+OLD="$(LC_ALL=C grep -ac ' afclaude-host-bridge$' "$AK" || true)"
 if [ "$OLD" != 0 ]; then
   echo
   echo "$OLD old bridge line(s) (the pre-kit install, comment 'afclaude-host-bridge') are still in $AK."

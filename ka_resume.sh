@@ -120,7 +120,7 @@ fi
 # root of this install: the host kit's KA_TRUST_ROOT), so a stray cwd can't auto-trust an arbitrary folder.
 # A mark that cannot be written stops the launch (D-235; a session that would sit at the trust prompt is a hung run).
 TRUST_ROOT="$KA_TRUST_ROOT"
-if ! python3 - "$CWD" "$TRUST_ROOT" "$CFG" <<'PY'
+if ! python3 -I - "$CWD" "$TRUST_ROOT" "$CFG" <<'PY'
 import json, os, sys, tempfile
 cwd, root = (os.path.realpath(p) for p in sys.argv[1:3])
 cfg = sys.argv[3]

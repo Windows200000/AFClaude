@@ -656,6 +656,9 @@ class Process(unittest.TestCase):
         d = tempfile.mkdtemp(prefix="afc-runner-shim-", dir="/tmp")
         self.addCleanup(shutil.rmtree, d, True)
         shim = os.path.join(d, "runner.py")
+        # a killed runner leaves its socket (the watchdog test); booted() must only see the new one's
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(runner.sock_path())
         with open(shim, "w", encoding="utf-8") as fh:
             fh.write(f"import sys\nsys.path.insert(0, {HERE!r})\n" + PRELUDE
                      + "import runner; runner.RUNNER_OWNS = frozenset()\n" + extra
@@ -667,7 +670,8 @@ class Process(unittest.TestCase):
         return p
 
     def booted(self, p):
-        """Wait until the runner `p` has booted (its boot, heartbeat and socket)."""
+        """Wait until the runner `p` has booted (its boot, heartbeat and socket). serve() binds the socket after it
+        installed the signal handlers, so from here on a SIGTERM is a stop request, not a kill."""
         t = time.monotonic()
         while True:
             conn = store.connect()
@@ -692,6 +696,44 @@ class Process(unittest.TestCase):
             self.assertIn("another runner holds", out)
         finally:
             os.close(fd)
+
+    def test_sigterm_during_start_up_is_a_stop_too(self):
+        """Between boot()'s record (not exited cleanly) and the loop's handlers: the stop is kept, the exit is clean
+        and the next boot alerts nothing (D-257)."""
+        p = self.popen("import time\n"
+                       "boot = runner.Runner.boot\n"
+                       "runner.Runner.boot = lambda self: (boot(self), time.sleep(2))\n")
+        try:
+            while f" pid {p.pid}: owns " not in (line := p.stdout.readline()):     # boot()'s last line
+                self.assertTrue(line, "the runner ended before it booted")
+            self.assertFalse(os.path.exists(runner.sock_path()))        # still in the gap: serve() has not bound it
+            p.send_signal(signal.SIGTERM)
+            out, err = p.communicate(timeout=30)
+        finally:
+            if p.poll() is None:
+                p.terminate()
+                p.wait(10)
+        self.assertEqual(p.returncode, 0, err)
+        self.assertIn("clean exit", out)
+        conn = store.connect()
+        try:
+            self.assertTrue(actions.runner_state_get(conn)["clean_exit"])
+            with mock.patch.object(runner.Runner, "fail") as fail, mock.patch.object(runner, "log"):
+                runner.Runner(conn, owns=frozenset()).boot()
+            fail.assert_not_called()
+        finally:
+            conn.close()
+
+    def test_a_failed_start_leaves_the_signal_handlers_as_they_were(self):
+        def handlers():
+            return [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)]
+        before, at_report = handlers(), []
+        with mock.patch.object(runner.Runner, "boot", side_effect=RuntimeError("boot broke")), \
+                mock.patch.object(runner.failstop, "fail", side_effect=lambda *a, **k: at_report.append(handlers())), \
+                mock.patch.object(runner, "Watchdog"), mock.patch.object(store, "start_fence_watch"), \
+                mock.patch.object(runner, "log"):
+            self.assertEqual(runner.serve(), runner.EXIT_CRASH)
+        self.assertEqual((at_report, handlers()), ([before], before))
 
     def test_sigterm_exits_cleanly(self):
         p = self.popen()

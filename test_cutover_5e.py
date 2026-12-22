@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,6 +43,12 @@ def has_tokens(cmd, needle):
     toks, want = cmd.split(" "), needle.split(" ")
     return any(all(t == w or t.endswith("/" + w) for t, w in zip(toks[i:i + len(want)], want))
                for i in range(len(toks) - len(want) + 1))
+
+
+def shared_open(days=10):
+    """What the kit's `host-config get` says of an open shared mode that ends in `days` (D-416)."""
+    until = datetime.now(timezone.utc) + timedelta(days=days)
+    return {"claude_config_shared_until": until.strftime("%Y-%m-%dT%H:%M:%SZ"), "claude_config_shared": {"open": True, "why": ""}}
 
 
 class Done:
@@ -107,7 +113,7 @@ class FakeRun:
             return Done(HEALTHY)
         if argv[:2] == ["docker", "ps"]:
             return Done(self.ps_out)
-        if len(argv) == 3 and argv[1] == "-c":
+        if len(argv) == 4 and argv[1:3] == ["-I", "-c"]:
             return Done("", 0 if self.t.reader_ok else 1)
         if argv[-1:] == ["--help"] and os.path.basename(argv[1]) in ("afclaude.py", "tasks.py", "backup.py"):
             return Done(self.t.help_text.get(" ".join(argv[2:]), ""), 0 if " ".join(argv[2:]) in self.t.help_text else 2)
@@ -163,7 +169,7 @@ class Base(unittest.TestCase):
         self.rundir = os.path.join(self.old_data, "cutover-5e")
         self.config_dir = os.path.join(self.new_root, ".claude-afclaude")
         self.host_json = {"roots": [self.ws, self.new_root], "data": self.old_data, "data_dirs": [self.new_data],
-                          "config_dirs": {"afc": self.config_dir}, "claude_config_mode": "shared",
+                          "config_dirs": {"afc": self.config_dir}, "claude_config_mode": "shared", **shared_open(),
                           "repos": [os.path.join(self.new_root, "AFClaude")]}
         self.alerts, self.pushes, self.lines, self.slept = [], [], [], []
         self.fenced = False
@@ -498,13 +504,26 @@ class PreflightTest(Base):
 
     def test_host_json_must_list_every_new_folder_and_the_old_data(self):
         for key, val in (("roots", [self.ws]), ("data_dirs", []), ("config_dirs", {}), ("data", "/elsewhere"),
-                         ("claude_config_mode", "separate"), ("repos", [])):
+                         ("claude_config_shared", {"open": False, "why": "claude_config_mode shared ended"}), ("repos", [])):
             self.host_json = {"roots": [self.ws, self.new_root], "data": self.old_data, "data_dirs": [self.new_data],
-                              "config_dirs": {"afc": self.config_dir}, "claude_config_mode": "shared",
+                              "config_dirs": {"afc": self.config_dir}, "claude_config_mode": "shared", **shared_open(),
                               "repos": [os.path.join(self.new_root, "AFClaude")]}
             self.host_json[key] = val
             self.refused("host.json")
             self.problems_reset = True
+
+    def test_the_preflight_names_why_the_default_folder_is_closed(self):
+        """D-416: the kit judges the end date; its reason is shown, and a date the move could run into is refused too."""
+        base = dict(self.host_json)
+        for conf, why in (({**base, "claude_config_shared": {"open": False, "why": "claude_config_mode shared ended at X"}}, "shared ended at X"),
+                          ({k: v for k, v in base.items() if k != "claude_config_shared"}, "does not say"),
+                          ({**base, **shared_open(0.9)}, "for long enough")):
+            self.host_json = conf
+            c = self.make()
+            self.refused("host.json", c)
+            text = " ".join(c.problems)
+            self.assertIn(why, text)
+            self.assertIn("--claude-config-mode shared", text)              # with the line that sets a new date
 
     def test_the_default_host_conf_asks_the_kit_the_read_only_way(self):
         c = self.make()
@@ -551,10 +570,11 @@ class PreflightTest(Base):
         self.assertIn("start_insert_for", " ".join(probe()))
         self.assertIn("the start-insert step", " ".join(probe()))
         c = self.make()
-        self.assertTrue(is_read_only([sys.executable, "-c", cutover_5e.reader_code(self.old)]))
-        self.assertFalse(is_read_only([sys.executable, "-c", "import os; os.system('x')"]))
-        self.assertFalse(is_read_only([sys.executable, "-c", cutover_5e.reader_code("/x").replace("import keepalive", "import os; import keepalive")]))
-        self.assertFalse(is_read_only([sys.executable, "-c", "import sys; sys.path.insert(0, '/x'); import os; os.system('y')" + cutover_5e.READER_TAIL]))
+        self.assertTrue(is_read_only([sys.executable, "-I", "-c", cutover_5e.reader_code(self.old)]))
+        self.assertFalse(is_read_only([sys.executable, "-I", "-c", "import os; os.system('x')"]))
+        self.assertFalse(is_read_only([sys.executable, "-I", "-c", cutover_5e.reader_code("/x").replace("import keepalive", "import os; import keepalive")]))
+        self.assertFalse(is_read_only([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, '/x'); import os; os.system('y')" + cutover_5e.READER_TAIL]))
+        self.assertFalse(is_read_only([sys.executable, "-c", cutover_5e.reader_code(self.old)]))               # without -I the current folder could stand in
         self.assertFalse(is_read_only(["python3", "/r/tasks.py", "start-insert", "add", "--", "--help"]))     # review: `-- --help` is not a help probe
 
     def test_the_running_image_must_be_head_and_pushed(self):
@@ -713,6 +733,7 @@ class ApplyTest(Base):
         for ph in cutover_5e.PHASES:
             self.assertEqual(st["phases"][ph]["status"], "done", ph)
         self.assertTrue(st["fenced"])
+        self.assertIn(f"--data {self.new_data} --drop-data {self.old_data} --drop-repo {self.old} --claude-config-mode separate", self.text())
 
     def test_every_phase_runs_through_the_one_runner_with_the_right_sides(self):
         self.apply()
@@ -1863,6 +1884,11 @@ class MainTest(Base):
         self.assertTrue(line.endswith("--claude-config-mode shared"), line)                 # nothing but the command
         for opt in ("--from", "--bin", "--claude ", "--root "):                             # the installer takes them from the install
             self.assertNotIn(opt, line)
+        self.assertIn("login included", text)                                               # what shared mode opens, and for how long (D-416)
+        self.assertIn("14 days", text)
+        narrow = shlex.split(next(x for x in text.splitlines() if x.endswith("--claude-config-mode separate")).split("right after the move: ")[1])
+        self.assertEqual(narrow[1:], ["--data", text.split("new data folder ")[1].splitlines()[0], "--drop-data", self.old_data, "--drop-repo", cutover_5e.HERE, "--claude-config-mode",
+                                      "separate"])
         with open(os.path.join(self.old_data, "cutover-5e", "answers.json")) as fh:
             self.assertEqual(json.load(fh), {"claude_plan": "team", "credentials": "none", "selection_digest": "dd"})
 
