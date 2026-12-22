@@ -62,6 +62,58 @@ class Enforcing(Base):
         return e.exception
 
 
+class ContainerHostname(Enforcing):
+    """Inside a container socket.gethostname() is the container id: the D-330 precondition (a machine user of this host
+    holds an owner grant) must use identity.host_name(), AFCLAUDE_MACHINE_HOST when set, or `on` would raise RolesFailure
+    on every verdict instead of refusing."""
+    CONTAINER = "3f2a9c1b7d4e"
+
+    def in_container(self, host_var, var=identity.HOST_NAME_VAR):
+        real = socket.gethostname()
+        env = {k: v for k, v in os.environ.items() if k not in (identity.HOST_VAR, identity.HOST_NAME_VAR)}
+        if host_var is not None:
+            env[var] = host_var.replace("<real>", real)
+        for p in (mock.patch.dict(os.environ, env, clear=True),
+                  mock.patch("socket.gethostname", return_value=self.CONTAINER)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_with_the_hosts_name_set_on_holds_and_a_refused_action_is_refused(self):
+        self.go_on()
+        self.in_container("<real>")
+        self.assertEqual(actions.roles_mode(self.conn, report=False), "on")
+        self.assertEqual(actions._roles_enforce("on", self.conn), "on")
+        self.assertIsInstance(self.refuse(), actions.RoleRefusal)         # a refusal, not a RolesFailure
+        with self.assertRaises(ValueError) as e:                          # the wait finds this host's machine user (just registered)
+            tasks.roles_on_wait(self.conn)
+        self.assertIn("registered less than", str(e.exception))
+
+    def test_the_wrappers_variable_works_too_and_wins(self):
+        self.go_on()
+        self.in_container("<real>", identity.HOST_VAR)
+        self.assertEqual(actions.roles_mode(self.conn, report=False), "on")
+        with mock.patch.dict(os.environ, {identity.HOST_NAME_VAR: "other"}):
+            self.assertEqual(identity.host_name(), os.environ[identity.HOST_VAR])
+
+    def test_without_it_the_precondition_fails_as_before(self):
+        self.go_on()
+        for value in (None, ""):                                          # unset and empty are the same
+            with self.subTest(value=value):
+                self.in_container(value)
+                with self.assertRaises(actions.RolesFailure):
+                    actions.roles_mode(self.conn, report=False)
+                with self.assertRaises(ValueError):
+                    actions._roles_enforce("on", self.conn)
+
+    def test_the_host_name_helper(self):
+        self.in_container(None)
+        self.assertEqual(identity.host_name(), self.CONTAINER)
+        self.assertEqual(identity.host_name({identity.HOST_VAR: "host-x"}), "host-x")
+        self.assertEqual(identity.host_name({identity.HOST_VAR: ""}), self.CONTAINER)
+        self.assertEqual(identity.host_name({identity.HOST_NAME_VAR: "host-y"}), "host-y")
+        self.assertEqual(identity.host_name({identity.HOST_VAR: "w", identity.HOST_NAME_VAR: "host-y"}), "w")
+
+
 class Refusals(Enforcing):
     def sub(self, n):
         """A subagent id of the agent session: refusals of it all count as one caller (M1)."""

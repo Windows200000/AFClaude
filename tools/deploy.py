@@ -59,6 +59,7 @@ import argparse
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -277,6 +278,34 @@ def check_scheduler_mode() -> bool:
           "(phase 3a S9 removed `on` and `legacy`; the new container would alert and idle). Fix docker/.env "
           "first; nothing was drained.")
     return False
+
+
+HOST_VAR = "AFCLAUDE_HOST_NAME"
+
+
+def check_machine_host(env_file: Optional[str] = None, environ: Optional[dict] = None) -> bool:
+    """False (printed why) unless AFCLAUDE_HOST_NAME is set for compose (environment, else docker/.env): the host's name
+    the containers use for the roles check and the clone check, since inside them socket.gethostname() is the container id
+    (identity.host_name, D-330). Missing: this host's own name is appended to docker/.env (this runs on the host, never in
+    a container; an empty name or a container is refused, D-235) and printed."""
+    path = env_file or ENV_FILE
+    if env_value(HOST_VAR, path, environ):
+        return True
+    name = socket.gethostname().strip()
+    if host.in_container() or not name:
+        print(f"deploy refused: {HOST_VAR} is not set (docker/.env or the environment) and this host's name can't be "
+              "read here (deploy runs on the host, not in a container). Add the line by hand. Nothing was drained.")
+        return False
+    try:
+        with open(path, "rb") as fh:
+            lead = "" if fh.read()[-1:] in (b"", b"\n") else "\n"
+    except FileNotFoundError:
+        lead = ""
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)      # an existing file keeps its mode
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(f"{lead}{HOST_VAR}={name}\n")
+    print(f"deploy: added {HOST_VAR}={name} to {os.path.relpath(path, HERE)}")
+    return True
 
 
 def layout() -> str:
@@ -653,6 +682,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"deploy refused: {e}. Nothing was drained.")
         return 1
     if not check_scheduler_mode():             # before anything: --force does not skip it
+        return 1
+    if not check_machine_host():
         return 1
     if lay == "services" and (check_data() is None or not check_quickview_env() or not check_old_container()):
         return 1

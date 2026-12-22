@@ -376,8 +376,7 @@ def roles_on_wait(conn):
     """`roles mode --set on` within ROLES_ON_AFTER of this host's machine user registering: refused (the matrix has
     not seen the machine principal in shadow yet, review A7 M2). No machine user at all: the setting's own check
     says so."""
-    import socket
-    host = socket.gethostname()
+    host = identity.host_name()
     if not store.host_owner_machine(conn, host):
         return
     cutoff = store.iso_ms(store._utcnow() - ROLES_ON_AFTER)
@@ -691,7 +690,7 @@ def register_host(conn, args):
                          "it there")
     if who(conn).kind != "host":
         raise ValueError(f"machine register-host needs the host owner (this is {who(conn).actor})")
-    host = socket.gethostname()
+    host = identity.host_name()
     have = store.host_machine_users(conn, host)
     if have:
         raise ValueError(f"this host already has a machine user (#{have[0]}): nothing registered. A lost token: "
@@ -743,8 +742,7 @@ def run_machine(conn, args):
                      + (f", re-issues machine {r['user_id']}" if r["user_id"] else "") + f"):\n  {code}\n"
                      "on the machine:  python3 tasks.py machine register <code>")
     if mc == "register":
-        import socket
-        host = socket.gethostname()          # always the real one: the clone check compares against it
+        host = identity.host_name()          # the clone check compares against it (the container's own id is never one)
         path = args.file or MACHINE_FILE
         if not args.print:
             machine_file_free(path, args.force)

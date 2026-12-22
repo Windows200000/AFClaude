@@ -57,7 +57,6 @@ import json
 import logging
 import os
 import re
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -1369,8 +1368,9 @@ ROLES_ENFORCE = ("shadow", "on")
 def _roles_enforce(v: Any, conn: sqlite3.Connection | None = None) -> str:
     """roles_enforce: shadow | on; `on` only once this host's own machine user holds an owner grant (D-330:
     until then the owner's sessions act as `cli`, so enforcing would lock them out or rest on advisory identity)."""
+    import identity                      # identity imports this module
     mode = _choice(ROLES_ENFORCE)(v, conn)
-    if mode == "on" and (conn is None or not store.host_owner_machine(conn, socket.gethostname())):
+    if mode == "on" and (conn is None or not store.host_owner_machine(conn, identity.host_name())):
         raise ValueError("roles_enforce can't be `on` yet: register this host's machine user and grant it the "
                          "owner role first (D-330, phase 5a A7)")
     return mode
