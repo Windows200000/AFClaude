@@ -52,6 +52,7 @@ def exp(string):
 OWNER_GLOBAL = exp("A A R R R R R R R R R R R".replace(" ", ""))
 DEPLOY = exp("A A R R R R R R R R A R A".replace(" ", ""))
 INTERNAL = exp("A R R R R R R R R R R R A".replace(" ", ""))
+OWNER_RUNNER = exp("A A R R R R R R R R R R A".replace(" ", ""))
 PROJECT_WRITE = exp("A A A A R R A R A R R P R".replace(" ", ""))        # an agent proposes
 TASK_START = exp("A A A A R R A R A R R A R".replace(" ", ""))           # an agent starts a pending task directly
 NO_AGENT_NO_TM = exp("A A A A R R A R R R R R R".replace(" ", ""))       # editors and up only (answers, the box)
@@ -64,6 +65,7 @@ CLASSES = [
       ).split(), OWNER_GLOBAL),
     (("question.import setting.import install.stamp install.legacy_root install.claude_config install.restored install.moved prompt.defaults_sync prompt_var.migrate "
       "decision.import decision.seed decision.activate_own").split(), DEPLOY),
+    (["install.validation"], OWNER_RUNNER),                            # 5d X6: the owner and a runner
     (["writers.set"], exp("AARRRRRRRRARR")),                          # owner and AFClaude's task-manager; no runner
     (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "

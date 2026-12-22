@@ -1,0 +1,615 @@
+diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
+index 35842b3..8ca1fa4 100755
+--- a/docker/host-kit/host_exec.py
++++ b/docker/host-kit/host_exec.py
+@@ -21,7 +21,7 @@ the host (D-338): there is no command that changes it. Python 3.9 compatible (th
+ Allowed (exact shapes):
+   ka_resume.sh --session <uuid> --tmux <name> --message <text> [--cwd <dir under a root>] [--name <t>]
+                [--model <m>] [--effort low|medium|high|xhigh|max] [--config-dir <a host.json config_dirs path>]
+-               [--new] [--no-remote-control]
++               [--new] [--no-remote-control] [--no-tools]
+   claude agents --json [--all]
+   claude -p --no-session-persistence --permission-mode dontAsk /usage
+   claude -p --model haiku <only the flags usage_sampler.py / notify.py use>   (prompt on stdin)
+@@ -121,6 +121,14 @@ Allowed (exact shapes):
+                            overwritten), checked against their sha256, given the header's mtime. Never written: the root's
+                            CLAUDE.md, anything below a `.claude`. A denial removes everything this call made and names what
+                            it could not remove. JSON answer: {config, root, files: {member: sha256}}
++  claude-verify <config-id> <root-index>
++                           stdin: a JSON object {member: sha256} (phase 5d X6, kit 13), the members `config/<rel>` and `root/<rel>`
++                           a restore wrote (claude-restore's names, and only what claude-restore may write: the same allowlist).
++                           READ-ONLY: nothing is written or created; the files are opened with O_NOFOLLOW from the resolved base
++                           (the config dir of that id, or the root of that index) and hashed; no content leaves the host. JSON
++                           answer: {config, root, checked, ok, missing, missing_count, mismatch, mismatch_count, bad, bad_count}
++                           (the lists name the first 50: a mismatch is a file whose sha256 is not the one asked for, a bad one
++                           is no regular file, reached through a link or changed during its read)
+   claude-purge-dry-run <config-id> <path>
+                            `claude purge --dry-run <path>` with CLAUDE_CONFIG_DIR of that config dir (nothing is
+                            deleted; <path> at or below an allowed root, resolved: Claude Code records a project by its
+@@ -160,10 +168,10 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
+ # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
+ # host.json format. host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+ # the container's host check calls `kit-version` against it.
+-HOST_KIT_VERSION = "12"
++HOST_KIT_VERSION = "13"
+ CONFIG_FORMAT = 2
+ # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
+-COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
++COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
+             "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
+             "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-rename", "transcript-read",
+             "transcripts", "usage-cache")
+@@ -838,7 +846,7 @@ def check_ka_resume(args: List[str]) -> List[str]:
+     out: List[str] = []
+     while i < len(args):
+         a = args[i]
+-        if a in ("--new", "--no-remote-control"):   # flags without a value (--no-remote-control: D-269)
++        if a in ("--new", "--no-remote-control", "--no-tools"):   # flags without a value (--no-remote-control: D-269; --no-tools: X6)
+             out.append(a)
+             i += 1
+             continue
+@@ -1256,23 +1264,23 @@ MCP_AFCLAUDE = {"type": "stdio", "command": "afclaude", "args": ["mcp", "stdio"]
+ THEME = re.compile(r"^[a-z][a-z-]{0,31}\Z")
+ 
+ 
+-def config_apply_target(ident: str) -> str:
++def config_apply_target(ident: str, who: str = "claude-config apply") -> str:
+     """The resolved dir of the config id `apply` writes: a host.json config_dirs entry (never `default`: the owner's
+     own ~/.claude is not edited), not the default dir by another name, not inside the data directory, at or below an
+     allowed root. The dir itself may be missing (apply makes it)."""
+     if ident == "default":
+-        deny("claude-config apply: the default config dir is never written")
++        deny(f"{who}: the default config dir is never written")
+     real = os.path.realpath(config_dir(ident))
+     if real in (os.path.realpath(os.path.join(HOME, ".claude")), os.path.realpath(HOME)):
+-        deny("claude-config apply: the default config dir is never written")
++        deny(f"{who}: the default config dir is never written")
+     if inside(real, os.path.realpath(cfg().data)):
+-        deny("claude-config apply: inside the data directory")
++        deny(f"{who}: inside the data directory")
+     if root_of(real) is None:
+-        deny("claude-config apply: the config dir is not at or below an allowed root")
++        deny(f"{who}: the config dir is not at or below an allowed root")
+     if ".claude" in real.split(os.sep):
+-        deny("claude-config apply: a path with a .claude component is a project's (or the root's) own settings dir, not AFClaude's config dir")
++        deny(f"{who}: a path with a .claude component is a project's (or the root's) own settings dir, not AFClaude's config dir")
+     if os.path.dirname(real) not in [os.path.realpath(r) for r in cfg().roots]:
+-        deny("claude-config apply: the config dir must be directly inside a root (<root>/.claude-afclaude)")
++        deny(f"{who}: the config dir must be directly inside a root (<root>/.claude-afclaude)")
+     return real
+ 
+ 
+@@ -1761,28 +1769,28 @@ class _Made:
+         return left
+ 
+ 
+-def restore_member(name: str) -> Tuple[str, List[str]]:
++def restore_member(name: str, who: str = "claude-restore") -> Tuple[str, List[str]]:
+     """A tar member's name `config/<rel>` or `root/<rel>` -> (scope, the parts of <rel>), or a denial: relative, normalised,
+     valid UTF-8, no control character; a root member is a project's local file (project_local_ok) and nothing else (never the
+     root's CLAUDE.md, never anything below a `.claude`: the owner's settings and hooks there are read by the kit, not written)."""
+     parts = name.split("/")
+     if len(parts) < 2 or parts[0] not in RESTORE_SCOPES or len(name) > 4096 or "\0" in name or any(
+             p in ("", ".", "..") for p in parts) or any(ord(c) < 32 or c == "\x7f" for c in name):
+-        deny("claude-restore: member name")
++        deny(f"{who}: member name")
+     try:
+         name.encode("utf-8")
+     except UnicodeError:
+-        deny("claude-restore: member name is not UTF-8")
++        deny(f"{who}: member name is not UTF-8")
+     rel = "/".join(parts[1:])
+     if parts[0] == "root" and not project_local_file_ok(rel):
+-        deny("claude-restore: the root scope takes a project's BACKLOG.md and backlog/**/*.md only")
++        deny(f"{who}: the root scope takes a project's BACKLOG.md and backlog/**/*.md only")
+     if parts[0] == "config":
+         if parts[1] == "projects":
+             if not restore_projects_ok(parts[2:]):
+-                deny(f"claude-restore: config/{'/'.join(parts[1:])[:80]} is not a transcript, memory or session data file of an encoded "
++                deny(f"{who}: config/{'/'.join(parts[1:])[:80]} is not a transcript, memory or session data file of an encoded "
+                      "project dir")
+         elif not ((len(parts) == 2 and parts[1] in RESTORE_CONFIG_FILES) or (len(parts) >= 3 and parts[1] in RESTORE_CONFIG_DIRS)):
+-            deny(f"claude-restore: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
++            deny(f"{who}: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
+                  f"{', '.join(RESTORE_CONFIG_FILES)})")
+     return parts[0], parts[1:]
+ 
+@@ -1930,6 +1938,105 @@ def claude_restore(args: List[str], stream: Any) -> str:
+     return json.dumps({"config": args[0], "root": idx, "files": files}, sort_keys=True) + "\n"
+ 
+ 
++VERIFY_LIST_MAX = 50                                         # names per kind of finding in claude-verify's answer
++
++
++def _verify_file(base: str, parts: List[str]) -> Tuple[str, str]:
++    """One file of claude-verify, below the resolved `base`, every step opened with O_NOFOLLOW. -> ("ok", its sha256), ("missing", ""),
++    or ("bad", why): not a regular file, a link in the way, unreadable, or changed during the read."""
++    fds: List[int] = []
++    try:
++        cur = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
++        fds.append(cur)
++        for part in parts[:-1]:
++            cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
++            fds.append(cur)
++        if not stat.S_ISREG(os.stat(parts[-1], dir_fd=cur, follow_symlinks=False).st_mode):      # before any open: a device or fifo is never opened
++            return "bad", "not a regular file"
++        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
++        fds.append(fd)
++        before = os.fstat(fd)
++        if not stat.S_ISREG(before.st_mode):          # swapped between the stat and the open
++            return "bad", "not a regular file"
++        h, size = hashlib.sha256(), 0
++        while True:
++            block = os.read(fd, EXPORT_BLOCK)
++            if not block:
++                break
++            size += len(block)
++            h.update(block)
++        after = os.fstat(fd)
++        if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino) or size != after.st_size:
++            return "bad", "changed during the read"
++        return "ok", h.hexdigest()
++    except FileNotFoundError:
++        return "missing", ""
++    except OSError as e:
++        return "bad", e.strerror or "unreadable"
++    finally:
++        for f in fds:
++            os.close(f)
++
++
++def claude_verify(args: List[str], request: bytes) -> str:
++    """`claude-verify <config-id> <root-index>`, the JSON object {member: sha256} in `request` (phase 5d X6, kit version 13): is every
++    file a restore wrote there, with the checksum it was written with. Read-only (nothing is created, written or removed), and
++    confined like claude-restore: the config dir is a host.json config_dirs entry (never `default`) directly in the root of that
++    index, a member's name passes claude-restore's own allowlist (restore_member), every step of its path is opened with O_NOFOLLOW.
++    Only findings and counts leave the host, never a file's content. A config dir that is not there is a denial."""
++    if len(args) != 2 or not CONFIG_ID.match(args[0]) or not UINT.match(args[1]):
++        deny("claude-verify: shape")
++    target = config_apply_target(args[0], "claude-verify")
++    idx = int(args[1])
++    if idx >= len(cfg().roots):
++        deny("claude-verify: root index")
++    root_real = os.path.realpath(cfg().roots[idx])
++    if inside(root_real, os.path.realpath(cfg().data)):
++        deny("claude-verify: the root is inside the data directory")
++    if os.path.dirname(target) != root_real:
++        deny("claude-verify: the config dir must lie directly in the root of that index")
++    if not os.path.isdir(target) or os.path.islink(target):
++        deny("claude-verify: the config dir does not exist")
++    if len(request) > EXPORT_STDIN_MAX:
++        deny(f"claude-verify: the request is over {EXPORT_STDIN_MAX} bytes")
++    try:
++        want = json.loads(request.decode("utf-8"))
++    except (ValueError, UnicodeDecodeError):
++        deny("claude-verify: the request is not a JSON object")
++    if not isinstance(want, dict) or not 1 <= len(want) <= EXPORT_PATHS_MAX:
++        deny("claude-verify: the request must be an object of 1.." + str(EXPORT_PATHS_MAX) + " members")
++    parsed = []
++    for name, sha in want.items():
++        if not isinstance(sha, str) or not SHA256_HEX.match(sha):
++            deny(f"claude-verify: {str(name)[:80]!r} has no sha256")
++        scope, parts = restore_member(name, "claude-verify")
++        parsed.append((name, sha, target if scope == "config" else root_real, parts))
++    missing: List[str] = []
++    mismatch: List[str] = []
++    bad: List[Dict[str, str]] = []
++    n_ok = 0
++    counts = {"missing": 0, "mismatch": 0, "bad": 0}
++    for name, sha, base, parts in parsed:
++        status, value = _verify_file(base, parts)
++        if status == "ok" and value == sha:
++            n_ok += 1
++        elif status == "ok":
++            counts["mismatch"] += 1
++            if len(mismatch) < VERIFY_LIST_MAX:
++                mismatch.append(name)
++        elif status == "missing":
++            counts["missing"] += 1
++            if len(missing) < VERIFY_LIST_MAX:
++                missing.append(name)
++        else:
++            counts["bad"] += 1
++            if len(bad) < VERIFY_LIST_MAX:
++                bad.append({"member": name, "why": value})
++    return json.dumps({"config": args[0], "root": idx, "checked": len(parsed), "ok": n_ok, "missing": missing,
++                       "missing_count": counts["missing"], "mismatch": mismatch, "mismatch_count": counts["mismatch"],
++                       "bad": bad, "bad_count": counts["bad"]}, sort_keys=True) + "\n"
++
++
+ def main() -> int:
+     config = cfg()          # first: no host.json (or a malformed one) refuses every command
+     raw = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+@@ -2095,6 +2202,10 @@ def main() -> int:
+         emit(claude_restore(args, sys.stdin.buffer))
+         log(f"OK claude-restore {' '.join(args)}")
+         return 0
++    elif head == "claude-verify":
++        emit(claude_verify(args, sys.stdin.buffer.read(EXPORT_STDIN_MAX + 1)[:EXPORT_STDIN_MAX + 1]))
++        log(f"OK claude-verify {' '.join(args)}")
++        return 0
+     elif head == "claude-purge-dry-run" and len(args) == 2 and CONFIG_ID.match(args[0]):
+         project = under_roots(args[1])       # the resolved path (no component can be swapped between check and use)
+         if project is None:
+diff --git a/host.py b/host.py
+index ba8ca43..dbbbfcc 100644
+--- a/host.py
++++ b/host.py
+@@ -55,6 +55,7 @@ The export's kit commands (phase 5d X4, kit version 10: docs/phase5d_x4_kit_clau
+ files with them):
+   claude-export list|tar SCOPE ID ... | version | host-id   (SCOPE config|json: ID a config id; root: ID the index of host.json's roots)
+   claude-purge-dry-run ID PATH            (`claude purge --dry-run` of one project path in a config dir, read-only)
++  claude-verify ID INDEX              (read-only: a JSON {member: sha256} on stdin, which restored files are missing or differ, phase 5d X6)
+   claude-restore ID INDEX [credentials]   (the mapped Claude part of a restore as a tar on stdin: AFClaude's new config dir and the projects' BACKLOG.md / backlog/, phase 5d X5)
+ 
+ The code runs from /app in the image, so a path the HOST must understand (the project of "this
+@@ -109,7 +110,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
+                   "Afterwards reply with the tool's result word for word.\nBEGIN\n{text}\nEND")
+ # The host kit this code was written for (docker/host_exec.py's HOST_KIT_VERSION; test_host_kit.py compares
+ # them): a kit with another version is the first host check's fail, "re-run the host kit install".
+-HOST_KIT_VERSION = "12"
++HOST_KIT_VERSION = "13"
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
+ _snapshot = {"at": 0.0, "data": None}
+@@ -301,6 +302,8 @@ def bridge_argv(argv):
+         return argv
+     if head == "claude-config" and len(rest) == 2 and rest[0] in ("apply", "auth-status") and CONFIG_ID.match(rest[1]):
+         return argv                       # apply: the spec on stdin (claudehome.py, phase 5d X2, kit version 9)
++    if head == "claude-verify" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and DIGITS.match(rest[1]):
++        return argv                       # the {member: sha256} object on stdin (validate_restore.py, phase 5d X6, kit version 13)
+     if head == "claude-restore" and len(rest) in (2, 3) and CONFIG_ID.match(rest[0]) and DIGITS.match(rest[1]) \
+             and rest[2:] in ([], ["credentials"]):
+         return argv                       # the mapped members as a tar on stdin (restore_claude.py, phase 5d X5, kit version 12)
+diff --git a/ka_resume.sh b/ka_resume.sh
+index c04ec80..6cc001d 100755
+--- a/ka_resume.sh
++++ b/ka_resume.sh
+@@ -6,7 +6,7 @@
+ # (Remote-Control-visible unless --no-remote-control) whose env is exactly what this script sets.
+ #
+ #   ka_resume.sh --session <full-uuid> --tmux NAME --message <text> [--cwd DIR] [--name RC-NAME]
+-#                [--model M] [--effort E] [--config-dir DIR] [--new] [--no-remote-control]
++#                [--model M] [--effort E] [--config-dir DIR] [--new] [--no-remote-control] [--no-tools]
+ #
+ # - tmux session already running  -> type the message into it (send-keys)
+ # - otherwise                      -> start `claude --resume <uuid> ... "<msg>"` in tmux
+@@ -15,11 +15,13 @@
+ #    session of that name already running is then an error, never typed into;
+ #    --config-dir: the session's CLAUDE_CONFIG_DIR (an absolute path of an existing dir, passed through the env -i
+ #    line below, and the dir whose .claude.json gets the trust mark); none = the default dir (~/.claude), phase 5d;
++#    --no-tools: start it with no tools at all and no MCP server (`--tools "" --strict-mcp-config`): a one-turn probe of a restored
++#    session (afclaude validate --resume-turn, kit 13) must not act on the project's settings that allow tasks.py, deploy or MCP tools;
+ #    --no-remote-control: start it without --remote-control, the session category's setting,
+ #    D-269 / remote_control.py; a live tmux session keeps what it was started with)
+ set -euo pipefail
+ DIR="$(dirname "$(readlink -f "$0")")"
+-SID="" T="" MSG="" CWD=/mnt/BlockVolume/Claude NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control) CFG=""
++SID="" T="" MSG="" CWD=/mnt/BlockVolume/Claude NAME="" MODEL=claude-opus-5-5 EFFORT=high NEW=0 RC=(--remote-control) CFG="" TOOLS=()
+ while [ $# -gt 0 ]; do
+   case "$1" in
+     --session) SID="$2"; shift 2;;
+@@ -32,6 +34,7 @@ while [ $# -gt 0 ]; do
+     --config-dir) CFG="$2"; shift 2;;
+     --new) NEW=1; shift;;
+     --no-remote-control) RC=(); shift;;
++    --no-tools) TOOLS=(--tools "" --strict-mcp-config); shift;;
+     *) echo "unknown arg $1" >&2; exit 2;;
+   esac
+ done
+@@ -135,7 +138,7 @@ mkdir -p "$RUN_DIR"
+   # env -i drops everything: the session's own config dir has to be named here (phase 5d X1)
+   [ -z "$CFG" ] || printf 'CLAUDE_CONFIG_DIR=%q ' "$CFG"
+   printf 'claude'
+-  printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
++  printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} ${TOOLS[@]+"${TOOLS[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
+     --permission-mode "$MODE" "--allowedTools=$ALLOW" -- "$MSG"
+   echo
+ } >"$RUN"
+diff --git a/test_host_kit.py b/test_host_kit.py
+index eeb376f..303ea30 100644
+--- a/test_host_kit.py
++++ b/test_host_kit.py
+@@ -49,6 +49,9 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
+                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                 "12": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "72d5834a425f89e14c7c70377386b502311ac6933fc8a18df2151240e539d7eb",  # public-check: allow (sha256 pin)
+                        "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
++                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
++                "13": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "fe0f9f266c2825722feef07e18422697ec834a45d1330b66ea9fa8a632b9cba7",  # public-check: allow (sha256 pin)
++                       "ka_resume.sh": "98859ae7c5bd165fc943bc5c9af98861a0e19ac1b24d14e318cd0e55d82ddf8c",  # public-check: allow (sha256 pin)
+                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
+ SID = "abcdef01-0000-4000-8000-000000000001"
+ 
+@@ -847,7 +850,7 @@ class InstallScript(unittest.TestCase):
+         # a newer kit is installed first; the next install's final check fails -> link and file as before
+         self.assertEqual(self.run_install().returncode, 0)
+         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
+-        self.patch_kit('HOST_KIT_VERSION = "12"', 'HOST_KIT_VERSION = "99"')
++        self.patch_kit('HOST_KIT_VERSION = "13"', 'HOST_KIT_VERSION = "99"')
+         # the stub ssh-keygen cannot read the key from authorized_keys: the line check fails
+         stub = os.path.join(self.tmp, "bin")
+         os.mkdir(stub)
+@@ -865,7 +868,7 @@ class InstallScript(unittest.TestCase):
+         the link are back, nothing is left over."""
+         self.assertEqual(self.run_install().returncode, 0)
+         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
+-        self.patch_kit('HOST_KIT_VERSION = "12"', 'HOST_KIT_VERSION = "99"')
++        self.patch_kit('HOST_KIT_VERSION = "13"', 'HOST_KIT_VERSION = "99"')
+         stub = os.path.join(self.tmp, "bin")
+         os.mkdir(stub)
+         real, once = shutil.which("mv"), os.path.join(self.tmp, "mv-failed")
+@@ -928,7 +931,7 @@ class InstallScript(unittest.TestCase):
+         """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 9 beside it:
+         host.json and the key line stay, version 6 stays as it was, `current` moves, the wrapper is installed and linked."""
+         kits = os.path.join(self.share, "host-kit")
+-        self.patch_kit('HOST_KIT_VERSION = "12"', 'HOST_KIT_VERSION = "6"')
++        self.patch_kit('HOST_KIT_VERSION = "13"', 'HOST_KIT_VERSION = "6"')
+         self.assertEqual(self.run_install().returncode, 0)
+         six = os.path.join(kits, "6")
+         os.unlink(os.path.join(six, "afclaude"))                           # kit 6 had no wrapper
+@@ -940,8 +943,8 @@ class InstallScript(unittest.TestCase):
+         shutil.copy(os.path.join(HERE, "docker", "host-kit", "host_exec.py"), os.path.join(self.src, "docker", "host-kit"))
+         r = self.run_install(args=["--data", self.data])                   # the install of the checkout with kit 8
+         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+-        self.assertEqual(os.readlink(os.path.join(kits, "current")), "12")
+-        self.assertEqual(sorted(os.listdir(os.path.join(kits, "12"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
++        self.assertEqual(os.readlink(os.path.join(kits, "current")), "13")
++        self.assertEqual(sorted(os.listdir(os.path.join(kits, "13"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
+         self.assertEqual({n: open(os.path.join(six, n), "rb").read() for n in os.listdir(six)}, before6)
+         with open(os.path.join(self.share, "host.json"), "rb") as fh:
+             self.assertEqual(fh.read(), conf)
+@@ -950,7 +953,7 @@ class InstallScript(unittest.TestCase):
+         cur = os.path.join(kits, "current", "host_exec.py")
+         env = {"SSH_ORIGINAL_COMMAND": "kit-version", "PATH": os.environ["PATH"], "HOME": self.home}
+         info = json.loads(subprocess.run([cur], env=env, capture_output=True, text=True, timeout=60).stdout)
+-        self.assertEqual((info["kit_version"], sorted(info["files"])), ("12", ["afclaude", "host_exec.py", "ka_resume.sh"]))
++        self.assertEqual((info["kit_version"], sorted(info["files"])), ("13", ["afclaude", "host_exec.py", "ka_resume.sh"]))
+ 
+     def test_a_failure_after_the_wrapper_link_is_made_puts_the_old_link_back(self):
+         """K5: the final check fails after the bin link was switched: it points where it did before (or is gone)."""
+@@ -1252,7 +1255,7 @@ class LegacyBridge(unittest.TestCase):
+         he = load_he(os.devnull)
+         self.assertEqual(set(he.COMMANDS) - host.LEGACY_HEADS,
+                          {"kit-version", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check",
+-                          "df", "clock", "claude-config", "claude-export", "claude-purge-dry-run", "claude-restore"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
++                          "df", "clock", "claude-config", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
+ 
+     def test_the_runner_shapes_are_accepted_by_the_legacy_bridge(self):
+         shapes = ([["tmux", verb, *rest] for verb, rest in (
+diff --git a/test_host_kit_claude_verify.py b/test_host_kit_claude_verify.py
+new file mode 100644
+index 0000000..676b236
+--- /dev/null
++++ b/test_host_kit_claude_verify.py
+@@ -0,0 +1,231 @@
++#!/usr/bin/env python3
++"""Offline tests for the host kit's `claude-verify` (phase 5d X6, kit version 13): a read-only check that the files a restore wrote are
++there with their checksums, confined like `claude-restore` (same member allowlist, O_NOFOLLOW from the resolved base), and nothing
++written or created by the call. Temporary directories only."""
++import testenv  # noqa: F401  (first: hermetic env)
++
++import hashlib
++import json
++import os
++import shutil
++import subprocess
++import tempfile
++import unittest
++
++from test_host_kit import HERE, TempDir, load_he, run_exec, write_json  # noqa: E402
++
++
++def sha(data):
++    return hashlib.sha256(data).hexdigest()
++
++
++def write(path, data):
++    os.makedirs(os.path.dirname(path), exist_ok=True)
++    with open(path, "wb") as fh:
++        fh.write(data)
++
++
++def snapshot(base):
++    out = {}
++    for dp, dns, fns in os.walk(base):
++        for n in dns + fns:
++            p = os.path.join(dp, n)
++            st = os.lstat(p)
++            out[os.path.relpath(p, base)] = (st.st_mode, st.st_size, st.st_mtime_ns)
++    return out
++
++
++class Verify(TempDir):
++    def setUp(self):
++        super().setUp()
++        self.cdir = os.path.join(self.root, ".claude-afclaude")
++        self.proj = os.path.join(self.root, "alpha")
++        os.makedirs(os.path.join(self.proj, ".git"))
++        write(os.path.join(self.cdir, "projects/-x/a.jsonl"), b'{"a":1}\n')
++        write(os.path.join(self.cdir, "history.jsonl"), b"{}\n")
++        write(os.path.join(self.proj, "BACKLOG.md"), b"# b\n")
++        write_json(self.hj, self.config(config_dirs={"afc": self.cdir}))
++        self.files = {"config/projects/-x/a.jsonl": sha(b'{"a":1}\n'), "config/history.jsonl": sha(b"{}\n"),
++                      "root/alpha/BACKLOG.md": sha(b"# b\n")}
++
++    def verify(self, files=None, cmd="claude-verify afc 0", raw=None):
++        data = raw if raw is not None else json.dumps(self.files if files is None else files).encode()
++        return run_exec(cmd, self.hj, stdin=data)
++
++    def answer(self, r):
++        self.assertEqual(r.returncode, 0, r.stderr)
++        return json.loads(r.stdout)
++
++    def assert_denied(self, r, text=""):
++        self.assertEqual(r.returncode, 126, r.stderr)
++        self.assertIn(text, r.stderr.decode())
++
++
++class Findings(Verify):
++    def test_every_file_present_with_its_checksum_is_ok(self):
++        a = self.answer(self.verify())
++        self.assertEqual((a["config"], a["root"], a["checked"], a["ok"]), ("afc", 0, 3, 3))
++        self.assertEqual((a["missing"], a["mismatch"], a["bad"]), ([], [], []))
++
++    def test_a_missing_file_is_named(self):
++        os.unlink(os.path.join(self.cdir, "history.jsonl"))
++        a = self.answer(self.verify())
++        self.assertEqual((a["ok"], a["missing"], a["missing_count"]), (2, ["config/history.jsonl"], 1))
++
++    def test_session_data_files_of_a_project_dir_are_verified(self):
++        data = b"out"
++        write(os.path.join(self.cdir, "projects/-x/sid/tool-results/t.txt"), data)
++        write(os.path.join(self.cdir, "projects/-x/sid/subagents/agent-1.jsonl"), data)
++        a = self.answer(self.verify(dict(self.files, **{"config/projects/-x/sid/tool-results/t.txt": sha(data),
++                                                        "config/projects/-x/sid/subagents/agent-1.jsonl": sha(data)})))
++        self.assertEqual((a["checked"], a["ok"]), (5, 5))
++
++    def test_login_files_are_verified_when_the_restore_wrote_them(self):
++        write(os.path.join(self.cdir, ".credentials.json"), b"{}")
++        a = self.answer(self.verify(dict(self.files, **{"config/.credentials.json": sha(b"{}")})))
++        self.assertEqual((a["checked"], a["ok"]), (4, 4))
++
++    def test_a_missing_project_dir_is_a_missing_file(self):
++        a = self.answer(self.verify(dict(self.files, **{"config/projects/-gone/x.jsonl": sha(b"1")})))
++        self.assertEqual(a["missing"], ["config/projects/-gone/x.jsonl"])
++
++    def test_a_wrong_checksum_is_named(self):
++        write(os.path.join(self.cdir, "projects/-x/a.jsonl"), b"changed\n")
++        a = self.answer(self.verify())
++        self.assertEqual((a["ok"], a["mismatch"], a["mismatch_count"]), (2, ["config/projects/-x/a.jsonl"], 1))
++
++    def test_a_link_is_bad_not_followed(self):
++        outside = os.path.join(self.tmp, "outside")
++        write(outside, b"{}\n")
++        os.unlink(os.path.join(self.cdir, "history.jsonl"))
++        os.symlink(outside, os.path.join(self.cdir, "history.jsonl"))
++        a = self.answer(self.verify())
++        self.assertEqual((a["ok"], a["bad_count"], a["bad"][0]["member"]), (2, 1, "config/history.jsonl"))
++
++    def test_a_link_in_the_path_is_bad(self):
++        outside = os.path.join(self.tmp, "outdir")
++        write(os.path.join(outside, "a.jsonl"), b'{"a":1}\n')
++        os.rename(os.path.join(self.cdir, "projects/-x"), os.path.join(self.tmp, "moved"))
++        os.symlink(outside, os.path.join(self.cdir, "projects/-x"))
++        a = self.answer(self.verify())
++        self.assertEqual(a["bad_count"], 1)
++
++    def test_a_fifo_is_bad_and_never_opened(self):
++        os.unlink(os.path.join(self.cdir, "history.jsonl"))
++        os.mkfifo(os.path.join(self.cdir, "history.jsonl"))
++        a = self.answer(self.verify())
++        self.assertEqual((a["bad_count"], a["bad"][0]["why"]), (1, "not a regular file"))
++
++    def test_a_request_over_the_size_limit_is_denied_by_size(self):
++        self.assert_denied(self.verify(raw=b" " * (64 * 1024 * 1024 + 1)), "bytes")
++
++    def test_a_directory_in_place_of_a_file_is_bad(self):
++        os.unlink(os.path.join(self.cdir, "history.jsonl"))
++        os.mkdir(os.path.join(self.cdir, "history.jsonl"))
++        a = self.answer(self.verify())
++        self.assertEqual((a["bad_count"], a["bad"][0]["why"]), (1, "not a regular file"))
++
++    def test_lists_are_capped_and_the_counts_are_whole(self):
++        many = {f"config/projects/-x/f{i}.jsonl": sha(b"1") for i in range(60)}
++        a = self.answer(self.verify(many))
++        self.assertEqual((a["missing_count"], len(a["missing"])), (60, 50))
++
++    def test_the_call_changes_nothing(self):
++        before = (snapshot(self.cdir), snapshot(self.proj))
++        os.unlink(os.path.join(self.cdir, "history.jsonl"))
++        before = (snapshot(self.cdir), snapshot(self.proj))
++        self.answer(self.verify(dict(self.files, **{"config/projects/-q/z.jsonl": sha(b"1")})))
++        self.assertEqual((snapshot(self.cdir), snapshot(self.proj)), before)
++
++    def test_no_content_leaves_the_host(self):
++        r = self.verify()
++        self.assertNotIn(b'{"a":1}', r.stdout)
++
++
++class Refused(Verify):
++    def test_a_config_dir_that_is_not_there_is_a_denial(self):
++        import shutil
++        shutil.rmtree(self.cdir)
++        self.assert_denied(self.verify(), "does not exist")
++        self.assertFalse(os.path.lexists(self.cdir))
++
++    def test_the_default_config_dir_is_never_read(self):
++        self.assert_denied(self.verify(cmd="claude-verify default 0"), "claude-verify: the default config dir is never")
++
++    def test_an_unknown_config_id_is_a_denial(self):
++        self.assert_denied(self.verify(cmd="claude-verify nope 0"))
++
++    def test_a_root_index_out_of_range_is_a_denial(self):
++        self.assert_denied(self.verify(cmd="claude-verify afc 7"), "root index")
++
++    def test_the_restore_allowlist_applies(self):
++        for name in ("config/settings.json", "config/CLAUDE.md", "config/hooks/x.sh", "config/agents/a.md", "root/CLAUDE.md",
++                     "root/.claude/settings.json", "root/alpha/README.md", "config/../x", "/etc/passwd", "config/projects//x"):
++            self.assert_denied(self.verify({name: sha(b"1")}), "claude-verify")
++
++    def test_a_bad_request_is_a_denial(self):
++        for raw in (b"not json", b"[]", b"{}", json.dumps({"config/history.jsonl": "xyz"}).encode(),
++                    json.dumps({"config/history.jsonl": 5}).encode()):
++            self.assert_denied(self.verify(raw=raw))
++
++    def test_the_shape_is_checked(self):
++        for cmd in ("claude-verify afc", "claude-verify afc 0 x", "claude-verify afc -1", "claude-verify AFC 0"):
++            self.assertNotEqual(self.verify(cmd=cmd).returncode, 0)
++
++
++SID = "abcdef01-0000-4000-8000-000000000002"
++
++
++class NoTools(TempDir):
++    """`ka_resume.sh --no-tools` (the resume turn of `afclaude validate --resume-turn` must run with no tool and no MCP server: the
++    resumed task-manager's project settings allow tasks.py, deploy and the afclaude MCP tools): the kit takes the flag, the run script
++    carries `--tools '' --strict-mcp-config`, and nothing else changes without it."""
++
++    def setUp(self):
++        super().setUp()
++        self.d = os.path.realpath(tempfile.mkdtemp(prefix="ka-notools-"))
++        self.addCleanup(shutil.rmtree, self.d, True)
++        shutil.copy(os.path.join(HERE, "ka_resume.sh"), self.d)
++        os.makedirs(os.path.join(self.d, "bin"))
++        tmux = os.path.join(self.d, "bin", "tmux")
++        with open(tmux, "w") as fh:
++            fh.write('#!/bin/sh\ncase "$1" in has-session) exit 1;; esac\nexit 0\n')
++        os.chmod(tmux, 0o755)
++        self.cwd = os.path.join(self.d, "root", "p")
++        os.makedirs(self.cwd)
++        with open(os.path.join(self.d, ".claude.json"), "w") as fh:
++            json.dump({"projects": {}}, fh)
++
++    def run_script(self, *extra):
++        env = dict(os.environ, PATH=os.path.join(self.d, "bin") + ":" + os.environ["PATH"], HOME=self.d,
++                   KA_TRUST_ROOT=os.path.join(self.d, "root"))
++        r = subprocess.run(["bash", os.path.join(self.d, "ka_resume.sh"), "--session", SID, "--tmux", "afc-notools-test",
++                            "--message", "go", "--cwd", self.cwd, "--model", "haiku", *extra], env=env, capture_output=True,
++                           text=True, timeout=60)
++        self.assertEqual(r.returncode, 0, r.stderr)
++        with open(os.path.join(self.d, "run", "afc-notools-test.sh")) as fh:
++            return [ln for ln in fh.read().splitlines() if "env -i" in ln][0]
++
++    def test_no_tools_starts_claude_with_no_tool_and_no_mcp_server(self):
++        line = self.run_script("--no-tools")
++        self.assertIn("--tools ''", line)
++        self.assertIn("--strict-mcp-config", line)
++        self.assertIn("--resume " + SID, line)
++        self.assertLess(line.index("--tools"), line.index("--permission-mode"))
++
++    def test_without_it_nothing_changes(self):
++        line = self.run_script()
++        self.assertNotIn("--tools", line)
++        self.assertNotIn("--strict-mcp-config", line)
++
++    def test_the_kit_accepts_the_flag_and_passes_it_on(self):
++        he = load_he(self.hj)
++        args = he.check_ka_resume(["--session", SID, "--tmux", "afc-notools-test", "--message", "go", "--cwd", self.root,
++                                   "--model", "haiku", "--no-tools"])
++        self.assertIn("--no-tools", args)
++        with self.assertRaises(SystemExit):
++            he.check_ka_resume(["--session", SID, "--tmux", "afc-notools-test", "--message", "go", "--tools", "x"])
++
++
++if __name__ == "__main__":
++    unittest.main()

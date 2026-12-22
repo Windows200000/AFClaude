@@ -592,6 +592,7 @@ class Autonomous(Base):
                   # message naming the id (phase 4b Q2, owner_words.py), D-104/D-285
                   "install.stamp", "install.restored", "install.legacy_root", "install.claude_config",   # phase 5c: backup.py; 5d X1, X2
                   "install.setup_step", "install.working_root", "install.path_map",   # 5d X3, X5
+                  "install.validation",                                         # 5d X6
                   "install.moved", "install.unfenced",                          # phase 5c B6: move.py
                   "writers.set",                                                # K5 part 2b (D-344)
                   "grant.set", "grant.remove", "grant.sync_groups", "user.rename", "user.revoke",   # phase 5a A1
@@ -1316,7 +1317,8 @@ class EveryAction(Base):
                          set(actions.ACTIONS) - {"decision.seed", "question.decide", "question.answer",
                                                  "question.import", "decision.activate_own",
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
-                                                 "install.path_map"})       # excluded: needs a restore's staged bundle (test_restore_claude)
+                                                 "install.path_map",        # excluded: needs a restore's staged bundle (test_restore_claude)
+                                                 "install.validation"})     # excluded: needs a restore record (test_validate_restore)
         extra = 0                               # decision.confirm also audits the deletion of what it replaces
         for i, (name, params) in enumerate(script, 1):
             if name == "grant.sync_groups":     # a person user, as phase 6a will create them
