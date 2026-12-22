@@ -274,6 +274,11 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     <div id="decision" class="decision mut">–</div>
   </section>
 
+  <section id="sprint-box" hidden>
+    <h2>Sprint</h2>
+    <div id="sprint"></div>
+  </section>
+
   <section>
     <h2>Run-now requests</h2>
     <div id="requests"></div>
@@ -1113,6 +1118,50 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("msg-form").requestSubmit(); }
   });
 
+  // D-403/D-404: the Sprint card. Stop while a sprint runs; Start only once one can be started (s.sprint.can_start),
+  // else the card stays hidden. The request goes through the inbox endpoint (inbox_api.py), the runner does the rest.
+  var sprintNote = null, sprintOpen = null;
+  function renderSprint(s) {
+    var b = s.sprint || {}, sp = b.open, h = "", names = b.projects || [];
+    var had = $("sprint-project"), pick = had ? [had.value, $("sprint-mode").value] : [names[0], b.mode];
+    sprintOpen = sp ? sp.project : null;
+    if (b.error) h = '<p class="bad">' + esc(b.error) + "</p>";
+    else if (sp) h = "<div><strong>" + esc(sp.project) + "</strong>: " + esc(sp.next) + '</div><div class="mut">' +
+      esc(sp.mode) + "; " + esc(sp.end) + '</div><button type="button" data-sprint="stop">Stop sprint</button>';
+    else if (b.can_start && names.length) {
+      var opt = function (v, text, sel) { return '<option value="' + esc(v) + '"' + (v === sel ? " selected" : "") + ">" + esc(text) + "</option>"; };
+      h = '<select id="sprint-project" aria-label="Project">' + names.map(function (n) { return opt(n, n, pick[0]); }).join("") +
+        '</select> <select id="sprint-mode" aria-label="End">' + opt("week-full", "Until your week is full", pick[1]) +
+        opt("extra-reset", "Also after your extra reset", pick[1]) + '</select> <button type="button" data-sprint="start">Start sprint</button>';
+    }
+    if (sprintNote && sprintNote.open !== !!sp) sprintNote = null;   // the page caught up with what was asked for
+    $("sprint-box").hidden = !h;
+    $("sprint").innerHTML = h + (h && sprintNote ? '<div class="mut">' + esc(sprintNote.text) + "</div>" : "");
+  }
+  $("sprint").addEventListener("click", function (ev) {
+    var btn = ev.target.closest("button[data-sprint]");
+    if (!btn) return;
+    var body = { action: btn.getAttribute("data-sprint") };
+    if (body.action === "start") {
+      body.project = $("sprint-project").value;
+      body.mode = $("sprint-mode").value;
+      if (!window.confirm("A sprint uses up your week outside the usual plan. Start it?")) return;
+    } else {
+      body.project = sprintOpen;
+      if (!window.confirm("Stop the sprint?")) return;
+    }
+    btn.disabled = true;
+    var say = function (text) {
+      sprintNote = { text: text, open: body.action === "stop" };
+      var d = document.createElement("div");
+      d.className = "mut";
+      d.textContent = text;
+      $("sprint").appendChild(d);
+    };
+    api("/sprint", body).then(function () { say("Sent. The page shows it after its next update."); })
+      .catch(function (e) { btn.disabled = false; say(e.message); });
+  });
+
   var REQUEST_WORDS = {sprint_start: "start a sprint", sprint_stop: "stop the sprint"};
   function renderRequests(s) {   // phase 3b S5: open, started, refused and failed run-now requests
     var r = s.requests || {};
@@ -1199,7 +1248,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       var ageMin = (Date.now() - new Date(s.generated_at).getTime()) / 60000;
       $("updated").textContent = "exported " + berlin(s.generated_at) + (ageMin > 10 ? " (" + Math.round(ageMin) + " min ago, export stale?)" : "");
       $("updated").className = "meta" + (ageMin > 10 ? " stale" : "");
-      renderPageVersion(s); renderBackup(s); renderPaused(s); renderUsage(s); renderContext(s); renderPhases(s); renderGoals(s); renderDecision(s); renderInput(s); renderRequests(s); renderCron(s);
+      renderPageVersion(s); renderBackup(s); renderPaused(s); renderUsage(s); renderContext(s); renderPhases(s); renderGoals(s); renderDecision(s); renderInput(s); renderSprint(s); renderRequests(s); renderCron(s);
       if ($("past-box").open) loadPast();
       docList($("docs"), s.docs, "title");
       docList($("prompts"), s.prompts, "name");

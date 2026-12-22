@@ -1089,6 +1089,24 @@ class SprintTile(unittest.TestCase):
         with open(PAGE_FILE) as fh:
             self.assertIn('sprint_start: "start a sprint"', fh.read())
 
+    def test_card(self):
+        """The card's block: nothing to start while SPRINT_READY is off; then the managed projects, else the open sprint."""
+        self.assertEqual(qv.sprint_block(self.NOW), {"open": None, "can_start": False})
+        with mock.patch.object(actions, "SPRINT_READY", True):
+            b = qv.sprint_block(self.NOW)
+            self.assertEqual((b["can_start"], b["projects"], b["mode"]), (True, ["Sprinter"], "week-full"))
+            self.sprint()
+            b = qv.sprint_block(self.NOW)
+        self.assertEqual((b["open"]["project"], b["open"]["next"]), ("Sprinter", "working"))
+        self.assertNotIn("projects", b)
+        json.dumps(b)
+        with mock.patch.object(qv, "sprint_view", side_effect=RuntimeError("x")):
+            self.assertIn("RuntimeError", qv.sprint_block(self.NOW)["error"])
+        with open(PAGE_FILE) as fh:
+            html = fh.read()
+        for s in ('<section id="sprint-box" hidden>', 'api("/sprint", body)', "renderSprint(s);", 'data-sprint="stop"'):
+            self.assertIn(s, html)
+
     def test_tile(self):
         i = self.sprint()["id"]
         self.plan(f"sprint:{i}:p:1", "2026-10-05T12:42:00+00:00")

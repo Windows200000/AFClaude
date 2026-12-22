@@ -928,6 +928,27 @@ def sprint_view(now):
     return {"status": row["status"], "project": name, "mode": mode, "end": end, "next": text, "at": at}
 
 
+def sprint_block(now):
+    """The page's Sprint card (sprint plan §3.1): the open sprint (sprint_view) and, once a sprint can be started
+    (actions.SPRINT_READY), the projects with a task-manager to start one for and the default end mode. A display path:
+    an error is shown, never raised."""
+    try:
+        import actions
+        v = sprint_view(now)
+        out = {"open": v and {k: v[k] for k in ("project", "mode", "end", "next")}, "can_start": bool(actions.SPRINT_READY)}
+        if v is None and actions.SPRINT_READY:
+            conn = store.connect()
+            try:
+                managed = {t["project_id"] for t in store.task_managers(conn)}
+                out["projects"] = [p["name"] for p in store.list_projects(conn) if p["id"] in managed]
+                out["mode"] = actions.get_setting(conn, "sprint_end_mode")
+            finally:
+                conn.close()
+        return out
+    except Exception as e:  # noqa: BLE001 - shown on the page, never breaks the export
+        return {"error": f"{type(e).__name__}: {str(e)[:300]}"}
+
+
 def next_run_block(u, now, decision=None):
     """pacing.next_run(): when the next autonomous run takes place (D-166: the page shows this,
     not the budget rule): Berlin time, kind, a one-line reason. Only what the runner will
@@ -1255,6 +1276,7 @@ def main():
         "needs_input": needs_input(),
         "inbox": inbox_block(),
         "requests": requests_block(),
+        "sprint": sprint_block(now),
         "cron": cron_entries(),
         "docs": docs,
         "prompts": prompts,
