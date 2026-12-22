@@ -22,6 +22,7 @@ import hostcheck
 import keepalive as ka
 import store
 import txsource
+import setupstate
 import workroot
 from test_host_kit import good_config, load_he, write_json
 from test_txsource import StubKit
@@ -44,11 +45,25 @@ class DB(unittest.TestCase):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="workroot-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+    def identity(self, **values):
+        """The machine identity file (afclaude_config.CONFIG_FILE) with `values`, for the length of the test."""
+        path = os.path.join(self.tmp, "identity.json")
+        with open(path, "w") as fh:
+            json.dump(values, fh)
+        patcher = mock.patch.object(afclaude_config, "CONFIG_FILE", path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def do(self, name, **params):
         return actions.perform(self.conn, name, params, actor="cli", via="cli")
 
     def setting(self, key):
         return actions.get_setting(self.conn, key)
+
+    def setup_done(self):
+        """The setup of this install is finished (5d X3: a root the setup chose starts no session before): every step recorded."""
+        for step in setupstate.STEPS:
+            self.do("install.setup_step", step=step, detail={"mode": "new"} if step == "install_mode" else {})
 
 
 class CheckRoot(unittest.TestCase):
@@ -100,9 +115,10 @@ class Settings(DB):
         self.assertTrue(actions.SETTINGS["working_root_origin"].readonly)
 
     def test_the_root_goes_through_its_refusals(self):
+        self.identity(trust_root=os.path.join(self.tmp, "configured"))
         for bad in ("/", "rel", "~/x", "/srv/../x", "/home/someone", os.path.expanduser("~"),
                     os.path.join(HERE, "data"), os.path.join(HERE, "data", "inside"),
-                    os.path.join(afclaude_config.trust_root(), "new-root")):
+                    os.path.join(self.tmp, "configured", "new-root")):
             with self.assertRaises(ValueError, msg=bad):
                 self.do("setting.set", key="working_root", value=bad)
         self.assertIsNone(self.setting("working_root"))
@@ -192,6 +208,7 @@ class LegacyRoot(DB):
         root = os.path.dirname(HERE)
         self.do("install.legacy_root", root=root)
         self.assertEqual(actions.effective_setting(self.conn, "working_root"), (root, "db"))
+        self.identity(trust_root=os.path.dirname(root))     # another configured root around it (the identity file's)
         store.put_setting(self.conn, "working_root_origin", "setup", "test")      # without the marker: refused
         self.assertEqual(actions.effective_setting(self.conn, "working_root")[0], None)
 
@@ -206,11 +223,15 @@ class LegacyRoot(DB):
             conn.close()
         self.assertEqual(workroot.main(["legacy-root", "--root", "relative", "--db", path]), 1)
 
-    def test_the_default_root_is_todays_launch_root(self):
-        self.assertEqual(workroot.legacy_default_root(), afclaude_config.trust_root())
-        with open(os.path.join(HERE, "ka_resume.sh")) as fh:
-            self.assertIn(f'KA_TRUST_ROOT:-{afclaude_config.LEGACY_TRUST_ROOT}}}', fh.read())
-
+    def test_the_default_root_is_the_identity_files_else_the_working_root_setting_else_an_error(self):
+        with self.assertRaises(afclaude_config.ConfigError):          # no baked-in place (D-235)
+            workroot.legacy_default_root()
+        self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "root"))
+        self.assertEqual(workroot.legacy_default_root(), os.path.join(self.tmp, "root"))
+        self.identity(trust_root="/srv/workspace")
+        self.assertEqual(workroot.legacy_default_root(), "/srv/workspace")
+        for rel in ("ka_resume.sh",):         # the kit's own copy still has its default until the one kit version (plan 5e E3)
+            self.assertTrue(os.path.exists(os.path.join(HERE, rel)))
 
 class Plan(unittest.TestCase):
     def setUp(self):
@@ -328,6 +349,7 @@ class Fire(DB):
     def test_separate_mode_passes_the_config_dir_and_records_it(self):
         root = os.path.join(self.tmp, "root")
         self.do("setting.set", key="working_root", value=root)
+        self.setup_done()
         with mock.patch.object(txsource, "bridge_on", lambda: True):
             self.fire()
             (argv,) = self.launches()
@@ -370,6 +392,7 @@ class Fire(DB):
 
     def test_the_owners_stalled_session_resumes_in_the_default_dir(self):
         self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "root"))
+        self.setup_done()
         testenv.tmux_row(SID2, "afc-stall-x-abcd", kind="stall")
         with mock.patch.object(txsource, "bridge_on", lambda: True):
             self.fire(SID2, cwd="/home/owner/proj")
@@ -396,6 +419,7 @@ class Fire(DB):
             actions.launch_plan(self.conn, None, None)
         root = os.path.join(self.tmp, "root")
         self.do("setting.set", key="working_root", value=root)
+        self.setup_done()
         p = actions.launch_plan(self.conn, None, None)
         self.assertEqual((p.cwd, p.config_dir), (root, os.path.join(root, ".claude-afclaude")))
 

@@ -85,6 +85,8 @@ import permissions  # noqa: E402  (the permission matrix and its check, phase 5a
 import proposals  # noqa: E402  (pure: a proposal's summary line and vocabulary, phase 5a A4)
 import failstop  # noqa: E402  (stdlib only at import: the owner alert + pause for a failing roles diagnostic, D-235)
 import workroot  # noqa: E402  (pure: the working-root rules and the launch plan, phase 5d X1)
+import plans  # noqa: E402  (pure: the per-plan defaults, phase 5d X3)
+import setupstate  # noqa: E402  (pure: the setup steps and the record meta.setup_state, phase 5d X3)
 
 # `proposal` (A4): a write applied from an approved proposal; only proposal.review sets it, no caller passes it.
 VIAS = ("cli", "mcp", "dashboard", "runner", "proposal")
@@ -99,7 +101,7 @@ ACTOR_RE = re.compile(r"^(owner|cli|dispatcher|keepalive|setup|runner(:[a-z0-9_-
                       r"|task-manager:[A-Za-z0-9._-]{1,64}|agent:[A-Za-z0-9._-]{1,64}(:[A-Za-z0-9._-]{1,64})?)$")
 KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,128}$")
 IDEMPOTENCY_TTL = timedelta(days=7)
-OWN_LIST = os.environ.get("AFCLAUDE_OWN_LIST", os.path.join(HERE, "data", "own_sessions.txt"))
+OWN_LIST = os.environ.get("AFCLAUDE_OWN_LIST") or None   # a side list file (tests); None = the live list, the DB (runner_state.own_sessions)
 PROMPTS_DIR = os.path.join(HERE, "prompts")
 PROMPT_MAX = 16 * 1024
 # §6.3 size limits, for writes from the dashboard (the CLI and MCP keep their old behaviour)
@@ -1435,7 +1437,7 @@ def _remote_control(category: str) -> Setting:
 def _root_facts() -> dict[str, list[str]]:
     """What the container knows of the host for workroot.check_root: the home dirs (this process's, the host's
     AFCLAUDE_HOST_HOME), the data dir (this process's DB dir, the host path of the repo's data dir)
-    and the other configured root (the machine identity's trust_root, today's launch root). The setup (X3) repeats
+    and the other configured root (the machine identity file's trust_root, when it sets one). The setup (X3) repeats
     the checks on the host through the kit."""
     home = [os.path.expanduser("~"), os.environ.get("AFCLAUDE_HOST_HOME", "").strip()]
     data = [os.path.dirname(os.path.abspath(store.DB_PATH))]
@@ -1444,7 +1446,7 @@ def _root_facts() -> dict[str, list[str]]:
     except host.HostRepoError as e:
         raise ValueError(f"the data directory is unknown ({e})") from None
     return {"home_dirs": [h for h in home if h.startswith("/")], "data_dirs": [d for d in data if d.startswith("/")],
-            "other_roots": [afclaude_config.trust_root()]}
+            "other_roots": [str(r) for r in [afclaude_config.identity("trust_root")] if isinstance(r, str) and r.strip()]}
 
 
 def _working_root(v: Any, conn: sqlite3.Connection | None = None) -> str | None:
@@ -1487,7 +1489,7 @@ USAGE_MODELS = ("pacing", "linear")
 # step that sets the owner's plan must require one of the other choices; nothing reads this setting
 # today, but anything that does must treat CLAUDE_PLAN_UNSET as "not answered yet", never as a plan.
 CLAUDE_PLAN_UNSET = "unset"
-CLAUDE_PLANS = (CLAUDE_PLAN_UNSET, "free", "pro", "max_5x", "max_20x", "team", "enterprise")
+CLAUDE_PLANS = (CLAUDE_PLAN_UNSET, *plans.CHOICES)     # plans.py holds the per-plan defaults (5d X3)
 
 # Everything the dashboard can change (D-146): the runners read these (afclaude_config.setting()),
 # DB value > code default; data/afclaude.json keeps only machine identity. Names are flat (§7.4).
@@ -1573,7 +1575,7 @@ SETTINGS: dict[str, Setting] = {
                                      "tools/build_preview.py (host-only, needs the pinned Node, D-292) builds and "
                                      "publishes dashboard/web's dist-preview/ next to the quickview export, and "
                                      "export_quickview.py's preview_block reports it in status.json; off = no "
-                                     "build, no publish, no new status.json field (default, until ovm3 has the "
+                                     "build, no publish, no new status.json field (default, until the website host has the "
                                      "matching /private proxy, D-253's pattern)", "automation"),
     "stall_take_over_idle": _flag(True, "Dispatcher: an idle interactive process (e.g. an open terminal) "
                                   "that holds an approved stalled session is stopped so it can be continued",
@@ -1842,7 +1844,13 @@ def launch_plan(conn: sqlite3.Connection, kind: str | None, cwd: str | None, *, 
         if source.startswith("invalid"):
             raise workroot.WorkingRootError(f"the saved setting {k} is {source}")
         values[k] = v
-    return workroot.launch_plan(values, kind, cwd, row_config_dir=row_config_dir, bridge_readers=bridge_readers)
+    place = workroot.launch_plan(values, kind, cwd, row_config_dir=row_config_dir, bridge_readers=bridge_readers)
+    if values["working_root_origin"] == workroot.ORIGIN_LEGACY:
+        return place                    # an install that predates the setup: no record read, so a damaged one can't block it
+    why = setupstate.gate(setup_state(conn), values["working_root_origin"])
+    if why is not None:                 # phase 5d X3: a new or restored install starts nothing before its setup is done
+        raise workroot.SetupUnfinished(why)
+    return place
 
 
 def settings(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
@@ -2125,6 +2133,58 @@ def install_claude_config(conn: sqlite3.Connection, ctx: Ctx, record: Any) -> Re
     if before != rec:
         store.set_meta(conn, CLAUDE_CONFIG_META, json.dumps(rec, sort_keys=True))
     return Result(rec, CLAUDE_CONFIG_META, before, rec, changed=before != rec)
+
+
+def setup_state(conn: sqlite3.Connection) -> dict[str, Any]:
+    """meta.setup_state (phase 5d X3, setupstate.py) as it stands for this database: the steps done so far; empty when
+    there is no record or it is another install's or epoch's. A damaged record is a ValueError (D-235)."""
+    return setupstate.parse(store.get_meta(conn, setupstate.META_KEY), store.get_meta(conn, "install_id"),
+                            install_epoch(conn))
+
+
+@action("install.setup_step", "install", owner_only=True)
+def install_setup_step(conn: sqlite3.Connection, ctx: Ctx, step: Any, detail: Any = None) -> Result:
+    """Record one step of the setup as done (docs/phase5d_plan.md §3.3; the CLI and the wizard call it after the work
+    of the step): refused when the step is unknown, already done, or one before it is not done (no skipping ahead,
+    D-187). `install_mode` carries the mode (new | restore); `finish` ends the setup (the gate on launches lifts, the
+    install stays paused). -> {step, next, finished}."""
+    if not isinstance(step, str):
+        raise ValueError("step must be a string")
+    if detail is None:
+        detail = {}
+    if not isinstance(detail, dict):
+        raise ValueError("detail must be an object")
+    try:
+        json.dumps(detail)
+    except (TypeError, ValueError):
+        raise ValueError("detail must be JSON") from None
+    before = setup_state(conn)
+    after = setupstate.add_step(before, step, detail, store.now_iso())
+    store.set_meta(conn, setupstate.META_KEY, json.dumps(after))
+    nxt = setupstate.next_step(after)
+    return Result({"step": step, "next": nxt, "finished": setupstate.finished(after)}, step,
+                  {"next": setupstate.next_step(before)}, {"next": nxt, "detail": detail})
+
+
+@action("install.working_root", "install", owner_only=True)
+def install_working_root(conn: sqlite3.Connection, ctx: Ctx, root: Any, origin: Any) -> Result:
+    """The working root the setup chose (phase 5d X3, D-187): working_root = `root` with working_root_origin `setup` (a new
+    install) or `restore` (the restore branch asked for it). The root passes the setting's checks; one that is already
+    set to another value stays (changing it is a move with a path map, design 11.5). The same call again is a no-op.
+    -> {working_root, working_root_origin}."""
+    if origin not in (workroot.ORIGIN_SETUP, workroot.ORIGIN_RESTORE):
+        raise ValueError(f"origin must be {workroot.ORIGIN_SETUP} or {workroot.ORIGIN_RESTORE}, got {origin!r}")
+    before = {k: get_setting(conn, k) for k in ("working_root", "working_root_origin")}
+    if before["working_root_origin"] == workroot.ORIGIN_LEGACY:
+        raise Conflict(f"working_root is the legacy root {before['working_root']!r}: it changes only by the move "
+                       "(design 11.5), not by the setup", current=before)
+    root = _working_root(root, conn)
+    assert root is not None
+    after = {"working_root": root, "working_root_origin": origin}
+    for k, v in after.items():
+        if before[k] != v:
+            store.put_setting(conn, k, v, ctx.actor)
+    return Result(after, root, before, after, changed=before != after)
 
 
 @action("masterkey.check", "install")

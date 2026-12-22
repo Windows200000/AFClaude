@@ -18,7 +18,7 @@ The categories (who launches them):
   task_manager  the task-manager sessions: AFClaude's own (the watcher's session-window starts,
                 last stretch, fill-up, compaction hand-off), a managed project's, a backlog
                 project's first start (keepalive.py --work-on), an inbox delivery that has to
-                resume it (inbox_worker.py); also the legacy launch_nightly.sh
+                resume it (inbox_worker.py)
   review        the one-off review sessions usage_review.py starts (usage / stage-eta, the D-228 chain)
   continue      the owner's approved stalled sessions the dispatcher continues after a limit reset
                 (the owner's own sessions and AFClaude sessions that are not task-managers)

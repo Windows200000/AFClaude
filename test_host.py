@@ -31,6 +31,8 @@ _OLD_BUDGET = (budget.SAMPLES_FILE, budget.FIRE_FILES)
 
 
 def setUpModule():
+    # the bridge's account has no default (phase 5e G3): the calls below name one
+    os.environ.setdefault("AFCLAUDE_BRIDGE_USER", "bridgeuser")
     # the last-mile test below is about the bridge; pin the linear budget rule and point the
     # budget model's files (the "auto" last mile reads the ratio) away from this host's
     # sampler data (the budget model is tested elsewhere)
@@ -222,6 +224,11 @@ class SshArgv(unittest.TestCase):
         self.assertEqual(a[-3:-1], ["bob@gw.example", "--"])
         # host_exec.py splits $SSH_ORIGINAL_COMMAND with shlex: it must get the argv back unchanged
         self.assertEqual(shlex.split(a[-1]), remote)
+
+    def test_the_bridge_account_is_required(self):
+        with Env(AFCLAUDE_BRIDGE_USER=""):
+            with self.assertRaises(host.HostRepoError):
+                host.ssh_argv(["clock"])
 
     def test_the_multiplexing_socket_depends_on_the_key(self):
         """%C ignores the key: a master of the pre-kit key must never carry a call made with the kit's key."""

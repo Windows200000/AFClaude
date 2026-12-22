@@ -36,10 +36,24 @@ class RegistryTest(unittest.TestCase):
     def test_every_file_registered_and_back(self):
         self.assertEqual(sorted(prompts.PROMPTS), files())
 
+    def test_the_memo_folder_is_derived_from_the_settings_not_written_in_the_prompt(self):
+        """Phase 5e G3: usage_review's {memo_dir} comes from code (prompts.memo_dir): the default dir while the config mode is
+        shared, the working root's own dir when it is separate; the project folder is the checkout's path, encoded."""
+        import re as _re
+        import workroot
+        enc = _re.sub(r"[^A-Za-z0-9]", "-", prompts.host.repo_dir())
+        with mock.patch.object(prompts.afclaude_config if hasattr(prompts, "afclaude_config") else __import__("afclaude_config"),
+                               "setting", side_effect=lambda k: {"working_root": "/srv/w", "claude_config_mode": "shared"}[k]):
+            self.assertEqual(prompts.memo_dir(), f"~/.claude/projects/{enc}/memory/")
+        with mock.patch.object(__import__("afclaude_config"), "setting",
+                               side_effect=lambda k: {"working_root": "/srv/w", "claude_config_mode": "separate"}[k]):
+            self.assertEqual(prompts.memo_dir(), f"{workroot.afclaude_config_dir('/srv/w')}/projects/{enc}/memory/")
+            self.assertIn(f"/projects/{enc}/memory/afclaude_unread_review.md", prompts.render("usage_review", date="d", since="s"))
+
     def test_placeholders_match_the_files(self):
         for name, spec in prompts.PROMPTS.items():
             with self.subTest(name=name):
-                self.assertEqual(prompts.placeholders(prompts.default(name)), set(spec.system) | set(spec.project))
+                self.assertEqual(prompts.placeholders(prompts.default(name)), set(spec.system) | set(spec.project) | set(spec.derived))
                 self.assertEqual(len(set(spec.system)), len(spec.system))
                 self.assertTrue(set(spec.project) <= set(prompts.PROJECT_VARS))
                 self.assertTrue(spec.used_by)

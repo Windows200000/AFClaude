@@ -1,0 +1,170 @@
+diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
+index be18aca..2369a97 100755
+--- a/docker/host-kit/host_exec.py
++++ b/docker/host-kit/host_exec.py
+@@ -138,7 +138,7 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
+ # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
+ # host.json format. host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+ # the container's host check calls `kit-version` against it.
+-HOST_KIT_VERSION = "10"
++HOST_KIT_VERSION = "11"
+ CONFIG_FORMAT = 2
+ # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
+ COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
+@@ -257,13 +257,31 @@ ROOT_FILES = ("CLAUDE.md", ".claude/settings.json")          # the root scope re
+ ROOT_HOOKS = ".claude/hooks"
+ 
+ 
++PROJECT_LOCAL_FILES = ("BACKLOG.md",)      # the gitignored files AFClaude reads in a project directory below a root (phase 5e G2):
++PROJECT_LOCAL_DIRS = ("backlog",)          # the same lists as project_docs.PROJECT_LOCAL_* (test_export pins them equal)
++
++
++def project_local_ok(rel: str) -> bool:
++    """A project directory's local file: the project directory is one or two components below the root (`<project>` after the
++    move, `work/<project>` in the legacy workspace), and in it `BACKLOG.md` itself, or `backlog` and anything in it. No hidden
++    component, so `.git/` and `.claude/` of a project are never reached through it."""
++    parts = rel.split("/")
++    if any(p.startswith(".") for p in parts):
++        return False
++    for depth in (1, 2):
++        rest = parts[depth:]
++        if rest and (rest == list(PROJECT_LOCAL_FILES) or rest[0] in PROJECT_LOCAL_DIRS):
++            return True
++    return False
++
++
+ def root_file_ok(rel: str) -> bool:
+-    return rel in ROOT_FILES or rel.startswith(ROOT_HOOKS + "/")
++    return rel in ROOT_FILES or rel.startswith(ROOT_HOOKS + "/") or project_local_ok(rel)
+ 
+ 
+ def root_walk_ok(rel: str) -> bool:
+     """Is `rel` (a file or a directory) inside what the root scope lists: a ROOT_FILES file, `.claude` and `.claude/hooks`
+-    themselves (to reach them), and everything below `.claude/hooks`?"""
++    themselves (to reach them), everything below `.claude/hooks`, and a project's local files (project_local_ok)?"""
+     return root_file_ok(rel) or rel in (".claude", ROOT_HOOKS)
+ 
+ 
+@@ -281,7 +299,7 @@ def export_rel(rel: object, scope: str) -> str:
+     if scope == "json" and rel != CLAUDE_JSON:
+         deny("claude-export: the json scope reads .claude.json only")
+     if scope == "root" and not root_walk_ok(rel):
+-        deny("claude-export: the root scope reads CLAUDE.md, .claude/settings.json and .claude/hooks/ only")
++        deny("claude-export: the root scope reads CLAUDE.md, .claude/settings.json, .claude/hooks/ and a project's BACKLOG.md / backlog/ only")
+     return rel
+ 
+ 
+@@ -428,7 +446,7 @@ def export_tar(args: List[str], request: bytes) -> None:
+         deny("claude-export tar: the request must be a list of 1.." + str(EXPORT_PATHS_MAX) + " different paths")
+     rels = [export_rel(p, scope) for p in paths]
+     if scope == "root" and not all(root_file_ok(r) for r in rels):
+-        deny("claude-export: the root scope's files are CLAUDE.md, .claude/settings.json and .claude/hooks/**")
++        deny("claude-export: the root scope's files are CLAUDE.md, .claude/settings.json, .claude/hooks/** and a project's BACKLOG.md / backlog/**")
+     total = 0
+     sys.stdout.flush()
+     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+diff --git a/host.py b/host.py
+index 6df6a9a..c835838 100644
+--- a/host.py
++++ b/host.py
+@@ -107,7 +107,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
+                   "Afterwards reply with the tool's result word for word.\nBEGIN\n{text}\nEND")
+ # The host kit this code was written for (docker/host_exec.py's HOST_KIT_VERSION; test_host_kit.py compares
+ # them): a kit with another version is the first host check's fail, "re-run the host kit install".
+-HOST_KIT_VERSION = "10"
++HOST_KIT_VERSION = "11"
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
+ _snapshot = {"at": 0.0, "data": None}
+diff --git a/test_host_kit.py b/test_host_kit.py
+index 41dc4b8..3ce181f 100644
+--- a/test_host_kit.py
++++ b/test_host_kit.py
+@@ -42,6 +42,9 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
+                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                 "10": {"whitelist": "f016cd284829d2a4", "host_exec.py": "561e32a7223e92d156c107dfe2583df900d924e877e46ced5792461fa6a6f846",  # public-check: allow (sha256 pin)
++                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
++                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
++                "11": {"whitelist": "f016cd284829d2a4", "host_exec.py": "28ccbd580748cb8d1211978cb0a88e62c1eeeab6a02cafa82ddcce0aa0995269",  # public-check: allow (sha256 pin)
+                        "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
+                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
+ SID = "abcdef01-0000-4000-8000-000000000001"
+@@ -841,7 +844,7 @@ class InstallScript(unittest.TestCase):
+         # a newer kit is installed first; the next install's final check fails -> link and file as before
+         self.assertEqual(self.run_install().returncode, 0)
+         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
+-        self.patch_kit('HOST_KIT_VERSION = "10"', 'HOST_KIT_VERSION = "99"')
++        self.patch_kit('HOST_KIT_VERSION = "11"', 'HOST_KIT_VERSION = "99"')
+         # the stub ssh-keygen cannot read the key from authorized_keys: the line check fails
+         stub = os.path.join(self.tmp, "bin")
+         os.mkdir(stub)
+@@ -859,7 +862,7 @@ class InstallScript(unittest.TestCase):
+         the link are back, nothing is left over."""
+         self.assertEqual(self.run_install().returncode, 0)
+         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
+-        self.patch_kit('HOST_KIT_VERSION = "10"', 'HOST_KIT_VERSION = "99"')
++        self.patch_kit('HOST_KIT_VERSION = "11"', 'HOST_KIT_VERSION = "99"')
+         stub = os.path.join(self.tmp, "bin")
+         os.mkdir(stub)
+         real, once = shutil.which("mv"), os.path.join(self.tmp, "mv-failed")
+@@ -922,7 +925,7 @@ class InstallScript(unittest.TestCase):
+         """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 9 beside it:
+         host.json and the key line stay, version 6 stays as it was, `current` moves, the wrapper is installed and linked."""
+         kits = os.path.join(self.share, "host-kit")
+-        self.patch_kit('HOST_KIT_VERSION = "10"', 'HOST_KIT_VERSION = "6"')
++        self.patch_kit('HOST_KIT_VERSION = "11"', 'HOST_KIT_VERSION = "6"')
+         self.assertEqual(self.run_install().returncode, 0)
+         six = os.path.join(kits, "6")
+         os.unlink(os.path.join(six, "afclaude"))                           # kit 6 had no wrapper
+@@ -934,8 +937,8 @@ class InstallScript(unittest.TestCase):
+         shutil.copy(os.path.join(HERE, "docker", "host-kit", "host_exec.py"), os.path.join(self.src, "docker", "host-kit"))
+         r = self.run_install(args=["--data", self.data])                   # the install of the checkout with kit 8
+         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+-        self.assertEqual(os.readlink(os.path.join(kits, "current")), "10")
+-        self.assertEqual(sorted(os.listdir(os.path.join(kits, "10"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
++        self.assertEqual(os.readlink(os.path.join(kits, "current")), "11")
++        self.assertEqual(sorted(os.listdir(os.path.join(kits, "11"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
+         self.assertEqual({n: open(os.path.join(six, n), "rb").read() for n in os.listdir(six)}, before6)
+         with open(os.path.join(self.share, "host.json"), "rb") as fh:
+             self.assertEqual(fh.read(), conf)
+@@ -944,7 +947,7 @@ class InstallScript(unittest.TestCase):
+         cur = os.path.join(kits, "current", "host_exec.py")
+         env = {"SSH_ORIGINAL_COMMAND": "kit-version", "PATH": os.environ["PATH"], "HOME": self.home}
+         info = json.loads(subprocess.run([cur], env=env, capture_output=True, text=True, timeout=60).stdout)
+-        self.assertEqual((info["kit_version"], sorted(info["files"])), ("10", ["afclaude", "host_exec.py", "ka_resume.sh"]))
++        self.assertEqual((info["kit_version"], sorted(info["files"])), ("11", ["afclaude", "host_exec.py", "ka_resume.sh"]))
+ 
+     def test_a_failure_after_the_wrapper_link_is_made_puts_the_old_link_back(self):
+         """K5: the final check fails after the bin link was switched: it points where it did before (or is gone)."""
+diff --git a/test_host_kit_claude_export.py b/test_host_kit_claude_export.py
+index ab620ab..3671c09 100644
+--- a/test_host_kit_claude_export.py
++++ b/test_host_kit_claude_export.py
+@@ -89,6 +89,26 @@ class List(Export):
+         self.assertNotIn(".claude/settings.local.json", ents)          # only what the root scope may read
+         self.assertEqual(self.run_cmd("claude-export list root 0").returncode, 126)          # a root listing needs prefixes
+ 
++    def test_a_projects_local_files_are_listed_and_nothing_else_of_it(self):
++        """Phase 5e G2: BACKLOG.md and backlog/ of a project directory below the root; the same names as
++        project_docs.PROJECT_LOCAL_*, and no hidden component, no repo file, no file of the root itself."""
++        put(f"{self.root}/work/proj/BACKLOG.md", "b")
++        put(f"{self.root}/work/proj/backlog/note.md", "n")
++        put(f"{self.root}/work/proj/backlog/deep/more.md", "m")
++        put(f"{self.root}/work/proj/docker/.env", "SECRET")
++        put(f"{self.root}/work/proj/.git/config", "g")
++        put(f"{self.root}/BACKLOG.md", "the root has none: no project there")
++        put(f"{self.root}/work/proj/sub/BACKLOG.md", "too deep")
++        put(f"{self.root}/proj2/BACKLOG.md", "a project one level below the root")
++        _b, ents = self.listing("claude-export list root 0 work/proj/BACKLOG.md work/proj/backlog")
++        self.assertEqual(set(ents), {"work/proj/BACKLOG.md", "work/proj/backlog", "work/proj/backlog/note.md",
++                                     "work/proj/backlog/deep", "work/proj/backlog/deep/more.md"})
++        self.assertEqual(set(self.listing("claude-export list root 0 proj2/BACKLOG.md")[1]), {"proj2/BACKLOG.md"})
++        for cmd in ("claude-export list root 0 work/proj/docker/.env", "claude-export list root 0 work/proj/.git",
++                    "claude-export list root 0 work/proj", "claude-export list root 0 BACKLOG.md",
++                    "claude-export list root 0 work/proj/.hidden/backlog", "claude-export list root 0 work/proj/sub/BACKLOG.md"):
++            self.assertEqual(self.run_cmd(cmd).returncode, 126, cmd)
++
+     def test_the_json_scope_is_the_one_file_and_default_lives_in_home(self):
+         put(f"{self.home}/.claude.json", "{}")
+         put(f"{self.cfgdir}/.claude.json", "{}")

@@ -51,6 +51,10 @@ class WorkingRootUnset(WorkingRootError):
     """No working root is chosen: a new install starts no session until the setup chose one (D-187)."""
 
 
+class SetupUnfinished(WorkingRootError):
+    """The setup of a new or restored install is not finished (setupstate.gate): no session starts before it is done."""
+
+
 def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
@@ -151,7 +155,8 @@ def launch_plan(values: Mapping[str, Any], kind: Optional[str], cwd: Optional[st
 
 
 def legacy_default_root() -> str:
-    """Today's launch root: what ka_resume.sh and the kit's host.json root name (afclaude_config.trust_root())."""
+    """Today's launch root: what the kit's host.json root names (afclaude_config.trust_root(): the local file's, else the
+    working_root setting; a ConfigError when neither is there: `legacy-root` then needs --root)."""
     import afclaude_config
     return afclaude_config.trust_root()
 

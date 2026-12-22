@@ -226,6 +226,53 @@ def expected_files(spec: Mapping[str, Any]) -> dict[str, str]:
     return out
 
 
+# ------------------------------------------------------------------ X2's spec over the carried values (phase 5e G6)
+
+# Members of a bundle's `claude/root/` part that X2's spec owns on the new side (shared-mode exports carry the workspace
+# root's own files for reference, design 11.5): the root's CLAUDE.md is written from the template (`root.files`), and the
+# guard hooks are registered once, in the config dir's settings.json, from the copies in its hooks/ (D-296): a carried
+# `.claude/settings.json` (a second registration of them) or `.claude/hooks/` file is never restored into the new root.
+SPEC_OWNED_ROOT = ("claude/root/CLAUDE.md", "claude/root/.claude/settings.json", "claude/root/.claude/hooks/")
+CARRIED_JSON = "claude/config/.claude.json"
+
+
+def spec_owned(member: str) -> bool:
+    """Is the bundle member one the spec owns on the new side (never restored, listed as a difference)?"""
+    return any(member == p or (p.endswith("/") and member.startswith(p)) for p in SPEC_OWNED_ROOT)
+
+
+def restorable(members: Sequence[str]) -> tuple[list[str], list[str]]:
+    """(the members a restore writes, the members the spec owns): X5's claude-restore writes the first list only."""
+    return [m for m in members if not spec_owned(m)], [m for m in members if spec_owned(m)]
+
+
+def carried_differences(spec: Mapping[str, Any], carried: Mapping[str, bytes]) -> list[str]:
+    """One line per carried value that differs from what the spec writes on the new side, for the restore record (the spec
+    wins in every case: the carried `mcpServers.afclaude` is the old install's host-venv form, the carried root files are
+    the owner's restriction text and a second guard-hook registration). `carried`: bundle member -> its bytes (only the
+    members present). Silent about a value that is equal; never raises on an unreadable carried file, it lists that too."""
+    out: list[str] = []
+    want_md = spec["root"]["files"]["CLAUDE.md"].encode("utf-8")
+    for m in sorted(carried):
+        if m == "claude/root/CLAUDE.md" and carried[m] != want_md:
+            out.append(f"{m}: carried sha256 {sha(carried[m])[:12]}, the template's {sha(want_md)[:12]}: the template is written")
+        elif m != "claude/root/CLAUDE.md" and spec_owned(m):
+            out.append(f"{m}: carried (sha256 {sha(carried[m])[:12]}), not restored: the guard hooks are registered once, in "
+                       "the config dir's settings.json")
+    if CARRIED_JSON in carried:
+        try:
+            data = json.loads(carried[CARRIED_JSON].decode("utf-8"))
+            have = (data.get("mcpServers") or {}).get("afclaude") if isinstance(data, dict) else None
+        except (ValueError, AttributeError):
+            out.append(f"{CARRIED_JSON}: not readable as JSON, mcpServers.afclaude is written from the spec")
+            return out
+        want = spec["claude_json"]["mcpServers"]["afclaude"]
+        if have is not None and have != want:
+            out.append(f"{CARRIED_JSON}: mcpServers.afclaude carried as {json.dumps(have, sort_keys=True)}, the spec's "
+                       f"{json.dumps(want, sort_keys=True)} is written")
+    return out
+
+
 # ------------------------------------------------------------------ the owner's guard hooks (D-296)
 
 def _hook_commands(settings: Mapping[str, Any]) -> list[tuple[str, Optional[str], str, Optional[int], Optional[str]]]:

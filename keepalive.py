@@ -150,8 +150,8 @@ LAUNCH = {"model": manager_launch.DEFAULT_MODEL, "effort": manager_launch.DEFAUL
 
 SCRUBBED_ENV = {
     "HOME": os.path.expanduser("~"),
-    "USER": "opc",
-    "LOGNAME": "opc",
+    "USER": host.login_name(),
+    "LOGNAME": host.login_name(),
     "SHELL": "/bin/bash",
     "PATH": ":".join([os.path.expanduser("~/.local/bin"), os.path.expanduser("~/.cargo/bin"),
                       "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin"]),

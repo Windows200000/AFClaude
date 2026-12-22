@@ -31,8 +31,22 @@ from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_FILE = os.environ.get("AFCLAUDE_CONFIG", os.path.join(HERE, "data", "afclaude.json"))
+sys.path.insert(0, HERE)
 # the other files whose tunables are imported once (same paths as dispatcher.py / pacing.py)
+
+
+def config_file() -> str:
+    """The machine identity file: $AFCLAUDE_CONFIG, else afclaude.json in the data directory (AFCLAUDE_DATA, no default; phase 5e
+    G1: the data folder is not next to the code). Looked up when used, so importing needs no data directory; a module
+    attribute assigned by a test wins."""
+    pinned = globals().get("CONFIG_FILE")
+    if pinned:
+        return str(pinned)
+    env = os.environ.get("AFCLAUDE_CONFIG")
+    if env:
+        return env
+    import store
+    return os.path.join(store.data_dir(), "afclaude.json")
 
 
 def dispatcher_config_file() -> str:
@@ -56,6 +70,8 @@ def user_model_file() -> str:
 
 def __getattr__(name: str) -> str:
     """`afclaude_config.USER_MODEL_FILE` and `DISPATCHER_CONFIG_FILE` are resolved when read, not at import."""
+    if name == "CONFIG_FILE":
+        return config_file()
     if name == "USER_MODEL_FILE":
         return user_model_file()
     if name == "DISPATCHER_CONFIG_FILE":
@@ -272,10 +288,9 @@ def pacing_params() -> dict[str, Any]:
 
 
 # ---- machine identity (dashboard design §7.3), the local file. Committed template with
-# placeholders: afclaude.example.json. LEGACY_TRUST_ROOT is what the code had hardcoded before;
-# it applies only while the local file does not set trust_root.
+# placeholders: afclaude.example.json. No path is baked in (phase 5e G3, D-187): trust_root is the local file's, else the
+# working_root setting.
 EXAMPLE_FILE = os.path.join(HERE, "afclaude.example.json")
-LEGACY_TRUST_ROOT = "/mnt/BlockVolume/Claude"
 
 
 class ConfigError(ValueError):
@@ -294,7 +309,7 @@ def _read_json(path: str) -> dict:
 
 def load() -> dict[str, Any]:
     """The local file (machine identity), {} if missing or unreadable."""
-    return _read_json(CONFIG_FILE)
+    return _read_json(config_file())
 
 
 def identity(key: str, default: Any = None) -> Any:
@@ -309,8 +324,17 @@ def _text(key: str, legacy: str) -> str:
 
 
 def trust_root() -> str:
-    """Only directories below this get the trust-dialog mark / dispatcher task starts."""
-    return _text("trust_root", LEGACY_TRUST_ROOT)
+    """Only directories below this get the trust-dialog mark / dispatcher task starts: the local file's trust_root, else the
+    working_root setting (D-187; the legacy install's root is recorded there by install.legacy_root). Neither is a
+    ConfigError (D-235): there is no baked-in place to fall back to."""
+    v = identity("trust_root")
+    if isinstance(v, str) and v.strip():
+        return v.strip()
+    root = setting("working_root")
+    if isinstance(root, str) and root:
+        return root
+    raise ConfigError("no working root is chosen yet (the working_root setting) and the local file sets no trust_root: "
+                      "name the root explicitly (D-187: no default)")
 
 
 # ---- the one-time import of file tunables (phase 2a)
@@ -392,7 +416,7 @@ def import_sources() -> list:
         for obj in _pacing_objects(d):
             for k in keys:
                 obj.pop(k, None)
-    return [(CONFIG_FILE, "data/afclaude.json", _map_afclaude, strip_top),
+    return [(config_file(), "data/afclaude.json", _map_afclaude, strip_top),
             (dispatcher_config_file(), "data/dispatcher.json", _map_dispatcher, strip_top),
             (user_model_file(), "data/user_model.json", _map_user_model, strip_pacing)]
 
