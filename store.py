@@ -99,6 +99,10 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                setup_codes (phase 6a W7, additive the same way, SETUP_SCHEMA): the one-time setup
                code (first owner) and admin reset-auth codes (dashboard/setup.py; actions.py's
                setup.mint_code / setup.claim_code write it; only a code's hash is ever stored).
+               sprints (sprint mode S1, additive the same way, SPRINTS_SCHEMA; docs/sprint_plan.md, D-403/D-404):
+               one row per sprint (a task-manager driven until the week is full), at most one open; written
+               only through actions.py's sprint.* actions; action_requests.params (COLUMNS) carries a
+               sprint_start request's mode and stop.
                typed_messages (goal 12 S2, additive the same way, TYPED_SCHEMA): every message
                AFClaude typed or launched with (keepalive.fire; actions.py's typed.record), its driver
                and the hash of its text, for the usage split's "who drove a turn".
@@ -421,7 +425,7 @@ CREATE TABLE IF NOT EXISTS action_requests (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     ts         TEXT NOT NULL,
     actor      TEXT NOT NULL,
-    kind       TEXT NOT NULL,           -- continue_now | review_now | work_on_now
+    kind       TEXT NOT NULL,           -- continue_now | review_now | work_on_now | sprint_start | sprint_stop
     target     TEXT,                    -- session id (continue_now), project id (work_on_now), NULL (review_now)
     status     TEXT NOT NULL DEFAULT 'open',   -- open | started | refused | failed (legacy: done | cancelled)
     result     TEXT,                    -- JSON: {tmux, session_id} (started) | {reason} (refused, failed)
@@ -1006,6 +1010,37 @@ CREATE TABLE IF NOT EXISTS typed_messages (
 CREATE INDEX IF NOT EXISTS typed_messages_session ON typed_messages(session_id, sent_at);
 """
 
+# ---- sprints (sprint mode S1, docs/sprint_plan.md §2; D-403, D-404): one row per sprint. A sprint is the
+# owner's explicit run-until-the-week-is-full mode: the runner keeps the project's task-manager warm and resumes
+# it after a session reset (S2), and the row decides when it ends (S3). mode: week_full (ends when the week
+# reaches the target) | extra_reset (the week full is a pause until the owner uses an extra weekly reset, then
+# it fills the new week once more, D-404). status: open | waiting_extra_reset (both "open": at most one such row
+# at a time, a unique index) | ended | failed. session_id is the task-manager session at the start (the sprint
+# follows the /clear successor, never this id). stop_pct: the start's own session stop (NULL = the setting
+# sprint_session_stop_pct). weekly_reset_at: the normal weekly reset at the start (the end rule of a mode);
+# extra_reset_at: the early reset seen in mode extra_reset. Written only through actions.py's sprint.start /
+# sprint.update / sprint.end (audited). Additive, no schema_version bump.
+SPRINTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sprints (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id       INTEGER NOT NULL REFERENCES projects(id),
+    session_id       TEXT,
+    mode             TEXT NOT NULL CHECK (mode IN ('week_full', 'extra_reset')),
+    status           TEXT NOT NULL CHECK (status IN ('open', 'waiting_extra_reset', 'ended', 'failed')),
+    started_at       TEXT NOT NULL,
+    started_by       TEXT NOT NULL,           -- the actor
+    stop_pct         REAL,
+    weekly_reset_at  TEXT,
+    extra_reset_at   TEXT,
+    ended_at         TEXT,
+    end_reason       TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS sprints_one_open ON sprints((1)) WHERE status IN ('open', 'waiting_extra_reset');
+"""
+SPRINT_MODES = ("week_full", "extra_reset")
+SPRINT_OPEN = ("open", "waiting_extra_reset")
+SPRINT_CLOSED = ("ended", "failed")
+
 # ---- users, grants and machine credentials (phase 5a A1, docs/phase5a_plan.md §3.2; D-149, D-172, D-183,
 # D-195, D-198). users: a person (6a: dashboard logins) or a machine (one per machine running Claude
 # Code with the MCP server, D-195); revoked_at ends it, a row is never deleted. grants: `owner` (no project,
@@ -1281,7 +1316,8 @@ COLUMNS = {
     # phase 5d X1 (docs/phase5d_plan.md §3.1): the config dir and cwd every launch writes (workroot.py, actions driven.launched);
     # NULL on a row from before = launched in the default dir, cwd unknown
     "driven_sessions": [("project_id", "INTEGER REFERENCES projects(id)"), ("config_dir", "TEXT"), ("cwd", "TEXT")],
-    "action_requests": [("run_id", "INTEGER"), ("updated_at", "TEXT")],
+    # sprint mode S1: a request's own parameters (JSON; sprint_start: mode, stop_pct), NULL for the other kinds
+    "action_requests": [("run_id", "INTEGER"), ("updated_at", "TEXT"), ("params", "TEXT")],
     # D-244: a message whose triage call hit the account's usage limit waits until this time (the
     # limit's reset), then is triaged again; D-355: so does one whose triage failed for another cause that
     # passes by itself (the login, a timeout, an overloaded API), after a backoff; triage_attempts counts the
@@ -1639,6 +1675,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(AUTH_SCHEMA)
     conn.executescript(SETUP_SCHEMA)
     conn.executescript(TYPED_SCHEMA)
+    conn.executescript(SPRINTS_SCHEMA)
     conn.executescript(ROLES_SCHEMA)
     with transaction(conn):    # BEGIN IMMEDIATE: concurrent connects add each column once
         _init_decisions_fts(conn)
@@ -2908,7 +2945,7 @@ def set_project_launch(conn: sqlite3.Connection, ref: object, **fields: str | No
 # Every table that points at projects(id) (a test checks the list against the schema's foreign keys): a
 # project that any of them still has a row for is not deleted (D-323), nothing is cascaded.
 PROJECT_REFERENCES = ("tasks", "driven_sessions", "handoffs", "project_pauses", "notices", "docs",
-                      "prompt_vars", "decisions", "grants", "agent_runs", "agent_proposals")
+                      "prompt_vars", "decisions", "grants", "agent_runs", "agent_proposals", "sprints")
 
 
 def project_blockers(conn: sqlite3.Connection, project_id: int) -> list[str]:
@@ -4292,10 +4329,12 @@ def open_request(conn: sqlite3.Connection, kind: str, target: str | None = None)
     return dict(r) if r else None
 
 
-def add_request(conn: sqlite3.Connection, actor: str, kind: str, target: str | None = None) -> Row:
+def add_request(conn: sqlite3.Connection, actor: str, kind: str, target: str | None = None,
+                params: Mapping[str, Any] | None = None) -> Row:
     ts = now_iso()
-    cur = conn.execute("INSERT INTO action_requests(ts, actor, kind, target, updated_at) VALUES (?, ?, ?, ?, ?)",
-                       (ts, actor, kind, target, ts))
+    cur = conn.execute("INSERT INTO action_requests(ts, actor, kind, target, updated_at, params) "
+                       "VALUES (?, ?, ?, ?, ?, ?)",
+                       (ts, actor, kind, target, ts, None if params is None else json.dumps(dict(params))))
     return dict(conn.execute("SELECT * FROM action_requests WHERE id=?", (cur.lastrowid,)).fetchone())
 
 
@@ -4332,6 +4371,45 @@ def list_requests(conn: sqlite3.Connection, status: str | None = None, limit: in
         rows = conn.execute(f"SELECT * FROM action_requests WHERE status=? ORDER BY id DESC LIMIT {int(limit)}",
                             (status,))
     return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------- sprints (sprint mode S1, SPRINTS_SCHEMA)
+
+def get_sprint(conn: sqlite3.Connection, sprint_id: int) -> Row | None:
+    r = conn.execute("SELECT * FROM sprints WHERE id=?", (sprint_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def open_sprint(conn: sqlite3.Connection) -> Row | None:
+    """The one open sprint (status open or waiting_extra_reset), or None."""
+    r = conn.execute("SELECT * FROM sprints WHERE status IN ('open', 'waiting_extra_reset')").fetchone()
+    return dict(r) if r else None
+
+
+def list_sprints(conn: sqlite3.Connection, limit: int = 20) -> list[Row]:
+    return [dict(r) for r in conn.execute("SELECT * FROM sprints ORDER BY id DESC LIMIT ?", (int(limit),))]
+
+
+def add_sprint(conn: sqlite3.Connection, project_id: int, mode: str, started_by: str, session_id: str | None = None,
+               stop_pct: float | None = None, weekly_reset_at: str | None = None) -> Row:
+    """A new open sprint (actions.sprint.start validates; the unique index keeps one open). -> the row."""
+    cur = conn.execute("INSERT INTO sprints(project_id, session_id, mode, status, started_at, started_by, stop_pct, "
+                       "weekly_reset_at) VALUES (?, ?, ?, 'open', ?, ?, ?, ?)",
+                       (project_id, session_id, mode, now_iso(), started_by, stop_pct, weekly_reset_at))
+    r = get_sprint(conn, _rowid(cur))
+    assert r is not None
+    return r
+
+
+def update_sprint(conn: sqlite3.Connection, sprint_id: int, **fields: object) -> Row:
+    """Set columns of a sprint row (the caller, actions.py, whitelists them). -> the row."""
+    if fields:
+        cols = ", ".join(f"{c}=?" for c in fields)
+        conn.execute(f"UPDATE sprints SET {cols} WHERE id=?", (*fields.values(), sprint_id))
+    r = get_sprint(conn, sprint_id)
+    if r is None:
+        raise NotFound(f"no sprint #{sprint_id}")
+    return r
 
 
 # ---------------------------------------------------------------- telemetry (phase 2c, D-161)

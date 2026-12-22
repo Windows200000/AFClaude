@@ -91,6 +91,12 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py run-now continue SESSION      continue one stalled session now (no decision needed)
     tasks.py run-now review                a one-off usage review now, without its quota wait
     tasks.py run-now list [--all]          the open requests (--all: the recent ones, with their outcome)
+    tasks.py sprint start [--project P] [--mode week-full|extra-reset] [--stop-pct N]
+                                           sprint mode (D-403/D-404; docs/sprint_plan.md): queue a sprint for the
+                                           project's task-manager (default: this directory's project); S1 only records
+                                           the row, the runner's keep-warm / resume job comes with S2
+    tasks.py sprint stop [--project P] [--reason TEXT]   queue the end of the project's open sprint
+    tasks.py sprint status                 the open sprint (and the recent ones), its stop and the usage now
     tasks.py doc list [--project P]        the project's docs in the DB (phase 2d, project_docs.py)
     tasks.py doc show NAME [--project P] [--entries N]   a doc's text (--entries: its newest entries)
     tasks.py doc append NAME TEXT|- [--project P]   add an entry to progress|exceptions|alerts
@@ -1238,6 +1244,8 @@ def run(conn, args):
         return run_driven(conn, args) or 0
     elif c == "run-now":
         return run_now(conn, args) or 0
+    elif c == "sprint":
+        return run_sprint(conn, args) or 0
     elif c == "notice":
         run_notice(conn, args)
     elif c == "machine":
@@ -1426,6 +1434,63 @@ def run_now(conn, args):
     if args.json:
         return dump(r)
     print(request_line(r) + ("  (queued; the runner starts it now)" if r["status"] == "open" else ""))
+    return 0
+
+
+def sprint_status_lines(conn):
+    """Sprint mode S1: the open sprint's row and its status line from the usage cache, then the recent rows. A usage
+    reading that fails is said so (the line then has no numbers). -> lines."""
+    import keepalive as ka
+    import sprint
+    from datetime import datetime, timezone
+    lines = []
+    cur = store.open_sprint(conn)
+    if cur is None:
+        lines.append("(no open sprint)")
+    else:
+        now = datetime.now(timezone.utc)
+        s_pct = w_pct = s_reset = None
+        try:
+            r = sprint.reading_from_usage(ka.usage_cache_checked() or {}, now)
+            s_pct, s_reset, w_pct = r.session_pct, r.session_reset, r.week_pct
+        except Exception as e:  # noqa: BLE001 - shown as what it is: a display, not a decision
+            lines.append(f"usage NOT READ ({type(e).__name__}: {str(e)[:200]})")
+        stop = cur["stop_pct"] if cur["stop_pct"] is not None else actions.get_setting(conn, "sprint_session_stop_pct")
+        lines.append(sprint.status_line(
+            now=now, session_pct=s_pct, session_reset=s_reset, week_pct=w_pct,
+            target_pct=actions.get_setting(conn, "last_stretch_target_pct"), stop_pct=stop,
+            final_pct=actions.get_setting(conn, "sprint_final_hour_pct"), mode=cur["mode"], sprint_id=cur["id"]))
+        lines.append(f"  {cur['status']}, since {berlin(cur['started_at'])} by {cur['started_by']}")
+    for r in store.list_sprints(conn, 5):
+        if cur is None or r["id"] != cur["id"]:
+            end = f"  ended {berlin(r['ended_at'])}: {r['end_reason']}" if r["ended_at"] else ""
+            lines.append(f"#{r['id']}  {r['status']}  {r['mode']}  project #{r['project_id']}  {berlin(r['started_at'])}{end}")
+    return lines
+
+
+def run_sprint(conn, args):
+    """Sprint mode S1 (docs/sprint_plan.md §3.1; D-403): queue a sprint start / stop (request.add as the owner; the
+    runner's request job writes the row, run_now.py), or show the sprint. A start prints the run-now usage warning:
+    a sprint spends budget outside the plan."""
+    if args.sprint_cmd == "status":
+        lines = sprint_status_lines(conn)
+        if args.json:
+            return dump({"open": store.open_sprint(conn), "recent": store.list_sprints(conn, 5)})
+        print("\n".join(lines))
+        return 0
+    target = project_ref(args.project or ".")
+    if args.sprint_cmd == "start":
+        mode = args.mode or actions.get_setting(conn, "sprint_end_mode")
+        print(run_now_usage() + f"; a sprint ({mode}) spends the account's week outside the plan (D-403)",
+              file=sys.stderr if args.json else sys.stdout)
+        r = act(conn, "request.add", kind="sprint_start", target=target, mode=args.mode, stop_pct=args.stop_pct)
+    else:
+        r = act(conn, "request.add", kind="sprint_stop", target=target, reason=args.reason)
+    import runner
+    runner.wake()
+    if args.json:
+        return dump(r)
+    print(request_line(r) + ("  (queued; the runner records it now)" if r["status"] == "open" else ""))
     return 0
 
 
@@ -1692,6 +1757,20 @@ def parser():
     rns.add_parser("review", parents=[js], help="a one-off usage review now, without its quota wait")
     q = rns.add_parser("list", parents=[js], help="the open requests")
     q.add_argument("--all", action="store_true", help="the recent ones too, with their outcome")
+    p = sub.add_parser("sprint", help="sprint mode (D-403/D-404, docs/sprint_plan.md): start | stop | status")
+    sps = p.add_subparsers(dest="sprint_cmd", required=True)
+    q = sps.add_parser("start", parents=[js], help="queue a sprint for the project's task-manager: it runs until "
+                                                   "the week is full (S1 records the row; S2 acts on it)")
+    q.add_argument("--project", help="name, directory or id (default: this directory's project)")
+    q.add_argument("--mode", choices=actions.SPRINT_END_MODES,
+                   help="week-full (until the week is full) | extra-reset (full, then an extra weekly reset used "
+                        "and filled again); default the setting sprint_end_mode")
+    q.add_argument("--stop-pct", type=float, metavar="N", help="this sprint's session stop % (setting "
+                                                               "sprint_session_stop_pct, 85-97)")
+    q = sps.add_parser("stop", parents=[js], help="queue the end of the project's open sprint")
+    q.add_argument("--project", help="name, directory or id (default: this directory's project)")
+    q.add_argument("--reason", help="why (kept with the sprint's end reason)")
+    sps.add_parser("status", parents=[js], help="the open sprint and the recent ones")
     p = sub.add_parser("writers", parents=[js], help="who may write the database (K5 part 2b, D-344): "
                                                      "`container` = only the container does, `host` = any process "
                                                      "(the rollback); no value = show")

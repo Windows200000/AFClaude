@@ -307,7 +307,7 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     # phase 3b S5: run-now (D-153). Runs while paused (D-282); it types into or starts a session, so a
     # drain holds it and a restart during one fails it (D-257); one run per open request, at once
     Job("request", 90, requests=True, on_interrupt="fail", session=True,
-        what="run-now requests (action_requests: work_on_now, continue_now, review_now; run_now.py)"),
+        what="run-now requests (action_requests: work_on_now, continue_now, review_now, sprint_start, sprint_stop; run_now.py)"),
 )}
 def _inbox_pending(conn: Any, now: datetime) -> bool:
     import inbox_worker

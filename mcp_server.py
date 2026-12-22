@@ -916,19 +916,21 @@ async def afclaude_review(id: int, decision: Literal["approve", "edit", "reject"
     return out(r)
 
 
-@tool("Run now, no window/budget gate: work (target: project), continue (target: stalled session) or review "
-      "(usage review).")
-async def afclaude_request(kind: Literal["work", "continue", "review"], target: Optional[str] = None,
+@tool("Run now, no window/budget gate: work (project), continue (stalled session), review, "
+      "sprint_start (project, mode week-full|extra-reset) / sprint_stop")
+async def afclaude_request(kind: Literal["work", "continue", "review", "sprint_start", "sprint_stop"],
+                           target: Optional[str] = None, mode: Optional[str] = None,
                            ctx: Optional[Context] = None) -> str:
     import runner
     conn = db()
     try:
         if kind == "continue":
             target = cli.resolve_session(conn, (target or "").strip())
-        elif kind == "work" and target is not None:
+        elif kind in ("work", "sprint_start", "sprint_stop") and target is not None:
             target = await resolve_dir_arg(ctx, target)
         usage = cli.run_now_usage()       # phase 3b S5 risk: it spends budget outside the plan
-        r = act(conn, "request.add", kind=cli.RUN_NOW_KINDS[kind], target=target)
+        extra = {} if mode is None else {"mode": mode}
+        r = act(conn, "request.add", kind=cli.RUN_NOW_KINDS.get(kind, kind), target=target, **extra)
     finally:
         conn.close()
     runner.wake()
