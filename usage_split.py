@@ -30,7 +30,8 @@ transcript entries, typed-message rows and cost-model records as plain data.
   - `category_of()`: session class x driver -> the §0 table's category. `other_devices` is the residual no
     local transcript explains; it never comes out of `category_of`.
 
-Real prompt = a non-sidechain, non-meta user entry with text that is not a tool result, an interrupt marker,
+Real prompt = a non-sidechain, non-meta user entry (or a message typed while a turn was running, which has no
+user entry: owner_words.queued_prompt) with text that is not a tool result, an interrupt marker,
 a compaction summary, a local command or a task notification, and whose origin kind is human or absent. A
 `peer` or `task-notification` origin, a compaction summary and a local command (`/compact`, `<command-...>`,
 `<local-command-...>`) never change the driver. An origin kind this module doesn't know raises
@@ -143,6 +144,7 @@ def _when(e: Mapping[str, Any]) -> datetime:
 
 def real_prompt(e: Mapping[str, Any]) -> Optional[str]:
     """The text of a transcript entry that is a real prompt (see the module doc), else None."""
+    e = owner_words.queued_prompt(e) or e       # typed while a turn was running
     if e.get("type") != "user" or e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
         return None
     text = owner_words.prompt_text(e)
@@ -159,9 +161,9 @@ def real_prompt(e: Mapping[str, Any]) -> Optional[str]:
 
 def prefix_driver(text: str) -> Driver:
     """The history matcher (§3.1): AFClaude's texts start with a keep-alive prefix, except the owner's inbox
-    message it delivers; everything else is the owner's."""
+    message it delivers (a notice of an agent's proposal is AFClaude's); everything else is the owner's."""
     t = owner_words.unwrap_paste(text).lstrip()
-    if t.startswith(owner_words.INBOX_PREFIX):
+    if t.startswith(owner_words.INBOX_PREFIX) and not owner_words.is_proposal_notice(t):
         return "owner"
     return "auto" if t.startswith(owner_words.KEEPALIVE_PREFIXES) else "owner"
 

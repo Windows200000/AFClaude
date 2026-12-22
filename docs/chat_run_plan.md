@@ -2,7 +2,7 @@
 
 Plan for D-417: a run the owner starts in chat behaves exactly like one AFClaude fired. Steps 1 and 2 (§5) are built; the rest is design. It replaces the narrower idea of an extra /clear trigger for "no run, but workers".
 
-**Status.** Step 1 merged into batch5. Step 2 on branch `chat-booking`: a fired run that waits on its own timer gets the mid-run clear (done); booking (done); prompts typed during a turn in the split and the sampler, the driver of a proposal notice (open).
+**Status.** Step 1 merged into batch5. Step 2 on branch `chat-booking`: a fired run that waits on its own timer gets the mid-run clear (done); booking (done); prompts typed during a turn count in the split and the sampler, and a proposal notice is AFClaude's message there, whatever its prompt's wording (done). Waits for its review. Next: step 3.
 
 ## 0. The cause
 
@@ -74,7 +74,7 @@ A dashboard message AFClaude types into the session (`[AFClaude inbox #N]`) is t
 
 **Not touched:** an owner-driven chat without workers still waits for the idle trigger; sessions that are not a project's task-manager are never looked at.
 
-**Sprints.** An open sprint does not count as `run_active`: its start and resume write a record, keep-warm pings don't, and the record ends after 5 h or 15 min of quiet. The sprint's messages are AFClaude's own, never the owner's chat. From the sprint's answered start message on its work is the sprint's and the detector writes nothing; before that a chat run goes on as one. Two gaps stay for step 4, both before a sprint can be started (`actions.SPRINT_READY`): a sprint that works on past 5 h without a resume has no open record, so its clear at 150k is held while workers run; and a sprint waiting at its stop gets the run-end clear with "no run is going on".
+**Sprints.** An open sprint does not count as `run_active`: its start and resume write a record, keep-warm pings don't, and the record ends after 5 h or 15 min of quiet. The sprint's messages are AFClaude's own, never the owner's chat. From the sprint's answered start message on its work is the sprint's and the detector writes nothing; before that a chat run goes on as one. Two gaps stay for step 4, both before a sprint can be started (`actions.SPRINT_READY`): a sprint that works on past 5 h without a resume has no open record, so its clear at 150k is held while workers run; and a sprint waiting at its stop with nothing of its own open gets the run-end clear with "no run is going on" (with a timer of its own open: the mid-run one, since step 2).
 
 ## 3. Hand-off + /clear at 150k
 

@@ -62,6 +62,13 @@ class PrefixMatcher(unittest.TestCase):
                                      prompt(2, "10:10:00", "[AFClaude inbox #3] hello")])
         self.assertEqual(seq(track), [("10:00:00", "auto"), ("10:10:00", "owner")])
 
+    def test_a_proposal_notice_is_afclaudes(self):
+        import inbox
+        import store
+        notice = inbox.now_message({"id": 8, "created_at": "2026-10-21T08:00:00Z", "text": "P-1 by agent:x (task.edit): t",
+                                    "origin": store.PROPOSAL_ORIGIN}, None)
+        self.assertEqual((us.prefix_driver(notice), us.prefix_driver("[AFClaude inbox #8] hello")), ("auto", "owner"))
+
     def test_initial_driver_kept(self):
         track = us.driver_of_prefix([prompt(1, "10:00:00", "[keep-alive] go")], initial="auto")
         self.assertEqual(track.changes, ())
@@ -133,6 +140,26 @@ class TypedMatcher(unittest.TestCase):
             us.driver_of(SID, [prompt(1, "10:00:00", "hi", timestamp="soon")], [])
         with self.assertRaises(us.SplitError):
             us.driver_of(SID, [prompt(1, "10:10:00", "hi"), prompt(2, "10:00:00", "[keep-alive] x")], [])
+
+
+def queued(n: int, hms: str, text: str, kind: str = "human") -> dict:
+    """What Claude Code writes for a message typed while a turn was running (owner_words.queued_prompt)."""
+    return {"type": "attachment", "uuid": f"q{n}", "timestamp": t(hms).isoformat(),
+            "attachment": {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": kind}, "prompt": text}}
+
+
+class TypedDuringATurn(unittest.TestCase):
+    def test_it_is_a_real_prompt(self):
+        es = [prompt(1, "10:00:00", "[keep-alive] go"), queued(2, "10:10:00", "how is it going"),
+              queued(3, "10:20:00", "[AFClaude usage review] Go ahead."), queued(4, "10:30:00", "done", kind="task-notification")]
+        rows = [row("[keep-alive] go", "09:59:58"), row("[AFClaude usage review] Go ahead.", "10:19:58")]
+        track, prompts = us.classify(SID, es, rows)
+        self.assertEqual(seq(track), [("10:00:00", "auto"), ("10:10:00", "owner"), ("10:20:00", "auto")])
+        self.assertEqual([(p.uuid, p.missed) for p in prompts][1:], [("q2", False), ("q3", False)])
+
+    def test_it_can_start_a_run_in_chat(self):
+        track, _ = us.classify(SID, [queued(1, "10:00:00", "build it")], [], "owner", us.SOURCE_TYPED, [t("10:00:00")])
+        self.assertEqual(seq(track), [("10:00:00", "auto")])
 
 
 class ChatStarts(unittest.TestCase):

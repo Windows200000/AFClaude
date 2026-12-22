@@ -459,6 +459,21 @@ class Main(unittest.TestCase):
         self.assertEqual((auto, problems, meta["driver"]), (set(), [], "auto"))
         self.assertEqual(meta["drivers"][0]["via"], usage_split.VIA_CHAT_RUN)
 
+    def queued_at(self, sec, text):
+        """A message typed while a turn was running: Claude Code writes no user entry for it."""
+        return self.entry_at(sec, "attachment", attachment={"type": "queued_command", "commandMode": "prompt",
+                                                            "origin": {"kind": "human"}, "prompt": text})
+
+    def test_a_message_typed_while_a_turn_is_running_counts(self):
+        import json
+        import runner_state
+        self.chat_setup()
+        self.add(self.prompt_at(1, "start the run"), self.reply_at(2, 100), self.queued_at(5, "one question"), self.reply_at(6, 200))
+        self.assertEqual(self.pcts(), (round(self.pct(100), 4), round(self.pct(200), 4)))
+        meta = runner_state.load("sampler", us.STATE)["sessions"][self.SA]
+        self.assertEqual([p["text"] for p in meta["prompts"]], ["one question"])     # Haiku's; AFClaude's typed one isn't
+        self.assertEqual(json.loads(self.rows()[-1])["activity"]["own"]["human_prompts"], 2)
+
     def at_(self, sec):
         from datetime import timedelta
         if not hasattr(self, "_t0"):

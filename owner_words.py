@@ -41,7 +41,8 @@ import store  # noqa: E402
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
 INBOX_PREFIX = "[AFClaude inbox #"           # the owner's dashboard message delivered into the session
-PROPOSAL_NOTICE = re.compile(r"\[AFClaude inbox #\d+\] An agent's proposal ")   # prompts/proposal_notice.md: no owner text
+# prompts/proposal_notice.md: no owner text. inbox.now_message puts proposal_opening() in front when an edited prompt lacks it
+PROPOSAL_NOTICE = re.compile(r"\[AFClaude inbox #\d+\] An agent's proposal ")
 KEEPALIVE_PREFIXES = ("[keep-alive]", "This session was compacted", "You are the long-running", "[AFClaude",
                       "/compact", "<command-name>/compact", "/clear", "<command-name>/clear")   # D-328: the /clear it types
 INTERRUPT_PREFIX = "[Request interrupted"
@@ -124,13 +125,23 @@ def queued_prompt(e: Mapping[str, Any]) -> Optional[dict[str, Any]]:
             "isMeta": bool(a.get("isMeta")), "message": {"role": "user", "content": a.get("prompt")}}
 
 
+def proposal_opening(msg_id: int) -> str:
+    """How every delivered proposal notice starts, whatever the prompt's wording (PROPOSAL_NOTICE)."""
+    return f"{INBOX_PREFIX}{msg_id}] An agent's proposal "
+
+
+def is_proposal_notice(text: str) -> bool:
+    """A prompt's text (unwrapped) is AFClaude's notice of an agent's proposal, not an owner's message."""
+    return PROPOSAL_NOTICE.match(text.lstrip()) is not None
+
+
 def prompt_kind(e: Mapping[str, Any], text: str) -> str:
     """owner | inbox (the owner's dashboard message, delivered) | keepalive | summary | other."""
     if e.get("isCompactSummary"):
         return "summary"
     text = unwrap_paste(text)
     if text.lstrip().startswith(INBOX_PREFIX):
-        return "keepalive" if PROPOSAL_NOTICE.match(text.lstrip()) else "inbox"
+        return "keepalive" if is_proposal_notice(text) else "inbox"
     if text.lstrip().startswith(KEEPALIVE_PREFIXES):
         return "keepalive"
     origin = e.get("origin")

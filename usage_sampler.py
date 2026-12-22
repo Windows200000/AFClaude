@@ -70,6 +70,7 @@ import failstop  # noqa: E402  (D-234/D-235: every failure is an error the owner
 import claude_auth  # noqa: E402  (D-320: an expired Claude login is told apart)
 import prompts as prompt_registry  # noqa: E402  (phase 4a; "prompts" is a local name here)
 import chat_run  # noqa: E402  (D-417: the runs started in chat)
+import owner_words  # noqa: E402  (a message typed while a turn was running)
 import usage_split  # noqa: E402  (goal 12: who drove a turn, the typed-message matcher, the per-request costs)
 import compact_timing  # noqa: E402  (the stored cost model: usage split S3)
 
@@ -424,6 +425,7 @@ def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally
                 entries.append(e)
         typed_auto = set() if is_sub else track_driver(sid, meta, entries, typed, now, problems)
         for e in entries:
+            e = owner_words.queued_prompt(e) or e       # typed while a turn was running
             t = e.get("type")
             if t == "custom-title":
                 meta["title"] = e.get("customTitle")

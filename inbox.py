@@ -69,6 +69,7 @@ sys.path.insert(0, HERE)
 import actions  # noqa: E402
 import claude_auth  # noqa: E402
 import decisions  # noqa: E402
+import owner_words  # noqa: E402
 import prompts  # noqa: E402
 import proposals  # noqa: E402
 import runner_state  # noqa: E402
@@ -435,9 +436,14 @@ def now_fields(m: dict[str, Any], notes: str | None, about: str | None = None) -
 
 def now_message(m: dict[str, Any], notes: str | None, about: str | None = None) -> str:
     """The "now" message as typed into a live session: inbox_now.md on one line (a proposal notice:
-    proposal_notice.md, phase 5a A5)."""
-    name = "proposal_notice" if m.get("origin") == store.PROPOSAL_ORIGIN else "inbox_now"
-    return " ".join(prompt(name).format(**now_fields(m, notes, about)).split())
+    proposal_notice.md, phase 5a A5; its opening tells the readers of the transcript that it is no owner's
+    message, so a prompt edited without it gets it in front)."""
+    notice = m.get("origin") == store.PROPOSAL_ORIGIN
+    name = "proposal_notice" if notice else "inbox_now"
+    msg = " ".join(prompt(name).format(**now_fields(m, notes, about)).split())
+    if notice and not msg.startswith(owner_words.proposal_opening(m["id"])):
+        msg = owner_words.proposal_opening(m["id"]) + "notice: " + msg
+    return msg
 
 
 def owner_facing(m: dict[str, Any]) -> bool:
