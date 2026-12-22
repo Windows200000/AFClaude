@@ -106,7 +106,7 @@ class List(Export):
                                      "work/proj/backlog/deep", "work/proj/backlog/deep/more.md"})
         self.assertEqual(set(self.listing("claude-export list root 0 proj2/BACKLOG.md")[1]), {"proj2/BACKLOG.md"})
         # D-401: only *.md of a project's backlog/ is listed and carried: pytest imports a conftest.py it finds in the clone
-        for bad in ("conftest.py", "__init__.py", "x.py", "n/run.sh", "x.txt"):
+        for bad in ("conftest.py", "__init__.py", "x.py", "n/run.sh", "x.txt", "CLAUDE.md", "n/agents.md"):
             put(f"{self.root}/work/proj/backlog/{bad}", "import os")
         _b, ents = self.listing("claude-export list root 0 work/proj/backlog")
         self.assertEqual(set(ents), {"work/proj/backlog", "work/proj/backlog/note.md", "work/proj/backlog/deep",

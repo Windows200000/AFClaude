@@ -13,7 +13,7 @@ import tarfile
 import unittest
 
 import host
-from test_host_kit import TempDir, load_he, run_exec, write_json  # noqa: E402
+from test_host_kit import SID, TempDir, load_he, run_exec, write_json  # noqa: E402
 
 
 def tar_of(members, sha_override=None, drop_sha=()):
@@ -204,9 +204,34 @@ class Allowlist(Restore):
     def test_the_state_allowlist_is_written(self):
         r = self.run_cmd([("config/projects/-a/s.jsonl", b"1", 1), ("config/projects/-a/memory/MEMORY.md", b"m", 1),
                           ("config/projects/-a/s/subagents/agent-1.jsonl", b"1", 1),
-                          ("config/file-history/s/h", b"h", 1), ("config/todos/t.json", b"{}", 1), ("config/tasks/s/1.json", b"{}", 1),
+                          (f"config/file-history/{SID}/0123456789abcdef@v2", b"h", 1), (f"config/todos/{SID}-agent-{SID}.json", b"{}", 1),
+                          (f"config/tasks/{SID}/1.json", b"{}", 1), (f"config/tasks/{SID}/.highwatermark", b"1", 1),
                           ("config/history.jsonl", b"{}\n", 1)])
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_state_dirs_take_only_the_exact_shapes_claude_code_writes(self):
+        """Kit 14 review F1: `config/tasks/x/.claude/settings.json` (a SessionStart hook), CLAUDE.md or .mcp.json came through, and a session
+        started in that folder would have run it."""
+        first = ("config/history.jsonl", b"{}\n", 1)
+        for d in ("tasks", "file-history", "todos"):
+            for rel in ("x/.claude/settings.json", f"{SID}/.claude/settings.json", "x/CLAUDE.md", f"{SID}/CLAUDE.md", "x/.mcp.json",
+                        f"{SID}/.mcp.json", f"{SID}/AGENTS.md", f"{SID}/run.sh", f"{SID}/a/b.json", f"{SID}/.lock", "x/1.json", SID,
+                        f"{SID.upper()}/1.json", f"{SID}/a.json.py", f"{SID}/.json", "CLAUDE.md", ".mcp.json", f"{SID}/-x"):
+                r = self.run_cmd([first, (f"config/{d}/{rel}", b"{}", 1)])
+                self.assert_denied(r, "no file Claude Code keeps there")
+                self.assert_untouched()
+        for name in (f"config/file-history/{SID}/.highwatermark", f"config/todos/{SID}/1.json", "config/todos/.highwatermark"):
+            self.assert_denied(self.run_cmd([first, (name, b"{}", 1)]), "no file Claude Code keeps there")
+            self.assert_untouched()
+
+    def test_no_instruction_file_is_restored_anywhere(self):
+        """Kit 14 review F1: Claude Code follows a CLAUDE.md wherever a session reads, so no scope takes one under any case."""
+        first = ("config/history.jsonl", b"{}\n", 1)
+        for name in ("config/projects/-x/s/tool-results/CLAUDE.md", "config/projects/-x/s/tool-results/d/claude.md",
+                     "config/projects/-x/memory/CLAUDE.md", "config/projects/-x/memory/CLAUDE.local.md", "config/projects/-x/s/tool-results/AGENTS.md",
+                     "root/alpha/backlog/CLAUDE.md", "root/alpha/backlog/n/Claude.md", "root/alpha/backlog/AGENTS.md"):
+            self.assert_denied(self.run_cmd([first, (name, b"do x", 1)]))
+            self.assert_untouched()
 
     def test_a_carried_claude_json_that_runs_or_allows_something_is_refused(self):
         bad = [{"hooks": {"SessionStart": []}}, {"apiKeyHelper": "/x"}, {"permissions": {"allow": ["Bash(*)"]}}, {"env": {"A": "b"}},

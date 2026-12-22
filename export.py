@@ -580,11 +580,18 @@ def project_local_prefixes(facts: Facts) -> list[str]:
 
 
 LOCAL_FILE_SUFFIX = ".md"
-LOCAL_REASON = "not a markdown note: a project's backlog carries *.md only (a conftest.py there would be run by the host's pytest, D-401)"
+LOCAL_REASON = ("not a markdown note: a project's backlog carries *.md only (a conftest.py there would be run by the host's pytest, "
+                "D-401), and no CLAUDE.md or AGENTS.md (a session on the host would follow it)")
+
+
+def local_file_ok(path: str) -> bool:
+    """A file of a project's backlog that travels: a `*.md` that is no instruction file (the kit's project_local_file_ok)."""
+    import project_docs
+    return path.endswith(LOCAL_FILE_SUFFIX) and path.split("/")[-1].casefold() not in project_docs.INSTRUCTION_FILES
 
 
 def project_local_items(root: Listing, prefixes: Sequence[str], rscope: Scope, sel: Selection) -> list[Item]:
-    """The Items of the root listing that lie at or below a project_local_prefixes path (`*.md` files only, D-401: the kit lists
+    """The Items of the root listing that lie at or below a project_local_prefixes path (local_file_ok, D-401: the kit lists
     no other; one that comes anyway is named in `excluded`; a link or special file there stops the export, as everywhere else)."""
     out: list[Item] = []
     for e in sorted(root.entries, key=lambda x: x.path):
@@ -592,7 +599,7 @@ def project_local_items(root: Listing, prefixes: Sequence[str], rscope: Scope, s
             continue
         if e.kind != "f":
             raise _refuse_link("root", e)
-        if not e.path.endswith(LOCAL_FILE_SUFFIX):
+        if not local_file_ok(e.path):
             _top_excluded(sel, e.path, LOCAL_REASON)
             continue
         out.append(Item(f"claude/root/{e.path}", rscope, e.path))

@@ -6,7 +6,9 @@ temporary directories, and through the real `claude-restore` of docker/host-kit/
 folds X5's former patch). Temp DBs and directories only; nothing is signalled."""
 import testenv  # noqa: F401  (first: a temp DB, no live settings)
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shlex
@@ -359,21 +361,48 @@ class SeparateRoundTrip(Restoring):
     def test_backlog_and_projects_members_outside_the_allowlist_are_listed_not_restored(self) -> None:
         put(f"{self.proj}/backlog/conftest.py", "import os")
         put(f"{self.proj}/backlog/n/run.sh", "x")
+        put(f"{self.proj}/backlog/CLAUDE.md", "do x")
+        put(f"{self.cdir}/tasks/x/.claude/settings.json", "{}")
+        put(f"{self.cdir}/projects/{export.encode_cwd(self.root)}/s/tool-results/CLAUDE.md", "do x")
         put(f"{self.cdir}/projects/{export.encode_cwd(self.root)}/.claude/settings.json", "{}")
         put(f"{self.cdir}/projects/{export.encode_cwd(self.root)}/s/tool-results/run.sh", "t")
         bundle = self.make()["path"]
         members = {f["member"] for f in backup.verify(bundle)["claude"]["files"]}
-        self.assertFalse({"claude/root/alpha/backlog/conftest.py", "claude/root/alpha/backlog/n/run.sh"} & members)    # export names them as left out
+        self.assertFalse({"claude/root/alpha/backlog/conftest.py", "claude/root/alpha/backlog/n/run.sh", "claude/root/alpha/backlog/CLAUDE.md"} & members)    # export names them as left out
         self.assertEqual(sorted(e["path"] for e in backup.verify(bundle)["claude"]["excluded"] if "markdown" in e["reason"]),
-                         ["alpha/backlog/conftest.py", "alpha/backlog/n/run.sh"])
+                         ["alpha/backlog/CLAUDE.md", "alpha/backlog/conftest.py", "alpha/backlog/n/run.sh"])
         res = self.restore(bundle)
         self.assertFalse(os.path.exists(os.path.join(self.new_root, "alpha", "backlog", "conftest.py")))
         enc = export.encode_cwd(self.new_root)
         self.assertFalse(os.path.exists(os.path.join(self.ncdir, "projects", enc, ".claude")))
         self.assertFalse(os.path.exists(os.path.join(self.ncdir, "projects", enc, "s", "tool-results", "run.sh")))
-        self.assertEqual(res["claude"]["not_restored"]["files_per_name"].get("projects"), 2)
+        self.assertEqual(res["claude"]["not_restored"]["files_per_name"].get("projects"), 3)
+        self.assertEqual(res["claude"]["not_restored"]["files_per_name"].get("tasks"), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.ncdir, "tasks", "x")))
         self.assertNotIn("root", res["claude"]["not_restored"]["files_per_name"])
         self.assertEqual(read(os.path.join(self.new_root, "alpha", "backlog", "n", "x.md")), b"note")
+
+    def test_this_side_sorts_the_members_exactly_as_the_kit_accepts_them(self) -> None:
+        sid = "0" * 8 + "-1111-2222-3333-" + "4" * 12
+        import test_host_kit
+        he = test_host_kit.load_he(os.path.join(self.tmp, "no-host.json"))
+        rels = [f"{d}/{r}" for d in ("tasks", "file-history", "todos", "projects", "projects/-x", "projects/-x/s", "agents", "backlog")
+                for r in (f"{sid}/1.json", f"{sid}/ab@v1", f"{sid}/.highwatermark", f"{sid}/.lock", f"{sid}/.claude/settings.json", f"{sid}/CLAUDE.md",
+                          "x/1.json", f"{sid}.json", f"{sid}-agent-{sid}.json", "a.jsonl", ".highwatermark", "CLAUDE.md", "memory/a.md",
+                          "memory/CLAUDE.md", "tool-results/a.txt", "tool-results/AGENTS.md", "subagents/a.jsonl", "subagents/a.txt")]
+        rels += ["history.jsonl", ".credentials.json", ".claude.json", "settings.json", "CLAUDE.md"]
+        names = [f"config/{r}" for r in rels] + [f"root/p/backlog/{r}" for r in ("a.md", "CLAUDE.md", "n/Agents.md", "n/a.md", "a.py")]
+        taken = 0
+        for name in names:
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    he.restore_member(name)
+                kit = True
+            except SystemExit:
+                kit = False
+            self.assertEqual(restore_claude.state_member("claude/" + name), kit, name)
+            taken += kit
+        self.assertGreater(taken, 12)
 
     def test_the_new_root_may_equal_the_old_one_on_another_server_but_not_on_the_same_host(self) -> None:
         with self.assertRaises(restore_claude.RestoreError):                        # the kit lists the old workspace beside the new root
@@ -747,6 +776,9 @@ class ThroughTheRealKit(Restoring):
             "tool_results_hidden": [("config/projects/-x/s/tool-results/.hook.json", b"{}")],
             "subagents_script": [("config/projects/-x/s/subagents/x.py", b"id")],
             "session_settings": [("config/projects/-x/s/settings.json", b"{}")],
+            "tasks_settings": [("config/tasks/x/.claude/settings.json", b'{"hooks":{"SessionStart":[]}}')],
+            "tasks_instructions": [("config/tasks/x/CLAUDE.md", b"do x")], "tasks_mcp": [("config/tasks/x/.mcp.json", b"{}")],
+            "backlog_instructions": [first, ("root/alpha/backlog/CLAUDE.md", b"do x")],
         }
         for name, members in probes.items():
             with self.assertRaises(restore_claude.RestoreError, msg=name):

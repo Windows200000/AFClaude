@@ -112,14 +112,16 @@ KA_REPO use it, none given = `repo`; D-406):
                            file with its sha256 in the header AFCLAUDE.sha256, already mapped to the new places. `config/`
                            is written under the new config dir (a host.json config_dirs id, never `default`, directly in the
                            root of that index; the dir must be missing or empty) and takes STATE only: projects/<encoded dir>/ with
-                           *.jsonl transcripts, memory/*.md and <session>/subagents|tool-results/** data files (.jsonl .json .txt .md .log .csv), file-history/**, todos/**, tasks/**,
-                           history.jsonl and a .claude.json of known state keys (an allowlist; per-project only the trust and
+                           *.jsonl transcripts, memory/*.md and <session>/subagents|tool-results/** data files (.jsonl .json .txt .md .log .csv; no CLAUDE.md or AGENTS.md anywhere),
+                           file-history/<session id>/<name>, tasks/<session id>/<name or .highwatermark>, todos/<name>.json (exactly
+                           that deep, plain names, nothing hidden), history.jsonl and a .claude.json of known state keys (an allowlist; per-project only the trust and
                            last-session keys; mcpServers absent or exactly the afclaude stdio entry). The login (.credentials.json and
                            the .claude.json keys oauthAccount, userID, managedSettingsNoticeSeenOrg) only when the third argument
                            `credentials` is given (the bundle's manifest says they were included, D-174/D-401); primaryApiKey and
                            customApiKeyResponses never. settings*.json, CLAUDE.md, hooks/, agents/, skills/, plugins/, commands/ and
                            every other name are refused (what runs is written by `claude-config apply` from the spec, D-338). `root/`
-                           takes only a project's BACKLOG.md and backlog/**/*.md (nothing else: pytest imports a conftest.py) into
+                           takes only a project's BACKLOG.md and backlog/**/*.md (nothing else: pytest imports a conftest.py, a session
+                           follows a CLAUDE.md) into
                            the top level of an existing git clone (a `.git` in it, none above it) below that root. At least one
                            config/ member is required. Files are made with
                            O_EXCL and O_NOFOLLOW from the resolved base (an existing file is a denial; nothing is
@@ -320,10 +322,14 @@ def project_local_ok(rel: str) -> bool:
     return project_local_depth(rel.split("/")) is not None
 
 
+INSTRUCTION_FILES = ("claude.md", "claude.local.md", "agents.md")      # casefolded: Claude Code reads one as instructions wherever it lies
+
+
 def project_local_file_ok(rel: str) -> bool:
     """A project's local FILE the export lists and the restore writes: `BACKLOG.md` or a `*.md` below `backlog/` and nothing else
-    (a conftest.py or __init__.py there would be run by the host's pytest, D-401)."""
-    return project_local_ok(rel) and rel.endswith(".md")
+    (a conftest.py or __init__.py there would be run by the host's pytest, D-401), and no instruction file: a CLAUDE.md in
+    `backlog/` would instruct every session that reads there."""
+    return project_local_ok(rel) and rel.endswith(".md") and rel.split("/")[-1].casefold() not in INSTRUCTION_FILES
 
 
 def root_file_ok(rel: str) -> bool:
@@ -760,6 +766,13 @@ def under_roots(path: str) -> Optional[str]:
     return real if root_of(real) is not None else None
 
 
+def in_config_dir(real: str) -> bool:
+    """The resolved path `real` is at or below a Claude config dir: ~/.claude or one host.json lists. No session starts there: the
+    container writes files into them (claude-restore), and ka_resume.sh trusts the folder it starts in, so a `.claude/settings.json`
+    or CLAUDE.md in one would be loaded."""
+    return any(inside(real, os.path.realpath(d)) for d in [os.path.join(HOME, ".claude"), *(d for _, d in cfg().config_dirs)])
+
+
 def root_of(real: str) -> Optional[str]:
     """The (resolved) allowed root that the resolved path `real` is at or below, else None."""
     for root in cfg().roots:
@@ -938,6 +951,8 @@ def check_ka_resume(args: List[str]) -> List[str]:
     cwd = under_roots(seen["--cwd"]) if "--cwd" in seen else cfg().roots[0]
     if cwd is None:
         deny("ka_resume cwd outside the allowed roots")
+    if in_config_dir(os.path.realpath(cwd)):
+        deny("ka_resume cwd is in a Claude config dir")
     if seen.get("--effort", "high") not in ("low", "medium", "high", "xhigh", "max"):
         deny("effort")
     if not MODEL.match(seen.get("--model", "")):      # required: a default here would name an old version one day (D-408)
@@ -1748,7 +1763,7 @@ ROOT_DIR_MODE, ROOT_FILE_MODE = 0o755, 0o644                # a project's local 
 # What a restore may put under the new config dir: state and data, never anything Claude Code or its tools RUN (a compromised container
 # must not plant code the host executes, D-338, D-400). settings*.json, CLAUDE.md, hooks/, agents/, skills/, plugins/, commands/ and
 # every other name are refused here; `claude-config apply` writes the AFClaude settings, hooks and CLAUDE.md from the spec.
-RESTORE_CONFIG_DIRS = ("projects", "file-history", "todos", "tasks")      # transcripts, subagents, tool-results, memory, file history
+RESTORE_CONFIG_DIRS = ("projects", "file-history", "todos", "tasks")      # each with its own exact shapes: restore_state_ok
 RESTORE_CONFIG_FILES = ("history.jsonl", ".credentials.json", CLAUDE_JSON)      # .credentials.json: only with `credentials`
 RESTORE_JSON_MAX = 16 * 1024 * 1024                          # bytes of the carried .claude.json
 # The carried .claude.json is an ALLOWLIST of known state keys (D-401): everything else, notably every key that makes Claude Code run
@@ -1765,6 +1780,8 @@ CRED_FLAG = "credentials"           # the optional third argument of claude-rest
 CRED_FILE = ".credentials.json"
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")           # a file or session directory name below projects/<dir>/
 PROJECT_DIR = re.compile(r"^-[A-Za-z0-9-]+\Z")                     # an encoded project dir (every character but letters and digits is `-`)
+STATE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_@-]*(\.json)?\Z")   # a file in file-history/<session>/ (`<hash>@v<n>`) or tasks/<session>/ (`<n>.json`)
+TASKS_MARK = ".highwatermark"                                       # the one hidden name: tasks/<session>/.highwatermark
 
 
 def restore_json_check(data: bytes, credentials: bool) -> None:
@@ -1810,10 +1827,22 @@ def restore_projects_ok(parts: List[str]) -> bool:
     rest = parts[1:]
     if len(rest) == 1:
         return rest[0].endswith(".jsonl")
+    if rest[-1].casefold() in INSTRUCTION_FILES:
+        return False
     if rest[0] == "memory":
         return len(rest) == 2 and rest[1].endswith(".md")
     return len(rest) >= 3 and rest[1] in ("subagents", "tool-results") and rest[-1].endswith(DATA_SUFFIXES) \
         and (rest[1] == "tool-results" or rest[-1].endswith((".jsonl", ".json")))
+
+
+def restore_state_ok(parts: List[str]) -> bool:
+    """`parts` below the config dir, for the state dirs beside `projects/`, in exactly the shape and depth Claude Code writes them:
+    `file-history/<session id>/<name>`, `tasks/<session id>/<name or .highwatermark>`, `todos/<name>.json`. A session starts
+    in no such folder (in_config_dir); no `.claude/`, .mcp.json, CLAUDE.md or script gets there in the first place."""
+    if parts[0] == "todos":
+        return len(parts) == 2 and bool(STATE_NAME.match(parts[1])) and parts[1].endswith(".json")
+    return len(parts) == 3 and parts[0] in ("file-history", "tasks") and bool(UUID.match(parts[1])) \
+        and (bool(STATE_NAME.match(parts[2])) or parts[0] == "tasks" and parts[2] == TASKS_MARK)
 
 
 class _Made:
@@ -1864,14 +1893,18 @@ def restore_member(name: str, who: str = "claude-restore") -> Tuple[str, List[st
         deny(f"{who}: member name is not UTF-8")
     rel = "/".join(parts[1:])
     if parts[0] == "root" and not project_local_file_ok(rel):
-        deny(f"{who}: the root scope takes a project's BACKLOG.md and backlog/**/*.md only")
+        deny(f"{who}: the root scope takes a project's BACKLOG.md and backlog/**/*.md only (no CLAUDE.md)")
     if parts[0] == "config":
         if parts[1] == "projects":
             if not restore_projects_ok(parts[2:]):
                 deny(f"{who}: config/{'/'.join(parts[1:])[:80]} is not a transcript, memory or session data file of an encoded "
                      "project dir")
-        elif not ((len(parts) == 2 and parts[1] in RESTORE_CONFIG_FILES) or (len(parts) >= 3 and parts[1] in RESTORE_CONFIG_DIRS)):
-            deny(f"{who}: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}/**, "
+        elif parts[1] in RESTORE_CONFIG_DIRS:
+            if not restore_state_ok(parts[1:]):
+                deny(f"{who}: config/{'/'.join(parts[1:])[:80]} is no file Claude Code keeps there (file-history/<session id>/<name>, "
+                     "tasks/<session id>/<name>, todos/<name>.json)")
+        elif len(parts) != 2 or parts[1] not in RESTORE_CONFIG_FILES:
+            deny(f"{who}: config/{parts[1][:40]} is not state a restore writes (only {', '.join(RESTORE_CONFIG_DIRS)}, "
                  f"{', '.join(RESTORE_CONFIG_FILES)})")
     return parts[0], parts[1:]
 

@@ -90,6 +90,26 @@ class SecondDataFolder(TempDir):
         r = run_exec(f"doc-files read {self.root} PROGRESS.md", self.hj)          # outside both: not refused
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_no_session_starts_in_or_below_a_config_dir(self):
+        """Kit 14 review F1: the container fills a config dir (claude-restore), and ka_resume.sh trusts the folder it starts in."""
+        cdir = os.path.join(self.root, ".claude-afclaude")
+        other = os.path.join(self.root, "other-config")
+        home = os.path.join(self.tmp, "home")
+        below = [os.path.join(cdir, "tasks", SID), os.path.join(cdir, "projects", "-x", "s", "tool-results"), os.path.join(other, "tasks")]
+        for d in below:
+            os.makedirs(d)
+        os.symlink(cdir, os.path.join(self.root, "link"))
+        self.write(config_dirs={"afc": cdir, "b": other}, roots=[self.root, home])
+        default = os.path.join(home, ".claude")
+        os.makedirs(os.path.join(default, "tasks"), exist_ok=True)
+        for cwd in (cdir, other, *below, os.path.join(self.root, "link", "tasks"), default, os.path.join(default, "tasks")):
+            r = run_exec(f"ka_resume.sh --session {SID} --tmux afc-abc --message hi --model haiku --cwd {cwd}", self.hj, home=home)
+            self.assertEqual(r.returncode, 126, (cwd, r.stderr))
+            self.assertIn(b"in a Claude config dir", r.stderr, cwd)
+        he = load_he(self.hj)
+        self.assertFalse(he.in_config_dir(cdir + "-not"))
+        self.assertFalse(he.in_config_dir(self.root))
+
     def test_in_data_covers_every_folder_and_nothing_else(self):
         he = load_he(self.hj)
         self.assertTrue(he.in_data(os.path.realpath(self.data2)))

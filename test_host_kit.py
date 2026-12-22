@@ -55,7 +55,7 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "ka_resume.sh": "0dac95895ffdc8890911a2d9219fdbcf59282b24d1ddba5ca4eac22b34d219ea",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
                 # 14 = 13 + claude-verify and --no-tools (X6), the model settings, the model probe, autoContinueAtUsageLimit (D-407, D-408)
-                "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "da587f730ae3b26dfb458e65324f1b1968610d2a6089a630ad58edffdcf58ef3",  # public-check: allow (sha256 pin)
+                "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "a929e14c619ca1ad39cded29be4ed565da5775ab524109b7031fb95f8be625e8",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "e57f334ed712cfb07b148b22935b788bd1f842730ae1183409a6e04964426ca9",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"

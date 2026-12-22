@@ -34,6 +34,7 @@ import claudehome
 import export
 import host
 import pathmap
+import project_docs
 import workroot
 
 CLAUDE_JSON = "claude/config/.claude.json"
@@ -41,8 +42,8 @@ HISTORY = "claude/config/history.jsonl"
 PROJECTS = "claude/config/projects/"
 KIT_COMMAND = "claude-restore"
 # What the kit's `claude-restore` writes under the config dir (D-400, D-338): state only, never anything Claude Code or its tools run.
-# Mirrors docker/host-kit/host_exec.py RESTORE_CONFIG_* (the kit enforces; this side sorts the rest into the record as not restored).
-CONFIG_STATE_DIRS = ("file-history", "todos", "tasks")          # + projects/, checked by projects_ok
+# Mirrors docker/host-kit/host_exec.py RESTORE_CONFIG_* and its name rules (the kit enforces; this side sorts the rest into the record
+# as not restored): projects/ is checked by projects_ok, file-history/, tasks/ and todos/ by state_ok.
 CONFIG_STATE_FILES = ("history.jsonl", ".credentials.json", ".claude.json")
 CREDENTIALS_FILE = ".credentials.json"
 # The carried .claude.json is an allowlist of known state keys (D-401); mirrors RESTORE_JSON_* of the kit. mcpServers is not carried:
@@ -58,6 +59,9 @@ JSON_PROJECT_KEYS = ("hasTrustDialogAccepted", "hasCompletedProjectOnboarding", 
 PROJECT_DIR_RE = re.compile(r"^-[A-Za-z0-9-]+\Z")        # an encoded project dir; mirrors the kit's PROJECT_DIR / SAFE_NAME
 DATA_SUFFIXES = (".jsonl", ".json", ".txt", ".md", ".log", ".csv")        # the kit's DATA_SUFFIXES
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+STATE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_@-]*(\.json)?\Z")       # the kit's STATE_NAME, TASKS_MARK and UUID
+TASKS_MARK = ".highwatermark"
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 RUNS_CODE = ("agents", "skills", "plugins")
 MAPPED_DIR = ".mapped"                 # in the staging directory: the files this module rewrote
 UNMAPPED_MAX = 200
@@ -218,24 +222,35 @@ def projects_ok(rest: Sequence[str]) -> bool:
     tail = rest[1:]
     if len(tail) == 1:
         return tail[0].endswith(".jsonl")
+    if tail[-1].casefold() in project_docs.INSTRUCTION_FILES:
+        return False
     if tail[0] == "memory":
         return len(tail) == 2 and tail[1].endswith(".md")
     return len(tail) >= 3 and tail[1] in ("subagents", "tool-results") and tail[-1].endswith(DATA_SUFFIXES) \
         and (tail[1] == "tool-results" or tail[-1].endswith((".jsonl", ".json")))
 
 
+def state_ok(rest: Sequence[str]) -> bool:
+    """`rest` below the config dir: `file-history/<session id>/<name>`, `tasks/<session id>/<name or .highwatermark>` or
+    `todos/<name>.json`, exactly that deep; the kit's restore_state_ok."""
+    if rest[0] == "todos":
+        return len(rest) == 2 and bool(STATE_NAME_RE.match(rest[1])) and rest[1].endswith(".json")
+    return len(rest) == 3 and rest[0] in ("file-history", "tasks") and bool(UUID_RE.match(rest[1])) \
+        and (bool(STATE_NAME_RE.match(rest[2])) or rest[0] == "tasks" and rest[2] == TASKS_MARK)
+
+
 def state_member(member: str, credentials: bool = True) -> bool:
     """Is the bundle member state the kit restores? A `claude/root/` member is a project's BACKLOG.md or a *.md below its backlog/
-    (the kit checks the clone); `.credentials.json` only when the bundle carries the credentials (D-401)."""
+    that is no instruction file (the kit checks the clone); `.credentials.json` only when the bundle carries the credentials (D-401)."""
     parts = member.split("/")
     if parts[1] == "root":
-        return member.endswith(".md")
+        return export.local_file_ok(member)
     rest = parts[2:]
     if rest == [CREDENTIALS_FILE]:
         return credentials
     if rest[0] == "projects":
         return projects_ok(rest[1:])
-    return (len(rest) == 1 and rest[0] in CONFIG_STATE_FILES) or (len(rest) >= 2 and rest[0] in CONFIG_STATE_DIRS)
+    return (len(rest) == 1 and rest[0] in CONFIG_STATE_FILES) or state_ok(rest)
 
 
 def not_restored(members: Sequence[str]) -> dict[str, Any]:

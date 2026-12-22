@@ -171,7 +171,7 @@ class Fixture(unittest.TestCase):
         put(f"{d}/settings.json", '{"cleanupPeriodDays": 90}')
         put(f"{d}/history.jsonl", '{"display":"a","project":"/x/one"}\n{"display":"b","project":"/x/two"}\n')
         put(f"{d}/hooks/guard.sh", "#!/bin/sh\n")
-        put(f"{d}/file-history/{SID_A}/f1", "h")
+        put(f"{d}/file-history/{SID_A}/00000000000000f1@v1", "h")
         put(f"{d}/plans/p.md", "an unknown state dir goes along by default")
         put(f"{d}/.credentials.json", '{"claudeAiOauth": {"accessToken": "secret"}}')
         put(f"{d}/.claude.json", json.dumps({**ACCOUNT, "hasCompletedOnboarding": True, "theme": "dark",
@@ -650,6 +650,7 @@ class Shared(SharedFixture):
             text = fh.read()
         self.assertIn(f"PROJECT_LOCAL_FILES = {project_docs.PROJECT_LOCAL_FILES!r}".replace("'", '"'), text)
         self.assertIn(f"PROJECT_LOCAL_DIRS = {project_docs.PROJECT_LOCAL_DIRS!r}".replace("'", '"'), text)
+        self.assertIn(f"INSTRUCTION_FILES = {project_docs.INSTRUCTION_FILES!r}".replace("'", '"'), text)
 
     def test_local_files_shared_mode_carries_them(self) -> None:
         self.local_files()
