@@ -138,6 +138,7 @@ class Fixture(unittest.TestCase):
 
     def provision(self, **kw: Any) -> dict[str, Any]:
         kw.setdefault("hooks_root_index", 1)
+        kw.setdefault("actor", "cli")
         out: dict[str, Any] = self.sql(lambda c: claudehome.provision(c, self.kit, **kw))
         return out
 
@@ -278,7 +279,7 @@ class Refusals(Fixture):
         conn = store.connect(path, create=True)
         try:
             with self.assertRaisesRegex(claudehome.ClaudeHomeError, "no working root"):
-                claudehome.provision(conn, self.kit, hooks_root_index=1)
+                claudehome.provision(conn, self.kit, hooks_root_index=1, actor="cli")
         finally:
             conn.close()
 
@@ -435,14 +436,14 @@ class Reapply(Fixture):
         self.provision()
         for now in (self.at(21, 40), self.at(22, 0), self.at(22, 29)):
             with self.assertRaisesRegex(claudehome.ReapplyRefused, "not re-applying"):
-                self.sql(lambda c: claudehome.reapply(c, self.kit, now=now, cfg=CFG))
+                self.sql(lambda c: claudehome.reapply(c, self.kit, actor="cli", now=now, cfg=CFG))
         self.assertEqual(len(self.kit.applied), 1)
-        self.sql(lambda c: claudehome.reapply(c, self.kit, now=self.at(22, 0), cfg=CFG, force=True))
+        self.sql(lambda c: claudehome.reapply(c, self.kit, actor="cli", now=self.at(22, 0), cfg=CFG, force=True))
         self.assertEqual(len(self.kit.applied), 2)
 
     def test_outside_the_guard_it_applies(self) -> None:
         self.provision()
-        rec = self.sql(lambda c: claudehome.reapply(c, self.kit, now=self.at(18, 0), cfg=CFG))
+        rec = self.sql(lambda c: claudehome.reapply(c, self.kit, actor="cli", now=self.at(18, 0), cfg=CFG))
         self.assertEqual(len(self.kit.applied), 2)
         self.assertEqual(rec["config_id"], "afclaude")
 

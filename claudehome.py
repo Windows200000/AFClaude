@@ -351,10 +351,10 @@ def now_iso() -> str:
 
 def provision(conn: sqlite3.Connection, kit: ConfigKit, *, hooks_root_index: Optional[int] = None,
               guard_hooks: Optional[Sequence[GuardHook]] = None, templates: Optional[Templates] = None,
-              actor: str = "cli", via: str = "cli") -> dict[str, Any]:
+              actor: str, via: str = "cli") -> dict[str, Any]:
     """Apply the templates, the guard-hook copies and the key-level merges to AFClaude's own config dir through the kit, check
     the kit's answer against the spec (a path or checksum that differs is an error), and record the result in
-    meta.claude_config (audited). `hooks_root_index`: the root of host.json that holds the owner's hooks (default: the one the
+    meta.claude_config (audited, as `actor`: the caller's, identity.cli_actor() for a command line). `hooks_root_index`: the root of host.json that holds the owner's hooks (default: the one the
     last application used); `guard_hooks`: the hooks as the caller read them (tests). -> the record."""
     kit.check()
     pl = place(conn, kit)
@@ -509,7 +509,7 @@ def start_guard(now: datetime, cfg: Optional[schedule.Config] = None,
 
 
 def reapply(conn: sqlite3.Connection, kit: ConfigKit, *, force: bool = False, hooks_root_index: Optional[int] = None,
-            now: Optional[datetime] = None, cfg: Optional[schedule.Config] = None, actor: str = "cli",
+            now: Optional[datetime] = None, cfg: Optional[schedule.Config] = None, actor: str,
             via: str = "cli") -> dict[str, Any]:
     """`afclaude setup --reapply`: provision() again, between runs only: a template change must not reach a running session
     mid-run (plan §5 X2 risk), so it is refused within 30 minutes of a session-window start, like a deploy, unless forced."""
