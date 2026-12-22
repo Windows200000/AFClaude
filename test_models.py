@@ -4,8 +4,10 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -289,6 +291,14 @@ class Forget(Base):
 
 
 class Probe(Base):
+    def setUp(self):
+        super().setUp()
+        d = tempfile.mkdtemp(prefix="afclaude-test-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = mock.patch.object(ka, "USAGE_STATE_FILE", os.path.join(d, "usage_refresh.json"))   # its pokes stay out of other modules
+        p.start()
+        self.addCleanup(p.stop)
+
     def run_with(self, result):
         old = host.run_on_host
         self.addCleanup(setattr, host, "run_on_host", old)
