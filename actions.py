@@ -1432,11 +1432,11 @@ def _remote_control(category: str) -> Setting:
 
 def _root_facts() -> dict[str, list[str]]:
     """What the container knows of the host for workroot.check_root: the home dirs (this process's, the host's
-    AFCLAUDE_HOST_HOME), the data dir (this process's DB dir, the host path of the repo's data dir, AFCLAUDE_DATA)
+    AFCLAUDE_HOST_HOME), the data dir (this process's DB dir, the host path of the repo's data dir)
     and the other configured root (the machine identity's trust_root, today's launch root). The setup (X3) repeats
     the checks on the host through the kit."""
     home = [os.path.expanduser("~"), os.environ.get("AFCLAUDE_HOST_HOME", "").strip()]
-    data = [os.path.dirname(os.path.abspath(store.DB_PATH)), os.environ.get("AFCLAUDE_DATA", "").strip()]
+    data = [os.path.dirname(os.path.abspath(store.DB_PATH))]
     try:
         data.append(os.path.join(host.repo_dir(), "data"))
     except host.HostRepoError as e:

@@ -12,7 +12,7 @@
 # touched; it refuses to run if that name already exists) and a TEMP AFClaude DB (the live DB is
 # only read, to check it got no row):
 #   0. makes a temp dir with an empty DB and exports AFCLAUDE_DB / AFCLAUDE_CONFIG /
-#      AFCLAUDE_DATA_DIR / DISPATCHER_DATA_DIR / KEEPALIVE_PROGRESS_FILE into it (like testenv.py),
+#      AFCLAUDE_DATA / KEEPALIVE_PROGRESS_FILE into it (like testenv.py),
 #      for this script's python and for the throwaway session (so its `tasks.py handoff write`
 #      lands in the temp DB);
 #   1. gives the session a driven_sessions row in the temp DB (follow_clear moves it), then starts `claude --model haiku --session-id <new uuid> --permission-mode dontAsk` with cwd =
@@ -105,8 +105,8 @@ tmux has-session -t "=$T" 2>/dev/null && die "tmux session $T already exists (a 
 
 # ---- 0. temp DB + data dirs (testenv.py's variables), for this script and the throwaway session
 TMPD="$(mktemp -d -t afc-compacttest.XXXXXX)" || die "mktemp failed"
-export AFCLAUDE_DB="$TMPD/afclaude.db" AFCLAUDE_CONFIG="$TMPD/afclaude.json" AFCLAUDE_DATA_DIR="$TMPD" \
-       DISPATCHER_DATA_DIR="$TMPD" KEEPALIVE_PROGRESS_FILE="$TMPD/PROGRESS.md"
+export AFCLAUDE_DB="$TMPD/afclaude.db" AFCLAUDE_CONFIG="$TMPD/afclaude.json" AFCLAUDE_DATA="$TMPD" \
+       KEEPALIVE_PROGRESS_FILE="$TMPD/PROGRESS.md"
 STEP="$TMPD/step.json"
 echo '{"mcpServers": {}}' >"$TMPD/mcp.json"   # the session's only MCP config (--strict-mcp-config): none
 
@@ -204,8 +204,8 @@ RUN="$REPO/run/$T.sh"
   printf 'cd -P -- %q || exit 1\n' "$CWD"
   printf 'exec env -i HOME=%q USER=%q LOGNAME=%q SHELL=/bin/bash LANG=C.UTF-8 TERM=xterm-256color ' "$HOME" "$USER" "$USER"
   printf 'XDG_RUNTIME_DIR=%q PATH=%q CLAUDE_GUARD_DISABLE=1 ' "/run/user/$(id -u)" "$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin"
-  printf 'AFCLAUDE_DB=%q AFCLAUDE_CONFIG=%q AFCLAUDE_DATA_DIR=%q DISPATCHER_DATA_DIR=%q ' \
-    "$AFCLAUDE_DB" "$AFCLAUDE_CONFIG" "$TMPD" "$TMPD"
+  printf 'AFCLAUDE_DB=%q AFCLAUDE_CONFIG=%q AFCLAUDE_DATA=%q ' \
+    "$AFCLAUDE_DB" "$AFCLAUDE_CONFIG" "$TMPD"
   printf 'claude --setting-sources user --model haiku --session-id %q --permission-mode dontAsk --name %q' "$SID" "$T"
   printf ' %q' --strict-mcp-config "--mcp-config=$TMPD/mcp.json" \
     "--allowedTools=Bash(python3 $REPO/tasks.py handoff write:*)" "--disallowedTools=Edit,Write,NotebookEdit"

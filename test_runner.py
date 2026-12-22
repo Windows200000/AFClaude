@@ -1927,7 +1927,7 @@ class WalArchiveWiring(Base):
             "wal_archive.check = lambda *a, **k: (_ for _ in ()).throw("
             "wal_archive.WalArchiveError('the WAL archive lags behind the database', 'waited 300 s')); "
             "sys.exit(runner_jobs.main(['wal_check']))")
-        env = dict(os.environ, AFCLAUDE_DB=os.path.join(self.tmp, "t.db"), AFCLAUDE_DATA_DIR=self.tmp)
+        env = dict(os.environ, AFCLAUDE_DB=os.path.join(self.tmp, "t.db"), AFCLAUDE_DATA=self.tmp)
         return subprocess.run([sys.executable, "-c", code], cwd=HERE, env=env, capture_output=True, text=True,
                               timeout=120).returncode
 

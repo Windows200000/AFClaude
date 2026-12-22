@@ -63,8 +63,10 @@ def run_notice(session):
     there is an error in the live checkout (D-235); in another checkout (a worktree, .git is no directory) there
     is nothing to deliver. Every DB wait is BUSY s with no retry, so the hook ends well inside its timeout and
     the notice is claimed only once its text is built (delivery.notice_for_session)."""
+    if not session:
+        return ""
     db = db_path()
-    if not session or db is None:
+    if db is None:
         return ""
     ro = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=BUSY)
     try:
@@ -85,10 +87,21 @@ def run_notice(session):
 
 
 def db_path():
-    """The database file, or None in another checkout (a worktree: .git is no directory) with no DB: there is
-    nothing to deliver there. A DB missing in the live checkout is an error (D-235), raised by the caller's connect."""
-    db = os.environ.get("AFCLAUDE_DB") or os.path.join(REPO, "data", "afclaude.db")
-    if not os.path.isfile(db) and not os.path.isdir(os.path.join(REPO, ".git")):
+    """The database file: $AFCLAUDE_DB, else AFCLAUDE_DATA/afclaude.db (datadir: the environment, else the setup's
+    docker/.env; stdlib only, so the fast path still imports no other repo module). None in another checkout (a
+    worktree: .git is no directory) with no data folder or no DB: there is nothing to deliver there. In the live
+    checkout an unset data folder raises DataDirError (no default, D-180) and a missing DB is an error (D-235),
+    raised by the caller's connect."""
+    sys.path.insert(0, REPO)
+    import datadir
+    live = os.path.isdir(os.path.join(REPO, ".git"))
+    try:
+        db = os.environ.get("AFCLAUDE_DB") or os.path.join(datadir.data_dir(), "afclaude.db")
+    except datadir.DataDirError:
+        if live:
+            raise
+        return None
+    if not os.path.isfile(db) and not live:
         return None
     return db
 
@@ -98,8 +111,10 @@ def inbox_notice(session, prompt):
     task-manager and `prompt` is not an AFClaude message itself, else ''; the messages are marked included
     (inbox.include, audited) once the text is built, last, so a failure marks nothing. One read-only query
     when nothing is noted; every DB wait is BUSY s with no retry (the hook's timeout is 5 s)."""
+    if not session:
+        return ""
     db = db_path()
-    if not session or db is None:
+    if db is None:
         return ""
     ro = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=BUSY)
     try:

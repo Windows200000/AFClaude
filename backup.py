@@ -1174,7 +1174,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create", help="write a bundle of the database into DIR")
     c.add_argument("--out", required=True, metavar="DIR")
-    c.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    c.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     c.add_argument("--with-wal-archive", action="store_true",
                    help="also put the WAL archive in the bundle (about a week of changes: big; not for daily bundles)")
     v = sub.add_parser("verify", help="check a bundle as a restore would, writing nothing")
@@ -1185,7 +1185,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     r.add_argument("--at", default=None, metavar="MOMENT",
                    help="the moment inside the bundle's WAL archive, ISO 8601 with a time zone (default: the bundle's own time)")
     s = sub.add_parser("stamp", help="give a database that predates the install marker its install_id")
-    s.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or data/afclaude.db)")
+    s.add_argument("--db", default=None, help="database path (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     n = sub.add_parser("run", help="make, verify and record one backup in the backup directory now")
     n.add_argument("--manual", action="store_true", help="tier manual, recorded as you, no prune")
     q = sub.add_parser("prune", help="delete the recorded bundles past retention (never the protected floor)")

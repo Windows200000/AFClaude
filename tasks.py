@@ -58,7 +58,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py handoff show [--session S] [--all] [--json]   the latest hand-off (--all: recent ones)
     tasks.py worker hold ID... | go ID...|--all | wait [ID] [--max S] | list
                                            hold background workers' reports across the hand-off + /clear
-                                           (D-340, worker_hold.py): wait exits 0 = report now, 3 = still held
+                                           (D-340, worker_hold.py): wait exits 0 = report now, 3 = still held, 4 = run from a worktree (use the main checkout)
     tasks.py proposals [--project P] [--all | --status S] [--shadow] [--show ID]   agents' proposals for the
                                            task-manager (phase 5a A4, D-182): the open ones (proposed +
                                            postponed); --all: every one incl. the decided; --shadow: also the
@@ -473,10 +473,21 @@ def hook_is_inert(args) -> bool:
     volume stays an error and an alert (D-235, D-171/D-187), as does a DB that exists but can't be opened. A
     non-live checkout pointed at an existing DB (--db / AFCLAUDE_DB) records as usual."""
     live = os.path.isdir(os.path.join(HERE, ".git"))
-    return not live and not os.path.isfile(args.db or store.DB_PATH)
+    db = db_file(args)
+    return not live and not (db and os.path.isfile(db))
 
 
-def linked_worktree_without_db(args) -> str | None:
+def db_file(args) -> str | None:
+    """The database file this command would open (--db, $AFCLAUDE_DB, else AFCLAUDE_DATA/afclaude.db); None when
+    none can be named because AFCLAUDE_DATA is not set (it has no default, D-180). Only the callers that treat
+    "no database here" as a local answer (a worktree) use this; every other path lets store raise DataDirError."""
+    try:
+        return args.db or store.DB_PATH
+    except store.DataDirError:
+        return None
+
+
+def linked_worktree_without_db(args, dir_only: bool = False) -> str | None:
     """The main checkout's path when this tasks.py runs from a linked git worktree (its .git is a file naming the
     main repo's git dir) and the DB it would open doesn't exist; else None. A worktree has no data/ and no DB by
     design, so a "database missing" there is the wrong place, not a lost volume: the command fails locally and
@@ -484,7 +495,10 @@ def linked_worktree_without_db(args) -> str | None:
     directory) and a plain copy or image without .git keep the D-171/D-235 alert for a missing DB, as does a
     worktree pointed at an existing DB (--db / AFCLAUDE_DB)."""
     git = os.path.join(HERE, ".git")
-    if not os.path.isfile(git) or os.path.isfile(args.db or store.DB_PATH):
+    db = db_file(args)
+    if dir_only and db:             # `worker`: only the holds' folder (next to the DB) matters, not the file
+        db = db if os.path.isdir(os.path.dirname(os.path.abspath(db))) else None
+    if not os.path.isfile(git) or (db and (dir_only or os.path.isfile(db))):
         return None
     try:
         with open(git, encoding="utf-8") as f:
@@ -1494,7 +1508,7 @@ def run_notice(conn, args):
 def parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0].strip(),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--db", help=f"SQLite file (default {store.DB_PATH})")
+    ap.add_argument("--db", help="SQLite file (default: $AFCLAUDE_DB or $AFCLAUDE_DATA/afclaude.db)")
     ap.add_argument("--projects-dir", help="transcripts root for the scan (default ~/.claude/projects)")
     js = argparse.ArgumentParser(add_help=False)
     js.add_argument("--json", action="store_true", help="machine-readable output")
@@ -1900,8 +1914,21 @@ def delivery_notice(conn, args):
 
 
 def main(argv=None):
+    try:
+        return _entry(argv)
+    except store.DataDirError as e:         # no default for the data directory (D-180): the setup chooses it
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+def _entry(argv=None):
     args = parser().parse_args(argv)
     if args.cmd == "worker":   # no connection: a waiting worker holds none
+        main_checkout = linked_worktree_without_db(args, dir_only=True)
+        if main_checkout is not None:       # the holds are in the main checkout's data folder, not here: say so, don't guess
+            print(f"error: no AFClaude data folder here: run `tasks.py worker {args.worker_cmd}` from the main checkout "
+                  f"{main_checkout} (this is a git worktree: it has no data/)", file=sys.stderr)
+            return worker_hold.EXIT_WRONG_CHECKOUT
         return worker_hold.cli(args, args.db or store.DB_PATH)
     if args.cmd == "run-hook" and hook_is_inert(args):
         return print("no run: this checkout is not the live install (no database): nothing recorded") or 0
