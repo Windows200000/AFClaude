@@ -1559,8 +1559,8 @@ SETTINGS: dict[str, Setting] = {
                                section="budget", kind="enum", choices=SPRINT_END_MODES),
     "sprint_session_stop_pct": _num(93, 85, 97, "Sprint (D-402/D-405): the session % at which the task-manager "
                                     "starts no new worker load until the window resets", "budget"),
-    "sprint_final_hour_pct": _num(99, 95, 100, "Sprint (D-399): the session % that applies in the last hour before "
-                                  "the session reset (the window may fill to ~100% only then)", "budget"),
+    "sprint_final_hour_pct": _num(99, 95, 100, "Sprint (D-399, D-412): the session % that applies in the last 40 "
+                                  "minutes before the session reset (the window may fill up only then)", "budget"),
     "sprint_keepwarm_min": _num(45, 20, 50, "Sprint (D-309): minutes of main-thread silence after which the "
                                 "runner sends a keep-warm ping to the task-manager", "budget"),
     "sprint_resume_wait_min": _num(10, 2, 30, "Sprint (D-234): minutes the runner retries a resume whose "

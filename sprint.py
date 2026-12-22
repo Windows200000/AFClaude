@@ -6,8 +6,8 @@ This module holds what needs no I/O, so the later steps (the planner, the job, t
 share one reading of the rules and test them on synthetic readings:
 
     stop_pct_at(now, session_reset, stop, final)   the session % at which no new load starts (§3.3): the
-                                                   sprint stop, rising to the final-hour stop in the last
-                                                   hour before the session reset (D-399)
+                                                   sprint stop, rising to the final stop in the last 40
+                                                   minutes before the session reset (D-399, D-412)
     status_line(...)                               the one line the start / resume message, every ping and
                                                    `keepalive.py --decide` carry (§3.3)
     end_decision(row, cur, prev, target)           what the end rules of §3.6 say on a usage reading, for
@@ -28,7 +28,8 @@ from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")      # the project's display zone (the owner's times, D-148 window_tz default)
-FINAL_HOUR = timedelta(hours=1)         # D-399: the session window may fill to ~100% only within its last hour
+FINAL_FILL = timedelta(minutes=40)      # D-412 (was D-399's last hour): only this long before its reset may the
+                                        # session window fill up to the final stop (99%)
 RESET_DROP = 2.0                        # limit_ratio.RESET_DROP: a weekly meter this far down is a one-off reset
 
 # the sprints table's modes and states (store.SPRINT_MODES / SPRINT_OPEN; kept here as the pure module's own
@@ -82,16 +83,17 @@ def reading_from_usage(usage: Mapping[str, Any], at: datetime) -> Reading:
 
 def stop_pct_at(now: datetime, session_reset: Optional[datetime], stop_pct: float, final_pct: float) -> float:
     """The session % at which the task-manager starts no new worker load (§3.3): `stop_pct`, and `final_pct` in
-    the last hour before the session reset (D-399: a full window then costs at most that hour's cache). With no
+    the last FINAL_FILL before the session reset (D-399, D-412: a full window then stands still so shortly that the
+    cache survives it). With no
     session window open (no reset time) the ordinary stop applies."""
-    if session_reset is not None and timedelta(0) <= session_reset - now <= FINAL_HOUR:
+    if session_reset is not None and timedelta(0) <= session_reset - now <= FINAL_FILL:
         return final_pct
     return stop_pct
 
 
-def final_hour_from(session_reset: datetime) -> datetime:
-    """When the final-hour stop starts."""
-    return session_reset - FINAL_HOUR
+def final_fill_from(session_reset: datetime) -> datetime:
+    """When the final stop starts to apply."""
+    return session_reset - FINAL_FILL
 
 
 def _hm(t: datetime, tz: tzinfo) -> str:
@@ -119,10 +121,10 @@ def status_line(*, now: datetime, session_pct: Optional[float], session_reset: O
         sess = f"session {_num(session_pct)}%"
     if session_reset is None:
         sess += f" (stop {_num(stop_pct)}%, no window open)"
-    elif now >= final_hour_from(session_reset):
-        sess += f" (stop {_num(applies)}% in the last hour), resets {_hm(session_reset, tz)}"
+    elif now >= final_fill_from(session_reset):
+        sess += f" (stop {_num(applies)}% in the last {FINAL_FILL.total_seconds() / 60:.0f} min), resets {_hm(session_reset, tz)}"
     else:
-        sess += (f" (stop {_num(stop_pct)}% until {_hm(final_hour_from(session_reset), tz)}, then {_num(final_pct)}%),"
+        sess += (f" (stop {_num(stop_pct)}% until {_hm(final_fill_from(session_reset), tz)}, then {_num(final_pct)}%),"
                  f" resets {_hm(session_reset, tz)}")
     week = "week unknown" if week_pct is None else f"week {_num(week_pct)}% of {_num(target_pct)}%"
     if pace:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for sprint mode S1 (docs/sprint_plan.md §6 S1; D-403, D-404, D-405): the sprints table and its
 additive migration, the sprint.* actions (owner-only, audited, one open sprint), the settings, the request kinds
-(CLI, MCP), the runner's row handlers, and sprint.py's pure parts (the stop switch at reset - 60 min, the status
+(CLI, MCP), the runner's row handlers, and sprint.py's pure parts (the stop switch at reset - 40 min, the status
 line, the end decisions of both modes on synthetic readings and on the recorded one-off reset)."""
 import io
 import json
@@ -280,8 +280,9 @@ class Cli(Base):
         code, out, _ = self.run_cli("status")
         self.assertEqual((code, out.strip()), (0, "(no open sprint)"))
         self.do("sprint.start", project="alpha", mode="week-full")
-        u = {"session": {"percent": 95.0, "resets_at": RESET.isoformat()},
-             "weekly": {"percent": 61.0, "resets_at": WEEK_RESET.isoformat()}}
+        wall = datetime.now(UTC)            # the CLI reads the real clock
+        u = {"session": {"percent": 95.0, "resets_at": (wall + timedelta(hours=3)).isoformat()},
+             "weekly": {"percent": 61.0, "resets_at": (wall + timedelta(days=3)).isoformat()}}
         import keepalive as ka
         with mock.patch.object(ka, "usage_cache_checked", lambda: u):
             code, out, _ = self.run_cli("status")
@@ -321,14 +322,14 @@ def t(minutes):
 
 
 class Stop(unittest.TestCase):
-    def test_the_stop_switches_to_the_final_hour_stop_at_reset_minus_60_min(self):
+    def test_the_stop_switches_to_the_final_stop_at_reset_minus_40_min(self):
         reset = t(180)
-        for now, want in ((t(0), 93), (t(119), 93), (t(120) - timedelta(seconds=1), 93), (t(120), 99),
+        for now, want in ((t(0), 93), (t(120), 93), (t(140) - timedelta(seconds=1), 93), (t(140), 99),
                           (t(150), 99), (t(180), 99)):
             self.assertEqual(sprint.stop_pct_at(now, reset, 93, 99), want, now)
         self.assertEqual(sprint.stop_pct_at(t(181), reset, 93, 99), 93)      # a reset that has passed: no window
         self.assertEqual(sprint.stop_pct_at(t(0), None, 93, 99), 93)
-        self.assertEqual(sprint.final_hour_from(reset), t(120))
+        self.assertEqual(sprint.final_fill_from(reset), t(140))
 
 
 class Line(unittest.TestCase):
@@ -337,17 +338,17 @@ class Line(unittest.TestCase):
 
     def test_the_line(self):
         line = sprint.status_line(now=t(0), session_pct=87.0, **self.base)
-        # 14:00 UTC = 15:00 Berlin; the reset 17:00 UTC = 18:00 Berlin, the final hour from 17:00 Berlin
-        self.assertEqual(line, "Sprint #3 (extra-reset): session 87% (stop 93% until 17:00, then 99%), resets 18:00; "
+        # 14:00 UTC = 15:00 Berlin; the reset 17:00 UTC = 18:00 Berlin, the final fill from 17:20 Berlin
+        self.assertEqual(line, "Sprint #3 (extra-reset): session 87% (stop 93% until 17:20, then 99%), resets 18:00; "
                                "week 61% of 99%")
 
-    def test_the_stop_that_applies_leads_the_line_and_the_last_hour_shows_its_stop(self):
+    def test_the_stop_that_applies_leads_the_line_and_the_last_40_min_show_its_stop(self):
         line = sprint.status_line(now=t(0), session_pct=93.0, **self.base)
         self.assertTrue(line.startswith("at the sprint stop: start no new load. Sprint #3"))
-        late = sprint.status_line(now=t(130), session_pct=95.5, pace="0.4%/h to go", **self.base)
-        self.assertEqual(late, "Sprint #3 (extra-reset): session 95.5% (stop 99% in the last hour), resets 18:00; "
+        late = sprint.status_line(now=t(150), session_pct=95.5, pace="0.4%/h to go", **self.base)
+        self.assertEqual(late, "Sprint #3 (extra-reset): session 95.5% (stop 99% in the last 40 min), resets 18:00; "
                                "week 61% of 99% (0.4%/h to go)")
-        self.assertTrue(sprint.status_line(now=t(130), session_pct=99.0, **self.base).startswith("at the sprint stop"))
+        self.assertTrue(sprint.status_line(now=t(150), session_pct=99.0, **self.base).startswith("at the sprint stop"))
 
     def test_no_window_and_unknown_readings(self):
         b = dict(self.base, session_reset=None, week_pct=None)
