@@ -259,7 +259,7 @@ class Base(unittest.TestCase):
                 return {"working_root": outer.ws, "paused": True, "task_managers": [], "projects": [dict(p) for p in outer.projects]}
 
             def new_db_facts(s):
-                return outer.new_facts
+                return super().new_db_facts() if outer.new_facts is None else outer.new_facts
 
             def guard_ok(s):
                 if not outer.guard:
@@ -1361,6 +1361,166 @@ class DetachedTest(Base):
         self.assertFalse(b.held_elsewhere())
         b.acquire()
         b.release()
+
+
+class UsedByTheDriverTest(Base):
+    """The rollback looks at a REAL database of the new install: what the driver itself writes there (its deploy's drain, its failure alert) and
+    what the runner's doc import takes in from the unchanged clones is not use; a person's or a session's write is."""
+
+    def setUp(self):
+        super().setUp()
+        self.ready()
+        self.new_facts = None                                   # no stub: the driver reads the database
+        self.db = os.path.join(self.new_data, deploy.DB_NAME)
+        self.run = DeployRun(self)
+
+    def make_new_db(self):
+        os.makedirs(self.new_data, exist_ok=True)
+        conn = store.connect(self.db, create=True)
+        self.addCleanup(conn.close)
+        actions.perform(conn, "project.add", {"name": "AFClaude", "path": os.path.join(self.new_root, "AFClaude")}, actor="cli", via="cli")
+        time.sleep(0.02)
+        store.set_meta(conn, "restored_at", store.now_iso())
+        store.set_meta(conn, "install_epoch", 3)
+        conn.commit()
+        time.sleep(0.02)
+        actions.perform(conn, "automation.set", {"paused": True, "reason": "restored"}, actor="cli", via="cli")
+
+    def on_oneoff(self, argv):
+        super().on_oneoff(argv)
+        if "afclaude.py" in argv and "setup" in argv:
+            self.make_new_db()
+        if "tasks.py" in argv and "append" in argv:            # the failure alert, by the real tasks.py on the new database
+            r = self.tasks(argv[argv.index("tasks.py") + 1:])
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def tasks(self, args, **env):
+        return subprocess.run([sys.executable, os.path.join(HERE, "tasks.py"), *args], capture_output=True, text=True,
+                              env={"PATH": os.environ["PATH"], "HOME": self.tmp, "AFCLAUDE_DATA": self.new_data, "AFCLAUDE_DB": self.db, **env})
+
+    def audit(self, action):
+        conn = store.connect(self.db)
+        try:
+            return [r[0] for r in conn.execute("SELECT actor FROM audit_log WHERE action = ? ORDER BY id", (action,))]
+        finally:
+            conn.close()
+
+    def go_failing_at(self, needle):
+        self.run.fail = lambda cmd: 1 if has_tokens(cmd, needle) else 0
+        c = self.make(apply=True)
+        self.assertEqual(c.go(foreground=True), 1, self.text())
+        self.run.fail = lambda cmd: 0
+        self.lines.clear()
+        return c
+
+    def test_a_failed_validation_can_be_rolled_back(self):
+        self.go_failing_at("validate --part a")
+        self.assertEqual(self.audit("doc.append"), ["runner:cutover"])
+        self.assertEqual(self.make().rollback(), 0, self.text())
+
+    def test_after_the_services_start_a_rollback_works_and_an_owner_write_stops_it(self):
+        self.go_failing_at("validate --part b")
+        self.assertEqual(self.audit("runner_state.save"), ["runner:cutover"])              # the deploy's drain, the real deploy.main
+        self.assertEqual(self.audit("doc.append"), ["runner:cutover"])
+        conn = store.connect(self.db)
+        self.addCleanup(conn.close)
+        actions.perform(conn, "doc.sync", {"project": "AFClaude", "name": "progress", "text": "- from the clone\n"},
+                        actor="runner:import", via="runner")
+        self.assertEqual(self.make().resumed_reason(), "", self.text())
+        actions.perform(conn, "task.add", {"title": "the owner's", "project": "AFClaude"}, actor="cli", via="cli")
+        self.assertEqual(self.make().rollback(), 1)
+        self.assertIn("writes since the restore: task.add", self.text())
+
+    def test_a_persons_alert_line_and_a_sessions_claim_count_as_use(self):
+        self.make_new_db()
+        self.assertEqual(self.make().resumed_reason(), "")
+        for extra, env in (([], {}), (["--cutover"], {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "00000000-0000-4000-8000-000000000001"})):
+            with self.subTest(extra=extra):
+                before = len(self.audit("doc.append"))
+                r = self.tasks(["doc", "append", *extra, "--project", "AFClaude", "alerts", "- a line"], **env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                actors = self.audit("doc.append")
+                self.assertEqual(len(actors), before + 1, r.stdout)
+                self.assertFalse(actors[-1].startswith("runner:"), actors)
+                self.assertIn("doc.append", self.make().resumed_reason())
+
+    def test_an_imported_edit_of_a_doc_file_in_the_new_folder_counts_as_use(self):
+        """Real git: the check is the clone's commit and `status` of the doc files, ignored ones too."""
+        self.make_new_db()
+        dest = os.path.join(self.new_root, "AFClaude")
+        os.makedirs(dest)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", dest, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], capture_output=True,
+                                  text=True, check=True).stdout.strip()
+        git("init", "-q")
+        for name, text in (("PROGRESS.md", "- one\n"), (".gitignore", "EXCEPTIONS.md\n"), ("code.py", "x = 1\n")):
+            with open(os.path.join(dest, name), "w") as fh:
+                fh.write(text)
+        git("add", "-A")
+        git("commit", "-qm", "one")
+        sha = git("rev-parse", "HEAD")
+        conn = store.connect(self.db)
+        self.addCleanup(conn.close)
+        actions.perform(conn, "doc.sync", {"project": "AFClaude", "name": "progress", "text": "- one\n"}, actor="runner:import", via="runner")
+
+        def why():
+            c = self.make(run=subprocess.run)
+            c.facts["projects"] = [{"name": "AFClaude", "slug": "AFClaude", "sha": sha}]
+            return c.resumed_reason()
+        self.assertEqual(why(), "")
+        with open(os.path.join(dest, "code.py"), "a") as fh:            # not a doc file
+            fh.write("y = 2\n")
+        self.assertEqual(why(), "")
+        for name in ("PROGRESS.md", "GOALS.md", "EXCEPTIONS.md"):        # edited, new, ignored
+            with self.subTest(name):
+                with open(os.path.join(dest, name), "a") as fh:
+                    fh.write("- by hand\n")
+                self.assertIn("doc files were changed", why())
+                if name == "PROGRESS.md":
+                    git("checkout", "--", name)
+                else:
+                    os.unlink(os.path.join(dest, name))
+                self.assertEqual(why(), "")
+        git("commit", "-qam", "two")
+        self.assertIn("doc files were changed", why())
+        shutil.rmtree(dest)
+        with self.assertRaises(CutoverError):
+            why()
+
+
+class DeployRun(FakeRun):
+    """The driver's commands with docker stubbed, but `tools/deploy.py` really run (in process) on the new database: only docker's edge and the
+    host's gates are stubs."""
+
+    def __call__(self, argv, **kw):
+        done = super().__call__(argv, **kw)
+        if done.returncode == 0 and any(a.endswith(os.path.join("tools", "deploy.py")) for a in argv):
+            return Done("", self.deploy([a for a in argv[2:]]))
+        return done
+
+    def docker(self, argv, **kw):
+        return Done("")
+
+    def deploy(self, args):
+        t = self.t
+        environ = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_GUARD_DISABLE")}
+        environ["AFCLAUDE_DATA"] = t.new_data
+
+        def check_data():
+            store.DB_PATH = t.db
+            return t.db
+        gates = {"layout": "services", "check_scheduler_mode": True, "check_machine_host": True, "check_quickview_env": True,
+                 "check_old_container": True, "check_mcp_profile": True, "check_host_kit": True, "check_start_guard": True,
+                 "code_version": VER, "drop_stale_mcp": False, "wait_healthy": True, "cleanup_after_deploy": None, "container_processes": []}
+        with mock.patch.dict(os.environ, environ, clear=True), mock.patch.object(store, "DB_PATH", t.db), \
+                mock.patch.object(deploy, "check_data", check_data), mock.patch.object(deploy, "alert", lambda s, b: t.fail(f"{s}: {b}")), \
+                mock.patch.object(deploy.subprocess, "run", self.docker), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(deploy.runner, "wake", return_value=True), \
+                mock.patch.multiple(deploy, **{k: mock.DEFAULT for k in gates}) as mocks:
+            for k, v in gates.items():
+                mocks[k].return_value = v
+            return deploy.main(args)
 
 
 class RollbackTest(Base):

@@ -1022,7 +1022,7 @@ class Cutover:
         self.cmd(*self.oneoff(True, self.validate_argv("a"), [self.run_mount("ro")]))
 
     def plan_services_up(self) -> None:
-        self.cmd([os.path.join(self.new_checkout(), ".venv", "bin", "python"), os.path.join(self.new_checkout(), "tools", "deploy.py")])
+        self.cmd([os.path.join(self.new_checkout(), ".venv", "bin", "python"), os.path.join(self.new_checkout(), "tools", "deploy.py"), "--cutover"])
         self.cmd(self.quickview_cmd(self.new_checkout(), "up", "-d"), {"AFCLAUDE_DATA": self.new_data})
 
     def plan_login(self) -> None:
@@ -1399,7 +1399,7 @@ class Cutover:
 
     def do_services_up(self) -> None:
         co = self.new_checkout()
-        self.step([os.path.join(co, ".venv", "bin", "python"), os.path.join(co, "tools", "deploy.py")], "starting the new services (paused)",
+        self.step([os.path.join(co, ".venv", "bin", "python"), os.path.join(co, "tools", "deploy.py"), "--cutover"], "starting the new services (paused)",
                   timeout=BUILD_LIMIT, env=self.side_env(True), cwd=co)
         self.step(self.quickview_cmd(co, "up", "-d"), "starting the new quickview", timeout=STEP_LIMIT, env={"AFCLAUDE_DATA": self.new_data})
         self.wait_healthy()
@@ -1559,7 +1559,8 @@ class Cutover:
         try:
             if self.new_db_facts() is None:
                 return
-            argv, env = self.oneoff(True, ["tasks.py", "doc", "append", "--project", self.aff_name(), "alerts", f"- **{subject}**\n  {text[:1400]}"])
+            argv, env = self.oneoff(True, ["tasks.py", "doc", "append", "--cutover", "--project", self.aff_name(), "alerts",
+                                           f"- **{subject}**\n  {text[:1400]}"])
             self.step(argv, "writing the alert into the new install", timeout=STEP_LIMIT, env=env)
         except Exception as e:  # noqa: BLE001 - the push and the state file still carry it; said, not swallowed
             self.out(f"!! the alert could not be written into the new install: {type(e).__name__}: {e}")
@@ -1647,7 +1648,22 @@ class Cutover:
             why = f"it was restored again since the setup (install epoch {facts.get('install_epoch')}, the setup recorded {want})"
         elif facts.get("writes"):
             why = "it has writes since the restore: " + ", ".join(sorted(set(facts["writes"]))[:8])
+        elif facts.get("doc_imports"):
+            changed = self.changed_doc_folders()
+            if changed:
+                why = "doc files were changed in its folders and imported: " + ", ".join(changed)
         return why
+
+    def changed_doc_folders(self) -> List[str]:
+        """The new checkouts whose doc files are not the ones the clone made (another commit checked out, or a doc file edited, new or ignored).
+        An import from an unchanged checkout only took in what the old checkout has too: a rollback loses nothing. A folder git cannot read
+        raises (D-235)."""
+        changed: List[str] = []
+        for p in self.projects():
+            dest = os.path.join(self.new_root, str(p["slug"]))
+            if self.git_out(dest, "rev-parse", "HEAD") != p["sha"] or self.git_out(dest, "status", "--porcelain", "--ignored", "--", *DOC_FILES):
+                changed.append(str(p["slug"]))
+        return changed
 
     def latch_resumed(self, why: str) -> None:
         """Remember in the state file that the new install was found used, so a later restore on it (which resets the audit window) cannot make
@@ -1795,6 +1811,7 @@ PHASE_TEXT = {
 # `inbox.deliver`, `typed.record`, `handoff.consume`, `session.cleared`, `job.started`) is a trace of a session and counts as use
 UPKEEP_ACTIONS = frozenset({"prompt.defaults_sync", "prompt_var.migrate", "backup.record", "backup.prune", "log.prune", "runner.prune",
                             "runner_state.save", "doc.append"})
+DOC_FILES = ("PROGRESS.md", "GOALS.md", "EXCEPTIONS.md")     # what the runner's import reads from a project's folder (project_docs)
 AUDIT_PAUSES = ("automation.set", "automation.set_project")     # after = {"value": bool, ...} (install-wide), {"paused": bool, ...} (one project)
 
 
@@ -1805,7 +1822,9 @@ def db_facts(db: str) -> dict[str, Any]:
     contract: setup's writes after the restore are those only), the driver's (`start_insert.*`), a PAUSE (the real audit shape: `automation.set`
     after `{"value": true}`, `automation.set_project` after `{"paused": true}`: the runner pauses a failing install itself, D-235) and a runner's
     own upkeep (UPKEEP_ACTIONS by an actor `runner:*`: backups, prunes, prompt sync while the install sits paused; the traces of a session, such
-    as `run.open` by the hook, count: the owner can start one by hand in the new folder without a resume). A database that cannot be read is an error (D-235)."""
+    as `run.open` by the hook, count: the owner can start one by hand in the new folder without a resume). The runner's import of the doc files
+    (`doc.sync` by runner:import) is only reported (`doc_imports`): whether it took in new work depends on the files, which the caller looks at.
+    A database that cannot be read is an error (D-235)."""
     try:
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
     except sqlite3.Error as e:
@@ -1822,6 +1841,7 @@ def db_facts(db: str) -> dict[str, Any]:
             plan = setting("claude_plan")
             writes: List[str] = []
             resumed = False
+            doc_imports = 0
             row = conn.execute("SELECT value FROM meta WHERE key = 'restored_at'").fetchone()
             since = row[0] if row is not None and row[0] else ""      # no restore stamp: everything counts (the safe side)
             epoch_row = conn.execute("SELECT value FROM meta WHERE key = 'install_epoch'").fetchone()
@@ -1840,6 +1860,9 @@ def db_facts(db: str) -> dict[str, Any]:
                         continue
                 if str(actor).startswith("runner:") and action in UPKEEP_ACTIONS:
                     continue
+                if actor == "runner:import" and action == "doc.sync":
+                    doc_imports += 1
+                    continue
                 writes.append(action)
         except sqlite3.Error as e:
             raise CutoverError(f"{db} could not be read for the 'used' check ({type(e).__name__}: {e}): it is not taken for unused") from e
@@ -1851,7 +1874,7 @@ def db_facts(db: str) -> dict[str, Any]:
                 epoch = str(epoch_row[0])
         return {"working_root": setting("working_root"), "projects": projects, "task_managers": tms,
                 "paused": None if paused is None else bool(paused), "resumed": resumed, "install_epoch": epoch, "writes": writes,
-                "claude_plan": plan}
+                "doc_imports": doc_imports, "claude_plan": plan}
     finally:
         conn.close()
 

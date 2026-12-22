@@ -72,6 +72,7 @@ import runner  # noqa: E402  (drain)
 import host  # noqa: E402  (the kit files and HOST_KIT_VERSION of the code being deployed)
 import schedule  # noqa: E402
 import store  # noqa: E402
+import identity  # noqa: E402
 
 NAME = "afclaude"                              # the container name prefix (AFCLAUDE_NAME, services layout), and the single container
 SERVICES = ("runner", "mcp", "web")           # container names: <prefix>-<service>
@@ -213,35 +214,37 @@ def container_runner(container: str, *args: str, limit: Optional[timedelta] = No
 
 
 def drain(conn: Any, container: str, max_wait_minutes: Optional[float],
-          run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None) -> bool:
+          run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None, cutover: bool = False) -> bool:
     """Hold new session runs and wait until none runs (runner.drain). -> drained. Through the container once the
     database is marked writers=container (the host cannot write it), else as before on the host's connection."""
     if container_writes(conn):
         extra = [] if max_wait_minutes is None else ["--max-wait", str(max_wait_minutes)]
+        extra += ["--cutover"] if cutover else []
         wait = timedelta(minutes=max_wait_minutes) if max_wait_minutes is not None else runner.drain_span(conn)
         return container_runner(container, "drain", *extra, limit=wait + EXEC_MARGIN, run=run) == 0
-    return runner.drain(conn, timedelta(minutes=max_wait_minutes) if max_wait_minutes is not None else None) == 0
+    return runner.drain(conn, timedelta(minutes=max_wait_minutes) if max_wait_minutes is not None else None,
+                        claim=identity.CUTOVER if cutover else None) == 0
 
 
 def undrain(conn: Any, container: str,
-            run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None) -> bool:
+            run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None, cutover: bool = False) -> bool:
     """Lift the drain. -> False when the container's `afclaude runner undrain` failed (alerted here), else True."""
     if container_writes(conn):
-        rc = container_runner(container, "undrain", limit=UNDRAIN_EXEC_LIMIT, run=run)
+        rc = container_runner(container, "undrain", *(["--cutover"] if cutover else []), limit=UNDRAIN_EXEC_LIMIT, run=run)
         if rc != 0:     # a drain that stays holds the next session runs until it expires (D-257): loud, not silent
             alert("deploy: the drain could not be lifted", f"`afclaude runner undrain` in {container} exited {rc}: "
                   "run it by hand (docker exec ... afclaude runner undrain), else new session runs wait until the "
                   "drain expires")
         return rc == 0
-    runner.undrain(conn)
+    runner.undrain(conn, identity.CUTOVER if cutover else None)
     return True
 
 
-def lift_drain(conn: Any, container: str = CONTAINER) -> int:
+def lift_drain(conn: Any, container: str = CONTAINER, cutover: bool = False) -> int:
     """An aborted deploy lifts its drain at once (undrain): else it would hold the next
     session runs until the drain expires (the longest session-run timeout + 5 min), long enough
     to turn a start into a missed one (D-257). -> 1 (the deploy's exit code)."""
-    undrain(conn, container)
+    undrain(conn, container, cutover=cutover)
     print("drain lifted (no rebuild)")
     return 1
 
@@ -679,6 +682,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--force", action="store_true",
                     help="rebuild even within 30 min of a session-window start or if draining or "
                          "clearing timed out (prints what was still running)")
+    ap.add_argument("--cutover", action="store_true",
+                    help="only for tools/cutover_5e.py: write the drain as runner:cutover, so it isn't use of the new install")
     args = ap.parse_args(argv)
 
     try:
@@ -701,13 +706,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     conn = store.connect()
     try:
         rc_container = runner_container(lay)
-        drained = drain(conn, rc_container, args.max_wait_drain)
+        drained = drain(conn, rc_container, args.max_wait_drain, cutover=args.cutover)
         cleared = wait_clear(timedelta(minutes=args.max_wait_clear), lister=lambda: container_processes(rc_container))
         if not (drained and cleared) and not args.force:
             print("deploy aborted: not drained/clear (see above); rerun with --force to rebuild anyway")
-            return lift_drain(conn, rc_container)
+            return lift_drain(conn, rc_container, args.cutover)
         if not check_start_guard(args.force):  # again: the drain and the clear wait can be long
-            return lift_drain(conn, rc_container)
+            return lift_drain(conn, rc_container, args.cutover)
     finally:
         conn.close()
 
@@ -720,7 +725,7 @@ def main(argv: Optional[List[str]] = None) -> int:
               "running; the drain was lifted. See the deploy's output.")
         conn = store.connect()
         try:
-            lift_drain(conn, runner_container(lay))   # no new runner boot will lift it (a failed build changes nothing)
+            lift_drain(conn, runner_container(lay), args.cutover)   # no new runner boot will lift it (a failed build changes nothing)
         finally:
             conn.close()
         return r.returncode

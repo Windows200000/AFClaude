@@ -59,6 +59,9 @@ _noted: set[str] = set()                  # the messages already logged by this 
 
 CLI = "cli"
 KEEPALIVE = "runner:keepalive"
+# The phase 5e cut-over driver's own writes on the new install (its deploy's drain, its failure alert), claimed with
+# `--cutover` outside a session: they are not use of the new copy, which would block the driver's rollback.
+CUTOVER = "runner:cutover"
 DISPATCHER = "runner:dispatcher"
 
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")       # the session / agent part of an actor (actions.ACTOR_RE)
