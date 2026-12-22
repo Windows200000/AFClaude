@@ -185,17 +185,51 @@ def session_message(name, repo=None, manager=True, insert=None, hooked=False, **
     compaction), then the standing-rule tail.
     hooked=True (a session started in this repo, rules_hooked(cwd)): the standing rules already
     come from the repo's SessionStart hook (D-225), so only the one-line pointer
-    (rules_pointer.md) follows. Otherwise they are inline: guard_respect.md + manager.md +
-    manager_project.md (the project's own rules, filled with the values of the project that owns
-    `repo`, default this checkout's: project_prompt_values; its commands are typed from `repo`,
-    prompts.tool_vars) + afk_rules.md; manager=False leaves out all but guard_respect.md (the
-    user's own sessions get a neutral message). One line because tmux send-keys would submit at
-    the first newline (every bundle `name` names here is `flat`)."""
-    values = project_prompt_values(repo) if manager and not hooked else None
+    (rules_pointer.md) follows. Otherwise guard_respect.md + rules_command.md follow: the command
+    that prints the rest (manager.md, manager_project.md filled with the values of the project that
+    owns `repo`, default this checkout's, afk_rules.md; project_rules) for the session to run,
+    because those ~13 k characters would leave a hand-off or an inbox message no room in the tmux
+    line (TMUX_LINE_MAX). The rules are built here too and thrown away, so a project whose rules
+    can't be built gets no message instead of a thinner one (D-235). manager=False leaves out all
+    but guard_respect.md (the user's own sessions get a neutral message). One line because tmux
+    send-keys would submit at the first newline (every bundle `name` names here is `flat`)."""
+    if manager and not hooked:
+        project_rules(repo)
+        fields.setdefault("rules_command", rules_command(repo))
     if name == "last_mile":      # D-368: the week target the slot fills to (a DB failure raises: no thinner text)
         fields.setdefault("last_stretch_target_pct", f"{afclaude_config.last_stretch_target():g}")
-    return prompts.bundle(name, values, insert=insert, hooked=hooked, manager=manager,
+    return prompts.bundle(name, None, insert=insert, hooked=hooked, manager=manager,
                           session_stop_pct=session_stop_pct(), **prompts.tool_vars(repo), **fields)
+
+
+def project_rules(repo=None):
+    """The standing rules of a task-manager session in the directory `repo` (default this checkout's)
+    that has no SessionStart hook: guard_respect, manager, manager_project (the values of the project
+    that owns `repo`, its commands typed from the install directory, prompts.tool_vars), afk_rules
+    (the project_rules bundle). Newlines kept: the session reads them from a command's output, not a
+    tmux line (`keepalive.py --rules-for`)."""
+    return prompts.bundle("project_rules", project_prompt_values(repo), session_stop_pct=session_stop_pct(),
+                          **prompts.tool_vars(repo))
+
+
+def rules_command(repo=None):
+    """The command a session in `repo` runs to read its standing rules (rules_command.md): see
+    prompts.rules_command (the install directory's keepalive.py, the directory as one shell word)."""
+    return prompts.rules_command(repo)
+
+
+def print_project_rules(repo):
+    """--rules-for: print project_rules(repo). An unbuildable text (a DB error, an unmigrated checkout
+    project) prints the error to stderr and exits 1, nothing partial on stdout: the session sees the
+    failure (D-235). No crash handler, alert or pause: this is a read command a project's session runs,
+    and the keep-alive already built the same rules at send time and fail-stopped there if it could not."""
+    try:
+        text = project_rules(os.path.abspath(repo))
+    except Exception as e:   # noqa: BLE001 - reported on stderr below
+        print(f"keepalive.py --rules-for: the standing rules could not be built: {type(e).__name__}: {e}",
+              file=sys.stderr)
+        raise SystemExit(1) from None
+    print(text)
 
 
 # The standing rules the repo's SessionStart hook injects (.claude/settings.json, D-225), in two
@@ -3033,15 +3067,22 @@ def _fillup_logged(key, sid, reason, st):
         fail_stop(f"start {key}: its FILLUP row could not be written to run_log", f"{type(e).__name__}: {e}")
 
 
-# One tmux send-keys line carries a whole message: tmux's command message is 16 KiB, so a line stays under
-# this (a first start with a long description would be refused at the launch, abort_start).
+# One tmux send-keys line carries a whole message. The limit is tmux's: the client sends the command's
+# arguments to the server in one 16 KiB IPC message, and a longer one is refused ("command too long", seen at
+# 16,3xx bytes). So a message stays under this, whatever it is made of; a part that is long and stable goes by
+# reference instead (the standing rules: rules_command.md, a long description: D-374), never trimmed.
+# (A new session's first message is passed as the claude argument, not typed, but keeps the same bound.)
 TMUX_LINE_MAX = 15000
+# The message after a /clear (hand-off + notes): bytes kept free for what is only known after the /clear (the
+# reset's text, the input that reached the old session: lost_text), and the least room worth a hand-off.
+AFTER_CLEAR_RESERVE = 1000
+HANDOFF_ROOM_MIN = 2000
 
 
 def first_start_message(name, path, desc, insert):
     """The message of a project's first start (create_task_manager): manager_first_start.md with the
     project's description (D-301), `insert` after it, and the standing rules (the pointer in this checkout,
-    else inline with the project's own values). A description that would put the line over TMUX_LINE_MAX
+    else the guard rule and the command that prints the rest, session_message). A description that would put the line over TMUX_LINE_MAX
     is not inlined (D-374): the line says it is too long and names the command that prints it in full
     (first_start_desc_ref.md); nothing is cut (D-235)."""
     own = rules_hooked(path)
@@ -3063,8 +3104,8 @@ def create_task_manager(project, arm=True, insert=None, actor=None):
     project's manager_session (project.edit) and its driven_sessions task-manager row (driven.set,
     names.tmux_name) stored first, then ka_resume.sh --new in the project's path with
     manager_first_start.md (the description: the one-off kickstart, D-301; `insert`, e.g. the
-    pacing, after it) and the standing rules (the hook pointer in this checkout, else inline with
-    manager_project.md filled with the project's own values), then the reply awaited. Anything failing before the launch raises with
+    pacing, after it) and the standing rules (the hook pointer in this checkout, else the guard rule and the
+    command that prints the rest with the project's own values), then the reply awaited. Anything failing before the launch raises with
     nothing written; anything failing from the writes through the launch (an exception, rc != 0)
     takes the session back off the project and ends its row (_take_back), then raises (D-235). A
     launch that timed out is taken back only if its tmux session does not exist; one that does is
@@ -3208,7 +3249,7 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
     path = transcript_path(sid)
     cwd = session_cwd(path)
     # 3b S4: AFClaude's task-manager (this checkout) gets the hook pointer and this PROGRESS.md; another
-    # project's gets the rules inline (manager_project.md with its own values, P3) and its own PROGRESS.md
+    # project's gets the guard rule and the command that prints its rules (manager_project.md with its own values, P3) and its own PROGRESS.md
     own = not cwd or rules_hooked(cwd)
     project = stall.get("project") or project_of(sid)
 
@@ -4177,14 +4218,17 @@ def reset_text(comp):
     return "cleared after a hand-off" + (f" ({', '.join(parts)})" if parts else "")
 
 
-def compact_resume_text(sid, save, trigger="run-end", progress=None, comp=None):
+def compact_resume_text(sid, save, trigger="run-end", progress=None, comp=None, max_handoff=None):
     """The text that gives the session its hand-off back after the reset -> (text, hand-off row):
     the session's (`sid`: the id it had before the /clear) latest unconsumed hand-off, which must be
     the one the save right before this reset wrote (`save`: save_before_compaction's result, status
     "saved"; compact_resume.md), pointing at `progress` (default: the session's project's
     PROGRESS.md, session_progress), and naming the reset `comp` (clear_session's result: reset_text).
     Anything else raises failstop.Failed (D-234): no save, the saved hand-off not found (e.g.
-    consumed or gone meanwhile), no project, or the DB could not be read."""
+    consumed or gone meanwhile), no project, or the DB could not be read. max_handoff (bytes): the room
+    the tmux line leaves for the hand-off itself: a longer one is cut in its longest free-text parts and
+    ends with the command that prints it in full (store.render_handoff); one that can't be made to fit
+    is a failstop.Failed too."""
     import failstop
     import store
     progress = progress or session_progress(sid)["progress"]
@@ -4203,7 +4247,11 @@ def compact_resume_text(sid, save, trigger="run-end", progress=None, comp=None):
         raise failstop.Failed("the saved hand-off was not found",
                               f"hand-off #{want} was saved, but the latest unconsumed one of {sid[:8]} is "
                               + (f"#{h['id']}" if h else "none"))
-    return load_prompt("compact_resume").format(handoff=store.render_handoff(h), progress=progress, tasks=TASKS_PY,
+    try:
+        handoff = store.render_handoff(h, max_handoff, f"python3 {TASKS_PY} handoff show --session {sid}")
+    except ValueError as e:
+        raise failstop.Failed("the hand-off does not fit the line", str(e)) from None
+    return load_prompt("compact_resume").format(handoff=handoff, progress=progress, tasks=TASKS_PY,
                                                 when=TRIGGER_TEXT[trigger][1], compaction=reset_text(comp)), h
 
 
@@ -4211,7 +4259,22 @@ def _jsonable(d):
     return {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in d.items()}
 
 
-def compact_with_handoff(sid, cwd, path, trigger="run-end", progress=None, before_follow=None):
+def after_clear_room(build, progress, trigger):
+    """The bytes of the message after a /clear (build(resume text, notes text): compact_after.md /
+    compact_after_run.md) that the hand-off may take: the line's limit less the message with an empty
+    hand-off and no notes, less AFTER_CLEAR_RESERVE. Notes get what the hand-off leaves (inbox_notes)."""
+    skeleton = load_prompt("compact_resume").format(handoff="", progress=progress, tasks=TASKS_PY,
+                                                    when=TRIGGER_TEXT[trigger][1], compaction=reset_text(None))
+    return TMUX_LINE_MAX - len(build(skeleton, None).encode()) - AFTER_CLEAR_RESERVE
+
+
+def notes_room(build, resume):
+    """The bytes the inbox notes may take in the message after a /clear: what the message with this
+    resume text and no notes leaves, less the separator byte the notes bring with them."""
+    return TMUX_LINE_MAX - len(build(resume, None).encode()) - 1
+
+
+def compact_with_handoff(sid, cwd, path, trigger="run-end", progress=None, before_follow=None, max_handoff=None):
     """The flow (D-233/D-234/D-238/D-328): save_before_compaction -> clear_session -> follow_clear
     -> compact_resume_text. trigger: run-end | idle | mid-run (TRIGGER_TEXT: the prompts' wording).
     -> (the hand-off text to send into the new session, the hand-off row to consume once it went
@@ -4223,6 +4286,9 @@ def compact_with_handoff(sid, cwd, path, trigger="run-end", progress=None, befor
     before_follow(new id): called after the /clear and its link (store_clear_link), before
     move_cleared moves the bookkeeping (the
     caller takes the new id's send lock there, D-262; its failstop.Failed stops the flow).
+    max_handoff (bytes, compact_resume_text): the hand-off's room in the message after the /clear; checked
+    right before the /clear, so a hand-off that can't be made to fit stops the flow with the session
+    uncleared.
     Also the live test (tools/test_compact_live.sh) runs exactly this."""
     import failstop
     rec = {}
@@ -4254,6 +4320,11 @@ def compact_with_handoff(sid, cwd, path, trigger="run-end", progress=None, befor
         if st == "timeout" and save.get("still_busy"):
             why += " (the session was still working on it)"
         raise failstop.Failed(f"no current hand-off before the compaction: {why}", save.get("error") or "", rec)
+    if max_handoff is not None:       # the message after the /clear must fit its line: known before it is typed
+        try:
+            compact_resume_text(sid, save, trigger, progress, None, max_handoff)
+        except failstop.Failed as e:
+            raise failstop.Failed(f"before the /clear: {e.why}", e.detail, rec) from None
     try:
         comp = clear_session(sid, cwd, path)
     except Exception as e:   # noqa: BLE001
@@ -4291,7 +4362,7 @@ def compact_with_handoff(sid, cwd, path, trigger="run-end", progress=None, befor
         raise failstop.Failed(unmoved, f"{type(e).__name__}: {str(e)[:300]}; " + follow_by_hand(sid, new),
                               rec) from None
     try:
-        insert, h = compact_resume_text(sid, save, trigger, progress, comp)
+        insert, h = compact_resume_text(sid, save, trigger, progress, comp, max_handoff)
     except failstop.Failed as e:
         raise failstop.Failed(e.why, e.detail, rec) from None
     rec["handoff_id"] = h["id"]
@@ -4300,13 +4371,17 @@ def compact_with_handoff(sid, cwd, path, trigger="run-end", progress=None, befor
     return insert, h, rec
 
 
+LOST_TIMES_MAX = 8      # the times lost_text names: its size is part of AFTER_CLEAR_RESERVE
+
+
 def lost_text(sid, path, lost):
     """The line the resume text carries when input reached the old session after its last hand-off
     check and before the /clear (inputs_since: a task notification, a subagent's or the owner's
     message): the hand-off can't hold it and the new session would never see it otherwise."""
     what = " and ".join(sorted({w for _, w in lost}))
     return (f"Not in this hand-off: {what} reached the session after the hand-off was written and before the "
-            f"/clear ({', '.join(_hm(t) for t, _ in lost)}); read it in the old transcript {path} (session {sid}) "
+            f"/clear ({', '.join(_hm(t) for t, _ in lost[:LOST_TIMES_MAX])}"
+            + (f", +{len(lost) - LOST_TIMES_MAX} more" if len(lost) > LOST_TIMES_MAX else "") + f"); read it in the old transcript {path} (session {sid}) "
             "and act on it.")
 
 
@@ -4328,15 +4403,15 @@ def consume_handoff(h, start_key):
         return False
 
 
-def inbox_notes(sid):
+def inbox_notes(sid, room=None):
     """D-241: the owner's noted inbox messages for this session, as one line for the next message
-    into it (inbox.notes_insert) -> (text or None, ids). A DB failure raises: the caller aborts
-    what it was about to send (D-235)."""
+    into it (inbox.notes_insert; room: the bytes the line has left for them) -> (text or None, ids).
+    A DB failure raises: the caller aborts what it was about to send (D-235)."""
     import inbox
     import store
     conn = store.connect()
     try:
-        return inbox.notes_insert(conn, sid)
+        return inbox.notes_insert(conn, sid, room)
     finally:
         conn.close()
 
@@ -4862,18 +4937,31 @@ def _compact_now(sid, path, d, rec, head):
             # leaves the session as it was (3c S1: no project = no save prompt, no /clear)
             proj = session_progress(sid)
             run = mid_run_text(sid, rec["threshold"], datetime.now(UTC)) if d.trigger == "mid-run" else None
-            insert, h, steps = compact_with_handoff(sid, cwd, path, d.trigger, proj["progress"], before_follow)
+
+            def build(resume, notes):    # the message after the /clear (compact_after.md / compact_after_run.md)
+                if run is None:
+                    return session_message("compact_after", repo=proj["repo"], hooked=rules_hooked(cwd),
+                                           resume=with_notes(resume, notes))
+                return session_message("compact_after_run", repo=proj["repo"], hooked=rules_hooked(cwd), resume=resume,
+                                       insert=notes, **run)
+            # the line's room for the hand-off, measured before anything is typed (tmux refuses a line over
+            # TMUX_LINE_MAX, and after the /clear that would leave the session without its hand-off)
+            room = after_clear_room(build, proj["progress"], d.trigger)
+            if room < HANDOFF_ROOM_MIN:
+                raise failstop.Failed("the message after the /clear leaves no room for the hand-off",
+                                      f"{room} bytes of the {TMUX_LINE_MAX} are left, at least {HANDOFF_ROOM_MIN} are "
+                                      "needed: the prompts or the project's values are too long; nothing was cleared")
+            insert, h, steps = compact_with_handoff(sid, cwd, path, d.trigger, proj["progress"], before_follow, room)
         except failstop.Failed as e:
             return _compaction_failed(sid, d.key, rec, e.why, e.detail, e.record, repo=(proj or {}).get("repo"))
         rec["steps"] = _jsonable(steps)
         new, npath = steps["new_session"], steps["new_path"]
-        notes, note_ids = inbox_notes(new)   # D-241: the owner's noted inbox messages (moved to the new id)
-        if run is None:
-            msg = session_message("compact_after", repo=proj["repo"], hooked=rules_hooked(cwd),
-                                  resume=with_notes(insert, notes))
-        else:
-            msg = session_message("compact_after_run", repo=proj["repo"], hooked=rules_hooked(cwd), resume=insert,
-                                  insert=notes, **run)
+        # D-241: the owner's noted inbox messages (moved to the new id), with the room the hand-off leaves
+        notes, note_ids = inbox_notes(new, notes_room(build, insert))
+        msg = build(insert, notes)
+        if len(msg.encode()) > TMUX_LINE_MAX:    # the room above should make this impossible: no refused line
+            raise ValueError(f"the message after the /clear is {len(msg.encode())} bytes, over the {TMUX_LINE_MAX} "
+                             "tmux can type in one line")
         sent_at = datetime.now(UTC)
         rc, out, err = fire(new, cwd, msg, "send-keys", driver="auto",
                             prompt="compact_after" if run is None else "compact_after_run")
@@ -5506,6 +5594,10 @@ def main():
                     help="the repo's SessionStart hook (D-225): print one part of the standing rules "
                          f"({' / '.join(RULES_PARTS)}) as hook JSON for a session started in this repo; "
                          "reads the hook input from stdin")
+    ap.add_argument("--rules-for", metavar="DIR",
+                    help="print the standing rules of a task-manager session working in DIR (the project's own "
+                         "values, the install's command paths): what the messages to a session outside this "
+                         "checkout's root tell it to run (rules_command.md)")
     ap.add_argument("--take-over-idle", action="store_true",
                     help="if an idle interactive process (e.g. an open terminal) holds the session, SIGTERM it and resume in tmux")
     ap.add_argument("--model", default=LAUNCH["model"], help="model to relaunch with (tmux resume)")
@@ -5521,6 +5613,8 @@ def main():
         sys.exit(f"keepalive.py {'--work-on' if args.work_on else '--now'}: {RETIRED_NOW}")
     if args.session_rules:
         return print_session_rules(args.session_rules)
+    if args.rules_for:
+        return print_project_rules(args.rules_for)
     if args.follow_clear:
         res = follow_clear_cli(*args.follow_clear)
         print(f"{args.follow_clear[0][:8]} -> {args.follow_clear[1][:8]}: tmux {res.get('tmux')}, projects "

@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional, TypeGuard
+from typing import TYPE_CHECKING, Any, Mapping, Optional
+
+if TYPE_CHECKING:           # the host's python3 is older than 3.10: the name is only for the type checker
+    from typing import TypeGuard
 
 PATH_LIKE = re.compile(r"^/[^\s/\x00][^\s\x00]*/[^\s\x00]+\Z|^/[^\s/\x00]+/[^\s/\x00]+\Z")
 MAX_LEN = 4096

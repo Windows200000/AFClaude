@@ -1772,10 +1772,16 @@ class SessionRules(unittest.TestCase):
         for part in ("D-212", "D-204", "keepalive.py --run-stopped", "(D-224)", "remaining ~5%"):
             self.assertIn(part, fill)                              # the fill-up specifics stay in the message
 
-    def test_outside_the_repo_the_rules_stay_inline(self):
+    def test_outside_the_repo_the_rules_come_by_a_command(self):
+        # the ~13 k characters of rules do not fit a tmux line: the message has the guard rule and the command
         m = ka.session_message("continue", reason="r", progress="P.md")
+        self.assertIn("Guard hooks", m)
+        self.assertIn(f"`python3 {ka.HERE}/keepalive.py --rules-for {ka.HERE}`", m)
+        for part in ("TASK-MANAGER", "usage_report.py", "AFK rules (unattended runs)"):
+            self.assertNotIn(part, m)
+        rules = ka.project_rules()
         for part in self.FULL:
-            self.assertIn(part, m)
+            self.assertIn(part, rules)
         self.assertNotIn("SessionStart hook;", m)
         neutral = ka.session_message("continue_foreign", manager=False, hooked=True, reason="r", context="")
         self.assertIn("Guard hooks", neutral)                       # the user's own sessions: unchanged

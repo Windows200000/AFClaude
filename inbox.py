@@ -250,25 +250,43 @@ def _note_item(m: dict[str, Any], about: str | None = None) -> str:
     return f"#{m['id']} ({_stamp(m, about)}): \"{text}\""
 
 
-def notes_insert(conn: sqlite3.Connection, session_id: str) -> tuple[str | None, list[int]]:
+def notes_insert(conn: sqlite3.Connection, session_id: str, room: int | None = None) -> tuple[str | None, list[int]]:
     """The noted messages for the session as one line for a message into it (inbox_notes.md),
     oldest first, at most NOTES_MAX characters (the rest waits for the next message), and their
-    ids (mark them included once the message went out). Nothing noted: (None, [])."""
+    ids (mark them included once the message went out). Nothing noted: (None, []).
+    room (bytes): the line has only this much room for the whole text: only the notes that fit go (none
+    may), the rest waits for the next message and a pointer says so (a message after a /clear carries a
+    long hand-off: notes go first, tmux refuses a line over 16 KiB)."""
     items: list[str] = []
     ids: list[int] = []
     size = 0
-    for m in reversed(store.list_inbox(conn, "noted", session_id, limit=200)):
+    noted = list(reversed(store.list_inbox(conn, "noted", session_id, limit=200)))
+
+    def text(left: int) -> str:
+        more = f" ({left} more: python3 tasks.py inbox list)" if left > 0 else ""
+        return prompt("inbox_notes").format(notes=" ".join(items) + more).strip()
+
+    total = len(store.list_inbox(conn, "noted", session_id, limit=1000)) if noted else 0
+    for m in noted:
         item = _note_item(m, question_about(conn, m))
         if items and size + len(item) > NOTES_MAX:
             break
+        if room is not None:
+            items.append(item)
+            fits = len(text(total - len(ids) - 1).encode()) <= room
+            items.pop()
+            if not fits:
+                break
         items.append(item)
         ids.append(m["id"])
         size += len(item)
     if not items:
-        return None, []
-    left = len(store.list_inbox(conn, "noted", session_id, limit=1000)) - len(ids)
-    more = f" ({left} more: python3 tasks.py inbox list)" if left > 0 else ""
-    return prompt("inbox_notes").format(notes=" ".join(items) + more).strip(), ids
+        if not total:
+            return None, []
+        waiting = (f"{total} noted inbox message{'s' if total > 1 else ''} did not fit this line and wait for the "
+                   "next message: python3 tasks.py inbox list")
+        return (waiting, []) if room is None or len(waiting.encode()) <= room else (None, [])
+    return text(total - len(ids)), ids
 
 
 def held_insert(conn: sqlite3.Connection, session_id: str) -> tuple[str | None, list[int]]:

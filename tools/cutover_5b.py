@@ -76,7 +76,7 @@ MCP_LINE = "claude mcp add --scope user afclaude -- afclaude mcp stdio"
 BUILD_LIMIT = 1800       # seconds for the image build
 UP_LIMIT = 600
 STOP_LIMIT = 150         # `docker stop` of the old container: its stop grace is 90 s
-CHECK_LIMIT = 600        # `afclaude host check` (the non-e2e checks' budgets add up to less)
+CHECK_LIMIT = 600        # `afclaude host check` (a normal run takes seconds; the non-e2e checks' budgets add up to 690 s worst case)
 EXEC_LIMIT = 60
 HEALTH_WAIT = timedelta(minutes=6)
 CLEAR_WAIT = timedelta(minutes=10)

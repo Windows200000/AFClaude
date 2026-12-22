@@ -1637,7 +1637,7 @@ SETTINGS: dict[str, Setting] = {
                                            "is killed and fails (D-234)", "automation"),
     # phase 5b K6: the lower bound is the sum of the scheduled checks' own timeouts + 1 min
     # (hostcheck.RUN_WORST_CASE; test_runner checks it), so a check's own timeout and its clear error fire first
-    "runner_timeout_host_check": _num(10, 0.5, 720, "Runner: minutes a host-check run may take before it is "
+    "runner_timeout_host_check": _num(15, 0.5, 720, "Runner: minutes a host-check run may take before it is "
                                       "killed and fails (D-234)", "automation"),
     "host_claude_tested_version": Setting("2.1", _claude_version_prefix, "Newest Claude Code version the "
                                           "host check has been tested with, as a prefix (2.1 = any 2.1.x): a "
