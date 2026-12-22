@@ -1554,6 +1554,19 @@ def run_marks(chain, st):
     return tuple([t for t in ts if t] for ts in (fired, stops, hits, comps))
 
 
+def newest_write(files):
+    """The last write to any of these transcripts, None without one. A subagent's file can vanish at any moment
+    (Claude Code's cleanup): it counts as not there; any other error raises."""
+    out = []
+    for f in files:
+        try:
+            if os.path.exists(f):
+                out.append(datetime.fromtimestamp(file_mtime(f), UTC))
+        except FileNotFoundError:
+            continue
+    return max(out, default=None)
+
+
 def run_active(session_id, now, st=None):
     """A keep-alive run is going right now (read-only; the quickview's next run, D-202): a real
     fire for this session (a window-start, postponed start, last-stretch slot or fill-up; not a
@@ -1581,11 +1594,8 @@ def run_active(session_id, now, st=None):
     if not path or stall_info(last_turn_message(path)):
         return None
     files = [path] + chain_subagent_files(path, chain)
-    try:
-        last = max(file_mtime(f) for f in files if os.path.exists(f))
-    except ValueError:
-        return None
-    return fire if now - datetime.fromtimestamp(last, UTC) <= RUN_IDLE else None
+    last = newest_write(files)
+    return fire if last is not None and now - last <= RUN_IDLE else None
 
 
 def mark_run_stopped(session_id, now, path=None):
@@ -1765,7 +1775,7 @@ def note_chat_run(sid, now, st):
     if flow and flow[1] is None:                         # the hand-off's own turns are no run
         return None
     files = [path] + chain_subagent_files(path, session_chain(sid, disk))
-    newest = max((datetime.fromtimestamp(file_mtime(f), UTC) for f in files if os.path.exists(f)), default=None)
+    newest = newest_write(files)
     if newest is None or now - newest > RUN_IDLE:
         return None
     row = sprint_of(sid)

@@ -41,6 +41,7 @@ import store  # noqa: E402
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
 INBOX_PREFIX = "[AFClaude inbox #"           # the owner's dashboard message delivered into the session
+PROPOSAL_NOTICE = re.compile(r"\[AFClaude inbox #\d+\] An agent's proposal ")   # prompts/proposal_notice.md: no owner text
 KEEPALIVE_PREFIXES = ("[keep-alive]", "This session was compacted", "You are the long-running", "[AFClaude",
                       "/compact", "<command-name>/compact", "/clear", "<command-name>/clear")   # D-328: the /clear it types
 INTERRUPT_PREFIX = "[Request interrupted"
@@ -129,7 +130,7 @@ def prompt_kind(e: Mapping[str, Any], text: str) -> str:
         return "summary"
     text = unwrap_paste(text)
     if text.lstrip().startswith(INBOX_PREFIX):
-        return "inbox"
+        return "keepalive" if PROPOSAL_NOTICE.match(text.lstrip()) else "inbox"
     if text.lstrip().startswith(KEEPALIVE_PREFIXES):
         return "keepalive"
     origin = e.get("origin")

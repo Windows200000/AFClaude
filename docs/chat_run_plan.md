@@ -57,10 +57,10 @@ A dashboard message AFClaude types into the session (`[AFClaude inbox #N]`) is t
 | event | what happens |
 |---|---|
 | idle gap, then more work | the record is still there; `run_active` sees the new writes, as for a fired run |
-| the session waits for something of its own (a timer until the next window, a long test run) | it is paused, not over: quiet, so `run_active` says no after 15 min, but its hand-off + /clear is a mid-run one (`chat_run_waits`). Its timer goes on with it in the new session |
+| the session waits for something of its own (a timer until the next window, a long test run) | it is paused, not over: quiet, so `run_active` says no after 15 min, but its hand-off + /clear is a mid-run one (`chat_run_waits`). Its timer goes on with it in the new session. Also past the 5 h of its record, for as long as something it launched in the last 5 h is open (a run with its own timers goes on over several windows) |
 | clean stop | ends it; from then on only a new message of the owner can start a run, and only work launched after it counts. Late worker reports start none, whatever their turns launch. The same after our /clear at a run's end or in an idle chat |
 | session limit | ends it; the runner continues nothing (D-204). If the session goes on by its own timer (D-402), the next sign writes a new record |
-| 5 h cap | as after a limit: a new record for the new window; this also covers a fired run that works on |
+| 5 h cap | as after a limit: a new record for the new window at the next launch of a turn of its own; this also covers a fired run that works on. Until that launch the dashboard shows no run |
 | our /clear mid-run | followed through the cleared chain; the run goes on. While a hand-off + /clear runs, no record is written |
 | automatic compaction | same session id, nothing changes |
 | runner restart | the record is in the DB; the key comes from the transcript, so a second look writes the same one |
@@ -76,7 +76,7 @@ A dashboard message AFClaude types into the session (`[AFClaude inbox #N]`) is t
 
 ## 3. Hand-off + /clear at 150k
 
-With the record, `decide()` takes its existing mid-run path with all its guards. New is only the text: `prompts/compact_after_chat_run.md` instead of `compact_after_run.md` when the record is of kind `chat`. It says the owner ordered the run in chat, to continue with the hand-off's next steps and the workers and timers it lists, and the window's end and pace; no budget.
+With the record, `decide()` takes its existing mid-run path with all its guards. New is only the text: `prompts/compact_after_chat_run.md` instead of `compact_after_run.md` when the record is of kind `chat`. It says the owner ordered the run in chat, to continue with the hand-off's next steps and the workers and timers it lists, and the window's end and pace; no budget. A question with one slow look-up can be recorded as a run too, so the text says to go on only with ordered work that is still open, and else to start nothing and run `--run-stopped`. The owner's quiet of 10 min also counts from a message typed while a turn runs, which the transcript holds as a `queued_command` attachment.
 
 A second small part: when Claude Code compacts a task-manager by itself, one progress line says so, with the last reason our clear was held. No alert, no pause.
 
@@ -128,5 +128,5 @@ Each step is one brief on a live-code branch, with an Opus review (D-411).
 1. **The record and the clear (built).** `chat_run.py` (pure detector, mypy --strict), its call in the watch pass before the compaction check, the kind `chat`, the new prompt, the progress line for automatic compactions. Dashboard, run-now, proposals, triage, chaining and 5-min readings follow from the record. Booking stays as it is until step 2: `run_metrics`, `pacing` and `usage_split` leave `chat` records out, and `usage_model.fire_times` always does (the owner's prompt is not a message AFClaude typed). The fill-up leaves them out until step 3. The shorter gap of §3 (D-418).
    Tests: the 22.12. sequence failing first, each guard, a quick look-up stays a chat, stop / limit / 5 h / restart, no fire counted, the runner path.
 2. **Booking.** Run rows of kind `chat`, the split and the usage driver, the ETA, the forecast over chats and chat-started runs together. Existing rows are not rewritten.
-3. **Fill-up and pace.** The fill-up after a chat-started run; the pace and window end given to the task-manager once when its chat becomes a run, through the prompt hook if it also runs for worker reports (to check), else with the next message; no extra typed turn. Also: a chat that only set a timer for later (§3) must not be told after a clear that nothing goes on.
+3. **Fill-up and pace.** The fill-up after a chat-started run; the pace and window end given to the task-manager once when its chat becomes a run, through the prompt hook if it also runs for worker reports (to check), else with the next message; no extra typed turn. Also: whether the mid-run path should need something open (a run whose last turn ended with nothing in the background has stopped, fired or not; today the text settles it). Also: a chat that only set a timer for later (§3) must not be told after a clear that nothing goes on.
 4. **Sprint.** Before a sprint can be started (with S4 of docs/sprint_plan.md): work of a running sprint past its record's 5 h gets a record of kind `sprint`, a sprint at its stop is a run that waits; tests for both.

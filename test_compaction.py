@@ -793,7 +793,8 @@ class RunStartedInChat(Env):
         self.assertEqual(rec["status"], "compacted", rec.get("error"))
         after = self.sent[-1][1]
         self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_chat_run")
-        for part in ("The run goes on (D-307/D-328, D-417)", "passed 150k tokens",
+        for part in ("What is open of this run goes on (D-307/D-328, D-417)", "Go on only with work the owner ordered",
+                     "If nothing is open, or everything waits for the owner's answer, start nothing", "passed 150k tokens",
                      "not started by the keep-alive (started in chat by the owner)",
                      f"it counts since {ka._hm(self.asked)} and has no budget of its own",
                      f"which ends at {ka._hm(self.reset)}", "workers and timers it lists", "--run-stopped"):
@@ -930,6 +931,19 @@ class RunStartedInChat(Env):
         d, _ = self.compact()
         self.assertFalse(d.due)
         self.assertRegex(d.reason, r"the owner wrote \d min ago")
+
+    def test_a_subagent_file_that_vanishes_does_not_stop_the_pass(self):
+        """Claude Code cleans it up between the look for it and its time."""
+        gone, real = os.path.join(self.path[:-len(".jsonl")], "subagents", "agent-gone.jsonl"), ka.file_mtime
+        open(gone, "w").close()
+
+        def mtime(f):
+            if f == gone:
+                raise FileNotFoundError(f)
+            return real(f)
+        with mock.patch.object(ka, "file_mtime", side_effect=mtime):
+            self.assertEqual(len(self.watch()), 1)
+            self.assertEqual(ka.run_active(SID, datetime.now(UTC)), self.asked)
 
     def paused_run(self, command="until [ $(date +%d%H%M) -ge 222150 ]; do sleep 30; done; echo go on", stopped=False):
         """The case of 22.12. 19:12: the recorded run stands at its session stop, its workers have reported, and since

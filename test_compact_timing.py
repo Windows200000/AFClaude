@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402  (hermetic: a temp DB)
 import actions  # noqa: E402
 import compact_timing as ct  # noqa: E402
+import prompts  # noqa: E402
 import store  # noqa: E402
 
 UTC = timezone.utc
@@ -355,6 +356,8 @@ class MidRunHold(unittest.TestCase):
         e = {"origin": {"kind": "human"}}
         self.assertEqual(ct.prompt_kind(e, "[AFClaude inbox #12] The owner wrote this"), "inbox")
         self.assertEqual(ct.prompt_kind(e, "[AFClaude] something else"), "keepalive")
+        notice = prompts.default("proposal_notice").replace("{id}", "13")
+        self.assertEqual(ct.prompt_kind(e, notice), "keepalive")                    # an agent's, not the owner's
         self.assertEqual(ct.prompt_kind(e, "a question"), "owner")
 
     def test_context_state_threshold(self):
