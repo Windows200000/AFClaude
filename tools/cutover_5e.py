@@ -158,6 +158,10 @@ class CutoverError(RuntimeError):
     """A phase failed: the driver records it, alerts, pushes and stops (D-235)."""
 
 
+class UsedMeanwhile(CutoverError):
+    """A rollback found the new install used only after it had taken the new services down: the old copy stays closed."""
+
+
 def is_read_only(argv: List[str], env: Optional[Mapping[str, str]] = None) -> bool:
     """Whether a call only reads (all a dry-run may run): cutover_5b's docker/compose/`git rev-parse`, and here also `git status`,
     `for-each-ref`, `worktree list`, `remote get-url`, `claude auth status`, `tmux -S SOCK has-session`, and the installed host
@@ -1740,17 +1744,49 @@ class Cutover:
             return 1
         self.apply = True
         self.log_path = os.path.join(self.rundir, LOG_FILE)
+        self.unfence_started = False
         try:
             self.do_rollback()
+        except UsedMeanwhile as e:
+            self.alert("5e rollback refused", f"{e} Do not unfence the old copy; fix forward (`{self.cmd_line('cutover --apply --continue-run')}`) or "
+                       "move again.")
+            self.push("AFClaude was not rolled back: the new copy got new work while the rollback was asked for. The old copy stays closed; "
+                      "follow the alert.")
+            self.out(f"rollback refused: {e}")
+            return 1
         except BaseException as e:  # noqa: BLE001 - a failed rollback is the loudest alert there is (D-235)
-            self.alert("5e rollback failed", f"{type(e).__name__}: {e}. The old copy may still be fenced and the new one down: run the "
-                       f"steps of `{self.cmd_line('rollback')}` by hand (new services down, `backup.py unfence --new-server-not-running`, old services up).")
-            self.push(f"The rollback of AFClaude's move stopped: {e}. The old copy is probably still closed: follow the alert (it names the steps).")
+            if self.unfence_started:
+                self.alert("5e rollback failed", f"{type(e).__name__}: {e}. The old copy may still be fenced and the new one down: run the "
+                           f"steps of `{self.cmd_line('rollback')}` by hand (new services down, `backup.py unfence --new-server-not-running`, old "
+                           "services up).")
+                self.push(f"The rollback of AFClaude's move stopped: {e}. The old copy is probably still closed: follow the alert (it names the steps).")
+            else:                               # nothing checked for use after the new services went: never send anyone to unfence
+                self.alert("5e rollback failed", f"{type(e).__name__}: {e}. The old copy is still closed (its fence was not touched) and the new "
+                           f"services may be down. Fix the cause and run `{self.cmd_line('rollback')}` again: it checks again whether the new "
+                           "install was used. Do not unfence by hand.")
+                self.push(f"The rollback of AFClaude's move stopped: {e}. The old copy is still closed: follow the alert.")
             self.out(f"ROLLBACK FAILED: {e}")
             if isinstance(e, (KeyboardInterrupt, SystemExit)):
                 raise
             return 1
         return 0
+
+    def refuse_if_used_meanwhile(self) -> None:
+        """The new services are gone, the fence still holds: look once more whether the new install was used (an answer, a resume or a
+        message may have arrived since the check before the question). If so, start them again and refuse (UsedMeanwhile)."""
+        why = self.resumed_reason()
+        if not why:
+            return
+        self.latch_resumed(why)
+        try:
+            self.do_services_up()
+            up = "Its services were started again."
+        except (CutoverError, OSError, subprocess.SubprocessError) as e:
+            co = self.new_checkout()
+            up = (f"Its services could NOT be started again ({e}): start them with `{os.path.join(co, '.venv', 'bin', 'python')} "
+                  f"{os.path.join(co, 'tools', 'deploy.py')} --cutover`.")
+        raise UsedMeanwhile(f"the new install was used while the rollback was asked for ({why}): it has work the old copy lacks, so there "
+                            f"is no rollback and the old copy stays closed. {up}")
 
     def do_rollback(self) -> None:
         for c in self.new_services():
@@ -1759,6 +1795,8 @@ class Cutover:
         if os.path.isdir(self.new_checkout()):
             self.step(self.quickview_cmd(self.new_checkout(), "down"), "taking the new quickview down", timeout=STEP_LIMIT,
                       env={"AFCLAUDE_DATA": self.new_data})
+        self.refuse_if_used_meanwhile()
+        self.unfence_started = True
         argv, env = self.oneoff(False, ["backup.py", "unfence", "--new-server-not-running"])
         self.step(argv, "ending the move fence on the old database", timeout=STEP_LIMIT, env=env)
         self.step(self.compose(self.old, "up", "-d"), "starting the old services", timeout=BUILD_LIMIT, env=self.side_env(False))

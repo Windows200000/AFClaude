@@ -1490,6 +1490,58 @@ class UsedByTheDriverTest(Base):
         self.assertEqual(at, sorted(at), lines)      # the new containers are looked for and removed, then the fence ends, then the old ones start
         self.assertTrue(driver.state["rolled_back"])
 
+    def owner_writes_while_asked(self, prompt):
+        """The `type yes` question, with a task the owner adds in the new install while it waits."""
+        conn = store.connect(self.db)
+        try:
+            actions.perform(conn, "task.add", {"title": "the owner's", "project": "AFClaude"}, actor="cli", via="cli")
+        finally:
+            conn.close()
+        return "yes"
+
+    def rollback_with_use_after_the_question(self):
+        self.go_failing_at("validate --part b")
+        started = len(self.run.calls)
+        driver = self.make()
+        driver.ask = self.owner_writes_while_asked
+        self.assertEqual(driver.rollback(), 1, self.text())
+        return driver, [" ".join(argv) for argv, _kw in self.run.calls[started:]]
+
+    def test_use_that_arrives_while_the_rollback_asks_keeps_the_old_copy_closed(self):
+        driver, lines = self.rollback_with_use_after_the_question()
+        self.assertFalse([ln for ln in lines if "backup.py unfence" in ln], lines)
+        removed = next(n for n, ln in enumerate(lines) if "name=^afclaude-runner$" in ln)
+        self.assertTrue([ln for ln in lines[removed:] if ln.endswith("tools/deploy.py --cutover")], lines)     # the new side is put back
+        self.assertIn("task.add", self.state()["resumed"])
+        self.assertNotIn("rolled_back", self.state())
+        self.assertEqual(self.alerts[-1][0], "5e rollback refused")
+        self.assertIn("Do not unfence", self.alerts[-1][1])
+        self.assertIn("started again", self.alerts[-1][1])
+
+    def test_use_found_late_with_services_that_will_not_start_names_the_command(self):
+        def fail(cmd):
+            return 1 if self.alerts_expected and cmd.endswith("tools/deploy.py --cutover") else 0
+        self.alerts_expected = False
+        self.go_failing_at("validate --part b")
+        self.run.fail = fail
+        self.alerts_expected = True
+        driver = self.make()
+
+        driver.ask = self.owner_writes_while_asked
+        self.assertEqual(driver.rollback(), 1, self.text())
+        self.assertIn("could NOT be started again", self.alerts[-1][1])
+        self.assertIn("deploy.py --cutover", self.alerts[-1][1])
+        self.assertFalse([1 for argv, _kw in self.run.calls if "unfence" in argv])
+
+    def test_a_rollback_that_fails_before_the_fence_ends_never_says_to_unfence(self):
+        self.go_failing_at("validate --part b")
+        self.run.fail = lambda cmd: 1 if "quickview" in cmd and cmd.endswith(" down") else 0
+        self.alerts.clear()
+        self.assertEqual(self.make().rollback(), 1, self.text())
+        self.assertIn("Do not unfence", self.alerts[-1][1])
+        self.assertIn("again", self.alerts[-1][1])
+        self.assertNotIn("new services down, `backup.py unfence", self.alerts[-1][1])
+
     def test_a_rollback_is_refused_from_a_claude_session(self):
         for var in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_GUARD_DISABLE"):
             self.assertFalse(Cutover(self.run, apply=False, environ={var: "1"}).is_human_owner(), var)
