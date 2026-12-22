@@ -156,7 +156,7 @@ def step_working_root(env: Env) -> dict[str, Any]:
             raise ValueError("an empty answer is refused: the working folder has no default, choose one (an absolute path)")
         if saved and answer != saved:                   # the restored database names another root: X5's path map moves it
             raise StepError(f"the restored database names the working folder {saved}, not {answer}: restoring into a "
-                            "different folder needs the path-map restore (phase 5d X5)")
+                            "different folder needs the path-map restore (`restore --working-root`, phase 5d X5)")
         workroot.check_root(answer)
         _ancestor_refusals(answer, conf)
         env.perform("install.working_root", {"root": answer, "origin": origin})

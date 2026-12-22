@@ -58,7 +58,7 @@ clear_problem with its own source and kind).
 
     python3 backup.py create --out DIR [--db PATH] [--with-wal-archive]   # -> the bundle path and its manifest (JSON)
     python3 backup.py verify BUNDLE [--password-file FILE]      # every check of a restore, nothing written
-    python3 backup.py restore BUNDLE --into DIR [--at MOMENT] [--password-file FILE] [--claude-into DIR]   # DIR/afclaude.db; DIR must not hold a database
+    python3 backup.py restore BUNDLE --into DIR [--at MOMENT] [--password-file FILE] [--claude-into DIR | --working-root DIR]   # DIR/afclaude.db; DIR must not hold a database
     python3 backup.py rollback --at MOMENT [--dry-run] # the live database back to a moment (rollback.py, B5)
     python3 backup.py maintenance status|end           # the write fence a rollback holds (rollback.py)
     python3 backup.py create --move --out DIR --undo-history take|leave [--dry-run] [--force]
@@ -681,7 +681,7 @@ def _open_tar(bundle: str, password: bytes | None) -> Iterator[tarfile.TarFile]:
 
 def _read(bundle: str, into: str, archives_into: str | None = None, key_into: str | None = None,
           space_in: str | None = None, claude_into: str | None = None, allow_claude: bool = True,
-          password: bytes | None = None) -> dict[str, Any]:
+          password: bytes | None = None, on_manifest: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Check the bundle and extract its database to into/afclaude.db: exactly the members its manifest lists
     (regular files, fixed names: no path from the archive is ever used), a valid manifest, every member's size and
     sha256, the database's integrity, and its meta and row counts equal to the manifest. The WAL archive's members
@@ -693,7 +693,8 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
     claude_into (when given) receives claude/... as <claude_into>/config|root/... with each file's mtime. `allow_claude`
     False (restore without a `claude_into`, until the whitelisted restore of the Claude part exists, X5) refuses a bundle with
     a Claude part before anything is written: a restore that would silently drop the Claude data is not a restore (D-235,
-    D-161). `password`: the key of a bundle_crypt envelope (_open_tar). -> the manifest."""
+    D-161). `password`: the key of a bundle_crypt envelope (_open_tar). `on_manifest`: called with the checked manifest before
+    anything is written (the restore's preflight of the Claude part, phase 5d X5; its error stops the read). -> the manifest."""
     if not os.path.isfile(bundle):
         raise BackupError(f"no bundle at {bundle}")
     dst = os.path.join(into, DB_NAME)
@@ -718,8 +719,10 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                 raise BackupError(f"the manifest is not valid JSON ({e})") from e
             if "claude" in manifest and not allow_claude:
                 raise BackupError(f"this is {'an export' if manifest['kind'] == 'export' else 'a move'} bundle with a claude/ part: "
-                                  "restoring that part is not built yet (phase 5d X5; `restore --claude-into DIR` only stages "
-                                  "it); `verify` checks it")
+                                  "restore it with --working-root DIR (phase 5d X5: the path-map restore into a new working "
+                                  "folder; `--claude-into DIR` only stages it); `verify` checks it")
+            if on_manifest is not None:
+                on_manifest(manifest)
             if sorted(names) != sorted([MANIFEST, *manifest["files"]]):
                 raise BackupError(f"the bundle must hold exactly the files its manifest lists (and {MANIFEST}); it holds "
                                   f"{', '.join(repr(n) for n in names[:10])}")
@@ -815,7 +818,8 @@ def verify(bundle: str, password: bytes | None = None) -> dict[str, Any]:
 
 
 def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli",
-            at: Optional[datetime] = None, password: bytes | None = None, claude_into: str | None = None) -> dict[str, Any]:
+            at: Optional[datetime] = None, password: bytes | None = None, claude_into: str | None = None,
+            claude: Any = None) -> dict[str, Any]:
     """Restore the bundle as into/afclaude.db (design §11.3): refuses when into already holds a
     database or runs a service (the runner's and the web service's lock files are taken for the span, rollback.hold_locks:
     a service started meanwhile finds its lock taken); checks everything (_read, free space included); refuses a schema
@@ -835,7 +839,12 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
     kept lineages' directories), master_key (its id or None)}. `actor`: default this process's principal.
     `password`: of a password-protected bundle (bundle_crypt; the move file, 5e E2). A bundle with a Claude part (export, or
     a move made with --with-claude) is refused unless `claude_into` is given: a new or empty directory the part is staged
-    in as config/... and root/... (the whitelisted restore onto the host is phase 5d X5)."""
+    in as config/... and root/... (staging only). `claude` (restore_claude.ClaudeRestore, phase 5d X5, D-187): the real restore of
+    that part into a new working root: its preflight runs before anything is written (the host kit has `claude-restore`, host.json
+    lists the new root and its config dir), the part is staged in the work area, the database's paths are mapped
+    (install.path_map: working_root, driven_sessions, projects, ...) and the mapped members are written through the host kit;
+    only then the database is put in place, so a failure leaves the data folder as it was and nothing on the host. The result
+    gets `claude`: the restore record."""
     import rollback          # (rollback imports this module)
     bundle, into = os.path.abspath(bundle), os.path.abspath(into)
     actor = actor or identity.cli_actor()
@@ -857,11 +866,12 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
     work: str | None = None
     key_target = os.path.join(into, KEY_FILE)
     key_made = linked = claude_made = claude_empty = ok = False
+    claude_record: dict[str, Any] | None = None
     try:
         work = tempfile.mkdtemp(prefix=".restore-", dir=into)
         archives = os.path.join(work, "archives")
         key_work = os.path.join(work, KEY_FILE)
-        if claude_into is not None:
+        if claude_into is not None and claude is None:
             claude_into = os.path.abspath(claude_into)
             if not os.path.lexists(claude_into):
                 claude_made = True
@@ -869,8 +879,13 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
                 raise BackupError(f"{claude_into} is not an empty directory: a restore never writes into one that holds files")
             else:
                 claude_empty = True
-        manifest = _read(bundle, work, archives_into=archives, key_into=key_work, space_in=into, allow_claude=claude_into is not None,
-                         claude_into=claude_into, password=password)
+        if claude is not None:
+            if claude_into is not None:
+                raise BackupError("--claude-into (staging only) and --working-root (the restore) are two different things: give one")
+            claude_into = os.path.join(work, "claude-stage")
+        manifest = _read(bundle, work, archives_into=archives, key_into=key_work, space_in=into,
+                         allow_claude=claude_into is not None, claude_into=claude_into, password=password,
+                         on_manifest=claude.preflight if claude is not None else None)
         if manifest["master_key"] is not None and os.path.lexists(key_target):
             raise BackupError(f"{into} already holds {KEY_FILE}: the bundle carries the install's key and a restore never "
                               "overwrites one; choose an empty data directory")
@@ -922,6 +937,7 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
                                           "the install before the move" if manifest["kind"] == "move" else
                                           f"restored from a backup (bundle of {moment}): its processes belong to the "
                                           "install that was backed up"), actor, via=via)
+            claude_record = (claude.apply(conn, manifest, claude_into, actor=actor, via=via) if claude is not None else None)
             check = _meta(conn, "master_key_check")
             conn.execute("PRAGMA journal_mode=DELETE")       # fold the WAL in: one file to move
         finally:
@@ -948,7 +964,8 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
         return {"db": target, "manifest": manifest, "install_epoch": res["install_epoch"],
                 "paused": res["paused"], "reason": res["reason"], "at": moment, "archive": placed.get(ARCHIVE_DIR),
                 "kept": sorted(p for n, p in placed.items() if n != ARCHIVE_DIR),
-                "master_key": manifest["master_key"]["key_id"] if manifest["master_key"] is not None else None}
+                "master_key": manifest["master_key"]["key_id"] if manifest["master_key"] is not None else None,
+                "claude": claude_record}
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
@@ -1307,6 +1324,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     r.add_argument("--claude-into", default=None, metavar="DIR",
                    help="a bundle with a Claude part: stage it in this new or empty directory (restoring it onto the host is "
                         "phase 5d X5); without this a bundle with a Claude part is refused")
+    r.add_argument("--working-root", default=None, metavar="DIR",
+                   help="a bundle with a Claude part: the working folder of THIS install (D-187: no default; the bundle's old one is "
+                        "shown for reference only): the part is restored into it with the path map (phase 5d X5: AFClaude's config "
+                        "dir DIR/.claude-afclaude, the projects' BACKLOG.md into their clones); run in the AFClaude container "
+                        "(the host kit's bridge), the host kit must list DIR and its config dir (the owner's installer line is "
+                        "printed when it does not)")
     r.add_argument("--at", default=None, metavar="MOMENT",
                    help="the moment inside the bundle's WAL archive, ISO 8601 with a time zone (default: the bundle's own time)")
     s = sub.add_parser("stamp", help="give a database that predates the install marker its install_id")
@@ -1328,8 +1351,12 @@ def main(argv: Optional[list[str]] = None) -> int:
                 out = verify(a.bundle, pw)
         elif a.cmd == "restore":
             import rollback
+            claude = None
+            if a.working_root is not None:
+                import restore_claude
+                claude = restore_claude.ClaudeRestore(a.working_root)
             out = restore(a.bundle, a.into, at=rollback.parse_at(a.at) if a.at else None,
-                          password=bundle_password(a.bundle, a.password_file), claude_into=a.claude_into)
+                          password=bundle_password(a.bundle, a.password_file), claude_into=a.claude_into, claude=claude)
         elif a.cmd == "run":
             out = _reported("manual" if a.manual else "scheduled", lambda: run_scheduled(manual=a.manual),
                             actor=identity.cli_actor(), via="cli", clears=True)

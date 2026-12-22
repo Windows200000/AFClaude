@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""Tests for the restore with the path map (restore_claude.py, pathmap.py, actions install.path_map; phase 5d step X5 of
+docs/phase5d_plan.md §5; D-165, D-187, D-161, D-173, D-338, D-235). Export bundles of the fixture installs of test_export.py
+(separate and shared mode) are restored into a new data folder and a new working root, with the host kit as a stub over
+temporary directories (the real `claude-restore` is tested by docs/phase5d_x5_kit_claude_restore.patch; set AFCLAUDE_X5_KIT to a
+patched host_exec.py to run the round trip through it as well). Temp DBs and directories only; nothing is signalled."""
+import testenv  # noqa: F401  (first: a temp DB, no live settings)
+
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import unittest
+from typing import Any, Sequence
+from unittest import mock
+
+import actions
+import backup
+import export
+import pathmap
+import restore_claude
+import rollback
+import setupstate
+import store
+from test_export import SID_A, SID_B, SID_O, SID_S, Fixture, SharedFixture, put, sha
+
+PLAN_ROOT = "/placeholder-never-used"
+
+
+def read(path: str) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+class StubRestoreKit:
+    """The kit's `claude-restore` over local directories: the same refusals the real one makes (a config dir that holds files, an
+    existing file, a project's clone that is missing, a name that escapes), in-process."""
+
+    def __init__(self, root: str, cid: str = "afclaude", have_command: bool = True, listed: bool = True) -> None:
+        self.root, self.cid = root, cid
+        self.cdir = os.path.join(root, ".claude-afclaude")
+        self.have_command, self.listed = have_command, listed
+        self.calls: list[list[restore_claude.Member]] = []
+
+    def check(self) -> None:
+        if not self.have_command:
+            raise export.KitUnavailable(f"{export.KIT_MISSING}: the installed kit lacks claude-restore")
+
+    def host_config(self) -> dict[str, Any]:
+        return {"roots": [self.root] if self.listed else ["/elsewhere"], "config_dirs": {self.cid: self.cdir} if self.listed else {},
+                "data": "/data"}
+
+    def restore(self, config_id: str, root_index: int, members: Sequence[restore_claude.Member]) -> dict[str, str]:
+        self.calls.append(list(members))
+        if os.path.isdir(self.cdir) and os.listdir(self.cdir):
+            raise restore_claude.RestoreError("claude-restore: the config dir exists and is not an empty directory")
+        made: list[str] = []
+        fresh = not os.path.lexists(self.cdir)
+        try:
+            for m in members:
+                scope, _, rel = m.name.partition("/")
+                if ".." in rel.split("/") or rel.startswith("/") or scope not in ("config", "root"):
+                    raise restore_claude.RestoreError(f"claude-restore: member name {m.name}")
+                if scope == "root" and rel in ("CLAUDE.md",) or ".claude" in rel.split("/") and scope == "root":
+                    raise restore_claude.RestoreError(f"claude-restore: {m.name} is never written")
+                dst = os.path.join(self.cdir if scope == "config" else self.root, *rel.split("/"))
+                if scope == "root" and not os.path.isdir(os.path.dirname(dst)) and "backlog" not in rel.split("/")[:-1]:
+                    raise restore_claude.RestoreError(f"claude-restore: {os.path.dirname(rel)} does not exist (the project's clone must be there)")
+                if os.path.lexists(dst):
+                    raise restore_claude.RestoreError(f"claude-restore: {m.name}: File exists")
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(m.path, "rb") as src, open(dst, "wb") as out:
+                    out.write(src.read())
+                made.append(dst)
+                os.utime(dst, (m.mtime, m.mtime))
+                if hashlib.sha256(read(dst)).hexdigest() != m.sha256:
+                    raise restore_claude.RestoreError(f"claude-restore: {m.name} does not match its sha256")
+        except restore_claude.RestoreError:
+            for p in made:
+                os.remove(p)
+            if fresh:
+                shutil.rmtree(self.cdir, ignore_errors=True)
+            raise
+        return {m.name: m.sha256 for m in members}
+
+
+class Restoring(Fixture):
+    """A new data folder and a new working root beside the fixture install (the old one)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.new_root = os.path.join(self.tmp, "newroot")
+        self.new_data = os.path.join(self.tmp, "newdata")
+        os.makedirs(self.new_root)
+        self.ncdir = os.path.join(self.new_root, ".claude-afclaude")
+        patcher = mock.patch.object(actions, "_root_facts", return_value={"home_dirs": [], "data_dirs": [], "other_roots": []})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def restore(self, bundle: str, kit: Any = None, root: str | None = None, **kw: Any) -> dict[str, Any]:
+        root = self.new_root if root is None else root
+        cr = restore_claude.ClaudeRestore(root, kit=kit or StubRestoreKit(root))
+        return backup.restore(bundle, self.new_data, claude=cr, **kw)
+
+    def new_db(self) -> str:
+        return os.path.join(self.new_data, "afclaude.db")
+
+    def nsql(self, fn: Any) -> Any:
+        conn = store.connect(self.new_db())
+        try:
+            return fn(conn)
+        finally:
+            conn.close()
+
+    def assert_nothing_restored(self) -> None:
+        self.assertFalse(os.path.exists(self.new_db()))
+        self.assertFalse(os.path.lexists(self.ncdir))
+
+
+class SeparateRoundTrip(Restoring):
+    def setUp(self) -> None:
+        super().setUp()
+        self.separate_dir()
+        self.proj = os.path.join(self.root, "alpha")
+        put(f"{self.proj}/BACKLOG.md", "# backlog\n")
+        put(f"{self.proj}/backlog/n/x.md", "note")
+        self.sql(lambda c: store.add_project(c, "Alpha", None, self.proj))
+        os.makedirs(os.path.join(self.new_root, "alpha"))                      # the project's clone on the new side
+        self.sql(lambda c: store.upsert_driven_session(c, SID_B, kind="review", tmux="afc-b", config_dir=self.cdir, cwd=self.root))
+        self.sql(lambda c: store.upsert_driven_session(c, SID_S, kind="stall", tmux="afc-s", config_dir="default", cwd="/home/owner/p"))
+        self.sql(lambda c: store.put_setting(c, "working_root_origin", "setup", "t"))
+        self.sql(lambda c: c.execute("INSERT INTO prompt_vars(project_id, name, value, version, updated_at) VALUES (1, 'pv_dir', ?, 1, 'now')",
+                                     (self.proj + "/docs",)))
+        self.sql(lambda c: c.execute("INSERT INTO prompt_vars(project_id, name, value, version, updated_at) VALUES (1, 'pv_other', '/srv/other/place', 1, 'now')"))
+        self.bundle = self.make()["path"]
+        self.manifest = backup.verify(self.bundle)
+
+    def test_every_file_comes_back_with_its_checksum_under_the_new_root(self) -> None:
+        res = self.restore(self.bundle)
+        new_enc, old_enc = export.encode_cwd(self.new_root), export.encode_cwd(self.root)
+        self.assertNotEqual(new_enc, old_enc)
+        files = {f["member"]: f for f in self.manifest["claude"]["files"]}
+        spec_owned = set(res["claude"]["not_written"])
+        self.assertIn("claude/root/CLAUDE.md", spec_owned)
+        mapped = 0
+        for member, f in files.items():
+            if member in spec_owned or member.startswith("claude/root/"):
+                continue
+            rel = member[len("claude/config/"):]
+            if rel.startswith("projects/" + old_enc):
+                rel = "projects/" + new_enc + rel[len("projects/" + old_enc):]
+            dst = os.path.join(self.ncdir, rel)
+            self.assertTrue(os.path.isfile(dst), dst)
+            if member == "claude/config/.claude.json":
+                self.assertEqual(sha(read(dst)), res["claude"]["rewritten"]["config/" + rel]["to"])
+                self.assertEqual(res["claude"]["rewritten"]["config/" + rel]["from"], f["sha256"])
+            else:
+                self.assertEqual(sha(read(dst)), f["sha256"], member)
+            mapped += 1
+        self.assertGreater(mapped, 5)
+        self.assertEqual(res["claude"]["dir_map"][old_enc], new_enc)
+        self.assertEqual(read(os.path.join(self.new_root, "alpha", "BACKLOG.md")), b"# backlog\n")
+
+    def test_the_claude_json_keys_the_history_and_the_database_paths_are_mapped(self) -> None:
+        res = self.restore(self.bundle)
+        cj = json.loads(read(os.path.join(self.ncdir, ".claude.json")))
+        self.assertIn(self.new_root, cj["projects"])
+        self.assertNotIn(self.root, cj["projects"])
+        self.assertEqual(cj["githubRepoPaths"]["acme/proj"], [self.new_root])
+        hist = [json.loads(x) for x in read(os.path.join(self.ncdir, "history.jsonl")).splitlines()]
+        self.assertEqual([h["project"] for h in hist], ["/x/one", "/x/two"])        # not under the old root: kept, and listed
+        self.assertIn("history.jsonl project: /x/one", res["claude"]["files_unmapped"])
+        self.assertEqual(res["install_epoch"], 1)
+        self.assertTrue(res["paused"])
+        get = lambda k: self.nsql(lambda c: actions.get_setting(c, k))     # noqa: E731
+        self.assertEqual((get("working_root"), get("working_root_origin"), get("claude_config_mode")),
+                         (self.new_root, "restore", "separate"))
+        paths = self.nsql(lambda c: [r[0] for r in c.execute("SELECT path FROM projects WHERE path IS NOT NULL")])
+        self.assertEqual(paths, [os.path.join(self.new_root, "alpha")])
+        rows = {r[0]: (r[1], r[2], r[3]) for r in self.nsql(lambda c: c.execute("SELECT session_id, kind, cwd, config_dir FROM driven_sessions").fetchall())}
+        self.assertEqual(rows[SID_B], ("review", self.new_root, self.ncdir))
+        self.assertEqual(rows[SID_S], ("stall", "/home/owner/p", "default"))      # the owner's session keeps its own
+        pv = {r[0]: r[1] for r in self.nsql(lambda c: c.execute("SELECT name, value FROM prompt_vars").fetchall())}
+        self.assertEqual(pv["pv_dir"], os.path.join(self.new_root, "alpha", "docs"))
+        self.assertEqual(pv["pv_other"], "/srv/other/place")
+        rec = self.nsql(lambda c: actions.restore_record(c))
+        self.assertIn("prompt_vars pv_other of project 1: /srv/other/place", rec["unmapped"])
+        self.assertEqual(rec["mapped"]["projects"], 1)
+        self.assertEqual(rec["claude"]["config_id"], "afclaude")
+
+    def test_spec_owned_members_are_not_written_and_the_differences_are_listed(self) -> None:
+        put(f"{self.root}/.claude/settings.json", "{}")
+        put(f"{self.root}/.claude/hooks/guard.sh", "guard")
+        bundle = self.make()["path"]
+        kit = StubRestoreKit(self.new_root)
+        res = self.restore(bundle, kit=kit)
+        written = {m.name for m in kit.calls[0]}
+        self.assertFalse(any(n.startswith("root/.claude") or n == "root/CLAUDE.md" for n in written))
+        self.assertTrue({"claude/root/CLAUDE.md"} <= set(res["claude"]["not_written"]))
+        self.assertTrue(any(d.startswith("claude/root/CLAUDE.md: carried sha256") for d in res["claude"]["differences"]), res["claude"]["differences"])
+        self.assertFalse(os.path.exists(os.path.join(self.new_root, "CLAUDE.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.new_root, ".claude")))
+
+    def test_the_backlog_goes_into_the_clone_and_a_missing_clone_stops_the_restore_with_its_name(self) -> None:
+        os.rmdir(os.path.join(self.new_root, "alpha"))
+        with self.assertRaises(restore_claude.RestoreError) as cm:
+            self.restore(self.bundle)
+        self.assertIn("alpha", str(cm.exception))
+        self.assertIn("Clone the project", str(cm.exception))
+        self.assert_nothing_restored()
+        os.makedirs(os.path.join(self.new_root, "alpha"))
+        self.restore(self.bundle)
+        self.assertEqual(read(os.path.join(self.new_root, "alpha", "BACKLOG.md")), b"# backlog\n")
+        self.assertEqual(read(os.path.join(self.new_root, "alpha", "backlog", "n", "x.md")), b"note")
+
+    def test_a_new_root_inside_the_old_workspace_or_holding_it_is_refused_before_anything_is_written(self) -> None:
+        for bad in (os.path.join(self.root, "inner"), self.root, os.path.dirname(self.root)):
+            with self.assertRaises(restore_claude.RestoreError) as cm:
+                self.restore(self.bundle, root=bad)
+            self.assertIn("working folder", str(cm.exception))
+            self.assert_nothing_restored()
+
+    def test_an_empty_or_relative_root_is_refused(self) -> None:
+        for bad in ("", "relative/dir"):
+            with self.assertRaises(restore_claude.RestoreError):
+                self.restore(self.bundle, root=bad)
+        self.assert_nothing_restored()
+
+    def test_a_non_empty_config_dir_is_refused_and_the_data_folder_stays_empty(self) -> None:
+        put(f"{self.ncdir}/old", "keep")
+        with self.assertRaises(restore_claude.RestoreError):
+            self.restore(self.bundle)
+        self.assertFalse(os.path.exists(self.new_db()))
+        self.assertEqual(os.listdir(self.ncdir), ["old"])
+
+    def test_a_kit_without_claude_restore_stops_with_the_reinstall_error(self) -> None:
+        with self.assertRaises(restore_claude.RestoreError) as cm:
+            self.restore(self.bundle, kit=StubRestoreKit(self.new_root, have_command=False))
+        self.assertIn("host bridge reinstall needed", str(cm.exception))
+        self.assert_nothing_restored()
+
+    def test_a_host_json_that_does_not_list_the_folder_prints_the_installer_line_and_writes_nothing(self) -> None:
+        with self.assertRaises(restore_claude.RestoreError) as cm:
+            self.restore(self.bundle, kit=StubRestoreKit(self.new_root, listed=False))
+        self.assertIn("install_host_bridge.sh", str(cm.exception))
+        self.assertIn(self.new_root, str(cm.exception))
+        self.assertIn("--claude-config-dir", str(cm.exception))
+        self.assert_nothing_restored()
+
+    def test_a_failure_after_the_staging_leaves_the_data_folder_as_it_was(self) -> None:
+        put(f"{os.path.join(self.new_root, 'alpha')}/BACKLOG.md", "mine")
+        with self.assertRaises(restore_claude.RestoreError):
+            self.restore(self.bundle)
+        self.assertFalse(os.path.exists(self.new_db()))
+        self.assertEqual(os.listdir(self.new_data), [])
+        self.assertFalse(os.path.lexists(self.ncdir) and os.listdir(self.ncdir))
+
+    def test_a_project_path_outside_the_old_root_in_a_shared_bundle_is_a_clear_error(self) -> None:
+        pairs = [("/old/a/p", "/n/p")]
+        with self.assertRaises(restore_claude.RestoreError):
+            restore_claude.project_pairs(True, "/old/b", "/n", [("P", "/old/a/p")])
+        with self.assertRaises(restore_claude.RestoreError):
+            restore_claude.project_pairs(True, "/old", "/n", [("P", "/old/x/p"), ("Q", "/old/y/p")])
+        self.assertEqual(pairs[0][0], "/old/a/p")
+
+    def test_a_bundle_without_a_claude_part_is_refused_for_working_root_and_a_claude_bundle_without_it(self) -> None:
+        plain = backup.create(os.path.join(self.tmp, "plain"), self.db)["path"]
+        with self.assertRaises(restore_claude.RestoreError):
+            self.restore(plain)
+        with self.assertRaises(backup.BackupError) as cm:
+            backup.restore(self.bundle, self.new_data)
+        self.assertIn("--working-root", str(cm.exception))
+
+
+class SharedIntoSeparate(Restoring, SharedFixture):
+    def setUp(self) -> None:
+        SharedFixture.setUp(self)
+        self.new_root = os.path.join(self.tmp, "newroot")
+        self.new_data = os.path.join(self.tmp, "newdata")
+        os.makedirs(os.path.join(self.new_root, "AFClaude"))
+        self.ncdir = os.path.join(self.new_root, ".claude-afclaude")
+        p = mock.patch.object(actions, "_root_facts", return_value={"home_dirs": [], "data_dirs": [], "other_roots": []})
+        p.start()
+        self.addCleanup(p.stop)
+        put(f"{self.proj}/BACKLOG.md", "# b\n")
+        text, digest = self.sel_text()
+        self.bundle = self.make(shared_selection=True, accept=digest, echo=lambda t: None)["path"]
+
+    def test_projects_move_to_new_root_slug_and_only_afclaudes_files_come_along(self) -> None:
+        res = self.restore(self.bundle)
+        old_proj, new_proj = self.proj, os.path.join(self.new_root, "AFClaude")
+        old_enc, new_enc = export.encode_cwd(old_proj), export.encode_cwd(new_proj)
+        self.assertEqual(res["claude"]["dir_map"][old_enc], new_enc)
+        self.assertEqual(res["claude"]["dir_map"][export.encode_cwd(self.root)], export.encode_cwd(self.new_root))
+        self.assertTrue(os.path.isfile(os.path.join(self.ncdir, "projects", new_enc, f"{SID_A}.jsonl")))
+        self.assertTrue(os.path.isfile(os.path.join(self.ncdir, "projects", new_enc, "memory", "MEMORY.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.ncdir, "projects", old_enc)))
+        self.assertEqual(read(os.path.join(new_proj, "BACKLOG.md")), b"# b\n")
+        cj = json.loads(read(os.path.join(self.ncdir, ".claude.json")))
+        self.assertIn(new_proj, cj["projects"])
+        self.assertIn(self.new_root, cj["projects"])
+        # the owner's user-level files of the shared dir are not restored: the spec writes AFClaude's own
+        for rel in ("settings.json", "hooks/h.sh"):
+            self.assertFalse(os.path.exists(os.path.join(self.ncdir, rel)), rel)
+        self.assertIn("claude/config/settings.json", res["claude"]["not_written"])
+        self.assertTrue({"claude/root/CLAUDE.md", "claude/root/.claude/settings.json", "claude/root/.claude/hooks/guard.sh"} <= set(res["claude"]["not_written"]))
+        self.assertFalse(os.path.exists(os.path.join(self.new_root, ".claude")))
+        self.assertFalse(os.path.exists(os.path.join(self.new_root, "CLAUDE.md")))
+        self.assertTrue(any("claude/config/hooks/h.sh" in d for d in res["claude"]["differences"]))
+        rows = {r[0]: (r[1], r[2], r[3]) for r in self.nsql(lambda c: c.execute("SELECT session_id, kind, cwd, config_dir FROM driven_sessions").fetchall())}
+        self.assertEqual(rows[SID_O], ("own", new_proj, self.ncdir))
+        self.assertEqual(rows[SID_S][2], "default")
+        self.assertEqual(rows[SID_S][1], self.owner_proj)                      # the owner's stalled session: untouched
+        get = lambda k: self.nsql(lambda c: actions.get_setting(c, k))     # noqa: E731
+        self.assertEqual((get("working_root"), get("claude_config_mode"), get("working_root_origin")), (self.new_root, "separate", "restore"))
+        self.assertEqual(self.nsql(lambda c: c.execute("SELECT path FROM projects WHERE name='AFClaude'").fetchone()[0]), new_proj)
+
+    def test_credentials_travel_with_the_tick_and_the_account_block_with_them(self) -> None:
+        self.restore(self.bundle)
+        self.assertEqual(read(os.path.join(self.ncdir, ".credentials.json")), b"creds")
+
+
+class PathMapRules(unittest.TestCase):
+    def test_prefix_exact_and_longest_first(self) -> None:
+        pm = pathmap.PathMap(prefix=(("/a/work/p", "/n/p"), ("/a/cfg", "/n/.c")), exact=(("/a", "/n"),))
+        self.assertEqual(pm.map("/a"), "/n")
+        self.assertEqual(pm.map("/a/work/p/x/y"), "/n/p/x/y")
+        self.assertEqual(pm.map("/a/cfg"), "/n/.c")
+        self.assertIsNone(pm.map("/a/work/other"))
+        self.assertIsNone(pm.map("/a/work/pq"))
+
+    def test_walk_lists_what_it_cannot_map_and_leaves_slash_commands_alone(self) -> None:
+        pm = pathmap.PathMap(prefix=(("/a", "/n"),))
+        unmapped: list[str] = []
+        got = pm.walk({"x": ["/a/b/c", "/usage", "text /a/b", "/q/r/s"], "y": {"z": "/a/d/e"}}, "doc", unmapped)
+        self.assertEqual(got, {"x": ["/n/b/c", "/usage", "text /a/b", "/q/r/s"], "y": {"z": "/n/d/e"}})
+        self.assertEqual(unmapped, ["doc: /q/r/s"])
+
+    def test_the_new_root_refusals(self) -> None:
+        self.assertIsNotNone(pathmap.new_root_refusal("/o/ws", "/o/ws/new"))
+        self.assertIsNotNone(pathmap.new_root_refusal("/o/ws", "/o/ws"))
+        self.assertIsNotNone(pathmap.new_root_refusal("/o/ws", "/o"))
+        self.assertIsNone(pathmap.new_root_refusal("/o/ws", "/o/new"))
+
+
+class RollbackKeepsSetup(unittest.TestCase):
+    """The X3 review note: a same-host rollback keeps the setup when the folders are unchanged; a restore or move never does."""
+
+    def setUp(self) -> None:
+        self.tmp = os.path.realpath(__import__("tempfile").mkdtemp(prefix="afclaude-rb-"))
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.db = os.path.join(self.tmp, "afclaude.db")
+        conn = store.connect(self.db, create=True)
+        self.iid = store.get_meta(conn, "install_id")
+        for k, v in (("working_root", "/w/root"), ("claude_config_mode", "separate")):
+            store.put_setting(conn, k, v, "t")
+        rec = setupstate.add_step(setupstate.empty(self.iid, 0), "data_dir", {}, "t")
+        store.set_meta(conn, setupstate.META_KEY, json.dumps(rec))
+        conn.commit()
+        conn.close()
+
+    def restored(self, kind: str, live_host: Any) -> dict[str, Any]:
+        conn = store.connect(self.db)
+        try:
+            src = {"install_id": self.iid, "install_epoch": 0, "created_at": "2026-01-01T00:00:00Z", "app_version": "x",
+                   "schema_version": store.SCHEMA_VERSION, "bundle_sha256": "0" * 64, "kind": kind}
+            params: dict[str, Any] = {"source": src}
+            if live_host is not None:
+                params["live_host"] = live_host
+            out: dict[str, Any] = actions.perform(conn, "install.restored", params, actor="cli", via="cli")
+            conn.commit()
+            state = actions.setup_state(conn)
+            return {"out": out, "steps": list(state["steps"])}
+        finally:
+            conn.close()
+
+    def test_a_rollback_with_the_same_folders_keeps_the_record(self) -> None:
+        r = self.restored("rollback", {"working_root": "/w/root", "claude_config_mode": "separate"})
+        self.assertTrue(r["out"]["setup_kept"])
+        self.assertEqual(r["steps"], ["data_dir"])
+
+    def test_a_rollback_across_a_changed_root_or_mode_drops_it(self) -> None:
+        r = self.restored("rollback", {"working_root": "/w/other", "claude_config_mode": "separate"})
+        self.assertFalse(r["out"]["setup_kept"])
+        self.assertEqual(r["steps"], [])
+
+    def test_a_restore_a_move_and_a_rollback_without_facts_never_keep_it(self) -> None:
+        for kind, live in (("backup", {"working_root": "/w/root", "claude_config_mode": "separate"}), ("move", None), ("rollback", None)):
+            self.setUp()
+            r = self.restored(kind, live)
+            self.assertFalse(r["out"]["setup_kept"], kind)
+            self.assertEqual(r["steps"], [], kind)
+
+
+@unittest.skipUnless(os.environ.get("AFCLAUDE_X5_KIT"), "AFCLAUDE_X5_KIT names a host_exec.py of kit 12 (the patched copy)")
+class ThroughTheRealKit(Restoring):
+    """The same restore through the real `claude-restore` of the patched kit in its test mode (a throwaway host.json)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.separate_dir()
+        os.makedirs(os.path.join(self.new_root, "alpha"), exist_ok=True)
+        self.bundle = self.make()["path"]
+        self.hj = os.path.join(self.tmp, "host.json")
+        with open(self.hj, "w") as fh:
+            json.dump({"format": 2, "roots": [self.new_root], "repo": os.path.join(self.tmp, "repo"), "claude": "/bin/true",
+                       "data": self.new_data, "config_dirs": {"afclaude": self.ncdir}}, fh)
+        os.chmod(self.hj, 0o600)
+
+    def exec_kit(self) -> Any:
+        hj, he = self.hj, os.environ["AFCLAUDE_X5_KIT"]
+
+        class ExecKit(restore_claude.BridgeRestoreKit):
+            def _call(self, remote: list[str]) -> "subprocess.Popen[bytes]":
+                env = dict(os.environ, AFCLAUDE_HOST_JSON=hj, AFCLAUDE_HOST_EXEC_LOG=os.devnull)
+                env.pop("SSH_ORIGINAL_COMMAND", None)
+                return subprocess.Popen([sys.executable, he, "--run", shlex.join(remote)], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+
+            def check(self) -> None:
+                pass
+
+            def host_config(self) -> dict[str, Any]:
+                with open(hj) as fh:
+                    return dict(json.load(fh))
+        return ExecKit()
+
+    def test_round_trip_and_a_second_restore_into_the_same_dir_is_refused(self) -> None:
+        res = self.restore(self.bundle, kit=self.exec_kit())
+        self.assertGreater(res["claude"]["written"], 5)
+        mode = stat.S_IMODE(os.stat(os.path.join(self.ncdir, ".claude.json")).st_mode)
+        self.assertEqual(mode, 0o600)
+        with self.assertRaises(restore_claude.RestoreError) as cm:
+            backup.restore(self.bundle, os.path.join(self.tmp, "newdata2"),
+                           claude=restore_claude.ClaudeRestore(self.new_root, kit=self.exec_kit()))
+        self.assertIn("holds files", str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
+_ = rollback, PLAN_ROOT

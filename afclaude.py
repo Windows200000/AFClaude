@@ -53,6 +53,7 @@ ROUTES: dict[str, Route] = {
     "prompts": Route("prompts.py", help="the prompt store: vars | override | ... (prompts.py)"),
     "host": Route("hostcheck.py", help="host check [name ...] [--blocking]: validate the host setup (hostcheck.py); status"),
     "export": Route("export.py", help="--out DIR [--no-credentials] [--shared-selection [--accept DIGEST]] | guide BUNDLE: the export bundle (5d X4)"),
+    "restore": Route("backup.py", ("restore",), help="BUNDLE --into DATA_DIR [--working-root DIR]: restore a backup, export or move bundle; --working-root puts its Claude part into the new working folder with the path map (5d X5)"),
     "setup": Route("setup_cli.py", help="on the host: choose the data folder (no default), new install or restore (5c B7); in the container: host checks, working folder, plan, sign-in ... (5d X3)"),
     "workroot": Route("workroot.py", help="legacy-root [--root DIR]: record this install's launch root as its working root (5d X1)"),
 }
