@@ -497,29 +497,78 @@ class DryRunSecondProject(unittest.TestCase):
 
 
 class Prompts(unittest.TestCase):
-    def test_another_projects_inline_rules_fit_one_tmux_line(self):
-        # P3: the inline rules of a hook-less project carry manager_project.md (its own values; here the
-        # defaults) instead of nothing; a first start's description is capped by what is left of the line
-        other = "/srv/another-project"
+    """The tmux line budget: every message type to another project's task-manager (the case with the most
+    text: its standing rules come by a command, not inline) measured against TMUX_LINE_MAX with a long
+    install path and long variable parts, and it keeps a real margin: the limit used to be met within
+    ~100 bytes, so one more prompt line or a longer path failed a start (an alert and a pause)."""
+    MARGIN = 2000
+    OTHER = "/srv/another-project"
+    LONG_REPO = "/" + "r" * 119                                  # a 120-character install path
+    PACE = "This run is for the project " + "x" * 64 + ". " + "PACE " * 120
+
+    def messages(self, repo_dir):
+        """One worst-case message per kind session_message types for a manager session (not hooked)."""
+        tv = {"hooked": False, "repo": self.OTHER, "progress": "/p/PROGRESS.md"}
+        sm = ka.session_message
+        with mock.patch.object(ka.host, "repo_dir", lambda: repo_dir):
+            return {
+                "continue": sm("continue", reason="window start, " + "r" * 300, insert=self.PACE, **tv),
+                "fillup": sm("fillup", reason="x" * 300, remaining="12.5", reset="00:00 CEST", insert=self.PACE, **tv),
+                "last_mile": sm("last_mile", reason="x" * 300, insert=WORST_LAST_STRETCH_PACE + self.PACE, **tv),
+                "manager_first_start": sm("manager_first_start", project="x" * 64, path=self.OTHER, desc="d" * 600,
+                                          insert=self.PACE, **tv),
+                "compact_after": sm("compact_after", resume="H" * 6000, hooked=False, repo=self.OTHER),
+                "compact_after_run": sm("compact_after_run", resume="H" * 6000, threshold="150000", started="00:00",
+                                        reason="x" * 300, budget="budget " * 10, pace=self.PACE, hooked=False,
+                                        repo=self.OTHER),
+                "inbox_now": sm("inbox_now", at="x", id="1", notes="n", text="t" * 1000, hooked=False, repo=self.OTHER)}
+
+    def test_every_message_type_keeps_a_margin_with_a_long_install_path(self):
+        for repo_dir in ("/srv/afclaude", self.LONG_REPO):
+            for kind, msg in self.messages(repo_dir).items():
+                with self.subTest(kind=kind, path=len(repo_dir)):
+                    self.assertLessEqual(len(msg.encode()) + self.MARGIN, TMUX_LINE_MAX)
+
+    def test_the_install_path_is_named_once_for_the_rules(self):
+        # the longer the path, the more a repeated mention would cost: the rules' command is the one place
+        short, long_ = self.messages("/srv/afclaude"), self.messages(self.LONG_REPO)
+        grow = len(self.LONG_REPO) - len("/srv/afclaude")
+        for kind in short:
+            self.assertLessEqual(len(long_[kind].encode()) - len(short[kind].encode()), grow, kind)
+
+    def test_another_projects_rules_come_by_a_command(self):
+        # P3: the rules of a hook-less project are manager_project.md with its own values (here the defaults),
+        # printed by the command the message names; the message keeps the guard rule
         msg = ka.session_message("continue", reason="window start, " + "r" * 300, progress="/p/PROGRESS.md",
-                                 insert="This run is for the project " + "x" * 64 + ". " + "PACE " * 120,
-                                 hooked=False, repo=other)
-        self.assertLess(len(msg.encode()), TMUX_LINE_MAX)
-        self.assertIn("usage_report.py", msg)                       # manager_project.md is in it ...
-        self.assertNotIn("tools/check_public.py", msg)              # ... without AFClaude's own lines
-        self.assertIn(" ".join(ka.load_prompt("manager").split())[:60], msg)
-        first = ka.session_message("manager_first_start", project="x" * 64, path="/p", desc="d" * 600,
-                                   progress="/p/PROGRESS.md", insert="PACE " * 120, hooked=False, repo=other)
-        self.assertLess(len(first.encode()), TMUX_LINE_MAX)
+                                 insert=self.PACE, hooked=False, repo=self.OTHER)
+        self.assertIn(f"`python3 {ka.host.repo_dir()}/keepalive.py --rules-for {self.OTHER}`", msg)
+        self.assertIn("Guard hooks may be disabled", msg)              # safety stays in the line
+        self.assertNotIn("usage_report.py", msg)                       # manager_project.md is not in it ...
+        self.assertNotIn(" ".join(ka.load_prompt("manager").split())[:60], msg)
+        rules = ka.project_rules(self.OTHER)                           # ... it is in what the command prints
+        self.assertIn("usage_report.py", rules)
+        self.assertNotIn("tools/check_public.py", rules)               # without AFClaude's own lines
+        self.assertIn(ka.load_prompt("manager").strip()[:60], rules)
+        self.assertIn(ka.load_prompt("afk_rules").strip(), rules)
+        self.assertIn(ka.load_prompt("guard_respect").strip(), rules)
+
+    def test_the_rules_command_prints_the_rules(self):
+        import io
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        with redirect_stdout(out):
+            ka.print_project_rules(self.OTHER)
+        self.assertEqual(out.getvalue(), ka.project_rules(self.OTHER) + "\n")
+        self.assertIn("\n", ka.project_rules(self.OTHER))              # newlines kept: not a tmux line
 
     def test_a_last_stretch_first_start_leaves_room_for_a_description(self):
         # D-368/D-389: the run-pace part of a first start is at its longest with the last-stretch text (in
-        # place of run_pace.md) and the chain (keepalive.run_pace_text); a 100-byte description still fits
+        # place of run_pace.md) and the chain (keepalive.run_pace_text); a long description still fits
         pace = " ".join([ka.load_prompt("run_last_stretch").format(target="99", aim_min="15", pace=WORST_LAST_STRETCH_PACE),
                          ka.load_prompt("run_chain").format(next="00:00 CET", until="00:00 CET")])
-        first = ka.session_message("manager_first_start", project="x" * 64, path="/p", desc="d" * 100,
-                                   progress="/p/PROGRESS.md", insert=pace, hooked=False, repo="/srv/another-project")
-        self.assertLess(len(first.encode()), TMUX_LINE_MAX)
+        first = ka.session_message("manager_first_start", project="x" * 64, path="/p", desc="d" * 4000,
+                                   progress="/p/PROGRESS.md", insert=pace, hooked=False, repo=self.OTHER)
+        self.assertLessEqual(len(first.encode()) + self.MARGIN, TMUX_LINE_MAX)
 
 
 class FirstStartDescription(Base):
@@ -548,11 +597,11 @@ class FirstStartDescription(Base):
         self.assertNotIn("project show", m)
 
     def test_a_long_description_goes_by_reference(self):
-        desc = "goal " * 1000
+        desc = "goal " * 4000      # the rules go by a command, so the line has ~12 k bytes of room for a description
         m = self.msg(desc, insert=self.worst_pace())
         self.assertLess(len(m.encode()), TMUX_LINE_MAX)
         self.assertNotIn(desc[:200], m)
-        self.assertIn("too long for this line (5000 bytes)", m)
+        self.assertIn("too long for this line (20000 bytes)", m)
         self.assertIn(f"python3 {ka.host.repo_dir()}/tasks.py project show gamma", m)
         # a description just over the line is referenced, one just under is inlined whole
         base = len(self.msg("", insert=self.worst_pace()).encode())

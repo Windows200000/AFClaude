@@ -780,7 +780,9 @@ class Prompts(Env):
                          (1, True, False))
         b = run(ms.afclaude_prompts("bundle", "continue", project="Other"))
         self.assertEqual(b["parts"], ["continue", "insert: the run-pace line, held inbox messages, inbox notes, due nightly tasks, postponed proposals", "rules"])
-        self.assertIn("NOTE-OTHER", b["text"])
+        self.assertIn("<rules_command>", b["text"])                           # the rules go by a command (tmux line budget)
+        self.assertNotIn("NOTE-OTHER", b["text"])
+        self.assertIn("NOTE-OTHER", run(ms.afclaude_prompts("bundle", "project_rules", project="Other"))["text"])
         self.assertIn("<reason>", b["text"])                                  # a variable nobody gave
         b = run(ms.afclaude_prompts("bundle", "continue", project="Other", values={"reason": "R"}))
         self.assertIn("(R", b["text"].replace("( ", "("))

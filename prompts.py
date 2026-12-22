@@ -139,6 +139,8 @@ PROMPTS: dict[str, Prompt] = {
     "afk_rules": Prompt(used_by="standing rule: unattended runs, the hook part afclaude"),
     "session_rules": Prompt(("part", "what"), used_by="SessionStart hook header (keepalive --session-rules)"),
     "rules_pointer": Prompt(used_by="session messages to a hooked session (D-225)"),
+    "rules_command": Prompt(("rules_command",), used_by="session messages to a session outside the repo root: the "
+                            "command that prints its standing rules (D-225, tmux line budget)"),
     "usage_review": Prompt(("date", "since"), used_by="monthly nightly task brief; one-off usage review"),
     "stage_eta_review": Prompt(("date",), used_by="monthly nightly task brief"),
     "stage_eta_review_once": Prompt(("date", "report"), used_by="one-off ETA review; nightly task brief"),
@@ -256,10 +258,11 @@ class Part:
               says what that text usually is, for F8 (D-111) -- the mechanism itself (one slot)
               does not care what is actually passed.
       rules   the standing-rule tail of a session message: rules_pointer alone when the session
-              already has the rules (hooked=True and manager=True, D-225); guard_respect, manager,
-              manager_project (the project's own values) and afk_rules when manager=True and not hooked;
-              guard_respect alone when manager=False (a neutral message, e.g. the user's own
-              session)."""
+              already has the rules (hooked=True and manager=True, D-225); guard_respect and rules_command
+              (the command that prints manager, manager_project with the project's own values and
+              afk_rules: the "project_rules" bundle; they are too long for the tmux line) when manager=True
+              and not hooked; guard_respect alone when manager=False (a neutral message, e.g. the user's
+              own session)."""
     prompt: str = ""
     insert: str = ""
     rules: bool = False
@@ -315,6 +318,11 @@ BUNDLES: dict[str, Bundle] = {
     "afclaude_rules": Bundle((Part(prompt="session_rules"), Part(prompt="manager_project"),
                               Part(prompt="guard_respect"), Part(prompt="afk_rules")), flat=False,
                              used_by="SessionStart hook, part 2: the AFClaude-repo, guard and AFK rules"),
+    # the standing rules of a session outside the repo root, printed by `keepalive.py --rules-for DIR`
+    # (its messages carry guard_respect + the command instead: 13 k characters do not fit a tmux line)
+    "project_rules": Bundle((Part(prompt="guard_respect"), Part(prompt="manager"), Part(prompt="manager_project"),
+                             Part(prompt="afk_rules")), flat=False,
+                            used_by="keepalive.py --rules-for: the standing rules of a session in another project"),
     # usage review: a one-off, in its own fresh session (the monthly brief goes through nightly_task below)
     "usage_review_oneoff": Bundle((Part(prompt="usage_review"),
                                    Part(insert="the chained ETA review's pointer, D-228"),
@@ -461,7 +469,7 @@ def check_bundle(kind: object) -> str:
     return kind
 
 
-RULES_PROMPTS = ("rules_pointer", "guard_respect", "manager", "manager_project", "afk_rules")   # the tail's
+RULES_PROMPTS = ("rules_pointer", "guard_respect", "rules_command")   # the tail's
 
 
 def _rules_tail(hooked: bool, manager: bool, project_values: Optional[Mapping[str, str]],
@@ -471,9 +479,8 @@ def _rules_tail(hooked: bool, manager: bool, project_values: Optional[Mapping[st
         return [_text("rules_pointer", ov)]
     if not manager:
         return [_text("guard_respect", ov)]
-    fields = {k: system[k] for k in variables("manager_project") if k in system}
-    return [_text("guard_respect", ov), _render("manager", project_values, {}, ov),
-            _render("manager_project", project_values, fields, ov), _text("afk_rules", ov)]
+    fields = {k: system[k] for k in variables("rules_command") if k in system}
+    return [_text("guard_respect", ov), _render("rules_command", None, fields, ov)]
 
 
 def bundle(kind: str, project_values: Optional[Mapping[str, str]] = None, /, insert: Optional[str] = None,

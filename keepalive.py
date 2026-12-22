@@ -185,17 +185,43 @@ def session_message(name, repo=None, manager=True, insert=None, hooked=False, **
     compaction), then the standing-rule tail.
     hooked=True (a session started in this repo, rules_hooked(cwd)): the standing rules already
     come from the repo's SessionStart hook (D-225), so only the one-line pointer
-    (rules_pointer.md) follows. Otherwise they are inline: guard_respect.md + manager.md +
-    manager_project.md (the project's own rules, filled with the values of the project that owns
-    `repo`, default this checkout's: project_prompt_values; its commands are typed from `repo`,
-    prompts.tool_vars) + afk_rules.md; manager=False leaves out all but guard_respect.md (the
-    user's own sessions get a neutral message). One line because tmux send-keys would submit at
-    the first newline (every bundle `name` names here is `flat`)."""
-    values = project_prompt_values(repo) if manager and not hooked else None
+    (rules_pointer.md) follows. Otherwise guard_respect.md + rules_command.md follow: the command
+    that prints the rest (manager.md, manager_project.md filled with the values of the project that
+    owns `repo`, default this checkout's, afk_rules.md; project_rules) for the session to run,
+    because those ~13 k characters would leave a hand-off or an inbox message no room in the tmux
+    line (TMUX_LINE_MAX). The rules are built here too and thrown away, so a project whose rules
+    can't be built gets no message instead of a thinner one (D-235). manager=False leaves out all
+    but guard_respect.md (the user's own sessions get a neutral message). One line because tmux
+    send-keys would submit at the first newline (every bundle `name` names here is `flat`)."""
+    if manager and not hooked:
+        project_rules(repo)
+        fields.setdefault("rules_command", rules_command(repo))
     if name == "last_mile":      # D-368: the week target the slot fills to (a DB failure raises: no thinner text)
         fields.setdefault("last_stretch_target_pct", f"{afclaude_config.last_stretch_target():g}")
-    return prompts.bundle(name, values, insert=insert, hooked=hooked, manager=manager,
+    return prompts.bundle(name, None, insert=insert, hooked=hooked, manager=manager,
                           session_stop_pct=session_stop_pct(), **prompts.tool_vars(repo), **fields)
+
+
+def project_rules(repo=None):
+    """The standing rules of a task-manager session in the directory `repo` (default this checkout's)
+    that has no SessionStart hook: guard_respect, manager, manager_project (the values of the project
+    that owns `repo`, its commands typed from the install directory, prompts.tool_vars), afk_rules
+    (the project_rules bundle). Newlines kept: the session reads them from a command's output, not a
+    tmux line (`keepalive.py --rules-for`)."""
+    return prompts.bundle("project_rules", project_prompt_values(repo), session_stop_pct=session_stop_pct(),
+                          **prompts.tool_vars(repo))
+
+
+def rules_command(repo=None):
+    """The command a session in `repo` runs to read its standing rules (rules_command.md): the install
+    directory's keepalive.py, with the session's directory quoted for a shell."""
+    return f"python3 {prompts.tool_vars(repo)['afclaude_dir']}/keepalive.py --rules-for {shlex.quote(repo or host.repo_dir())}"
+
+
+def print_project_rules(repo):
+    """--rules-for: print project_rules(repo). An unbuildable text (a DB error, an unmigrated checkout
+    project) raises: nothing partial is printed, the session sees the failure (D-235)."""
+    print(project_rules(os.path.abspath(repo)))
 
 
 # The standing rules the repo's SessionStart hook injects (.claude/settings.json, D-225), in two
@@ -3033,15 +3059,18 @@ def _fillup_logged(key, sid, reason, st):
         fail_stop(f"start {key}: its FILLUP row could not be written to run_log", f"{type(e).__name__}: {e}")
 
 
-# One tmux send-keys line carries a whole message: tmux's command message is 16 KiB, so a line stays under
-# this (a first start with a long description would be refused at the launch, abort_start).
+# One tmux send-keys line carries a whole message. The limit is tmux's: the client sends the command's
+# arguments to the server in one 16 KiB IPC message, and a longer one is refused ("command too long", seen at
+# 16,3xx bytes). So a message stays under this, whatever it is made of; a part that is long and stable goes by
+# reference instead (the standing rules: rules_command.md, a long description: D-374), never trimmed.
+# (A new session's first message is passed as the claude argument, not typed, but keeps the same bound.)
 TMUX_LINE_MAX = 15000
 
 
 def first_start_message(name, path, desc, insert):
     """The message of a project's first start (create_task_manager): manager_first_start.md with the
     project's description (D-301), `insert` after it, and the standing rules (the pointer in this checkout,
-    else inline with the project's own values). A description that would put the line over TMUX_LINE_MAX
+    else the guard rule and the command that prints the rest, session_message). A description that would put the line over TMUX_LINE_MAX
     is not inlined (D-374): the line says it is too long and names the command that prints it in full
     (first_start_desc_ref.md); nothing is cut (D-235)."""
     own = rules_hooked(path)
@@ -3063,8 +3092,8 @@ def create_task_manager(project, arm=True, insert=None, actor=None):
     project's manager_session (project.edit) and its driven_sessions task-manager row (driven.set,
     names.tmux_name) stored first, then ka_resume.sh --new in the project's path with
     manager_first_start.md (the description: the one-off kickstart, D-301; `insert`, e.g. the
-    pacing, after it) and the standing rules (the hook pointer in this checkout, else inline with
-    manager_project.md filled with the project's own values), then the reply awaited. Anything failing before the launch raises with
+    pacing, after it) and the standing rules (the hook pointer in this checkout, else the guard rule and the
+    command that prints the rest with the project's own values), then the reply awaited. Anything failing before the launch raises with
     nothing written; anything failing from the writes through the launch (an exception, rc != 0)
     takes the session back off the project and ends its row (_take_back), then raises (D-235). A
     launch that timed out is taken back only if its tmux session does not exist; one that does is
@@ -3208,7 +3237,7 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
     path = transcript_path(sid)
     cwd = session_cwd(path)
     # 3b S4: AFClaude's task-manager (this checkout) gets the hook pointer and this PROGRESS.md; another
-    # project's gets the rules inline (manager_project.md with its own values, P3) and its own PROGRESS.md
+    # project's gets the guard rule and the command that prints its rules (manager_project.md with its own values, P3) and its own PROGRESS.md
     own = not cwd or rules_hooked(cwd)
     project = stall.get("project") or project_of(sid)
 
@@ -5506,6 +5535,10 @@ def main():
                     help="the repo's SessionStart hook (D-225): print one part of the standing rules "
                          f"({' / '.join(RULES_PARTS)}) as hook JSON for a session started in this repo; "
                          "reads the hook input from stdin")
+    ap.add_argument("--rules-for", metavar="DIR",
+                    help="print the standing rules of a task-manager session working in DIR (the project's own "
+                         "values, the install's command paths): what the messages to a session outside this "
+                         "checkout's root tell it to run (rules_command.md)")
     ap.add_argument("--take-over-idle", action="store_true",
                     help="if an idle interactive process (e.g. an open terminal) holds the session, SIGTERM it and resume in tmux")
     ap.add_argument("--model", default=LAUNCH["model"], help="model to relaunch with (tmux resume)")
@@ -5521,6 +5554,8 @@ def main():
         sys.exit(f"keepalive.py {'--work-on' if args.work_on else '--now'}: {RETIRED_NOW}")
     if args.session_rules:
         return print_session_rules(args.session_rules)
+    if args.rules_for:
+        return print_project_rules(args.rules_for)
     if args.follow_clear:
         res = follow_clear_cli(*args.follow_clear)
         print(f"{args.follow_clear[0][:8]} -> {args.follow_clear[1][:8]}: tmux {res.get('tmux')}, projects "
