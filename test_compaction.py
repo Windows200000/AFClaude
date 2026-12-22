@@ -587,7 +587,7 @@ class CompactAtRunEnd(Env):
         self.assertEqual(rec["status"], "compacted")
         msg = self.sent[2][1]
         self.assertLessEqual(len(msg.encode()), 6000)
-        self.assertIn("Cut to fit the line, the full hand-off: `python3 ", msg)
+        self.assertIn("Part of this hand-off was cut to fit: run `python3 ", msg)
         self.assertIn(f"handoff show --session {SID}`", msg)
         self.assertIn("[cut]", msg)
 

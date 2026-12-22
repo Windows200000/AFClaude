@@ -4268,6 +4268,12 @@ def after_clear_room(build, progress, trigger):
     return TMUX_LINE_MAX - len(build(skeleton, None).encode()) - AFTER_CLEAR_RESERVE
 
 
+def notes_room(build, resume):
+    """The bytes the inbox notes may take in the message after a /clear: what the message with this
+    resume text and no notes leaves, less the separator byte the notes bring with them."""
+    return TMUX_LINE_MAX - len(build(resume, None).encode()) - 1
+
+
 def compact_with_handoff(sid, cwd, path, trigger="run-end", progress=None, before_follow=None, max_handoff=None):
     """The flow (D-233/D-234/D-238/D-328): save_before_compaction -> clear_session -> follow_clear
     -> compact_resume_text. trigger: run-end | idle | mid-run (TRIGGER_TEXT: the prompts' wording).
@@ -4951,7 +4957,7 @@ def _compact_now(sid, path, d, rec, head):
         rec["steps"] = _jsonable(steps)
         new, npath = steps["new_session"], steps["new_path"]
         # D-241: the owner's noted inbox messages (moved to the new id), with the room the hand-off leaves
-        notes, note_ids = inbox_notes(new, TMUX_LINE_MAX - len(build(insert, None).encode()))
+        notes, note_ids = inbox_notes(new, notes_room(build, insert))
         msg = build(insert, notes)
         if len(msg.encode()) > TMUX_LINE_MAX:    # the room above should make this impossible: no refused line
             raise ValueError(f"the message after the /clear is {len(msg.encode())} bytes, over the {TMUX_LINE_MAX} "

@@ -5072,41 +5072,56 @@ HANDOFF_LABELS = (("owner_messages", "The owner's messages (verbatim)"), ("in_fl
 
 HANDOFF_CUT_MARK = " [cut]"
 HANDOFF_CUT_FLOOR = 60      # characters: a free-text part is not cut below this
+HANDOFF_CUT_LAST = ("owner_messages", "lessons", "working_notes")   # the owner's words and the know-how: cut last
 
 
 def render_handoff(h: Mapping[str, Any], max_bytes: int | None = None, full_cmd: str | None = None) -> str:
     """A hand-off as one line of text (the continue message is typed with tmux send-keys). A
     field an older hand-off lacks is left out. max_bytes (the tmux line's room): when the full text
-    is longer, its longest free-text parts (the summary, one item of a list, the notes) are cut, the
-    longest first, until it fits, each cut marked and the text ends with a pointer to `full_cmd`,
-    the command that prints it in full (D-235: nothing dropped unsaid; ValueError when even the
-    shortened parts don't fit)."""
+    is longer, free-text parts (the summary, one item of a list, the notes) are cut, each at most once
+    and only if the cut makes it shorter, the longest first among the parts that are not the owner's
+    messages, lessons or working notes (those go last), until it fits. Each cut is marked and the text ends
+    with the order to run `full_cmd`, which prints the hand-off in full (D-235: nothing dropped unsaid).
+    ValueError when no part is left to cut and it still does not fit."""
     b = h.get("body") or {}
     text = _render_handoff(h, b)
     if max_bytes is None or len(text.encode()) <= max_bytes:
         return text
     if not full_cmd:
         raise ValueError("render_handoff: max_bytes needs full_cmd, the command that prints the hand-off in full")
-    pointer = f" Cut to fit the line, the full hand-off: `{full_cmd}`."
-    b = {k: (list(v) if isinstance(v, list) else v) for k, v in b.items()}
-    while True:
+    pointer = f" Part of this hand-off was cut to fit: run `{full_cmd}` before going on."
+    # whitespace as the text joins it, so that a cut of n characters takes out at least n bytes
+    b = {k: ([" ".join(str(x).split()) for x in v] if isinstance(v, list) else v if k not in ("summary", "notes") or not v
+              else " ".join(str(v).split())) for k, v in b.items()}
+    slots: list[tuple[int, str, int | None]] = []       # (group: 0 first, 1 last; field; item index)
+    if b.get("summary"):
+        slots.append((0, "summary", None))
+    for k, _ in HANDOFF_LABELS:
+        slots += [(1 if k in HANDOFF_CUT_LAST else 0, k, i) for i in range(len(b.get(k) or []))]
+    if b.get("notes"):
+        slots.append((0, "notes", None))
+    minimum = HANDOFF_CUT_FLOOR + len(HANDOFF_CUT_MARK)      # a longer part is shorter once cut
+    while True:                                              # each pass cuts one part, once: it ends
         text = _render_handoff(h, b) + pointer
         excess = len(text.encode()) - max_bytes
         if excess <= 0:
             return text
-        slots: list[tuple[int, str, int | None]] = [(len(str(b["summary"])), "summary", None)] if b.get("summary") else []
-        slots += [(len(str(x)), k, i) for k in [k for k, _ in HANDOFF_LABELS] for i, x in enumerate(b.get(k) or [])]
-        if b.get("notes"):
-            slots.append((len(str(b["notes"])), "notes", None))
-        size, k, i = max(slots, default=(0, "", None))
-        if size <= HANDOFF_CUT_FLOOR:
-            raise ValueError(f"the hand-off does not fit {max_bytes} bytes even with its parts cut to "
+        def size_of(slot: tuple[int, str, int | None]) -> int:
+            _, k, i = slot
+            return len(str(b[k] if i is None else b[k][i]))
+        todo = [t for t in slots if size_of(t) > minimum]
+        if not todo:
+            raise ValueError(f"the hand-off does not fit {max_bytes} bytes even with every part cut to "
                              f"{HANDOFF_CUT_FLOOR} characters")
+        slot = min(todo, key=lambda t: (t[0], -size_of(t)))
+        g, k, i = slot
+        size = size_of(slot)
         keep = max(HANDOFF_CUT_FLOOR, size - excess - len(HANDOFF_CUT_MARK))
         if i is None:
-            b[k] = str(b[k])[:keep] + HANDOFF_CUT_MARK
+            b[k] = str(b[k])[:keep].rstrip() + HANDOFF_CUT_MARK
         else:
-            b[k][i] = str(b[k][i])[:keep] + HANDOFF_CUT_MARK
+            b[k][i] = str(b[k][i])[:keep].rstrip() + HANDOFF_CUT_MARK
+        slots.remove(slot)
 
 
 def _render_handoff(h: Mapping[str, Any], b: Mapping[str, Any]) -> str:
