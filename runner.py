@@ -1174,14 +1174,17 @@ class Runner:
         s.setblocking(False)
         return s
 
-    async def serve(self, install_signals: bool = True) -> int:
+    async def serve(self, install_signals: bool = True, early: Optional[list[int]] = None) -> int:
         """The loop until a stop (SIGTERM / request_stop). -> exit code 0; raises on the runner's
-        own failure (the caller reports it and exits non-zero, without the clean exit)."""
+        own failure (the caller reports it and exits non-zero, without the clean exit). early: the stop
+        signals that arrived before the loop's handlers (the caller's list, filled by its own handlers)."""
         loop = asyncio.get_running_loop()
         self.wake_event = asyncio.Event()     # of this loop (Python 3.9 binds an Event to a loop at creation)
         if install_signals:
             for sig in (signal.SIGTERM, signal.SIGINT):
                 loop.add_signal_handler(sig, self.request_stop)
+        if early:   # looked at only now: a later signal reaches the loop's handlers
+            self.request_stop()
         sock = self.bind()
         loop.add_reader(sock.fileno(), self.on_datagram, sock)
         for name in self.supervise:          # S7: inbox_api, started fresh each boot (no alert)
@@ -1591,8 +1594,17 @@ def serve(owns: Optional[frozenset[str]] = None) -> int:
         r = runner
         Watchdog(lambda: r.beat_mono, stale=STALE_LOOP, every=WATCHDOG_EVERY).start()   # (read now: tests patch them)
         store.start_fence_watch(COMPONENT, log=log)          # B5: exits (EXIT_FENCED, a move fence: EXIT_MOVED) when a fence stands
-        runner.boot()
-        return asyncio.run(runner.serve())
+        # boot() records a boot that has not exited cleanly: a stop from here on is kept until the loop has its
+        # handlers, not left to kill the process (the next boot would alert and pause, D-257)
+        early: list[int] = []
+        before = {sig: signal.signal(sig, lambda signum, _frame: early.append(signum))
+                  for sig in (signal.SIGTERM, signal.SIGINT)}
+        try:
+            runner.boot()
+            return asyncio.run(runner.serve(early=early))
+        finally:
+            for sig, handler in before.items():
+                signal.signal(sig, handler)
     except store.FenceActive as e:    # B5: a write met the fence first: ends like the watch does, no alert, no pause
         log(f"{e}; exiting ({e.exit_code}) until the maintenance ends")
         return e.exit_code
