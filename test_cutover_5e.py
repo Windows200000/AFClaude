@@ -13,6 +13,7 @@ import os
 import shlex
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -1456,6 +1457,19 @@ class UsedByTheDriverTest(Base):
         actions.perform(conn, "task.add", {"title": "the owner's", "project": "AFClaude"}, actor="cli", via="cli")
         self.assertEqual(self.make().rollback(), 1)
         self.assertIn("writes since the restore: task.add", self.text())
+
+    def test_a_database_only_the_container_writes_still_gets_its_first_start(self):
+        """The real deploy.main on a real DB marked writers=container, before any runner container exists."""
+        self.make_new_db()
+        conn = sqlite3.connect(self.db)
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (store.WRITERS_KEY, store.WRITERS_CONTAINER))
+        conn.commit()
+        conn.close()
+        calls = []
+        self.run.docker = lambda argv, **kw: calls.append(argv[1:3]) or Done("")        # `ps -a` lists nothing
+        self.assertEqual(self.run.deploy(["--cutover"]), 0, self.text())
+        self.assertNotIn("exec", [c[0] for c in calls])
+        self.assertIn(["ps", "-a"], calls)
 
     def test_a_persons_alert_line_and_a_sessions_claim_count_as_use(self):
         self.make_new_db()

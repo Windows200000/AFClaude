@@ -651,10 +651,12 @@ class DrainViaContainerTest(unittest.TestCase):
     unmarked database keeps the host path. Order and guards of main() are unchanged."""
 
     def _main(self, marked, layout="services", docker_rc=0, compose_rc=0, argv=(), guards=(True, True),
-              hang=False, limits=None):
+              hang=False, limits=None, listed="", ps_rc=0):
         events = []
 
         def run(cmd, **kw):
+            if cmd[:3] == ["docker", "ps", "-a"]:                                 # is the runner container there?
+                return FakeCompleted(listed, ps_rc)
             if cmd[:2] == ["docker", "exec"]:
                 events.append(" ".join(cmd[2:]))
                 if limits is not None:
@@ -742,6 +744,25 @@ class DrainViaContainerTest(unittest.TestCase):
              mock.patch.object(deploy, "alert") as al, mock.patch("builtins.print"):
             self.assertEqual(deploy.lift_drain(mock.Mock(), "afclaude"), 1)
         self.assertIn("could not be lifted", al.call_args[0][0])
+
+    def test_a_cutovers_first_start_has_no_container_to_drain(self):
+        rc, events = self._main(True, argv=["--cutover"])                     # docker lists no runner container
+        self.assertEqual((rc, events), (0, ["top afclaude-runner", "compose", "health"]))
+        rc, events = self._main(True, argv=["--cutover"], compose_rc=3)       # a failed first start: nothing to lift either
+        self.assertEqual((rc, events), (3, ["top afclaude-runner", "compose", ("alert", "deploy: docker compose up failed")]))
+        rc, events = self._main(True, argv=["--cutover"], guards=(True, False))
+        self.assertEqual((rc, events), (1, ["top afclaude-runner"]))
+
+    def test_a_container_that_is_there_is_drained_in_a_cutover_too(self):
+        rc, events = self._main(True, argv=["--cutover"], listed="afclaude-runner\n", docker_rc=1)     # e.g. stopped
+        self.assertEqual(rc, 1)
+        self.assertEqual(events, ["afclaude-runner afclaude runner drain --cutover", "top afclaude-runner",
+                                  "afclaude-runner afclaude runner undrain --cutover"])
+
+    def test_docker_not_answering_is_never_read_as_no_container(self):
+        rc, events = self._main(True, argv=["--cutover"], ps_rc=1)
+        self.assertEqual(rc, 1)
+        self.assertEqual(events, [("alert", "deploy: could not tell whether the runner container exists")])
 
     def test_the_container_name_follows_the_prefix(self):
         with mock.patch.object(deploy, "env_value", side_effect=lambda n, *a, **k: "af2" if n == "AFCLAUDE_NAME" else ""):

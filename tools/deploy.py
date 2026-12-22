@@ -34,7 +34,7 @@ Phase 5b K4, two layouts (D-339), chosen by AFCLAUDE_LAYOUT (environment, else d
 Steps: 0) refuse within START_GUARD (30 min) before or after a scheduled session-window start
 (schedule.py): from phase 3a S5 on, a restart during a start is an alert + pause (D-257), and a
 start missed by the restart gap is one too; the refusal prints the next safe time.
-1) `runner.py drain()` (existing). 2) poll `docker top` for a sampler / usage-review /
+1) `runner.py drain()` (existing; a cut-over's first start of a container-written database has no runner container yet: nothing to drain). 2) poll `docker top` for a sampler / usage-review /
 unittest / claude process (any bridge call, including a plain usage read) still running in
 the runner container, bounded wait. 3) `docker compose -f docker/compose.yml up -d --build` (services: compose.services.yml and its overrides; without the mcp profile an old afclaude-mcp container is then stopped and removed, `drop_stale_mcp`) with
 AFCLAUDE_CODE_VERSION=$(git rev-parse --short HEAD) (as README and the AFClaude project's deploy_rule
@@ -211,6 +211,19 @@ def container_runner(container: str, *args: str, limit: Optional[timedelta] = No
               f"{limit.total_seconds() / 60 if limit else 0:.0f} min: the deploy is aborted. Check the container "
               "(docker ps, docker logs); a drain may still be held (afclaude runner undrain) until it expires")
         return 124
+
+
+def container_exists(name: str, run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None) -> bool:
+    """Is there a container called `name`, running or not? False only when docker lists none; RuntimeError when docker
+    fails or times out (never read as "no such container", D-235)."""
+    argv = ["docker", "ps", "-a", "--filter", f"name=^{name}$", "--format", "{{.Names}}"]
+    try:
+        r = (run or subprocess.run)(argv, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(f"{' '.join(argv)}: {e}")
+    if r.returncode != 0:
+        raise RuntimeError(f"{' '.join(argv)} failed (rc {r.returncode}): {(r.stderr or r.stdout).strip()[:300]}")
+    return name in r.stdout.split()
 
 
 def drain(conn: Any, container: str, max_wait_minutes: Optional[float],
@@ -706,13 +719,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     conn = store.connect()
     try:
         rc_container = runner_container(lay)
-        drained = drain(conn, rc_container, args.max_wait_drain, cutover=args.cutover)
+        # A cut-over's first start of a database the container writes: no runner container exists yet, so there is nothing
+        # to drain and nothing to lift later (`docker exec` would only fail)
+        try:
+            first = args.cutover and container_writes(conn) and not container_exists(rc_container)
+        except RuntimeError as e:
+            alert("deploy: could not tell whether the runner container exists", f"{e}. Nothing was drained or rebuilt.")
+            return 1
+        if first:
+            print(f"no container {rc_container} yet: nothing to drain")
+        drained = first or drain(conn, rc_container, args.max_wait_drain, cutover=args.cutover)
+
+        def lift() -> int:
+            return 1 if first else lift_drain(conn, rc_container, args.cutover)
+
         cleared = wait_clear(timedelta(minutes=args.max_wait_clear), lister=lambda: container_processes(rc_container))
         if not (drained and cleared) and not args.force:
             print("deploy aborted: not drained/clear (see above); rerun with --force to rebuild anyway")
-            return lift_drain(conn, rc_container, args.cutover)
+            return lift()
         if not check_start_guard(args.force):  # again: the drain and the clear wait can be long
-            return lift_drain(conn, rc_container, args.cutover)
+            return lift()
     finally:
         conn.close()
 
@@ -723,11 +749,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if r.returncode != 0:
         alert("deploy: docker compose up failed", f"exit {r.returncode} ({lay} layout): the old containers may still be "
               "running; the drain was lifted. See the deploy's output.")
-        conn = store.connect()
-        try:
-            lift_drain(conn, runner_container(lay), args.cutover)   # no new runner boot will lift it (a failed build changes nothing)
-        finally:
-            conn.close()
+        if not first:
+            conn = store.connect()
+            try:
+                lift_drain(conn, runner_container(lay), args.cutover)   # no new runner boot will lift it (a failed build changes nothing)
+            finally:
+                conn.close()
         return r.returncode
     if lay == "single":
         cleanup_after_deploy()
