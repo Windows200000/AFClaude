@@ -15,12 +15,16 @@ import deploy  # noqa: E402
 import schedule  # noqa: E402
 
 CHECK_HOST_KIT = deploy.check_host_kit      # KitGuardTest's; every other test runs main() without asking a kit
+CHECK_MACHINE_HOST = deploy.check_machine_host      # MachineHostTest's; main() elsewhere must never write the real docker/.env
 
 
 def setUpModule():
     p = mock.patch.object(deploy, "check_host_kit", return_value=True)
     p.start()
     unittest.addModuleCleanup(p.stop)
+    q = mock.patch.object(deploy, "check_machine_host", return_value=True)
+    q.start()
+    unittest.addModuleCleanup(q.stop)
 
 HEADER = "PID                 COMMAND"
 IDLE = [HEADER,
@@ -240,6 +244,66 @@ class SchedulerModeTest(unittest.TestCase):
             with open(env, "w") as fh:
                 fh.write("AFCLAUDE_SCHEDULER=on\n")
             self.assertEqual(deploy.scheduler_mode(env, {}), "on")
+
+
+class MachineHostTest(unittest.TestCase):
+    """AFCLAUDE_HOST_NAME for compose (the containers' roles and clone checks, identity.host_name): set -> nothing to do;
+    missing -> this host's name is appended to docker/.env; no name or a container -> refused (D-235)."""
+
+    def setUp(self):
+        import tempfile
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.env = os.path.join(d.name, ".env")
+
+    def check(self, environ=None, name="the-host", container=False):
+        with mock.patch.object(deploy.socket, "gethostname", return_value=name), \
+             mock.patch.object(deploy.host, "in_container", return_value=container), \
+             mock.patch("builtins.print") as out:
+            return CHECK_MACHINE_HOST(self.env, {} if environ is None else environ), out
+
+    def lines(self):
+        with open(self.env) as fh:
+            return fh.read()
+
+    def test_already_set_in_the_file_or_the_environment_changes_nothing(self):
+        with open(self.env, "w") as fh:
+            fh.write("A=1\nAFCLAUDE_HOST_NAME=h1\n")
+        self.assertTrue(self.check()[0])
+        self.assertEqual(self.lines(), "A=1\nAFCLAUDE_HOST_NAME=h1\n")
+        os.remove(self.env)
+        self.assertTrue(self.check({"AFCLAUDE_HOST_NAME": "h2"})[0])
+        self.assertFalse(os.path.exists(self.env))
+
+    def test_missing_is_added_from_this_hosts_name_keeping_the_file(self):
+        with open(self.env, "w") as fh:
+            fh.write("A=1")                                   # no final newline
+        os.chmod(self.env, 0o640)
+        self.assertTrue(self.check()[0])
+        self.assertEqual(self.lines(), "A=1\nAFCLAUDE_HOST_NAME=the-host\n")
+        self.assertEqual(os.stat(self.env).st_mode & 0o777, 0o640)
+        self.assertTrue(self.check()[0])                      # now set: not added twice
+        self.assertEqual(self.lines().count("AFCLAUDE_HOST_NAME"), 1)
+
+    def test_an_empty_value_counts_as_missing_and_no_file_is_created_0600(self):
+        os.remove(self.env) if os.path.exists(self.env) else None
+        self.assertTrue(self.check({"AFCLAUDE_HOST_NAME": ""})[0])
+        self.assertEqual(self.lines(), "AFCLAUDE_HOST_NAME=the-host\n")
+        self.assertEqual(os.stat(self.env).st_mode & 0o777, 0o600)
+
+    def test_refused_without_a_name_or_inside_a_container(self):
+        for kw in ({"name": ""}, {"name": "  "}, {"container": True}):
+            ok, out = self.check(**kw)
+            self.assertFalse(ok, kw)
+            self.assertIn("deploy refused: AFCLAUDE_HOST_NAME", out.call_args[0][0])
+            self.assertFalse(os.path.exists(self.env))
+
+    def test_main_refuses_before_the_drain(self):
+        with mock.patch.object(deploy, "check_machine_host", return_value=False), \
+             mock.patch.object(deploy, "scheduler_mode", return_value="runner"), \
+             mock.patch.object(deploy, "check_start_guard", side_effect=AssertionError("no guard")), \
+             mock.patch.object(deploy.store, "connect", side_effect=AssertionError("no drain")):
+            self.assertEqual(deploy.main([]), 1)
 
 
 class EnvValueTest(unittest.TestCase):
