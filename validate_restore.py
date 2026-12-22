@@ -57,6 +57,9 @@ PART_A_CHECKS = ("bridge", "kit", "tmux", "claude", "mcp", "disk", "clock", "wor
 KIT_COMMAND = "claude-verify"
 VERIFY_TIMEOUT = 1800.0            # seconds the kit may take to read and hash the restored files (D-234: a timeout is a failed item)
 LIST_MAX = 5                       # names shown per finding in an item's detail
+# Claude Code's state file: the restore checks its checksum as it writes it; the provisioning after it merges keys into it (claude-config
+# apply) and Claude Code rewrites it, so item 3 asks only that it is there
+MERGED_MEMBER = "config/.claude.json"
 DISPATCH_TIMEOUT = 300.0
 RESUME_TURN_BUDGET = 420.0         # seconds one task-manager's --resume turn may take (hostcheck.E2E_WAIT plus the start and the kill)
 FIRST_CONTINUE_PENDING = ("not recorded yet: the runner writes item 9 at the first continue after the owner resumed the install "
@@ -273,20 +276,25 @@ def item_claude_files(r: Run) -> Item:
     if ans.get("checked") != len(files) or ans.get("ok") != len(files) - sum(n_bad.values()):
         return _item(3, False, f"{KIT_COMMAND} checked {ans.get('checked')} of {len(files)} files and found {ans.get('ok')} ok: "
                      "its answer does not add up")
+    merged = MERGED_MEMBER in (ans.get("mismatch") or [])
+    if merged:
+        n_bad["mismatch"] -= 1
     if any(n_bad.values()):
         parts = []
         if n_bad["missing"]:
             parts.append(f"{n_bad['missing']} missing ({_names([str(x) for x in ans.get('missing') or []])})")
         if n_bad["mismatch"]:
-            parts.append(f"{n_bad['mismatch']} with another checksum ({_names([str(x) for x in ans.get('mismatch') or []])})")
+            parts.append(f"{n_bad['mismatch']} with another checksum "
+                         f"({_names([str(x) for x in ans.get('mismatch') or [] if x != MERGED_MEMBER])})")
         if n_bad["bad"]:
             parts.append(f"{n_bad['bad']} unreadable or not regular files ({_names([str(b.get('member')) + ': ' + str(b.get('why')) for b in ans.get('bad') or []])})")
         return _item(3, False, f"of {len(files)} restored files in {place.config_dir} and the root: " + "; ".join(parts))
     rec_claude = r.record.get("claude") or {}
     per_name = (rec_claude.get("not_restored") or {}).get("files_per_name") or {}
     n_left = sum(int(v) for v in per_name.values()) if isinstance(per_name, dict) else 0
+    changed = f"; {MERGED_MEMBER} has the provisioning's merge in it, so another checksum" if merged else ""
     return _item(3, True, f"all {len(files)} restored files are there with their checksum under {place.config_dir} and the root "
-                 f"(encoded names as mapped); {n_left} bundle member(s) were deliberately not restored (D-400, listed in the record)")
+                 f"(encoded names as mapped){changed}; {n_left} bundle member(s) were deliberately not restored (D-400, listed in the record)")
 
 
 def item_host_checks(r: Run) -> Item:

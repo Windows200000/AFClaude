@@ -151,6 +151,19 @@ class PartA(Restored):
         self.assertEqual(list(d), [3])
         self.assertIn("another checksum (config/projects/-srv-newroot-p1/a.jsonl)", d[3])
 
+    def test_the_state_file_the_provisioning_merges_into_may_differ_but_not_be_missing(self) -> None:
+        answer = {"config": "afc", "root": 0, "checked": 3, "ok": 2, "missing": [], "missing_count": 0,
+                  "mismatch": [vr.MERGED_MEMBER], "mismatch_count": 1, "bad": [], "bad_count": 0}
+        self.kit = StubKit(answer)
+        items = self.run_part("a")
+        self.assertEqual(self.failed(items), {})
+        self.assertIn("another checksum", items[2].detail)
+        self.kit = StubKit(dict(answer, ok=1, mismatch=[vr.MERGED_MEMBER, "config/history.jsonl"], mismatch_count=2))
+        d = self.failed(self.run_part("a"))[3]
+        self.assertIn("1 with another checksum (config/history.jsonl)", d)
+        self.kit = StubKit(dict(answer, missing=[vr.MERGED_MEMBER], missing_count=1, mismatch=[], mismatch_count=0))
+        self.assertIn("1 missing", self.failed(self.run_part("a"))[3])
+
     def test_a_kit_answer_that_does_not_add_up_fails(self) -> None:
         self.kit = StubKit({"config": "afc", "root": 0, "checked": 3, "ok": 3, "missing": ["x"], "missing_count": 1,
                             "mismatch": [], "mismatch_count": 0, "bad": [], "bad_count": 0})
