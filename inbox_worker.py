@@ -580,8 +580,8 @@ def deliver(conn: Any, m: dict[str, Any], now: datetime, verify: Callable[..., A
             return "failed"
         if why:
             return hold(conn, m, why, now)
-        cwd = ka.session_cwd(path)
         try:
+            cwd = ka.launch_cwd(conn, sid, path)   # 5e: the row's (mapped) cwd; none that exists is a failure (D-235)
             msg, ids = build(conn, m, plan, cwd)
             offset = ka.file_size(path)
             rc, out, err = ka.fire(sid, cwd, msg, plan, driver="owner", prompt="inbox", actor=ACTOR)   # usage split S2

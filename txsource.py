@@ -48,6 +48,7 @@ import base64
 import fcntl
 import json
 import os
+import re
 import stat
 import time
 from typing import Any, Callable, Optional
@@ -64,6 +65,10 @@ MIRROR_GRACE = 3600          # ... but never one touched within this many second
 PRUNE_EVERY = 3600           # seconds between two prunes of the mirror
 GONE = "host_exec: denied (transcript-read: No such file or directory)"   # the kit's own answer for a missing file
 GONE_META = "host_exec: denied (subagent-meta: No such file or directory)"
+GONE_DIR = ("host_exec: denied (doc-files: not a directory)",   # ... for a directory that is not there for AFClaude
+            "host_exec: denied (doc-files: directory outside the allowed roots (or in the data directory))")
+# ... for the file only, its directory is there: PROGRESS.md itself denied, or its escaped JSON over the output cap
+DOC_DENIED = re.compile(r"host_exec: denied \((doc-files: PROGRESS\.md[: ].*|output over \d+ bytes)\)")
 
 _listing: tuple[float, dict[str, tuple[int, float]]] | None = None
 _rel_cfg: dict[str, str] = {}                        # transcript path -> the kit's config id it was listed in
@@ -543,6 +548,20 @@ def sessions_dir() -> str:
 
 
 # ------------------------------------------------------------------ the project docs
+
+def dir_exists(directory: str) -> bool:
+    """Whether the host directory is there for AFClaude, asked with `doc-files read <dir> PROGRESS.md` (read-only). False only
+    by the kit's own answer (GONE_DIR: no directory, or outside the allowed roots); a denial of the file itself (too big,
+    not UTF-8, a symlink, unreadable, over the output cap) means the directory exists. Anything else raises like every bridge read."""
+    run: Callable[..., Any] = getattr(host, "run_on_host")
+    r = run(["doc-files", "read", directory, "PROGRESS.md"], timeout=CALL_TIMEOUT)
+    lines = (r.stderr or "").splitlines()
+    if r.returncode == 126 and any(ln in GONE_DIR for ln in lines):
+        return False
+    if r.returncode == 0 or (r.returncode == 126 and any(DOC_DENIED.fullmatch(ln) for ln in lines)):
+        return True
+    raise TxError(f"`doc-files read` failed on the host, rc {r.returncode}: {(r.stderr or r.stdout or '').strip()[:300]}")
+
 
 def read_docs(directory: str, names: tuple[str, ...]) -> dict[str, Optional[str]]:
     """`doc-files read`: {name: text, or None for a file the host does not have} of the named docs in the host

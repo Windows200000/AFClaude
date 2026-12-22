@@ -154,7 +154,7 @@ class Env(unittest.TestCase):
             p = store.get_project(conn, "notes-" + os.path.basename(os.path.normpath(d)))
             with store.transaction(conn):
                 conn.execute("DELETE FROM driven_sessions")
-                store.upsert_driven_session(conn, SID, kind="task-manager", tmux="afc-test", project_id=p["id"])
+                store.upsert_driven_session(conn, SID, kind="task-manager", tmux="afc-test", project_id=p["id"], cwd=d)
         finally:
             conn.close()
 
@@ -1000,8 +1000,8 @@ class CompactionFailures(Env):
         """D-328: cleared, but the bookkeeping can't move (here: no live driven row): an error, no hand-off."""
         conn = store.connect()
         try:
-            with store.transaction(conn):
-                conn.execute("DELETE FROM driven_sessions")
+            with store.transaction(conn):   # ended, not deleted: its cwd still names the launch cwd (5e)
+                conn.execute("UPDATE driven_sessions SET ended_at=started_at")
         finally:
             conn.close()
         bodies = []
@@ -1861,14 +1861,14 @@ class FailStopAtStart(Env):
         self.assertFalse(ka.owner_holds([]))
 
     def test_an_unreadable_transcript_aborts_the_start(self):
-        def boom(path):
+        def boom(conn, sid, path=None):
             raise OSError("I/O error")
-        old = ka.session_cwd
-        ka.session_cwd = boom
+        old = ka.launch_cwd
+        ka.launch_cwd = boom
         try:
             r, rec = self.start()
         finally:
-            ka.session_cwd = old
+            ka.launch_cwd = old
         self.assertEqual(rec["result"], "start-failed")
         self.assertIn("OSError: I/O error", rec["error"])
         self.assertEqual(self.sent, [])
