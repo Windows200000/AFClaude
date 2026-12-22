@@ -53,6 +53,32 @@ def _meta(log: str) -> str:
     return log[:-len(".jsonl")] + ".meta.json"
 
 
+def _ended(transcript: bytes) -> bool:
+    """True when the last message closes a run: a final answer, or the SubagentHandback report's result. Needed
+    next to the meta's "finished", which stays true while a resumed agent runs again."""
+    if not transcript.endswith(b"\n"):
+        return False
+    handbacks: set[str] = set()
+    ended = False
+    for line in transcript.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            return False
+        if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant"):
+            continue
+        message = entry.get("message") or {}
+        content = message.get("content")
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        if entry["type"] == "assistant":
+            handbacks.update(str(b.get("id")) for b in blocks
+                             if b.get("type") == "tool_use" and b.get("name") == "SubagentHandback")
+            ended = message.get("stop_reason") not in (None, "tool_use")
+        else:
+            ended = any(b.get("type") == "tool_result" and str(b.get("tool_use_id")) in handbacks for b in blocks)
+    return ended
+
+
 def _source(own: str, agent: str) -> Optional[str]:
     """The transcript to copy for `agent` into the session folder `own`; None when it is there already."""
     dst = _log(own, agent)
@@ -80,7 +106,7 @@ def _source(own: str, agent: str) -> Optional[str]:
                          "general-purpose agent)") from None
     except ValueError as e:
         raise CarryError(f"agent {agent}: {_meta(best)} is not JSON: {e}") from None
-    if not isinstance(meta, dict) or meta.get("finished") is not True or not data[best].endswith(b"\n"):
+    if not isinstance(meta, dict) or meta.get("finished") is not True or not _ended(data[best]):
         raise CarryError(f"agent {agent} is still being written (or never finished): {best}")
     return best
 

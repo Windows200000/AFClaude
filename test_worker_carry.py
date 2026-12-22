@@ -29,7 +29,7 @@ AGENT = "a1b2c3d4e5f6a7b8c"
 def line(sid: str, mid: str, out: int = 5) -> str:
     return json.dumps({"type": "assistant", "sessionId": sid, "requestId": mid,
                        "timestamp": datetime.now(UTC).isoformat(),
-                       "message": {"id": mid, "model": "claude-opus-5-5",
+                       "message": {"id": mid, "model": "claude-opus-5-5", "stop_reason": "end_turn",
                                    "usage": {"input_tokens": 1, "output_tokens": out}}}) + "\n"
 
 
@@ -126,6 +126,18 @@ class Carry(Base):
         self.refused("still being written")
         self.agent(OLD, line(OLD, "m1")[:-5])                            # a half-written line
         self.refused("still being written")
+
+    def test_a_resumed_agent_keeps_finished_so_the_transcript_must_end_too(self) -> None:
+        def entry(kind: str, block: "dict[str, object]", stop: "str | None" = None) -> str:
+            return json.dumps({"type": kind, "message": {"content": [block], "stop_reason": stop}}) + "\n"
+        call = entry("assistant", {"type": "tool_use", "id": "t1", "name": "Bash"}, "tool_use")
+        result = entry("user", {"type": "tool_result", "tool_use_id": "t1"})
+        for running in (call, call + result, entry("user", {"type": "text", "text": "go on"})):
+            self.agent(OLD, line(OLD, "m1") + running)
+            self.refused("still being written")
+        back = entry("assistant", {"type": "tool_use", "id": "t2", "name": "SubagentHandback"}, "tool_use")
+        self.agent(OLD, line(OLD, "m1") + back + entry("user", {"type": "tool_result", "tool_use_id": "t2"}))
+        self.assertEqual(len(self.carry()), 1)
 
     def test_the_meta_is_required(self) -> None:
         log = self.agent(OLD, line(OLD, "m1"))
