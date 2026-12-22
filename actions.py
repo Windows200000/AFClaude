@@ -6469,9 +6469,10 @@ def run_log_add(conn: sqlite3.Connection, component: str, decision: str, reason:
 # START / POSTPONE: a usage review's launch / its quota postponement (component usage_review);
 # COMPACT / FAILED / MISSED: a compaction attempt's outcome (component compaction, 3c S1; armed only,
 # so a dry run's attempt has no row); ELIGIBLE: a review / request session passed D-218's age test
-# (component compaction, 3c S2's detector: one row per session, the record of its one alert).
+# (component compaction, 3c S2's detector: one row per session, the record of its one alert);
+# AUTO: Claude Code compacted the task-manager by itself before our /clear (component compaction, D-417).
 RUN_LOG_DECISIONS = ("PICK", "HOLD", "GO", "POSTPONE", "DEFER", "FIRE", "FILLUP", "START", "COMPACT", "FAILED",
-                     "MISSED", "ELIGIBLE")
+                     "MISSED", "ELIGIBLE", "AUTO")
 
 
 def app_log_sync(conn: sqlite3.Connection, component: str, entries: Iterable[tuple[object, object, object]], *,

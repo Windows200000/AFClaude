@@ -140,11 +140,13 @@ def fire_kind(key, rec=None):
 
 def fires_from_states(states, default_session=None):
     """keepalive_state.json dicts -> real fires, oldest first, one per handled key:
-    {key, at, kind, session, usage (the cache at the fire, if recorded), result}."""
+    {key, at, kind, session, usage (the cache at the fire, if recorded), result}. A run started in
+    chat (chat_run.py, D-417) is no fire and gets no run row yet (docs/chat_run_plan.md step 2)."""
+    import chat_run
     seen = {}
     for st in states:
         for key, rec in ((st or {}).get("handled") or {}).items():
-            if not isinstance(rec, dict) or rec.get("result") not in RUN_RESULTS or key in seen:
+            if not isinstance(rec, dict) or rec.get("result") not in RUN_RESULTS or key in seen or chat_run.is_chat(rec):
                 continue
             at = ts(rec.get("at"))
             if at is None:
@@ -633,24 +635,37 @@ def main_work(entries, lo, hi):
     of it), each launch marked if the latest prompt before it was the owner's
     (compact_timing.prompt_kind: owner or inbox) and if it is a timer (a background command that
     only waits: is_timer, e.g. D-309's keep-warm sleep). -> {"tasks": [(launched, finished or
-    None, the owner's, a timer)], "prompts": [(time, the owner's)] in [lo, hi]}."""
+    None, the owner's, a timer)], "prompts": [(time, the owner's)] in [lo, hi], "turns": [(time,
+    kind)] up to hi: the prompts that started a turn, for chat_run: owner, inbox, keepalive, or own
+    (a worker's report, a timer, another session); command output, a skill's text, a compaction's
+    summary or a notice only written to the transcript start none}. A message typed while a turn was running
+    counts like any other (owner_words.queued_prompt)."""
+    import chat_run
     import compact_timing as ct
-    launched, done, prompts, owner, timers = {}, {}, [], False, {}
+    import owner_words
+    launched, done, prompts, owner, timers, turns = {}, {}, [], False, {}, []
     for e in entries:
         if not isinstance(e, dict) or e.get("isSidechain"):
             continue
         t = ts(e.get("timestamp"))
         if t is None:
             continue
+        e = owner_words.queued_prompt(e) or e       # typed while a turn was running
         kind, text = e.get("type"), None
         if kind == "queue-operation" and e.get("operation") == "enqueue":
             text = e.get("content") if isinstance(e.get("content"), str) else None
         elif kind == "user":
             text = ct._text(e)
             if text is not None and not text.startswith("[Request interrupted"):
-                owner = ct.prompt_kind(e, text) in OWNER_PROMPTS
+                pk = ct.prompt_kind(e, text)
+                owner = pk in OWNER_PROMPTS
                 if lo <= t <= hi:
                     prompts.append((t, owner))
+                origin = e.get("origin") if isinstance(e.get("origin"), dict) else {}
+                if pk == "other" and origin.get("kind") in chat_run.OWN_ORIGINS:
+                    pk = chat_run.OWN
+                if t <= hi and pk not in ("other", "summary") and not e.get("queueTranscriptOnly"):
+                    turns.append((t, pk))
             res = e.get("toolUseResult")
             if isinstance(res, dict) and lo <= t <= hi:
                 tid = res.get("backgroundTaskId") or (
@@ -677,7 +692,7 @@ def main_work(entries, lo, hi):
     tasks = []
     for tid, (t, own, timer) in launched.items():
         tasks.append((t, min((f for f in done.get(tid, ()) if f >= t), default=None), own, timer))
-    return {"tasks": sorted(tasks), "prompts": sorted(prompts)}
+    return {"tasks": sorted(tasks), "prompts": sorted(prompts), "turns": sorted(turns)}
 
 
 def is_timer(command):

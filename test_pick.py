@@ -521,6 +521,9 @@ class Prompts(unittest.TestCase):
                 "compact_after_run": sm("compact_after_run", resume="H" * 6000, threshold="150000", started="00:00",
                                         reason="x" * 300, budget="budget " * 10, pace=self.PACE, hooked=False,
                                         repo=self.OTHER),
+                "compact_after_chat_run": sm("compact_after_chat_run", resume="H" * 6000, threshold="150000",
+                                             started="00:00", reason="x" * 300, pace=self.PACE, hooked=False,
+                                             repo=self.OTHER),
                 "inbox_now": sm("inbox_now", at="x", id="1", notes="n", text="t" * 1000, hooked=False, repo=self.OTHER)}
 
     def test_every_message_type_keeps_a_margin_with_a_long_install_path(self):
@@ -538,13 +541,14 @@ class Prompts(unittest.TestCase):
         self.assertGreaterEqual(len(json.dumps(body)), 11000)
         for repo_dir in ("/srv/afclaude", self.LONG_REPO):
             for hooked, repo in ((True, repo_dir), (False, self.OTHER)):
-                for kind in ("compact_after", "compact_after_run"):
+                for kind in ("compact_after", "compact_after_run", "compact_after_chat_run"):
                     def build(resume, notes, kind=kind, hooked=hooked, repo=repo):
                         if kind == "compact_after":
                             return ka.session_message(kind, repo=repo, hooked=hooked, resume=ka.with_notes(resume, notes))
+                        budget = {"budget": "budget " * 10} if kind == "compact_after_run" else {}
                         return ka.session_message(kind, repo=repo, hooked=hooked, resume=resume, insert=notes,
                                                   threshold="150000", started="00:00", reason="x" * 300,
-                                                  budget="budget " * 10, pace=self.PACE)
+                                                  pace=self.PACE, **budget)
                     with self.subTest(kind=kind, hooked=hooked, path=len(repo_dir)), \
                             mock.patch.object(ka.host, "repo_dir", lambda: repo_dir):
                         room = ka.after_clear_room(build, "/p/PROGRESS.md", "mid-run")

@@ -172,8 +172,8 @@ class BundleTest(unittest.TestCase):
         (ka.STANDING_RULES_BUNDLES), a usage_review one-off (ur.ONLY_BUNDLES), the nightly task
         head, or a Haiku judge (documented for F8/D-111, not sent through a bundle of its own)."""
         session_message_kinds = {"continue", "fillup", "last_mile", "continue_foreign", "project_start",
-                                 "manager_first_start", "task_start", "compact_after", "compact_after_run", "inbox_now",
-                                 "run_sprint", "sprint_resume", "sprint_ping"}
+                                 "manager_first_start", "task_start", "compact_after", "compact_after_run",
+                                 "compact_after_chat_run", "inbox_now", "run_sprint", "sprint_resume", "sprint_ping"}
         compaction_kinds = {"session_end_save", "session_end_save_retry", "session_end_save_refresh", "compact"}
         other = (set(ka.STANDING_RULES_BUNDLES.values()) | set(ur.ONLY_BUNDLES.values())
                 | {"nightly_task", "usage_haiku", "inbox_triage", "project_rules"})
@@ -407,6 +407,8 @@ class SameTextTest(unittest.TestCase):
                  "manager_first_start": {"project": "N", "path": "/p", "desc": "D", "progress": "P.md"},
                  "compact_after_run": {"resume": "R", "threshold": "150k", "started": "23:40 CET", "reason": "r",
                                        "budget": "b", "pace": "p"},
+                 "compact_after_chat_run": {"resume": "R", "threshold": "150k", "started": "23:40 CET", "reason": "r",
+                                            "pace": "p"},
                  "continue_foreign": {"reason": "r", "context": ""},
                  "inbox_now": {"id": 1, "at": "21.10. 10:00", "text": "t", "notes": ""}}
         for name, fields in kinds.items():

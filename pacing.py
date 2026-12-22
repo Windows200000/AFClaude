@@ -81,6 +81,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import afclaude_config
+import chat_run
 import limit_ratio
 import schedule
 import runner_state
@@ -404,7 +405,8 @@ def fire_times(files=None):
             continue
         g = st.get(group) if isinstance(st, dict) else None
         for h in (g.values() if isinstance(g, dict) else g if isinstance(g, list) else []):
-            if isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed"):
+            if (isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed")
+                    and not chat_run.is_chat(h)):   # a run started in chat still counts as chat (chat_run_plan.md)
                 t = _ts(h[field])
                 if t:
                     out.append(t)

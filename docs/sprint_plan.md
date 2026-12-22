@@ -171,7 +171,7 @@ Each step: one worker branch, tests under `unshare -Urpf --mount-proc`, `test_ty
 - Every other start is skipped while a sprint is open (above); until then a sprint would share the session.
 - An end-to-end test through the real runner loop with its real child processes (S2's test runs the runner's own planning, but the jobs inside the test process).
 - The compaction guard (`COMPACT_GUARD`) doesn't know a sprint message due within its 40 min: a save could start right before a resume.
-- The run-end hand-off fires after 15 min idle, also while a sprint waits at its stop for the reset: it must see the open sprint as a run that goes on.
+- The run-end hand-off fires after 15 min idle, also while a sprint waits at its stop for the reset: it must see the open sprint as a run that goes on. The same for a sprint that works past the 5 h of its last start's or resume's record: the chat-run detector leaves a running sprint alone, so its clear at 150k would be held (docs/chat_run_plan.md step 4).
 
 **S5 Counting and display (not live; *from the S1 review (L2): a `recorded` request outcome stores `{note}`, which `tasks.py run-now list` and the quickview's request list don't show, and the quickview shows a sprint request's target as a raw id: map both*; export_quickview is imported by the live system: worktree only, Sonnet build + review).** `pacing.next_run` kind `sprint`, the quickview tile and run labels, the dashboard / temp-dashboard card with start / stop, `run_metrics` exclusion from the fill-rate medians, `stage_eta` run time for the sprint's span, `owner_words.KEEPALIVE_PREFIXES`. Tests: the tile line per state (keep-warm, resume, waiting for the extra reset), medians without sprint windows. Done: the quickview shows a running sprint's next act.
 

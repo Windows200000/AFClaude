@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402  (hermetic: a temp DB)
 import actions  # noqa: E402
 import compact_timing as ct  # noqa: E402
+import prompts  # noqa: E402
 import store  # noqa: E402
 
 UTC = timezone.utc
@@ -181,6 +182,25 @@ class Transcript(unittest.TestCase):
         self.assertEqual((st["context"], st["estimated"]), (45_000, True))     # reset since: the base
         self.assertFalse(st["above"])
 
+    def test_a_message_typed_during_a_turn_is_a_prompt(self):
+        """Claude Code writes it as an attachment, not as a user entry (22.12.); a notice or another agent's message
+        queued the same way is none, AFClaude's own message stays one."""
+        def queued(minutes, text, kind="human", **kw):
+            return {"type": "attachment", "timestamp": (T0 + timedelta(minutes=minutes)).isoformat(), "attachment": dict(
+                {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": kind}, "prompt": text}, **kw)}
+        write(self.path, [
+            prompt(T0, "<task-notification>done</task-notification>", kind="task-notification"),
+            req(T0 + timedelta(minutes=1), 160_000),
+            queued(2, [{"type": "text", "text": "wait, why did you do that?"}]),
+            queued(3, "<task-notification>x</task-notification>", "task-notification", commandMode="task-notification"),
+            queued(4, '<agent-message from="a1">done</agent-message>', "peer", isMeta=True),
+            {"type": "attachment", "timestamp": T0.isoformat(), "attachment": {"type": "todo_reminder", "content": []}},
+            queued(5, "<pasted_content id=\"1\">\n[keep-alive] Last mile\n</pasted_content>")])
+        s = ct.scan(self.path)
+        self.assertEqual([(p.ts, p.kind) for p in s.prompts],
+                         [(T0, "other"), (T0 + timedelta(minutes=2), "owner"), (T0 + timedelta(minutes=5), "keepalive")])
+        self.assertEqual(ct.mid_run_hold(s, T0 + timedelta(minutes=6), 150_000), "the owner wrote 4 min ago")
+
     def test_a_clear_entry_is_a_reset(self):
         """D-328: the new transcript of a session cleared by the keep-alive starts with the /clear command."""
         write(self.path, [
@@ -292,20 +312,23 @@ class Decide(unittest.TestCase):
 
 class MidRunHold(unittest.TestCase):
     """D-307's loop and owner guards (compact_timing.mid_run_hold)."""
-    def scan(self, reqs, prompts=(), compactions=()):
+    def scan(self, reqs, prompts=(), compactions=(), clears=()):
         return ct.Scan(requests=[ct.Request(ts=t, model="claude-opus-5-5", read=c) for t, c in reqs],
-                       prompts=[ct.Prompt(t, k) for t, k in prompts], compactions=list(compactions))
+                       prompts=[ct.Prompt(t, k) for t, k in prompts], compactions=sorted([*compactions, *clears]), clears=list(clears))
 
     def test_no_compaction_yet(self):
         s = self.scan([(T0, 100_000), (T0 + timedelta(minutes=30), 200_000)])
         self.assertIsNone(ct.mid_run_hold(s, T0 + timedelta(minutes=31), 150_000))
 
-    def test_not_within_an_hour_of_the_last_compaction(self):
+    def test_not_within_20_minutes_of_the_last_clear(self):
+        """D-418: counted from the /clear; a compaction by Claude Code itself after it moves nothing."""
         c = T0 + timedelta(minutes=10)
-        s = self.scan([(T0, 300_000), (c + timedelta(minutes=5), 60_000), (c + timedelta(minutes=50), 160_000)],
-                      compactions=[c])
-        self.assertIn("not again before", ct.mid_run_hold(s, c + timedelta(minutes=59), 150_000))
-        self.assertIsNone(ct.mid_run_hold(s, c + timedelta(minutes=60), 150_000))
+        reqs = [(T0, 300_000), (c + timedelta(minutes=5), 60_000), (c + timedelta(minutes=18), 160_000)]
+        for auto in ((), (c + timedelta(minutes=4),)):
+            s = self.scan(reqs, clears=[c], compactions=auto)
+            self.assertIn("not again before", ct.mid_run_hold(s, c + timedelta(minutes=19), 150_000))
+            self.assertIsNone(ct.mid_run_hold(s, c + timedelta(minutes=20), 150_000))
+        self.assertIsNone(ct.mid_run_hold(self.scan(reqs, compactions=[c]), c + timedelta(minutes=19), 150_000))
 
     def test_only_once_the_context_grew_past_the_threshold_anew(self):
         """A compaction that left the context above the threshold would repeat: held until a request
@@ -333,6 +356,8 @@ class MidRunHold(unittest.TestCase):
         e = {"origin": {"kind": "human"}}
         self.assertEqual(ct.prompt_kind(e, "[AFClaude inbox #12] The owner wrote this"), "inbox")
         self.assertEqual(ct.prompt_kind(e, "[AFClaude] something else"), "keepalive")
+        notice = prompts.default("proposal_notice").replace("{id}", "13")
+        self.assertEqual(ct.prompt_kind(e, notice), "keepalive")                    # an agent's, not the owner's
         self.assertEqual(ct.prompt_kind(e, "a question"), "owner")
 
     def test_context_state_threshold(self):

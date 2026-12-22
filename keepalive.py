@@ -31,7 +31,9 @@ run at 04:00). Approved stalled sessions of the owner are the dispatcher's job (
 
 A run ends at the earliest of (D-224, run_active()): the task-manager's clean stop (it runs
 `keepalive.py --run-stopped`), a limit hit, RUN_IDLE without a transcript write, and the end of
-its session window. The owner's own messages to the session never end a run.
+its session window. The owner's own messages to the session never end a run. A run the owner
+ordered in chat, or work that goes on by itself after a limit or its window's end, has no start of
+ours: the watch pass notices it and records it, and it is a run like any other (D-417, note_chat_run).
 
 Compaction (D-238, D-328): the watcher resets the task-manager (save a hand-off, /clear, give the
 hand-off back into the new session; D-233) when a run has ended, after 50 min without a request,
@@ -1538,6 +1540,33 @@ RUN_READING_EVERY = timedelta(minutes=5)  # = run_metrics.RUN_SAMPLE_EVERY: extr
 RUN_STOPS_KEPT = 20                   # st["run_stops"]: the task-manager's last clean stops (--run-stopped)
 
 
+def run_marks(chain, st):
+    """The starts and ends of the runs of a session (`chain`: session_chain) as the state records them:
+    -> (starts: the RUN_RESULTS records' times, the clean stops, the limit hits, the compactions that
+    ended a run: all but the mid-run ones), each a list of times. run_active() and note_chat_run()."""
+    fired = [parse_ts(v.get("at")) for v in (st.get("handled") or {}).values()     # this session's (3b S4)
+             if isinstance(v, dict) and v.get("result") in RUN_RESULTS and v.get("session") in chain]
+    stops = [usage_stale.ts(t) for t, sid in (st.get("run_stops") or {}).items() if sid is None or sid in chain]
+    hits = [usage_stale.ts(t) for t in (st.get("limit_hits") or {}).values()]
+    comps = [usage_stale.ts(v.get("at")) for v in (st.get("compactions") or {}).values()
+             if isinstance(v, dict) and (v.get("session") is None or v.get("session") in chain)
+             and v.get("status") in COMPACT_STARTED and v.get("trigger") != "mid-run"]
+    return tuple([t for t in ts if t] for ts in (fired, stops, hits, comps))
+
+
+def newest_write(files):
+    """The last write to any of these transcripts, None without one. A subagent's file can vanish at any moment
+    (Claude Code's cleanup): it counts as not there; any other error raises."""
+    out = []
+    for f in files:
+        try:
+            if os.path.exists(f):
+                out.append(datetime.fromtimestamp(file_mtime(f), UTC))
+        except FileNotFoundError:
+            continue
+    return max(out, default=None)
+
+
 def run_active(session_id, now, st=None):
     """A keep-alive run is going right now (read-only; the quickview's next run, D-202): a real
     fire for this session (a window-start, postponed start, last-stretch slot or fill-up; not a
@@ -1550,31 +1579,23 @@ def run_active(session_id, now, st=None):
     (D-238: a run-end or idle one, only ever when the run was over) counts as an end too, so its
     own transcript writes never revive the run; a mid-run one (D-307) does not: the run goes on
     after it, in the session the /clear made (D-328: the fires, stops and compactions of the ids
-    this one was cleared from count, session_chain). -> the fire time or None."""
+    this one was cleared from count, session_chain). A run started in chat counts the same (D-417):
+    note_chat_run writes its record. -> the fire time or None."""
     st = st if st is not None else load_state()
     chain = session_chain(session_id, st)   # D-328: a run fired into the id this one was cleared from
-    fired = [parse_ts(v.get("at")) for v in (st.get("handled") or {}).values()     # this session's (3b S4)
-             if isinstance(v, dict) and v.get("result") in RUN_RESULTS and v.get("session") in chain]
-    fired = [t for t in fired if t and now - afclaude_config.SESSION_LENGTH <= t <= now]
+    fired, stops, hits, comps = run_marks(chain, st)
+    fired = [t for t in fired if now - afclaude_config.SESSION_LENGTH <= t <= now]
     if not fired:
         return None
     fire = max(fired)
-    stops = [usage_stale.ts(t) for t, sid in (st.get("run_stops") or {}).items() if sid is None or sid in chain]
-    hits = [usage_stale.ts(t) for t in (st.get("limit_hits") or {}).values()]
-    comps = [usage_stale.ts(v.get("at")) for v in (st.get("compactions") or {}).values()
-             if isinstance(v, dict) and (v.get("session") is None or v.get("session") in chain)
-             and v.get("status") in COMPACT_STARTED and v.get("trigger") != "mid-run"]
-    if any(t and fire <= t <= now for t in stops + hits + comps):
+    if any(fire <= t <= now for t in stops + hits + comps):
         return None
     path = transcript_path(session_id)
     if not path or stall_info(last_turn_message(path)):
         return None
     files = [path] + chain_subagent_files(path, chain)
-    try:
-        last = max(file_mtime(f) for f in files if os.path.exists(f))
-    except ValueError:
-        return None
-    return fire if now - datetime.fromtimestamp(last, UTC) <= RUN_IDLE else None
+    last = newest_write(files)
+    return fire if last is not None and now - last <= RUN_IDLE else None
 
 
 def mark_run_stopped(session_id, now, path=None):
@@ -1721,6 +1742,66 @@ def watch_pass(sid, now, st):
     if line != _WATCH_LINE:
         log(line)
         _WATCH_LINE = line
+    if not stall:
+        note_chat_run(sid, now, st)
+
+
+def note_chat_run(sid, now, st):
+    """D-417: the task-manager works by itself and no run is recorded (the owner ordered the work in
+    chat, or a run went on past its 5 h cap or a limit): chat_run.detect decides, and the run gets the
+    `handled` record a start would have written, kind "chat". From then on it is a run for every
+    reader (run_active: the mid-run /clear, the dashboard, run-now, chaining, the usage readings). Nothing
+    is typed and no fire is counted (st["fires"]: the night's cap; usage_model, run_metrics and pacing
+    leave the kind out). While a sprint runs (from its answered start message on) none is written: its work
+    is the sprint's, whose start and resume write records of their own. Decided from the state as it is in
+    the DB, and checked again right before the write (a start or a stop may have come meanwhile; a later
+    start is newer and wins anyway); the key comes from the transcript, so a second look writes nothing
+    new. An idle chat costs no transcript read. A failure raises (watch_tick: fail_stop). -> the record's
+    key, None: no new run."""
+    import chat_run
+    import inbox_worker
+    import run_metrics
+    disk = load_state()
+    length = afclaude_config.SESSION_LENGTH
+
+    def before(state):
+        fired, stops, hits, comps = run_marks(session_chain(sid, state), state)
+        return chat_run.last(fired, stops + comps, hits, now, length)
+    known = before(disk)
+    path = transcript_path(sid)
+    if known.open or not path or stall_info(last_turn_message(path)):
+        return None
+    flow = inbox_worker.compaction_flow(sid, disk, now)
+    if flow and flow[1] is None:                         # the hand-off's own turns are no run
+        return None
+    files = [path] + chain_subagent_files(path, session_chain(sid, disk))
+    newest = newest_write(files)
+    if newest is None or now - newest > RUN_IDLE:
+        return None
+    row = sprint_of(sid)
+    if row is not None and _sprint_parts(row["id"]).get("started"):   # D-403: the work is the sprint's (plan step 4)
+        return None
+    work = run_metrics.main_work(iter_entries(path), datetime.min.replace(tzinfo=UTC), now)
+    run = chat_run.detect(work, now, known, newest, RUN_IDLE, length)
+    if run is None:
+        return None
+    key = chat_run.key_of(run.at, sid)
+    disk = load_state()
+    handled = disk.setdefault("handled", {})
+    if key in handled or before(disk) != known:          # the next pass decides again
+        return None
+    usage = usage_cache_checked()
+    reset = ((usage or {}).get("session") or {}).get("resets_at")
+    handled[key] = {"at": run.at.isoformat(), "result": RUN_RESULTS[0], "kind": chat_run.KIND, "prompt": chat_run.KIND,
+                    "session": sid, "reason": run.reason, "noted_at": now.isoformat(), "usage": _fire_usage(),
+                    "run_end": (reset if reset and reset > now else run.at + length).isoformat()}
+    if not save_state(disk):
+        return None                                      # alerted (§7.8); the next pass writes it
+    st.setdefault("handled", {})[key] = handled[key]
+    log(f"{sid[:8]} is in a run since {berlin(run.at)}: {run.reason} (D-417)")
+    progress_note(f"{sid[:8]} is in a run since {berlin(run.at)}: {run.reason} (no start of the keep-alive's; it "
+                  "counts as one from here on, D-417)", repo=session_progress(sid)["repo"])
+    return key
 
 
 WAKE_SLACK = timedelta(seconds=1)     # wake this long after a due time (resets_at jitters by ms)
@@ -4795,6 +4876,37 @@ def latest_run_fire(sid, st, now):
     return max(fired) if fired else None
 
 
+def latest_run_record(sid, st, now):
+    """The record of latest_run_fire -> (its time, the record), (None, None) without one."""
+    fire = latest_run_fire(sid, st, now)
+    chain = session_chain(sid, st)
+    return fire, next((v for v in (st.get("handled") or {}).values()
+                       if fire and isinstance(v, dict) and v.get("result") in RUN_RESULTS and v.get("session") in chain
+                       and parse_ts(v.get("at")) == fire), None)
+
+
+def chat_run_waits(sid, path, st, now):
+    """D-417: the session's latest run was ordered in chat and is only paused: no clean stop and no /clear at a
+    run's end since, and something of its own is still open (chat_run.waits: a timer until the next session
+    window, a long test run). It is quiet for more than RUN_IDLE, so run_active says None, but its hand-off +
+    /clear is a mid-run one: on 22.12. at 19:12 a paused run was told that no run is going on, and what it did
+    afterwards would have counted as no run until the owner wrote again (chat_run.last). A session limit is no
+    stop: its own timer goes on after the reset (D-402). Also past the record's 5 h, for as long as something is
+    open: a run with timers of its own goes on over several session windows, and only the next launch of a turn
+    of its own gets it a new record (note_chat_run). A fired run is told to stop with --run-stopped, so its quiet
+    end stays one (D-224)."""
+    import chat_run
+    import run_metrics
+    fire, rec = latest_run_record(sid, st, now)
+    if not chat_run.is_chat(rec):
+        return False
+    _, stops, _, comps = run_marks(session_chain(sid, st), st)
+    if any(fire <= t <= now for t in stops + comps):
+        return False
+    work = run_metrics.main_work(iter_entries(path), datetime.min.replace(tzinfo=UTC), now)
+    return chat_run.waits(work, now, afclaude_config.SESSION_LENGTH)
+
+
 def run_ended(sid, sc, st, now):
     """D-238 (a): the session's latest run (run_active None: the caller checks) did something and
     the session's last prompt since its fire was the run's (a keep-alive message, a task
@@ -4906,6 +5018,24 @@ def compaction_pass(sid, now, args):
     return d
 
 
+AUTO_NOTE_MAX = timedelta(hours=1)   # note_auto_compactions: an older one is not reported any more
+
+
+def note_auto_compactions(sid, sc, now):
+    """D-417: Claude Code compacted the task-manager by itself, so our hand-off + /clear did not come
+    first: one run_log row (AUTO) and one progress line per compaction, with the last reason the check
+    held ours for. Told apart by the row's `once` prefix; no alert, no pause."""
+    for at, tokens in sc.autos:
+        if not timedelta(0) <= now - at <= AUTO_NOTE_MAX:
+            continue
+        once = f"auto-compaction {at.isoformat()} of {sid[:8]}:"
+        line = (f"Claude Code compacted the session itself at {berlin(at)} ({tokens / 1000:.0f}k tokens), before our "
+                f"hand-off + /clear; last check: {_COMPACT_LINE or 'none'}")
+        if _run_log("AUTO", f"{once} {line}"[:900], sid, once, component="compaction"):
+            log(f"compaction of {sid[:8]}: {line}")
+            progress_note(f"{sid[:8]}: {line}", repo=session_progress(sid)["repo"])
+
+
 def compaction_plan(sid, now, args):
     """The check: is a compaction due now? -> (the Decision or None, None or (transcript path,
     the attempt's record, the log head) when it is due and armed: compaction_act then compacts).
@@ -4926,9 +5056,11 @@ def compaction_plan(sid, now, args):
         return None, None
     model = ct.load()
     sc = ct.scan_cached(path)
+    if getattr(args, "arm", False):
+        note_auto_compactions(sid, sc, now)
     state = ct.context_state(sc, model, now, threshold)
     st = load_state()
-    using = run_active(sid, now, st) is not None
+    using = run_active(sid, now, st) is not None or (state["above"] and chat_run_waits(sid, path, st, now))
     mid = ct.mid_run_hold(sc, now, threshold) if using and state["above"] else ct.MID_RUN_UNCHECKED
     d = ct.decide(now, state, run_using=using, run_ended=not using and run_ended(sid, sc, st, now),
                   busy=compaction_busy_reason(path, now, subagents=not using, sid=sid, st=st), mid_run_hold=mid)
@@ -4990,24 +5122,29 @@ def mid_run_text(sid, threshold, now):
     (MID_RUN_KIND) and its window's end (its "run_end"; a fire recorded without one: the live
     session window's end, as run_pace_text does for any start without it); the budget evaluated now
     (budget_eval: what the run may still use, the same text a start's continue carries) and the
-    pacing (run_pace_text). -> dict(threshold, started, reason, budget, pace). No run or a failed
+    pacing (run_pace_text). -> dict(threshold, started, reason, budget, pace); a run started in chat
+    (chat_run, D-417) has no budget, so its fields lack it (compact_after_chat_run.md). No run or a failed
     budget evaluation raises failstop.Failed (the compaction is not started: D-234/D-235)."""
+    import chat_run
     import failstop
     st = load_state()
-    fire = latest_run_fire(sid, st, now)
-    rec = next((v for v in (st.get("handled") or {}).values()
-                if isinstance(v, dict) and v.get("result") in RUN_RESULTS and parse_ts(v.get("at")) == fire), None)
-    if fire is None or rec is None:
+    fire, rec = latest_run_record(sid, st, now)
+    if rec is None:
         raise failstop.Failed("no run to go on with after a mid-run compaction", f"no run fire of {sid[:8]} found")
     u = usage_cache_checked()
-    b = budget_eval(u, now, display=True)   # a failure is reported once, as the compaction's (_compaction_failed)
-    if b.get("mode") == "failed":
-        raise failstop.Failed("the run's budget could not be evaluated for the mid-run compaction", b["reason"])
+    budget = {}
+    if not chat_run.is_chat(rec):
+        b = budget_eval(u, now, display=True)   # a failure is reported once, as the compaction's (_compaction_failed)
+        if b.get("mode") == "failed":
+            raise failstop.Failed("the run's budget could not be evaluated for the mid-run compaction", b["reason"])
+        budget = {"budget": b["text"]}
     run_end = parse_ts(rec.get("run_end")) if rec.get("run_end") else None
+    if run_end and run_end <= now and chat_run.is_chat(rec):    # it waited past its window's end (chat_run_waits)
+        run_end = None
     pace = run_pace_text(sid, {"run_end": run_end} if run_end else {}, now, u)
     return {"threshold": f"{threshold / 1000:.0f}k", "started": _hm(fire),
             "reason": " ".join(str(rec.get("reason") or "").split())[:300] + MID_RUN_KIND.get(rec.get("prompt"), ""),
-            "budget": b["text"], "pace": pace}
+            "pace": pace, **budget}
 
 
 def _compaction_logged(sid, key, decision, line):
@@ -5069,7 +5206,8 @@ def handoff_give_back(sid, rec, steps=None):
 
 def _compact_now(sid, path, d, rec, head):
     """The flow (compact_with_handoff: save, /clear, follow), then the hand-off back into the new
-    session (compact_after.md; after a mid-run reset compact_after_run.md: the run goes on) and its
+    session (compact_after.md; after a mid-run reset compact_after_run.md or, for a run started in chat,
+    compact_after_chat_run.md: the run goes on) and its
     reply, under the new id's send lock too; recorded either way (the record keeps the old id as
     "session", the new one as "new_session"; post_tokens: the new session's first turn). A failure:
     _compaction_failed."""
@@ -5091,12 +5229,14 @@ def _compact_now(sid, path, d, rec, head):
             proj = session_progress(sid)
             cwd = launch_cwd(None, sid, path)   # 5e: the row's (mapped) cwd, which fire() writes back onto the row
             run = mid_run_text(sid, rec["threshold"], datetime.now(UTC)) if d.trigger == "mid-run" else None
+            after = ("compact_after" if run is None else
+                     "compact_after_run" if "budget" in run else "compact_after_chat_run")   # D-417: ordered in chat
 
-            def build(resume, notes):    # the message after the /clear (compact_after.md / compact_after_run.md)
+            def build(resume, notes):    # the message after the /clear
                 if run is None:
-                    return session_message("compact_after", repo=proj["repo"], hooked=rules_hooked(cwd),
+                    return session_message(after, repo=proj["repo"], hooked=rules_hooked(cwd),
                                            resume=with_notes(resume, notes))
-                return session_message("compact_after_run", repo=proj["repo"], hooked=rules_hooked(cwd), resume=resume,
+                return session_message(after, repo=proj["repo"], hooked=rules_hooked(cwd), resume=resume,
                                        insert=notes, **run)
             # the line's room for the hand-off, measured before anything is typed (tmux refuses a line over
             # TMUX_LINE_MAX, and after the /clear that would leave the session without its hand-off)
@@ -5117,8 +5257,7 @@ def _compact_now(sid, path, d, rec, head):
             raise ValueError(f"the message after the /clear is {len(msg.encode())} bytes, over the {TMUX_LINE_MAX} "
                              "tmux can type in one line")
         sent_at = datetime.now(UTC)
-        rc, out, err = fire(new, cwd, msg, "send-keys", driver="auto",
-                            prompt="compact_after" if run is None else "compact_after_run")
+        rc, out, err = fire(new, cwd, msg, "send-keys", driver="auto", prompt=after)
         if rc != 0:
             return _compaction_failed(sid, d.key, rec, "the hand-off could not be sent after the /clear",
                                       f"rc={rc} {out.strip()[:200]} {err.strip()[:300]}".strip(), repo=proj["repo"])
