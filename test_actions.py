@@ -1352,6 +1352,8 @@ class EveryAction(Base):
                 self.conn.commit()
             own_session = name.startswith("auth.session_") and name != "auth.session_revoke"   # the user's own
             with contextlib.ExitStack() as stack:
+                if name == "sprint.start":      # refused until sprint mode's S4 is in (test_sprint.Guard)
+                    stack.enter_context(mock.patch.object(actions, "SPRINT_READY", True))
                 if name == "models.forget":
                     store.state_set(self.conn, "models", '["newest", "opus"]', '{"model": "claude-opus-90"}', "runner:models", "runner")
                     self.conn.commit()

@@ -3022,6 +3022,9 @@ REQUEST_KINDS = ("continue_now", "review_now", "work_on_now", "proposal_review",
 # sprint mode S1 (docs/sprint_plan.md §3.1; D-403): sprint_start / sprint_stop (target = a project) queue an owner's
 # sprint start / stop; the runner's request job handles them (run_now.py)
 SPRINT_REQUESTS = ("sprint_start", "sprint_stop")
+# Off until docs/sprint_plan.md S3 (the end rules) and S4 (the gate skips the other starts) are merged: request.add
+# and sprint.start refuse a sprint start, so no sprint can be open on a live install. S4 sets it to True.
+SPRINT_READY = False
 # phase 5a A5 (D-194): proposal_review (target = a project) wakes a task-manager for an agent's proposal; only
 # the runner files it (request.wake, from the inbox job), at most one open per project
 REQUEST_STATUSES = ("open", "started", "refused", "failed", "done", "cancelled")   # done, cancelled: legacy
@@ -3077,6 +3080,8 @@ def request_add(conn: sqlite3.Connection, ctx: Ctx, kind: Any, target: Any = Non
             raise store.InvalidTransition(f"a sprint start for this project is already queued (request #{open_['id']}, "
                                           f"{open_['params']}): not changed to {json.dumps(params)}; wait for it")
         return Result(open_, open_["id"], open_, open_, changed=False)
+    if kind == "sprint_start":
+        _sprint_ready()
     if kind == "sprint_start" and store.open_sprint(conn) is not None:
         cur = store.open_sprint(conn) or {}
         raise store.InvalidTransition(f"sprint #{cur.get('id')} is already {cur.get('status')} "
@@ -3166,6 +3171,13 @@ def _sprint_mode(conn: sqlite3.Connection | None, mode: Any) -> str:
     return store._enum(mode, SPRINT_END_MODES, "mode")
 
 
+def _sprint_ready() -> None:
+    """Refuse a sprint start while SPRINT_READY is off (InvalidTransition)."""
+    if not SPRINT_READY:
+        raise store.InvalidTransition("sprint mode can't be started yet: its end rules and the gate that holds the "
+                                      "other starts back are not built (docs/sprint_plan.md S3, S4)")
+
+
 def _sprint_stop_pct(value: Any) -> float | None:
     """A start's own session stop % (None = the setting sprint_session_stop_pct applies); the setting's range."""
     if value is None:
@@ -3191,6 +3203,7 @@ def sprint_start(conn: sqlite3.Connection, ctx: Ctx, project: Any, mode: Any = N
     task-manager session at the start, the start's own stop %, the normal weekly reset then (ISO time). One open
     sprint per install: a second is refused (InvalidTransition). The runner's step (run_now.py), not for MCP callers."""
     _runner_only(ctx, "sprint.start")
+    _sprint_ready()
     p = store._project_row(conn, project)
     m = _sprint_mode(conn, mode).replace("-", "_")
     sid = None if session_id is None else store._session_id(session_id)

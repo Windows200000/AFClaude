@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,7 +16,8 @@ from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 import testenv  # noqa: E402  (hermetic DB / data dir)
 import actions  # noqa: E402
 import limit_ratio  # noqa: E402
@@ -37,6 +39,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         testenv.fresh_db(self)
         self.addCleanup(testenv.unpause)
+        ready = mock.patch.object(actions, "SPRINT_READY", True)      # off by default until S4 (Guard)
+        ready.start()
+        self.addCleanup(ready.stop)
         self.conn = store.connect()
         self.addCleanup(self.conn.close)
         self.dir = tempfile.mkdtemp(prefix="afclaude-sprint-")
@@ -167,6 +172,26 @@ class Actions(Base):
         # MCP callers never write the row, whoever they are (the runner's step)
         with self.assertRaisesRegex(actions.Forbidden, "runner's step"):
             self.do("sprint.start", via="mcp", actor="mcp", project="alpha")
+
+
+class Guard(Base):
+    def test_a_sprint_cant_be_started_until_the_later_steps_are_built(self):
+        """S2: the end rules (S3) and the gate (S4) are missing, so every way to open a sprint is refused."""
+        stale = store.add_request(self.conn, "owner", "sprint_start", "1", {"mode": "week-full", "stop_pct": None})
+        self.conn.commit()
+        with mock.patch.object(actions, "SPRINT_READY", False):
+            with self.assertRaisesRegex(store.InvalidTransition, "can't be started yet"):
+                self.do("request.add", kind="sprint_start", target="gamma")
+            with self.assertRaisesRegex(store.InvalidTransition, "can't be started yet"):
+                self.do("sprint.start", project="alpha", mode="week-full")
+            run_now.run(str(stale["id"]), now=NOW)                    # a row from before: refused, no failure
+        self.assertEqual(store.get_request(self.conn, stale["id"])["status"], "refused")
+        self.assertIsNone(store.open_sprint(self.conn))
+
+    def test_the_shipped_code_has_it_off(self):
+        out = subprocess.run([sys.executable, "-c", "import actions; print(actions.SPRINT_READY)"], cwd=HERE,
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.strip(), "False", out.stderr)
 
 
 class Requests(Base):

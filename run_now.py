@@ -138,6 +138,8 @@ def sprint_start(conn, req, now):
     tm = next((t for t in store.task_managers(conn) if int(t["project_id"]) == pid), None)
     if tm is None:
         return "refused", f"unknown target: project #{pid} does not exist", None
+    if not actions.SPRINT_READY:            # request.add refuses it too: a row from before
+        return "refused", "sprint mode can't be started yet (docs/sprint_plan.md S3, S4)", tm["session"]
     cur = store.open_sprint(conn)
     if cur is not None:
         return "refused", f"sprint #{cur['id']} is already {cur['status']}: one sprint at a time", tm["session"]
