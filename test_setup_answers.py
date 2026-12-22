@@ -240,6 +240,21 @@ class Refusals(Answering):
         res = self.go({**self.doc(credentials="none"), "restore": {**bad["restore"], "bundle": plain}})
         self.assertIsNone(res.error)
 
+    def test_only_the_rehearsal_flag_lets_the_restore_take_a_rehearsals_file(self) -> None:
+        for accept in (False, True):
+            with self.subTest(accept=accept), mock.patch.object(backup, "restore", side_effect=backup.BackupError("stop here")) as r:
+                res = setup_answers.run(self.write(self.doc()), say=self.said.append, environ=self.env, kit=self.ckit,
+                                        restore_kit=self.rkit, **({"accept_rehearsal": True} if accept else {}))
+                self.assertEqual(res.steps["restore"], "failed")
+                self.assertIs(r.call_args.kwargs["accept_rehearsal"], accept)
+        argv = ["--answers", "a.json", "--stop-before", "services"]
+        for extra, accept in ((list[str](), False), (["--accept-rehearsal"], True)):
+            with self.subTest(argv=extra), mock.patch.object(setup_cli, "run_answers", return_value=0) as r:
+                self.assertEqual(setup_cli.main([*argv, *extra]), 0)
+                self.assertEqual(r.call_args.kwargs, {"accept_rehearsal": accept})
+        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            setup_cli.main(["--accept-rehearsal"])
+
     def test_a_wrong_password_restores_nothing(self) -> None:
         other = os.path.join(self.tmp, "other-pw")
         bundle_crypt.write_password_file(other, "another-password-0123456789")

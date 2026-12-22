@@ -1145,6 +1145,14 @@ class Format2(Base):
             backup._check_manifest(self.manifest_of(bundle, lambda m: m.update(
                 format_version=1, master_key={"key_id": "a", "member": backup.KEY_MEMBER, "sha256": "0" * 64, "size": 3})))
 
+    def test_only_a_move_file_is_ever_marked_as_a_rehearsals(self):
+        with self.assertRaisesRegex(backup.BackupError, "only a move file"):
+            backup.create(self.out, self.src, rehearsal=True)
+        bundle = backup.create(self.out, self.src)["path"]
+        for value in (True, False, "yes"):
+            with self.subTest(value=value), self.assertRaisesRegex(backup.BackupError, "manifest.rehearsal is only ever true"):
+                backup._check_manifest(self.manifest_of(bundle, lambda m: m.update(rehearsal=value)))
+
     def manifest_of(self, bundle, mutate):
         with tarfile.open(bundle, "r:gz") as tar:
             m = json.loads(tar.extractfile(backup.MANIFEST).read())

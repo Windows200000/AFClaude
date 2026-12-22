@@ -240,13 +240,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="with --answers: end before this part (services: nothing here starts one; the sign-in, the permissions and "
                          "the machine are the owner's, in the interactive setup that resumes after them)")
     ap.add_argument("--json", action="store_true", help="with --answers: one JSON document on stdout, progress on stderr")
+    ap.add_argument("--accept-rehearsal", action="store_true",
+                    help="with --answers: restore a rehearsal's move file (the cut-over driver's rehearsal only; refused without this)")
     a = ap.parse_args(argv)
-    if a.answers is None and (a.stop_before or a.json):
-        ap.error("--stop-before and --json belong to --answers")
+    if a.answers is None and (a.stop_before or a.json or a.accept_rehearsal):
+        ap.error("--stop-before, --json and --accept-rehearsal belong to --answers")
     if a.answers is not None:
         if a.env_file or a.stop_before != "services":
             ap.error("--answers needs --stop-before services (the only end it has) and takes no --env-file")
-        return run_answers(a.answers, a.json)
+        return run_answers(a.answers, a.json, accept_rehearsal=a.accept_rehearsal)
     try:
         return run(env_file=a.env_file)
     except SetupError as e:

@@ -58,7 +58,8 @@ clear_problem with its own source and kind).
 
     python3 backup.py create --out DIR [--db PATH] [--with-wal-archive]   # -> the bundle path and its manifest (JSON)
     python3 backup.py create --out DIR --with-claude --no-credentials [--with-wal-archive] [--password-file FILE]
-                       [--accept-selection D | --confirmed-selection F]   # a rehearsal's move file: no fence (move.py, 5e E6)
+                       [--accept-selection D | --confirmed-selection F]   # a rehearsal's move file: no fence (move.py, 5e E6),
+                                                                                  # marked as one: restore needs --accept-rehearsal
     python3 backup.py verify BUNDLE [--password-file FILE]      # every check of a restore, nothing written
     python3 backup.py restore BUNDLE --into DIR [--at MOMENT] [--password-file FILE] [--claude-into DIR | --working-root DIR]   # DIR/afclaude.db; DIR must not hold a database
     python3 backup.py rollback --at MOMENT [--dry-run] # the live database back to a moment (rollback.py, B5)
@@ -337,7 +338,7 @@ def _master_key_text(db_dir: str, check: str | None) -> tuple[str, bytes] | None
 
 
 def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind: str = "backup",
-           claude: Any = None, password: bytes | None = None, running: bool = False) -> dict[str, Any]:
+           claude: Any = None, password: bytes | None = None, running: bool = False, rehearsal: bool = False) -> dict[str, Any]:
     """Write a bundle of the database `db` (default store.current_db()) into out_dir. -> {path, sha256,
     size, manifest}. Refuses a database without meta.install_id (`backup.py stamp` gives it one).
     with_archive: the WAL archive next to the database (<data dir>/wal-archive) goes in as the members
@@ -360,7 +361,9 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
     needs a password (it holds the whole database and the master key, D-381).
     `password` (bytes; export and move only, D-287: a daily bundle stays plain): the finished tar.gz is written inside the
     bundle_crypt envelope as <name>.tar.gz.enc (the tar is streamed into it: no plain copy on disk), and verified by opening
-    it again with the password. The password is never recorded: not in the manifest, the result or any message."""
+    it again with the password. The password is never recorded: not in the manifest, the result or any message.
+    `rehearsal` (kind move only, move.rehearsal_file): the file is marked in its manifest and its name, and a restore refuses it
+    unless it is told to accept one."""
     if kind not in KINDS:
         raise BackupError(f"unknown bundle kind {kind!r}: one of {', '.join(KINDS)}")
     if password is not None:
@@ -368,6 +371,8 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
             bundle_crypt.check_password_text(password)
         except bundle_crypt.CryptError as e:
             raise BackupError(str(e)) from e
+    if rehearsal and kind != "move":
+        raise BackupError("only a move file can be marked as a rehearsal's")
     if kind == "export" and claude is None:
         raise BackupError("an export bundle (kind export) needs its Claude part")
     if kind == "backup" and claude is not None:
@@ -455,6 +460,8 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
             "app_version": actions._code_version(), "schema_version": int(raw_version), "created_at": created,
             "kind": kind, "row_counts": counts, "files": files, "master_key": master_key, "wal_archive": wal}
         guide_path = os.path.join(work, GUIDE_MEMBER)
+        if rehearsal:
+            manifest["rehearsal"] = True
         if claude is not None:
             import export
             manifest["format_version"] = EXPORT_FORMAT_VERSION
@@ -464,7 +471,7 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
                     gf.write(export.guide(manifest).encode())
                 files[GUIDE_MEMBER] = {"sha256": _sha256(guide_path), "size": os.path.getsize(guide_path)}
         ts = created.replace("-", "").replace(":", "").replace(".", "")     # 20261022T031200123Z (ms)
-        final = os.path.join(out_dir, f"afclaude-{kind}-{iid[:8]}-{ts}{SUFFIX}{ENC_SUFFIX if password is not None else ''}")
+        final = os.path.join(out_dir, f"afclaude-{kind}{'-rehearsal' if rehearsal else ''}-{iid[:8]}-{ts}{SUFFIX}{ENC_SUFFIX if password is not None else ''}")
         if os.path.exists(final):
             raise BackupError(f"{final} already exists")
         partial = final + ".partial"
@@ -544,6 +551,8 @@ def _claude_member(name: str) -> bool:
 def _check_manifest(m: Any) -> dict[str, Any]:
     keys = set(MANIFEST_KEYS) | ({"claude"} if isinstance(m, dict) and m.get("format_version") == EXPORT_FORMAT_VERSION
                                  else set())
+    if isinstance(m, dict) and "rehearsal" in m:
+        keys.add("rehearsal")           # only a rehearsal's move file has it
     if not isinstance(m, dict) or set(m) != keys:
         raise BackupError(f"the manifest must have exactly the keys {', '.join(sorted(keys))}")
     if m["format"] != FORMAT or not _is_int(m["format_version"]) or m["format_version"] not in READ_VERSIONS:
@@ -560,6 +569,8 @@ def _check_manifest(m: Any) -> dict[str, Any]:
     if (m["kind"] not in KINDS or (m["kind"] != "backup" and version < 2) or (m["kind"] == "export" and version != EXPORT_FORMAT_VERSION)
             or (m["kind"] == "backup" and version == EXPORT_FORMAT_VERSION)):
         raise BackupError(f"manifest.kind {m['kind']!r} is not supported by this code (format {version})")
+    if "rehearsal" in m and (m["rehearsal"] is not True or m["kind"] != "move"):
+        raise BackupError("manifest.rehearsal is only ever true, and only in a move file")
     if m["app_version"] is not None and not isinstance(m["app_version"], str):
         raise BackupError("manifest.app_version must be a string or null")
     counts = m["row_counts"]
@@ -824,7 +835,7 @@ def verify(bundle: str, password: bytes | None = None) -> dict[str, Any]:
 
 def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli",
             at: Optional[datetime] = None, password: bytes | None = None, claude_into: str | None = None,
-            claude: Any = None) -> dict[str, Any]:
+            claude: Any = None, accept_rehearsal: bool = False) -> dict[str, Any]:
     """Restore the bundle as into/afclaude.db (design §11.3): refuses when into already holds a
     database or runs a service (the runner's and the web service's lock files are taken for the span, rollback.hold_locks:
     a service started meanwhile finds its lock taken); checks everything (_read, free space included); refuses a schema
@@ -853,6 +864,13 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
     import rollback          # (rollback imports this module)
     bundle, into = os.path.abspath(bundle), os.path.abspath(into)
     actor = actor or identity.cli_actor()
+
+    def on_manifest(m: dict[str, Any]) -> None:
+        if m.get("rehearsal") and not accept_rehearsal:
+            raise BackupError("this is a rehearsal's move file (made of a running install, without a fence or the Claude login), not "
+                              "a move or a backup: nothing was restored. Only a rehearsal restores it (--accept-rehearsal)")
+        if claude is not None:
+            claude.preflight(m)
     os.makedirs(into, exist_ok=True)
     target = os.path.join(into, DB_NAME)
     taken = [p for p in (target, target + "-wal", target + "-shm", target + "-journal") if os.path.lexists(p)]
@@ -890,7 +908,7 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
             claude_into = os.path.join(work, "claude-stage")
         manifest = _read(bundle, work, archives_into=archives, key_into=key_work, space_in=into,
                          allow_claude=claude_into is not None, claude_into=claude_into, password=password,
-                         on_manifest=claude.preflight if claude is not None else None)
+                         on_manifest=on_manifest)
         if manifest["master_key"] is not None and os.path.lexists(key_target):
             raise BackupError(f"{into} already holds {KEY_FILE}: the bundle carries the install's key and a restore never "
                               "overwrites one; choose an empty data directory")
@@ -1354,6 +1372,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                         "dir DIR/.claude-afclaude, the projects' BACKLOG.md into their clones); run in the AFClaude container "
                         "(the host kit's bridge), the host kit must list DIR and its config dir (the owner's installer line is "
                         "printed when it does not)")
+    r.add_argument("--accept-rehearsal", action="store_true",
+                   help="restore a rehearsal's move file (the cut-over driver's rehearsal only; refused without this)")
     r.add_argument("--at", default=None, metavar="MOMENT",
                    help="the moment inside the bundle's WAL archive, ISO 8601 with a time zone (default: the bundle's own time)")
     s = sub.add_parser("stamp", help="give a database that predates the install marker its install_id")
@@ -1388,7 +1408,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 import restore_claude
                 claude = restore_claude.ClaudeRestore(a.working_root)
             out = restore(a.bundle, a.into, at=rollback.parse_at(a.at) if a.at else None,
-                          password=bundle_password(a.bundle, a.password_file), claude_into=a.claude_into, claude=claude)
+                          password=bundle_password(a.bundle, a.password_file), claude_into=a.claude_into, claude=claude,
+                          accept_rehearsal=a.accept_rehearsal)
         elif a.cmd == "run":
             out = _reported("manual" if a.manual else "scheduled", lambda: run_scheduled(manual=a.manual),
                             actor=identity.cli_actor(), via="cli", clears=True)

@@ -261,7 +261,8 @@ def _plan_and_zone(a: Answers) -> Callable[[setup_steps.Env], dict[str, Any]]:
 
 def run(path: str, *, say: Callable[[str], None], environ: Optional[Mapping[str, str]] = None, kit: Optional[claudehome.ConfigKit] = None,
         restore_kit: Optional[restore_claude.RestoreKit] = None,
-        checks: Optional[setup_steps.Checks] = None) -> Result:
+        checks: Optional[setup_steps.Checks] = None,
+        accept_rehearsal: bool = False) -> Result:
     """The setup of the answers file `path`, as far as it goes before services: every step not done yet, in order. Never raises for
     a step's failure: the Result names the failed step and the reason (the caller exits non-zero). `kit` / `restore_kit` / `checks`:
     the host kit, X5's restore kit and the host checks (default the bridge's and the real ones; tests pass stubs)."""
@@ -296,7 +297,8 @@ def run(path: str, *, say: Callable[[str], None], environ: Optional[Mapping[str,
             old = os.environ.get("AFCLAUDE_DATA")
             os.environ["AFCLAUDE_DATA"] = a.data_dir        # what the restore's own helpers resolve while it runs
             try:
-                backup.restore(a.bundle, a.data_dir, actor=actor, password=pw, claude=AnswersRestore(a, restore_kit))
+                backup.restore(a.bundle, a.data_dir, actor=actor, password=pw, claude=AnswersRestore(a, restore_kit),
+                               accept_rehearsal=accept_rehearsal)
             finally:
                 if old is None:
                     os.environ.pop("AFCLAUDE_DATA", None)

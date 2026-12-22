@@ -569,6 +569,8 @@ class PreflightTest(Base):
         self.help_text["create --help"] = "--with-claude --no-credentials --password-file F --accept-selection D --confirmed-selection F"
         self.assertIn("--resume-turn", " ".join(probe("rehearse")))          # X6 part b's one-turn resume (E6)
         self.help_text["validate --help"] += " --resume-turn"
+        self.assertIn("--accept-rehearsal", " ".join(probe("rehearse")))      # setup restores the marked rehearsal file
+        self.help_text["setup --help"] += " --accept-rehearsal"
         self.assertEqual(probe("rehearse"), [])
         # M2: the start insert's reader is looked up by importing keepalive, not read from a help text
         self.reader_ok = False
@@ -685,6 +687,13 @@ class PreflightTest(Base):
             opts, with_archive = made.call_args[0][2], made.call_args[0][4]
             self.assertEqual((opts.credentials, with_archive, opts.confirmed is None), (False, True, not extra["selection_file"]))
 
+    def test_only_the_rehearsals_setup_accepts_a_rehearsals_file(self):
+        self.assertEqual(self.make(mode="rehearse").setup_argv()[-1], "--accept-rehearsal")
+        self.assertNotIn("--accept-rehearsal", self.make().setup_argv())
+        probe = cutover_5e.REHEARSAL_PROBES[-1]
+        out = subprocess.run([sys.executable, os.path.join(cutover_5e.HERE, probe[1]), *probe[2]], capture_output=True, text=True).stdout
+        self.assertEqual([o for o in probe[3] if o not in out], [])
+
     def test_the_two_folders_must_be_chosen_and_recorded_not_defaulted(self):
         self.write_answers(new_data=None, new_root=None)
         c = self.make()
@@ -778,6 +787,7 @@ class ApplyTest(Base):
         setup = [c for c in self.run.commands() if "afclaude.py setup" in c][0]
         self.assertIn(os.path.join(self.new_root, "AFClaude", "docker", "compose.services.yml"), setup)
         self.assertIn("--stop-before services --json", setup)
+        self.assertNotIn("--accept-rehearsal", setup)           # the real run refuses a rehearsal's file
         self.assertFalse([c for c in self.run.commands() if "backup.py restore" in c])         # setup alone restores
         env = [kw["env"] for a, kw in self.run.calls if "afclaude.py" in a and "setup" in a][0]
         self.assertEqual(env["AFCLAUDE_DATA"], self.new_data)

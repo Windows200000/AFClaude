@@ -581,9 +581,11 @@ class RehearsalFile(ClaudeMove):
                 m = res["manifest"]
                 self.assertEqual((m["kind"], m["claude"]["credentials"]), ("move", False))
                 self.assertNotIn(export.LOGIN_MEMBER, m["files"])
-                self.assertEqual(backup.verify(res["path"], PWB)["kind"], "move")
+                seen = backup.verify(res["path"], PWB)                    # verify shows what the file is
+                self.assertEqual((seen["kind"], seen["rehearsal"]), ("move", True))
+                self.assertIn("-rehearsal-", os.path.basename(res["path"]))
                 into, staged = os.path.join(self.tmp, "new-data"), os.path.join(self.tmp, "staged")
-                backup.restore(res["path"], into, password=PWB, claude_into=staged)
+                backup.restore(res["path"], into, password=PWB, claude_into=staged, accept_rehearsal=True)
                 self.assertFalse(os.path.exists(os.path.join(staged, "config", ".credentials.json")))
                 self.assertEqual([n for n in os.listdir(self.out)], [os.path.basename(res["path"])])    # no staging left
                 os.unlink(res["path"])
@@ -592,6 +594,22 @@ class RehearsalFile(ClaudeMove):
         self.assertIsNone(store.fence_read(self.db))              # the install runs on: no fence, nothing written
         self.assertIsNone(self.meta("moved_at"))
         self.assertEqual(len(self.sql(lambda c: c.execute("SELECT * FROM audit_log").fetchall())), audit)
+
+    def test_a_restore_refuses_the_rehearsals_file_without_the_flag(self) -> None:
+        rc, out, err = self.create("--no-credentials", "--confirmed-selection", self.confirmed())
+        self.assertEqual(rc, 0, err)
+        path = json.loads(out)["path"]
+        into, staged = os.path.join(self.tmp, "new-data"), os.path.join(self.tmp, "staged")
+        with self.assertRaisesRegex(backup.BackupError, "rehearsal's move file.*nothing was restored"):
+            backup.restore(path, into, password=PWB, claude_into=staged)
+        self.assertFalse(os.path.exists(os.path.join(into, backup.DB_NAME)))
+        self.assertFalse(os.path.lexists(staged))
+        argv = ["restore", path, "--into", into, "--claude-into", staged, "--password-file", self.pwfile]
+        with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as e:
+            self.assertEqual(backup.main(argv), 1)
+        self.assertIn("--accept-rehearsal", e.getvalue())
+        with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as e:
+            self.assertEqual(backup.main([*argv, "--accept-rehearsal"]), 0, e.getvalue())
 
     def test_the_real_move_does_not_set_the_login_aside(self) -> None:
         confirmed = json.load(open(self.confirmed()))

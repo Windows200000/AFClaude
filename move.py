@@ -205,7 +205,7 @@ def rehearsal_file(out_dir: str, db: Optional[str], claude: ClaudeOpts, password
         part = export.build_part(claude.kit or export.BridgeKit(), conn, work, False, out_dir, True,
                                  confirmed=look["summary"] if look["mode"] == "shared" else None, echo=lambda t: None)
         made = backup.create(out_dir, db, with_archive=with_archive, kind="move", claude=part, password=password,
-                             running=True)
+                             running=True, rehearsal=True)
     except export.ExportError as e:
         raise MoveError(f"the Claude data can't be read: {e}") from e
     finally:

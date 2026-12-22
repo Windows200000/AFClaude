@@ -137,6 +137,8 @@ REHEARSAL_PROBES = (
      ("--with-claude", "--no-credentials", "--password-file", "--accept-selection", "--confirmed-selection"), "E6 prerequisite"),
     ("`afclaude validate --part b --resume-turn` (one real Haiku `--resume` of a copied task-manager transcript, rehearsal only)", "afclaude.py",
      ("validate", "--help"), ("--resume-turn",), "E6 prerequisite (X6)"),
+    ("`afclaude setup --answers FILE --accept-rehearsal` (restores the rehearsal's marked move file; refused without the flag)", "afclaude.py",
+     ("setup", "--help"), ("--accept-rehearsal",), "E6 prerequisite"),
 )
 
 
@@ -580,7 +582,10 @@ class Cutover:
     def setup_argv(self) -> List[str]:
         """Setup ALONE does the restore (B7's restore, X5's claude-restore, X2's apply, the settle), one step, recorded so a re-run continues
         (X3b); it stops before it would start services, which the driver does."""
-        return ["afclaude.py", "setup", "--answers", f"{CONTAINER_RUN}/{SETUP_ANSWERS}", "--stop-before", "services", "--json"]
+        argv = ["afclaude.py", "setup", "--answers", f"{CONTAINER_RUN}/{SETUP_ANSWERS}", "--stop-before", "services", "--json"]
+        if self.mode == "rehearse":
+            argv.append("--accept-rehearsal")       # only here: a real cut-over must refuse a rehearsal's file
+        return argv
 
     def validate_argv(self, part: str) -> List[str]:
         """X6; the restore record setup returned goes in (kept as a file in the run folder), and a rehearsal's part b makes the one real
