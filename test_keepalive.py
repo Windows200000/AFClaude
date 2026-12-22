@@ -402,7 +402,7 @@ class BudgetWiring(unittest.TestCase):
         ka.fresh_usage = lambda n, force=False: self.u()
         ka.read_usage_cache = lambda: self.u()
         ka.PROJECTS_DIR = self.tmp.name
-        write_transcript(self.tmp.name, SID, [USER, REPLY])
+        write_transcript(self.tmp.name, SID, [dict(e, cwd=self.tmp.name) for e in (USER, REPLY)])   # its launch cwd (5e: no row cwd here)
         try:
             ka.window_start_pass(SID, now, Args())
         finally:
@@ -829,7 +829,7 @@ class BudgetWiring(unittest.TestCase):
         ka.agent_entries = lambda s: []
         ka.PROJECTS_DIR = self.tmp.name
         self.bm.record_forecast = lambda *a, **k: None
-        write_transcript(self.tmp.name, SID, [USER, REPLY])
+        write_transcript(self.tmp.name, SID, [dict(e, cwd=self.tmp.name) for e in (USER, REPLY)])   # its launch cwd (5e: no row cwd here)
 
         class Armed(Args):
             arm = True
@@ -1712,7 +1712,7 @@ class DryRunLoop(unittest.TestCase):
     def test_dry_run_never_resumes(self):
         testenv.tmux_row(SID)            # its stored tmux name (3b S2)
         with tempfile.TemporaryDirectory() as d:
-            write_transcript(d, SID, [USER, REPLY, STALL] + TRAILING)
+            write_transcript(d, SID, [dict(e, cwd=d) for e in [USER, REPLY, STALL] + TRAILING])   # its launch cwd (5e)
             bindir = os.path.join(d, "bin")
             os.makedirs(bindir)
             calls = os.path.join(d, "calls.log")

@@ -392,6 +392,20 @@ class Plain(Env):
         r = self.dash("question.answer", task_id=t["id"], answer="b")
         self.assertEqual((r["status"], r["answer"]), ("done", "b"))
 
+    def test_the_thread_of_an_answer_is_dismissed_with_what_its_card_showed(self):
+        """D-304/D-409: the thread a question's answer opens is dismissed like any other: a reply the card did not
+        show keeps it."""
+        self.manager()
+        t = self.do("task.ask", question="Which one?", options=["a", "b"])
+        self.dash("question.answer", task_id=t["id"], answer="b")
+        mid = self.conn.execute("SELECT id FROM inbox_messages WHERE question_id=?", (t["id"],)).fetchone()[0]
+        self.do("inbox.triage", actor="runner:inbox", via="runner", message_id=mid, verdict="now", reason="r")
+        self.do("inbox.deliver", actor="runner:inbox", via="runner", message_id=mid, plan="send-keys")
+        self.do("inbox.reply", message_id=mid, answer="Done.")
+        self.assertTrue(self.dash("inbox.dismiss", message_id=mid, seen=0)["kept"])
+        self.assertIsNone(store.get_inbox(self.conn, mid)["dismissed_at"])
+        self.assertIsNotNone(self.dash("inbox.dismiss", message_id=mid, seen=1)["dismissed_at"])
+
 
 class Cli(Env):
     def cli(self, *argv):
