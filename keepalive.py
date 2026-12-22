@@ -3694,6 +3694,7 @@ COMPACT_GUARD = timedelta(minutes=40)       # no compaction this close before a 
 COMPACT_LOCK_WAIT = timedelta(minutes=40)   # a start waits this long for a running compaction, then: error
 COMPACT_SESSION_RESERVE = 3.0               # session % the save turn and the first turn after the reset need (~2 %, D-238)
 OWNER_QUIET = timedelta(minutes=10)         # keystrokes in an attached terminal this recent: the owner is typing
+OWNER_TYPES = "the owner typed in a terminal"   # owner_typing's reason for those keystrokes (a sprint: no alert)
 SUBAGENT_QUIET = timedelta(minutes=5)       # a subagent transcript written this recently: still working
 COMPACTIONS_KEPT = 30                       # st["compactions"]: the last attempts (and missed ones)
 COMPACT_STARTED = ("running", "compacted", "failed")   # an attempt that typed into the session
@@ -4751,7 +4752,7 @@ def owner_typing(sid, now):
         raise RuntimeError(f"tmux list-clients {t} failed rc={r.returncode}: {(r.stderr or '').strip()[:200]}")
     acts = [int(x) for x in r.stdout.split() if x.isdigit()]
     if acts and now.timestamp() - max(acts) < OWNER_QUIET.total_seconds():
-        return f"the owner typed in a terminal attached to {t} {(now.timestamp() - max(acts)) / 60:.0f} min ago"
+        return f"{OWNER_TYPES} attached to {t} {(now.timestamp() - max(acts)) / 60:.0f} min ago"
     r = host.run_on_host(["tmux", "capture-pane", "-e", "-p", "-t", f"={t}:"], timeout=30)
     if r.returncode != 0:
         raise RuntimeError(f"tmux capture-pane {t} failed rc={r.returncode}: {(r.stderr or '').strip()[:200]}")
@@ -5288,33 +5289,46 @@ def plan_sprint_act(sid, now):
     act = None
     if row is not None and not automation_paused(f"sprint #{row['id']}", sid):
         act = sprint_next(row, sid, now)
+    if row is not None:
+        held = _sprint_parts(row["id"]).get("wait")
+        if held and (act is None or act.key != held.get("key")):       # that act went: its wait doesn't count for
+            _sprint_note(row["id"], wait=None)                         # the next one (a resume keeps its key)
     return store_act("sprint", sid, act and act.key, act and act.at, now, hold=True)
 
 
 def send_to_idle(sid, now, send):
     """Type into a session only while nobody else does: the preflight, the session lock (a hand-off + /clear holds
     it), the /clear guards, the pause, the owner's typing, no turn running (these two only of a live session: a dead
-    one's transcript may end mid-turn); then send(plan, check) under the lock. send calls check() again right before it
-    types (its usage reading takes a while); what came up meanwhile raises NotNow through it.
+    one's transcript may end mid-turn); then send(plan, check) under the lock. send calls check(again=True) right before
+    it types (its usage reading takes a while), which repeats the preflight too: what came up meanwhile, a changed plan
+    included (the owner opened the dead session, or closed the live one), raises NotNow through it.
     -> (None, send's result) or (why not now, when to look again). A preflight refusal other than the owner holding
     the session raises, like any failed check (D-235); a timed-out /clear that landed late ends the sprint
     (SprintOver: it is reported only once, and only the owner can say which session goes on)."""
-    ok, problems, plan = preflight(sid)
-    if not ok:
+    def look(t):
+        ok, problems, how = preflight(sid)
+        if ok:
+            return how
         if owner_holds(problems):
-            return f"the owner holds the session ({problems[0]})", now + OWNER_BUSY_RECHECK
+            raise NotNow(f"the owner holds the session ({problems[0]})", t + OWNER_BUSY_RECHECK)
         raise RuntimeError("preflight refused: " + "; ".join(problems))
+    try:
+        plan = look(now)
+    except NotNow as e:
+        return e.args
     lock = session_lock(sid)
     if lock is None:
         return "its lock is held (a hand-off + /clear or a start)", now + SPRINT_BUSY_RECHECK
 
-    def check():
+    def check(again=False):
         t = _now()
         cur = current_session(sid)
         if cur != sid:                      # the registry names the new id at the next tick
             raise NotNow(f"it was cleared into {cur[:8]}", t + SPRINT_BUSY_RECHECK)
         if automation_paused(f"the message to {sid[:8]}", sid):
             raise NotNow("automation is paused", t + SPRINT_BUSY_RECHECK)
+        if again and look(t) != plan:
+            raise NotNow("the session was opened or closed meanwhile", t + SPRINT_BUSY_RECHECK)
         if plan != "send-keys":
             return
         busy = _sprint_busy(transcript_path(sid), t)
@@ -5348,9 +5362,9 @@ def _sprint_usage(row, act, now, last):
     look again) at a full meter. A failed reading raises; `last`: the act's last attempt, whose failed reading is
     reported by fresh_usage itself (alert, automation paused).
     Full until a reset ahead: that is the act's new time (the plan's :full). Full although the reset has passed (it
-    slipped), or a resume that still finds the session at its stop and in the window whose end it waited for (its
-    message would only say: start nothing): looked at again every minute for sprint_resume_wait_min, then an error
-    (D-234)."""
+    slipped), or a resume that still finds the session at its stop and in a window whose end has passed (its message
+    would only say: start nothing): looked at again every minute for sprint_resume_wait_min; then a full meter is an
+    error (D-234), and below 100% the message goes out all the same, logged (a slow meter ends no sprint)."""
     import sprint
     u = fresh_usage(now, force=True, display=not last)
     if u is None:
@@ -5360,7 +5374,7 @@ def _sprint_usage(row, act, now, last):
         raise SprintMeterMissing(f"the usage reading lacks a meter (session {r.session_pct}, week {r.week_pct})")
     until = r.week_reset if r.week_pct >= 100 else r.session_reset if r.session_pct >= 100 else None
     slipped = (act.kind == "resume" and r.session_pct >= _sprint_stop(row)
-               and (r.session_reset is None or _round_reset(r.session_reset) <= act.at - RESET_GRACE))
+               and (r.session_reset is None or _round_reset(r.session_reset) <= now))
     if r.week_pct < 100 and r.session_pct < 100 and not slipped:
         _sprint_note(row["id"], slip=None, full=None)
         return r, None
@@ -5376,6 +5390,11 @@ def _sprint_usage(row, act, now, last):
         since = now
         _sprint_note(row["id"], slip={"key": act.key, "at": now.isoformat()})
     wait = timedelta(minutes=float(afclaude_config.setting("sprint_resume_wait_min")))
+    if now - since >= wait and r.week_pct < 100 and r.session_pct < 100:
+        log(f"sprint #{row['id']}: the usage still shows {shown} {wait.total_seconds() / 60:.0f} min after the reset; "
+            f"the {act.kind} is sent all the same")
+        _sprint_note(row["id"], slip=None, full=None)
+        return r, None
     if now - since >= wait:
         raise SprintOver(f"the usage still shows {shown} {wait.total_seconds() / 60:.0f} min after the reset")
     log(f"sprint #{row['id']}: the reset has passed, the usage still shows {shown}; looking again in a minute")
@@ -5446,7 +5465,11 @@ def fail_sprint(row, sid, subject, detail):
 
 def _sprint_waits(row, sid, act, why, now):
     """An act that is due but can't be sent (why): one alert after SPRINT_HELD_ALERT, no failure: the owner may hold
-    the session on purpose."""
+    the session on purpose. None while the owner is typing (keystrokes within OWNER_QUIET), and that time doesn't
+    count; a draft or a dialog left open does."""
+    if why.startswith(OWNER_TYPES):
+        _sprint_note(row["id"], wait=None)
+        return
     w = _sprint_parts(row["id"]).get("wait") or {}
     if w.get("key") != act.key:
         _sprint_note(row["id"], wait={"key": act.key, "at": now.isoformat(), "told": False})
@@ -5489,7 +5512,7 @@ def _act_sprint(sid, now, args, key):
             return again
 
         def sending():
-            check()
+            check(again=True)
             cur = sprint_of(sid)
             if cur is None or cur["id"] != row["id"] or cur["status"] != "open":
                 raise NotNow("the sprint was ended", _now())

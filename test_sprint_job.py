@@ -395,7 +395,7 @@ class Job(World):
         self.run_until(at(60))
         self.assertEqual(self.typed, [])
 
-    def between(self, then):
+    def between(self, then, typed=()):
         """A ping is due at 40; `then` happens during its usage reading, once."""
         self.open()
         self.run_until(at(39))
@@ -410,7 +410,7 @@ class Job(World):
         with mock.patch.object(ka, "fresh_usage", fresh):
             self.run_until(at(42))
         self.assertEqual(done, [at(40)])
-        self.assertEqual(self.typed, [])
+        self.assertEqual(self.kinds(), list(typed))
         self.assertNotIn("try", ka._sprint_parts(self.row()["id"]))      # not an attempt
 
     def test_the_owner_starts_typing_during_the_usage_reading(self):
@@ -439,6 +439,20 @@ class Job(World):
 
     def test_the_session_is_cleared_during_the_usage_reading(self):
         self.between(lambda: setattr(self, "sid", NEW))
+
+    def test_a_dead_session_the_owner_opens_during_the_usage_reading(self):
+        """S2 re-check B: planned as a resume of a dead session, which the owner opened elsewhere meanwhile."""
+        self.preflight = (True, [], "resume")
+        self.between(lambda: setattr(self, "preflight", (False, [ka.OTHER_HELD], None)))
+        self.assertEqual(ka.parse_ts(self.act()["at"]), at(45))
+        self.preflight = (True, [], "send-keys")
+        self.run_until(at(47))
+        self.assertEqual((self.kinds(), self.alerts), ([("sprint_ping", at(45))], []))
+
+    def test_a_dead_session_that_comes_back_during_the_usage_reading(self):
+        self.preflight = (True, [], "resume")
+        self.between(lambda: setattr(self, "preflight", (True, [], "send-keys")), typed=[("sprint_ping", at(41))])
+        self.assertEqual(self.alerts, [])
 
     def test_a_start_is_checked_again_too(self):
         real = self.fresh
@@ -481,6 +495,34 @@ class Job(World):
         self.run_until(at(52))
         self.assertEqual(self.kinds(), [("sprint_ping", at(50))])
         self.assertEqual(self.alerts, [])
+
+    def test_no_alert_while_the_owner_is_typing(self):
+        """S2 re-check E: keystrokes hold the message as long as they go on; a draft left behind is reported."""
+        self.open()
+        self.owner = f"{ka.OWNER_TYPES} attached to alpha 1 min ago"
+        self.run_until(at(75))
+        self.assertEqual((self.typed, self.alerts), ([], []))
+        self.owner = "a draft in alpha's input box (12 characters)"
+        self.run_until(at(88))
+        self.assertEqual((self.typed, self.alerts), ([], []))            # held by the draft for 13 min only
+        self.run_until(at(120))
+        self.assertEqual((self.typed, len(self.alerts)), ([], 1))
+        self.assertIn("a draft", self.alerts[0][2])
+
+    def test_a_wait_that_ended_does_not_count_for_the_next_one(self):
+        """S2 re-check D: a held resume is dropped while a turn runs for half an hour, then held again for a while."""
+        self.open()
+        self.session = 95.0
+        self.run_until(RESET + MIN)
+        self.typed.clear()
+        self.locked = True
+        self.run_until(RESET + 5 * MIN)
+        for m in range(5, 40, 2):                           # its key stays the same: one per session reset
+            self.write(SID, "tool", RESET + m * MIN)
+            self.run_until(RESET + (m + 2) * MIN)
+        self.write(SID, "assistant", RESET + 41 * MIN)
+        self.run_until(RESET + 50 * MIN)
+        self.assertEqual((self.typed, self.alerts), ([], []))
 
     def test_the_limit_hit_early_holds_the_pings_and_resumes_at_the_reset(self):
         """22.12.: 100% at 08:15, the reset at 09:00; no turn of the session is needed."""
@@ -679,13 +721,32 @@ class Job(World):
         self.assertEqual((self.kinds(), self.alerts), ([("sprint_resume", RESET + 6 * MIN)], []))
         self.assertNotIn("at the sprint stop", self.typed[0][2])
 
-    def test_a_reset_that_never_shows_at_the_stop_fails_the_sprint(self):
+    def test_a_slow_meter_below_the_limit_ends_no_sprint(self):
+        """S2 re-check A: still at the stop after the wait: the resume goes out (it says "start no new load"), logged."""
         self.open()
         self.session, self.session_resets = 95.0, False
+        self.run_until(RESET + 14 * MIN)
+        sent = [t for k, t in self.kinds() if k == "sprint_resume"]
+        self.assertEqual(sent, [RESET + 12 * MIN])
+        self.assertIn("at the sprint stop", self.typed[-1][2])
+        self.assertTrue([x for x in self.logs if "sent all the same" in x])
+        self.session_resets = True
         self.run_until(RESET + 60 * MIN)
-        self.assertNotIn("sprint_resume", [k for k, _ in self.kinds()])
-        self.assertEqual(self.row()["status"], "failed")
-        self.assertIn("still shows the session at 95%", self.row()["end_reason"])
+        self.assertEqual((self.row()["status"], self.alerts), ("open", []))
+        self.assertNotIn("slip", ka._sprint_parts(self.row()["id"]))
+
+    def test_a_reset_that_shows_a_minute_later_time_has_slipped_too(self):
+        """S2 re-check C: any reset time that has passed names the old window, not only the one waited for."""
+        self.open()
+        self.session = 95.0
+        self.run_until(RESET + MIN)
+        self.typed.clear()
+        self.session, self.session_resets, self.reset = 95.0, False, RESET + MIN
+        self.run_until(RESET + 5 * MIN)
+        self.assertEqual(self.typed, [])
+        self.session_resets = True
+        self.run_until(RESET + 8 * MIN)
+        self.assertEqual(self.kinds(), [("sprint_resume", RESET + 5 * MIN)])
 
     def test_below_the_stop_a_slipped_reset_holds_nothing(self):
         self.open()
