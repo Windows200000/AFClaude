@@ -122,6 +122,9 @@ PROMPTS: dict[str, Prompt] = {
     "compact_after": Prompt(("resume",), used_by="keepalive message after a hand-off + /clear (D-328)"),
     "compact_after_run": Prompt(("budget", "pace", "reason", "resume", "started", "threshold"),
                                 used_by="keepalive message after a mid-run hand-off + /clear (D-307/D-328): the run goes on"),
+    "compact_after_chat_run": Prompt(("pace", "reason", "resume", "started", "threshold"),
+                                     used_by="keepalive message after a mid-run hand-off + /clear of a run started in "
+                                             "chat (D-417): the run goes on, no budget"),
     "project_start": Prompt(("desc", "slug", "title"), used_by="unused since keepalive --work-on was retired (3b S5); S6 removes it"),
     "manager_first_start": Prompt(("desc", "path", "progress", "project"),
                                   used_by="keepalive.create_task_manager: a project's first start (3b S4, D-281)"),
@@ -303,6 +306,8 @@ BUNDLES: dict[str, Bundle] = {
                             used_by="keepalive message after a compaction"),
     "compact_after_run": Bundle((Part(prompt="compact_after_run"), Part(insert="inbox notes"), Part(rules=True)),
                                 used_by="keepalive message after a mid-run compaction (D-307): the run goes on"),
+    "compact_after_chat_run": Bundle((Part(prompt="compact_after_chat_run"), Part(insert="inbox notes"), Part(rules=True)),
+                                     used_by="keepalive message after a mid-run /clear of a run started in chat (D-417)"),
     "inbox_now": Bundle((Part(prompt="inbox_now"), Part(insert="(rarely used)"), Part(rules=True)),
                         used_by="inbox_worker: a 'now' message"),
     # compaction, sent as is (no rules tail: inside an already-running session)
