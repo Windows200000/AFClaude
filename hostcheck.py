@@ -27,7 +27,8 @@ FAIL naming it (D-235): a flaky check is fixed here, not muted.
 A check whose precondition failed is `skip`ped with the reason: if the bridge or the kit check fails (or no kit
 is installed, below), the rest of the run is skipped, not failed one by one. No host kit installed (the legacy
 bridge answers, `host.check_host()` returns None) is a fail of the `kit` check like any other (D-341: the
-transitional no-kit mode ended with the K7 cut-over).
+transitional no-kit mode ended with the K7 cut-over). The older kit this code still runs with (host.OLD_KITS) is a warn:
+no pause, no alert, the other checks run.
 
 Working root and Claude config dir (phase 5d X7, docs/phase5d_plan.md §3.7): working_root (settings coherent, host.json lists the
 root, the root exists on the host, a legacy root warns), claude_config (AFClaude's own config dir against what the setup
@@ -206,6 +207,11 @@ def check_kit(ctx: Ctx) -> Result:
         return Result("fail", "kit not installed: the host bridge is still the legacy docker/host_exec.py, the other "
                       "checks need the host kit", KIT_FIX)
     ctx.kit = info
+    is_old_kit: Callable[[Any], bool] = getattr(host, "is_old_kit")
+    if is_old_kit(info):
+        return Result("warn", f"the installed host kit {info['kit_version']} is older than this code's "
+                      f"{getattr(host, 'HOST_KIT_VERSION')}: AFClaude runs as before, but what needs the new kit is off",
+                      KIT_FIX, kit_version=str(info["kit_version"]))
     n = len(info.get("commands") or [])
     return Result("ok", f"host kit {info['kit_version']} ({n} commands), files and repo path match this code",
                   kit_version=str(info["kit_version"]))

@@ -80,7 +80,7 @@ class SecondDataFolder(TempDir):
         for d in (self.data, self.data2):
             sub = os.path.join(d, "proj")
             os.makedirs(sub, exist_ok=True)
-            r = run_exec(f"ka_resume.sh --session {SID} --tmux afc-abc --message hi --cwd {sub}", self.hj)
+            r = run_exec(f"ka_resume.sh --session {SID} --tmux afc-abc --message hi --model haiku --cwd {sub}", self.hj)
             self.assertEqual(r.returncode, 126, (d, r.stderr))
             self.assertIn(b"outside the allowed roots", r.stderr)
             with open(os.path.join(sub, "PROGRESS.md"), "w") as fh:
@@ -192,7 +192,7 @@ class Repos(TempDir):
         env.update(AFCLAUDE_HOST_JSON=self.hj, AFCLAUDE_HOST_EXEC_LOG=os.devnull)
         for named, want in ((f"--repo {self.new} ", self.new), ("", self.old)):
             r = subprocess.run([sys.executable, os.path.join(kit, "host_exec.py"), "--run",
-                                f"{named}ka_resume.sh --session {SID} --tmux afc-t --message hi --cwd {self.tmp}"],
+                                f"{named}ka_resume.sh --session {SID} --tmux afc-t --message hi --model haiku --cwd {self.tmp}"],
                                env=env, capture_output=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
             with open(out) as fh:
@@ -212,10 +212,10 @@ class Repos(TempDir):
 
             def fake(argv, **kw):
                 seen.append(argv)
-                return subprocess.CompletedProcess(argv, 0, "", "")
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"kit_version": host.HOST_KIT_VERSION, "commands": []}), "")
             with mock.patch.object(host.subprocess, "run", fake):
                 host.run_on_host(["append-note", "PROGRESS.md"], input="x")
-            self.assertIn("--repo " + self.new + " append-note PROGRESS.md", " ".join(seen[0]))
+            self.assertIn("--repo " + self.new + " append-note PROGRESS.md", " ".join(seen[-1]))
 
     def test_check_host_accepts_the_container_checkout_when_it_is_listed_anywhere(self):
         import host
@@ -584,7 +584,8 @@ class KaResume(unittest.TestCase):
         for k in drop:
             base.pop(k, None)
         a = list(args) or ["--cwd", self.root]
-        return subprocess.run(["bash", KA_RESUME, "--session", SID, "--tmux", "afc-t", "--message", "hi", *a], env=base,
+        return subprocess.run(["bash", KA_RESUME, "--session", SID, "--tmux", "afc-t", "--message", "hi",
+                               "--model", "haiku", *a], env=base,
                               capture_output=True, text=True, timeout=60)
 
     def script(self):
@@ -674,7 +675,7 @@ class KaResume(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "SSH_ORIGINAL_COMMAND"}
         env.update(AFCLAUDE_HOST_JSON=hj, AFCLAUDE_HOST_EXEC_LOG=os.devnull)
         r = subprocess.run([sys.executable, os.path.join(kit, "host_exec.py"), "--run",
-                            f"ka_resume.sh --session {SID} --tmux afc-t --message hi --cwd {self.root}"],
+                            f"ka_resume.sh --session {SID} --tmux afc-t --message hi --model haiku --cwd {self.root}"],
                            env=env, capture_output=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(out) as fh:

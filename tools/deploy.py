@@ -535,11 +535,12 @@ def installed_kit_answer(run: Callable[..., "subprocess.CompletedProcess[str]"] 
     return info
 
 
-def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer) -> bool:
+def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer, *, old_ok: bool = False) -> bool:
     """False (printed why) when the layout uses the host kit and the code being deployed has other kit files
     (docker/host-kit/host_exec.py, ka_resume.sh) or another HOST_KIT_VERSION than the installed kit: the new
     container's host check would fail at once and pause every start (K6, review:k6-fixes) until the owner
-    re-runs the install. Not in kit mode (the pre-kit compose.yml): True, nothing asked."""
+    re-runs the install. old_ok (a normal deploy, not a cut-over): the older kit the code still runs with (host.OLD_KITS)
+    passes, with a line that says so. Not in kit mode (the pre-kit compose.yml): True, nothing asked."""
     try:
         if not kit_mode(lay):
             return True
@@ -554,6 +555,10 @@ def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer) 
     mine = {"kit_version": host.HOST_KIT_VERSION, "files": host.kit_source_hashes()}
     theirs = {"kit_version": info.get("kit_version"), "files": info.get("files")}
     if mine == theirs:
+        return True
+    if old_ok and host.is_old_kit(theirs):
+        print(f"note: the installed host kit {theirs['kit_version']} is older than this code's {host.HOST_KIT_VERSION}; the code "
+              f"still runs with it, without what needs the new one. To get that: {INSTALL_HINT}.")
         return True
     if host.kit_is_newer(theirs["kit_version"]):
         fix = ("the installed kit is NEWER than this code: deploy the matching code (tools/deploy.py from the checkout "
@@ -689,7 +694,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     if not check_mcp_profile(lay):
         return 1
-    if not check_host_kit(lay):              # --force does not skip it either: the start would pause, not race
+    if not check_host_kit(lay, old_ok=True):              # --force does not skip it either: the start would pause, not race
         return 1
     if not check_start_guard(args.force):
         return 1

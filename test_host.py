@@ -259,8 +259,11 @@ class RunOnHost(unittest.TestCase):
         self.d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.d, True)
         self.rec = os.path.join(self.d, "rec.json")
+        self.kit = os.path.join(self.d, "kit.json")          # the answer to kit-version; no file = the pre-kit bridge
         with open(os.path.join(self.d, "ssh"), "w") as fh:   # records its last arg + stdin
             fh.write("#!/bin/sh\nfor last; do :; done\n"
+                     f'if [ "$last" = kit-version ]; then cat {self.kit} 2>/dev/null && exit 0; '
+                     "echo 'host_exec: denied (not whitelisted)' >&2; exit 126; fi\n"
                      f"python3 -c 'import json,sys; json.dump({{\"cmd\": sys.argv[1], \"stdin\": sys.stdin.read()}}, "
                      f"open(\"{self.rec}\", \"w\"))' \"$last\"\necho remote-out\nexit 3\n")
         os.chmod(os.path.join(self.d, "ssh"), 0o755)
@@ -310,9 +313,15 @@ class RunOnHost(unittest.TestCase):
             self.assertFalse(host.kill_claude(42))            # stub exits 3 -> refused/vanished
             self.assertEqual(json.load(open(self.rec))["cmd"], "kill-claude 42")
             self.assertIsNone(host.claude_env(42))
-            with self.assertRaises(OSError):
-                host.append_note("/some/where/PROGRESS.md", "- a line\n")
-            self.assertEqual(json.load(open(self.rec)), {"cmd": "append-note PROGRESS.md", "stdin": "- a line\n"})
+            for version, prefix in ((None, ""), ("8", ""), ("14", f"--repo {host.repo_dir()} "),
+                                    ("15", f"--repo {host.repo_dir()} ")):
+                if version:
+                    with open(self.kit, "w") as fh:
+                        json.dump({"kit_version": version, "commands": []}, fh)
+                with self.assertRaises(OSError):
+                    host.append_note("/some/where/PROGRESS.md", "- a line\n")
+                self.assertEqual(json.load(open(self.rec)),
+                                 {"cmd": prefix + "append-note PROGRESS.md", "stdin": "- a line\n"}, version)
 
     def test_append_note_host_mode(self):
         p = os.path.join(self.d, "PROGRESS.md")
@@ -358,11 +367,11 @@ class Whitelist(unittest.TestCase):
             spec.loader.exec_module(he)
             sid = "abcdef01-0000-4000-8000-000000000001"
             for name in ("afc-abcdef01", "afc-afclaude-task-manager"):
-                he.check_ka_resume(["--session", sid, "--tmux", name, "--message", "go", "--new"])   # no exit
+                he.check_ka_resume(["--session", sid, "--tmux", name, "--message", "go", "--new", "--model", "haiku"])   # no exit
             for bad in ([], ["--tmux", "../x"], ["--tmux", "afc-A"], ["--tmux", "afc-x\n"], ["--tmux"],
                         ["--tmux", "afc-" + "x" * 37]):
                 with self.assertRaises(SystemExit, msg=bad):
-                    he.check_ka_resume(["--session", sid, "--message", "go", *bad])
+                    he.check_ka_resume(["--session", sid, "--message", "go", "--model", "haiku", *bad])
 
     @staticmethod
     def register_thread(sessions, name, pid, fname=None, **kw):
@@ -591,7 +600,7 @@ class BridgeHardening(unittest.TestCase):
         os.symlink(repo_data, link)
         sub = os.path.join(self.tmp, "sub")
         os.symlink(os.path.join(repo_data, "x", "y"), sub)
-        args = ["--session", "11111111-2222-4333-8444-555555555555", "--tmux", "afc-x", "--message", "hi"]
+        args = ["--session", "11111111-2222-4333-8444-555555555555", "--tmux", "afc-x", "--message", "hi", "--model", "haiku"]
         for cwd in (repo_data, os.path.join(repo_data, "a", "b"), repo_data + "/../data", link,
                     os.path.join(link, "deeper"), sub):
             with self.assertRaises(SystemExit, msg=cwd):
@@ -630,7 +639,7 @@ class BridgeHardening(unittest.TestCase):
         """Review H1: `data/l/..` resolves to a dir under ROOT but a plain `cd` reads it as data; a swap
         of the link after the check would do the same: only an already-resolved --cwd is accepted."""
         root, repo, work = self.fake_tree()
-        args = ["--session", "11111111-2222-4333-8444-555555555555", "--tmux", "afc-x", "--message", "hi"]
+        args = ["--session", "11111111-2222-4333-8444-555555555555", "--tmux", "afc-x", "--message", "hi", "--model", "haiku"]
         data = os.path.join(repo, "data")
         for cwd in (data + "/l/..", data + "/l", data + "/l/../", work + "/../work", work + "/", work + "/.",
                     "work", "./work", root + "/./work"):
@@ -667,7 +676,7 @@ class BridgeHardening(unittest.TestCase):
 
         def run(cwd):
             return subprocess.run([script, "--session", "11111111-2222-4333-8444-555555555555", "--tmux",
-                                   "afc-hotfix-test", "--message", "hi", "--cwd", cwd],
+                                   "afc-hotfix-test", "--message", "hi", "--model", "haiku", "--cwd", cwd],
                                   capture_output=True, text=True, timeout=60, env=env)
         return run, root, repo, work
 
