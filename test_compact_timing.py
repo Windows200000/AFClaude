@@ -181,6 +181,25 @@ class Transcript(unittest.TestCase):
         self.assertEqual((st["context"], st["estimated"]), (45_000, True))     # reset since: the base
         self.assertFalse(st["above"])
 
+    def test_a_message_typed_during_a_turn_is_a_prompt(self):
+        """Claude Code writes it as an attachment, not as a user entry (22.12.); a notice or another agent's message
+        queued the same way is none, AFClaude's own message stays one."""
+        def queued(minutes, text, kind="human", **kw):
+            return {"type": "attachment", "timestamp": (T0 + timedelta(minutes=minutes)).isoformat(), "attachment": dict(
+                {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": kind}, "prompt": text}, **kw)}
+        write(self.path, [
+            prompt(T0, "<task-notification>done</task-notification>", kind="task-notification"),
+            req(T0 + timedelta(minutes=1), 160_000),
+            queued(2, [{"type": "text", "text": "wait, why did you do that?"}]),
+            queued(3, "<task-notification>x</task-notification>", "task-notification", commandMode="task-notification"),
+            queued(4, '<agent-message from="a1">done</agent-message>', "peer", isMeta=True),
+            {"type": "attachment", "timestamp": T0.isoformat(), "attachment": {"type": "todo_reminder", "content": []}},
+            queued(5, "<pasted_content id=\"1\">\n[keep-alive] Last mile\n</pasted_content>")])
+        s = ct.scan(self.path)
+        self.assertEqual([(p.ts, p.kind) for p in s.prompts],
+                         [(T0, "other"), (T0 + timedelta(minutes=2), "owner"), (T0 + timedelta(minutes=5), "keepalive")])
+        self.assertEqual(ct.mid_run_hold(s, T0 + timedelta(minutes=6), 150_000), "the owner wrote 4 min ago")
+
     def test_a_clear_entry_is_a_reset(self):
         """D-328: the new transcript of a session cleared by the keep-alive starts with the /clear command."""
         write(self.path, [

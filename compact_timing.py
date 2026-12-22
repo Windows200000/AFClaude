@@ -386,6 +386,7 @@ def scan(path: str) -> Scan:
     for e in _iter_entries(path):
         if e.get("isSidechain"):
             continue
+        e = owner_words.queued_prompt(e) or e       # typed while a turn was running
         t = e.get("type")
         if t == "assistant":
             got = request_of(e)

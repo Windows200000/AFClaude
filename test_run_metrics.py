@@ -278,6 +278,22 @@ class MainWork(unittest.TestCase):
                                       (M(3), M(40), False, True), (M(31), None, True, False)])   # b2: a timer
         self.assertEqual(w["prompts"], [(M(0), False), (M(11), False), (M(20), False), (M(30), True)])
 
+    def test_a_message_typed_during_a_turn_is_the_owners(self):
+        def queued(m, prompt, **origin):
+            return {"type": "attachment", "timestamp": M(m).isoformat(),
+                    "attachment": {"type": "queued_command", "prompt": prompt, "origin": origin}}
+        entries = [
+            {"type": "user", "timestamp": M(0).isoformat(), "message": {"role": "user", "content": "[keep-alive] go on"}},
+            queued(1, "<task-notification> <task-id>b0</task-id>", kind="task-notification"),
+            queued(2, '<agent-message from="a0"> report', kind="peer"),
+            queued(5, [{"type": "text", "text": "build that too"}], kind="human"),
+            {"type": "user", "timestamp": M(6).isoformat(), "toolUseResult": {"status": "async_launched", "agentId": "a1"},
+             "message": {"role": "user", "content": [{"type": "tool_result", "content": "x"}]}}]
+        w = rm.main_work(entries, F, M(100))
+        self.assertEqual(w["prompts"], [(M(0), False), (M(5), True)])
+        self.assertEqual(w["turns"], [(M(0), "keepalive"), (M(5), "owner")])
+        self.assertEqual(w["tasks"], [(M(6), None, True, False)])
+
 
 class FiresAndReadings(unittest.TestCase):
     def test_fire_kind(self):

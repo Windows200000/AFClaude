@@ -921,6 +921,16 @@ class RunStartedInChat(Env):
         self.assertNotIn("is in a run since", self.progress())
         self.assertEqual(len(self.watch()), 1)
 
+    def test_no_clear_right_after_a_message_typed_during_a_turn(self):
+        """The owner wrote 2.5 min ago, while the turn that ended 2 min ago was running (D-307: 10 min of quiet)."""
+        self.watch()
+        self.chat(extra=[{"type": "attachment", "timestamp": self.ago(2.5).isoformat(), "attachment": {
+            "type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"},
+            "prompt": [{"type": "text", "text": "wait, why did you do that?"}]}}])
+        d, _ = self.compact()
+        self.assertFalse(d.due)
+        self.assertRegex(d.reason, r"the owner wrote \d min ago")
+
     def paused_run(self, command="until [ $(date +%d%H%M) -ge 222150 ]; do sleep 30; done; echo go on", stopped=False):
         """The case of 22.12. 19:12: the recorded run stands at its session stop, its workers have reported, and since
         20 min only a background command of the session's own is open."""

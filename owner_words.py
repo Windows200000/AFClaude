@@ -108,6 +108,21 @@ def unwrap_paste(text: str) -> str:
     return PASTE_CLOSE.sub("\n", PASTE_SEAM.sub("", text[m.end():]), count=1).strip()
 
 
+def queued_prompt(e: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """A message typed into the session while a turn was running (the owner's, or AFClaude's own), as the user
+    entry it would have been: Claude Code hands it to the running turn as an attachment of type queued_command
+    and writes no user entry for it. None for anything else, also for a task notice or another agent's message
+    queued the same way: those have an `origin` of their own."""
+    a = e.get("attachment")
+    if e.get("type") != "attachment" or not isinstance(a, dict) or a.get("type") != "queued_command":
+        return None
+    origin = a.get("origin")
+    if not isinstance(origin, dict) or origin.get("kind") != "human":
+        return None
+    return {**{k: v for k, v in e.items() if k != "attachment"}, "type": "user", "origin": origin,
+            "isMeta": bool(a.get("isMeta")), "message": {"role": "user", "content": a.get("prompt")}}
+
+
 def prompt_kind(e: Mapping[str, Any], text: str) -> str:
     """owner | inbox (the owner's dashboard message, delivered) | keepalive | summary | other."""
     if e.get("isCompactSummary"):

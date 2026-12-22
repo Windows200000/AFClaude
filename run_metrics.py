@@ -638,9 +638,11 @@ def main_work(entries, lo, hi):
     None, the owner's, a timer)], "prompts": [(time, the owner's)] in [lo, hi], "turns": [(time,
     kind)] up to hi: the prompts that started a turn, for chat_run: owner, inbox, keepalive, or own
     (a worker's report, a timer, another session); command output, a skill's text, a compaction's
-    summary or a notice only written to the transcript start none}."""
+    summary or a notice only written to the transcript start none}. A message typed while a turn was running
+    counts like any other (owner_words.queued_prompt)."""
     import chat_run
     import compact_timing as ct
+    import owner_words
     launched, done, prompts, owner, timers, turns = {}, {}, [], False, {}, []
     for e in entries:
         if not isinstance(e, dict) or e.get("isSidechain"):
@@ -648,6 +650,7 @@ def main_work(entries, lo, hi):
         t = ts(e.get("timestamp"))
         if t is None:
             continue
+        e = owner_words.queued_prompt(e) or e       # typed while a turn was running
         kind, text = e.get("type"), None
         if kind == "queue-operation" and e.get("operation") == "enqueue":
             text = e.get("content") if isinstance(e.get("content"), str) else None
