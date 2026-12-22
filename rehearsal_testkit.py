@@ -17,7 +17,8 @@ Three layers, one script (`rehearsal_testkit.py inner|box|ssh ...`):
                      `ssh` in it reaches the inner "host" and runs the kit's host_exec.py in its test mode (`--run`) with a throwaway
                      host.json.
 
-What it does not cover (E6's part): the real target folders, the installed kit behind sshd, services, the login, pip installs."""
+What it does not cover (E6's part): the real target folders, the installed kit behind sshd, services, the login, pip installs, and the
+move's refusal within 30 minutes of a session-window start (the copy's move runs with `--force`, so R1 runs at any time of day)."""
 from __future__ import annotations
 
 import glob
@@ -337,7 +338,11 @@ class Stage:
             mounts = [tail[n + 1] for n in range(j) if tail[n] == "-v"]
             entry = tail[tail.index("--entrypoint") + 1]
             env = dict(kw.pop("env", None) or os.environ)
-            return subprocess.run(self.container(argv[:i], env, mounts, [entry, *tail[j + 1:]]), stdin=subprocess.DEVNULL, **kw)
+            inside = [entry, *tail[j + 1:]]
+            if "--move" in inside and "--dry-run" not in inside:          # no runner on the copy whose start a move could cut (D-257)
+                inside.append("--force")
+                self.m.setdefault("skipped", []).append("window guard")
+            return subprocess.run(self.container(argv[:i], env, mounts, inside), stdin=subprocess.DEVNULL, **kw)
         if argv[0] == "docker":
             raise RehearsalError(f"not in a rehearsal: {' '.join(argv)}")
         if "venv" in argv or os.path.basename(argv[0]) == "pip":
