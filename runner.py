@@ -58,7 +58,7 @@ own, web.py): in the services layout (AFCLAUDE_LAYOUT=services) SUPERVISED is em
 
 Watcher passes (S6, WATCHER_PASSES; keepalive.runner_pass in the child): the ticks `watch`,
 `run_readings` and `compaction_check` only read and plan; the acts `last_stretch`, `deferred_start`,
-`fillup` and `compaction` are `planned` jobs: a keyed run at the time the pass's plan step stored in
+`fillup`, `sprint` (D-403) and `compaction` are `planned` jobs: a keyed run at the time the pass's plan step stored in
 the keep-alive's runner state (PLANS_COMPONENT, acts.<job>:<sid8> = {key, at, run, session}; planned_act),
 one plan per task-manager of the registry (phase 3b S3: store.manager_sessions, rank order; the ticks run
 over all of them, the earliest due act of a job runs, one at a time), under its run key once (a run row
@@ -163,7 +163,7 @@ TINY = timedelta(microseconds=1)
 SUPERVISE_DELAY = 5.0                     # S7: a supervised child that exited is started again after this long
 # The keep-alive watcher's passes (S6; the watcher itself is gone since S9).
 WATCHER_PASSES = frozenset({"watch", "run_readings", "compaction_check", "last_stretch", "deferred_start", "fillup",
-                            "compaction"})
+                            "sprint", "compaction"})
 # Where a planned job's next act is (S6): the keep-alive's runner state, acts.<job>:<sid8> = {key, at, run,
 # session} per task-manager of the registry (3b S3; its plan step writes it, keepalive.store_act; the runner
 # only reads it).
@@ -283,8 +283,8 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     # is safe); off the minute, never at the second of the other ticks (cron's grid, stall_scan's +90 s).
     # The watch runs while paused (detection only); the compaction check and the acts check the pause.
     Job("watch", 12, every=MIN, offset=15 * SEC,
-        what="keep-alive watch: limit detection; the plans of the last stretch, the postponed / planned starts "
-             "and the fill-up"),
+        what="keep-alive watch: limit detection; the plans of the last stretch, the postponed / planned starts, "
+             "the fill-up and an open sprint"),
     Job("run_readings", 10, every=5 * MIN, offset=50 * SEC, what="usage readings during a run (D-207)"),
     Job("compaction_check", 15, every=MIN, offset=45 * SEC, paused="handler",
         what="compaction check (D-238): is one due; a long-running review / request session (3c S2's detector)"),
@@ -296,6 +296,8 @@ JOBS: dict[str, Job] = {j.name: j for j in (
         what="postponed or planned session-window start (D-202/D-274)"),
     Job("fillup", 90, planned=True, paused="handler", on_interrupt="fail", session=True,
         what="fill-up start (D-212)"),
+    Job("sprint", 90, planned=True, paused="handler", on_interrupt="fail", session=True,
+        what="open sprint: its start, the resume after a session reset, the keep-warm ping (D-403)"),
     Job("compaction", 65, planned=True, paused="handler", on_interrupt="fail", session=True,
         what="compaction: save, /compact, the hand-off back (D-238)"),
     # S7: the inbox (docs/phase3a_plan.md §5 S7). Both run while paused (D-186/D-244: the owner's own

@@ -6,14 +6,17 @@ This module holds what needs no I/O, so the later steps (the planner, the job, t
 share one reading of the rules and test them on synthetic readings:
 
     stop_pct_at(now, session_reset, stop, final)   the session % at which no new load starts (§3.3): the
-                                                   sprint stop, rising to the final-hour stop in the last
-                                                   hour before the session reset (D-399)
+                                                   sprint stop, rising to the final stop in the last 40
+                                                   minutes before the session reset (D-399, D-412)
     status_line(...)                               the one line the start / resume message, every ping and
                                                    `keepalive.py --decide` carry (§3.3)
     end_decision(row, cur, prev, target)           what the end rules of §3.6 say on a usage reading, for
                                                    both modes (D-404): continue | end | week_full (extra-reset:
                                                    the week is full, wait for the owner's extra reset) |
                                                    extra_reset_seen (back to open for phase 2)
+    observe(rec, seen, ...) / next_act(...)        the sprint job's plan (§3.2): what is remembered of the session
+                                                   window, and the next act: start | resume | ping and when
+    next_try(...)                                  the bounded retry of an act that failed or got no reply (§3.9)
 
 Nothing here reads a clock, the database or the usage meters: the caller passes the readings (`Reading`, from
 `fresh_usage`'s shape via `reading_from_usage`) and the row. A reading with no weekly % is an error, never a
@@ -21,14 +24,15 @@ guess (D-235): the runner must not act blind.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Literal, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")      # the project's display zone (the owner's times, D-148 window_tz default)
-FINAL_HOUR = timedelta(hours=1)         # D-399: the session window may fill to ~100% only within its last hour
+FINAL_FILL = timedelta(minutes=40)      # D-412 (was D-399's last hour): only this long before its reset may the
+                                        # session window fill up to the final stop (99%)
 RESET_DROP = 2.0                        # limit_ratio.RESET_DROP: a weekly meter this far down is a one-off reset
 
 # the sprints table's modes and states (store.SPRINT_MODES / SPRINT_OPEN; kept here as the pure module's own
@@ -37,6 +41,18 @@ MODES = ("week_full", "extra_reset")
 OPEN_STATES = ("open", "waiting_extra_reset")
 
 Action = Literal["continue", "end", "week_full", "extra_reset_seen"]
+ActKind = Literal["start", "resume", "ping"]
+
+# the sprint job (§3.2, §3.9)
+WARM_FOR = timedelta(minutes=55)        # a resume this soon after the last request is the keep-warm itself (the cache
+                                        # lives 60 min): no ping right before it
+TRIES = 3                               # sends of one act (a start, a resume, a ping) without a reply or that failed,
+                                        # then the sprint fails with an alert (never silently)
+RETRY_AFTER = timedelta(minutes=1)      # ... this far apart (after a send: its reply was waited for already)
+METER_RETRY = timedelta(minutes=8)      # ... and this far after a usage reading without a meter: right after a reset the
+                                        # session meter can be missing for a while, so the tries span over 15 min
+LANDED_AFTER = timedelta(minutes=2)     # a message typed right before a restart is in the transcript by then, or never
+NOTICE_SLACK = timedelta(minutes=15)    # a notice written this long before its window's start still names that window
 
 
 @dataclass(frozen=True)
@@ -68,13 +84,13 @@ def _ts(x: Any) -> Optional[datetime]:
 
 
 def _pct(meter: Any) -> Optional[float]:
-    p = meter.get("percent") if isinstance(meter, Mapping) else None
+    p = meter.get("percent") if isinstance(meter, Mapping) and not meter.get("percent_missing") else None
     return float(p) if isinstance(p, (int, float)) and not isinstance(p, bool) else None
 
 
 def reading_from_usage(usage: Mapping[str, Any], at: datetime) -> Reading:
     """A Reading from `fresh_usage`'s shape: {"session": {"percent", "resets_at"}, "weekly": {...}} (a missing
-    meter gives None fields; end_decision refuses a reading without the weekly %)."""
+    meter or percentage gives None fields; end_decision refuses a reading without the weekly %)."""
     s, w = usage.get("session"), usage.get("weekly")
     return Reading(at, _pct(s), _ts(s.get("resets_at")) if isinstance(s, Mapping) else None,
                    _pct(w), _ts(w.get("resets_at")) if isinstance(w, Mapping) else None)
@@ -82,16 +98,17 @@ def reading_from_usage(usage: Mapping[str, Any], at: datetime) -> Reading:
 
 def stop_pct_at(now: datetime, session_reset: Optional[datetime], stop_pct: float, final_pct: float) -> float:
     """The session % at which the task-manager starts no new worker load (§3.3): `stop_pct`, and `final_pct` in
-    the last hour before the session reset (D-399: a full window then costs at most that hour's cache). With no
+    the last FINAL_FILL before the session reset (D-399, D-412: a full window then stands still so shortly that the
+    cache survives it). With no
     session window open (no reset time) the ordinary stop applies."""
-    if session_reset is not None and timedelta(0) <= session_reset - now <= FINAL_HOUR:
+    if session_reset is not None and timedelta(0) <= session_reset - now <= FINAL_FILL:
         return final_pct
     return stop_pct
 
 
-def final_hour_from(session_reset: datetime) -> datetime:
-    """When the final-hour stop starts."""
-    return session_reset - FINAL_HOUR
+def final_fill_from(session_reset: datetime) -> datetime:
+    """When the final stop starts to apply."""
+    return session_reset - FINAL_FILL
 
 
 def _hm(t: datetime, tz: tzinfo) -> str:
@@ -119,10 +136,10 @@ def status_line(*, now: datetime, session_pct: Optional[float], session_reset: O
         sess = f"session {_num(session_pct)}%"
     if session_reset is None:
         sess += f" (stop {_num(stop_pct)}%, no window open)"
-    elif now >= final_hour_from(session_reset):
-        sess += f" (stop {_num(applies)}% in the last hour), resets {_hm(session_reset, tz)}"
+    elif now >= final_fill_from(session_reset):
+        sess += f" (stop {_num(applies)}% in the last {FINAL_FILL.total_seconds() / 60:.0f} min), resets {_hm(session_reset, tz)}"
     else:
-        sess += (f" (stop {_num(stop_pct)}% until {_hm(final_hour_from(session_reset), tz)}, then {_num(final_pct)}%),"
+        sess += (f" (stop {_num(stop_pct)}% until {_hm(final_fill_from(session_reset), tz)}, then {_num(final_pct)}%),"
                  f" resets {_hm(session_reset, tz)}")
     week = "week unknown" if week_pct is None else f"week {_num(week_pct)}% of {_num(target_pct)}%"
     if pace:
@@ -181,3 +198,127 @@ def end_decision(row: Mapping[str, Any], cur: Reading, prev: Optional[Reading], 
         return Decision("week_full", "waiting_extra_reset",
                         f"the week is at {_num(cur.week_pct)}%: waiting for the owner's extra reset")
     return Decision("continue", "open")
+
+
+# ---------------------------------------------------------------- the sprint job's plan (§3.2)
+
+@dataclass(frozen=True)
+class Seen:
+    """What a tick sees of the sprint's session: `last_request` = the main thread's last model request (a worker's
+    requests don't count: its cache is its own); `running`: a turn runs now; `cached_reset`: the session reset in the
+    usage cache; `notice_at` / `notice_reset`: the limit notice the session stopped on, if it did."""
+    last_request: Optional[datetime] = None
+    running: bool = False
+    cached_reset: Optional[datetime] = None
+    notice_at: Optional[datetime] = None
+    notice_reset: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class Act:
+    """The next act: `key` names it across ticks and restarts (one per session reset, one per silence)."""
+    kind: ActKind
+    key: str
+    at: datetime
+
+
+@dataclass(frozen=True)
+class Record:
+    """What the job remembers of a sprint (keepalive keeps it in the runner state, so a restart loses nothing):
+    `window`: the session reset it waits for (kept after it has passed, until a sprint message was answered);
+    `full_until` / `full_at`: the meters are used up until then, known since; `started`: the start message was
+    answered; `sent`: when the usage was read for the last message that was answered."""
+    window: Optional[datetime] = None
+    full_until: Optional[datetime] = None
+    full_at: Optional[datetime] = None
+    started: bool = False
+    sent: Optional[datetime] = None
+
+
+def _minute(t: datetime) -> datetime:
+    """keepalive._round_reset: reset times jitter by milliseconds between readings."""
+    return (t.astimezone(UTC) + timedelta(seconds=30)).replace(second=0, microsecond=0)
+
+
+def notice_reset(at: datetime, reset: datetime, weekly: bool, session_length: timedelta) -> datetime:
+    """The reset a limit notice means: its text has only a clock time, read as the next one after the notice. A
+    session notice written just after that time (the reset slipped a little) would read as tomorrow's: a session
+    reset is never further ahead than one session length."""
+    if not weekly and reset - at > session_length + NOTICE_SLACK:
+        return reset - timedelta(days=1)
+    return reset
+
+
+def observe(rec: Record, seen: Seen, now: datetime) -> Record:
+    """The record after this look. A window that has passed is replaced only once a sprint message on a later reading
+    was answered: until then the reset stays due, whatever the cache says by then (the runner was down, another
+    session opened the next window) and whatever the session did (a request in flight at the reset, a worker's notice
+    taken at the stop, the end of a hand-off + /clear: none of them tells it that the window is open again)."""
+    window, until, at = rec.window, rec.full_until, rec.full_at
+    last = seen.last_request
+    if seen.notice_at is not None and seen.notice_reset is not None:
+        until, at = _minute(seen.notice_reset), seen.notice_at
+    elif until is not None and at is not None and last is not None and last > at:
+        until = at = None                       # it works again: an extra reset, or a request after the reset
+    settled = window is None or window > now or (rec.sent is not None and rec.sent >= window)
+    if until is not None and (until > now or window is None):
+        window = until
+    elif settled and seen.cached_reset is not None and seen.cached_reset > now:
+        window = _minute(seen.cached_reset)
+    return replace(rec, window=window, full_until=until, full_at=at)
+
+
+def next_act(sprint_id: int, status: str, started_at: datetime, rec: Record, seen: Seen, now: datetime, *,
+             keepwarm: timedelta, grace: timedelta) -> Optional[Act]:
+    """The one next act of an open sprint, or None (waiting for the extra reset: S3's; a running turn keeps the
+    cache warm itself). `rec` is observe()'s. In this order:
+      at a limit      nothing until its reset + `grace`, then the resume (or the start, when it is still due)
+      not started     the start message, now
+      a session reset with no answered sprint message since: the resume at reset + `grace`, also when the session
+                      stopped before the limit (D-402: idling at the sprint stop); a session that works again by
+                      itself gets it once it idles (a running turn only defers it)
+      else            the ping at the last request + `keepwarm`, unless the resume comes within WARM_FOR of it"""
+    if status != "open":
+        return None
+    key = f"sprint:{sprint_id}"
+    full = rec.full_until if rec.full_until is not None and rec.full_until + grace > now else None
+    if not rec.started:
+        if full is not None:
+            return Act("start", f"{key}:s:{_stamp(full)}", full + grace)
+        return None if seen.running else Act("start", key, now)
+    last = seen.last_request or started_at
+    window = rec.window if rec.window is not None and (rec.sent is None or rec.window > rec.sent) else None
+    resume = None if window is None else Act("resume", f"{key}:r:{_stamp(window)}", window + grace)
+    if resume is not None and full is None and resume.at <= now and seen.running:
+        return None
+    if resume is not None and (full is not None or resume.at - grace <= now or resume.at - last <= WARM_FOR):
+        return resume
+    ping = Act("ping", f"{key}:p:{_stamp(last)}", last + keepwarm)
+    if resume is not None and resume.at <= ping.at:
+        return resume
+    return None if seen.running else ping
+
+
+def _stamp(t: datetime) -> str:
+    return t.astimezone(UTC).strftime("%Y%m%dT%H%M%S")
+
+
+@dataclass(frozen=True)
+class Try:
+    """The attempts at one act so far: its key, how many, when the last one was, whether its message went out, and
+    how long to wait after one that failed before that."""
+    key: str
+    n: int
+    at: datetime
+    sent: bool = False
+    retry: timedelta = RETRY_AFTER
+
+
+def next_try(tried: Optional[Try], key: str, landed: bool, reply_wait: timedelta) -> tuple[int, Optional[datetime]]:
+    """-> (the attempts at `key` so far, the earliest time of the next one or None = now). A message that landed
+    gets the full reply wait before it is typed once more (a restart cut the wait short); one that is not in the
+    transcript LANDED_AFTER; a failure before anything went out its own `retry`."""
+    if tried is None or tried.key != key:
+        return 0, None
+    wait = tried.retry if not tried.sent else reply_wait if landed else LANDED_AFTER
+    return tried.n, tried.at + wait
