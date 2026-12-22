@@ -46,6 +46,7 @@ x-service: &service
     AFCLAUDE_BRIDGE_KEY: /app/data/bridge/host_bridge_ed25519   # the host kit's key (K2 install); hidden from web and mcp
     AFCLAUDE_MASTER_KEY: ${AFCLAUDE_MASTER_KEY:-}
     AFCLAUDE_PUBLIC_URL: ${AFCLAUDE_PUBLIC_URL:-}
+    AFCLAUDE_READERS: ${AFCLAUDE_READERS:-mount}   # how the transcript, session and doc readers reach the host's files (txsource.py): `mount` = the host mounts of compose.host-mounts.yml (the default dir only); `bridge` = through the host kit, per config dir: needed once the sessions run in a separate Claude config dir (phase 5e G4; set it in docker/.env)
     AFCLAUDE_LAYOUT: services           # the runner then supervises no inbox API and loads the master key (runner.py, service.py)
 services:
   afclaude-runner:

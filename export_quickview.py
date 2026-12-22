@@ -50,6 +50,7 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import datadir  # noqa: E402  (AFCLAUDE_DATA, no default: phase 5e G1, the data folder is not next to the code)
 import keepalive as ka  # noqa: E402  (pure helpers only: cache read, budget evaluation, window)
 import host  # noqa: E402  (repo_dir: the host path of this checkout)
 import store  # noqa: E402  (read-only: pending_user_input)
@@ -57,11 +58,11 @@ import limit_ratio  # noqa: E402  (reads the per-sample ratio snapshot; never re
 import afclaude_config  # noqa: E402  (local machine-specific values)
 import stage_eta  # noqa: E402  (stage ETAs, D-213: read-only, plus its once-a-day prediction log)
 
-OUT = os.environ.get("QUICKVIEW_DIR", os.path.join(HERE, "data", "quickview"))
+OUT = os.environ.get("QUICKVIEW_DIR", os.path.join(datadir.import_dir(), "quickview"))
 # D-253: the page itself, published next to status.json on every export (served at /afclaude/AFClaude.html)
 PAGE = os.environ.get("QUICKVIEW_PAGE", os.path.join(HERE, "quickview", "AFClaude.html"))
-USAGE_REVIEW_STATE_FILE = os.path.join(HERE, "data", "usage_review_state.json")
-AT_SPOOL_DIR = os.path.join(HERE, "data", "at_spool")   # legacy (frozen): jobs the at-shim adopts
+USAGE_REVIEW_STATE_FILE = os.path.join(datadir.import_dir(), "usage_review_state.json")
+AT_SPOOL_DIR = os.path.join(datadir.import_dir(), "at_spool")   # legacy (frozen): jobs the at-shim adopts
 DESIGN_DOC = os.environ.get("QUICKVIEW_DESIGN_DOC", os.path.expanduser(
     "~/.claude/projects/-mnt-BlockVolume-Claude/memory/task_manager_mcp_plan.md"))
 # The task-store project whose stages the Progress section shows as a phase strip.
@@ -110,7 +111,7 @@ PREVIEW_FROM = os.environ.get("QUICKVIEW_PREVIEW_FROM", "6a")
 # (D-253's pattern; not set up by this code, see README "Quickview status page").
 PREVIEW_SUBDIR = os.environ.get("QUICKVIEW_PREVIEW_SUBDIR", "AFClaude-preview")
 UTC = timezone.utc
-RUNS_FILE = os.path.join(HERE, "data", "afclaude_runs.jsonl")   # names run_metrics.py's rows: the DB (D-161)
+RUNS_FILE = os.path.join(datadir.import_dir(), "afclaude_runs.jsonl")   # names run_metrics.py's rows: the DB (D-161)
 
 DOCS = [  # (published name, source, title)
     ("PROGRESS.md", os.path.join(HERE, "PROGRESS.md"), "Progress log"),
@@ -713,7 +714,7 @@ def limits_block():
     """Compact version of the limit_ratio.py snapshot usage_sampler.py already
     stored on the latest usage sample (the DB; no recompute, no raw rows
     exported -- consistent with the samples never being exported directly)."""
-    row = tail_last_json(os.path.join(HERE, "data", "samples.jsonl"))
+    row = tail_last_json(os.path.join(datadir.import_dir(), "samples.jsonl"))
     return limits_from_snapshot((row or {}).get("limit_ratio"))
 
 

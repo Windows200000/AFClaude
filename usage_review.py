@@ -103,6 +103,7 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import datadir  # noqa: E402  (AFCLAUDE_DATA, no default: phase 5e G1, the data folder is not next to the code)
 import keepalive as ka  # noqa: E402
 import runner_state  # noqa: E402  (phase 2d: the state in the DB only, D-161)
 import project_docs  # noqa: E402  (the report doc review:<date>, design §7.7)
@@ -113,7 +114,7 @@ import nightly_tasks  # noqa: E402  (D-254: the monthly review is a task of the 
 import prompts  # noqa: E402  (phase 4a P2: the one-off review bundles, usage_review_oneoff / stage_eta_review_oneoff)
 
 UTC = timezone.utc
-STATE = os.path.join(HERE, "data", "usage_review_state.json")
+STATE = os.path.join(datadir.import_dir(), "usage_review_state.json")
 FIRST_RUN = datetime(2026, 10, 1, 17, 0, tzinfo=ka.BERLIN)
 MIN_GAP_DAYS = 28                    # "once a month, or every other month"; tune here
 MONTHLY_REVIEWS = ("usage", "stage-eta")
@@ -133,7 +134,7 @@ AT_TIME_FMT = "%Y-%m-%d %H:%M"
 USAGE_DONE_TIMEOUT = timedelta(hours=6)    # D-228 chain: how long to wait for the usage review
 CHAIN_POLL = timedelta(minutes=5)          # before giving up (error, no ETA leg); its next check this soon
 REVIEW_REPORT_DEADLINE = timedelta(hours=24)   # a started review without its report doc by then: no_report (error)
-REVIEWS_DIR = os.path.join(HERE, "data", "reviews")   # legacy report files (before the §7.7 switch)
+REVIEWS_DIR = os.path.join(datadir.import_dir(), "reviews")   # legacy report files (before the §7.7 switch)
 ACTOR = "runner:usage_review"
 # The free quota a review session needs to start, in % of each meter. Measured: the 01.10. review
 # used 40 % of a session window (52 -> 92 %) and >= 6 % of the week before the weekly limit cut it

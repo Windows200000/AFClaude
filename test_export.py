@@ -589,6 +589,64 @@ class Shared(Fixture):
             self.make(shared_selection=True, accept=digest, echo=lambda t: None)
         self.assertIn("escape", str(cm.exception))
 
+    # ---- phase 5e G2: the gitignored files AFClaude reads per project (project_docs.PROJECT_LOCAL_*) go along, in both modes
+    def local_files(self) -> None:
+        put(f"{self.proj}/BACKLOG.md", "future projects")
+        put(f"{self.proj}/backlog/linux_switch.md", "a backlog note")
+        put(f"{self.proj}/backlog/deep/more.md", "nested")
+        put(f"{self.proj}/docker/.env", "SECRET=1")               # gitignored, but not on the list: never carried
+        put(f"{self.proj}/README.md", "a repo file")
+        put(f"{self.owner_proj}/BACKLOG.md", "OWNER-BACKLOG")      # not a registered project: not carried
+
+    def test_local_files_the_list_is_in_code(self) -> None:
+        self.local_files()
+        import project_docs
+        self.assertEqual((project_docs.PROJECT_LOCAL_FILES, project_docs.PROJECT_LOCAL_DIRS), (("BACKLOG.md",), ("backlog",)))
+        self.assertEqual(export.project_local_prefixes(export.gather_facts(store.connect(self.db))),
+                         ["work/AFClaude/BACKLOG.md", "work/AFClaude/backlog"])
+
+    def test_local_files_the_kit_patch_names_the_same_lists(self) -> None:
+        import project_docs
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs", "phase5e_e1_kit_project_local.patch")) as fh:
+            text = fh.read()
+        self.assertIn(f"PROJECT_LOCAL_FILES = {project_docs.PROJECT_LOCAL_FILES!r}".replace("'", '"'), text)
+        self.assertIn(f"PROJECT_LOCAL_DIRS = {project_docs.PROJECT_LOCAL_DIRS!r}".replace("'", '"'), text)
+
+    def test_local_files_shared_mode_carries_them(self) -> None:
+        self.local_files()
+        _text, digest = self.sel_text()
+        r = self.make(shared_selection=True, accept=digest, echo=lambda t: None)
+        mem = self.members(r["path"])
+        base = "claude/root/work/AFClaude/"
+        self.assertEqual({n for n in mem if n.startswith(base)},
+                         {base + "BACKLOG.md", base + "backlog/linux_switch.md", base + "backlog/deep/more.md"})
+        self.assertEqual(mem[base + "BACKLOG.md"], b"future projects")
+        self.assertNotIn(b"OWNER-BACKLOG", b"".join(mem.values()))
+        self.assertNotIn(b"SECRET=1", b"".join(mem.values()))
+        self.assertTrue(backup.verify(r["path"]))
+
+    def test_local_files_separate_mode_carries_them(self) -> None:
+        self.local_files()
+        self.setting("claude_config_mode", "separate")
+        self.cdir = os.path.join(self.root, ".claude-afclaude")
+        self.separate_dir()
+        self.sql(lambda c: c.execute("UPDATE projects SET path=? WHERE name=?", (self.proj, "AFClaude")))
+        mem = self.members(self.make(kit=StubKit(self.cdir, self.root))["path"])
+        self.assertEqual(mem["claude/root/work/AFClaude/BACKLOG.md"], b"future projects")
+        self.assertIn("claude/root/work/AFClaude/backlog/deep/more.md", mem)
+
+    def test_local_files_a_link_in_the_local_files_stops_the_export(self) -> None:
+        self.local_files()
+        os.symlink(f"{self.tmp}/elsewhere", f"{self.proj}/backlog/link.md")
+        with self.assertRaisesRegex(export.ExportError, "symlink"):
+            self.make(shared_selection=True, echo=lambda t: None)
+
+    def test_local_files_a_project_outside_the_root_stops_the_export(self) -> None:
+        self.local_files()
+        self.sql(lambda c: c.execute("UPDATE projects SET path=? WHERE name=?", (os.path.join(self.tmp, "elsewhere"), "AFClaude")))
+        with self.assertRaisesRegex(export.ExportError, "not inside the working root"):
+            self.make(shared_selection=True, accept="x", echo=lambda t: None)
+
 
 class PurgeParsing(unittest.TestCase):
     REAL = ("Purge plan for /p:\n\n  dir:    /c/projects/-p\n           project transcripts (.jsonl) and memory/\n"

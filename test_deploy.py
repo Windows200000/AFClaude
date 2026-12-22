@@ -25,14 +25,14 @@ def setUpModule():
 HEADER = "PID                 COMMAND"
 IDLE = [HEADER,
        "1       /usr/bin/tini -- /usr/local/bin/afclaude-entrypoint",
-       "2       /usr/local/bin/supercronic -passthrough-logs /mnt/BlockVolume/Claude/work/AFClaude/docker/crontab",
-       "3       python3 -u /mnt/BlockVolume/Claude/work/AFClaude/inbox_api.py serve",
+       "2       /usr/local/bin/supercronic -passthrough-logs /srv/afclaude/docker/crontab",
+       "3       python3 -u /srv/afclaude/inbox_api.py serve",
        "4       ssh: /tmp/afclaude-ssh-deadbeef [mux]"]
-SAMPLER = IDLE + ["5       flock -n data/.sampler.lock python3 /mnt/BlockVolume/Claude/work/AFClaude/usage_sampler.py"]
+SAMPLER = IDLE + ["5       flock -n data/.sampler.lock python3 /srv/afclaude/usage_sampler.py"]
 BRIDGE_CALL = IDLE + ["6       ssh -T -i /app/data/bridge/host_bridge_ed25519 -o ControlMaster=auto -- "
                      "claude -p --no-session-persistence --permission-mode dontAsk /usage"]
 UNITTEST = IDLE + ["7       python3 -m unittest test_keepalive"]
-REVIEW = IDLE + ["8       python3 /mnt/BlockVolume/Claude/work/AFClaude/usage_review.py"]
+REVIEW = IDLE + ["8       python3 /srv/afclaude/usage_review.py"]
 
 
 class FakeCompleted:
@@ -72,7 +72,7 @@ class BusyTest(unittest.TestCase):
     def test_afclaude_itself_is_not_mistaken_for_claude(self):
         # "afclaude"/"AFCLAUDE_DIR" contain the letters "claude" but never as a whole word.
         lines = ["1    /usr/local/bin/afclaude-entrypoint",
-                "2    AFCLAUDE_DIR=/mnt/BlockVolume/Claude/work/AFClaude python3 keepalive.py --arm"]
+                "2    AFCLAUDE_DIR=/srv/afclaude python3 keepalive.py --arm"]
         self.assertEqual(deploy.busy(lines), [])
 
 

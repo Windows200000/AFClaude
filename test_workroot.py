@@ -44,6 +44,15 @@ class DB(unittest.TestCase):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="workroot-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+    def identity(self, **values):
+        """The machine identity file (afclaude_config.CONFIG_FILE) with `values`, for the length of the test."""
+        path = os.path.join(self.tmp, "identity.json")
+        with open(path, "w") as fh:
+            json.dump(values, fh)
+        patcher = mock.patch.object(afclaude_config, "CONFIG_FILE", path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def do(self, name, **params):
         return actions.perform(self.conn, name, params, actor="cli", via="cli")
 
@@ -100,9 +109,10 @@ class Settings(DB):
         self.assertTrue(actions.SETTINGS["working_root_origin"].readonly)
 
     def test_the_root_goes_through_its_refusals(self):
+        self.identity(trust_root=os.path.join(self.tmp, "configured"))
         for bad in ("/", "rel", "~/x", "/srv/../x", "/home/someone", os.path.expanduser("~"),
                     os.path.join(HERE, "data"), os.path.join(HERE, "data", "inside"),
-                    os.path.join(afclaude_config.trust_root(), "new-root")):
+                    os.path.join(self.tmp, "configured", "new-root")):
             with self.assertRaises(ValueError, msg=bad):
                 self.do("setting.set", key="working_root", value=bad)
         self.assertIsNone(self.setting("working_root"))
@@ -192,6 +202,7 @@ class LegacyRoot(DB):
         root = os.path.dirname(HERE)
         self.do("install.legacy_root", root=root)
         self.assertEqual(actions.effective_setting(self.conn, "working_root"), (root, "db"))
+        self.identity(trust_root=os.path.dirname(root))     # another configured root around it (the identity file's)
         store.put_setting(self.conn, "working_root_origin", "setup", "test")      # without the marker: refused
         self.assertEqual(actions.effective_setting(self.conn, "working_root")[0], None)
 
@@ -206,11 +217,15 @@ class LegacyRoot(DB):
             conn.close()
         self.assertEqual(workroot.main(["legacy-root", "--root", "relative", "--db", path]), 1)
 
-    def test_the_default_root_is_todays_launch_root(self):
-        self.assertEqual(workroot.legacy_default_root(), afclaude_config.trust_root())
-        with open(os.path.join(HERE, "ka_resume.sh")) as fh:
-            self.assertIn(f'KA_TRUST_ROOT:-{afclaude_config.LEGACY_TRUST_ROOT}}}', fh.read())
-
+    def test_the_default_root_is_the_identity_files_else_the_working_root_setting_else_an_error(self):
+        with self.assertRaises(afclaude_config.ConfigError):          # no baked-in place (D-235)
+            workroot.legacy_default_root()
+        self.do("setting.set", key="working_root", value=os.path.join(self.tmp, "root"))
+        self.assertEqual(workroot.legacy_default_root(), os.path.join(self.tmp, "root"))
+        self.identity(trust_root="/srv/workspace")
+        self.assertEqual(workroot.legacy_default_root(), "/srv/workspace")
+        for rel in ("ka_resume.sh",):         # the kit's own copy still has its default until the one kit version (plan 5e E3)
+            self.assertTrue(os.path.exists(os.path.join(HERE, rel)))
 
 class Plan(unittest.TestCase):
     def setUp(self):

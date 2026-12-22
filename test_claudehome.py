@@ -247,6 +247,30 @@ class Provision(Fixture):
         self.assertEqual(set(spec["root"]["files"]), {"CLAUDE.md"})
         self.assertEqual(json.loads(spec["config_files"]["settings.json"])["permissions"]["allow"][0], "mcp__afclaude")
 
+    def test_g6_the_spec_wins_over_carried_values_and_the_difference_is_listed(self) -> None:
+        """Phase 5e G6: a carried mcpServers.afclaude in the old host-venv form, the owner's root CLAUDE.md and a carried root
+        settings.json with the guard hooks are never what the new side runs: the spec's values are written, the carried
+        root files are not restored, and each difference is a line for the restore record."""
+        self.provision()
+        (spec,) = self.kit.applied
+        old_mcp = {"command": "venv-python", "args": ["mcp_server.py"]}
+        carried = {"claude/config/.claude.json": json.dumps({"mcpServers": {"afclaude": old_mcp, "other": {}}}).encode(),
+                   "claude/root/CLAUDE.md": b"the owner's restriction text",
+                   "claude/root/.claude/settings.json": b"{}", "claude/root/.claude/hooks/guard.sh": b"#!/bin/sh\n"}
+        lines = claudehome.carried_differences(spec, carried)
+        self.assertEqual(len(lines), 4, lines)
+        self.assertTrue(any("mcpServers.afclaude" in x and "mcp_server.py" in x and '"afclaude"' in x for x in lines))
+        self.assertTrue(any(x.startswith("claude/root/CLAUDE.md: carried") and "template is written" in x for x in lines))
+        self.assertTrue(any(x.startswith("claude/root/.claude/hooks/guard.sh") and "not restored" in x for x in lines))
+        write, owned = claudehome.restorable(sorted(carried) + ["claude/config/settings.json", "claude/root/work/p/BACKLOG.md"])
+        self.assertEqual(owned, ["claude/root/.claude/hooks/guard.sh", "claude/root/.claude/settings.json", "claude/root/CLAUDE.md"])
+        self.assertEqual(write, ["claude/config/.claude.json", "claude/config/settings.json", "claude/root/work/p/BACKLOG.md"])
+        # equal values are silent, an unreadable carried file is listed (never raised)
+        same = {"claude/root/CLAUDE.md": spec["root"]["files"]["CLAUDE.md"].encode(),
+                "claude/config/.claude.json": json.dumps({"mcpServers": {"afclaude": spec["claude_json"]["mcpServers"]["afclaude"]}}).encode()}
+        self.assertEqual(claudehome.carried_differences(spec, same), [])
+        self.assertEqual(len(claudehome.carried_differences(spec, {"claude/config/.claude.json": b"{"})), 1)
+
     def test_the_project_folders_under_the_root_are_trusted_too(self) -> None:
         proj = os.path.join(self.root, "proj")
         self.sql(lambda c: c.execute("INSERT INTO projects(name, rank, path, created_at, updated_at) VALUES "
