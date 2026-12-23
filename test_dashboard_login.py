@@ -184,6 +184,17 @@ class Steps(Case):
         self.assertIn(stale.status_code, (401, 403), stale.text)
         self.assertEqual(self.conn.execute("SELECT count(*) FROM auth_sessions").fetchone()[0], 0)
 
+    def test_a_half_login_lives_at_most_15_minutes(self):
+        self.set("auth_idle_timeout_min", 120)
+        c = self.browser()
+        first = self.sign_in(c)
+        self.assertIn("Max-Age=900", first.headers["set-cookie"])
+        self.clock.advance(minutes=16)
+        stale = c.post("/api/v1/auth/factor", json={"kind": "totp", "code": self.code()},
+                       headers={"Origin": PUBLIC, "X-CSRF-Token": first.json()["csrf_token"]})
+        self.assertIn(stale.status_code, (401, 403), stale.text)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM auth_sessions").fetchone()[0], 0)
+
     def test_a_code_works_once_and_a_wrong_one_is_refused(self):
         code = self.code()
         a, b = self.browser(), self.browser()

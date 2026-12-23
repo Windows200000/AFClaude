@@ -25,8 +25,8 @@ so a cross-site flood never even reaches the signing step.
 A half login (the password checked, the second factor owed; S6) is the same kind of token with the
 user and the id and version of the password it was checked against in its payload. It names no
 principal; the factor step, auth.session_login and auth.remember_device refuse once that password
-changed. It can't be revoked before it expires (auth_idle_timeout_min), but is worth nothing without
-a fresh one-time code.
+changed. It can't be revoked before it expires (auth_idle_timeout_min, at most HALF_MAX), but is worth
+nothing without a fresh one-time code.
 
 SessionStore is the app's SessionBackend (routes.py): each request's cookie is looked up (an
 unknown, ended, idle, expired or tampered/expired-pre-session is no session: refused at once, no
@@ -73,6 +73,7 @@ HALF_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{64}\.[A-Za-z0-9_-]{43}$")
 CSRF_CONTEXT = b"afclaude csrf token v1"
 PRE_CONTEXT = b"afclaude pre-session token v1"
 HALF_CONTEXT = b"afclaude half-login token v1"
+HALF_MAX = timedelta(minutes=15)
 PRE_PURPOSE = "pre-session"     # masterkey.mac's purpose for both
 
 Roles = Callable[[int], Awaitable[Principal | None]]      # None: this user may not be signed in
@@ -252,8 +253,9 @@ class SessionStore:
             cookie_header(raw, int(idle.total_seconds()))
 
     async def start_half(self, request: Request, user_id: int, password: PasswordRef) -> tuple[Session, str]:
-        """The password step done: a half-login token with a new id, as long-lived as a pre-session."""
-        idle = await run_in_threadpool(self._pre_idle)
+        """The password step done: a half-login token with a new id, as long-lived as a pre-session, at most
+        HALF_MAX (it can't be revoked, so a long idle timeout must not stretch it)."""
+        idle = min(await run_in_threadpool(self._pre_idle), HALF_MAX)
         raw = new_half_token(self.pre_key, store._utcnow() + idle, user_id, password)
         return Session(id_sha256(raw), csrf_token(raw), None, ("password",),
                        half=HalfLogin(user_id, password)), cookie_header(raw, int(idle.total_seconds()))
