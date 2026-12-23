@@ -7,26 +7,45 @@ import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 /** The password rule the server enforces (dashboard/auth/passwords.py). */
 export const MIN_PASSWORD = 12;
 
-/** Why a sign-in, setup or account step failed. `wrong` never says which part was wrong. */
+/** Why a sign-in, setup or account step failed. `wrong` never says which part was wrong; `minutes` is
+ * missing when the server didn't say how long; `error` is anything the person can't act on. */
 export type Failure =
   | { readonly kind: "wrong" }
-  | { readonly kind: "locked"; readonly minutes: number }
+  | { readonly kind: "locked"; readonly minutes?: number }
   | { readonly kind: "expired" }
-  | { readonly kind: "away" };
+  | { readonly kind: "away" }
+  | { readonly kind: "error" };
+
+/** A refusal that only the server can explain: it carries the server's own sentence. */
+export type Refused = { readonly kind: "refused"; readonly message: string };
 
 /** What came back for what a form sent. A new object each time, so that the same refusal twice is
- * noticed twice. A refusal of a name or password carries the server's own sentence. */
+ * noticed twice. */
 export type Reply =
   | Failure
-  | { readonly kind: "refused"; readonly message: string }
+  | Refused
   | { readonly kind: "changed" };
 
-export function failureText(failure: Failure, wrong: string): string {
+function when(minutes: number | undefined): string {
+  if (minutes === undefined) return "later";
+  if (minutes >= 120) return `in ${Math.ceil(minutes / 60)} hours`;
+  return minutes === 1 ? "in 1 minute" : `in ${minutes} minutes`;
+}
+
+/** The server's sentences start small and may lack the full stop. */
+function sentence(text: string): string {
+  const whole = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(whole) ? whole : `${whole}.`;
+}
+
+export function failureText(failure: Failure | Refused, wrong: string): string {
   switch (failure.kind) {
     case "wrong": return wrong;
-    case "locked": return `Too many tries. Try again in ${failure.minutes} minutes.`;
+    case "locked": return `Too many tries. Try again ${when(failure.minutes)}.`;
     case "expired": return "That took too long. Start over.";
     case "away": return "Can't reach AFClaude. Try again.";
+    case "error": return "Something went wrong. Try again.";
+    case "refused": return sentence(failure.message);
   }
 }
 
@@ -89,6 +108,8 @@ export interface InputProps {
   readonly autocomplete: "username" | "current-password" | "new-password" | "one-time-code" | "off";
   readonly inputmode?: "numeric";
   readonly pattern?: string;
+  /** What the server takes at most; required, so that no field is left open-ended. */
+  readonly maxlength: number;
   readonly minlength?: number;
   readonly value?: string;
   readonly readOnly?: boolean;
@@ -111,6 +132,7 @@ export function Input(props: InputProps) {
       inputmode: props.inputmode,
       pattern: props.pattern,
       minLength: props.minlength,
+      maxLength: props.maxlength,
       defaultValue: props.value,
       readOnly: props.readOnly,
       "aria-describedby": props.hint === undefined ? undefined : hintId,
@@ -119,21 +141,37 @@ export function Input(props: InputProps) {
   ]);
 }
 
+// The sign-in API's limits (dashboard/api_types.py). The server's own rule for a new password is shorter and
+// it says so itself: cutting a pasted one off here would set another password than the one kept.
+export const MAX_NAME = 64;
+export const MAX_PASSWORD_INPUT = 512;
+export const MAX_CODE = 64;
+
 /** A new password, typed once: it can be shown to check it. */
 export function NewPassword(props: { readonly label: string }) {
   const [shown, setShown] = useState(false);
   return h("div", { className: "new-password" }, [
     h(Input, { label: props.label, name: "password", type: shown ? "text" : "password", autocomplete: "new-password",
-      minlength: MIN_PASSWORD, hint: `At least ${MIN_PASSWORD} characters` }),
+      minlength: MIN_PASSWORD, maxlength: MAX_PASSWORD_INPUT, hint: `At least ${MIN_PASSWORD} characters` }),
     h("button", { type: "button", className: "link-button", "aria-pressed": shown ? "true" : "false",
       onClick: () => setShown(!shown) }, "Show password"),
   ]);
 }
 
-/** The six digits of an authenticator app. */
+/** The six digits of an authenticator app, with spaces anywhere (dashboard/auth/totp.py). */
+export const APP_CODE_PATTERN = "(?: *[0-9]){6} *";
+/** 16 base32 characters, any case, spaces and hyphens anywhere, 0 and 1 read as O and I
+ * (dashboard/auth/recovery.py). */
+export const RECOVERY_CODE_PATTERN = "(?:[\\- ]*[A-Za-z0-7]){16}[\\- ]*";
+
 export function CodeInput() {
   return h(Input, { label: "6-digit code", name: "code", autocomplete: "one-time-code", inputmode: "numeric",
-    pattern: "[0-9 ]{6,7}" });
+    pattern: APP_CODE_PATTERN, maxlength: MAX_CODE });
+}
+
+export function RecoveryInput() {
+  return h(Input, { label: "Recovery code", name: "code", autocomplete: "off", pattern: RECOVERY_CODE_PATTERN,
+    maxlength: MAX_CODE });
 }
 
 export function Check(props: { readonly name: string; readonly label: string;

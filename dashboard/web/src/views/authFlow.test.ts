@@ -2,49 +2,16 @@
 // is kept after sending, double presses, where the focus goes and how a failure is said again.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { h, render, type VNode } from "preact";
+import { h } from "preact";
 import { AccountDemo, SetupDemo, SignInDemo, type Answer } from "../preview/previewAuth.ts";
-import { fakeDom, settle, type FakeElement } from "../testing/dom.ts";
+import { settle, type FakeElement } from "../testing/dom.ts";
+import { mount } from "../testing/mount.ts";
 import { sampleAccount } from "../preview/previewAuth.ts";
 import { Account, type AccountActions } from "./account.ts";
 import { Setup, SignIn, TimeZonePopup, type SetupState } from "./auth.ts";
 
 const nothing = (): void => {};
 const NOW = "2027-03-17T15:40:00+01:00";
-
-function mount(node: unknown) {
-  const dom = fakeDom();
-  render(node as VNode, dom.container);
-  const find = (tag: string, test: (element: FakeElement) => boolean): FakeElement => {
-    const found = dom.root.querySelectorAll(tag).find(test);
-    assert.ok(found !== undefined, `no such ${tag}: ${dom.root.textContent}`);
-    return found;
-  };
-  const field = (name: string): FakeElement => find("input", (input) => input.name === name);
-  return {
-    ...dom,
-    field,
-    text: (): string => dom.root.textContent,
-    button: (text: string): FakeElement => find("button", (button) => button.textContent === text),
-    alert: (): FakeElement | undefined =>
-      dom.root.all().find((element) => element.getAttribute("role") === "alert"),
-    /** Fills the named fields of the form that has the first of them, and sends it. */
-    async send(values: Record<string, string>): Promise<void> {
-      for (const [name, value] of Object.entries(values)) field(name).value = value;
-      const first = Object.keys(values)[0] ?? "";
-      find("form", (form) => form.all().includes(field(first))).dispatch("submit");
-      await settle();
-    },
-    async press(element: FakeElement): Promise<void> {
-      element.dispatch("click");
-      await settle();
-    },
-    async redraw(next: unknown): Promise<void> {
-      render(next as VNode, dom.container);
-      await settle();
-    },
-  };
-}
 
 const signIn = (answer: Answer, onSignedIn = nothing) => mount(h(SignInDemo, { answer, onSignedIn }));
 const account = (answer: Answer, onSignOut = nothing) => mount(h(AccountDemo,
@@ -57,21 +24,24 @@ test("sign-in: password, then code, then in; the focus goes to each step's first
   await settle();
   assert.equal(page.document.activeElement, page.field("username"));
   await page.send(CREDENTIALS);
+  await page.until(() => page.text().includes("Enter your code"));
   assert.equal(page.document.activeElement, page.field("code"));
   assert.equal(signedIn, 0);
   await page.send({ code: "123456" });
-  assert.equal(signedIn, 1);
+  await page.until(() => signedIn === 1);
 });
 
 test("sign-in: a refused password is emptied and focused, and the same refusal is said again", async () => {
   const page = signIn("wrong");
   await page.send(CREDENTIALS);
+  await page.until(() => page.alert() !== undefined);
   assert.equal(page.field("password").value, "");
   assert.equal(page.field("username").value, "alex");
   assert.equal(page.document.activeElement, page.field("password"));
   const first = page.alert();
   assert.equal(first?.textContent, "Name or password is wrong.");
   await page.send({ password: "made up two" });
+  await page.until(() => page.alert() !== first);
   assert.equal(page.alert()?.textContent, "Name or password is wrong.");
   assert.notEqual(page.alert(), first, "a new element, so a screen reader announces it");
   assert.equal(page.field("password").value, "");
@@ -80,6 +50,7 @@ test("sign-in: a refused password is emptied and focused, and the same refusal i
 test("sign-in: a server that can't be reached used nothing, so what was typed stays", async () => {
   const page = signIn("away");
   await page.send(CREDENTIALS);
+  await page.until(() => page.alert() !== undefined);
   assert.equal(page.field("password").value, "made up one");
   assert.ok(page.alert()?.textContent.includes("reach AFClaude"));
 });
@@ -87,18 +58,43 @@ test("sign-in: a server that can't be reached used nothing, so what was typed st
 test("second step: a wrong or late code is said and emptied; the other kind of code starts clean", async () => {
   const page = signIn("wrong_code");
   await page.send(CREDENTIALS);
+  await page.until(() => page.text().includes("Enter your code"));
   await page.send({ code: "000000" });
+  await page.until(() => page.alert() !== undefined);
   assert.equal(page.alert()?.textContent, "That code is wrong.");
   assert.equal(page.field("code").value, "");
   await page.press(page.button("Use a recovery code"));
   assert.equal(page.alert(), undefined);
   await page.press(page.button("Start over"));
+  await page.until(() => !page.text().includes("Enter your code"));
   assert.ok(page.field("username").value === "" && page.field("password").value === "");
 
   const late = signIn("expired");
   await late.send(CREDENTIALS);
+  await late.until(() => late.text().includes("Enter your code"));
   await late.send({ code: "123456" });
+  await late.until(() => late.alert() !== undefined);
   assert.equal(late.alert()?.textContent, "That took too long. Start over.");
+});
+
+test("sign-in: an account without a second step, a server error and no access yet each say so", async () => {
+  for (const [answer, words] of [["no_second_factor", "no second sign-in step set up"],
+    ["broken", "Something went wrong."], ["locked", "Try again in 15 minutes."]] as const) {
+    const page = signIn(answer);
+    await page.send(CREDENTIALS);
+    await page.until(() => page.alert() !== undefined);
+    assert.ok(page.alert()?.textContent.includes(words), answer);
+  }
+  let signedIn = 0;
+  const page = signIn("no_access", () => { signedIn += 1; });
+  await page.send(CREDENTIALS);
+  await page.until(() => page.text().includes("Enter your code"));
+  await page.send({ code: "123456" });
+  await page.until(() => page.text().includes("No access yet"));
+  assert.equal(signedIn, 0);
+  await page.press(page.button("Sign out"));
+  await page.until(() => !page.text().includes("No access yet"));
+  assert.ok(page.field("username"));
 });
 
 test("while something is being sent, another press or Enter sends nothing and the focus stays", async () => {

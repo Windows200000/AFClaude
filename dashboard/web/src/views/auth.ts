@@ -1,11 +1,12 @@
 // The screens before the app (docs/phase6a_plan.md §3.4, §3.5): sign-in, second step, the setup
 // link's page, the recovery codes, "no access yet" and the time-zone popup. Functions of their
-// props; what they call is connected to the server in step S8.
+// props; app.ts connects the sign-in to the server (session.ts).
 import { h, type ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Dialog } from "../components/dialog.ts";
-import { Button, Check, CodeInput, ErrorText, failureText, Form, Input, NewPassword, Submit, type Failure, type Reply }
-  from "./forms.ts";
+import type { FactorRequest } from "../api/types.gen.ts";
+import { Button, Check, CodeInput, ErrorText, failureText, Form, Input, MAX_NAME, MAX_PASSWORD_INPUT, NewPassword,
+  RecoveryInput, Submit, type Failure, type Refused, type Reply } from "./forms.ts";
 
 /** One centred column under the name. Each new step takes the keyboard and the screen reader along:
  * to its first field (`toField`), else to its heading, so nothing is scrolled past. */
@@ -24,8 +25,20 @@ function AuthCard(props: { readonly title: string; readonly step?: string; reado
   ]);
 }
 
+/** Waiting for `me`: who is signed in isn't known yet, or the server couldn't say. */
+export function Checking(props: { readonly error?: Failure | null; readonly busy?: boolean | undefined;
+  readonly onRetry: () => void }) {
+  const error = props.error ?? null;
+  return h(AuthCard, { title: "Sign in", children: error === null
+    ? h("p", { className: "empty", role: "status" }, "Loading…")
+    : h("div", { className: "form" }, [
+      h(ErrorText, { of: error, text: failureText(error, "Something went wrong. Try again.") }),
+      h(Button, { text: "Try again", quiet: false, busy: props.busy, onClick: props.onRetry }),
+    ]) });
+}
+
 export interface SignInProps {
-  readonly error?: Failure | null;
+  readonly error?: Failure | Refused | null;
   readonly busy?: boolean;
   readonly onSignIn: (name: string, password: string) => void;
 }
@@ -40,8 +53,9 @@ export function SignIn(props: SignInProps) {
       busy: props.busy,
       onSend: (value) => props.onSignIn(value("username"), value("password")),
       children: [
-        h(Input, { label: "Name", name: "username", autocomplete: "username" }),
-        h(Input, { label: "Password", name: "password", type: "password", autocomplete: "current-password" }),
+        h(Input, { label: "Name", name: "username", autocomplete: "username", maxlength: MAX_NAME }),
+        h(Input, { label: "Password", name: "password", type: "password", autocomplete: "current-password",
+          maxlength: MAX_PASSWORD_INPUT }),
         h(ErrorText, { of: error, text: error === null ? null : failureText(error, "Name or password is wrong.") }),
         h(Submit, { text: "Sign in", busy: props.busy }),
       ],
@@ -49,18 +63,22 @@ export function SignIn(props: SignInProps) {
   });
 }
 
+type SecondFactor = FactorRequest["kind"];
+
 export interface SecondStepProps {
+  /** The codes the server says are owed; one of them is enough. */
+  readonly second_factors: readonly SecondFactor[];
   /** How long "remember this device" lasts; 0 = the choice is off (auth_remember_device_days). */
-  readonly rememberDays: number;
+  readonly remember_days: number;
   readonly error?: Failure | null;
   readonly busy?: boolean;
-  readonly recovery?: boolean;
-  readonly onCode: (kind: "app" | "recovery", code: string, remember: boolean) => void;
+  readonly onCode: (kind: SecondFactor, code: string, remember_device: boolean) => void;
   readonly onStartOver: () => void;
 }
 
 export function SecondStep(props: SecondStepProps) {
-  const [recovery, setRecovery] = useState(props.recovery === true);
+  const [chosen, setChosen] = useState<SecondFactor>(props.second_factors.includes("totp") ? "totp" : "recovery_code");
+  const recovery = chosen === "recovery_code";
   // the answer to the other kind of code says nothing about this one
   const [before, setBefore] = useState<Failure | null>(null);
   const error = props.error === before ? null : props.error ?? null;
@@ -70,26 +88,25 @@ export function SecondStep(props: SecondStepProps) {
     children: [
       h(Form, {
         // a new form for the other kind of code, so nothing typed carries over
-        key: recovery ? "recovery" : "app",
+        key: chosen,
         answer: error,
         busy: props.busy,
-        onSend: (value) => props.onCode(recovery ? "recovery" : "app", value("code"), value("remember") === "on"),
+        onSend: (value) => props.onCode(chosen, value("code"), value("remember") === "on"),
         children: [
-          recovery
-            ? h(Input, { label: "Recovery code", name: "code", autocomplete: "off" })
-            : h(CodeInput, {}),
-          props.rememberDays > 0
-            ? h(Check, { name: "remember", label: `Skip the code here for ${props.rememberDays} days` })
+          recovery ? h(RecoveryInput, {}) : h(CodeInput, {}),
+          props.remember_days > 0
+            ? h(Check, { name: "remember", label: `Skip the code here for ${props.remember_days} days` })
             : null,
           h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That code is wrong.") }),
           h(Submit, { text: "Continue", busy: props.busy }),
         ],
       }),
       h("p", { className: "auth-links" }, [
-        h("button", { type: "button", className: "link-button", onClick: () => {
-          setBefore(props.error ?? null);
-          setRecovery(!recovery);
-        } }, recovery ? "Use the authenticator app" : "Use a recovery code"),
+        props.second_factors.length < 2 ? null
+          : h("button", { type: "button", className: "link-button", onClick: () => {
+            setBefore(props.error ?? null);
+            setChosen(recovery ? "totp" : "recovery_code");
+          } }, recovery ? "Use the authenticator app" : "Use a recovery code"),
         h("button", { type: "button", className: "link-button", onClick: props.onStartOver }, "Start over"),
       ]),
     ],
@@ -190,11 +207,11 @@ export function Setup(props: SetupProps) {
           busy: props.busy,
           onSend: (value) => props.onAccount(value("username"), value("password")),
           children: [
-            h(Input, { label: "Name", name: "username", autocomplete: "username",
+            h(Input, { label: "Name", name: "username", autocomplete: "username", maxlength: MAX_NAME,
               ...(state.name === undefined ? {} : { value: state.name, readOnly: true }) }),
             h(NewPassword, { label: state.reset ? "New password" : "Password" }),
-            h(ErrorText, { of: error, text: error === null ? null
-              : error.kind === "refused" ? error.message : failureText(error, "Name or password was refused.") }),
+            h(ErrorText, { of: error,
+              text: error === null ? null : failureText(error, "Name or password was refused.") }),
             h(Submit, { text: "Next", busy: props.busy }),
           ],
         }),
@@ -212,10 +229,13 @@ export function Setup(props: SetupProps) {
 }
 
 /** A signed-in person whom nobody has given a role yet (design §2). */
-export function NoAccess(props: { readonly name: string; readonly onSignOut: () => void }) {
+export function NoAccess(props: { readonly error?: Failure | null; readonly busy?: boolean | undefined;
+  readonly onSignOut: () => void }) {
+  const error = props.error ?? null;
   return h(AuthCard, { title: "No access yet", children: [
-    h("p", null, `You're signed in as ${props.name}. An owner has to give you access.`),
-    h("button", { type: "button", className: "button button--quiet", onClick: props.onSignOut }, "Sign out"),
+    h("p", null, "You're signed in. An owner has to give you access."),
+    h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
+    h(Button, { text: "Sign out", busy: props.busy, onClick: props.onSignOut }),
   ] });
 }
 

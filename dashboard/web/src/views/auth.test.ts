@@ -13,16 +13,17 @@ import { PreviewApp } from "../preview/previewApp.ts";
 import { Account, type AccountActions, type AccountData } from "./account.ts";
 import { NoAccess, RecoveryCodes, SecondStep, Setup, SignIn, TimeZonePopup, zones, type SetupState }
   from "./auth.ts";
-import type { Failure } from "./forms.ts";
+import { APP_CODE_PATTERN, RECOVERY_CODE_PATTERN, type Failure } from "./forms.ts";
 
 const nothing = (): void => {};
 const NOW = "2027-03-17T15:40:00+01:00";
 const FAILURES: readonly Failure[] = [{ kind: "wrong" }, { kind: "locked", minutes: 15 }, { kind: "expired" },
-  { kind: "away" }];
+  { kind: "away" }, { kind: "error" }];
 
 const signIn = (error: Failure | null = null): string => render(h(SignIn, { error, onSignIn: nothing }));
-const second = (props: { error?: Failure; rememberDays?: number; recovery?: boolean } = {}): string =>
-  render(h(SecondStep, { rememberDays: 7, onCode: nothing, onStartOver: nothing, ...props }));
+const second = (props: { error?: Failure; remember_days?: number; second_factors?: readonly ("totp" | "recovery_code")[] }
+  = {}): string => render(h(SecondStep, { second_factors: ["totp", "recovery_code"], remember_days: 7, onCode: nothing,
+  onStartOver: nothing, ...props }));
 const setup = (state: SetupState): string =>
   render(h(Setup, { state, onAccount: nothing, onCode: nothing, onRetry: nothing, onStartOver: nothing,
     onDone: nothing }));
@@ -61,6 +62,10 @@ test("sign-in: fields a password manager fills, in tab order, in a form that nev
 test("sign-in: each failure is said, and a wrong one never says which part", () => {
   assert.ok(signIn({ kind: "wrong" }).includes('role="alert">Name or password is wrong.<'));
   assert.ok(signIn({ kind: "locked", minutes: 15 }).includes("Try again in 15 minutes."));
+  assert.ok(signIn({ kind: "locked", minutes: 1 }).includes("Try again in 1 minute."));
+  assert.ok(signIn({ kind: "locked", minutes: 180 }).includes("Try again in 3 hours."));
+  assert.ok(signIn({ kind: "locked" }).includes("Try again later."));
+  assert.ok(signIn({ kind: "error" }).includes("Something went wrong."));
   assert.ok(signIn({ kind: "away" }).includes("Can&#39;t reach AFClaude") || signIn({ kind: "away" })
     .includes("Can't reach AFClaude"));
   assert.equal(new Set(FAILURES.map((error) => signIn(error))).size, FAILURES.length);
@@ -72,11 +77,43 @@ test("second step: a one-time code or a recovery code, and remembering the devic
   assert.equal(inputs(html)[0]?.["inputmode"], "numeric");
   assert.ok(html.includes("Skip the code here for 7 days"));
   assert.deepEqual(tabOrder(html), ["code", "remember", "Continue", "Use a recovery code", "Start over"]);
-  assert.ok(!second({ rememberDays: 0 }).includes("checkbox"));
-  const recovery = second({ recovery: true });
+  assert.ok(!second({ remember_days: 0 }).includes("checkbox"));
+  // only the codes the server says are owed are offered
+  const app = second({ second_factors: ["totp"] });
+  assert.ok(!app.includes("recovery code"));
+  assert.deepEqual(tabOrder(app), ["code", "remember", "Continue", "Start over"]);
+  const recovery = second({ second_factors: ["recovery_code"] });
   assert.deepEqual(fields(recovery), [["code", "text", "off"]]);
-  assert.ok(recovery.includes("Use the authenticator app"));
+  assert.ok(!recovery.includes("authenticator"));
   for (const error of FAILURES) assert.ok(second({ error }).includes('role="alert"'), error.kind);
+});
+
+const maxLengths = (html: string): (string | undefined)[] =>
+  inputs(html).filter((input) => input["type"] !== "checkbox" && input["name"] !== "zone" && input["readonly"] === undefined)
+    .map((input) => input["maxlength"]);
+
+test("every field stops at what the server takes", () => {
+  assert.deepEqual(maxLengths(signIn()), ["64", "512"]);
+  assert.deepEqual(maxLengths(second()), ["64"]);
+  assert.deepEqual(maxLengths(second({ second_factors: ["recovery_code"] })), ["64"]);
+  assert.deepEqual(maxLengths(setup({ step: "account", reset: false })), ["64", "512"]);
+  assert.deepEqual(maxLengths(account()), ["512", "512"]);
+});
+
+test("the code fields take only what the server can accept", () => {
+  // the browser compiles `pattern` with the v flag and matches the whole value
+  const fits = (pattern: string, value: string): boolean => new RegExp(`^(?:${pattern})$`, "v").test(value);
+  for (const code of ["123456", "123 456", " 123456 ", "1 2 3 4 5 6"]) assert.ok(fits(APP_CODE_PATTERN, code), code);
+  for (const code of ["1234567", "12345", "      ", "12345a", "123-456"]) {
+    assert.ok(!fits(APP_CODE_PATTERN, code), code);
+  }
+  for (const code of ["ABCD-EFGH-2345-6723", "abcdefgh23456723", " abcd efgh 2345 6723 ", "AB0D-1FGH-2345-6723"]) {
+    assert.ok(fits(RECOVERY_CODE_PATTERN, code), code);
+  }
+  for (const code of ["ABCD-EFGH-2345", "ABCD-EFGH-2345-67234", "ABCD_EFGH_2345_6723", "ABCD-EFGH-2345-672!",
+    "8BCD-EFGH-2345-6723", "----------------"]) {
+    assert.ok(!fits(RECOVERY_CODE_PATTERN, code), code);
+  }
 });
 
 test("setup: every step renders, a used or old link offers no form", () => {
@@ -119,8 +156,9 @@ test("account: every part, its failures, and the devices' buttons named", () => 
   assert.ok(account({ sessions: [], remembered: [] }).includes("Every device is asked for a code."));
 });
 
-test("no access yet names who is signed in; the zone popup offers the browser's zone first", () => {
-  assert.ok(render(h(NoAccess, { name: "sam", onSignOut: nothing })).includes("signed in as sam"));
+test("no access yet says what is missing; the zone popup offers the browser's zone first", () => {
+  assert.ok(render(h(NoAccess, { onSignOut: nothing })).includes("An owner has to give you access."));
+  assert.ok(render(h(NoAccess, { error: { kind: "away" }, onSignOut: nothing })).includes('role="alert"'));
   const popup = (owner: boolean, browser = "America/Lima"): string => render(h(TimeZonePopup,
     { browser, current: "Europe/Berlin", owner, onSave: nothing, onKeep: nothing }));
   assert.ok(/<option[^>]*selected[^>]*>America\/Lima</.test(popup(false)));

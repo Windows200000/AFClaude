@@ -1,12 +1,18 @@
 // The preview's stand-in for the server behind the sign-in, setup and account screens: it moves
 // through their steps with made-up data and keeps nothing. Any name, password and code work,
-// unless the banner asks for one of the failures.
+// unless the banner asks for one of the failures. The sign-in runs the app's own steps (session.ts)
+// against made-up answers.
 import { h } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
+import { clientFromCore, RequestCore, type Client, type Transport } from "../api/client.ts";
+import { ENDPOINTS, type ErrorCode, type JsonValue } from "../api/types.gen.ts";
+import { SessionScreen, useSession } from "../app.ts";
+import { SignInSession } from "../session.ts";
 import { Account, type AccountActions, type AccountData } from "../views/account.ts";
-import { NoAccess, SecondStep, Setup, SignIn, type AppSecret, type SetupState } from "../views/auth.ts";
+import { Setup, type AppSecret, type SetupState } from "../views/auth.ts";
 import type { Failure } from "../views/forms.ts";
 import type { Role } from "../views/types.ts";
+import { FIXTURES } from "./fixtures.ts";
 
 export const SIGN_IN_ANSWERS = [
   { id: "works", label: "It works" },
@@ -15,6 +21,8 @@ export const SIGN_IN_ANSWERS = [
   { id: "locked", label: "Too many tries" },
   { id: "expired", label: "Code step took too long" },
   { id: "away", label: "Server away" },
+  { id: "broken", label: "Server error" },
+  { id: "no_second_factor", label: "No second step set up" },
   { id: "no_access", label: "No access yet" },
 ] as const;
 
@@ -49,39 +57,62 @@ function failure(answer: Answer): Failure | null {
   return null;
 }
 
-export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn: () => void }) {
-  const [step, setStep] = useState<"password" | "code" | "no_access">("password");
-  const [error, setError] = useState<Failure | null>(null);
-  const [name, setName] = useState("");
-  const startOver = (): void => {
-    setStep("password");
-    setError(null);
-  };
-  if (step === "no_access") return h(NoAccess, { name, onSignOut: startOver });
-  if (step === "code") {
-    return h(SecondStep, {
-      rememberDays: 7,
-      error,
-      onStartOver: startOver,
-      onCode: () => {
-        const failed: Failure | null = props.answer === "wrong_code" ? { kind: "wrong" }
-          : props.answer === "expired" ? { kind: "expired" } : null;
-        if (failed !== null) setError(failed);
-        else if (props.answer === "no_access") setStep("no_access");
-        else props.onSignedIn();
-      },
-    });
-  }
-  return h(SignIn, {
-    error,
-    onSignIn: (typed) => {
-      setName(typed);
-      // what goes wrong with the code is only told at the second step
-      const failed = failure(props.answer);
-      setError(failed);
-      if (failed === null) setStep("code");
+const reply = (status: number, body: unknown): Response =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const refuse = (status: number, code: ErrorCode, message: string, details: JsonValue = null): Response =>
+  reply(status, { error: { code, message, details } });
+
+/** The server of the sign-in demo, as far as the chosen answer goes. */
+function signInClient(answer: Answer): Client {
+  let signedIn = false;
+  const transport: Transport = {
+    fetch: async (path) => {
+      if (path === ENDPOINTS.me.path) {
+        const user = signedIn ? { id: 1, role: answer === "no_access" ? null : "owner" } : null;
+        return reply(200, { ...FIXTURES.me, user });
+      }
+      if (path === ENDPOINTS.auth_logout.path) {
+        signedIn = false;
+        return reply(200, FIXTURES.auth_logout);
+      }
+      if (path === ENDPOINTS.auth_login.path) {
+        // what goes wrong with the code is only told at the second step
+        if (answer === "wrong") return refuse(422, "validation", "name or password is wrong");
+        if (answer === "locked") {
+          return refuse(429, "rate_limited", "too many tries: try again in 15 minutes", { retry_after_s: 900 });
+        }
+        if (answer === "away") return refuse(503, "unavailable", "the database is unavailable");
+        if (answer === "broken") return refuse(500, "internal", "internal error (logged on the server)");
+        if (answer === "no_second_factor") {
+          return refuse(403, "forbidden", "this account has no second sign-in step set up, so it can't sign in: "
+            + "reset its sign-in on the server", { reason: "no_second_factor" });
+        }
+        return reply(200, FIXTURES.auth_login);
+      }
+      if (path === ENDPOINTS.auth_factor.path) {
+        if (answer === "wrong_code") return refuse(422, "validation", "that code is wrong");
+        if (answer === "expired") {
+          return refuse(401, "unauthenticated", "that took too long: sign in with name and password again");
+        }
+        signedIn = true;
+        return reply(200, FIXTURES.auth_factor);
+      }
+      throw new Error(`preview sign-in: no answer for ${path}`);
     },
-  });
+  };
+  const core = new RequestCore(transport);
+  return { api: clientFromCore(core), setCsrfToken: (token) => core.setCsrfToken(token) };
+}
+
+export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn: () => void }) {
+  const [session] = useState(() => new SignInSession(signInClient(props.answer),
+    { step: "password", error: null, busy: false }));
+  const state = useSession(session);
+  const inside = state.step === "signed_in" && state.user.role !== null;
+  useEffect(() => {
+    if (inside) props.onSignedIn();
+  }, [inside]);
+  return h(SessionScreen, { session, state });
 }
 
 export function SetupDemo(props: { readonly answer: Answer; readonly onDone: () => void }) {

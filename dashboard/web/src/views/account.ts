@@ -2,7 +2,8 @@
 // 6b. A function of its props; connected to the server later.
 import { h, type ComponentChildren } from "preact";
 import { AppStep, RecoveryCodes, ZoneSelect, type AppSecret } from "./auth.ts";
-import { Button, ErrorText, failureText, Form, Input, NewPassword, Submit, type Failure } from "./forms.ts";
+import { Button, ErrorText, failureText, Form, Input, MAX_PASSWORD_INPUT, NewPassword, Submit, type Failure }
+  from "./forms.ts";
 import { Age, type Clock } from "./parts.ts";
 import type { Role } from "./types.ts";
 
@@ -69,6 +70,17 @@ function Devices(props: { readonly items: readonly Device[]; readonly clock: Clo
   ])));
 }
 
+/** All of the page that is connected to the server so far: signing out. */
+export function SignOutOnly(props: { readonly problem: Failure | null; readonly busy?: boolean | undefined;
+  readonly onSignOut: () => void }) {
+  return h("div", { className: "account" }, [
+    h(ErrorText, { of: props.problem,
+      text: props.problem === null ? null : failureText(props.problem, "That didn't work.") }),
+    h("div", { className: "account-row" }, h(Button, { text: "Sign out", busy: props.busy, onClick: props.onSignOut })),
+    h("p", { className: "empty" }, "The rest of this page isn't ready yet."),
+  ]);
+}
+
 export function Account(props: { readonly data: AccountData; readonly actions: AccountActions }) {
   const { data, actions } = props;
   const clock: Clock = { now: data.now, timeZone: data.timeZone };
@@ -95,7 +107,7 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
         h("input", { type: "text", name: "username", autocomplete: "username", defaultValue: data.name,
           readOnly: true, className: "unseen", tabIndex: -1, "aria-hidden": "true" }),
         h(Input, { label: "Current password", name: "current", type: "password",
-          autocomplete: "current-password" }),
+          autocomplete: "current-password", maxlength: MAX_PASSWORD_INPUT }),
         h(NewPassword, { label: "New password" }),
         h(ErrorText, { of: password, text: password === null || password.kind === "changed" ? null
           : failureText(password, "The current password is wrong.") }),
