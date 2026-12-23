@@ -141,6 +141,23 @@ class Decide(unittest.TestCase):
         self.assertEqual(decide(handled=h, budget_fallback=lambda: 0.7)["status"], "fire")
         self.assertEqual(decide(handled=h, budget_fallback=lambda: None)["status"], "skip")
 
+    def test_a_run_started_in_chat_gets_its_fill_up(self):
+        """D-417: like a fired run's, with the week's current headroom as its budget (it was granted none)."""
+        chat = {"at": FIRE_AT.isoformat(), "result": "continued-in-place", "kind": "chat", "prompt": "chat",
+                "reason": "started in chat by the owner", "usage": {"weekly": {"percent": 40.0}}}
+        h = {"chat-run-x": chat}
+        for headroom, status in ((5.0, "fire"), (1.0, "skip"), (None, "skip")):          # 20% cost 2.8% of the week
+            self.assertEqual(decide(handled=h, session_pct=80.0, budget_fallback=lambda: headroom)["status"], status)
+        for kw, status in ((dict(in_night=False), "skip"), (dict(in_last_stretch=True, in_night=False), "fire"),
+                           (dict(limit_hit=True), "skip"), (dict(run_active=True), "wait"), (dict(paused=True), "hold"),
+                           (dict(user_active=True, user_recheck=RESET - timedelta(minutes=2)), "hold")):
+            with self.subTest(**{k: str(v) for k, v in kw.items()}):       # the guards of a fired run's
+                self.assertEqual(decide(handled=h, budget_fallback=lambda: 5.0, **kw)["status"], status)
+        self.assertEqual(decide(handled=dict(h, **{fillup.key(RESET): {}}), budget_fallback=lambda: 5.0)["status"], "done")
+        # the window's latest run counts: a fired one after the chat keeps its own budget
+        later = handled(**{"chat-run-x": dict(chat, at=(FIRE_AT - timedelta(hours=1)).isoformat())})
+        self.assertEqual(fillup.window_run(later, RESET)[0], fillup.window_run(handled(), RESET)[0])
+
     def test_run_still_going_waits(self):
         self.assertEqual(decide(run_active=True)["status"], "wait")
 
@@ -177,6 +194,7 @@ class Test(unittest.TestCase):
 class FirePath(unittest.TestCase):
     """keepalive.fillup_pass -> handle_fire with prompt fillup, dedup through the state file."""
     def setUp(self):
+        testenv.fresh_db(self)     # not another module's project at this checkout (it has no prompt values)
         self.tmp = tempfile.TemporaryDirectory()
         self.old = (ka.STATE_FILE, ka.FILLUP_FILE, ka.read_usage_cache, ka.fresh_usage, ka.handle_fire,
                     ka.run_active, ka._fillup_user, ka._limit_hit_in, ka.PROGRESS_FILE,
@@ -430,6 +448,7 @@ class FillupThroughTheRunner(ExactTiming):
 
 class StopSetting(unittest.TestCase):
     def test_manager_prompt_reads_setting(self):
+        testenv.fresh_db(self)     # as in FirePath
         testenv.set_setting("session_stop_pct", 90)
         try:
             self.assertIn("≥90%", ka.project_rules())               # what the message's --rules-for command prints

@@ -1557,6 +1557,13 @@ def run_marks(chain, st):
     return tuple([t for t in ts if t] for ts in (fired, stops, hits, comps))
 
 
+def waiting_clears(chain, st):
+    """The /clears of run_marks' last list that hit a chat waiting for work the owner had ordered (chat_waits;
+    _compact_now marks the record): what that work starts later needs no new message of the owner (chat_run.last)."""
+    return [usage_stale.ts(v["at"]) for v in (st.get("compactions") or {}).values()
+            if isinstance(v, dict) and v.get("waiting") and v.get("session") in chain]
+
+
 def newest_write(files):
     """The last write to any of these transcripts, None without one. A subagent's file can vanish at any moment
     (Claude Code's cleanup): it counts as not there; any other error raises."""
@@ -1630,6 +1637,7 @@ def mark_run_stopped(session_id, now, path=None):
     stops[now.isoformat()] = session_id
     for k in sorted(stops)[:-RUN_STOPS_KEPT]:     # keep the last RUN_STOPS_KEPT
         stops.pop(k, None)
+    (disk.get("pace_notes") or {}).pop(session_id, None)      # the run is over before its pace was told (note_chat_run)
     return now if save_state(disk, path) else None
 
 
@@ -1771,12 +1779,14 @@ def note_chat_run(sid, now, st):
     chat, or a run went on past its 5 h cap or a limit): chat_run.detect decides, and the run gets the
     `handled` record a start would have written, kind "chat". From then on it is a run for every
     reader (run_active: the mid-run /clear, the dashboard, run-now, chaining, the usage readings). Nothing
-    is typed and no fire is counted (st["fires"]: the night's cap; usage_model's and pacing's fire_times
-    leave the kind out); run_metrics books it as a run, kind "chat". While a sprint runs (from its answered start message on) none is written: its work
-    is the sprint's, whose start and resume write records of their own. Decided from the state as it is in
-    the DB, and checked again right before the write (a start or a stop may have come meanwhile; a later
-    start is newer and wins anyway); the key comes from the transcript, so a second look writes nothing
-    new. An idle chat costs no transcript read. A failure raises (watch_tick: fail_stop). -> the record's
+    is typed: the pace and the window's end (run_pace_text) wait in "pace_notes" for the session's next
+    prompt, whose hook tells them once (hooks/delegation_reminder.py pace_notice). No fire is counted
+    (st["fires"]: the night's cap; usage_model's and pacing's fire_times leave the kind out); run_metrics
+    books it as a run, kind "chat". While a sprint runs (from its answered start message on) none is
+    written: its work is the sprint's, whose start and resume write records of their own. Decided from the
+    state as it is in the DB, and checked again right before the write (a start or a stop may have come
+    meanwhile; a later start is newer and wins anyway); the key comes from the transcript, so a second look
+    writes nothing new. An idle chat costs no transcript read. A failure raises (watch_tick: fail_stop). -> the record's
     key, None: no new run."""
     import chat_run
     import inbox_worker
@@ -1785,9 +1795,12 @@ def note_chat_run(sid, now, st):
     length = afclaude_config.SESSION_LENGTH
 
     def before(state):
-        fired, stops, hits, comps = run_marks(session_chain(sid, state), state)
-        return chat_run.last(fired, stops + comps, hits, now, length)
+        chain = session_chain(sid, state)
+        fired, stops, hits, comps = run_marks(chain, state)
+        return chat_run.last(fired, stops + comps, hits, now, length, waiting_clears(chain, state))
     known = before(disk)
+    if known.open:
+        renew_pace_note(sid, disk, now)
     path = transcript_path(sid)
     if known.open or not path or stall_info(last_turn_message(path)):
         return None
@@ -1815,6 +1828,9 @@ def note_chat_run(sid, now, st):
     handled[key] = {"at": run.at.isoformat(), "result": RUN_RESULTS[0], "kind": chat_run.KIND, "prompt": chat_run.KIND,
                     "session": sid, "reason": run.reason, "noted_at": now.isoformat(), "usage": _fire_usage(),
                     "run_end": (reset if reset and reset > now else run.at + length).isoformat()}
+    notes = {s: n for s, n in (disk.get("pace_notes") or {}).items() if parse_ts(n["until"]) > now}
+    disk["pace_notes"] = dict(notes, **{sid: _pace_note(sid, run.at, run.reason, parse_ts(handled[key]["run_end"]),
+                                                        now, usage)})
     if not save_state(disk):
         return None                                      # alerted (§7.8); the next pass writes it
     st.setdefault("handled", {})[key] = handled[key]
@@ -1822,6 +1838,28 @@ def note_chat_run(sid, now, st):
     progress_note(f"{sid[:8]} is in a run since {berlin(run.at)}: {run.reason} (no start of the keep-alive's; it "
                   "counts as one from here on, D-417)", repo=session_progress(sid)["repo"])
     return key
+
+
+def _pace_note(sid, at, reason, run_end, now, usage):
+    """The "pace_notes" row of a run started in chat: what the prompt hook tells the session, void from run_end on."""
+    return {"text": load_prompt("chat_run_pace").format(
+        started=_day_hm(at, now), reason=reason, pace=run_pace_text(sid, {"run_end": run_end}, now, usage)),
+        "until": run_end.isoformat()}
+
+
+def renew_pace_note(sid, disk, now):
+    """The session window ended before the session's next prompt told the pace of its open chat run (a worker
+    worked on over the reset): the note becomes the live window's, as soon as the usage cache knows its end."""
+    import chat_run
+    note = (disk.get("pace_notes") or {}).get(sid)
+    if note is None or parse_ts(note["until"]) > now:
+        return
+    at, rec = latest_run_record(sid, disk, now)
+    usage = usage_cache_checked()
+    reset = ((usage or {}).get("session") or {}).get("resets_at")
+    if chat_run.is_chat(rec) and reset and reset > now:
+        disk["pace_notes"][sid] = _pace_note(sid, at, rec["reason"], reset, now, usage)
+        save_state(disk)                                 # a failed write is alerted (§7.8); the next pass tries again
 
 
 WAKE_SLACK = timedelta(seconds=1)     # wake this long after a due time (resets_at jitters by ms)
@@ -3043,7 +3081,14 @@ def _start_session(sid, pre, stall, reason, st, args, key, night):
         # (run-now runs while automation is paused, D-282: it never checked the pause before the lock either)
         if not stall.get("run_now") and automation_paused(f"{sid[:8]} ({reason}, after the compaction lock)", sid):
             return "paused"
-        # a sprint may have been opened while this start waited for the lock (a run-now is the owner's own start)
+        # a sprint may have been opened while this start waited for the lock (a run-now is the owner's own start;
+        # an agent's proposal wake is a run-now too, but waits for the sprint, D-405/D-422: run_now maps "sprint")
+        wake = stall.get("proposal_wake")
+        if wake and (hold := sprint_hold(_now(), sid)):
+            st["handled"][key] = {"at": _now().isoformat(), "result": SPRINT_SKIP, "session": sid, "why": hold[0]}
+            save_state(st)
+            log(f"start {key}: {hold[0]}")
+            return None
         held = None if stall.get("run_now") else skip_for_sprint(sid, key, _now(), st,
                                                                  getattr(args, "arm", False), "start")
         if held:
@@ -3461,8 +3506,9 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
                          and not stall.get("run_now") else (None, []))
     # 5a A5 (D-188): the project's postponed proposals come back at its next continue; a failure raises (abort)
     postponed = proposals_postponed(project["project_id"], cwd) if project else None
-    msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(stall.get("insert"), pace), held),
-                                                            postponed), insert), notes), tasks))
+    refused = refusals_open(project["project_id"], cwd) if project else None   # D-425, the same way
+    msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(
+        stall.get("insert"), pace), held), postponed), refused), insert), notes), tasks))
     if plan == "send-keys" and len(msg.encode()) > TMUX_LINE_MAX:
         # typed into the running session: tmux would refuse the line, so abort the start before anything goes out
         # (D-235); a resume plan passes the message as an argument and has no such limit (kept as it was)
@@ -4718,6 +4764,18 @@ def proposals_postponed(project_id, cwd):
         conn.close()
 
 
+def refusals_open(project_id, cwd):
+    """D-425: the project's refused permission prompts without a permanent way yet, as one line for a start's
+    message (permission_log.open_insert), or None. A DB failure raises: the caller aborts the start (D-235)."""
+    import permission_log
+    import store
+    conn = store.connect()
+    try:
+        return permission_log.open_insert(conn, int(project_id), cwd or None)
+    finally:
+        conn.close()
+
+
 def _inbox_act(name, ids, **params):
     """One inbox.<name> action per message id (actions.py, audited, actor keepalive). -> True /
     False (logged; the caller reports it, fail_stop)."""
@@ -4993,6 +5051,24 @@ def run_waits(sid, path, st, now):
     end = min([t for t in hits if t >= fire] + [fire + afclaude_config.SESSION_LENGTH])
     work = run_metrics.main_work(iter_entries(path), datetime.min.replace(tzinfo=UTC), now)
     return chat_run.waits(work, now, afclaude_config.SESSION_LENGTH, end)
+
+
+def chat_waits(sid, path, st, now):
+    """D-417: no run is going, but the session has something open for later (a timer set in chat, nothing else yet):
+    the message after its /clear must not say that nothing goes on (compact_after_waiting.md). What was set before a
+    clean stop or an earlier /clear doesn't count: a keep-warm timer left over from a stopped run; nor does what the
+    session set since by itself, without a message of the owner (a late report's turn), unless it was waiting at that
+    /clear already. (`now`: the check's time, so the /clear about to come, recorded with it, is no earlier one.)"""
+    import chat_run
+    import run_metrics
+    chain = session_chain(sid, st)
+    _, stops, _, comps = run_marks(chain, st)
+    since = max([t for t in stops + comps if t < now], default=None)
+    work = run_metrics.main_work(iter_entries(path), since or datetime.min.replace(tzinfo=UTC), now)
+    if since is not None and since not in waiting_clears(chain, st) \
+            and not any(t > since and k in chat_run.OWNER for t, k in work["turns"]):
+        return False
+    return chat_run.waits(work, now, afclaude_config.SESSION_LENGTH, now)
 
 
 def run_ended(sid, sc, st, now):
@@ -5347,7 +5423,7 @@ def handoff_give_back(sid, rec, steps=None):
 
 def _compact_now(sid, path, d, rec, head):
     """The flow (compact_with_handoff: save, /clear, follow), then the hand-off back into the new
-    session (compact_after.md; after a mid-run reset compact_after_run.md or, for a run without a budget
+    session (compact_after.md, with something set for later open compact_after_waiting.md; after a mid-run reset compact_after_run.md or, for a run without a budget
     (mid_run_text), compact_after_chat_run.md: the run goes on) and its
     reply, under the new id's send lock too; recorded either way (the record keeps the old id as
     "session", the new one as "new_session"; post_tokens: the new session's first turn). A failure:
@@ -5370,7 +5446,10 @@ def _compact_now(sid, path, d, rec, head):
             proj = session_progress(sid)
             cwd = launch_cwd(None, sid, path)   # 5e: the row's (mapped) cwd, which fire() writes back onto the row
             run = mid_run_text(sid, rec["threshold"], datetime.now(UTC)) if d.trigger == "mid-run" else None
-            after = ("compact_after" if run is None else
+            waiting = run is None and chat_waits(sid, path, load_state(), rec["at"])     # before the save stops them
+            if waiting:
+                rec["waiting"] = True      # stored from before_follow on: waiting_clears
+            after = ("compact_after_waiting" if waiting else "compact_after" if run is None else
                      "compact_after_run" if "budget" in run else "compact_after_chat_run")   # D-417: no budget
 
             def build(resume, notes):    # the message after the /clear
@@ -6005,6 +6084,30 @@ def _sprint_line(row, r, now):
                               sprint_id=row["id"], waiting=row["status"] == "waiting_extra_reset")
 
 
+def sprint_decide_lines(usage, now):
+    """--decide's lines while a sprint is open (sprint plan §3.3): whose sprint it is and its status line, else
+    nothing. A display: what can't be read is said so."""
+    import actions
+    import sprint
+    import store
+    if not actions.SPRINT_READY:
+        return []
+    try:
+        conn = store.connect()
+        try:
+            row = store.retrying(lambda: store.open_sprint(conn), conn)
+            if row is None:
+                return []
+            name = store.retrying(lambda: store.get_project(conn, int(row["project_id"])), conn)["name"]
+        finally:
+            conn.close()
+        line = _sprint_line(row, sprint.reading_from_usage(usage or {}, now), now)
+    except Exception as e:   # noqa: BLE001 - shown as what it is, --decide never pauses
+        return [f"sprint line NOT READ ({type(e).__name__}: {str(e)[:200]})"]
+    return [f"open sprint of {name}: for its task-manager the sprint's stop and end replace the budget above (D-403)",
+            line]
+
+
 def sprint_send(row, sid, act, r, now, plan, args, sending):
     """Send the act's message (under the lock): the start and the resume as an ordinary start (_fire_start: the held
     inbox messages, the notes, its `handled` record under the act's key), the rest as a line of its own. sending(message)
@@ -6613,7 +6716,23 @@ def long_running_tick(now, args):
     return {"note": f"long-running: {', '.join(hits)} alerted" if hits else ""}
 
 
-TICKS = {"watch": watch_tick, "compaction_check": compaction_check_tick, "run_readings": run_readings_tick}
+def prompt_watch_tick(sid, now, args):
+    """The runner's `prompt_watch` job (D-423, D-424): a session standing still on a prompt (permission_prompt.py's
+    second net). Each look's failure is reported, the other still runs."""
+    import permission_prompt
+    note = ""
+    try:
+        note = permission_prompt.watch_pane(sid, now)
+    except Exception as e:   # noqa: BLE001 - an error (D-234/D-235)
+        fail_stop(f"look for an open prompt failed: {type(e).__name__}", str(e)[:500])
+    try:
+        permission_prompt.watch_open_calls(sid, now)
+    except Exception as e:   # noqa: BLE001
+        fail_stop(f"open-call check failed: {type(e).__name__}", str(e)[:500])
+    return {"status": "ok", "note": note}
+
+
+TICKS = {"prompt_watch": prompt_watch_tick, "watch": watch_tick, "compaction_check": compaction_check_tick, "run_readings": run_readings_tick}
 TICK_ONCE = {"compaction_check": long_running_tick}   # once per tick, after its task-managers' passes
 
 
@@ -6691,19 +6810,31 @@ def run_act(job, run, sid, now, args):
     return {"status": "ok", "note": note}
 
 
+def _task_managers(conn):
+    """store.manager_sessions, for a caller that is quiet when there is none: a project whose live driven_sessions row
+    still names its task-manager's tmux session, but which has lost the session itself, raises then (D-235)."""
+    import store
+    tms = store.retrying(lambda: store.manager_sessions(conn), conn)
+    if not tms:
+        lost = [t for t in store.retrying(lambda: store.task_managers(conn), conn) if t["tmux"] and not t["session"]]
+        if lost:
+            raise RuntimeError(f"project {lost[0]['name']!r} has lost its task-manager session (projects.manager_session is "
+                               f"empty, its tmux session {lost[0]['tmux']} is still recorded): set it again with "
+                               "`python3 tasks.py project edit PROJECT --manager SESSION`")
+    return tms
+
+
 def registry_sessions():
     """The task-managers the per-session runner jobs act on (store.manager_sessions, rank order; a
-    project with no session yet is skipped, D-281): [{session, name, paused, ...}]. None at all
-    raises: the tick or act fails (the runner alerts + pauses, D-235) instead of doing nothing."""
+    project with no session yet is skipped, D-281): [{session, name, paused, ...}]. None at all (a
+    fresh install: no project, or none started yet) is [], nothing to do, not an error; a lost one
+    raises (_task_managers)."""
     import store
     conn = store.connect()
     try:
-        tms = store.retrying(lambda: store.manager_sessions(conn), conn)
+        tms = _task_managers(conn)
     finally:
         conn.close()
-    if not tms:
-        raise RuntimeError("no project has a task-manager session (projects.manager_session): the keep-alive "
-                           "passes have no session to act on")
     for t in tms:
         if not re.fullmatch(SESSION_RE, str(t["session"])):
             raise RuntimeError(f"project {t['name']!r}: its task-manager session must be the FULL session UUID, "
@@ -6713,11 +6844,19 @@ def registry_sessions():
 
 def start_session():
     """The session a session-window start is anchored on (store.start_manager: the registry's first
-    unpaused task-manager); the project it continues is picked at the fire (pick_start, 3b S4). A
-    registry without one raises."""
+    unpaused task-manager); the project it continues is picked at the fire (pick_start, 3b S4).
+    None: there is no task-manager yet and no project with open stages, so nothing to start. Open
+    stages but no task-manager at all raises: the start can't create the first session itself; so
+    does a lost one (_task_managers)."""
     import store
     conn = store.connect()
     try:
+        if not _task_managers(conn):
+            ready = store.retrying(lambda: store.pick_project(conn), conn)["candidates"]
+            if not ready:
+                return None
+            raise ValueError(f"no project has a task-manager session (projects.manager_session), but {ready[0]['name']!r} "
+                             f"has open stages: start it once with `python3 tasks.py run-now work {ready[0]['name']}`")
         return str(store.retrying(lambda: store.start_manager(conn), conn)["session"])
     finally:
         conn.close()
@@ -6779,7 +6918,8 @@ def runner_pass(job, key=None):
                           if ((doc.get("acts") or {}).get(act_name(job, t["session"])) or {}).get("run") == key), None)
         now = _now()
         if job in TICKS:
-            return run_tick(job, tms, now)
+            res = run_tick(job, tms, now)
+            return res if tms else dict(res, note="; ".join(filter(None, (NO_TASK_MANAGER, res["note"]))))
         if owner is None:
             note = f"{job} {key}: not run, its plan changed since (no task-manager has it planned)"
             log(note)
@@ -6788,6 +6928,8 @@ def runner_pass(job, key=None):
     finally:
         memo_save(doc, before)
 
+
+NO_TASK_MANAGER = "nothing to do yet: no project has a task-manager"
 
 RETIRED_NOW = ("retired (phase 3b S5): run things now with `python3 tasks.py run-now work PROJECT` (continue a "
                "project's task-manager now, D-153), `run-now continue SESSION` or `run-now review`")
@@ -6899,6 +7041,8 @@ def main():
         d = budget_eval(u, now, display=True)
         print((d["go"], d["reason"]))
         print(d["text"])
+        for line in sprint_decide_lines(u, now):
+            print(line)
         if d.get("postpone") and d.get("recheck_at"):
             print(f"postponed: recheck {berlin(d['recheck_at'])}")
         w = (u or {}).get("weekly") or {}

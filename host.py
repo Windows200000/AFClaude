@@ -17,6 +17,7 @@ whitelist. So every host call is mapped onto one of those shapes here:
   tmux kill-session -t =NAME              -> tmux-kill NAME
   tmux list-clients -t =NAME -F #{client_activity} -> tmux-clients NAME
   tmux capture-pane -e -p -t =NAME:       -> tmux-capture NAME   (the compaction's owner-typing check)
+  tmux-refuse NAME                        (one Escape, only into an open permission prompt; kit version 15, D-424)
   tmux rename-session -t =NAME NEW        -> tmux-rename NAME NEW   (the one-time rename, D-281)
   (NAME, NEW: a tmux session name, afc-<[a-z0-9-], at most 36>, names.TMUX_RE)
   os.kill(pid, SIGTERM)                   -> kill-claude <pid>   (claude pids only)
@@ -103,7 +104,10 @@ KIT_FILES = (("host_exec.py", os.path.join("docker", "host-kit", "host_exec.py")
 # newer kit command still says so. Drop the entry once no install runs it.
 OLD_KITS = {"8": {"host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a652a724e2943e4a39e9b",  # public-check: allow (sha256 pin)
                   "ka_resume.sh": "5e1d35b7abc508288e439ba97d6009549700a8da71af72c7eeddd2c4e49328af",  # public-check: allow (sha256 pin)
-                  "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
+                  "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+            "14": {"host_exec.py": "c23772230907f5eb6cea7a785c60b033a815f2a014dde01c4c2c7cbb1024a98b",  # public-check: allow (sha256 pin)
+                   "ka_resume.sh": "80f940efbbab8de342404e4e7f034eff7d0e7425a52e0a8c890561b607d50539",  # public-check: allow (sha256 pin)
+                   "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 NEW_ARGS_KIT = 14                                      # the first installed kit that knows `--repo` and MODEL_OPTIONS
 MODEL_OPTIONS = ("--opus-model", "--sonnet-model")     # ka_resume.sh: what the aliases mean in the session (D-408)
 KA_FLAGS = ("--new", "--no-remote-control", "--no-tools")      # ka_resume.sh's options without a value
@@ -122,7 +126,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
                   "Afterwards reply with the tool's result word for word.\nBEGIN\n{text}\nEND")
 # The host kit this code was written for (docker/host_exec.py's HOST_KIT_VERSION; test_host_kit.py compares
 # them): a kit with another version is the first host check's fail, "re-run the host kit install".
-HOST_KIT_VERSION = "14"
+HOST_KIT_VERSION = "15"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
 _snapshot = {"at": 0.0, "data": None}
@@ -297,6 +301,8 @@ def bridge_argv(argv):
         return argv
     if head in ("tmux-check", "df", "clock") and not rest:
         return argv
+    if head == "tmux-refuse" and len(rest) == 1 and TMUX_NAME.match("=" + rest[0]):   # no "=" of its own
+        return argv
     if head == "sessions" and len(rest) == 1 and CONFIG_ID.match(rest[0]):
         return argv
     if head == "transcripts" and len(rest) >= 3 and CONFIG_ID.match(rest[0]) and rest[1] == "--changed-since" \
@@ -337,9 +343,11 @@ def repo_prefixed(remote):
     return ["--repo", repo_dir(), *remote] if remote and remote[0] in REPO_COMMANDS else remote
 
 
-def is_old_kit(info):
-    """Is this kit-version answer the older kit this code still runs with (OLD_KITS: version and every file)?"""
-    return info is not None and info["kit_version"] in OLD_KITS and OLD_KITS[info["kit_version"]] == info.get("files")
+def is_old_kit(info, oldest=0):
+    """Is this kit-version answer an older kit this code still runs with (OLD_KITS: version and every file), and from
+    kit `oldest` on?"""
+    return info is not None and info["kit_version"] in OLD_KITS and int(info["kit_version"]) >= oldest \
+        and OLD_KITS[info["kit_version"]] == info.get("files")
 
 
 def for_kit(remote, info):
@@ -447,16 +455,17 @@ def kit_info(timeout=30):
     return _kit_answer(_ask_kit(timeout))
 
 
-def check_kit(timeout=30, old_ok=False):
-    """kit_info(), or HostKitError when its version is not HOST_KIT_VERSION (naming both); old_ok: the older kit of
-    OLD_KITS passes too. None: no kit
+def check_kit(timeout=30, old_ok=False, oldest=0):
+    """kit_info(), or HostKitError when its version is not HOST_KIT_VERSION (naming both); old_ok: an older kit of
+    OLD_KITS passes too, from kit `oldest` on (export, restore and move: NEW_ARGS_KIT, the first with all their commands;
+    D-406: the owner installs once for the move). None: no kit
     installed yet (the legacy bridge answers): the first host check reports that, it is not an error here."""
     info = kit_info(timeout)
     if info is not None and kit_is_newer(info["kit_version"]):
         raise HostKitTooNew(f"host kit version {info['kit_version']!r} is newer than this code's {HOST_KIT_VERSION!r}: "
                             "deploy the matching code (tools/deploy.py from the checkout that has that kit version); "
                             "do not re-run the install from this older checkout")
-    if info is not None and info["kit_version"] != HOST_KIT_VERSION and not (old_ok and is_old_kit(info)):
+    if info is not None and info["kit_version"] != HOST_KIT_VERSION and not (old_ok and is_old_kit(info, oldest)):
         raise HostKitError(f"host kit version {info['kit_version']!r}, this code needs {HOST_KIT_VERSION!r}: "
                            "re-run the host kit install (docker/install_host_bridge.sh)")
     return info

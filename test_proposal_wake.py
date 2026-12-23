@@ -5,7 +5,7 @@ D-186). Temp DBs only; no session, tmux or signal is touched (keepalive's send a
 
   capture   roles_enforce=on: a driven agent session's proposal leaves one inbox notice (origin `proposal`,
             "now" at once) for the project's task-manager and wakes the runner; a subagent of the task-manager
-            leaves none (its summary comes through the hooks); a shadow row never leaves one; a replayed key
+            leaves none (its summary comes through the hooks); a replayed key
             leaves no second
   deliver   a run of the task-manager going: the notice is typed in through the inbox's own send path
   continue  a start's continue names the project's postponed proposals (part 1's insert, wired in
@@ -61,7 +61,7 @@ class Capture(test_proposals.Proposals):
         return [m for m in store.list_inbox(self.conn, limit=100) if m["origin"] == store.PROPOSAL_ORIGIN]
 
     def test_a_driven_sessions_proposal_leaves_one_notice_for_its_task_manager(self):
-        self.go_on()
+        self.host_owner()
         before = (inbox.summary(self.conn), [m["id"] for m in inbox.thread(self.conn)])
         pid = self.propose("task.edit", task_id=self.task, title="renamed")
         (m,) = self.notices()
@@ -73,22 +73,15 @@ class Capture(test_proposals.Proposals):
         self.assertEqual((inbox.summary(self.conn), [m["id"] for m in inbox.thread(self.conn)]), before)
 
     def test_a_subagent_of_the_task_manager_leaves_none(self):
-        self.go_on()
+        self.host_owner()
         with self.assertRaises(actions.Proposed):
             actions.perform(self.conn, "task.edit", {"task_id": self.task, "title": "x"},
                             actor=f"agent:{self.sess['A']}:sub1", via="mcp", autonomous=True)
         self.assertEqual(self.notices(), [])
         self.wake.assert_not_called()
 
-    def test_a_shadow_row_never_notifies_or_wakes(self):
-        self.as_agent("task.edit", task_id=self.task, title="renamed")      # shadow: applied, decided at birth
-        (row,) = self.rows()
-        self.assertTrue(row["shadow"])
-        self.assertEqual(self.notices(), [])
-        self.wake.assert_not_called()
-
     def test_a_replayed_key_leaves_no_second_notice(self):
-        self.go_on()
+        self.host_owner()
         for _ in range(2):
             with self.assertRaises(actions.Proposed):
                 actions.perform(self.conn, "task.edit", {"task_id": self.task, "title": "x"}, actor=self.agent,
@@ -353,7 +346,7 @@ class Together(test_proposals.Proposals):
     def separate_run(self, direct):
         """A subagent run of the driven session AG: one proposal (a notice for the task-manager), and with
         `direct` a direct write (a hand-off) too. -> (run, proposal id)."""
-        self.go_on()
+        self.host_owner()
         sub = f"agent:{self.sess['AG']}:s1"
         run = actions.perform(self.conn, "run.open", {"session": self.sess["AG"], "agent_id": "s1", "project": self.A},
                               actor="runner:hook", via="runner")
@@ -388,7 +381,7 @@ class Together(test_proposals.Proposals):
         self.assertEqual(delivery_notice(self.conn, self.sess["A"]), "")
 
     def test_a_failing_notice_lookup_fails_the_close(self):
-        self.go_on()
+        self.host_owner()
         actions.perform(self.conn, "run.open", {"session": self.sess["AG"], "agent_id": "s1", "project": self.A},
                         actor="runner:hook", via="runner")
         with mock.patch.object(store, "proposal_notices", side_effect=sqlite3.OperationalError("db gone")), \
@@ -398,7 +391,7 @@ class Together(test_proposals.Proposals):
         self.assertIsNotNone(store.open_run(self.conn, self.sess["AG"], "s1"))           # still open, not closed
 
     def test_the_task_managers_own_subagent_run_is_still_delivered(self):
-        self.go_on()
+        self.host_owner()
         actions.perform(self.conn, "run.open", {"session": self.sess["A"], "agent_id": "s2", "project": self.A},
                         actor="runner:hook", via="runner")
         with self.assertRaises(actions.Proposed):
@@ -421,7 +414,7 @@ class Together(test_proposals.Proposals):
         self.assertIn(f"and {150 - 1 - inbox.NOTICE_MARKERS} more: python3 tasks.py proposals", text)
 
     def test_a_reviewed_notice_carries_only_its_marker(self):
-        self.go_on()
+        self.host_owner()
         with mock.patch.object(runner, "wake"):
             pid = self.propose("task.edit", task_id=self.task, title="z")
         actions.perform(self.conn, "proposal.review", {"proposal_id": pid, "decision": "postpone"},

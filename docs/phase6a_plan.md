@@ -175,11 +175,11 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 - **Build:** §3.3; `create_app` uses them by default and the raising stubs go away.
 - **Tests:** the route × role matrix with real rows for owner, manager, editor, viewer, no grant, machine, revoked; a grant removed between two requests takes effect on the second; a DB error is a 503, never "no roles".
 - **Done when:** nothing in `dashboard/` raises `NotImplementedError` for roles or visibility.
-- **Depends on 5a A8 for the second line:** `actions.perform`'s permission matrix only logs while `roles_enforce` is `shadow`. It refuses once roles are enforced, which is always after A8 removes the shadow mode. Until then the dashboard's own project check is the only one, so no write endpoint may go without it.
+- **Second line:** `actions.perform`'s permission matrix, which always refuses since 5a A8. The dashboard's own project check stays the first: no write endpoint may go without it.
 
 **S6: login. Extra security review.** D-071, D-150, D-162, D-179, D-235, D-146.
 - **Build:** §3.4.
-- **From the S5 review:** `auth.session_login` itself requires an active person (not revoked, not a machine; in shadow mode the matrix doesn't refuse them). The dispatcher maps `RoleRefusal` / `Forbidden` to a 403 (today a 500). A database error nobody has reported yet goes to `store.report_db_error(..., write=False)`, at most one per endpoint and kind every few minutes.
+- **From the S5 review:** `auth.session_login` itself requires an active person (not revoked, not a machine; the matrix refuses them too). The dispatcher maps `RoleRefusal` / `Forbidden` to a 403 (today a 500). A database error nobody has reported yet goes to `store.report_db_error(..., write=False)`, at most one per endpoint and kind every few minutes.
 - **Tests:** design §12's auth list for these factors; equal answer and comparable time for unknown user and wrong password; lockout and backoff with a fake clock; a forged `X-Forwarded-For` ignored without a trusted proxy; the session id changes at every step; a remembered device never skips the password; three parallel logins stay within two hashes; a pre-session survives a restart.
 - **Done when:** a full login works against `create_app()` in the test client, with real rows.
 

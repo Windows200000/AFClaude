@@ -3,8 +3,8 @@
 machine_tokens, machine_registrations, agent_proposals, agent_runs, tasks.blocked_by / forwarded_at), the
 grant.* / user.* / machine.* actions (audited through actions.perform), the last-owner guard, group sync,
 registration codes and tokens (only hashes stored), the two-hostname alert, and `tasks.py machine|grant`.
-Temp DBs only. No caller passes a principal yet and nothing is refused by a matrix: the only refusals here
-are the D-192 grant rule and the D-183 guard.
+Temp DBs only. The refusals tested here are the D-192 grant rule, the D-183 guard and the autonomous-session
+safeguard (the matrix itself: test_permissions).
 
     python3 -m unittest test_roles_actions
 """
@@ -90,8 +90,9 @@ class Base(unittest.TestCase):
         return actions.register_machine(self.conn, code, hostname, actor="cli", via="cli", label=label)
 
     def dump_all(self):
-        # roles_shadow is A3's log of what the matrix would have refused: a refusal adds a row there by design
-        return "\n".join(l for l in self.conn.iterdump() if "roles_shadow" not in l)
+        # a refusal leaves its own audit row by design (plan §3.4): everything else must stay as it was
+        return "\n".join(l for l in self.conn.iterdump() if '"audit_log"' not in l and "'audit_log'" not in l
+                         and '"refused"' not in l)
 
 
 class Schema(Base):
@@ -588,7 +589,8 @@ class Autonomous(Base):
                     self.do(name, via=via, autonomous=True, **params)
         self.assertEqual(store.list_grants(self.conn, uid), [])
         self.assertIsNone(store.get_user(self.conn, m)["revoked_at"])
-        self.assertEqual(store.count_audit_since(self.conn, "machine.code", "0"), 1)       # only the setup's own
+        codes = [r["after"] for r in store.audit_log(self.conn, 200) if r["action"] == "machine.code"]
+        self.assertEqual(len([a for a in codes if "refused" not in (a or {})]), 1)          # only the setup's own
         self.owner(uid)                                                                      # the owner still can
 
     def test_the_cli_passes_the_guard_flag(self):
@@ -600,7 +602,7 @@ class Autonomous(Base):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc = tasks.main(["--db", self.db, "machine", "code"])
             self.assertEqual(rc, 1)
-            self.assertIn("autonomous", err.getvalue())
+            self.assertIn("refused for agent:", err.getvalue())                # the guard flag alone: an agent
         finally:
             if old is None:
                 os.environ.pop("CLAUDE_GUARD_DISABLE")

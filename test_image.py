@@ -141,7 +141,8 @@ class NoMachineIdentityInTheContainer(unittest.TestCase):
         if not shutil.which("docker"):
             self.skipTest("no docker")
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")}
-        env.update(AFCLAUDE_DATA="/tmp/afclaude-config-check", AFCLAUDE_HOST_NAME="test-host", AFCLAUDE_MACHINE_TOKEN="x", CLAUDE_CODE_SESSION_ID="y",
+        env.update(AFCLAUDE_DATA="/tmp/afclaude-config-check", AFCLAUDE_HOST_NAME="test-host", AFCLAUDE_HOST_REPO="/nonexistent/repo",
+                   AFCLAUDE_BRIDGE_USER="nobody", HOST_HOME="/nonexistent/home", AFCLAUDE_MACHINE_TOKEN="x", CLAUDE_CODE_SESSION_ID="y",
                    CLAUDECODE="1")
         r = subprocess.run(["docker", "compose", "--env-file", "/dev/null", "--profile", "mcp",
                             "-f", os.path.join(HERE, "docker", "compose.services.yml"),
@@ -200,11 +201,13 @@ class ComposeDataFolder(unittest.TestCase):
     def test_the_services_default_to_the_mount_readers_and_pass_bridge_through(self):
         import json
         svc = os.path.join(HERE, "docker", "compose.services.yml")
-        r = self.render([svc], AFCLAUDE_DATA="/srv/some-data", AFCLAUDE_HOST_NAME="test-host")
+        need = dict(AFCLAUDE_DATA="/srv/some-data", AFCLAUDE_HOST_NAME="test-host", AFCLAUDE_HOST_REPO="/nonexistent/repo",
+                    AFCLAUDE_BRIDGE_USER="nobody", HOST_HOME="/nonexistent/home")
+        r = self.render([svc], **need)
         self.assertEqual(r.returncode, 0, r.stderr[-500:])
         for name, s in json.loads(r.stdout)["services"].items():
             self.assertEqual(s["environment"].get("AFCLAUDE_READERS"), "mount", name)
-        r = self.render([svc], AFCLAUDE_DATA="/srv/some-data", AFCLAUDE_HOST_NAME="test-host", AFCLAUDE_READERS="bridge")
+        r = self.render([svc], AFCLAUDE_READERS="bridge", **need)
         for name, s in json.loads(r.stdout)["services"].items():
             self.assertEqual(s["environment"].get("AFCLAUDE_READERS"), "bridge", name)
 

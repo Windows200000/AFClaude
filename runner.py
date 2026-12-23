@@ -162,7 +162,7 @@ EXIT_CRASH = EXIT_REPORTED                # serve() failed and reported it (fail
 TINY = timedelta(microseconds=1)
 SUPERVISE_DELAY = 5.0                     # S7: a supervised child that exited is started again after this long
 # The keep-alive watcher's passes (S6; the watcher itself is gone since S9).
-WATCHER_PASSES = frozenset({"watch", "run_readings", "compaction_check", "last_stretch", "deferred_start", "fillup",
+WATCHER_PASSES = frozenset({"watch", "prompt_watch", "run_readings", "compaction_check", "last_stretch", "deferred_start", "fillup",
                             "sprint", "compaction"})
 # Where a planned job's next act is (S6): the keep-alive's runner state, acts.<job>:<sid8> = {key, at, run,
 # session} per task-manager of the registry (3b S3; its plan step writes it, keepalive.store_act; the runner
@@ -245,6 +245,9 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("dispatcher", 25, every=10 * MIN, paused="handler", what="dispatcher"),
     Job("quickview", 2, every=3 * MIN, pause_on_failure=False, what="quickview export"),
     Job("docs_import", 5, every=10 * MIN, what="docs import"),
+    # D-425: only a log; a failure alerts, the lines stay in their file for the next round
+    Job("refusals_import", 2, every=10 * MIN, offset=50 * SEC, pause_on_failure=False,
+        what="import of the refused permission prompts (permission_log.import_queue)"),
     Job("prune_logs", 10, daily=(3, 17), what="log retention"),
     Job("prune_runs", 10, daily=(3, 27), what="runner run-record retention (runner_runs)"),
     # phase 5c B3 (D-287): the daily database backup, write-once with retention (backup.py, backup_keep); its time
@@ -285,6 +288,9 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("watch", 12, every=MIN, offset=15 * SEC,
         what="keep-alive watch: limit detection; the plans of the last stretch, the postponed / planned starts, "
              "the fill-up and an open sprint"),
+    # reads; types only into a session that stands still, after its own fresh checks (a rerun starts with them again)
+    Job("prompt_watch", 25, every=MIN, offset=25 * SEC,
+        what="the look for a session standing still on a permission prompt (D-424): refused with Escape, or a notice"),
     Job("run_readings", 10, every=5 * MIN, offset=50 * SEC, what="usage readings during a run (D-207)"),
     Job("compaction_check", 15, every=MIN, offset=45 * SEC, paused="handler",
         what="compaction check (D-238): is one due; a long-running review / request session (3c S2's detector)"),
@@ -311,6 +317,12 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("request", 90, requests=True, on_interrupt="fail", session=True,
         what="run-now requests (action_requests: work_on_now, continue_now, review_now, sprint_start, sprint_stop; run_now.py)"),
 )}
+# The jobs that work on the database and the data folder only: they run before the setup is finished. Every other job
+# (a new one included) waits until then (actions.setup_pending), which is no failure.
+BEFORE_SETUP = frozenset(("prune_logs", "prune_runs", "backup", "wal_check", "status_snapshot",
+                          "proposal_alert"))
+
+
 def _inbox_pending(conn: Any, now: datetime) -> bool:
     import inbox_worker
     return bool(inbox_worker.pending(conn, now))
@@ -346,7 +358,7 @@ LATE_STOP_GRACE = 8.0
 # their cron lines in the same commit; S9 removed the crontabs).
 RUNNER_OWNS: frozenset[str] = frozenset({"stall_scan", "prune_runs", "status_snapshot", "sampler", "dispatcher",
                                          "quickview", "docs_import", "prune_logs", "usage_review", "at", "window_start",
-                                         "proposal_alert", "host_check", "backup", "wal_check",
+                                         "proposal_alert", "host_check", "backup", "wal_check", "refusals_import",
                                          "inbox", "inbox_verify", "request"}
                                         | WATCHER_PASSES)
 
@@ -382,7 +394,8 @@ def log(msg: str) -> None:
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
     except OSError as e:
-        sys.stderr.write(f"runner log: {type(e).__name__}: {e}\n")
+        with contextlib.suppress(OSError):   # stderr gone too (no reader): data/runner.log below still gets the line
+            sys.stderr.write(f"runner log: {type(e).__name__}: {e}\n")
     runner_state.log_lines(COMPONENT, line)
 
 
@@ -583,6 +596,22 @@ class Runner:
             self.logged.add(reason)
             self.log(msg)
 
+    def setup_waiting(self) -> bool:
+        """Whether the jobs outside BEFORE_SETUP wait: a new install's setup was never finished (actions.setup_pending:
+        never a restored or moved install; looked up each pass, so they start without a restart once it is). A state
+        that can't be read is a failure (alert + pause, once) and they wait too."""
+        try:
+            step = actions.setup_pending(self.conn)
+        except ValueError as e:
+            if "setup:unreadable" not in self.logged:
+                self.logged.add("setup:unreadable")
+                self.fail("the setup state cannot be read", str(e))
+            return True
+        if step is not None:
+            self.once(f"setup:{step}", f"waiting for the setup (next step: {step}): only "
+                      f"{', '.join(sorted(BEFORE_SETUP))} run until it is finished")
+        return step is not None
+
     def job_set(self, name: str, **fields: Any) -> None:
         actions.runner_job_set(self.conn, name, actor=actions.RUNNER_ACTOR, via=VIA, **fields)
 
@@ -705,8 +734,15 @@ class Runner:
     def plan(self, now: datetime) -> list[Due]:
         """The runs due at `now` (owned jobs only); advances what is skipped (an overrun tick)."""
         out: list[Due] = []
+        waiting = self.setup_waiting()
         for name in sorted(self.owns):
             job = self.jobs[name]
+            if waiting and name not in BEFORE_SETUP:
+                if job.window_start:
+                    self.ws_anchor = now            # a start before the setup's end is not a missed one
+                if self._next_due(name) is not None:
+                    self.job_set(name, next_due=None)
+                continue
             if job.window_start:
                 d = self._plan_window_start(job, now)
                 if d is not None:
@@ -749,7 +785,8 @@ class Runner:
         keep: list[tuple[str, str]] = []
         for name, key in self.reruns:
             job = self.jobs[name]
-            if job.slot(key) in self.tasks or any(job.slot(key) == d.job.slot(d.key) for d in out):
+            if (waiting and name not in BEFORE_SETUP) or job.slot(key) in self.tasks \
+                    or any(job.slot(key) == d.job.slot(d.key) for d in out):
                 keep.append((name, key))
             else:
                 out.append(Due(job, key, rerun=True))
@@ -1210,6 +1247,9 @@ class Runner:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self.wake_event.wait(), delay)
             await self._stop_children()
+        except BaseException:
+            await self._abort_children()
+            raise
         finally:
             loop.remove_reader(sock.fileno())
             sock.close()
@@ -1261,6 +1301,16 @@ class Runner:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _abort_children(self) -> None:
+        """The loop raised: end every child task here, before asyncio.run does. Its cleanup cancels EVERY
+        task, also asyncio's own one that connects a starting child's pipes, and then waits without end for
+        that child (CPython 3.12): the runner neither exited nor took a SIGTERM. Cancelling only our own
+        tasks leaves that one to finish."""
+        tasks = list(self.tasks.values()) + list(self.sup_tasks.values())
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
 
 # ---------------------------------------------------------------- watchdog, lock, watcher check
 
@@ -1283,9 +1333,11 @@ class Watchdog(threading.Thread):
         while True:
             time.sleep(self.every)
             if self.stuck():
-                self.log_fn(f"ERROR: runner: the loop has not passed for more than {self.stale:g} s; exiting "
-                            f"({WATCHDOG_EXIT}) so the container restarts")
-                self.exit_fn(WATCHDOG_EXIT)
+                try:
+                    self.log_fn(f"ERROR: runner: the loop has not passed for more than {self.stale:g} s; exiting "
+                                f"({WATCHDOG_EXIT}) so the container restarts")
+                finally:    # a log that fails must not leave the wedged process running
+                    self.exit_fn(WATCHDOG_EXIT)
                 return
 
 
@@ -1378,7 +1430,14 @@ def status(conn: Any, now: Optional[datetime] = None) -> dict[str, Any]:
                 continue
             if act is not None:
                 plans.append({"act": key, "project": t["name"], "run": act[0], "at": _iso(act[1])})
-    return {"heartbeat_at": _iso(beat) if beat else None, "task_managers": tms, "plans": plans,
+    setup: Optional[dict[str, Any]] = None
+    try:
+        step = actions.setup_pending(conn)
+        if step is not None:
+            setup = {"next_step": step, "waiting": [n for n in JOBS if n in RUNNER_OWNS and n not in BEFORE_SETUP]}
+    except ValueError as e:
+        setup = {"error": str(e)[:200]}
+    return {"heartbeat_at": _iso(beat) if beat else None, "task_managers": tms, "plans": plans, "setup": setup,
             "heartbeat_age_s": round((now - beat).total_seconds()) if beat else None,
             "boot": st.get("boot"), "clean_exit": st.get("clean_exit"), "drain": actions.runner_drain(conn),
             "jobs": jobs, "running": store.running_runs(conn),
@@ -1392,6 +1451,12 @@ def print_status(s: dict[str, Any]) -> None:
     b = s["boot"] or {}
     print(f"boot: {str(b.get('boot_id', '-'))[:8]} pid {b.get('pid', '-')} since {b.get('started_at', '-')}; "
           f"clean exit: {s['clean_exit']}; drain: {s['drain']['until'] if s['drain'] else 'none'}")
+    setup = s["setup"]
+    if setup and "error" in setup:
+        print(f"setup: ERROR {setup['error']}")
+    elif setup:
+        print(f"setup: not finished (next step: {setup['next_step']}); waiting for it, not failing: "
+              f"{', '.join(setup['waiting'])}")
     for j in s["jobs"]:
         print(f"  {j['job']:<13} {j['owner'] or '-':<6} next {j['next_due'] or '-':<24} "
               f"last {j['last_status'] or '-':<9} ok {j['last_ok_at'] or '-':<21} fails {j['consecutive_failures']}")

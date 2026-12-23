@@ -78,7 +78,7 @@ INSTRUCTIONS = (
     "(and their subagents, D-336) count as the owner. An agent's write beyond its own task, hand-off and alerts is stored as a proposal for "
     "its project's task-manager and answers {\"proposed\": true, \"proposal_id\": N, \"status\": \"proposed\", "
     "\"message\": \"proposed as P-N, waiting for the task-manager's review (nothing was changed): ...\"}: not an "
-    "error (while `tasks.py roles mode` says shadow, the write still applies).")
+    "error.")
 
 # The identity hook's stamp on the call being served (identity_hook.py adds `_afc` to the arguments of every
 # afclaude call; the SDK would drop the unknown argument before a tool runs, so call_tool takes it out first).
@@ -139,6 +139,12 @@ def bt(s: str | None) -> str | None:
 
 def compact(d: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None and v != ""}
+
+
+def title_warning(title: Optional[str]) -> dict[str, str]:
+    """{"warning": ...} for a phase step's name that is too long (store.stage_name_warning), else {}."""
+    w = store.stage_name_warning(title) if title is not None else None
+    return {"warning": w} if w else {}
 
 
 def task_brief(t: Mapping[str, Any]) -> dict[str, Any]:
@@ -216,10 +222,9 @@ def actor(conn: sqlite3.Connection | None = None) -> str:
 
 def visible(conn: sqlite3.Connection, what: str, rows: Iterable[Any], project_of: Callable[[Any], int | None],
             public_global: bool = False) -> list[Any]:
-    """A listing as the caller's principal may see it (actions.read_filter: while roles_enforce is `shadow` it
-    shows everything and logs what it would hide, phase 5a A3)."""
+    """A listing as the caller's principal may see it (actions.read_filter, phase 5a A3)."""
     w = who(conn)
-    return actions.read_filter(conn, w.actor, w.session, "mcp", what, rows, project_of, public_global=public_global)
+    return actions.read_filter(conn, w.actor, w.session, what, rows, project_of, public_global=public_global)
 
 
 def act(conn: sqlite3.Connection, action: str, /, **params: Any) -> Any:
@@ -373,7 +378,7 @@ async def afclaude_add_task(title: str, description: str = "", priority: Priorit
                 priority=priority, created_by_session=current_session_id(conn))
     finally:
         conn.close()
-    return out(dict(task_brief(t), project_source=source))
+    return out(dict(task_brief(t), project_source=source, **title_warning(title)))
 
 
 @tool("List AFClaude tasks in execution order. status: open (default: pending/in_progress/finishing/blocked), "
@@ -429,7 +434,7 @@ async def afclaude_update_task(id: int, title: Optional[str] = None, description
     try:
         t = act(conn, "task.update", task_id=id, fields=fields or None, stage=stage, status=status, note=note,
                 session=current_session_id(conn))
-        return out(task_brief(t))
+        return out(dict(task_brief(t), **title_warning(title)))
     finally:
         conn.close()
 
@@ -448,6 +453,7 @@ async def afclaude_answer_task(id: int, answer: str) -> str:
 @tool("Ask the user a question you can't decide yourself: it becomes a blocked AFClaude task (kind question) in "
       "their inbox; their answer closes it (read it with afclaude_get_task). project: name or directory; default = "
       "the calling session's directory. options: short answer choices (the owner can always type their own). "
+      "UI to review: link a hosted HTML preview with mock data; screenshots only for small, specific points (D-437). "
       "Returns the task.")
 async def afclaude_ask(question: str, project: Optional[str] = None, options: Optional[list[str]] = None,
                        ctx: Optional[Context] = None) -> str:
@@ -782,7 +788,7 @@ def prompt_preview(conn: sqlite3.Connection, project: Optional[str], declared: s
     pvals, path = None, None
     if project is not None and project.strip():
         p = store.get_project(conn, int(project) if project.isdigit() else project)
-        if p is None:
+        if p is None or not visible(conn, "prompts", [p], lambda x: x["id"]):
             raise store.NotFound(f"no project {project!r}")
         pvals, path = prompts.project_values(conn, p["id"]), p["path"] or None
     system = prompts.preview_system(path, dict(values or {}), declared)
@@ -869,7 +875,7 @@ def proposal_brief(p: Mapping[str, Any], names: Mapping[int, str], full: bool = 
                  "summary": p["summary"], "status": p["status"], "proposed": bt(p["created_at"]),
                  "decided": bt(p["decided_at"]), "reviewer": p["reviewer"], "note": p["note"],
                  "version_seen": p["version_seen"], "run": p["run_id"],
-                 "shadow": "applied under roles_enforce=shadow" if p["shadow"] else None})
+                 "shadow": "applied in the shadow week" if p["shadow"] else None})
     if full:
         d["payload"] = p["payload"]
     return d

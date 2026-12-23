@@ -117,6 +117,12 @@ class Base(unittest.TestCase):
     def do(self, _action, /, actor="cli", via="cli", idem=None, autonomous=False, **params):
         return actions.perform(self.conn, _action, params, actor=actor, via=via, key=idem, autonomous=autonomous)
 
+    def task_manager(self, project):
+        """The actor of `project`'s task-manager session (identity.py), registered without an audit row."""
+        store.update_project(self.conn, project, manager_session=SID)
+        self.conn.commit()
+        return "task-manager:" + SID
+
     def audit(self, **kw):
         return list(reversed(store.audit_log(self.conn, limit=1000, **kw)))
 
@@ -200,12 +206,13 @@ class Validation(Base):
 class Audit(Base):
     def test_rows_actor_via_and_changed_fields_only(self):
         t = self.do("task.add", title="x", description="d", project="P", idem=KEY)
-        self.do("task.edit", actor="mcp:" + SID, via="mcp", task_id=t["id"], title="y")
+        tm = self.task_manager("P")
+        self.do("task.edit", actor=tm, via="mcp", task_id=t["id"], title="y")
         self.do("task.edit", task_id=t["id"], title="y")                     # no-op: no row
         rows = self.audit()
         self.assertEqual([(r["action"], r["actor"], r["via"], r["target_type"], r["target_id"]) for r in rows],
                          [("task.add", "cli", "cli", "task", str(t["id"])),
-                          ("task.edit", "mcp:" + SID, "mcp", "task", str(t["id"]))])
+                          ("task.edit", tm, "mcp", "task", str(t["id"]))])
         self.assertIsNone(rows[0]["before"])
         self.assertEqual((rows[0]["after"]["title"], rows[0]["after"]["project"]), ("x", "P"))
         self.assertEqual(rows[0]["request_id"], KEY)
@@ -359,7 +366,7 @@ class TaskActions(Base):
     def test_update_is_one_atomic_action(self):
         t = self.do("task.add", title="a", project="P")
         self.do("task.add", title="b", project="P")
-        r = self.do("task.update", actor="mcp:" + SID, via="mcp", task_id=t["id"],
+        r = self.do("task.update", actor=self.task_manager("P"), via="mcp", task_id=t["id"],
                     fields={"title": "A", "priority": "low"}, stage=2, status="in_progress", session=SID)
         self.assertEqual((r["title"], r["priority"], r["stage_seq"], r["status"], r["assigned_session"]),
                          ("A", "low", 2, "in_progress", SID))
@@ -395,7 +402,8 @@ class TaskActions(Base):
 
 class Questions(Base):
     def test_ask_answer_reopen(self):
-        q = self.do("task.ask", actor="mcp:" + SID, via="mcp", question="Deploy now?\nDetails follow.",
+        self.do("project.add", name="AFClaude")
+        q = self.do("task.ask", actor=self.task_manager("AFClaude"), via="mcp", question="Deploy now?\nDetails follow.",
                     project="AFClaude")
         self.assertEqual((q["kind"], q["status"], q["title"], q["blocked_question"], q["created_by_session"]),
                          ("question", "blocked", "Deploy now?", "Deploy now?\nDetails follow.", SID))
@@ -582,27 +590,6 @@ class SessionActions(Base):
 
 
 class Autonomous(Base):
-    OWNER_ONLY = {"session.decide", "session.clear", "rule.add", "rule.remove", "setting.set", "setting.reset",
-                  "setting.import", "automation.set", "automation.set_project", "window.set", "prompt.set", "prompt.reset", "request.add",
-                  "inbox.post", "inbox.retry", "inbox.dismiss", "notice.dismiss", "project.manager_launch",
-                  "project.delete",                                            # D-323
-                  "prompt_var.set", "prompt_var.reset", "prompt_var.migrate",   # D-197: the people set them (5a)
-                  "question.decide", "question.answer",                        # phase 4b Q3: the owner's answer
-                  # decision.confirm is not here: decision_autonomous refuses an autonomous session without an owner
-                  # message naming the id (phase 4b Q2, owner_words.py), D-104/D-285
-                  "install.stamp", "install.restored", "install.legacy_root", "install.claude_config",   # phase 5c: backup.py; 5d X1, X2
-                  "install.setup_step", "install.working_root", "install.path_map", "install.setup_setting",   # 5d X3, X5, X3b
-                  "install.validation",                                         # 5d X6
-                  "install.moved", "install.unfenced",                          # phase 5c B6: move.py
-                  "writers.set",                                                # K5 part 2b (D-344)
-                  "start_insert.set",                                           # 5e: the cut-over's start insert
-                  "models.forget",                                              # D-408
-                  "grant.set", "grant.remove", "grant.sync_groups", "user.rename", "user.revoke",   # phase 5a A1
-                  "machine.code", "machine.rename", "machine.revoke",
-                  "sprint.start", "sprint.update", "sprint.end"}      # sprint mode S1 (D-403)
-
-    def test_owner_only_set(self):
-        self.assertEqual({n for n, s in actions.ACTIONS.items() if s.owner_only}, self.OWNER_ONLY)
 
     def test_autonomous_mcp_sessions_cannot_decide_or_write_rules(self):
         self.stall(SID)
@@ -614,9 +601,9 @@ class Autonomous(Base):
         self.do("project.edit", project="Managed", manager_session=mgr)
         store.upsert_driven_session(self.conn, drv, kind="task")
         self.conn.commit()
-        cases = [dict(actor="mcp:" + AUTO), dict(actor="mcp:" + mgr), dict(actor="mcp:" + drv),
-                 dict(actor="mcp", autonomous=True),
-                 dict(actor="mcp:" + SID2, autonomous=True)]
+        cases = [dict(actor="agent:" + AUTO), dict(actor="task-manager:" + mgr), dict(actor="agent:" + drv),
+                 dict(actor="agent:unknown", autonomous=True),
+                 dict(actor="agent:" + SID2, autonomous=True)]
         for who in cases:
             for name, params in (("session.decide", {"session_id": SID, "decision": "continue"}),
                                  ("session.clear", {"session_id": SID}),
@@ -626,12 +613,10 @@ class Autonomous(Base):
                                  ("request.add", {"kind": "review_now"})):
                 with self.assertRaises(actions.Forbidden, msg=(who, name)):
                     self.do(name, via="mcp", **who, **params)
-            t = self.do("task.add", via="mcp", title="allowed", **who)       # Q3: tasks like anyone's
-            self.assertEqual(t["status"], "pending")
         self.assertEqual(store.list_rules(self.conn), [])
         self.assertIsNone(store.get_decision(self.conn, SID))
         # the owner's own sessions via MCP, and the CLI (even with the flag), may
-        self.do("session.decide", actor="mcp:" + SID2, via="mcp", session_id=SID, decision="continue")
+        self.do("session.decide", actor="cli", via="mcp", session_id=SID, decision="continue")
         self.do("rule.add", actor="cli", via="cli", autonomous=True, scope="project", match="/x",
                 decision="ignore")
         self.assertEqual(len(store.list_rules(self.conn)), 1)
@@ -672,22 +657,22 @@ class SettingActions(Base):
                           "host_disk_warn_gb": 5.0, "host_disk_fail_gb": 1.0,
                           "runner_timeout_usage_review": 30.0, "runner_timeout_at": 30.0,
                           "runner_timeout_window_start": 95.0,
-                          "runner_timeout_watch": 12.0, "runner_timeout_run_readings": 10.0,
+                          "runner_timeout_watch": 12.0, "runner_timeout_run_readings": 10.0, "runner_timeout_prompt_watch": 25.0,
                           "runner_timeout_compaction_check": 15.0, "runner_timeout_last_stretch": 90.0,
                           "runner_timeout_deferred_start": 95.0, "runner_timeout_fillup": 90.0,
                           "runner_timeout_sprint": 90.0,
                           "runner_timeout_compaction": 65.0, "runner_timeout_inbox": 5.0,
                           "runner_timeout_inbox_verify": 0.5, "runner_timeout_request": 90.0, "runner_start_catchup": 30.0,
-                          "runner_runs_retention_days": 30.0, "restore_starts_paused": True,
+                          "runner_runs_retention_days": 30.0, "picture_retention_days": 30.0, "restore_starts_paused": True,
                           "backup_time": "03:40", "backup_keep": 14, "backup_weekly_day": "sun",
-                          "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0,
+                          "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0, "runner_timeout_refusals_import": 2.0,
                           "db_wal_retention_days": 7, "db_wal_max_mb": 128, "db_wal_archive_max_mb": 2048, "db_wal_min_free_mb": 1024, "db_wal_lag_alert_s": 120,
                           "db_wal_alert_after_checks": 3,
                           "auth_idle_timeout_min": 30, "auth_absolute_lifetime_h": 12,
                           "auth_remember_device_days": 7, "auth_reauth_window_min": 10,
                           "auth_max_sessions_per_user": 10,
                           "auth_login_rate": {"account_failures": 5, "ip_failures": 20, "window_min": 15},
-                          "roles_enforce": "shadow", "claude_plan": "unset",
+                          "claude_plan": "unset",
                           "working_root": None, "working_root_origin": None, "claude_config_mode": "separate",
                           "claude_transcript_retention_days": 90, "owner_session_continuation": True})
 
@@ -1225,7 +1210,7 @@ class EveryAction(Base):
             ("handoff.consume", {"handoff_id": 1, "start_key": "window-start-2026-10-09"}),
             ("start_insert.set", {"session_id": SID, "text": "AFClaude moved.", "source": "cutover-5e"}),   # 5e
             ("start_insert.consume", {"session_ids": [SID], "by": "window-start-2026-10-09"}),
-            ("log.prune", {}), ("runner.prune", {}),
+            ("log.prune", {}), ("picture.prune", {}), ("runner.prune", {}),
             ("user_model.set", {"doc": {"schema": "afclaude.user_model/1", "weeks_of_data": 1}}),
             ("cost_model.set", {"doc": __import__("compact_timing").BUILTIN}),
             ("doc.append", {"project": "P", "name": "progress", "text": "- x\n"}),
@@ -1247,6 +1232,11 @@ class EveryAction(Base):
             ("notice.post", {"title": "t", "text": "x", "project": "P"}),
             ("notice.dismiss", {"notice_id": 1}),
             ("notice.post_once", {"title": "t", "text": "x", "source": "test:once"}),
+            ("refusal.import", {"rows": [{"uid": "a", "at": "2026-10-09T14:00:00+00:00", "session": SID, "tool": "Bash",
+                                          "cause": "run a command: ls", "cwd": ""}]}),
+            ("refusal.followed", {"rows": [{"id": 1, "did_next": "Bash: pwd"}]}),
+            ("refusal.solve", {"cause_id": 1, "note": "a rule"}),
+            ("refusal.reopen", {"cause_id": 1}),
             ("decision.import", {"path": src.name}),
             ("decision.keywords", {"decision": "D-001", "op": "add", "keywords": ["k2"]}),
             ("decision.add", {"title": "Native", "topics": ["t"], "words": "w", "author": "owner"}),
@@ -1352,6 +1342,11 @@ class EveryAction(Base):
                 self.conn.execute("DELETE FROM meta WHERE key='install_id'")
                 self.conn.commit()
             own_session = name.startswith("auth.session_") and name != "auth.session_revoke"   # the user's own
+            if own_session:                   # that user exists while its session acts (the matrix asks), id 7
+                seq = self.conn.execute("SELECT seq FROM sqlite_sequence WHERE name='users'").fetchone()
+                self.conn.execute("INSERT INTO users(id, kind, label, created_at, created_by) "
+                                  "VALUES (7, 'person', 'login', ?, 'owner')", (store.now_iso(),))
+                self.conn.commit()
             with contextlib.ExitStack() as stack:
                 if name == "sprint.start":      # refused until sprint mode's S4 is in (test_sprint.Guard)
                     stack.enter_context(mock.patch.object(actions, "SPRINT_READY", True))
@@ -1363,6 +1358,10 @@ class EveryAction(Base):
                     store.set_meta(self.conn, store.WRITERS_KEY, store.WRITERS_CONTAINER)
                     self.conn.commit()
                 self.do(name, actor="user:7" if own_session else "owner", via="dashboard", idem=f"every-{i:04d}", **params)
+            if own_session:                   # gone again: the script's own users keep their ids
+                self.conn.execute("DELETE FROM users WHERE id=7")
+                self.conn.execute("UPDATE sqlite_sequence SET seq=? WHERE name='users'", (seq[0] if seq else 0,))
+                self.conn.commit()
             rows = self.audit()
             extra += name == "decision.confirm"
             self.assertEqual(len(rows), i + extra, name)
@@ -1583,13 +1582,13 @@ class Handoffs(Base):
     def test_mcp_writes_only_its_own_and_never_consumes(self):
         """D-185: an autonomous session (the task-manager, an agent) may write its own hand-off
         directly; not another session's, and consuming is the runner's."""
-        h = self.do("handoff.write", actor="mcp:" + SID, via="mcp", autonomous=True, session_id=SID,
+        h = self.do("handoff.write", actor="agent:" + SID, via="mcp", autonomous=True, session_id=SID,
                     body={"summary": "mine"})
-        self.assertEqual(h["created_by"], "mcp:" + SID)
-        with self.assertRaisesRegex(actions.Forbidden, "only its own"):
-            self.do("handoff.write", actor="mcp:" + SID, via="mcp", session_id=SID2, body={"summary": "x"})
-        with self.assertRaisesRegex(actions.Forbidden, "runner"):
-            self.do("handoff.consume", actor="mcp:" + SID, via="mcp", handoff_id=h["id"], start_key="k")
+        self.assertEqual(h["created_by"], "agent:" + SID)
+        with self.assertRaisesRegex(actions.Forbidden, "own_session"):
+            self.do("handoff.write", actor="agent:" + SID, via="mcp", session_id=SID2, body={"summary": "x"})
+        with self.assertRaisesRegex(actions.Forbidden, "not an agent"):
+            self.do("handoff.consume", actor="agent:" + SID, via="mcp", handoff_id=h["id"], start_key="k")
 
     def test_mcp_writes_for_any_id_of_its_cleared_chain(self):
         """D-328 fix round 3: the MCP server's env keeps the pre-/clear id; the save prompt of a second
@@ -1600,10 +1599,10 @@ class Handoffs(Base):
                             "keepalive", "runner")
         for who in (SID, newer):
             for target in (SID, new, newer):
-                h = self.do("handoff.write", actor="mcp:" + who, via="mcp", session_id=target, body={"summary": "s"})
+                h = self.do("handoff.write", actor="agent:" + who, via="mcp", session_id=target, body={"summary": "s"})
                 self.assertEqual(h["session_id"], target)
-            with self.assertRaisesRegex(actions.Forbidden, "only its own"):
-                self.do("handoff.write", actor="mcp:" + who, via="mcp", session_id=SID2, body={"summary": "x"})
+            with self.assertRaisesRegex(actions.Forbidden, "own_session"):
+                self.do("handoff.write", actor="agent:" + who, via="mcp", session_id=SID2, body={"summary": "x"})
 
     def test_d305_fields(self):
         """D-305: the owner's messages (verbatim, longer items allowed), in flight, lessons and

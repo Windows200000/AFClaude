@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402,F401  (hermetic: a temp DB, config and data dir; before the AFClaude imports)
 import actions  # noqa: E402
 import export_quickview as qv  # noqa: E402
+import pacing  # noqa: E402
 import schedule  # noqa: E402
 import stage_eta as se  # noqa: E402
 import store  # noqa: E402
@@ -272,6 +273,117 @@ class StageShareInPredict(unittest.TestCase):
         self.assertAlmostEqual(a["formula_sessions_per_week"], 4.0, places=2)
         self.assertEqual(a["stage_share"], 1.0)
         self.assertEqual(a["stage_share_info"], "")
+
+
+class MeasuredCapacity(unittest.TestCase):
+    """CAPACITY_FROM="measured": later weeks' capacity is what AFClaude really got, robustly averaged; the current
+    week stays the gate's."""
+
+    def test_robust_week_drops_the_extremes_of_the_last_eight(self):
+        self.assertEqual(se.robust_week([50.0, 60.0, 70.0]), (None, 3))
+        self.assertEqual(se.robust_week([10.0, 40.0, 50.0, 130.0]), (45.0, 4))
+        self.assertEqual(se.robust_week([999.0] + [30.0] * 7 + [131.0]), (30.0, 8))    # 9 weeks: the first is too old
+
+    def test_later_weeks_take_the_measured_week_and_this_week_the_gate(self):
+        g = gate(68.0, measured_week=45.0, measured_weeks=8)
+        slots = se.capacity_slots(g, NOW, RESET + 2 * se.WEEK)
+        gated = se.capacity_slots(gate(68.0), NOW, RESET)
+        self.assertEqual([s for s in slots if s.at < RESET], gated)
+        later = [s for s in slots if RESET <= s.at < RESET + se.WEEK]
+        self.assertEqual({s.kind for s in later}, {"measured"})
+        r = se.predict(stages(1.0), g, NOW, share=0.5)
+        a = r["assumptions"]
+        self.assertEqual((a["capacity"], a["measured_week"], a["measured_weeks"]), ("measured", 45.0, 8))
+        self.assertAlmostEqual(a["gate_sessions_per_week"], 45.0 / 15.0 * 0.5, places=1)
+        self.assertEqual(a["formula_sessions_per_week"], a["gate_sessions_per_week"])
+        self.assertIn("what AFClaude really got", se.assumptions_text(r))
+
+    def test_a_user_forecast_week_does_not_move_the_later_weeks(self):
+        eta = lambda user: se.predict(stages(20.0), gate(user, w=100.0, measured_week=45.0), NOW)["stages"][0]["done_at"]   # noqa: E731
+        self.assertEqual(eta(10.0), eta(80.0))
+
+
+class CapacityFrom(unittest.TestCase):
+    """gather() takes the measured weeks only when CAPACITY_FROM says so (default: the forecast, D-213)."""
+
+    def run_gather(self, weeks):
+        testenv.fresh_db(self)
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        actions.perform(conn, "task.add", {"title": "one", "project": "Cap"}, actor="cli", via="cli")
+        usage = {"weekly": {"percent": 10.0, "resets_at": RESET}}
+        got = [(NOW - i * se.WEEK, 45.0) for i in range(weeks, 0, -1)]
+        with mock.patch.object(pacing, "afclaude_weeks", return_value=got) as measure:
+            r = se.gather(conn, usage, NOW)
+        return r["assumptions"], se.assumptions_text(r), measure
+
+    def test_the_default_is_the_forecast(self):
+        self.assertEqual(se.CAPACITY_FROM, "forecast")
+        a, text, measure = self.run_gather(8)
+        measure.assert_not_called()
+        self.assertEqual((a["capacity"], a["measured_week"], a["measured_weeks"]), ("forecast", None, 0))
+        self.assertIn("capacity from the usage FORECAST:", text)
+
+    def test_measured(self):
+        with mock.patch.object(se, "CAPACITY_FROM", "measured"):
+            a, text, _ = self.run_gather(8)
+            self.assertEqual((a["capacity"], a["measured_week"], a["measured_weeks"]), ("measured", 45.0, 8))
+            self.assertIn("capacity from the MEASURED weeks", text)
+            a, text, _ = self.run_gather(3)
+        self.assertEqual((a["capacity"], a["measured_week"], a["measured_weeks"]), ("forecast", None, 3))
+        self.assertIn("FORECAST (only 3 measured weeks < 4)", text)
+
+    def test_an_unknown_value_is_an_error(self):
+        with mock.patch.object(se, "CAPACITY_FROM", "guess"), self.assertRaises(ValueError):
+            self.run_gather(8)
+
+
+class AgreedDate(unittest.TestCase):
+    def at(self, text):
+        return store.agreed_span(text)
+
+    def test_parsing(self):
+        a, b = self.at("2026-12-24 18:00..2026-12-28 06:00")
+        self.assertEqual((a.isoformat(), b.isoformat()), ("2026-12-24T18:00:00+01:00", "2026-12-28T06:00:00+01:00"))
+        a, b = self.at("2026-12-24")
+        self.assertEqual((a.hour, b.hour, b.minute), (0, 23, 59))
+        self.assertIsNone(self.at(""))
+        for bad in ("soon", "2026-12-28..2026-12-24", "2026-12-24..2026-12-25..2026-12-26"):
+            with self.assertRaises(ValueError):
+                self.at(bad)
+
+    def test_labels(self):
+        self.assertEqual(se.agreed_label(*self.at("2026-12-24 18:00..2026-12-28 06:00")), "24.\u201328.12.")
+        self.assertEqual(se.agreed_label(*self.at("2026-12-28..2027-01-02")), "28.12.\u20132.1.")
+        self.assertEqual(se.agreed_label(*self.at("2026-12-24")), "24.12.")
+
+    def test_the_date_stands_and_later_stages_count_from_it(self):
+        span = self.at("2026-10-20..2026-10-22")
+        ss = [se.Stage(1, "before", "P", "pending", 1.0), se.Stage(2, "move", "P", "in_progress", 4.0, span),
+              se.Stage(3, "after", "P", "pending", 1.0), se.Stage(4, "nothing left", "P", "pending", 0.0)]
+        r = se.predict(ss, gate(), NOW)
+        one, move, after, empty = r["stages"]
+        self.assertEqual((move["eta"], move["source"], move["done_at"]), ("20.\u201322.10.", "agreed", se._iso(span[1])))
+        self.assertLess(one["done_at"], move["done_at"])
+        self.assertGreater(after["done_at"], move["done_at"])
+        self.assertEqual(empty["done_at"], after["done_at"])
+        self.assertEqual(r["assumptions"]["estimate_sources"]["agreed"], 1)
+        self.assertEqual(se.group_eta(r, [1, 2])["eta"], "20.\u201322.10.")
+
+    def test_a_passed_date_of_an_open_stage_says_overdue(self):
+        r = se.predict([se.Stage(1, "late", "P", "in_progress", 1.0, self.at("2026-10-01"))], gate(), NOW)
+        self.assertEqual((r["stages"][0]["eta"], r["stages"][0]["eta_days"]), ("1.10. overdue", 0.0))
+
+    def test_set_and_cleared_through_the_task_action(self):
+        testenv.fresh_db(self)
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        act = lambda n, **kw: actions.perform(conn, n, kw, actor="cli", via="cli")   # noqa: E731
+        tid = act("task.add", title="Move", project="Agreed")["id"]
+        t = act("task.edit", task_id=tid, agreed="2026-12-24 18:00..2026-12-28 06:00")
+        self.assertEqual(t["agreed"], "2026-12-24T18:00+01:00/2026-12-28T06:00+01:00")
+        self.assertEqual(se.open_stages(conn)[-1].agreed, self.at("2026-12-24 18:00..2026-12-28 06:00"))
+        self.assertIsNone(act("task.edit", task_id=tid, agreed="")["agreed"])
 
 
 class Grouping(unittest.TestCase):
@@ -623,6 +735,9 @@ class WorkEndSpans(unittest.TestCase):
         with mock.patch("run_metrics.read_rows", return_value=[a, inside, over]):
             got = se.run_sessions("x")
         self.assertEqual(got, [(t0, t0 + timedelta(hours=3), 0.6), (t0 + timedelta(hours=3), t0 + timedelta(hours=4), 0.2)])
+        inside["work_end"] = (t0 + timedelta(hours=3.5)).isoformat()             # its workers go on past a's end
+        with mock.patch("run_metrics.read_rows", return_value=[a, inside]):
+            self.assertEqual(se.run_sessions("x")[1:], [(t0 + timedelta(hours=3), t0 + timedelta(hours=3.5), 0.0)])
 
 
 class UsageSplitTest(unittest.TestCase):

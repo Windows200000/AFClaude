@@ -25,11 +25,16 @@ marked, the prompt still goes through. Limits: the hook is killed at its 5 s tim
 lose the notes: every DB wait is BUSY s, normally far less); only a task-manager whose cwd is in AFCLAUDE_DIRS gets
 it (as the run notice); the notes are keyed by the session's current id (a /clear the keep-alive has not recorded yet
 delays them to its next message).
+
+D-417 (docs/chat_run_plan.md step 3): when the keep-alive's watch has noted that the task-manager's chat is a run now,
+the session's next prompt (a worker's report or a timer's end runs this hook too) carries the run's pace and the
+window's end once (keepalive.note_chat_run writes the text, pace_notice deletes it), so nothing is typed for it.
 """
 import json
 import os
 import sqlite3
 import sys
+from datetime import datetime, timezone
 
 # default: the checkout this hook file lives in (phase 5e G3: no host path in the code; the hook is registered by the path of
 # the checkout it belongs to, so the default follows a move of the checkout)
@@ -56,6 +61,8 @@ BUSY_NOTE = "AFClaude: the run-summary notice waits for the next call (the datab
 # the repo's modules
 NOTED_SQL = "SELECT 1 FROM inbox_messages WHERE status = 'noted' AND session_id = ? LIMIT 1"
 INBOX_BUSY_NOTE = "AFClaude: the owner's noted inbox messages wait for the next prompt (the database was busy)"
+PACE_SQL = "SELECT payload FROM runner_state WHERE component = 'keepalive' AND path = ?"      # D-417: ["pace_notes", session]
+PACE_BUSY_NOTE = "AFClaude: the run's pace waits for the next prompt (the database was busy)"
 LOCAL_PREFIXES = ("/", "!", "#")    # a slash command, bash mode, a memory note: no model turn (D-235: never marked unseen)
 INBOX_ACTOR = "runner:hook"        # the harness's hook, not the agent (as tasks.py run-hook)
 
@@ -151,6 +158,41 @@ def inbox_notice(session, prompt):
             conn.close()
 
 
+def pace_notice(session, prompt):
+    """D-417: the pace of the run this session's chat has become, once: the keep-alive's note is deleted before its
+    text is returned (every DB wait is BUSY s, no retry), else ''. A "[keep-alive]" message takes its place: a start
+    or a sprint's message brings its own pace, a save prompt is followed by a /clear. Past the window's end it is
+    void (the next note drops it); a local command leaves it for the next prompt."""
+    if not session:
+        return ""
+    db = db_path()
+    if db is None:
+        return ""
+    path = json.dumps(["pace_notes", session])
+    ro = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=BUSY)
+    try:
+        row = ro.execute(PACE_SQL, (path,)).fetchone()
+    finally:
+        ro.close()
+    if row is None:
+        return ""
+    sys.path.insert(0, REPO)
+    import actions
+    import owner_words
+    import store
+    note = json.loads(row[0])
+    text = owner_words.unwrap_paste(prompt or "").lstrip()
+    if text.startswith(LOCAL_PREFIXES) or datetime.fromisoformat(note["until"]) <= datetime.now(timezone.utc):
+        return ""
+    with store.quick_waits(BUSY):
+        conn = store.connect(db)
+        try:
+            taken = actions.state_save(conn, "keepalive", {}, base={path: row[0]}, actor=INBOX_ACTOR, via="runner")["deleted"]
+        finally:
+            conn.close()
+    return note["text"] if taken and not text.startswith("[keep-alive]") else ""
+
+
 def busy(e):
     """A lock the hook did not wait out (D-331: a short note, the notice comes with a later call)."""
     text = str(e).lower()
@@ -186,6 +228,13 @@ def main():
             print(notes, file=sys.stderr)
         if notes:
             context += "\n" + notes
+        try:
+            pace = pace_notice(data.get("session_id"), data.get("prompt"))
+        except Exception as e:      # noqa: BLE001 - shown, not swallowed (D-235); the prompt still goes through
+            pace = PACE_BUSY_NOTE if busy(e) else f"AFClaude: the run's pace could not be told: {type(e).__name__}: {e}"
+            print(pace, file=sys.stderr)
+        if pace:
+            context += "\n" + pace
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                  "additionalContext": context}}))
     return 0

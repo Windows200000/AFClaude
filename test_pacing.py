@@ -468,6 +468,9 @@ class ChatRuns(unittest.TestCase):
         rows = [{"run_id": "old"}, {"run_id": "f", "by_owner": False}, {"run_id": "c", "by_owner": True}]
         self.assertEqual([r["run_id"] for r in pm.fired_rows(rows)], ["old", "f"])
         self.assertEqual(pm.fired_rows(None), [])
+        booked = {"end": 1, "work_end": 2, "forecast_work_end": 4}                     # a row from before forecast_end
+        got = pm.fired_rows([booked, dict(booked, forecast_end=3)])
+        self.assertEqual([(r["end"], r["work_end"]) for r in got], [(1, 4), (3, 4)])
 
 
 class Predictor(unittest.TestCase):
@@ -717,6 +720,24 @@ class Predictor(unittest.TestCase):
         iv = pm._intervals(reset[299:301], [])
         self.assertAlmostEqual(iv[0][2], reset[300]["usage"]["weekly"]["percent"], places=6)
 
+    def test_afclaude_weeks_is_the_closed_weeks_run_and_design_share(self):
+        """The stage ETA's capacity: per closed, well-measured week what AFClaude got (runs + design chats)."""
+        end = self.OLD + timedelta(days=7)
+        sonnet = lambda n: {"tokens": {"claude-sonnet-5": {"out": n, "think": 0}}}   # noqa: E731
+        rows, w = [], 0.0
+        t = end - timedelta(days=7)
+        while t < end - timedelta(minutes=15):
+            t += timedelta(hours=1)
+            t = min(t, end - timedelta(minutes=15))
+            w += 0.5
+            rows.append(row(t, w, reset=end, own=sonnet(100) if len(rows) % 2 else None,
+                            other=None if len(rows) % 2 else sonnet(100)))
+        got = pm.afclaude_weeks(rows, [], end + timedelta(days=1))
+        self.assertEqual([c for c, _ in got], [end])
+        self.assertAlmostEqual(got[0][1], w / 2, delta=1.0)
+        self.assertEqual(pm.afclaude_weeks(rows, [], end - timedelta(days=1)), [])          # still open
+        self.assertEqual(pm.afclaude_weeks(rows[:len(rows) // 2], [], end + timedelta(days=1)), [])   # half measured
+
     def test_cycle_split_counts_design_chats_as_afclaude(self):
         """The quickview's split (D-266): run / design / other of the open cycle, design chats on AFClaude's side."""
         sonnet = lambda n: {"tokens": {"claude-sonnet-5": {"out": n, "think": 0}}}   # noqa: E731
@@ -858,7 +879,11 @@ class Predictor(unittest.TestCase):
             with open(p, "w") as fh:
                 json.dump({"handled": {"a": {"at": "2026-10-01T12:00:00Z", "result": "continued-in-place"},
                                        "b": {"at": "2026-10-01T13:00:00Z", "result": "dry-run"},
-                                       "c": {"at": "2026-10-01T14:00:00Z", "result": "sprint"}}}, fh)
+                                       "c": {"at": "2026-10-01T14:00:00Z", "result": "sprint"},
+                                       "d": {"at": "2026-10-01T15:00:00Z", "result": "start-failed"},
+                                       "e": {"at": "2026-10-01T16:00:00Z", "result": "no-project"},
+                                       "f": {"at": "2026-10-01T17:00:00Z", "result": "cwd-error"},
+                                       "g": {"at": "2026-10-01T18:00:00Z", "result": "name-error"}}}, fh)
             self.assertEqual(pm.fire_times([(p, "handled", "at"), (p + "x", "handled", "at")]),
                              [Z("2026-10-01T12:00:00Z")])
 

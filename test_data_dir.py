@@ -161,7 +161,8 @@ class Packaging(unittest.TestCase):
         if shutil.which("docker") is None:
             self.skipTest("no docker")
         r = subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", os.path.join(HERE, "docker", "compose.services.yml"), "config"],
-                           env=clean_env(AFCLAUDE_HOST_NAME="test-host"), capture_output=True, text=True, timeout=60, cwd=HERE)
+                           env=clean_env(AFCLAUDE_HOST_NAME="test-host", AFCLAUDE_HOST_REPO="/nonexistent/repo", AFCLAUDE_BRIDGE_USER="nobody",
+                                         HOST_HOME="/nonexistent/home"), capture_output=True, text=True, timeout=60, cwd=HERE)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("AFCLAUDE_DATA is not set", r.stderr)
 
@@ -195,6 +196,7 @@ HOST_ENTRIES = {
     "store.py": (["store.py", "fence-status"], None),
     "tasks.py": (["tasks.py", "project", "list"], None),
     "keepalive.py": (["keepalive.py", "--session-rules", "manager"], None),
+    "permission_prompt.py": (["permission_prompt.py"], SESSION),
     "decisions.py": (["decisions.py", "hook", "--part", "1", "--of", "3"], SESSION),
     "usage_report.py": (["usage_report.py", "--help"], None),
     "backup.py": (["backup.py", "list"], None),
@@ -300,6 +302,17 @@ class Setup(unittest.TestCase):
     def run_setup(self, *answers, restore=None, environ=None):
         return setup_cli.run(self.answers(*answers), self.out.append, env_file=self.env_file,
                              environ={} if environ is None else environ, restore=restore)
+
+    def test_an_interrupted_setup_says_what_is_true_for_the_part_it_was_in(self):
+        for env, want, never in (({}, "python3 afclaude.py setup", "stay saved"),
+                                 ({"AFCLAUDE_IN_CONTAINER": "1"}, "steps it had finished stay saved", "python3")):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), mock.patch.object(setup_cli, "run", side_effect=KeyboardInterrupt), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                if not env:
+                    os.environ.pop("AFCLAUDE_IN_CONTAINER", None)
+                self.assertEqual(setup_cli.main([]), 1)
+                self.assertIn(want, err.getvalue())
+                self.assertNotIn(never, err.getvalue())
 
     def test_a_new_install_asks_for_the_folder_and_saves_it(self):
         folder = os.path.join(self.d, "afc-data")

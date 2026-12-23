@@ -212,10 +212,11 @@ class Page(unittest.TestCase):
         js = self.page[self.page.index("function pastHtml"):self.page.index("function load()")]
         self.assertIn('api("/past")', js)
         self.assertIn('addEventListener("toggle"', js)
-        self.assertNotIn("md(", js)                                          # no markdown: every text through esc()
+        self.assertNotIn("md(", js)                # no markdown: every text through esc(), or linkify() (D-428)
         self.assertNotIn("innerHTML = " + "i.", js)
-        for field in ("i.ref", "i.at_berlin", "i.title", "p.text", "p.who"):
+        for field in ("i.ref", "i.at_berlin", "i.title", "p.who"):
             self.assertRegex(js, r"esc\(([^()]|\([^()]*\))*" + field.replace(".", r"\."))
+        self.assertIn("linkify(p.text)", js)       # escapes all but its own web links (test_pictures.PageLinks)
         self.assertIn("white-space: pre-wrap", self.page[self.page.index("#past .pt"):][:80])
         self.assertIn("Show more", js)
 

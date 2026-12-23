@@ -17,7 +17,9 @@ the owner's nor a sign. A quick look-up by one worker stays a chat.
 
 After a clean stop (--run-stopped) or the /clear at a run's end the session has no new run until the owner
 writes again: late reports of the old run's workers start none, whatever their turns launch. After a
-session limit or the 5 h cap work that goes on by itself is a new run from its first turn after that end.
+session limit or the 5 h cap work that goes on by itself is a new run from its first turn after that end. So is
+work the owner had ordered for later when an idle chat got its /clear (a timer was open:
+keepalive.chat_waits): the order moved on with the hand-off, the owner need not write again.
 
 A run that stands still because the session waits for something of its own (a timer until the next session
 window, a long test run) is only paused (waits): a hand-off + /clear must not tell it that no run is going on
@@ -37,6 +39,7 @@ OWN = "own"                                      # a turn started by a worker's 
 OWN_ORIGINS = ("task-notification", "peer")      # the `origin` kinds of the entries that start one
 BY_OWNER = "started in chat by the owner"
 BY_OWNER_EARLIER = "started in chat by the owner in an earlier session window"     # first seen a session length late
+BY_OWNER_WAITED = "ordered in chat by the owner before the last /clear"
 WENT_ON = "went on by itself after the last run's end"
 
 
@@ -45,10 +48,11 @@ class Before:
     """What came before in the session (its /clear chain): last(). floor: the end of the last run, or a
     later stop, limit or /clear, None if there was none; needs_owner: only a message the owner wrote
     after this time can start a new run; open: the last run's record still stands (keepalive.run_active
-    says if it is going)."""
+    says if it is going); waited: the last end was the /clear of a chat that waited for work ordered earlier."""
     floor: Optional[datetime]
     needs_owner: Optional[datetime]
     open: bool
+    waited: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,20 +72,30 @@ def is_chat(rec: Any) -> bool:
     return isinstance(rec, dict) and rec.get("kind") == KIND
 
 
+# `handled` results for which AFClaude typed no start message: no start was made
+NOT_TYPED = ("dry-run", "preflight-failed", "sprint", "start-failed", "no-project", "cwd-error", "name-error")
+
+
+def no_fire(rec: Any) -> bool:
+    """A `handled` record that is no fire (pacing's and usage_model's fire_times): nothing was typed."""
+    return is_chat(rec) or rec.get("result") in NOT_TYPED
+
+
 def owner_start(key: str, rec: Any, session: str) -> Optional[datetime]:
     """The time of the owner's message in `session`'s transcript that started this run, or None (no run
-    started in chat, one that went on by itself or was first seen a session length late, or one noted in
-    another session: key and record keep the session the run was noted in, nothing moves them after a
-    /clear)."""
+    started in chat, one that went on by itself, was ordered before a /clear or first seen a session length
+    late, or one noted in another session: key and record keep the session the run was noted in, nothing moves
+    them after a /clear)."""
     if not is_chat(rec) or rec.get("reason") != BY_OWNER or not key.endswith("-" + session[:8]):
         return None
     return datetime.fromisoformat(rec["at"])
 
 
 def last(fires: Iterable[datetime], stops: Iterable[datetime], limits: Iterable[datetime], now: datetime,
-         length: timedelta) -> Before:
+         length: timedelta, waited: Iterable[datetime] = ()) -> Before:
     """fires: the runs' starts; stops: the clean stops and the /clears that end a run; limits: the limit
-    hits; all of the session's chain. A run ends at the first stop or limit after its start, at the
+    hits; waited: those of the stops that were the /clear of a chat that waited for something the owner had
+    ordered; all of the session's chain. A run ends at the first stop or limit after its start, at the
     latest after `length` (keepalive.run_active; its idle end closes no record)."""
     past = [t for t in fires if t <= now]
     quits = [t for t in stops if t <= now]
@@ -95,16 +109,23 @@ def last(fires: Iterable[datetime], stops: Iterable[datetime], limits: Iterable[
     quit_at = max(quits, default=None)
     if quit_at is not None and fire is not None and quit_at < fire:
         quit_at = None
+    if quit_at is not None and quit_at in set(waited):
+        return Before(max(ends, default=None), None, False, True)
     return Before(max(ends, default=None), quit_at, False)
 
 
 def waits(work: Mapping[str, Sequence[Any]], now: datetime, length: timedelta, end: datetime) -> bool:
     """Background work of the run is still open: a timer, a command or a worker whose notice will wake it,
     launched within the last `length` (an older one may have died with its process and never reports). The run's:
-    launched while it was going on (up to `end`: the first limit hit after its start, at the latest its cap), or
-    later in a turn of its own; what a turn of the owner's launched after that belongs to a chat."""
-    return any(now - length <= launched <= now and (finished is None or finished > now)
-               and (launched <= end or not owners) for launched, finished, owners, _ in work["tasks"])
+    launched while it was going on (up to `end`: the first limit hit after its start, at the latest its cap),
+    later in a turn of its own, or in a turn of the owner's that began while something of the run was open (its
+    timer set again after a word of theirs); what any other turn of the owner's launched belongs to a chat."""
+    own: list[tuple[datetime, Optional[datetime]]] = []
+    for launched, finished, owners, _ in work["tasks"]:                 # in the order of their launch
+        turn = max((t for t, _ in work["turns"] if t <= launched), default=launched)
+        if launched <= end or not owners or any(turn - length <= t < turn and (f is None or f > turn) for t, f in own):
+            own.append((launched, finished))
+    return any(now - length <= t <= now and (f is None or f > now) for t, f in own)
 
 
 def detect(work: Mapping[str, Sequence[Any]], now: datetime, before: Before, newest: datetime,
@@ -140,9 +161,10 @@ def detect(work: Mapping[str, Sequence[Any]], now: datetime, before: Before, new
     asked_at = next((t for t in reversed(owner) if t <= sign and (floor is None or t > floor)), None)
     if asked_at is not None:
         at, reason = asked_at, BY_OWNER
-    else:
-        at = next((t for t, _ in turns if t <= sign and (floor is None or t > floor)), sign)
-        reason = WENT_ON
+    else:                         # after a waiting chat's /clear AFClaude's message only set its timers again
+        at = next((t for t, k in turns if t <= sign and (floor is None or t > floor)
+                   and (k == OWN or not before.waited)), sign)
+        reason = BY_OWNER_WAITED if before.waited else WENT_ON
     while at < now - length:      # work older than one session length: the run that is going now, as if noted in time
         at = next((t for t, _ in turns if at + length < t <= sign), sign)
         reason = WENT_ON if reason == WENT_ON else BY_OWNER_EARLIER

@@ -23,6 +23,8 @@ sys.path.insert(0, HERE)
 import testenv  # noqa: E402,F401  (before any AFClaude module: runner_state.guard_tests)
 import actions  # noqa: E402
 import afclaude_config  # noqa: E402
+import host  # noqa: E402
+import identity  # noqa: E402
 import store  # noqa: E402
 
 # The MCP SDK lives in the .venv (Python >= 3.10); under another interpreter every test here is
@@ -108,6 +110,11 @@ class Tasks(Env):
         self.assertFalse(any("approv" in k for k in rows[m["id"]]))
 
     def test_add_defaults_to_callers_cwd(self):
+        long = "Dashboard 6a: " + "x" * 26
+        added = run(ms.afclaude_add_task(long, project="Other"))
+        self.assertIn("at most 25", added["warning"])
+        self.assertNotIn("warning", run(ms.afclaude_update_task(added["id"], title="Dashboard 6a: move")))
+        self.assertIn("at most 25", run(ms.afclaude_update_task(added["id"], title=long))["warning"])
         t = run(ms.afclaude_add_task("Write the dispatcher"))
         self.assertEqual((t["project"], t["project_source"], t["priority"], t["stage"], t["status"]),
                          ("Proj", "cwd", "high", 1, "pending"))
@@ -273,7 +280,7 @@ class Projects(Env):
                 asyncio.run(ms.afclaude_project("launch", name="A", **kw))
         os.environ["CLAUDE_GUARD_DISABLE"] = "1"                  # an autonomous session may not set it
         try:
-            with self.assertRaisesRegex(ToolError, "not allowed for an autonomous"):
+            with self.assertRaisesRegex(ToolError, "is not an agent's"):
                 asyncio.run(ms.afclaude_project("launch", name="A", effort="low"))
         finally:
             os.environ.pop("CLAUDE_GUARD_DISABLE", None)
@@ -585,7 +592,7 @@ class Notices(Env):
             tid = store.add_task(c, "t1", None, "Proj", "high")["id"]
             hook = {"actor": "runner:hook", "via": "runner"}
             actions.perform(c, "run.open", {"session": CALLER, "agent_id": "sub1"}, **hook)
-            actions.perform(c, "task.edit", {"task_id": tid, "title": "by a subagent"}, actor=f"agent:{CALLER}:sub1",
+            actions.perform(c, "task.start", {"task_id": tid, "session": CALLER}, actor=f"agent:{CALLER}:sub1",
                             via="mcp", autonomous=True, session=CALLER)
             actions.perform(c, "run.close", {"session": CALLER, "agent_id": "sub1"}, **hook)
         finally:
@@ -716,6 +723,9 @@ class Decisions(Env):
         conn = store.connect(self.db)
         try:
             n = store.add_inbox(conn, "Decided: a verbatim quote of the owner", sid, "owner")["id"]
+            store.update_project(conn, store.add_project(conn, "AFClaude", None, host.repo_dir())["id"],
+                                 manager_session=sid)
+            conn.commit()
         finally:
             conn.close()
         with mock.patch.dict(os.environ, {"CLAUDE_GUARD_DISABLE": "1", "CLAUDE_CODE_SESSION_ID": sid}):
@@ -793,6 +803,11 @@ class Prompts(Env):
         self.assertIn(" ".join(prompts.default("rules_pointer").split()), hooked)
         self.assertNotIn("NOTE-OTHER", hooked + neutral)
         self.assertLess(len(neutral), len(b["text"]))
+        # another project's variable values are not shown to a caller without a role there (the default text is)
+        with mock.patch.object(ms, "who", return_value=identity.Identity(actor="machine:77", kind="machine", user_id=77)):
+            with self.assertRaisesRegex(Exception, "no project 'Other'"):
+                run(ms.afclaude_prompts("bundle", "project_rules", project="Other"))
+            self.assertNotIn("NOTE-OTHER", run(ms.afclaude_prompts("bundle", "project_rules"))["text"])
         for bad, msg in ((("render", "nope"), "no prompt"), (("bundle", "nope"), "no bundle"),
                          (("render", None), "needs name"), (("render", "compact", "nobody"), "no project")):
             with self.assertRaisesRegex(ToolError, msg):
@@ -890,8 +905,9 @@ class Stdio(unittest.TestCase):
         # (phase 5a A4: 20373, after shortening their descriptions; 19000 would need other tools cut), 20600 for the
         # status / postpone words of the two (phase 5a A6: 20529; the identity text went into INSTRUCTIONS), 20750
         # for the hand-off's held_workers (D-340: 20670, after shortening the hand-off description), 20900 for
-        # afclaude_request's sprint kinds and mode (sprint mode S1: 20899, description kept short; the CLI has stop_pct and reason)
-        self.assertLess(size, 20900, f"tool list is {size} bytes")
+        # afclaude_request's sprint kinds and mode (sprint mode S1: 20899, description kept short; the CLI has stop_pct and reason),
+        # 21050 for the UI review rule in afclaude_ask (D-438: 21009)
+        self.assertLess(size, 21050, f"tool list is {size} bytes")
         a = json.loads(added.content[0].text)
         self.assertFalse(added.is_error)
         self.assertEqual((a["project"], a["project_source"], a["title"]), ("StdioProj", "cwd", "via stdio"))

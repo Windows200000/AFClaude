@@ -10,6 +10,8 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py edit ID [--title T] [-d TEXT] [--project P] [--kind K] [--sessions N|""]
                                            --sessions: estimated session windows the stage still
                                            needs (stage ETA, D-213); "" clears it
+                  [--agreed "FROM..TO"|""] an agreed date (ISO, Berlin; or one date): the stage ETA shows
+                                           it instead of an estimate, later stages count from it
     tasks.py prio ID high|medium|low       one stage's priority
     tasks.py move ID N                     stage N (1 = first) within its project
     tasks.py project add NAME [-d TEXT] [--path DIR] [--rank N]
@@ -33,9 +35,11 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py decide SESSION continue|ignore|clear [--note N]   (current stall only)
     tasks.py rule add session|project MATCH continue|ignore [--note N]
     tasks.py rule list | rule rm ID
-    tasks.py question ask "text" [--title T] [--option O ...] [--project P]
+    tasks.py question ask "text" [--title T] [--option O ...] [--project P] [--image FILE [--caption C] ...]
                                            ask the owner (plain words, the whole question in the text;
-                                           D-279); --option: a short answer choice, repeatable
+                                           D-279); --option: a short answer choice, repeatable; --image: a
+                                           picture under it (D-428: png, jpeg or webp, at most 6 of 2 MB; also
+                                           on notice post and inbox reply; links go in as full addresses)
     tasks.py question list [--answered]    the open questions (--answered: the recent answered or closed ones)
     tasks.py question answer ID "text"     the owner's answer to a plain question (question.answer: stored on it
                                            and as an owner message to the task-manager; refused for an autonomous
@@ -64,7 +68,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py proposals [--project P] [--all | --status S] [--shadow] [--show ID]   agents' proposals for the
                                            task-manager (phase 5a A4, D-182): the open ones (proposed +
                                            postponed); --all: every one incl. the decided; --shadow: also the
-                                           ones recorded while roles_enforce=shadow (already applied)
+                                           shadow week's old records (already applied)
     tasks.py runs [--project P] [--open] [--show ID]   agent runs (subagents, driven sessions) with their summaries
                                            (phase 5a A4, §3.8: every write of the run, direct ones too)
     tasks.py run-hook start|stop|deliver   the SubagentStart / SubagentStop hook (JSON payload on stdin): opens
@@ -132,6 +136,8 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            applies (audited with the old text), the owner's confirmation of a
                                            proposal
     tasks.py decision link ID refines|requires|conflicts TO [--remove]   relate two decisions
+    tasks.py refusals [--all] [--project P]   permission prompts refused during runs, by cause (D-425)
+    tasks.py refusals show ID | solve ID --note TEXT | reopen ID
     tasks.py notice post --title T --text TEXT|- [--project P]   a notice for the owner on the
                                            dashboard (D-306), shown until the owner dismisses it
     tasks.py notice list [--all]           the notices still shown (--all: the dismissed ones too)
@@ -175,7 +181,6 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Mapping
-from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -187,6 +192,7 @@ import manager_launch  # noqa: E402  (D-260: the task-manager launch choices)
 import identity  # noqa: E402  (phase 5a A2: who is acting)
 import host as host_mod  # noqa: E402  (register-host is refused in the container)
 import proposals  # noqa: E402  (phase 5a A4: the run summary text)
+import pictures  # noqa: E402  (D-428: --image files)
 import delivery  # noqa: E402  (phase 5a A5: run summaries into the task-manager's context)
 import worker_hold  # noqa: E402  (D-340: hold workers across the hand-off + /clear)
 import worker_carry  # noqa: E402  (D-340: continue a finished worker after a /clear)
@@ -375,57 +381,22 @@ def act(conn, action, /, **params):
 
 
 def visible(conn, what, rows, project_of, public_global=False):
-    """A listing as this process's principal may see it (actions.read_filter: shadow mode logs what it would
-    hide and shows everything, phase 5a A3)."""
+    """A listing as this process's principal may see it (actions.read_filter, phase 5a A3)."""
     w = who(conn)
-    return actions.read_filter(conn, w.actor, w.session, "cli", what, rows, project_of, public_global=public_global)
+    return actions.read_filter(conn, w.actor, w.session, what, rows, project_of, public_global=public_global)
 
 
-def roles_on_wait(conn):
-    """`roles mode --set on` within ROLES_ON_AFTER of this host's machine user registering: refused (the matrix has
-    not seen the machine principal in shadow yet, review A7 M2). No machine user at all: the setting's own check
-    says so."""
-    host = identity.host_name()
-    if not store.host_owner_machine(conn, host):
-        return
-    cutoff = store.iso_ms(store._utcnow() - ROLES_ON_AFTER)
-    if not store.host_owner_machine(conn, host, issued_before=cutoff):
-        raise ValueError(f"this host's machine user registered less than {ROLES_ON_AFTER.total_seconds() // 3600:g} h "
-                         "ago: stay in shadow for at least one night, check `python3 tasks.py roles shadow --since "
-                         "<day of registration>` for `machine:` rows (what the matrix would refuse the owner's "
-                         "sessions), then set `on`")
-
-
-def run_roles(conn, args):
-    """Phase 5a A3: the shadow log of the permission matrix (setting roles_enforce): what it would have refused,
-    turned into a proposal or hidden from a listing, grouped for the daily list the task-manager reviews."""
-    if args.roles_cmd == "mode":
-        if args.set_mode == "on":
-            roles_on_wait(conn)
-        if args.set_mode:
-            act(conn, "setting.set", key="roles_enforce", value=args.set_mode)   # perform lets this repair through
-        problem = actions.roles_mode_problem(conn)
-        mode = None if problem else actions.roles_mode(conn)
-        if args.json:
-            return print(json.dumps({"roles_enforce": mode, "problem": problem}))
-        return print(f"roles_enforce: {mode}" if mode else
-                     f"roles_enforce: UNUSABLE\nPROBLEM: the saved value can't be used (every write the matrix "
-                     f"would not allow fails until it is repaired: `python3 tasks.py roles mode --set shadow`): "
-                     f"{problem}")
-    day = args.day or (None if args.since else datetime.now(ZoneInfo("Europe/Berlin")).strftime("%Y-%m-%d"))
-    rows = store.roles_shadow_list(conn, day, args.since)
+def run_roles(args):
+    """`roles mode`: the role rules are always enforced (permissions.py, phase 5a A8). Kept because the standing
+    rules and notes name it."""
     if args.json:
-        return dump(rows)
-    if not rows:
-        return print("nothing the matrix would have refused" + (f" on {day}" if day else ""))
-    for r in rows:
-        print(f"{r['day']}  {r['n']:>4}x  {r['outcome']:<8} {r['action']:<24} {r['actor']}  {r['reason']}")
-    return None
+        return print(json.dumps({"roles_enforce": "on", "problem": None}))
+    return print("roles_enforce: on")
 
 
 def print_proposal(p, names, full=False):
     """One proposal: a line, and with `full` its payload (the exact params the approval would apply)."""
-    mark = " [applied under shadow]" if p["shadow"] else ""
+    mark = " [applied in the shadow week]" if p["shadow"] else ""
     print(f"P-{p['id']:<4} {p['status']:<9} {names.get(p['project_id'], '-'):<14} {p['actor']}  {p['summary']}{mark}")
     if full:
         print(f"       proposed {berlin(p['created_at'])}" + (f", {p['status']} by {p['reviewer']}: {p['note'] or ''}"
@@ -662,9 +633,6 @@ def write_machine_file(path, rec, replace=True):
         raise
 
 
-ROLES_ON_AFTER = timedelta(hours=20)     # `roles mode --set on` waits this long after the host's machine user registered
-
-
 def _undo_registration(conn, r, why):
     """register-host failed after the machine user was registered: revoke it (its token with it), so the owner
     re-runs the command; when even that fails, say exactly what is left and how to finish by hand."""
@@ -687,7 +655,6 @@ def register_host(conn, args):
     is full control, D-290), inside the container (the token belongs to the host: K2), when this host has a
     machine user already (a lost token is re-issued with `machine code --user ID`), or when the token file
     can't be written (checked before the code is spent)."""
-    import socket
     import roles
     env = os.environ
     if host_mod.in_container():
@@ -721,11 +688,7 @@ def register_host(conn, args):
         _undo_registration(conn, r, f"the token file {path} could not be written ({type(e).__name__}: {e})")
     out = {"user_id": r["user_id"], "label": r["label"], "token_id": r["token_id"], "file": path, "owner": True}
     done = (f"machine {r['user_id']} ({r['label']}) registered for this host and granted the owner role; "
-            f"token written to {path}\nSessions that start from now on act as machine:{r['user_id']} (owner). "
-            "Next: stay in shadow for at least one night (the matrix has never seen this principal), then check "
-            "`python3 tasks.py roles shadow --since <day of registration>` for `machine:` rows and only then "
-            f"`python3 tasks.py roles mode --set on` (it refuses within {ROLES_ON_AFTER.total_seconds() // 3600:g} h "
-            "of the registration).")
+            f"token written to {path}\nSessions that start from now on act as machine:{r['user_id']} (owner).")
     try:
         deliver(g)
     except ValueError as e:      # everything else is done: say so
@@ -1136,6 +1099,10 @@ def run_doc(conn, args):
 
 def run(conn, args):
     c = args.cmd
+    if c in ("add", "edit") and args.title is not None:
+        warning = store.stage_name_warning(args.title)
+        if warning:
+            print(f"warning: {warning}", file=sys.stderr)
     if c == "add":
         task_out(args, act(conn, "task.add", title=args.title, description=args.description,
                            project=project_ref(args.project), priority=args.priority, kind=args.kind,
@@ -1190,8 +1157,10 @@ def run(conn, args):
                                ("project", project_ref(args.project)), ("kind", args.kind)) if v is not None}
         if args.sessions is not None:
             f["estimated_sessions"] = float(args.sessions) if args.sessions.strip() else None
+        if args.agreed is not None:
+            f["agreed"] = args.agreed
         if not f:
-            raise ValueError("nothing to change (use --title/-d/--project/--kind/--sessions)")
+            raise ValueError("nothing to change (use --title/-d/--project/--kind/--sessions/--agreed)")
         task_out(args, act(conn, "task.edit", task_id=args.id, **f))
     elif c == "prio":
         task_out(args, act(conn, "task.priority", task_id=args.id, priority=args.priority))
@@ -1250,6 +1219,8 @@ def run(conn, args):
         return run_now(conn, args) or 0
     elif c == "sprint":
         return run_sprint(conn, args) or 0
+    elif c == "refusals":
+        run_refusals(conn, args)
     elif c == "notice":
         run_notice(conn, args)
     elif c == "machine":
@@ -1257,7 +1228,7 @@ def run(conn, args):
     elif c == "grant":
         return run_grant(conn, args) or 0
     elif c == "roles":
-        return run_roles(conn, args) or 0
+        return run_roles(args) or 0
     elif c in ("proposals", "review"):
         return run_proposals(conn, args) or 0
     elif c == "runs":
@@ -1326,7 +1297,8 @@ def run_inbox_messages(conn, args):
         m = store.inbox_row(conn, args.id)
         return dump(m) if args.json else print_inbox_message(m, full=True)
     if ic == "reply":
-        m = act(conn, "inbox.reply", message_id=args.id, answer=args.answer, needs_input=args.needs_input)
+        m = act(conn, "inbox.reply", message_id=args.id, answer=args.answer, needs_input=args.needs_input,
+                **picture_params(args))
     else:   # retry
         m = act(conn, "inbox.retry", message_id=args.id)
     if args.json:
@@ -1540,6 +1512,37 @@ def print_question(q):
         print(f"   answer ({berlin(q['answered_at'])}): {q['answer']}")
 
 
+class _ImageArg(argparse.Action):
+    """--image FILE, repeatable; a --caption after it belongs to it."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        namespace.images = [*(namespace.images or []), [values, None]]
+
+
+class _CaptionArg(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        images = getattr(namespace, "images", None)
+        if not images or images[-1][1] is not None:
+            parser.error("--caption goes after the --image it describes, one each")
+        images[-1][1] = values
+
+
+def add_image_args(q):
+    q.add_argument("--image", dest="images", action=_ImageArg, metavar="FILE",
+                   help=f"a picture for the owner (png, jpeg or webp by content; at most {pictures.MAX_COUNT} of "
+                        f"{pictures.MAX_BYTES // (1024 * 1024)} MB; repeatable)")
+    q.add_argument("--caption", action=_CaptionArg, help="the caption of the --image before it (e.g. \"A\")")
+
+
+def picture_params(args):
+    """The `pictures` param of the --image files (D-428), {} without one."""
+    if not args.images:
+        return {}
+    if len(args.images) > pictures.MAX_COUNT:           # before any file is read
+        raise ValueError(f"too many pictures ({len(args.images)} > {pictures.MAX_COUNT})")
+    return {"pictures": [pictures.from_file(path, caption) for path, caption in args.images]}
+
+
 def run_question(conn, args):
     """Phase 4b Q3: questions for the owner (ask, list, answer, close). The owner answers on the dashboard, or here."""
     qc = args.question_cmd
@@ -1561,12 +1564,44 @@ def run_question(conn, args):
             p = store.get_project(conn, host_mod.caller_dir())
             project = p["name"] if p else None
         q = act(conn, "task.ask", question=args.text, title=args.title, options=args.option, project=project,
-                created_by_session=os.environ.get("CLAUDE_CODE_SESSION_ID"))
+                created_by_session=os.environ.get("CLAUDE_CODE_SESSION_ID"), **picture_params(args))
     elif qc == "answer":
         q = act(conn, "question.answer", task_id=args.id, answer=args.text)
     else:   # close
         q = act(conn, "question.close", task_id=args.id, reason=args.reason)
     return dump(q) if args.json else print(f"question #{q['id']}: {q['status']}")
+
+
+def run_refusals(conn, args):
+    """D-425: the permission prompts refused during runs, grouped by cause (list, show one, solve, reopen)."""
+    rc = args.refusals_cmd
+    if rc in ("solve", "reopen"):
+        params = {"cause_id": args.id, **({"note": args.note} if args.note else {})}
+        c = act(conn, f"refusal.{rc}", **params)
+        return dump(c) if args.json else print(f"#{c['id']} {c['cause']}: {c['state']}")
+    if rc == "show":
+        c = store.get_refusal_cause(conn, args.id)
+        if c is None:
+            raise store.NotFound(f"no refused kind of call #{args.id}")
+        rows = store.list_refusals(conn, args.id, args.limit)
+        if args.json:
+            return dump(dict(c, refusals=rows))
+        print(f"#{c['id']} [{c['state']}] {c['cause']}" + (f"\n   note: {c['note']}" if c["note"] else ""))
+        for r in rows:
+            who = f"worker {r['agent_id']} ({r['agent_type'] or '?'})" if r["agent_id"] else "main session"
+            print(f"- {berlin(r['at'])} {r['session_id'][:8]} {who}: {r['tool']}: {r['wanted']}\n"
+                  f"     why it asked: {r['reason'] or 'not known'}\n     instead: {r['did_next'] or 'not known'}")
+        return None
+    pid = doc_project(conn, args.project)["id"] if args.project else None
+    rows = store.list_refusal_causes(conn, project_id=pid, state=None if args.all else "open")
+    if args.json:
+        return dump(rows)
+    if not rows:
+        return print("no refused permission prompts" + ("" if args.all else " without a permanent way (--all: the solved ones too)"))
+    for c in rows:
+        print(f"#{c['id']} [{c['state']}] {c['count']}x, last {berlin(c['last_at'])}, {c['project_name'] or 'no project'}: {c['cause']}"
+              + (f"\n   note: {c['note']}" if c["note"] else ""))
+    return None
 
 
 def run_notice(conn, args):
@@ -1583,7 +1618,7 @@ def run_notice(conn, args):
         return None
     if nc == "post":
         text = sys.stdin.read() if args.text == "-" else args.text
-        params = {"title": args.title, "text": text}
+        params = {"title": args.title, "text": text, **picture_params(args)}
         if args.project:
             params["project"] = doc_project(conn, args.project)["id"]
         n = act(conn, "notice.post", **params)
@@ -1666,6 +1701,8 @@ def parser():
     p.add_argument("--kind", choices=store.TASK_KINDS)
     p.add_argument("--sessions", metavar="N", help='estimated session windows this stage still needs '
                    '(stage ETA, D-213); "" = clear (the default from history is used)')
+    p.add_argument("--agreed", metavar="FROM..TO", help='the stage\'s agreed date, e.g. "2026-12-24 18:00..2026-12-28 06:00" '
+                   'or "2026-12-24" (Berlin); shown instead of the estimate; "" = clear')
     p = sub.add_parser("prio", parents=[js], help="set one stage's priority")
     p.add_argument("id", type=int)
     p.add_argument("priority", choices=store.PRIORITIES)
@@ -1712,6 +1749,7 @@ def parser():
     q.add_argument("--needs-input", action="store_true",
                    help="the reply asks the owner something or waits for their decision: it shows under "
                         "'Needs your input' until they answer or dismiss it (D-324)")
+    add_image_args(q)
     q = ibs.add_parser("retry", parents=[js], help="send a failed message again")
     q.add_argument("id", type=int)
     p = sub.add_parser("handoff", help="compaction hand-offs (D-144)")
@@ -1904,6 +1942,7 @@ def parser():
     q.add_argument("--option", action="append", help="a short answer choice (repeat for more); the owner may "
                                                      "always type an answer of their own")
     q.add_argument("--project", help="name or directory (default: the project of the current directory)")
+    add_image_args(q)
     q = qs.add_parser("list", parents=[js], help="the open questions")
     q.add_argument("--answered", action="store_true", help="the recent answered or closed ones instead")
     q.add_argument("--limit", type=int, default=30, help="with --answered: how many (default 30)")
@@ -1914,6 +1953,20 @@ def parser():
     q = qs.add_parser("close", parents=[js], help="a question that no longer needs the owner (cancelled, audited)")
     q.add_argument("id", type=int)
     q.add_argument("--reason", required=True)
+    p = sub.add_parser("refusals", parents=[js], help="permission prompts refused during runs, grouped by cause (D-425): "
+                                                      "list | show | solve | reopen")
+    p.add_argument("--all", action="store_true", help="also the solved ones")
+    p.add_argument("--project", help="name or directory (default: all projects)")
+    rs = p.add_subparsers(dest="refusals_cmd")
+    q = rs.add_parser("show", help="the refused calls of one cause: what, why it asked, what was done instead")
+    q.add_argument("id", type=int)
+    q.add_argument("--limit", type=int, default=20)
+    q = rs.add_parser("solve", help="it has a permanent way without a prompt now (records only, changes no permission)")
+    q.add_argument("id", type=int)
+    q.add_argument("--note", required=True, help="which way")
+    q = rs.add_parser("reopen", help="undo solve")
+    q.add_argument("id", type=int)
+    q.add_argument("--note")
     p = sub.add_parser("notice", help="notices for the owner on the dashboard (D-306): post | list | dismiss")
     ns = p.add_subparsers(dest="notice_cmd", required=True)
     q = ns.add_parser("post", parents=[js], help="post a notice (shown until the owner dismisses it)")
@@ -1921,6 +1974,7 @@ def parser():
     q.add_argument("--text", required=True, help=f"the full content, at most {store.NOTICE_TEXT_MAX} "
                                                  "characters; - = stdin")
     q.add_argument("--project", help="name or directory of the project it is about (default: none)")
+    add_image_args(q)
     q = ns.add_parser("list", parents=[js], help="the notices still shown")
     q.add_argument("--all", action="store_true", help="also the dismissed ones")
     q = ns.add_parser("dismiss", parents=[js], help="dismiss a notice")
@@ -1968,7 +2022,7 @@ def parser():
     p.add_argument("--project", help="name or directory (default: every project you may see)")
     p.add_argument("--all", action="store_true", help="every proposal, the decided ones too")
     p.add_argument("--status", choices=("proposed", "approved", "edited", "rejected", "postponed"))
-    p.add_argument("--shadow", action="store_true", help="also those recorded while roles_enforce=shadow")
+    p.add_argument("--shadow", action="store_true", help="also the shadow week's old records (already applied)")
     p.add_argument("--show", type=int, metavar="ID", help="one proposal with its payload")
     p = sub.add_parser("review", parents=[js], help="decide an agent's proposal (D-188): approve | edit | reject | "
                                                     "postpone")
@@ -1990,15 +2044,9 @@ def parser():
                                                      "(the task-manager's step)")
     p.add_argument("id", type=int)
 
-    p = sub.add_parser("roles", help="the permission matrix in shadow mode (phase 5a A3): shadow | mode")
+    p = sub.add_parser("roles", help="the role rules (permissions.py): mode (they are always on)")
     rs = p.add_subparsers(dest="roles_cmd", required=True)
-    q = rs.add_parser("shadow", parents=[js], help="what the matrix would have refused, made a proposal or "
-                      "hidden (today's list; --day, --since for others)")
-    q.add_argument("--day", help="YYYY-MM-DD (Berlin), default today")
-    q.add_argument("--since", help="every day from YYYY-MM-DD on")
-    q = rs.add_parser("mode", parents=[js], help="the roles_enforce setting (--set: write it, the repair of an "
-                      "unusable saved value)")
-    q.add_argument("--set", dest="set_mode", choices=("shadow", "on"), help="save this value (setting.set)")
+    rs.add_parser("mode", parents=[js], help="answers roles_enforce: on")
     return ap
 
 

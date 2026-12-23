@@ -13,9 +13,9 @@ tool call without an authenticated machine (mcp_http.require_remote).
                 when unhealthy. Not an MCP route and not forwarded (the Gate answers it before the app).
 
 Start: the data directory must be mounted and the master key must load (service.start; it refuses with a
-message, exit 78). A bind other than loopback (the container's default, 0.0.0.0: the SDK's DNS-rebinding
-protection is on only for a loopback host, the port is internal to the compose network, K0) is refused, also exit
-78, unless `roles_enforce` is `on` (mcp_http.check_bind, M1): the compose MCP service starts only once roles are on.
+message, exit 78). A bind other than loopback is the container's default (0.0.0.0): the SDK's DNS-rebinding
+protection is on only for a loopback host, the port is internal to the compose network (K0), and every call needs
+a machine token whose user's grants limit it (the role matrix).
 
   mcp_service.py serve [--host H] [--port N] [--public-url U]   the server (`afclaude mcp serve`); host default
                                 $AFCLAUDE_MCP_HOST, else 0.0.0.0 in the container and 127.0.0.1 elsewhere; N default
@@ -38,7 +38,6 @@ from starlette.concurrency import run_in_threadpool
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import actions  # noqa: E402
 import mcp_http  # noqa: E402
 import service  # noqa: E402
 import store  # noqa: E402
@@ -107,23 +106,14 @@ def default_host() -> str:
     return os.environ.get("AFCLAUDE_MCP_HOST") or ("0.0.0.0" if service.in_container() else mcp_http.DEFAULT_HOST)
 
 
-def check_bind(host: str) -> None:
-    """mcp_http.check_bind against the DB's roles_enforce setting (read now: the start check, M1)."""
-    conn = store.connect()
-    try:
-        mcp_http.check_bind(host, actions.roles_mode(conn))
-    finally:
-        conn.close()
-
-
 def serve(host: str, port: int, public_url: str | None = None) -> int:
     if store.fence_startup_check("mcp", log=lambda m: print(m, flush=True)):     # B5: a rollback is swapping the database
         return store.fence_exit()
     try:
         service.start("mcp", mounted=service.in_container())
-        check_bind(host)
+        store.connect().close()      # an unreachable DB fails the start, not the first tool call
         app = build_app(host, port, public_url)
-    except (service.ServiceError, mcp_http.Refused, actions.RolesFailure) as e:
+    except (service.ServiceError, mcp_http.Refused) as e:
         return service.refuse("mcp", e)
     except Exception as e:      # noqa: BLE001 - any other start error (a bad public URL, an unreachable DB): the same exit and alert
         traceback.print_exc(file=sys.stderr)    # an unexpected error: its traceback goes to the log, the alert has one line

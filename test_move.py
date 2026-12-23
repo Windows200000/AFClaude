@@ -240,14 +240,8 @@ class Fence(MoveBase):
         with self.assertRaisesRegex(move.MoveError, "no fence"):
             move.unfence(self.db, confirmed=True)
 
-    def roles_on(self):
-        p = mock.patch.object(actions, "roles_mode", return_value="on")      # the matrix decides alone (D-346)
-        p.start()
-        self.addCleanup(p.stop)
-
     def test_unfence_is_for_a_human_owner_and_refused_before_the_fence_ends_d383(self):
         self.mv()
-        self.roles_on()
         for actor in ("agent:s-worker", "runner:rollback", "task-manager:s-tm"):
             with self.assertRaises(actions.RoleRefusal, msg=actor):
                 move.unfence(self.db, confirmed=True, actor=actor)
@@ -257,22 +251,10 @@ class Fence(MoveBase):
         self.assertEqual(self.audit("install.unfenced"), [])
         self.assertEqual(move.unfence(self.db, confirmed=True, actor="cli")["ended"]["kind"], "move")   # the host owner
 
-    def test_unfence_in_shadow_applies_the_old_owner_only_rule_before_the_fence_ends(self):
-        self.mv()
-        self.assertEqual(actions.roles_mode(store.connect(self.db)), "shadow")      # the fallback, not D-346's `on`
-        with mock.patch.object(actions, "is_autonomous", return_value=True):         # what perform's old rule asks
-            with self.assertRaisesRegex(actions.Forbidden, "autonomous"):
-                move.unfence(self.db, confirmed=True, actor="agent:s-worker")
-        f = store.fence_read(self.db)
-        self.assertEqual((f["kind"], f["phase"]), ("move", "moved"))                # refused before anything changed
-        self.assertIsNotNone(self.meta("moved_at"))
-        self.assertEqual(self.audit("install.unfenced"), [])
-
     def test_unfence_with_moved_at_set_and_no_fence_only_writes_the_record(self):
         bundle = self.mv()["bundle"]
         store.fence_release(self.db, None)                    # the install.unfenced write failed after the release
         store._FENCE_HELD.clear()
-        self.roles_on()
         with self.assertRaises(actions.RoleRefusal):          # the owner-only check comes first here too
             move.unfence(self.db, confirmed=True, actor="agent:s-worker")
         self.assertIsNotNone(self.meta("moved_at"))
@@ -285,7 +267,6 @@ class Fence(MoveBase):
             move.unfence(self.db, confirmed=True, actor="cli")
 
     def test_a_refused_actor_is_turned_away_in_step_0_before_the_fence_d383(self):
-        self.roles_on()
         with self.assertRaises(actions.RoleRefusal):
             self.mv(actor="agent:s-worker")
         self.assertIsNone(store.fence_read(self.db))

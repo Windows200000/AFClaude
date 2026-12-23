@@ -107,7 +107,8 @@ NO_5D_NOTE = ("this bundle holds AFClaude's own data only (database, undo histor
 
 
 CLAUDE_NOTE = ("the move file carries the Claude part (login unless --no-credentials, transcripts, settings, hooks) inside "
-               "the password envelope: restore it once, on one server only, with the same password")
+               "the password envelope: restore it once, on one server only, with the same password. A carried login works on one "
+               "side only: if the old installation renews it first, sign in anew on the new one")
 
 
 class MoveError(backup.BackupError):
@@ -355,8 +356,8 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
     if rollback.inside_service():
         raise MoveError("this is a service container (runner, web or mcp): the service exits on the move fence, the "
                         "container with it, and the move with that. Run it from a one-off container of the same image "
-                        "on the same data volume (`docker compose run --rm --entrypoint python3 <runner service> "
-                        "backup.py create --move ...`), or on the host with the containers stopped")
+                        f"on the same data volume ({backup.oneoff_hint('create --move ...')}), or on the host with the "
+                        "containers stopped")
     if not os.path.isfile(db):
         raise MoveError(f"no database at {db}")
     if undo_history is not None and undo_history not in CHOICES:
@@ -741,7 +742,7 @@ def main(argv: list[str]) -> int:
                    help="also carry the Claude part (login, transcripts, settings, hooks: the export's selection), read after "
                         "the fence; the move file is then password-protected (D-381)")
     c.add_argument("--no-credentials", action="store_true",
-                   help="with --with-claude: leave the Claude login out (D-174); by default it is IN the move file")
+                   help="with --with-claude: leave the Claude login out (D-174); by default it is IN the move file. " + export.LOGIN_WARNING)
     c.add_argument("--password-file", default=None, metavar="FILE",
                    help="the password of the move file in a file only you can read (mode 600; read once; the same-host move, "
                         "D-397); without it the password is asked at the terminal, typed twice (D-381). Never on the command line")

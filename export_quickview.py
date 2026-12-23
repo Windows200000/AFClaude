@@ -279,7 +279,8 @@ SIDE_RE = re.compile(r"^-\s*\[( |x|X|~|!)\]\s*(.+)$")
 def parse_goals(md):
     """One entry per top-level goal line and per 'Side work' bullet, in
     GOALS.md order. marker is one of ' ', 'x', '~', '!'. Long entries are
-    truncated to a single short line (first sentence / up to ~140 chars)."""
+    truncated to a single short line (first sentence / up to ~140 chars); a cut
+    line also carries `full`, which the page shows on expand."""
     out, in_side = [], False
     for line in (md or "").splitlines():
         if line.strip().lower().startswith("side work"):
@@ -295,12 +296,21 @@ def parse_goals(md):
         if len(short) > 140:
             short = short[:137].rstrip() + "..."
         out.append({"marker": marker if marker in "x~!" else " ", "text": short, "side": in_side})
+        if short != text:
+            out[-1]["full"] = text
     return out
+
+
+def goals_changed_at():
+    """When the goal list's content last changed (ISO), or None without a goals doc in the DB: docs.updated_at moves
+    with a new entry only (the same text again writes none), so never the export's or a file's time."""
+    at = db_doc("goals")[1]
+    return at.isoformat() if at else None
 
 
 # ------------------------------------------------------------ task-store stages
 
-PHASE_RE = re.compile(r"^Dashboard\s+(\d+)([a-z]?)\s*:?\s*(.*)$", re.I)
+PHASE_RE = store.PHASE_RE
 
 
 def _stage(t, eta=None):
@@ -491,6 +501,26 @@ def requests_block():
                         "at_berlin": bstr(at), "handled_berlin": bstr(store.parse_iso(r["handled_at"]))
                         if r.get("handled_at") else None, "tmux": res.get("tmux"), "reason": res.get("reason")})
         return {"requests": out}
+    except Exception as e:  # noqa: BLE001 - shown on the page, never breaks the export
+        return {"error": f"{type(e).__name__}: {str(e)[:300]}"}
+
+
+REFUSED_SHOWN = 30           # refused_block: the causes listed (open ones first)
+
+
+def refused_block():
+    """D-425: what AFClaude refused because it would have opened a permission prompt in a run, by cause: how often, when
+    last, solved or not, with the task-manager's note. No commands or full paths. A display path like requests_block."""
+    try:
+        conn = store.connect()
+        try:
+            rows = store.list_refusal_causes(conn)
+        finally:
+            conn.close()
+        return {"open": sum(r["state"] == "open" for r in rows), "total": len(rows),
+                "causes": [{"cause": r["cause"], "project": r["project_name"], "count": r["count"], "solved": r["state"] == "solved",
+                            "note": r["note"], "last_berlin": bstr(store.parse_iso(r["last_at"])) if r["last_at"] else None}
+                           for r in rows[:REFUSED_SHOWN]]}
     except Exception as e:  # noqa: BLE001 - shown on the page, never breaks the export
         return {"error": f"{type(e).__name__}: {str(e)[:300]}"}
 
@@ -1278,6 +1308,7 @@ def main():
         "keepalive": keepalive_and_usage(now),
         "context": context_block(now),
         "goals": parse_goals(doc_source("GOALS.md", os.path.join(HERE, "GOALS.md"))[0]),
+        "goals_changed_at": goals_changed_at(),
         "stages": stages(ka.read_usage_cache(), now),
         "preview_from": PREVIEW_FROM,  # D-211: owner-preview marker for the phase strip (§10.9)
         "preview": preview_block(),  # D-211/D-306: the owner preview build, if published (tools/build_preview.py)
@@ -1285,6 +1316,7 @@ def main():
         "needs_input": needs_input(),
         "inbox": inbox_block(),
         "requests": requests_block(),
+        "refused": refused_block(),
         "sprint": sprint_block(now),
         "cron": cron_entries(),
         "docs": docs,

@@ -28,8 +28,7 @@ Phase 5b K4, two layouts (D-339), chosen by AFCLAUDE_LAYOUT (environment, else d
     docker/.env): file names in docker/, comma-separated (compose.host-mounts.yml, compose.subnet.yml). After the
     recreate the script waits for all three health checks (a bounded wait; an unhealthy or exited service fails
     the deploy with its last health output, alerted). afclaude-mcp is in the compose profile `mcp` (K5 part 2a): it
-    is neither started nor waited for unless COMPOSE_PROFILES (environment, else docker/.env) names `mcp`, and then
-    only with roles_enforce `on` (its 0.0.0.0 bind refuses to start otherwise: the deploy refuses first, D-343).
+    is neither started nor waited for unless COMPOSE_PROFILES (environment, else docker/.env) names `mcp`.
 
 Steps: 0) refuse within START_GUARD (30 min) before or after a scheduled session-window start
 (schedule.py): from phase 3a S5 on, a restart during a start is an alert + pause (D-257), and a
@@ -72,6 +71,7 @@ import runner  # noqa: E402  (drain)
 import host  # noqa: E402  (the kit files and HOST_KIT_VERSION of the code being deployed)
 import schedule  # noqa: E402
 import store  # noqa: E402
+import afclaude_config  # noqa: E402
 import identity  # noqa: E402
 
 NAME = "afclaude"                              # the container name prefix (AFCLAUDE_NAME, services layout), and the single container
@@ -398,32 +398,6 @@ def drop_stale_mcp(lay: str, run: Optional[Callable[..., "subprocess.CompletedPr
     return remove_container(f"{name_prefix()}-mcp", run=run)
 
 
-def check_mcp_profile(lay: str, mode: Optional[Callable[[], str]] = None) -> bool:
-    """False (printed why) when the services layout enables the `mcp` profile while roles_enforce is not `on`: the
-    service binds 0.0.0.0 and would exit 78 at once (mcp_http.check_bind, D-343), so the deploy would end in a failed
-    health wait after the drain. Needs check_data() first (it points store.DB_PATH at the mounted database)."""
-    if lay != "services" or not mcp_enabled():
-        return True
-    import actions
-
-    def read() -> str:
-        conn = store.connect()
-        try:
-            return actions.roles_mode(conn, report=False)
-        finally:
-            conn.close()
-    try:
-        current = (mode or read)()
-    except actions.RolesFailure as e:
-        current = f"unusable ({e})"
-    if current == "on":
-        return True
-    print(f"deploy refused: COMPOSE_PROFILES enables the mcp service (it listens on 0.0.0.0), but roles_enforce is "
-          f"{current!r}, not 'on': it would exit 78 at start. Set roles on first (tasks.py roles mode --set on) or drop "
-          "the mcp profile from COMPOSE_PROFILES. Nothing was drained.")
-    return False
-
-
 def check_data() -> Optional[str]:
     """The data directory the containers will mount (AFCLAUDE_DATA, no default: D-180/D-187) must be set and hold
     the database; the drain goes through that database, so store.DB_PATH is pointed at it. -> the database's path,
@@ -551,12 +525,13 @@ def installed_kit_answer(run: Callable[..., "subprocess.CompletedProcess[str]"] 
     return info
 
 
-def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer, *, old_ok: bool = False) -> bool:
+def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer, *, old_ok: bool = False,
+                   oldest: int = 0) -> bool:
     """False (printed why) when the layout uses the host kit and the code being deployed has other kit files
     (docker/host-kit/host_exec.py, ka_resume.sh) or another HOST_KIT_VERSION than the installed kit: the new
     container's host check would fail at once and pause every start (K6, review:k6-fixes) until the owner
-    re-runs the install. old_ok (a normal deploy, not a cut-over): the older kit the code still runs with (host.OLD_KITS)
-    passes, with a line that says so. Not in kit mode (the pre-kit compose.yml): True, nothing asked."""
+    re-runs the install. old_ok (a normal deploy, and the move of phase 5e): an older kit the code still runs with
+    (host.OLD_KITS), from kit `oldest` on, passes with a line that says so. Not in kit mode (the pre-kit compose.yml): True, nothing asked."""
     try:
         if not kit_mode(lay):
             return True
@@ -572,7 +547,7 @@ def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer, 
     theirs = {"kit_version": info.get("kit_version"), "files": info.get("files")}
     if mine == theirs:
         return True
-    if old_ok and host.is_old_kit(theirs):
+    if old_ok and host.is_old_kit(theirs, oldest):
         print(f"note: the installed host kit {theirs['kit_version']} is older than this code's {host.HOST_KIT_VERSION}; the code "
               f"still runs with it, without what needs the new one. To get that: {INSTALL_HINT}.")
         return True
@@ -676,6 +651,60 @@ def cleanup_after_deploy(run: Optional[Callable[..., "subprocess.CompletedProces
               "the deploy succeeded and stays; only the cleanup of unused leftovers failed: " + "; ".join(failures)[:1200])
 
 
+def _stamp(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _day(value: str) -> str:
+    return _stamp(value).astimezone(afclaude_config.BERLIN).strftime("%d.%m. %H:%M")
+
+
+def freshness_reminders(run: Callable[..., "subprocess.CompletedProcess[str]"] = subprocess.run) -> List[str]:
+    """What the temporary dashboard may show stale after a deploy, one line each: the goal list (doc `goals`) when
+    branches were merged to main since it last changed, and the in_progress/finishing stages whose state (and with it
+    the waits-for text) is older than the last merge. The rules alone did not keep them current. Empty for a new install
+    (no project); a failed DB read or git log raises."""
+    merges = [line.split("\t", 1) for line in run(
+        ["git", "-C", HERE, "log", "--merges", "--first-parent", "--format=%cI%x09%s", "main"],
+        capture_output=True, text=True, check=True).stdout.splitlines()]
+    if not merges:
+        return []
+    conn = store.connect()
+    try:
+        p = store.get_project(conn, host.repo_dir())
+        if p is None:
+            return []
+        doc = store.get_doc(conn, p["id"], "goals")
+        stages = [(t, max((e["ts"] for e in store.task_events(conn, t["id"]) if e["event"] in ("started", "finishing")),
+                          default=t["created_at"]))
+                  for t in store.list_tasks(conn, status=["in_progress", "finishing"], project=p["id"])]
+    finally:
+        conn.close()
+    lines = []
+    names = [re.sub(r"^Merge branch '([^']+)'.*", r"\1", subject) for at, subject in merges
+             if doc is not None and _stamp(at) > _stamp(doc["updated_at"])]
+    if doc is not None and names:
+        lines.append(f"UPDATE THE GOALS: merged to main since the goal list last changed ({_day(doc['updated_at'])}): "
+                     f"{', '.join(names)}. Write the new state with `python3 tasks.py doc set goals -`.")
+    last = max(_stamp(at) for at, _ in merges)
+    old = [f"#{t['id']} {t['title']} ({t['status']} since {_day(since)})" for t, since in stages if _stamp(since) < last]
+    if old:
+        lines.append(f"CHECK THE STAGES: unchanged since before the last merge: {'; '.join(old)}. Still true? Else "
+                     "`python3 tasks.py done|finishing|start`.")
+    return lines
+
+
+def print_freshness_reminders() -> None:
+    """The last lines of a deploy that rebuilt. Reminders only: a failure is alerted, the deploy's result stays."""
+    try:
+        lines = freshness_reminders()
+    except Exception as e:  # noqa: BLE001 - reported below
+        lines = [f"goals/stages reminder FAILED (the deploy is not affected): {type(e).__name__}: {e}"]
+        alert("deploy: the goals/stages reminder failed", lines[0][:1200])
+    for line in lines:
+        print(line)
+
+
 def code_version(run: Callable[..., "subprocess.CompletedProcess[str]"] = subprocess.run) -> str:
     return run(["git", "-C", HERE, "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
               check=True).stdout.strip()
@@ -709,8 +738,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not check_machine_host():
         return 1
     if lay == "services" and (check_data() is None or not check_quickview_env() or not check_old_container()):
-        return 1
-    if not check_mcp_profile(lay):
         return 1
     if not check_host_kit(lay, old_ok=True):              # --force does not skip it either: the start would pause, not race
         return 1
@@ -758,6 +785,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return r.returncode
     if lay == "single":
         cleanup_after_deploy()
+        print_freshness_reminders()
         return 0
     try:
         if drop_stale_mcp(lay):
@@ -773,6 +801,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         alert("deploy: the services are not healthy", "; ".join(healthy)[:1200])
     else:
         cleanup_after_deploy()
+    print_freshness_reminders()
     return 0 if ok else 1
 
 

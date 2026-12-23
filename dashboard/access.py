@@ -10,8 +10,7 @@ or a database error raises (500, 503), never "no grants" or "signed out" (D-235)
 Principal.role is the user's highest on any project: it gates an endpoint, not a project. The role on
 one project is in Visibility.levels, checked by routes.Call.require_project (for a write, declared on
 the endpoint, so the dispatcher checks before anything is written). actions.perform's permission
-matrix refuses as well only where roles are enforced (always once phase 5a A8 has removed the shadow
-mode), so the dashboard's own check doesn't rely on it.
+matrix refuses as well (phase 5a A8: always); the dashboard's own check doesn't rely on it.
 """
 from __future__ import annotations
 

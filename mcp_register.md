@@ -11,7 +11,7 @@ claude mcp remove --scope user afclaude      # the old venv registration, if you
 claude mcp add --scope user afclaude -- afclaude mcp stdio
 ```
 
-Needs: the kit installed (`docker/install_host_bridge.sh`, run by you), the container running (the compose profile `mcp`: `docker/compose.services.yml` header; it starts only once `roles_enforce` is `on`), and this host's machine user (`tasks.py machine register-host`). A session without a token file is the host owner (D-330); a session AFClaude drives is a task-manager or agent whatever file there is (D-198). The wrapper refuses (exit 2, nothing run) an `AFCLAUDE_*` variable in the environment other than `AFCLAUDE_AGENT_ID` and `AFCLAUDE_MACHINE_FILE`, and a token file that is a link, not yours, not 0600 or in a directory others can write.
+Needs: the kit installed (`docker/install_host_bridge.sh`, run by you), the container running (the compose profile `mcp`: `docker/compose.services.yml` header), and this host's machine user (`tasks.py machine register-host`). A session without a token file is the host owner (D-330); a session AFClaude drives is a task-manager or agent whatever file there is (D-198). The wrapper refuses (exit 2, nothing run) an `AFCLAUDE_*` variable in the environment other than `AFCLAUDE_AGENT_ID` and `AFCLAUDE_MACHINE_FILE`, and a token file that is a link, not yours, not 0600 or in a directory others can write.
 
 Check: `claude mcp list` shows `afclaude … ✓ Connected`; `/mcp` inside a session lists the tools. Remove: `claude mcp remove --scope user afclaude`.
 

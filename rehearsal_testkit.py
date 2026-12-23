@@ -332,7 +332,7 @@ class Stage:
         return ["unshare", "-m", PYTHON, os.path.abspath(__file__), "box", path]
 
     def run(self, argv: list[str], **kw: Any) -> "subprocess.CompletedProcess[str]":
-        """The driver's injected runner: its one-off containers become boxes, git runs as it is, the venv and pip steps are left out (no
+        """The driver's injected runner: its one-off containers become boxes, git runs as it is, the two venv steps are left out (no
         network here; E6 has them), anything else of docker is refused."""
         if argv[:2] == ["docker", "compose"] and "run" in argv:
             i = argv.index("run")
@@ -348,8 +348,8 @@ class Stage:
             return subprocess.run(self.container(argv[:i], env, mounts, inside), stdin=subprocess.DEVNULL, **kw)
         if argv[0] == "docker":
             raise RehearsalError(f"not in a rehearsal: {' '.join(argv)}")
-        if "venv" in argv or os.path.basename(argv[0]) == "pip":
-            self.m.setdefault("skipped", []).append("venv" if "venv" in argv else "pip")
+        if "venv" in argv or os.path.basename(argv[-1]) == "sync_venv.py":
+            self.m.setdefault("skipped", []).append("venv" if "venv" in argv else "venv packages")
             return subprocess.CompletedProcess(argv, 0, "", "")
         return subprocess.run(argv, **kw)
 

@@ -303,6 +303,13 @@ def _kept_lineages(directory: str, newest_allowed_age: timedelta) -> list[str]:
     return out
 
 
+def oneoff_hint(args: str) -> str:
+    """The command of a one-off container that runs `backup.py <args>`. It replaces the image's entrypoint, the only writer of the host bridge's
+    known_hosts file, so it writes that file itself first; without the mounted host key nothing runs."""
+    return ("`docker compose run --rm --entrypoint sh <runner service> -c 'sed \"s/^/afclaude-host /\" /run/host_ssh/ssh_host_ed25519_key.pub "
+            f">/tmp/afclaude_known_hosts && exec python3 backup.py {args}'`")
+
+
 def _masterkey() -> Any:
     """The masterkey module. It needs `cryptography`, which the host's bare python3 lacks: a bundle that carries the
     key (every format-2 bundle of a database with a master_key_check) can then not be made, verified or restored there,
@@ -314,8 +321,8 @@ def _masterkey() -> Any:
             raise
         raise BackupError("this bundle carries the master key and handling it needs the `cryptography` package, which "
                           "this python does not have: run the command in the AFClaude container (a one-off container "
-                          "of the image: `docker compose run --rm --entrypoint python3 <service> backup.py ...`) or "
-                          "with the repo's venv (`.venv/bin/python backup.py ...`)") from e
+                          f"of the image: {oneoff_hint('...')}) or with the repo's venv (`.venv/bin/python backup.py "
+                          "...`)") from e
     return masterkey
 
 

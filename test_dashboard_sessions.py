@@ -64,6 +64,10 @@ class DbCase(unittest.TestCase):
         self.addCleanup(setattr, store, "_utcnow", saved)
         self.conn = store.connect(self.db, create=True)
         self.addCleanup(self.conn.close)
+        for uid in range(7, 13):       # the matrix asks that a session's user exists
+            self.conn.execute("INSERT INTO users(id, kind, label, created_at, created_by) "
+                              "VALUES (?, 'person', ?, ?, 'owner')", (uid, f"login{uid}", store.now_iso()))
+        self.conn.commit()
 
     def act(self, name, params, actor="user:7"):
         return actions.perform(self.conn, name, params, actor=actor, via="dashboard")
@@ -708,9 +712,8 @@ class RealRows(DbCase):
 
     def test_the_declared_project_is_checked_before_the_handler(self):
         """Every project endpoint x person x project, "viewer on A, manager on B" included: 404 without
-        a grant there, 403 below the role, and a refused write never reaches its handler (in shadow mode,
-        where actions.perform would not refuse)."""
-        self.assertEqual(actions.roles_mode(self.conn), "shadow")
+        a grant there, 403 below the role, and a refused write never reaches its handler (before
+        actions.perform's own check)."""
         self.app_with(*SCOPED)
         a, b = self.a, self.b
         on = {"manager": {a: "manager"}, "editor": {a: "editor"}, "viewer": {a: "viewer"},

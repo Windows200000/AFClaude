@@ -66,6 +66,7 @@ START_GUARD = timedelta(minutes=30)                # no re-apply this close to a
 LOGIN_TIMEOUT = 900.0
 LOGIN_POLL = 5.0
 KIT_COMMANDS = ("claude-config", "claude-export")
+CLAUDE_WRITTEN = ("agentPushNotifEnabled",)        # settings.json keys Claude Code adds by itself (a Remote Control session does, X0 part 2)
 MCP_AFCLAUDE = {"type": "stdio", "command": "afclaude", "args": ["mcp", "stdio"], "env": {}}   # the kit accepts exactly this
 
 
@@ -89,7 +90,7 @@ class BridgeConfigKit(export.BridgeKit):
 
     def check(self) -> None:
         try:
-            info = getattr(host, "check_kit")()
+            info = getattr(host, "check_kit")(old_ok=True, oldest=getattr(host, "NEW_ARGS_KIT"))
         except getattr(host, "HostKitError") as e:
             raise ClaudeHomeError(f"the host kit does not match this code: {e}") from e
         if info is None or not set(KIT_COMMANDS) <= set(info.get("commands", [])):
@@ -465,9 +466,26 @@ def _fetch_sha(kit: export.Kit, scope: export.Scope, rel: str, stage: str) -> Op
     return kit.fetch(scope, [rel], tempfile.mkdtemp(dir=stage))[rel].sha256         # one directory per fetch: the kit names members by number
 
 
+def _claude_added(kit: export.Kit, scope: export.Scope, want: str, stage: str) -> list[str]:
+    """The keys Claude Code itself added to a settings.json that is otherwise exactly what was applied (checksum `want`); [] = something else
+    differs. Only on/off values of the keys in CLAUDE_WRITTEN count; the rest is compared through render_settings's own formatting."""
+    got = kit.fetch(scope, ["settings.json"], tempfile.mkdtemp(dir=stage))["settings.json"]
+    with open(got.local, encoding="utf-8") as fh:
+        try:
+            d = json.load(fh)
+        except ValueError:
+            return []                                  # not JSON any more: the caller reports the difference
+    if not isinstance(d, dict):
+        return []
+    added = [k for k in CLAUDE_WRITTEN if isinstance(d.get(k), bool)]
+    rest = {k: v for k, v in d.items() if k not in added}
+    return added if sha((json.dumps(rest, indent=2) + "\n").encode("utf-8")) == want else []
+
+
 def check(conn: sqlite3.Connection, kit: export.Kit, templates: Optional[Templates] = None) -> list[Finding]:
     """What the host check shows about AFClaude's own config dir (read-only, through the kit): each recorded file on the host
-    against its recorded checksum (missing = fail, changed = warn); each guard hook's copy, and the owner's current original
+    against its recorded checksum (missing = fail, changed = warn; a settings.json that differs only by a key Claude Code writes
+    itself is ok); each guard hook's copy, and the owner's current original
     against the checksum recorded at copy time (D-296: the owner re-copies, so a changed original is a warn, a missing copy a
     fail); the templates as they are now against what was applied (a template change that was not re-applied = warn);
     `cleanupPeriodDays` present in settings.json."""
@@ -483,6 +501,8 @@ def check(conn: sqlite3.Connection, kit: export.Kit, templates: Optional[Templat
             have = _fetch_sha(kit, scope, rel, stage)
             if have is None:
                 out.append(Finding(path, "fail", f"{path} is missing on the host: afclaude setup --reapply"))
+            elif have != want and path == "settings.json" and (added := _claude_added(kit, scope, want, stage)):
+                out.append(Finding(path, "ok", f"{path} matches (Claude Code itself added {', '.join(added)})"))
             elif have != want:
                 out.append(Finding(path, "warn", f"{path} differs from what AFClaude applied: edited by hand? "
                                                  "afclaude setup --reapply puts it back"))

@@ -707,13 +707,31 @@ def view(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, Any
     shown = [t for t in views if t["needs_input"] or t in cards[-CARDS_MAX:]]
     questions = sorted(store.list_tasks(conn, status="blocked", kind=store.QUESTION_KIND), key=lambda t: t["id"])
     replied = {nid: thread_view(conn, t, now, cfg, reset) for nid, t in noticed.items()}
+    noted = [notice_view(n, replied.get(n["id"])) for n in notices]
+    asked = [question_view(conn, t) for t in questions]
+    attach_pictures(store.picture_index(conn), out, [*shown, *replied.values()], noted, asked)
     return {"messages": out, "threads": shown, "older": max(0, older),
-            "notices": [notice_view(n, replied.get(n["id"])) for n in notices],
-            "questions": [question_view(conn, t) for t in questions],
+            "notices": noted,
+            "questions": asked,
             "chat": any(not t["needs_input"] for t in shown),
             "busy": any(m["state"] in BUSY_STATES
                         for m in out + [r for t in [*shown, *replied.values()] for r in t["rows"]]),
             "reset_hours": float(actions.get_setting(conn, "ui_chat_reset_hours")), "max_chars": store.INBOX_TEXT_MAX}
+
+
+def attach_pictures(index: dict[tuple[str, int, int | None], list[dict[str, Any]]], messages: list[dict[str, Any]],
+                    threads: list[dict[str, Any]], notices: list[dict[str, Any]],
+                    questions: list[dict[str, Any]]) -> None:
+    """Put each picture of `index` (store.picture_index) where the view shows its owner (D-428)."""
+    if not index:
+        return
+    for q in [*questions, *(t["question"] for t in threads if t["question"])]:
+        add_pictures(q, index.get(("task", q["id"], None)))
+    for n in [*notices, *(t["notice"] for t in threads if t["notice"])]:
+        add_pictures(n, index.get(("notice", n["id"], None)))
+    for m in [*messages, *(r for t in threads for r in t["rows"])]:
+        for i, r in enumerate(m["replies"]):
+            add_pictures(r, index.get(("inbox", m["id"], i)))
 
 
 PAST_MAX = 100              # past items the page can fetch
@@ -732,6 +750,12 @@ def _decision_at(date: str | None) -> tuple[datetime, str]:
     return local.astimezone(UTC), local.strftime("%d.%m.%Y" + (" %H:%M" if m.group(2) else ""))
 
 
+def add_pictures(owner: dict[str, Any], found: list[dict[str, Any]] | None) -> None:
+    """D-428: `pictures` ({id, caption}) on a view's question, notice, reply or part; no key without one."""
+    if found:
+        owner["pictures"] = found
+
+
 def _past_item(kind: str, ref: str, iso: str | None, title: str, parts: list[tuple[str, str]],
                when: tuple[datetime, str] | None = None) -> tuple[datetime, dict[str, Any]]:
     """One past item with its sort time; `when`: (time, shown) of its own, else `iso` (a stored UTC stamp)."""
@@ -747,9 +771,12 @@ def past(conn: sqlite3.Connection) -> dict[str, Any]:
     and `parts` (who: question, notice, you, task-manager, decision; the text as stored: the page shows it as plain
     text); `shown`: how many the page lists before "Show more"."""
     found: list[tuple[datetime, dict[str, Any]]] = []
+    pics = store.picture_index(conn)
     for q in store.past_questions(conn, PAST_MAX):
-        found.append(_past_item("question", f"question #{q['id']}", q["answered_at"], q["title"],
-                                [("question", q["blocked_question"] or ""), ("you", q["answer"])]))
+        item = _past_item("question", f"question #{q['id']}", q["answered_at"], q["title"],
+                          [("question", q["blocked_question"] or ""), ("you", q["answer"])])
+        add_pictures(item[1]["parts"][0], pics.get(("task", q["id"], None)))
+        found.append(item)
     for rows in store.inbox_past_threads(conn, PAST_MAX):
         rows = [m for m in rows if owner_facing(m)]
         if not rows:
@@ -757,18 +784,26 @@ def past(conn: sqlite3.Connection) -> dict[str, Any]:
         root = rows[0]
         asked = store.get_task(conn, root["question_id"]) if root.get("question_id") is not None else None
         parts = [("question", asked["blocked_question"] or "")] if asked is not None else []
+        shots = {0: pics.get(("task", asked["id"], None))} if asked is not None else {}   # pictures by part
         note = quoted(root)
         shown = None
         for m in rows:
             saw = quoted(m)                  # D-409: what was replied to, again where the notice changed in between
             if saw is not None and saw != shown:
+                if shown is None:        # a notice's pictures once, under its first quote
+                    shots[len(parts)] = pics.get(("notice", m["notice_id"], None))
                 parts.append(("notice", f"{saw['title']}\n\n{saw['text']}"))
                 shown = saw
             parts.append(("you", m["text"]))
-            parts.extend(("task-manager", r["text"]) for r in store.inbox_replies(m))     # D-387: one each
-        found.append(_past_item("thread", f"inbox #{root['id']}", root["dismissed_at"],
-                                asked["title"] if asked is not None else
-                                note["title"] if note is not None else one_line(root["text"]), parts))
+            for i, r in enumerate(store.inbox_replies(m)):                                # D-387: one each
+                shots[len(parts)] = pics.get(("inbox", m["id"], i))
+                parts.append(("task-manager", r["text"]))
+        item = _past_item("thread", f"inbox #{root['id']}", root["dismissed_at"],
+                          asked["title"] if asked is not None else
+                          note["title"] if note is not None else one_line(root["text"]), parts)
+        for at, found_pics in shots.items():
+            add_pictures(item[1]["parts"][at], found_pics)
+        found.append(item)
     for d in store.past_owner_decisions(conn, PAST_MAX):
         text = d["words"] or d["summary"]
         found.append(_past_item("decision", d["id"], None, d["title"], [("decision", text)] if text else [],

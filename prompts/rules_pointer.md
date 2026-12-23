@@ -1,1 +1,1 @@
-Your standing task-manager rules (task-manager, AFClaude repo, guard and AFK rules) were loaded at session start / after compaction by the SessionStart hook; follow them.
+Your standing task-manager rules (task-manager, AFClaude repo, guard and AFK rules) were loaded at session start / after compaction by the SessionStart hook; follow them. Above all, never open a permission prompt (D-423): it freezes the run.

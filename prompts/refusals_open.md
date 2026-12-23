@@ -1,0 +1,1 @@
+Calls that were refused because they would have opened a permission prompt, still without a permanent way: {refused}. For each find a way that needs no prompt (another tool or path, or a narrow permission rule you propose to the owner), then note it with `python3 {tools}tasks.py refusals solve ID --note "…"`; `python3 {tools}tasks.py refusals` lists them.

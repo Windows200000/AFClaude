@@ -25,6 +25,7 @@ from unittest import mock
 import testenv  # noqa: F401  (hermetic DB/config; before any AFClaude module)
 import actions
 import decisions as dec
+import host  # noqa: E402
 import store
 import tasks
 from test_decisions import SOURCE
@@ -84,6 +85,12 @@ class Env(unittest.TestCase):
     def audit(self, action=None, target=None):
         rows = store.audit_log(self.conn, 200, target_type="decision", target_id=target)
         return [r for r in rows if action is None or r["action"] == action]
+
+    def task_manager(self, sid):
+        """AFClaude's project (matched by this repository's path) with `sid` as its task-manager."""
+        p = store.add_project(self.conn, "AFClaude", None, host.repo_dir())
+        store.update_project(self.conn, p["id"], manager_session=sid)
+        self.conn.commit()
 
     def add(self, title="Show titles", topics=("lists",), **kw):
         kw.setdefault("words", OWNER_WORDS)
@@ -460,14 +467,15 @@ class Add(Env):
 
     def test_task_manager_entry_is_active_at_once(self):
         """D-322: its own entry needs no confirmation: active, no question, its author may change it."""
+        self.task_manager("abc")
         r = self.do("decision.add", title="Rename X", topics=["naming"], author="task-manager")
         self.assertEqual((r["state"], r["status"], r["type"], r["confirmed_at"]), ("active", "active", "task-manager",
                                                                                  None))
         self.assertNotIn("question", r)
         self.assertIn("**Status:** active", store.get_decision_entry(self.conn, r["id"])["body"])
         self.assertIsNone(store.open_decision_question(self.conn, r["id"]))
-        self.do("decision.edit", decision=r["id"], summary="Changed.", actor="mcp:abc", via="mcp", autonomous=True)
-        self.do("decision.delete", decision=r["id"], reason="no longer", actor="mcp:abc", via="mcp", autonomous=True)
+        self.do("decision.edit", decision=r["id"], summary="Changed.", actor="task-manager:abc", via="mcp", autonomous=True)
+        self.do("decision.delete", decision=r["id"], reason="no longer", actor="task-manager:abc", via="mcp", autonomous=True)
 
     def test_task_manager_entry_changing_an_owners_waits_for_the_owner(self):
         """D-322: supersedes names an owner's entry (a replacement, rewording or merge): proposed + question."""
@@ -499,9 +507,10 @@ class Add(Env):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0], 0)
 
     def test_autonomous_session_records_only_its_own(self):
+        self.task_manager("abc")
         with self.assertRaises(actions.Forbidden):
-            self.add(actor="mcp:abc", via="mcp", autonomous=True)
-        r = self.do("decision.add", title="Mine", topics=["x"], author="task-manager", actor="mcp:abc", via="mcp",
+            self.add(actor="task-manager:abc", via="mcp", autonomous=True)
+        r = self.do("decision.add", title="Mine", topics=["x"], author="task-manager", actor="task-manager:abc", via="mcp",
                     autonomous=True)
         self.assertEqual(r["state"], "active")
 
@@ -561,8 +570,9 @@ class Edit(Env):
             self.do("decision.edit", decision="D-001", title="")
 
     def test_nobody_edits_the_words_or_summary_of_an_owners_entry(self):
+        self.task_manager("abc")
         for kw in ({"words": "other"}, {"words": ""}, {"summary": "new"}, {"summary": ""}):
-            for who in (dict(), dict(actor="mcp:abc", via="mcp")):        # the owner on the CLI too (D-104, D-285)
+            for who in (dict(), dict(actor="task-manager:abc", via="mcp")):        # the owner on the CLI too (D-104, D-285)
                 with self.assertRaisesRegex((ValueError, actions.Forbidden), "words and summary|autonomous"):
                     self.do("decision.edit", decision="D-001", **kw, **who)
         d = store.get_decision_entry(self.conn, "D-001")
@@ -579,10 +589,11 @@ class Edit(Env):
         self.do("decision.edit", decision="D-001", title="C", version=1)
 
     def test_the_owners_entries_stay_with_the_owner(self):
+        self.task_manager("abc")
         with self.assertRaises(actions.Forbidden):                              # D-104
-            self.do("decision.edit", decision="D-001", title="x", actor="mcp:abc", via="mcp", autonomous=True)
+            self.do("decision.edit", decision="D-001", title="x", actor="task-manager:abc", via="mcp", autonomous=True)
         own = self.do("decision.add", title="Own", topics=["t"], author="task-manager")
-        r = self.do("decision.edit", decision=own["id"], title="Reworded", actor="mcp:abc", via="mcp", autonomous=True)
+        r = self.do("decision.edit", decision=own["id"], title="Reworded", actor="task-manager:abc", via="mcp", autonomous=True)
         self.assertEqual(r["title"], "Reworded")
 
 
@@ -618,7 +629,8 @@ class Remove(Env):
             self.do("decision.delete", decision="D-002", reason="again")
 
     def test_autonomous_session_may_remove_only_a_lapsed_one_off_of_the_owner(self):
-        kw = dict(actor="mcp:abc", via="mcp", autonomous=True)
+        self.task_manager("abc")
+        kw = dict(actor="task-manager:abc", via="mcp", autonomous=True)
         with self.assertRaises(actions.Forbidden):
             self.do("decision.delete", decision="D-002", reason="x", **kw)
         with self.assertRaises(actions.Forbidden):
@@ -647,7 +659,7 @@ class Confirm(Env):
     def test_an_autonomous_session_cannot_confirm(self):
         p = self.prop()
         with self.assertRaises(actions.Forbidden):
-            self.do("decision.confirm", decision=p["id"], actor="mcp:abc", via="mcp", autonomous=True)
+            self.do("decision.confirm", decision=p["id"], actor="task-manager:abc", via="mcp", autonomous=True)
         self.assertEqual(store.get_decision_entry(self.conn, p["id"])["state"], "proposed")
 
     def test_a_custom_status_survives_the_confirmation(self):
@@ -876,7 +888,7 @@ class CliAuthority(CliEnv):
     def refused(self, *argv):
         code, _, err = self.cli(*argv)
         self.assertEqual(code, 1, argv)
-        self.assertIn("autonomous", err, argv)
+        self.assertRegex(err, "refused|is not an agent's|waiting for the task-manager", argv)
 
     def test_an_unattended_session_may_not_record_confirm_or_change_the_owners(self):
         self.refused("add", "--title", "Fake", "--topic", "t", "--author", "owner", "--words", "w")
@@ -890,6 +902,10 @@ class CliAuthority(CliEnv):
         self.assertEqual(store.get_decision_entry(self.conn, "D-006"), None)
 
     def test_what_it_may_do(self):
+        """An unattended CLI that is AFClaude's task-manager (the matrix; any other one only proposes)."""
+        self.task_manager("sid-tm")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "sid-tm"
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
         code, out, _ = self.cli("add", "--title", "Its own", "--topic", "t", "--author", "task-manager")
         self.assertEqual((code, out.splitlines()[0]), (0, "D-006 (state: active; topics: t)"))
         self.assertEqual(self.cli("edit", self.tm, "--title", "Reworded")[0], 0)           # its own entry

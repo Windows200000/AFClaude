@@ -3,10 +3,8 @@
 One table (`MATRIX`) holds a `Perm` per action; `check()` resolves the caller's principal (roles.parse_actor,
 its grants, the project it manages or works in) and the target's project(s) and returns a `Verdict`:
 allowed, proposal (an agent's write that becomes a proposal for the task-manager, actions.perform A4) or refused.
-`check()` only reads. actions.perform() acts on the verdict according to the `roles_enforce` setting: in
-shadow mode (the default, all of A3) it logs a non-allowed verdict (actions.roles_shadow_add, the
-`roles_shadow` table, the list `tasks.py roles shadow` prints) and the write goes on under the old
-owner_only rule; with `on` a refusal raises Forbidden.
+`check()` only reads. actions.perform() acts on the verdict: allowed runs, proposal is stored, refused raises
+RoleRefusal (always; there is no other rule besides the actions' own checks).
 
 Owner decisions it carries out: D-149/D-172 (global = owner only, several owners), D-184/D-190/D-192 (manager =
 editor + forcing a run + granting editor/viewer; editors and managers make project decisions), D-186 (the
@@ -159,11 +157,12 @@ Resolver = Callable[[sqlite3.Connection, Params], Scope]
 
 def _project_ref(conn: sqlite3.Connection, ref: Any, create_is_global: bool = False) -> Optional[int]:
     """A `project` param (name, id or directory; None = no project) -> its id; None for no project and, with
-    create_is_global, for a name that doesn't exist (task.add creates it: creating a project is global)."""
+    create_is_global, for a name that doesn't exist (task.add creates it: creating a project is global). Read
+    exactly as the actions read it: the text "1" is a name, never project 1."""
     if ref is None or (isinstance(ref, str) and not ref.strip()):
         return None
     try:
-        p = store.get_project(conn, int(ref) if isinstance(ref, str) and ref.isdigit() else ref)
+        p = store.get_project(conn, ref)
     except ValueError as e:
         raise Unresolved(str(e)) from None
     if p is None:
@@ -192,7 +191,7 @@ def _task_project(conn: sqlite3.Connection, task_id: Any) -> Optional[int]:
 
 def _r_task(conn: sqlite3.Connection, p: Params) -> Scope:
     out = [_task_project(conn, p.get("task_id"))]
-    if p.get("project") is not None:               # task.edit's project field: the target counts too
+    if "project" in p:                             # task.edit's project field: the target counts too (None: no project)
         out.append(_project_ref(conn, p["project"], create_is_global=True))
     return tuple(dict.fromkeys(out))
 
@@ -221,35 +220,47 @@ def _afclaude_scope(conn: sqlite3.Connection, perm: Perm, scope: Scope) -> Scope
     return tuple(own if p is None else p for p in scope)
 
 
-def _session_project(conn: sqlite3.Connection, sid: Any) -> Optional[int]:
+def _session_projects(conn: sqlite3.Connection, sid: Any) -> Scope:
+    """Every project the session is the task-manager of (one session may run several: a write to it reaches them all),
+    else the one it was started for, else none (global)."""
     if not isinstance(sid, str):
-        return None
-    fam = tuple(store.session_family(conn, sid))
-    r = conn.execute(_in("SELECT id FROM projects WHERE manager_session IN ({marks}) ORDER BY rank, id LIMIT 1",
-                         fam), fam).fetchone()
-    if r is not None:
-        return int(r[0])
-    r = conn.execute(_in("SELECT project_id FROM driven_sessions WHERE project_id IS NOT NULL AND session_id "
-                         "IN ({marks}) LIMIT 1", fam), fam).fetchone()
-    return None if r is None else int(r[0])
+        return SCOPE_GLOBAL
+    fam = tuple(store.session_family(conn, sid.strip()))
+    rows = conn.execute(_in("SELECT id FROM projects WHERE manager_session IN ({marks}) ORDER BY rank, id",
+                            fam), fam).fetchall()
+    if not rows:
+        rows = conn.execute(_in("SELECT project_id FROM driven_sessions WHERE project_id IS NOT NULL AND session_id "
+                                "IN ({marks}) LIMIT 1", fam), fam).fetchall()
+    return tuple(int(r[0]) for r in rows) or SCOPE_GLOBAL
+
+
+def _r_project_edit(conn: sqlite3.Connection, p: Params) -> Scope:
+    """project.edit: the project, and those a session named as its task-manager already runs: taking over another
+    project's session would open that session's inbox and hand-offs."""
+    pid = _project_ref(conn, p.get("project"))
+    return tuple(dict.fromkeys((pid, *(x for x in _session_projects(conn, p.get("manager_session")) if x is not None))))
 
 
 def _r_handoff(conn: sqlite3.Connection, p: Params) -> Scope:
-    if p.get("project") is not None:
-        return (_project_ref(conn, p["project"]),)
-    return (_session_project(conn, p.get("session_id")),)
+    """The project named and the session's own: the hand-off is given back to the session, whatever project it names."""
+    own = _session_projects(conn, p.get("session_id"))
+    if p.get("project") is None:
+        return own
+    return tuple(dict.fromkeys((_project_ref(conn, p["project"]), *(x for x in own if x is not None))))
 
 
 def _r_inbox_post(conn: sqlite3.Connection, p: Params) -> Scope:
     """Where a message goes: its project, else its session's project, else the first task-manager's (D-064). A reply
     to a notice (D-409) is held to the notice's own scope: who may dismiss it may reply (an install-wide one is
-    global: the owner)."""
+    global: the owner). A follow-up (`parent`, D-324) goes to its thread's session."""
     if p.get("notice") is not None:
         return _r_notice(conn, {"notice_id": p["notice"]})
+    if p.get("parent") is not None:
+        return _r_inbox_message(conn, {"message_id": p["parent"]})
     if p.get("project") is not None:
         return (_project_ref(conn, p["project"]),)
     if p.get("session_id") is not None:
-        return (_session_project(conn, p["session_id"]),)
+        return _session_projects(conn, p["session_id"])
     tms = store.manager_sessions(conn)
     if not tms:
         raise Unresolved("no task-manager session exists")
@@ -261,7 +272,7 @@ def _r_inbox_message(conn: sqlite3.Connection, p: Params) -> Scope:
     m = store.get_inbox(conn, mid) if isinstance(mid, int) and not isinstance(mid, bool) else None
     if m is None:
         raise Unresolved(f"no inbox message {mid!r}")
-    return (_session_project(conn, m["session_id"]),)
+    return _session_projects(conn, m["session_id"])
 
 
 def _r_notice(conn: sqlite3.Connection, p: Params) -> Scope:
@@ -300,10 +311,20 @@ def _r_proposal(conn: sqlite3.Connection, p: Params) -> Scope:
     return (row["project_id"],)
 
 
+def _r_refusal(conn: sqlite3.Connection, p: Params) -> Scope:
+    """A kind of refused call belongs to the project it was refused in (D-425)."""
+    cid = p.get("cause_id")
+    row = store.get_refusal_cause(conn, cid) if isinstance(cid, int) and not isinstance(cid, bool) else None
+    if row is None:
+        raise Unresolved(f"no refused kind of call #{cid}")
+    return (row["project_id"],)
+
+
 SCOPES: dict[str, Resolver] = {
     "global": lambda conn, p: SCOPE_GLOBAL,
     "project": _r_project,
     "project_strict": _r_project_strict,
+    "project_edit": _r_project_edit,
     "task": _r_task,
     "decision": _r_decision,
     "doc": _r_project_strict,
@@ -314,6 +335,7 @@ SCOPES: dict[str, Resolver] = {
     "request": _r_request,
     "grant": _r_grant,
     "proposal": _r_proposal,
+    "refusal": _r_refusal,
 }
 
 
@@ -523,7 +545,7 @@ MATRIX: dict[str, Perm] = {
     "project.move": OWNER,
     "project.delete": OWNER,
     "project.manager_launch": OWNER,
-    "project.edit": _proj(human="manager", agent="refuse", runner=True),
+    "project.edit": _proj("project_edit", human="manager", agent="refuse", runner=True),
     "project.priority": _proj(),
     # --- stalled sessions and standing rules: global, owner only (D-299)
     "session.decide": OWNER,
@@ -595,6 +617,7 @@ MATRIX: dict[str, Perm] = {
     "typed.record": INTERNAL,
     "log.prune": INTERNAL,
     "runner.prune": INTERNAL,
+    "picture.prune": INTERNAL,
     # --- hand-offs (§3.7: an agent's own, direct)
     "handoff.write": Perm(scope="handoff", human="editor", task_manager="if", tm_if="own_session",
                           agent="direct_if", agent_if="own_session", agent_miss="refuse"),
@@ -606,6 +629,10 @@ MATRIX: dict[str, Perm] = {
     "notice.post": _proj("notice"),
     "notice.dismiss": Perm(scope="notice", human="editor"),
     "notice.post_once": INTERNAL,      # a runner's notice, once per source (D-382)
+    "refusal.import": INTERNAL,        # the hook's log of refused permission prompts (D-425)
+    "refusal.followed": INTERNAL,
+    "refusal.solve": _proj("refusal"),
+    "refusal.reopen": _proj("refusal"),
     # --- the task-manager's review of agents' proposals (§3.7; owners, managers and editors from 7a, D-190)
     "run.open": INTERNAL,
     "run.close": INTERNAL,

@@ -405,8 +405,7 @@ def fire_times(files=None):
             continue
         g = st.get(group) if isinstance(st, dict) else None
         for h in (g.values() if isinstance(g, dict) else g if isinstance(g, list) else []):
-            if (isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed", "sprint")
-                    and not chat_run.is_chat(h)):   # a run started in chat: AFClaude typed nothing (its run row counts)
+            if isinstance(h, dict) and h.get(field) and not chat_run.no_fire(h):   # (a chat run's row still counts)
                 t = _ts(h[field])
                 if t:
                     out.append(t)
@@ -463,9 +462,9 @@ def fired_rows(runs):
     is fitted on and scored against. Booked and shown, such a run is a run like any other
     (cycle_split); in the forecast it stays part of the owner's chats, so the nights go on leaving
     room for work ordered in chat (D-325; docs/chat_run_plan.md §4.1). A run AFClaude started goes on to the
-    end of its own work here (its forecast_work_end, run_metrics.update), also where the booked row ends at the
-    run the owner started meanwhile."""
-    return [dict(r, work_end=r["forecast_work_end"]) if _dict(r).get("forecast_work_end") else r
+    end of its own work here (its forecast_end and forecast_work_end, run_metrics.update), also where the booked
+    row ends at the run the owner started meanwhile."""
+    return [dict(r, end=r.get("forecast_end") or r.get("end"), work_end=r["forecast_work_end"]) if _dict(r).get("forecast_work_end") else r
             for r in runs or () if not _dict(r).get("by_owner")]
 
 
@@ -848,12 +847,27 @@ def forecast_gate(rates, a, b):
 _PROFILE_CACHE = {}
 
 
-def fit_rows(now):
+def afclaude_weeks(rows, fires, now, runs=None):
+    """-> [(cycle, AFClaude's weekly %)] of the closed cycles that were measured well enough (a final
+    reading and BUDGET_MIN_COVERAGE of samples, as the weekly budget), oldest first: what AFClaude really
+    got, its runs + the design chats (cycle_split's run + design; one-off resets summed). runs =
+    run_metrics rows, all of them (also those the owner started in chat). The stage ETA's capacity."""
+    rows = sorted((r for r in rows if _ts(_dict(r).get("at"))), key=lambda r: _ts(r["at"]))
+    own, cov = {}, {}
+    for t0, t1, dw, auto, cyc, des, tail in _intervals(rows, fires, runs):
+        cov[cyc] = cov.get(cyc, 0.0) + (t1 - t0) / WEEK
+        own[cyc] = own.get(cyc, 0.0) + (dw if auto and not tail else des)
+    last = {c: r for c, (_, r) in cycle_totals(rows).items()}
+    return [(c, own.get(c, 0.0)) for c in sorted(last)
+            if c <= now and c - _ts(last[c]["at"]) <= FINAL_MAX_GAP and cov.get(c, 0.0) >= BUDGET_MIN_COVERAGE]
+
+
+def fit_rows(now, weeks=FIT_CYCLES + 1):
     """The samples fit_profile() needs at `now`: the live DB's rows since FIT_CYCLES + 1 weeks
-    before it (the FIT_CYCLES closed cycles and the open one). A byte tail (LONG_BYTES) covered
+    (`weeks`) before it (the FIT_CYCLES closed cycles and the open one). A byte tail (LONG_BYTES) covered
     ~2.6 weeks by 02.11. as the rows grew, so the live forecast was fitted on 2 closed weeks, not
     FIT_CYCLES. Not the live DB (a side file): the LONG_BYTES tail, as before."""
-    got = telemetry.db_lines(SAMPLES_FILE, since=now - (FIT_CYCLES + 1) * WEEK)
+    got = telemetry.db_lines(SAMPLES_FILE, since=now - weeks * WEEK)
     if got is None:
         return tail_rows(max_bytes=LONG_BYTES)
     return _parse_rows(got)

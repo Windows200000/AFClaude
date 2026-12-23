@@ -45,9 +45,9 @@ class Registry(Base):
             with self.assertRaisesRegex(ValueError, "must be true or false"):
                 actions.perform(conn, "setting.set", {"key": "remote_control_review", "value": "off"},
                                 actor="cli", via="cli")
-            with self.assertRaisesRegex(actions.Forbidden, "not allowed for an autonomous"):   # owner-only
+            with self.assertRaisesRegex(actions.Forbidden, "is not an agent's"):   # owner-only
                 actions.perform(conn, "setting.set", {"key": "remote_control_review", "value": False},
-                                actor="mcp", via="mcp", autonomous=True)
+                                actor="agent:unknown", via="mcp", autonomous=True)
         finally:
             conn.close()
 
@@ -152,12 +152,14 @@ class KaResume(unittest.TestCase):
 
     def test_default_has_remote_control(self):
         line = self.launch_line()
-        self.assertIn(" --resume abcdef01-0000-4000-8000-000000000001 --remote-control --name afc-rc-test ", line)
+        self.assertIn(" --resume abcdef01-0000-4000-8000-000000000001 --remote-control --settings ", line)
+        self.assertIn(" --name afc-rc-test ", line)
 
     def test_no_remote_control(self):
         line = self.launch_line("--new", "--no-remote-control")
         self.assertNotIn("--remote-control", line)
-        self.assertIn(" --session-id abcdef01-0000-4000-8000-000000000001 --name afc-rc-test ", line)
+        self.assertIn(" --session-id abcdef01-0000-4000-8000-000000000001 --settings ", line)
+        self.assertIn(" --name afc-rc-test ", line)
 
 
 class HostBridge(unittest.TestCase):

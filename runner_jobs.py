@@ -44,7 +44,7 @@ import sys
 import tempfile
 import traceback
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, TextIO
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -95,7 +95,7 @@ FUNCTIONS: dict[str, tuple[str, Callable[[], str]]] = {}
 # output appended to the keep-alive's log as the watcher's was. The ticks plan; the acts (a key: the
 # run key their plan stored) type into the session. -> the result line's status, note and next_due.
 PASS_LOG = "keepalive/keepalive.log"
-PASSES: tuple[str, ...] = ("watch", "run_readings", "compaction_check", "last_stretch", "deferred_start", "fillup",
+PASSES: tuple[str, ...] = ("watch", "prompt_watch", "run_readings", "compaction_check", "last_stretch", "deferred_start", "fillup",
                            "sprint", "compaction")
 AT_JOB = "at"               # the at-jobs (runner.JOBS "at", keyed by the scheduled job's id): at_job()
 AT_LOG = "at_shim.log"      # the at-jobs' log (the name it had under cron)
@@ -207,6 +207,22 @@ def wal_check_tick() -> str:
 
 
 FUNCTIONS["wal_check"] = ("wal_check.log", wal_check_tick)
+
+
+def refusals_import_tick() -> str:
+    """D-425: the refused permission prompts from the hook's file into the database (permission_log.import_queue)."""
+    import permission_log
+    import store
+    conn = store.connect()
+    try:
+        line = permission_log.import_queue(conn, datetime.now(timezone.utc))
+    finally:
+        conn.close()
+    print(line)
+    return line
+
+
+FUNCTIONS["refusals_import"] = ("refusals_import.log", refusals_import_tick)
 
 # phase 3a S7 (docs/phase3a_plan.md §5 S7): the inbox's own passes (inbox_worker.py), replacing the
 # legacy mode's worker thread (gone since S9).
@@ -343,6 +359,12 @@ TICK_HOST_CALLS.update({
     # the watch's 6th usage_cache: an open sprint's plan (one sprint, one session)
     "watch": (("host", "usage_cache", 30, 6), ("keepalive", "refresh_usage", 120, 2),
               ("keepalive", "poke_auth", 180, 1)),
+    # one session's prompt: the two looks and the kit's Escape, then the message (send_to_idle: preflight twice, the
+    # owner-typing check twice, the send) in its last try; the waits before it: TICK_CONSTANTS
+    "prompt_watch": (("permission_prompt", "_pane", 30, 2), ("permission_prompt", "_refuse", 60, 1),
+                     ("keepalive", "agent_entries", 60, 2), ("keepalive", "tmux_has", 30, 3),
+                     ("keepalive", "tmux_pids", 30, 2), ("host", "proc_snapshot", 30, 2),
+                     ("keepalive", "owner_typing", 30, 4), ("keepalive", "fire", 120, 1)),
     "run_readings": (("host", "usage_cache", 30, 3), ("keepalive", "refresh_usage", 120, 2),
                      ("keepalive", "poke_auth", 180, 1)),
     "compaction_check": (("host", "usage_cache", 30, 2), ("keepalive", "tmux_has", 30, 1),
@@ -359,6 +381,7 @@ TICK_CONSTANTS: dict[str, tuple[tuple[str, str], ...]] = {
     # D-288: the approved continue of an rc thread (rc_continue.send replaces the resume): the Haiku
     # sender's host call (the bridge's ssh timeout), then the poll for the thread's reply
     "dispatcher": (("rc_continue", "SEND_TIMEOUT"), ("rc_continue", "VERIFY_SECONDS")),
+    "prompt_watch": (("permission_prompt", "LOOK_AGAIN"), ("permission_prompt", "GO_ON_WITHIN"), ("permission_prompt", "SETTLE")),
     "usage_review": (("usage_review", "LOCK_WAIT"),),      # waits this long for another pass
     "host_check": (("hostcheck", "RUN_WORST_CASE"), ("models", "CHECK_BUDGET")),   # every check at its own budget (seconds)
 }
@@ -553,10 +576,14 @@ def _lock(name: str) -> Optional[int]:
     return fd
 
 
-def _argv(h: Handler, key: Optional[str] = None) -> list[str]:
+def _argv(h: Handler, key: Optional[str] = None) -> Optional[list[str]]:
+    """The handler's command line. None: it needs a task-manager and there is nothing to start yet
+    (keepalive.start_session)."""
     session = ""
-    if "{session}" in h.args:     # the registry's task-manager for this start (a registry without one raises)
+    if "{session}" in h.args:     # the registry's task-manager for this start
         session = importlib.import_module("keepalive").start_session()
+        if session is None:
+            return None
     if "{key}" in h.args and not key:
         raise RuntimeError(f"{h.script}: this job needs --key (its run's key)")
     subst = {"{session}": session, "{key}": key or ""}
@@ -601,13 +628,17 @@ def run(job: str, key: Optional[str] = None) -> int:
             code = 0
         elif h is not None:
             argv = _argv(h, key)
-            saved = sys.argv
-            sys.argv = argv
-            try:
-                runpy.run_path(argv[0], run_name="__main__")
+            if argv is None:
+                note, status = importlib.import_module("keepalive").NO_TASK_MANAGER, "skipped"
                 code = 0
-            finally:
-                sys.argv = saved
+            else:
+                saved = sys.argv
+                sys.argv = argv
+                try:
+                    runpy.run_path(argv[0], run_name="__main__")
+                    code = 0
+                finally:
+                    sys.argv = saved
         else:
             note = FUNCTIONS[job][1]()
             code = 0

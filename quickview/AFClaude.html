@@ -69,6 +69,7 @@ details.card > summary .mut { flex: none; margin-left: 0; font-size: 12px; }
 .goals .done .t { color: #9ca3af; text-decoration: line-through; }
 .goals .cur .t { color: #fff; font-weight: 600; }
 .goals .blocked .t { color: #f59e0b; }
+.goals summary { font-weight: inherit; }
 .tick { width: 1.2em; }
 .tag { font-size: 11px; background: #7e22ce; color: #fff; border-radius: 4px; padding: 0 6px; margin-left: 6px; vertical-align: 1px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
@@ -93,9 +94,9 @@ pre code { background: none; padding: 0; }
 .sess:last-child { border-bottom: none; }
 .sess .id { font-family: ui-monospace, monospace; font-size: 13px; }
 /* D-365: the past items (answered questions, dismissed threads, decisions): the last section, collapsed, plain text */
-#s-past { padding: 10px 20px; }
-#s-past > details { border-top: none; padding: 0; }
-#s-past > details > summary { color: #9ca3af; font-weight: 400; }
+#s-past, #s-refused { padding: 10px 20px; }
+#s-past > details, #s-refused > details { border-top: none; padding: 0; }
+#s-past > details > summary, #s-refused > details > summary { color: #9ca3af; font-weight: 400; }
 #past details { padding: 6px 0; }
 #past details > summary { font-size: 13px; font-weight: 400; }
 #past .pp { margin: 4px 0 4px 14px; font-size: 13px; }
@@ -105,6 +106,26 @@ details:first-of-type { border-top: none; }
 summary { cursor: pointer; font-weight: 500; }
 summary .mut { font-weight: 400; margin-left: 6px; }
 details > .md { padding: 8px 0 4px; }
+/* D-428: links, the pictures' thumbnails and the large view */
+.item a, .m-me a, .m-note a, .m-ai a, #past a { overflow-wrap: anywhere; }
+.m-me a, .m-note a { color: #e9d5ff; }
+.pics { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.pics figure { width: 112px; }
+.pics .pic { display: block; width: 112px; height: 112px; padding: 2px; background: #0b0b0b; overflow: hidden; }
+.pic img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.pics figcaption { color: #9ca3af; font-size: 12px; line-height: 1.3; margin-top: 3px; overflow-wrap: anywhere; }
+#lightbox { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.95); display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 10px; padding: 52px 8px 14px; touch-action: pinch-zoom; }
+#lightbox[hidden] { display: none; }
+#lightbox img { flex: 0 1 auto; min-height: 0; max-width: 100%; max-height: 100%; object-fit: contain; }
+#lightbox .lb-cap { flex: none; max-width: 100%; text-align: center; font-size: 14px; overflow-wrap: anywhere; }
+#lightbox button { position: absolute; width: 44px; height: 44px; padding: 0; font-size: 24px; line-height: 1;
+    background: rgba(30,30,30,.85); }
+#lightbox button[hidden] { display: none; }
+#lightbox .lb-x { top: 6px; right: 6px; }
+#lightbox .lb-prev { left: 6px; top: calc(50% - 22px); }
+#lightbox .lb-next { right: 6px; top: calc(50% - 22px); }
+body.lb-open { overflow: hidden; }
 section.backup-failed { background: #b91c1c; border: 3px solid #fecaca; color: #fff; }
 section.backup-failed h2 { color: #fff; font-size: 24px; margin: 0 0 6px; }
 section.backup-failed p { color: #fff; font-size: 17px; font-weight: 600; margin: 6px 0; word-break: break-word; }
@@ -265,7 +286,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   <section>
     <h2>Progress</h2>
     <div id="phases" class="phases"></div>
-    <h3 class="sub">Goals</h3>
+    <h3 class="sub">Goals <span id="goals-at" class="mut"></span></h3>
     <ol id="goals" class="goals"></ol>
   </section>
 
@@ -295,6 +316,12 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     <h3 class="sub">Prompts</h3>
     <div id="prompts"></div>
   </section>
+  <section id="s-refused">
+    <details>
+      <summary id="refused-head">Refused permission requests</summary>
+      <div id="refused"></div>
+    </details>
+  </section>
   <section id="s-past">
     <details id="past-box">
       <summary>Past items</summary>
@@ -306,6 +333,13 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js" integrity="sha384-/TQbtLCAerC3jgaim+N78RZSDYV7ryeoBCVqTuzRrFec2akfBkHS7ACQ3PQhvMVi" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" integrity="sha384-+VfUPEb0PdtChMwmBcBmykRMDd+v6D/oFmB3rZM/puCMDYcIvF968OimRh4KQY9a" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<div id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Picture">
+  <button type="button" class="lb-x" aria-label="Close">&times;</button>
+  <button type="button" class="lb-prev" aria-label="Previous picture">&lsaquo;</button>
+  <img alt="">
+  <button type="button" class="lb-next" aria-label="Next picture">&rsaquo;</button>
+  <div class="lb-cap"></div>
+</div>
 <script>
 (function () {
   "use strict";
@@ -318,12 +352,71 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
+  // D-428: the only links made from a text are http and https addresses, opened in a new tab
+  var WEB_URL = /^https?:\/\/[^\s]/i;
+  function webLink(url, label) {
+    return '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + label + "</a>";
+  }
+  // plain text (the owner's messages, past items) with [text](url) and bare addresses as links, all else escaped
+  function linkify(text) {
+    var s = String(text == null ? "" : text), out = "", at = 0, m,
+      re = /\[([^\[\]\n]+)\]\((https?:\/\/[^\s()<>"]*(?:\([^\s()<>"]*\)[^\s()<>"]*)*)\)|https?:\/\/[^\s<>"]+/gi;
+    while ((m = re.exec(s))) {
+      var url = m[2] || m[0], rest = "";
+      // a bare address: the sentence's punctuation after it is not part of it, nor a bracket it did not open
+      while (!m[2] && (/[.,;:!?'\]}]$/.test(url) || (url.slice(-1) === ")" && url.split("(").length < url.split(")").length))) {
+        rest = url.slice(-1) + rest;
+        url = url.slice(0, -1);
+      }
+      if (!WEB_URL.test(url)) continue;
+      out += esc(s.slice(at, m.index)) + webLink(url, esc(m[1] || url)) + esc(rest);
+      at = m.index + m[0].length;
+    }
+    return out + esc(s.slice(at));
+  }
+  // a question's, notice's or reply's markdown: raw HTML stays text, links and images only as web links (D-428)
+  var safeMarked = null;
+  function unentity(href) {     // marked hands some addresses over escaped (<https://…>): decoded once, escaped once
+    return String(href || "").replace(/&(amp|lt|gt|quot|#39);/g, function (all, name) {
+      return { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" }[name];
+    });
+  }
   function md(text) {
+    if (!(window.marked && window.DOMPurify)) return "<pre>" + linkify(text) + "</pre>";   // CDN blocked: plain text
+    safeMarked = safeMarked || new marked.Marked({ renderer: {
+      html: function (html) { return esc(html); },
+      link: function (href, title, label) {      // label: escaped by marked already
+        var url = unentity(href);
+        if (WEB_URL.test(url)) return webLink(url, label);
+        return /^mailto:/i.test(url) ? label : label + " (" + esc(url) + ")";
+      },
+      image: function (href, title, alt) {       // never loaded: a link to it (alt: escaped already)
+        var url = unentity(href);
+        return WEB_URL.test(url) ? webLink(url, alt || esc(url)) : alt + " (" + esc(url) + ")";
+      }
+    } });
+    return '<div class="md">' + DOMPurify.sanitize(safeMarked.parse(String(text || "")),
+      { ADD_ATTR: ["target"], FORBID_TAGS: ["img", "style", "form"] }) + "</div>";
+  }
+  function mdDoc(text) {     // the repo's own documents
     if (window.marked && window.DOMPurify) {
       return '<div class="md">' + DOMPurify.sanitize(marked.parse(String(text || ""))) + "</div>";
     }
     return "<pre>" + esc(text) + "</pre>";   // CDN blocked: plain text fallback
   }
+  // D-428: the thumbnails of a question, notice or reply; a tap opens them large (the lightbox below)
+  function picsHtml(pics) {
+    if (!pics || !pics.length) return "";
+    return '<div class="pics">' + pics.map(function (p, i) {
+      var label = p.caption || (pics.length > 1 ? "Picture " + (i + 1) : "");
+      return '<figure><button type="button" class="pic" data-pic="' + Number(p.id) + '" data-caption="' + esc(label) +
+        '" aria-label="Open ' + esc(label || "picture") + ' large">' +
+        // lazy: a picture in a closed past item or question is fetched only once it is opened
+        '<img loading="lazy" decoding="async" src="' + picSrc(p.id) + '" alt="' + esc(label) +
+        '"></button>' + (label ? "<figcaption>" + esc(label) + "</figcaption>" : "") + "</figure>";
+    }).join("") + "</div>";
+  }
+  function picSrc(id) { return BASE + "api/inbox/picture/" + Number(id); }
   function berlin(iso) {
     try {
       return new Intl.DateTimeFormat("de-DE", { timeZone: "Europe/Berlin", weekday: "short", day: "2-digit",
@@ -522,7 +615,19 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     $("usage").innerHTML = out.join("");
   }
 
+  // "updated today 13:20" / "updated yesterday 13:20" / "updated 3 days ago": calendar days in Europe/Berlin
+  function goalsAge(iso) {
+    if (!iso) return "last change unknown";
+    var at = new Date(iso);
+    var day = function (d) { return Date.parse(new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin" }).format(d)); };
+    var days = Math.round((day(new Date()) - day(at)) / 864e5);
+    if (days > 1) return "updated " + days + " days ago";
+    return "updated " + (days === 1 ? "yesterday " : "today ") +
+      new Intl.DateTimeFormat("de-DE", { timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit" }).format(at);
+  }
+
   function renderGoals(s) {
+    $("goals-at").textContent = goalsAge(s.goals_changed_at);
     var goals = s.goals || [];
     var markText = { "x": "done", "~": "in progress", " ": "open", "!": "blocked" };
     var markIcon = { "x": '<span class="ok">✓</span>', "~": '<span class="warn">◐</span>', " ": "○", "!": '<span class="bad">✗</span>' };
@@ -531,8 +636,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       var sideStart = g.side && (i === 0 || !goals[i - 1].side);
       return '<li class="' + cls + (g.side ? " side" : "") + '"' + (sideStart ? ' style="margin-top:6px"' : "") + '>' +
         '<span class="tick">' + (markIcon[g.marker] || "○") + '</span>' +
-        '<span class="t">' + esc(g.text) + '<span class="tag" title="' + esc(markText[g.marker] || "") + '">' +
-        (g.side ? "side" : "") + '</span></span></li>';
+        '<span class="t">' + (g.full ? "<details><summary>" + esc(g.text) + "</summary>" + esc(g.full) + "</details>" : esc(g.text)) +
+        '<span class="tag" title="' + esc(markText[g.marker] || "") + '">' + (g.side ? "side" : "") + '</span></span></li>';
     }).join("") || '<li class="mut">No goals found in GOALS.md.</li>';
   }
 
@@ -553,7 +658,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   var etaTip = "";      // D-213: the assumptions behind the stage ETAs (stages.eta.text)
   function etaSpan(t) {
     if (!t.eta) return "";
-    return '<span class="eta" title="' + esc("done in " + t.eta + " (cumulative, " + t.eta_sessions + " session windows) · " + etaTip) + '">' + esc(t.eta) + "</span>";
+    return '<span class="eta" title="' + esc((/^\d/.test(t.eta) ? "agreed: " + t.eta : "done in " + t.eta + " (cumulative, " + t.eta_sessions + " session windows)") + " · " + etaTip) + '">' + esc(t.eta) + "</span>";
   }
   function stageLi(t, label) {
     return '<li class="' + esc(t.status) + '" title="' + esc(ST_TEXT[t.status] || t.status) + '">' +
@@ -597,7 +702,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
         out.push('<div class="ph-detail"><strong>Phase ' + sel.n + "</strong> " +
           '<span class="mut">' + esc(ST_TEXT[sel.status] || sel.status) + (sel.current ? " · current" : "") +
           (sel.total > 1 ? " · " + sel.done + "/" + sel.total + " done" : "") +
-          (sel.eta ? ' · <span title="' + esc(etaTip) + '">done in ' + esc(sel.eta) + "</span>" : "") + '</span><ul class="steps">' +
+          (sel.eta ? ' · <span title="' + esc(etaTip) + '">' + (/^\d/.test(sel.eta) ? "agreed: " : "done in ") + esc(sel.eta) + "</span>" : "") + '</span><ul class="steps">' +
           sel.steps.map(function (x) { return stageLi(x, (sel.total > 1 ? "<b>" + esc(x.key) + "</b> " : "") + esc(x.title)); }).join("") +
           "</ul></div>");
       }
@@ -743,7 +848,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     var src = (n.source && n.source.indexOf("/review:") >= 0 ? "review" : "notice") + (n.project ? " · " + esc(n.project) : "") + " · " +
       esc(n.updated_berlin || n.posted_berlin);
     var t = n.thread, wait = t && t.waiting, seen = t ? replyCount(t.rows) : 0;
-    return '<div class="item ntc' + (wait ? " wait" : "") + '"><div class="src">' + src + "</div><strong>" + esc(n.title) + "</strong>" + md(n.text) +
+    return '<div class="item ntc' + (wait ? " wait" : "") + '"><div class="src">' + src + "</div><strong>" + esc(n.title) + "</strong>" + md(n.text) + picsHtml(n.pictures) +
       (t ? t.rows.map(msgItem).join("") : "") +
       '<div class="thr-reply">' + draft("r" + n.id, 2, "Your reply to this notice") +
       '<button type="button" data-reply-notice="' + n.id + '">Send</button></div>' +
@@ -755,8 +860,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   function threadBody(t) {
     var q = t.question;     // an answer to a question: the thread shows the question, the answer, the reply (D-304)
     var n = t.notice;       // D-409: a reply to a notice dismissed meanwhile: the card says what it was about
-    return (q ? '<details><summary>Question #' + q.id + ": " + esc(q.title) + "</summary>" + md(q.text) + "</details>" : "") +
-      (n ? "<details><summary>Notice: " + esc(n.title) + "</summary>" + md(n.text) + "</details>" : "") +
+    return (q ? '<details><summary>Question #' + q.id + ": " + esc(q.title) + "</summary>" + md(q.text) + picsHtml(q.pictures) + "</details>" : "") +
+      (n ? "<details><summary>Notice: " + esc(n.title) + "</summary>" + md(n.text) + picsHtml(n.pictures) + "</details>" : "") +
       t.rows.map(msgItem).join("") +
       '<div class="thr-reply">' + draft("t" + t.id, 2, "Your reply in this thread") +
       '<button type="button" data-thread="' + t.id + '">Send</button></div>' +
@@ -786,7 +891,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       return '<button type="button" data-qact="option" data-q="' + q.id + '" data-i="' + i + '">' + esc(o) + "</button>";
     }).join("");
     return '<div class="item qst" data-qid="' + q.id + '"><div class="src">question #' + q.id + (q.project ? " · " + esc(q.project) : "") +
-      " · " + esc(q.asked_berlin) + "</div><strong>" + esc(q.title) + "</strong>" + md(q.text) +
+      " · " + esc(q.asked_berlin) + "</div><strong>" + esc(q.title) + "</strong>" + md(q.text) + picsHtml(q.pictures) +
       (opts ? '<div class="q-opts">' + opts + "</div>" : "") + draft("a" + q.id, 2, "Your answer to question " + q.id) +
       '<div class="q-acts"><button type="button" data-qact="answer" data-q="' + q.id + '">Answer</button><span class="t"></span></div></div>';
   }
@@ -797,7 +902,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     var d = q.decision, btns = "";
     if (!d.kind) {
       return '<div class="item qst" data-qid="' + q.id + '"><div class="src">question #' + q.id + " · " + esc(q.asked_berlin) +
-        '</div><strong>' + esc(q.title) + "</strong>" + md(q.text) +
+        '</div><strong>' + esc(q.title) + "</strong>" + md(q.text) + picsHtml(q.pictures) +
         '<div class="mut">' + esc(d.id) + " needs no decision any more; the task-manager closes this question.</div></div>";
     }
     d.choices.forEach(function (c) {
@@ -805,7 +910,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
         CHOICE_LABEL[c] + (c === "edit" ? "…" : "") + "</button>";
     });
     return '<div class="item qst' + (qDraft["e" + q.id] != null ? " editing" : "") + '" data-qid="' + q.id + '" data-version="' + d.version +
-      '"><div class="src">question #' + q.id + " · " + esc(q.asked_berlin) + "</div><strong>" + esc(q.title) + "</strong>" + md(q.text) +
+      '"><div class="src">question #' + q.id + " · " + esc(q.asked_berlin) + "</div><strong>" + esc(q.title) + "</strong>" + md(q.text) + picsHtml(q.pictures) +
       '<div class="q-edit">' + draft("e" + q.id, 4, "Your new summary for " + d.id, qDraft["e" + q.id] != null ? null : d.summary) +
       '<div class="q-acts"><button type="button" data-qact="decide" data-choice="edit" data-q="' + q.id + '">Save edit and approve</button></div></div>' +
       draft("n" + q.id, 1, "Optional note on " + d.id) +
@@ -1005,11 +1110,11 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   }
   function msgItem(m) {
     if (m.state === "noted") {
-      return '<div class="m-note' + (m.waiting ? " wait" : "") + (msgOpen[m.id] ? " open" : "") + '" data-id="' + m.id + '"><span class="t">' + esc(m.text) +
+      return '<div class="m-note' + (m.waiting ? " wait" : "") + (msgOpen[m.id] ? " open" : "") + '" data-id="' + m.id + '"><span class="t">' + linkify(m.text) +
         "</span>" + msgMark(m) + "</div>";
     }
-    return '<div class="m-row' + (m.waiting ? " wait" : "") + '"><div class="m-me' + (m.waiting ? " wait" : "") + '">' + esc(m.text) + "</div>" + msgMark(m) + "</div>" +
-      (m.replies || []).map(function (r) { return '<div class="m-ai">' + md(r.text) + "</div>"; }).join("") +     // D-387: one bubble per reply
+    return '<div class="m-row' + (m.waiting ? " wait" : "") + '"><div class="m-me' + (m.waiting ? " wait" : "") + '">' + linkify(m.text) + "</div>" + msgMark(m) + "</div>" +
+      (m.replies || []).map(function (r) { return '<div class="m-ai">' + md(r.text) + picsHtml(r.pictures) + "</div>"; }).join("") +     // D-387: one bubble per reply
       (m.state === "error" ? '<div class="m-err"><span class="t">' + esc(m.error) + '</span><button type="button" data-retry="' +
         m.id + '">Retry</button></div>' : "");
   }
@@ -1185,6 +1290,19 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     }).join("") || '<p class="mut">No run-now requests (tasks.py run-now work PROJECT | continue SESSION | review).</p>';
   }
 
+  function renderRefused(s) {   // D-425: what would have opened a permission prompt in a run, by cause
+    var r = s.refused || {};
+    $("refused-head").innerHTML = "Refused permission requests" + (r.error ? ' <span class="bad">can\'t be read</span>' :
+      r.total ? " (" + (r.open ? esc(r.open) + " not solved yet" : "all solved") + ")" : " (none)");
+    if (r.error) { $("refused").innerHTML = '<p class="bad">' + esc(r.error) + "</p>"; return; }
+    $("refused").innerHTML = '<p class="mut">Things Claude wanted to do in a run that need your permission. AFClaude said no, so the run went on. ' +
+      "The task-manager looks for a way to do each without asking.</p>" + (r.causes || []).map(function (c) {
+      return '<div class="sess">' + esc(c.cause) + " · " + esc(c.count) + (c.count === 1 ? " time" : " times") + " · " +
+        (c.solved ? '<span class="mut">solved</span>' : "<b>not solved yet</b>") + ' <span class="mut">' + (c.project ? esc(c.project) + ", " : "") +
+        "last " + esc(c.last_berlin || "–") + (c.note ? " · " + esc(c.note) : "") + "</span></div>";
+    }).join("");
+  }
+
   function renderCron(s) {
     $("cron").innerHTML = (s.cron || []).map(function (c) {
       var who = '<span class="mut">' + esc(c.owner || "cron") + "</span> ";
@@ -1211,7 +1329,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       det.addEventListener("toggle", function () {
         if (!det.open || det.dataset.loaded) return;
         det.dataset.loaded = "1";
-        get(d.path, true).then(function (t) { det.lastChild.outerHTML = md(t); })
+        get(d.path, true).then(function (t) { det.lastChild.outerHTML = mdDoc(t); })
           .catch(function (e) { det.dataset.loaded = ""; det.lastChild.textContent = e.message; });
       });
       el.appendChild(det);
@@ -1230,7 +1348,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     return pastItems.slice(0, pastShown).map(function (i) {
       return "<details><summary><span class=\"mut\">" + esc(PAST_KIND[i.kind] || i.kind) + " · " + esc(i.ref) + " · " + esc(i.at_berlin) +
         "</span> " + esc(i.title) + "</summary>" + i.parts.map(function (p) {
-          return '<div class="pp"><span class="mut">' + esc(PAST_WHO[p.who] || p.who) + '</span><div class="pt">' + esc(p.text) + "</div></div>";
+          return '<div class="pp"><span class="mut">' + esc(PAST_WHO[p.who] || p.who) + '</span><div class="pt">' + linkify(p.text) + "</div>" + picsHtml(p.pictures) + "</div>";
         }).join("") + "</details>";
     }).join("") + (pastItems.length > pastShown ? '<button type="button" id="past-more">Show more (' + (pastItems.length - pastShown) + ")</button>" : "");
   }
@@ -1258,7 +1376,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       var ageMin = (Date.now() - new Date(s.generated_at).getTime()) / 60000;
       $("updated").textContent = "exported " + berlin(s.generated_at) + (ageMin > 10 ? " (" + Math.round(ageMin) + " min ago, export stale?)" : "");
       $("updated").className = "meta" + (ageMin > 10 ? " stale" : "");
-      renderPageVersion(s); renderBackup(s); renderPaused(s); renderUsage(s); renderContext(s); renderPhases(s); renderGoals(s); renderDecision(s); renderInput(s); renderSprint(s); renderRequests(s); renderCron(s);
+      renderPageVersion(s); renderBackup(s); renderPaused(s); renderUsage(s); renderContext(s); renderPhases(s); renderGoals(s); renderDecision(s); renderInput(s); renderSprint(s); renderRequests(s); renderRefused(s); renderCron(s);
       if ($("past-box").open) loadPast();
       docList($("docs"), s.docs, "title");
       docList($("prompts"), s.prompts, "name");
@@ -1269,6 +1387,62 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     });
   }
   $("reload").addEventListener("click", function () { load(); pollMessages(false); });
+
+  // D-428: a picture large, outside the repainted boxes (a poll leaves it open). Closed by a tap, Escape or the back
+  // gesture (it is a history entry of its own); a swipe or the arrows walk the pictures of the same question
+  var lb = $("lightbox"), lbImg = lb.querySelector("img"), lbList = [], lbAt = 0, lbTouch = null, lbSwiped = false,
+    lbClosing = false;
+  function lbShow(i) {
+    lbAt = (i + lbList.length) % lbList.length;
+    var p = lbList[lbAt], many = lbList.length > 1;
+    lbImg.src = picSrc(p.id);
+    lbImg.alt = p.label;
+    lb.querySelector(".lb-cap").textContent = p.label + (many ? " (" + (lbAt + 1) + " of " + lbList.length + ")" : "");
+    lb.querySelector(".lb-prev").hidden = lb.querySelector(".lb-next").hidden = !many;
+  }
+  function lbHide() {
+    lbClosing = false;
+    lb.hidden = true;
+    lbImg.removeAttribute("src");
+    document.body.classList.remove("lb-open");
+  }
+  function lbClose() {
+    if (!lb.hidden && !lbClosing) { lbClosing = true; history.back(); }     // popstate hides it
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest("button.pic") : null;
+    if (!b) return;
+    var all = [].slice.call(b.closest(".pics").querySelectorAll("button.pic"));
+    lbList = all.map(function (x) { return { id: x.getAttribute("data-pic"), label: x.getAttribute("data-caption") }; });
+    history.pushState({ picture: true }, "");
+    lb.hidden = false;
+    document.body.classList.add("lb-open");
+    lbShow(all.indexOf(b));
+    lb.querySelector(".lb-x").focus();
+  });
+  window.addEventListener("popstate", function () { if (!lb.hidden) lbHide(); });
+  lb.addEventListener("click", function (e) {
+    if (lbSwiped) { lbSwiped = false; return; }
+    if (e.target.closest(".lb-prev")) lbShow(lbAt - 1);
+    else if (e.target.closest(".lb-next")) lbShow(lbAt + 1);
+    else lbClose();
+  });
+  lb.addEventListener("touchstart", function (e) {
+    lbSwiped = false;
+    lbTouch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { passive: true });
+  lb.addEventListener("touchend", function (e) {
+    if (!lbTouch || lbList.length < 2) return;
+    var dx = e.changedTouches[0].clientX - lbTouch.x, dy = e.changedTouches[0].clientY - lbTouch.y;
+    lbTouch = null;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) { lbSwiped = true; lbShow(lbAt + (dx < 0 ? 1 : -1)); }
+  });
+  document.addEventListener("keydown", function (e) {
+    if (lb.hidden) return;
+    if (e.key === "Escape") lbClose();
+    else if (e.key === "ArrowLeft") lbShow(lbAt - 1);
+    else if (e.key === "ArrowRight") lbShow(lbAt + 1);
+  });
   load();
   pollMessages(false);
 })();

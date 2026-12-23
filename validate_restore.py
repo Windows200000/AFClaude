@@ -108,7 +108,7 @@ class BridgeVerifyKit(claudehome.BridgeConfigKit):
     def check(self) -> None:
         super().check()
         try:
-            info = getattr(host, "check_kit")()
+            info = getattr(host, "check_kit")(old_ok=True, oldest=getattr(host, "NEW_ARGS_KIT"))
         except getattr(host, "HostKitError") as e:
             raise export.ExportError(f"the host kit does not match this code: {e}") from e
         if info is None or KIT_COMMAND not in info.get("commands", []):
@@ -472,7 +472,7 @@ def record_part(conn: sqlite3.Connection, part: str, items: Sequence[Item], *, a
     """Store the result (audited) and, for a failed item, keep the install paused with the item named: failstop.fail (alert, error
     log, the install-wide pause with the reason) once for the first failed item of this part."""
     ok = all(i.ok for i in items)
-    # the real principal, not a hard-coded `cli`: a task-manager or agent running this is refused or turned into a proposal (roles on)
+    # the real principal, not a hard-coded `cli`: a task-manager or agent running this is refused or turned into a proposal
     actions.perform(conn, "install.validation", {"part": part, "ok": ok, "items": [i.to_json() for i in items]},
                     actor=actor or identity.cli_actor(), via=via)
     if ok:

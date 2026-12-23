@@ -934,6 +934,10 @@ pre_start = run_pre_start
 
 # ------------------------------------------------------------------ CLI
 
+# compose.services.yml names these services in AFCLAUDE_SERVICE: they see no bridge key (D-339), so a check run
+# there would only record a failure of the container, not of the host
+NO_BRIDGE_SERVICES = ("mcp", "web")
+
 def render(rows: list[dict[str, Any]]) -> str:
     out = []
     for r in rows:
@@ -958,6 +962,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args[:1] != ["check"]:
         print("usage: hostcheck.py check [name ...] [--blocking] | status   "
               f"(names: {', '.join(c.name for c in CHECKS)})", file=sys.stderr)
+        return 2
+    service = os.environ.get("AFCLAUDE_SERVICE")
+    if service in NO_BRIDGE_SERVICES:
+        print(f"host check: the {service} container has no host bridge: run it in the runner container, on the host "
+              "`docker exec afclaude-runner afclaude host check` (nothing was checked or recorded)", file=sys.stderr)
         return 2
     blocking = "--blocking" in args
     names = [a for a in args[1:] if a != "--blocking"]

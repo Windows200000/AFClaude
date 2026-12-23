@@ -23,6 +23,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -35,6 +36,7 @@ import runner  # noqa: E402
 import runner_jobs  # noqa: E402
 import runner_state  # noqa: E402
 import schedule  # noqa: E402
+import setupstate  # noqa: E402
 import store  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -419,6 +421,86 @@ class Runs(Base):
 
 # ---------------------------------------------------------------- the loop: wake, coalescing, stop
 
+class BeforeSetup(Base):
+    """A fresh install: the jobs that need a set-up install wait for the setup, which is no failure (D-187)."""
+    OWNS = {"sampler", "window_start", "request", "prune_logs", "status_snapshot"}
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(actions, "setup_pending", testenv.real_setup_pending)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def record(self, upto="finish"):
+        rec = setupstate.empty(store.get_meta(self.conn, "install_id"), actions.install_epoch(self.conn))
+        for step in setupstate.STEPS[:setupstate.STEPS.index(upto) + 1]:
+            rec = setupstate.add_step(rec, step, {"mode": "new"}, "2026-10-19T20:00:00Z")
+        with store.transaction(self.conn):
+            store.set_meta(self.conn, setupstate.META_KEY, json.dumps(rec))
+
+    def planned(self, r):
+        return sorted(d.job.name for d in r.plan(self.now))
+
+    def test_jobs_wait_and_start_once_the_setup_is_finished_without_a_restart(self):
+        r = self.runner(owns=self.OWNS)
+        r.boot()
+        self.record(upto="login")                     # begun, not finished
+        self.now += 24 * 60 * MIN                     # session-window starts passed meanwhile
+        r.plan(self.now)
+        self.now += 60 * MIN
+        self.assertEqual(self.planned(r), ["prune_logs", "status_snapshot"])
+        self.assertIsNone(self.next_due("sampler"))
+        self.assertGreater(r.sleep_for(self.now), -1)
+        st = runner.status(self.conn, self.now)
+        self.assertEqual(st["setup"], {"next_step": "trust", "waiting": [n for n in runner.JOBS if n in runner.RUNNER_OWNS
+                                                                       and n not in runner.BEFORE_SETUP]})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            runner.print_status(st)
+        self.assertIn("setup: not finished (next step: trust); waiting for it, not failing: ", out.getvalue())
+        self.record()
+        r.plan(self.now)                              # the held ticks get their next one
+        self.now += 15 * MIN
+        self.assertIn("sampler", self.planned(r))
+        self.assertIsNone(runner.status(self.conn, self.now)["setup"])
+        self.assertEqual(self.fails, [])              # nothing waited for is a failure or a missed start
+
+    def test_the_legacy_root_and_a_restored_install_do_not_wait(self):
+        r = self.runner(owns=self.OWNS)
+        self.assertTrue(r.setup_waiting())
+        self.record()
+        self.assertFalse(r.setup_waiting())
+        self.record(upto="host_checks")
+        self.assertTrue(r.setup_waiting())
+        with store.transaction(self.conn):
+            store.put_setting(self.conn, "working_root_origin", "legacy", "owner")
+        self.assertFalse(r.setup_waiting())
+        with store.transaction(self.conn):            # a move of a legacy install into a new root (5e): no setup record yet
+            store.set_meta(self.conn, "install_epoch", actions.install_epoch(self.conn) + 1)
+            store.set_meta(self.conn, "restored_from", "{}")
+            store.put_setting(self.conn, "working_root_origin", "restore", "owner")
+        self.assertEqual(actions.setup_state(self.conn)["steps"], {})
+        self.assertFalse(r.setup_waiting())
+        self.record(upto="provision")                 # what the driver leaves: login ... finish are the owner's, maybe after the resume
+        self.assertFalse(r.setup_waiting())
+        r.boot()
+        self.now += 60 * MIN
+        self.assertIn("sampler", self.planned(r))
+        self.assertIsNone(runner.status(self.conn, self.now)["setup"])
+
+    def test_a_setup_record_that_cannot_be_read_alerts_once_and_holds_the_jobs(self):
+        with store.transaction(self.conn):
+            store.set_meta(self.conn, setupstate.META_KEY, "{broken")
+        r = self.runner(owns=self.OWNS)
+        r.boot()
+        for _ in range(2):
+            self.now += 60 * MIN
+            self.assertNotIn("sampler", self.planned(r))
+        self.assertEqual(self.subjects(), ["the setup state cannot be read"])
+        self.assertTrue(self.fails[0][3])             # pauses
+        self.assertIn("not a setup record", runner.status(self.conn, self.now)["setup"]["error"])
+
+
 class Loop(Base):
     async def wait_for(self, cond, timeout=5.0):
         t = time.monotonic()
@@ -661,7 +743,8 @@ class Process(unittest.TestCase):
             os.unlink(runner.sock_path())
         with open(shim, "w", encoding="utf-8") as fh:
             fh.write(f"import sys\nsys.path.insert(0, {HERE!r})\n" + PRELUDE
-                     + "import runner; runner.RUNNER_OWNS = frozenset()\n" + extra
+                     + "import runner; runner.RUNNER_OWNS = frozenset()\n"
+                     + "runner.actions.setup_pending = lambda conn: None\n" + extra      # as testenv: set up
                      + "sys.exit(runner.main(sys.argv[1:]))\n")
         p = subprocess.Popen([sys.executable, "-u", shim, "serve"], cwd=HERE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, env=dict(os.environ, KEEPALIVE_PROJECTS_DIR=d))
@@ -753,6 +836,78 @@ class Process(unittest.TestCase):
             self.assertTrue(actions.runner_state_get(conn)["clean_exit"])
         finally:
             conn.close()
+
+    def test_a_loop_that_raises_while_a_child_starts_still_exits(self):
+        """A pass that raises (an unfinished setup did, at the first pass) with a supervised child not yet or
+        half started: asyncio.run's cleanup cancelled the task connecting its pipes too and then waited for the
+        child without end, deaf to SIGTERM. The runner exits with EXIT_CRASH, the child is gone."""
+        for passes in (1, 2):       # 1: the child's task has not run yet; 2: its spawn is under way
+            with self.subTest(passes=passes):
+                testenv.unpause()
+                conn = store.connect()
+                try:
+                    actions.runner_state_put(conn, {"boot": None, "clean_exit": None, "crashed": None},
+                                             actor="runner", via="runner")
+                finally:
+                    conn.close()
+                d = tempfile.mkdtemp(prefix="afc-runner-child-", dir="/tmp")
+                self.addCleanup(shutil.rmtree, d, True)
+                child = os.path.join(d, "child.py")
+                with open(child, "w", encoding="utf-8") as fh:
+                    fh.write("import time\ntime.sleep(20)\n")
+                p = self.popen(f"runner.SUPERVISED = {{'litestream': ({child!r},)}}\n"
+                               "seen = []\n"
+                               "def plan(self, now):\n"
+                               "    seen.append(1)\n"
+                               f"    if len(seen) < {passes}:\n"
+                               "        self.wake_event.set()\n"
+                               "        return []\n"
+                               "    raise RuntimeError('the pass broke')\n"
+                               "runner.Runner.plan = plan\n")
+                try:
+                    out, err = p.communicate(timeout=15)      # under the child's sleep: nothing waits for it
+                finally:
+                    if p.poll() is None:
+                        p.kill()
+                        p.wait(10)
+                self.assertEqual(p.returncode, runner.EXIT_CRASH, err)
+                self.assertIn("the pass broke", out + err)
+
+    def test_sigterm_exits_cleanly_when_the_output_has_no_reader(self):
+        p = self.popen()
+        try:
+            self.booted(p)
+            p.stdout.close()
+            p.stderr.close()
+            p.send_signal(signal.SIGTERM)
+            self.assertEqual(p.wait(30), 0)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait(10)
+        conn = store.connect()
+        try:
+            self.assertTrue(actions.runner_state_get(conn)["clean_exit"])
+        finally:
+            conn.close()
+
+    def test_log_never_raises_and_the_watchdogs_exit_even_when_the_log_fails(self):
+        class Gone(io.StringIO):
+            def write(self, s):
+                raise BrokenPipeError("no reader")
+        with mock.patch.object(sys, "stdout", Gone()), mock.patch.object(sys, "stderr", Gone()), \
+                mock.patch.object(runner_state, "log_lines"):
+            runner.log("a line")
+        exits, broken = [], mock.Mock(side_effect=BrokenPipeError("no reader"))
+        wd = runner.Watchdog(lambda: 0.0, stale=0, every=0, exit_fn=exits.append, log_fn=broken)
+        with self.assertRaises(BrokenPipeError):
+            wd.run()
+        with mock.patch.object(store, "fence_blocks", return_value={}), \
+                mock.patch.object(store, "fence_message", return_value="fenced"), \
+                mock.patch.object(store, "fence_exit_code", return_value=99), \
+                mock.patch.object(threading, "excepthook"):
+            store.start_fence_watch("t", poll=0, exit_fn=exits.append, log=broken).join(10)
+        self.assertEqual(exits, [runner.WATCHDOG_EXIT, 99])
 
     def test_a_blocked_loop_makes_the_watchdog_exit_the_process(self):
         """S8: the only watchdog. A job whose child call blocks the asyncio loop synchronously (here: a
@@ -1060,7 +1215,8 @@ class SimpleTicks(Base):
     def test_s3_owns_the_simple_ticks(self):
         self.assertEqual(runner.RUNNER_OWNS, frozenset({"stall_scan", "prune_runs", "at", "window_start",
                                                          "inbox", "inbox_verify", "status_snapshot", "request",
-                                                         "proposal_alert", "host_check", "backup", "wal_check"}
+                                                         "proposal_alert", "host_check", "backup", "wal_check",
+                                                         "refusals_import"}
                                                        | set(S3_TICKS) | runner.WATCHER_PASSES))   # + S4-S7, S9b, 3b S5
         self.assertEqual(set(runner.JOBS) - runner.RUNNER_OWNS, set())             # every job is the runner's
 

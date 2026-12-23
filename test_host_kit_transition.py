@@ -16,16 +16,20 @@ from unittest import mock
 
 import testenv  # noqa: F401  (must be first: temp dirs + temp DB)
 
+import claudehome
+import export
 import host
 import hostcheck
 import keepalive
 import models
+import restore_claude
 import store
 import test_host_kit as thk
+import validate_restore
 from test_host_kit import HERE, SID, write_json
 from tools import deploy
 
-OLD_COMMIT = "8a0ecca"       # kit version 8 as installed
+OLD_COMMITS = {"8": "8a0ecca", "14": "6e2ae10"}       # the kit versions of host.OLD_KITS as installed
 OLD_SOURCES = {"host_exec.py": "docker/host-kit/host_exec.py", "ka_resume.sh": "ka_resume.sh",
                "afclaude": "docker/host-kit/afclaude_host.py"}
 NEW_SOURCES = {n: os.path.join(HERE, p) for n, p in OLD_SOURCES.items()}
@@ -37,8 +41,8 @@ print("started")
 """
 
 
-def old_file(name):
-    r = subprocess.run(["git", "-C", HERE, "show", f"{OLD_COMMIT}:{OLD_SOURCES[name]}"], capture_output=True, timeout=60)
+def old_file(name, version="8"):
+    r = subprocess.run(["git", "-C", HERE, "show", f"{OLD_COMMITS[version]}:{OLD_SOURCES[name]}"], capture_output=True, timeout=60)
     return r.stdout if r.returncode == 0 else None
 
 
@@ -46,7 +50,7 @@ HAVE_OLD = old_file("host_exec.py") is not None         # a shallow clone or the
 
 
 class Bridge(thk.TempDir):
-    """self.kit("8"|"14") puts that kit behind the fake ssh; self.on() is the container's environment."""
+    """self.kit("8"|"14"|"15") puts that kit behind the fake ssh; self.on() is the container's environment."""
 
     def setUp(self):
         super().setUp()
@@ -62,8 +66,8 @@ class Bridge(thk.TempDir):
         shutil.rmtree(self.dir, True)
         os.mkdir(self.dir)
         for name in OLD_SOURCES:
-            if version == "8":
-                body = old_file(name)
+            if version == "8" or genuine:
+                body = old_file(name, version)
             else:
                 with open(NEW_SOURCES[name], "rb") as fh:
                     body = fh.read()
@@ -180,9 +184,42 @@ class OldKitNewCode(Bridge):
             self.assertFalse(deploy.check_host_kit("services", answer, old_ok=True))
 
 
+class Kit14(Bridge):
+    """The owner installed kit 14 for the move (D-406): the move, the export, the restore and their checks run with it."""
+    CHECKS = (export.BridgeKit, claudehome.BridgeConfigKit, restore_claude.BridgeRestoreKit, validate_restore.BridgeVerifyKit)
+
+    def test_the_real_kit_14_passes_every_check_of_the_move(self):
+        self.kit("14", genuine=True)
+        with self.on():
+            self.assertEqual(host.check_kit(old_ok=True, oldest=host.NEW_ARGS_KIT)["kit_version"], "14")
+            self.assertEqual(hostcheck.check_kit(hostcheck.Ctx(None)).status, "warn")
+            for kit in self.CHECKS:
+                kit().check()
+
+    def test_an_older_kit_does_not(self):
+        self.kit("8", genuine=True)
+        with self.on():
+            for kit in self.CHECKS:
+                with self.assertRaisesRegex(RuntimeError, "host kit version '8'", msg=str(kit)):
+                    kit().check()
+
+    def test_from_kit_14_on(self):
+        files = {"host_exec.py": "a"}
+        mine = {"kit_version": host.HOST_KIT_VERSION, "files": host.kit_source_hashes()}
+        cases = [({"kit_version": "13", "files": files}, False), ({"kit_version": "14", "files": files}, False),
+                 ({"kit_version": "14", "files": host.OLD_KITS["14"]}, True), (mine, True)]
+        with mock.patch.dict(host.OLD_KITS, {"13": files}), mock.patch.object(deploy, "kit_mode", return_value=True):
+            for info, good in cases:
+                with redirect_stdout(StringIO()) as out:
+                    self.assertIs(deploy.check_host_kit("services", lambda: info, old_ok=True, oldest=host.NEW_ARGS_KIT), good, info)
+                self.assertEqual("note:" in out.getvalue(), good and info is not mine)
+            with redirect_stdout(StringIO()):              # a normal deploy takes any kit of OLD_KITS
+                self.assertTrue(deploy.check_host_kit("services", lambda: cases[0][0], old_ok=True))
+
+
 class NewKit(Bridge):
     def test_new_code_names_the_checkout_and_the_models(self):
-        self.kit("14")
+        self.kit("15")
         r, got, err = self.launch("--new")
         self.assertEqual((r.returncode, err), (0, ""), r.stderr)
         conn = store.connect()
@@ -291,12 +328,31 @@ class SubagentModels(Bridge):
         for opts, want in ((o + s, {**eo, **es}), (o, eo), (s, es)):
             r, line = self.run_ka("--model", "claude-opus-5-6", *opts)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(self.settings(line), {"env": want})
+            self.assertEqual(self.settings(line)["env"], want)
+            self.assert_hooks(self.settings(line), os.path.join(self.tmp, "ka"))
 
-    def test_without_them_no_settings(self):
+    def assert_hooks(self, settings, repo):
+        """The refusing hooks (D-424) run `repo`'s permission_prompt.py; one that can't run refuses too."""
+        hooks = settings["hooks"]
+        self.assertEqual(set(hooks), {"PermissionRequest", "Elicitation"})
+        for event, rc, more in (("PermissionRequest", 1, {"onFailure": "block"}), ("Elicitation", 2, {})):
+            command = f"python3 {thk.shlex.quote(repo + '/permission_prompt.py')} || exit {rc}"
+            self.assertEqual(hooks[event], [{"hooks": [{"type": "command", "command": command, "timeout": 30, **more}]}])
+
+    def test_without_them_only_the_hooks(self):
+        for repo in (None, os.path.join(self.tmp, "a checkout")):
+            with mock.patch.dict(os.environ, {"KA_REPO": repo} if repo else {}):
+                r, line = self.run_ka("--model", "haiku")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(set(self.settings(line)), {"hooks"})
+            self.assert_hooks(self.settings(line), repo or os.path.join(self.tmp, "ka"))
+
+    def test_a_hook_that_cannot_run_ends_as_a_refusal(self):
         r, line = self.run_ka("--model", "haiku")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("--settings", line)
+        hooks = self.settings(line)["hooks"]
+        for event, rc in (("PermissionRequest", 1), ("Elicitation", 2)):     # no permission_prompt.py in this folder
+            got = subprocess.run(["bash", "-c", hooks[event][0]["hooks"][0]["command"]], input=b"{}", capture_output=True, timeout=60)
+            self.assertEqual(got.returncode, rc)
 
     def test_bad_ids_and_no_model_are_refused_by_the_script_and_the_kit(self):
         he = thk.load_he(self.hj)

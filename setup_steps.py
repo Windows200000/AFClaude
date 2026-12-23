@@ -352,8 +352,7 @@ def step_machine(env: Env) -> dict[str, Any]:
         return a == "done"
     done: bool = _answer(env, "Registered? [done/later]: ", check, "the machine registration")
     if not done:
-        env.out("Not registered yet: run the line above before roles are turned on (roles_enforce stays refused until a machine "
-                "user with an owner grant exists).")
+        env.out("Not registered yet: run the line above later. Until then this host's own sessions act as the owner (`cli`).")
     return {"registered": done, "deferred": not done}
 
 
@@ -372,8 +371,8 @@ def step_finish(env: Env) -> dict[str, Any]:
     paused = bool(env.setting("automation_paused"))
     if not paused:
         env.perform("automation.set", {"paused": True, "reason": "set up: check the host, then resume (D-173)"})
-    env.out("The setup is done: the install is ready and paused. Look at `afclaude host check`, then resume with "
-            "`afclaude tasks automation resume`.")
+    env.out("The setup is done: the install is ready and paused. Look at the host checks (on the host: `docker exec "
+            "afclaude-runner afclaude host check`), then resume with `afclaude tasks automation resume`.")
     return {"paused": True}
 
 

@@ -193,7 +193,10 @@ class Lifecycle(Base):
 
     def test_an_agent_taking_up_a_finishing_stage_keeps_its_assignment(self):
         import actions
-        t = store.add_task(self.conn, "x", project="/p")["id"]
+        task = store.add_task(self.conn, "x", project="/p")
+        t = task["id"]
+        store.upsert_driven_session(self.conn, SID, kind="task", project_id=task["project_id"])   # the agent's project
+        self.conn.commit()
         store.start_task(self.conn, t, SID)
         store.finishing_task(self.conn, t, "a night")
         r = actions.perform(self.conn, "task.update", {"task_id": t, "status": "in_progress", "session": SID2},
@@ -940,6 +943,16 @@ class CLI(Base):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = tasks.main(["--db", self.db] + list(argv))
         return rc, out.getvalue(), err.getvalue()
+
+    def test_a_long_stage_name_warns_and_is_still_saved(self):
+        long = "Dashboard 6a: " + "x" * 26
+        rc, out, err = self.run_cli("add", long, "--json")
+        self.assertEqual(rc, 0)
+        self.assertIn("warning: the stage name", err)
+        rc, _, err = self.run_cli("edit", str(json.loads(out)["id"]), "--title", "Dashboard 6a: move")
+        self.assertEqual((rc, err), (0, ""))
+        rc, _, err = self.run_cli("edit", str(json.loads(out)["id"]), "--title", long)
+        self.assertIn("at most 25", err)
 
     def test_flow(self):
         rc, out, _ = self.run_cli("add", "Write the MCP server", "-p", "high", "--project", "/p/AFClaude",

@@ -426,6 +426,15 @@ class CronImport(Env):
     def cron(self):
         return pd.cron_import(self.db, self.repo, self.reviews)
 
+    def test_a_new_install_with_no_project_is_quiet_but_a_missing_directory_is_not(self):
+        db = os.path.join(self.tmp, "data", "new.db")
+        store.connect(db, create=True).close()
+        self.assertEqual(pd.cron_import(db, self.repo, self.reviews), (0, ""))
+        with self.assertRaises(store.NotFound):              # asked by name: still an error
+            pd.cron_import(db, self.repo, self.reviews, "P")
+        with self.assertRaises(store.NotFound):              # projects, none for this directory: still an error
+            pd.cron_import(self.db, self.tmp, self.reviews)
+
     def test_quiet_import_merge_and_conflict_alert(self):
         self.write("PROGRESS.md", "- 1\n")
         code, line = self.cron()
