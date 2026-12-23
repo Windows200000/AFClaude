@@ -439,7 +439,7 @@ class Pieces(Fixture):
     def test_setup_cli_in_the_container(self) -> None:
         with self.assertRaises(setup_cli.SetupError) as cm:
             setup_cli.run_install(db=os.path.join(self.tmp, "nothing.db"))
-        self.assertIn("start the containers", str(cm.exception))
+        self.assertIn("on the host first", str(cm.exception))
         self.answers = [""]
         self.check_result = outcomes(bridge="fail")
         with self.assertRaises(setup_cli.SetupError) as cm2:
