@@ -8,6 +8,7 @@ the export's password option. Temp databases and directories; no Litestream (the
 the real binary is test_move.Rehearsal); no process is signalled."""
 import testenv  # noqa: F401  (first: a temp DB, no live settings)
 
+import contextlib
 import io
 import json
 import os
@@ -17,7 +18,9 @@ import stat
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from typing import Any
 from unittest import mock
 
@@ -547,6 +550,291 @@ class SupersetRule(ClaudeMove):
         kit.check.side_effect = export.KitUnavailable(export.KIT_MISSING)
         with self.assertRaisesRegex(move.MoveError, "kit command not available"):
             self.mv(claude=move.ClaudeOpts(kit=kit, accept="x"))
+        self.unchanged()
+
+
+DAY = 86400
+NOW = 1_800_000_000.0
+GONE, KEPT = "77777777-0000-4000-8000-000000000001", "77777777-0000-4000-8000-000000000002"
+
+
+class CleanupRule(unittest.TestCase):
+    """compare_selection with a Cleanup, on summaries: which gone transcripts Claude Code's own cleanup explains."""
+
+    def summaries(self, last_write: Any = NOW - 40 * DAY) -> tuple[dict[str, Any], dict[str, Any]]:
+        def one(sid: str, pdir: str, at: Any) -> dict[str, Any]:
+            return {"session_id": sid, "kind": "review", "included": True, "project_dir": pdir, "last_write": at}
+        link = f"projects/P/{GONE}/subagents/agent-9.jsonl"
+        old = {"mode": "shared", "credentials": True, "project_dirs": ["P", "R"], "memory_dirs": ["P"], "extras": ["e"],
+               "foreign": {}, "links": {link: "projects/P/x.jsonl"},
+               "sessions": [one(GONE, "R", None if last_write is None else int(last_write)), one(KEPT, "P", int(NOW))]}
+        new = json.loads(json.dumps(old))
+        new["sessions"][0].update(project_dir=None, last_write=None)
+        new.update(project_dirs=["P"], links={})
+        return old, new
+
+    def evidence(self, days: Any = 30, why: str = "", swept: Any = NOW, survivor: Any = None, left: Any = None,
+                 managers: Any = (), **known: Any) -> export.Cleanup:
+        return export.Cleanup(days, why, {GONE: v for v in known.values()}, NOW, swept, survivor, left or {}, set(managers))
+
+    def test_table(self) -> None:
+        old_enough = NOW - 40 * DAY
+        # (name, the summary's last_write, the DB's, the period, accepted)
+        cases: list[tuple[str, Any, dict[str, Any], Any, bool]] = [
+            ("the summary's time is old enough", old_enough, {}, 30, True),
+            ("a summary without the time, the DB's is old enough", None, {"db": old_enough}, 30, True),
+            ("exactly the period ago", NOW - 30 * DAY, {}, 30, True),
+            ("a second too young", NOW - 30 * DAY + 1, {}, 30, False),
+            ("a longer period", old_enough, {}, 90, False),
+            ("a shorter period", NOW - 3 * DAY, {}, 2, True),
+            ("the DB saw a later write than the summary", old_enough, {"db": NOW - DAY}, 30, False),
+            ("the summary's time is later than the DB's", NOW - DAY, {"db": old_enough}, 30, False),
+            ("no time is known at all", None, {}, 30, False),
+            ("the DB's time can't be read", old_enough, {"db": None}, 30, False),
+            ("the setting can't be read", old_enough, {}, None, False),
+        ]
+        for name, at, db, days, ok in cases:
+            with self.subTest(name):
+                old, new = self.summaries(at)
+                ev = self.evidence(days, "unreadable setting" if days is None else "", **db)
+                removed = export.removed_by_cleanup(old, new, ev)[0]
+                problems = export.compare_selection(old, new, ev)
+                self.assertEqual(removed, [GONE] if ok else [])
+                if ok:
+                    self.assertEqual(problems, [])           # with its link and its project dir
+                else:
+                    text = "; ".join(problems)
+                    for want in (f"confirmed session {GONE} is missing", "confirmed link", "project dirs are missing"):
+                        self.assertIn(want, text)
+
+    def test_without_a_cleanup_that_explains_it_an_old_one_stays_a_problem(self) -> None:
+        """Its age alone is no proof: the cleanup must have run since it was old enough, and have worked."""
+        for name, kw, want in (
+                ("no cleanup ran at all", {"swept": None}, "no sign that Claude Code's cleanup ran"),
+                ("the last cleanup came before it was old enough", {"swept": NOW - 11 * DAY}, "29.0 days before Claude Code's last cleanup"),
+                ("the cleanup keeps older ones too (off, or a longer period set elsewhere)", {"survivor": "projects/P/z.jsonl"},
+                 "did not remove what is older than 30 days: projects/P/z.jsonl"),
+                ("a part of it is still there", {"left": {GONE: f"projects/P/{GONE}.jsonl.bak"}}, "not all of it is gone"),
+                ("a task-manager's", {"managers": [GONE]}, "a project's task-manager")):
+            with self.subTest(name):
+                old, new = self.summaries()
+                ev = self.evidence(**kw)
+                self.assertEqual(export.removed_by_cleanup(old, new, ev)[0], [])
+                self.assertIn(want, "; ".join(export.compare_selection(old, new, ev)))
+        old, new = self.summaries()
+        self.assertEqual(export.removed_by_cleanup(old, new, self.evidence(swept=NOW - 10 * DAY))[0], [GONE])
+        old, new = self.summaries(NOW - 20 * DAY)                                   # a clock that ran ahead when it was cleaned
+        self.assertEqual(export.removed_by_cleanup(old, new, self.evidence(swept=NOW + 20 * DAY))[0], [])
+
+    def test_the_traces_of_a_cleanup_in_the_listing(self) -> None:
+        def at(path: str, days: float, kind: str = "f", size: int = 1) -> export.Entry:
+            return export.Entry(path, kind, size, int(NOW - days * DAY))
+        other = f"projects/P/{KEPT}.jsonl"
+        for name, entries, want in (
+                ("nothing", [], (None, None, {})),
+                ("the mark", [at(".last-cleanup", 1), at(other, 5)], (NOW - DAY, None, {})),
+                ("a mark that is a link", [at(".last-cleanup", 1, "l")], (None, None, {})),
+                ("one that should be gone", [at(".last-cleanup", 1), at(other, 33)], (NOW - DAY, other, {})),
+                ("an empty one is left by the cleanup", [at(".last-cleanup", 1), at(other, 33, size=0)], (NOW - DAY, None, {})),
+                ("less than the slack", [at(".last-cleanup", 1), at(other, 31.5)], (NOW - DAY, None, {})),
+                ("moved inside projects/", [at(f"projects/P/old/{GONE}.jsonl", 40)], (None, None, {GONE: f"projects/P/old/{GONE}.jsonl"})),
+                ("its other files are not under projects/", [at(f"file-history/{GONE}/a", 40)], (None, None, {}))):
+            with self.subTest(name):
+                self.assertEqual(export.cleanup_traces(export.Listing("/c", entries), 30, [GONE]), want)
+
+    def test_everything_else_stays_a_problem(self) -> None:
+        def present_not_carried(o: dict[str, Any], n: dict[str, Any]) -> None:
+            n["sessions"][0].update(project_dir="R", included=False)
+
+        def gone_not_carried(o: dict[str, Any], n: dict[str, Any]) -> None:
+            n["sessions"][0]["included"] = False
+
+        def kind(o: dict[str, Any], n: dict[str, Any]) -> None:
+            n["sessions"][0]["kind"] = "own"
+
+        def folder(o: dict[str, Any], n: dict[str, Any]) -> None:
+            n["sessions"][0]["project_dir"] = "P"
+
+        def unlisted(o: dict[str, Any], n: dict[str, Any]) -> None:
+            del n["sessions"][0]
+
+        def other_link(o: dict[str, Any], n: dict[str, Any]) -> None:
+            o["links"][f"projects/P/{KEPT}/subagents/agent-9.jsonl"] = "projects/P/x.jsonl"
+
+        def moved_link(o: dict[str, Any], n: dict[str, Any]) -> None:
+            n["links"] = {link: "projects/P/y.jsonl" for link in o["links"]}
+
+        def memory_dir(o: dict[str, Any], n: dict[str, Any]) -> None:
+            o["memory_dirs"] = ["P", "R"]
+
+        def dir_with_another(o: dict[str, Any], n: dict[str, Any]) -> None:
+            o["sessions"][1]["project_dir"] = "R"          # R also held a session that is still there
+
+        def extra(o: dict[str, Any], n: dict[str, Any]) -> None:
+            n["extras"] = []
+
+        for change, want in ((present_not_carried, "missing, changed or no longer carried"),
+                             (gone_not_carried, "missing, changed or no longer carried"),
+                             (kind, "missing, changed or no longer carried"), (folder, "missing, changed"),
+                             (unlisted, "missing, changed"), (other_link, f"{KEPT}/subagents/agent-9.jsonl is gone"),
+                             (moved_link, "resolves to another file"), (memory_dir, "memory dirs are missing"),
+                             (dir_with_another, "project dirs are missing"), (extra, "root files are missing")):
+            with self.subTest(change.__name__):
+                old, new = self.summaries()
+                change(old, new)
+                problems = export.compare_selection(old, new, self.evidence())
+                self.assertIn(want, "; ".join(problems))
+        old, new = self.summaries()
+        self.assertTrue(export.compare_selection(old, new))                        # without evidence nothing is excused
+
+    def test_a_summary_time_that_is_no_number_is_refused(self) -> None:
+        old, _new = self.summaries()
+        old.update(digest="0" * 16)
+        export.check_summary(old)
+        for bad in ("2026-01-01", True, 1.5):
+            with self.subTest(bad=bad):
+                old["sessions"][0]["last_write"] = bad
+                with self.assertRaisesRegex(export.ExportError, "last_write"):
+                    export.check_summary(old)
+
+
+class RemovedByCleanup(ClaudeMove):
+    """The move with a confirmed transcript that is gone since (5e §3.2)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        te.put(os.path.join(self.transcript()[:-len(".jsonl")], "subagents", "agent-1.jsonl"), "o-sub")
+        self.swept(0)
+
+    def swept(self, days_ago: float) -> None:
+        """Claude Code's mark of its last cleanup."""
+        mark, at = os.path.join(self.cdir, ".last-cleanup"), time.time() - days_ago * DAY
+        te.put(mark, "x")
+        os.utime(mark, (at, at))
+
+    def transcript(self, sid: str = te.SID_O) -> str:
+        return os.path.join(self.cdir, "projects", export.encode_cwd(self.proj), sid + ".jsonl")
+
+    def confirmed(self, age_days: float) -> dict[str, Any]:
+        at = time.time() - age_days * DAY
+        os.utime(self.transcript(), (at, at))
+        return json.loads(json.dumps(move._look_at_claude(move.ClaudeOpts(kit=self.stub, accept=self.digest()), self.db, True)["summary"]))
+
+    def clean_up(self) -> None:
+        """What Claude Code's cleanup deletes: the transcript and the session's own folder."""
+        os.remove(self.transcript())
+        shutil.rmtree(self.transcript()[:-len(".jsonl")])
+
+    def row(self, age_days: float) -> None:
+        at = store.iso(datetime.fromtimestamp(time.time() - age_days * DAY, timezone.utc))
+        self.sql(lambda c: store.upsert_session(c, te.SID_O, updated_at=at, last_activity=at))
+
+    def look(self, confirmed: dict[str, Any]) -> dict[str, Any]:
+        return move._look_at_claude(move.ClaudeOpts(kit=self.stub, confirmed=confirmed), self.db, True)
+
+    def test_an_old_one_passes_the_move_and_is_named_in_the_plan_the_result_and_the_audit_row(self) -> None:
+        confirmed = self.confirmed(31)
+        self.assertEqual({s["session_id"]: s["last_write"] for s in confirmed["sessions"]}[te.SID_O],
+                         int(os.stat(self.transcript()).st_mtime))
+        self.clean_up()
+        note = f"removed by Claude's own cleanup since: 1 ({te.SID_O})"
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            plan = move.plan(self.out, self.db, "leave", claude=move.ClaudeOpts(kit=self.stub, confirmed=confirmed))
+        self.assertIn(note, plan["claude"]["how"])
+        self.assertEqual(plan["claude"]["removed_by_cleanup"], [te.SID_O])
+        self.assertIn(note, err.getvalue())
+        res = self.mv(claude=self.opts(confirmed=confirmed, accept=None))
+        self.assertEqual(res["selection"]["removed_by_cleanup"], te.SID_O)
+        self.assertIn(te.SID_O, str(tuple(self.audit("install.moved")[0])))
+
+    def test_a_list_without_the_time_takes_it_from_the_db_and_keeps_its_digest(self) -> None:
+        confirmed = self.confirmed(0)
+        for s in confirmed["sessions"]:
+            del s["last_write"]                                  # a list made before the field
+        self.clean_up()
+        with self.assertRaisesRegex(move.MoveError, "no time of its last write is known"):
+            self.look(confirmed)
+        self.row(5)
+        with self.assertRaisesRegex(move.MoveError, "last written 5.0 days before Claude Code's last cleanup, which removes only after 30"):
+            self.look(confirmed)
+        self.row(31)
+        looked = self.look(confirmed)
+        self.assertEqual((looked["removed_by_cleanup"], looked["confirmed"]), ([te.SID_O], confirmed["digest"]))
+
+    def test_the_period_comes_from_the_config_dirs_settings(self) -> None:
+        confirmed = self.confirmed(31)
+        self.clean_up()
+        settings = os.path.join(self.cdir, "settings.json")
+        te.put(settings, '{"cleanupPeriodDays": 10}')
+        self.assertEqual(self.look(confirmed)["removed_by_cleanup"], [te.SID_O])
+        for text, want in (('{"cleanupPeriodDays": 60}', "removes only after 60"), ("not json", "can't be read"),
+                           ("[]", "can't be read"), ('{"cleanupPeriodDays": 0}', "not a whole number"),
+                           ('{"cleanupPeriodDays": "5"}', "not a whole number"), ('{"cleanupPeriodDays": true}', "not a whole number")):
+            with self.subTest(text):
+                te.put(settings, text)
+                with self.assertRaisesRegex(move.MoveError, want):
+                    self.look(confirmed)
+        self.unchanged()
+
+    def test_the_transcript_of_a_session_that_is_there_is_checked_as_before(self) -> None:
+        confirmed = self.confirmed(31)
+        te.put(os.path.join(self.cdir, "settings.json"), "not json")          # only read when something is to be explained
+        self.assertEqual(self.look(confirmed)["removed_by_cleanup"], [])
+
+    def test_one_deleted_by_hand_is_told_from_the_cleanups(self) -> None:
+        confirmed = self.confirmed(31)
+        self.clean_up()
+        self.swept(2)
+        with self.assertRaisesRegex(move.MoveError, "29.0 days before Claude Code's last cleanup"):
+            self.look(confirmed)
+        os.remove(os.path.join(self.cdir, ".last-cleanup"))
+        with self.assertRaisesRegex(move.MoveError, "no sign that Claude Code's cleanup ran"):
+            self.look(confirmed)
+        self.swept(0)
+        te.put(self.transcript() + ".bak", "moved aside")
+        with self.assertRaisesRegex(move.MoveError, "not all of it is gone"):
+            self.look(confirmed)
+        os.remove(self.transcript() + ".bak")
+        old = self.transcript(te.SID_F)                                  # the owner's, in the same dir: a cleanup would have taken it
+        os.utime(old, (time.time() - 50 * DAY,) * 2)
+        with self.assertRaisesRegex(move.MoveError, "did not remove what is older than 30 days"):
+            self.look(confirmed)
+        self.unchanged()
+
+    def test_a_task_managers_transcript_is_never_excused(self) -> None:
+        self.sql(lambda c: c.execute("UPDATE projects SET manager_session=? WHERE manager_session=?", (te.SID_O, te.SID_A)))
+        confirmed = self.confirmed(31)
+        self.clean_up()
+        with self.assertRaisesRegex(move.MoveError, "a project's task-manager"):
+            self.look(confirmed)
+
+    def test_a_cleanup_between_the_listing_and_the_copy_fails_the_move_and_ends_the_fence(self) -> None:
+        confirmed = self.confirmed(31)
+        orig = self.stub.fetch
+
+        def fetch(scope: Any, paths: Any, dest: str) -> Any:
+            if any(p.endswith(f"{te.SID_O}.jsonl") for p in paths):
+                self.clean_up()
+                raise export.ExportError("the kit denies a file that vanished")
+            return orig(scope, paths, dest)
+        with mock.patch.object(self.stub, "fetch", fetch), self.assertRaisesRegex(export.ExportError, "vanished"):
+            self.mv(claude=self.opts(confirmed=confirmed, accept=None))
+        self.assertIsNone(store.fence_read(self.db))
+        self.assertIsNone(self.meta("moved_at"))
+        self.assertEqual(os.listdir(self.out), [])
+        self.assertEqual(self.look(confirmed)["removed_by_cleanup"], [te.SID_O])      # run again: it passes, named
+
+    def test_a_link_from_a_surviving_session_into_a_removed_one_stops_the_export_before_the_comparison(self) -> None:
+        """D-420: a dangling link stops, also when Claude Code's own cleanup took what it points at."""
+        target = os.path.join(self.transcript()[:-len(".jsonl")], "subagents", "agent-1.jsonl")
+        link = os.path.join(self.transcript(te.SID_A)[:-len(".jsonl")], "subagents", "agent-9.jsonl")
+        os.symlink(target, link)
+        confirmed = self.confirmed(31)
+        self.assertEqual(len(confirmed["links"]), 1)
+        self.clean_up()
+        with self.assertRaisesRegex(move.MoveError, "(?s)can't be read.*agent-9.jsonl"):
+            self.look(confirmed)
         self.unchanged()
 
 
