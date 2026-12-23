@@ -15,6 +15,7 @@ wraps it into every backup bundle).
                            key from HKDF-SHA256, the purpose and the optional context (a record's id)
                            as the authenticated data: a blob can't be moved to another record)
   open(purpose, blob, context=None)   the plaintext, or MasterKeyError
+  mac(purpose, data)       hex HMAC-SHA256 under a per-purpose key (keys that are only compared)
 
 Fail fast (D-235, D-239): every key problem raises MasterKeyError (a missing or unmounted data dir, an
 unreadable or malformed key, env and file disagreeing, a key that doesn't match the stored check, a
@@ -262,6 +263,14 @@ def open(purpose: str, blob: str, context: str | None = None) -> bytes:  # noqa:
     except (InvalidTag, ValueError, binascii.Error):
         raise MasterKeyError("the sealed blob does not open: tampered, damaged, or sealed for another purpose "
                              "or context") from None
+
+
+def mac(purpose: str, data: bytes) -> str:
+    """Hex HMAC-SHA256 of `data` under a per-purpose key of the master key: for values that are only compared
+    (the login-failure keys), so a copy of the DB alone can't be searched for what they stand for."""
+    if not PURPOSE_RE.fullmatch(purpose):
+        raise MasterKeyError(f"bad purpose {purpose!r}: lower-case letters, digits, . _ -")
+    return hmac.new(_derive(_current(), b"afclaude mac " + purpose.encode("ascii")), data, hashlib.sha256).hexdigest()
 
 
 def forget() -> None:

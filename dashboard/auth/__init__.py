@@ -17,7 +17,8 @@
                 request, ID-token validation, userinfo, the amr/acr second-factor rule
   oidc_groups.py  the group map setting and the grants a login's groups give (no DB)
 
-Built so far: W6's and 6b P1/P2/P5's pure parts (no tables, no endpoints, no sessions). Python 3.12
+Built so far: W6's and 6b P1/P2/P5's pure parts (no tables, no endpoints, no sessions; the local
+login's tables and writes are dashboard/credentials.py, phase 6a S4). Python 3.12
 with cryptography and httpx2 (in the .venv through mcp), fido2, Authlib and joserfc
 (requirements-dashboard.txt), mypy --strict.
 """

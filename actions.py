@@ -98,7 +98,7 @@ CALLER_VIAS = VIAS[:-1]
 # pre-session makes, before there is a user_id to act as.
 # machine:<id>, task-manager:<session>, agent:<session>[:<agent id>] (phase 5a A2, identity.py): who an
 # AFClaude session or a machine user is; the audit row's session column holds the session behind them.
-ACTOR_RE = re.compile(r"^(owner|cli|dispatcher|keepalive|setup|runner(:[a-z0-9_-]{1,32})?"
+ACTOR_RE = re.compile(r"^(owner|cli|dispatcher|keepalive|setup|login|runner(:[a-z0-9_-]{1,32})?"
                       r"|mcp(:[A-Za-z0-9._-]{1,64})?|user:[1-9][0-9]{0,17}|machine:[1-9][0-9]{0,17}"
                       r"|task-manager:[A-Za-z0-9._-]{1,64}|agent:[A-Za-z0-9._-]{1,64}(:[A-Za-z0-9._-]{1,64})?)$")
 KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,128}$")
@@ -234,18 +234,20 @@ class Spec:
         self.required = {p.name for p in ps if p.kind is p.POSITIONAL_OR_KEYWORD and p.default is p.empty}
         self.extra = next((p.name for p in ps if p.kind is p.VAR_KEYWORD), None)
         self.extra_names: tuple[str, ...] = ()
+        self.secret: tuple[str, ...] = ()
 
 
 ACTIONS: dict[str, Spec] = {}
 
 
 def action(name: str, target_type: str,
-           extra: Optional[Iterable[str]] = None) -> Callable[[_A], _A]:
+           extra: Optional[Iterable[str]] = None, secret: Iterable[str] = ()) -> Callable[[_A], _A]:
     """Register fn(conn, ctx, **params) -> Result as action `name`. extra: the names
-    a **fields parameter accepts."""
+    a **fields parameter accepts. secret: params never written to the DB-error record (hashes, sealed values)."""
     def deco(fn: _A) -> _A:
         spec = Spec(name, fn, target_type)
         spec.extra_names = tuple(extra or ())
+        spec.secret = tuple(secret)
         ACTIONS[name] = spec
         return fn
     return deco
@@ -279,7 +281,9 @@ def perform(conn: sqlite3.Connection, name: str, params: Mapping[str, Any] | Non
         return store.retrying(lambda: _perform(conn, spec, name, req, ctx, request_sha), conn)
     except store.DBError as e:
         if e.escalation is None:
-            store.report_db_error(e, actor=actor, action=name, params=pictures_mod.redact(req), payload_sha=request_sha,
+            record = {k: "(secret)" if k in spec.secret and v is not None else v
+                      for k, v in pictures_mod.redact(req).items()}
+            store.report_db_error(e, actor=actor, action=name, params=record, payload_sha=request_sha,
                                   db_path=_db_path(conn))
         raise
 
@@ -5283,22 +5287,28 @@ def auth_session_logout(conn: sqlite3.Connection, ctx: Ctx, id_sha256: Any) -> R
     return Result({"session_id": row["id"]}, row["id"], {"ended": None}, {"ended": "logout"})
 
 
-@action("auth.session_revoke", "auth_session")
-def auth_session_revoke(conn: sqlite3.Connection, ctx: Ctx, session_id: Any = None, user_id: Any = None) -> Result:
-    """End one session (F11) or every open session of a user (reset-auth, a removed user). Who may is
+@action("auth.session_revoke", "auth_session", secret=("keep",))
+def auth_session_revoke(conn: sqlite3.Connection, ctx: Ctx, session_id: Any = None, user_id: Any = None,
+                        keep: Any = None) -> Result:
+    """End one session (F11) or every open session of a user (reset-auth, a removed user, the account page's
+    "sign out everywhere else": `keep`, the sha256 of the caller's session id, is spared). Who may is
     5a's permission matrix (an owner, or the user for their own). -> {ended: [row ids]}."""
     if (session_id is None) == (user_id is None):
         raise ValueError("give exactly one of session_id and user_id")
     if session_id is not None:
         if isinstance(session_id, bool) or not isinstance(session_id, int):
             raise ValueError("session_id must be an integer")
+        if keep is not None:
+            raise ValueError("keep goes with user_id, not session_id")
         row = store.get_auth_session_by_id(conn, session_id)
         if row is None or row["kind"] != "full":
             raise store.NotFound(f"no session {session_id}")
         rows = [row] if row["ended_at"] is None else []
         target: object = session_id
     else:
-        rows = store.open_auth_sessions(conn, _user_id(user_id))
+        uid = _user_id(user_id)
+        spared = None if keep is None else _kept_session(conn, uid, keep)
+        rows = [r for r in store.open_auth_sessions(conn, uid) if r["id"] != spared]
         target = f"user:{user_id}"
     ended = [r["id"] for r in rows if store.end_auth_session(conn, r["id"], "revoked")]
     return Result({"ended": ended}, target, {"open": ended}, {"open": []}, changed=bool(ended))
@@ -5313,6 +5323,261 @@ def auth_session_touch(conn: sqlite3.Connection, session_id: int) -> bool:
         with store.transaction(conn):
             return store.touch_auth_session(conn, session_id, store.iso_ms(store._utcnow() - TOUCH_EVERY))
     return store.retrying(run, conn)
+
+
+# ---------------------------------------------------------------- the dashboard's local login (phase 6a S4)
+#
+# docs/phase6a_plan.md §3.2 (D-150, D-179). The tables are store.CREDENTIAL_SCHEMA; dashboard/auth/credentials.py
+# hashes and seals, so what reaches these actions is already a PHC string, a sealed value or a hash. Those params
+# are `secret` (redacted from the DB-error record) and are never in an audit row, a result or an error message.
+# Changing or clearing a factor ends the user's other sessions (`keep`: the caller's own, by its id's sha256;
+# none = all of them) and forgets every remembered device, in the same transaction. A machine user has no login
+# and writes none of this; "login" is the dashboard's login endpoint, before there is a user. Nothing calls
+# these until S6.
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")   # ASCII: the column's NOCASE folds only that
+SEALED_RE = re.compile(r"^v1:[0-9a-f]{12}:[A-Za-z0-9_=-]{1,512}:[A-Za-z0-9_=-]{1,512}$")   # masterkey.seal
+PHC_RE = re.compile(r"\$argon2id\$v=19\$(m=[0-9]{1,8},t=[0-9]{1,3},p=[0-9]{1,3})\$([A-Za-z0-9+/]{11,128})"
+                    r"\$([A-Za-z0-9+/]{22,128})")
+FAILURE_KEYS_MAX = 4
+FAILURE_KEEP = timedelta(hours=24)        # dashboard.auth.ratelimit's longest window (a test keeps them equal)
+
+
+class CodeUsed(store.InvalidTransition):
+    """A one-time code (TOTP step, recovery code) already used, or its secret replaced since it was checked."""
+
+
+def _refuse_machine(ctx: Ctx, what: str) -> None:
+    if roles.parse_actor(ctx.actor).kind == "machine":
+        raise Forbidden(f"{what}: a machine user doesn't manage logins")
+
+
+def _person(conn: sqlite3.Connection, user_id: Any, active: bool = True) -> store.Row:
+    return _user(conn, _user_id(user_id), kind="person", active=active)
+
+
+def _phc(v: Any) -> tuple[str, tuple[str, int, int]]:
+    """An Argon2id PHC string (dashboard.auth.passwords writes and checks it; this only keeps a plaintext
+    password out of the table, without needing cryptography here). -> (it, its parameters and sizes)."""
+    m = PHC_RE.fullmatch(v) if isinstance(v, str) else None
+    if m is None:
+        raise ValueError("phc must be an Argon2id PHC string")
+    return str(v), (m[1], len(m[2]), len(m[3]))
+
+
+def _sealed(v: Any, what: str) -> str:
+    """A value masterkey.seal made: a plaintext secret is never stored."""
+    if not isinstance(v, str) or not SEALED_RE.match(v):
+        raise ValueError(f"{what} must be a sealed value")
+    return v
+
+
+def _step(v: Any) -> int:
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        raise ValueError("step must be a TOTP time step")
+    return v
+
+
+def _kept_session(conn: sqlite3.Connection, user_id: int, keep: Any) -> int:
+    """The row id of the session `keep` names, which must be an open one of this user."""
+    row = store.get_auth_session(conn, _sha256_hex(keep, "keep"))
+    if row is None or row["user_id"] != user_id or row["kind"] != "full" or row["ended_at"] is not None:
+        raise store.InvalidTransition("keep is not an open session of this user")
+    return int(row["id"])
+
+
+def _end_logins(conn: sqlite3.Connection, user_id: int, keep: Any) -> tuple[list[int], list[int]]:
+    """End the user's sessions but `keep`, forget their devices. -> (session ids ended, device ids forgotten)."""
+    spared = None if keep is None else _kept_session(conn, user_id, keep)
+    ended = [r["id"] for r in store.open_auth_sessions(conn, user_id)
+             if r["id"] != spared and store.end_auth_session(conn, r["id"], "revoked")]
+    return ended, store.revoke_remembered_devices(conn, user_id)
+
+
+def _set_factor(conn: sqlite3.Connection, user_id: int, kind: str, secret: str, keep: Any, version: Any,
+                last_step: int | None = None) -> Result:
+    """Replace one secret. version: the one the caller checked against (0 = none yet), refused when changed."""
+    row = store.get_credential(conn, user_id, kind)
+    have = int(row["version"]) if row else 0
+    # not _check_version(row, ...): its Conflict would carry the row, secret and all
+    _check_version({"version": have}, version, f"the {kind.replace('_', ' ')} of user {user_id}")
+    new = store.put_credential(conn, user_id, kind, secret, last_step)
+    ended, forgotten = _end_logins(conn, user_id, keep)
+    out = {"user_id": user_id, "version": new, "ended_sessions": ended, "forgotten_devices": forgotten}
+    return Result(out, user_id, {"factor": kind, "version": have},
+                  {"factor": kind, "version": new, "ended_sessions": ended, "forgotten_devices": forgotten},
+                  changed=True)                        # "version" is noise to the audit diff: a new secret is a change
+
+
+@action("user.create_person", "user")
+def user_create_person(conn: sqlite3.Connection, ctx: Ctx, label: Any, username: Any,
+                       display_tz: Any = None) -> Result:
+    """A person user with their login name. No factor and no grant yet: they can't log in and have no access
+    until auth.set_password / set_totp and grant.set. -> {user_id, username}."""
+    _refuse_machine(ctx, "user.create_person")
+    _refuse_autonomous(conn, ctx, "user.create_person")
+    name = _label(label)
+    if not isinstance(username, str) or not USERNAME_RE.match(username):
+        raise ValueError("a username is 1-64 ASCII letters, digits, dots, dashes or underscores, "
+                         "starting with a letter or digit")
+    tz = None if display_tz is None else _tz(display_tz)
+    if store.find_person_login(conn, username) is not None:
+        raise Conflict("that username is taken")
+    user = store.add_user(conn, "person", name, ctx.actor)
+    store.add_person_login(conn, user["id"], username, tz)
+    return Result({"user_id": user["id"], "username": username}, user["id"], None,
+                  {"label": name, "username": username, "display_tz": tz})
+
+
+@action("user.set_display_tz", "user")
+def user_set_display_tz(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, tz: Any) -> Result:
+    user = _person(conn, user_id)
+    login = store.get_person_login(conn, user["id"])
+    if login is None:
+        raise store.NotFound(f"user {user['id']} has no login")
+    zone = _tz(tz)
+    store.set_display_tz(conn, user["id"], zone)
+    return Result({"user_id": user["id"], "display_tz": zone}, user["id"], {"display_tz": login["display_tz"]},
+                  {"display_tz": zone})
+
+
+@action("auth.set_password", "user", secret=("phc", "keep"))
+def auth_set_password(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, phc: Any, keep: Any = None,
+                      version: Any = None) -> Result:
+    """-> {user_id, version, ended_sessions, forgotten_devices}."""
+    _refuse_autonomous(conn, ctx, "auth.set_password")
+    return _set_factor(conn, _person(conn, user_id)["id"], "password", _phc(phc)[0], keep, version)
+
+
+@action("auth.rehash_password", "user", secret=("phc",))
+def auth_rehash_password(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, phc: Any, credential_id: Any,
+                         version: Any) -> Result:
+    """The same password under today's Argon2id parameters (at login, after it was checked): no session ends.
+    Only a hash with other parameters than the stored one replaces it. -> {user_id, version}."""
+    _refuse_autonomous(conn, ctx, "auth.rehash_password")
+    uid = _person(conn, user_id)["id"]
+    new_phc, shape = _phc(phc)
+    row = store.get_credential(conn, uid, "password")
+    if row is None or (row["id"], row["version"]) != (credential_id, version):
+        raise Conflict(f"the password of user {uid} changed since it was checked")
+    if _phc(row["secret"])[1] == shape:
+        raise store.InvalidTransition("a rehash only replaces outdated parameters")
+    new = store.put_credential(conn, uid, "password", new_phc)
+    return Result({"user_id": uid, "version": new}, uid, {"factor": "password"}, {"factor": "password"},
+                  changed=True)
+
+
+@action("auth.set_totp", "user", secret=("sealed", "keep"))
+def auth_set_totp(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, sealed: Any, step: Any = None,
+                  keep: Any = None, version: Any = None) -> Result:
+    """A new TOTP seed (sealed). step: the time step of the code that confirmed it, which so counts as used.
+    -> {user_id, version, ended_sessions, forgotten_devices}."""
+    _refuse_autonomous(conn, ctx, "auth.set_totp")
+    last = None if step is None else _step(step)
+    return _set_factor(conn, _person(conn, user_id)["id"], "totp", _sealed(sealed, "sealed"), keep, version, last)
+
+
+@action("auth.use_totp_step", "user")
+def auth_use_totp_step(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, step: Any, credential_id: Any,
+                       version: Any) -> Result:
+    """Take a verified code's time step as used (compare and set: a code works once). CodeUsed when it, or a
+    later one, was taken first, or the seed was replaced. -> {user_id}."""
+    uid, s = _person(conn, user_id)["id"], _step(step)
+    row = store.get_credential(conn, uid, "totp")
+    if row is None:
+        raise store.NotFound(f"user {uid} has no authenticator")
+    if not store.advance_totp_step(conn, uid, credential_id, version, s):
+        raise CodeUsed("that code was used already")
+    return Result({"user_id": uid}, uid, {"totp_step": row["last_step"]}, {"totp_step": s})
+
+
+@action("auth.set_recovery_codes", "user", secret=("sealed_pepper", "hashes", "keep"))
+def auth_set_recovery_codes(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, sealed_pepper: Any, hashes: Any,
+                            keep: Any = None) -> Result:
+    """A new set of recovery codes (their hashes under the sealed pepper); every old code stops working.
+    -> {user_id, version, codes, ended_sessions, forgotten_devices}."""
+    from dashboard.auth import recovery
+    _refuse_autonomous(conn, ctx, "auth.set_recovery_codes")
+    uid = _person(conn, user_id)["id"]
+    if not isinstance(hashes, (list, tuple)) or len(hashes) != recovery.COUNT:
+        raise ValueError(f"hashes must be a list of {recovery.COUNT} recovery code hashes")
+    checked = [_sha256_hex(h, "a recovery code hash") for h in hashes]
+    if len(set(checked)) != len(checked):
+        raise ValueError("the recovery code hashes must differ")
+    res = _set_factor(conn, uid, "recovery_pepper", _sealed(sealed_pepper, "sealed_pepper"), keep, None)
+    store.put_recovery_codes(conn, uid, checked)
+    res.result["codes"] = len(checked)
+    return res
+
+
+@action("auth.use_recovery_code", "user")
+def auth_use_recovery_code(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, code_id: Any) -> Result:
+    """Spend the code in row `code_id` (compare and set: it works once). -> {user_id, remaining}."""
+    uid = _person(conn, user_id)["id"]
+    if isinstance(code_id, bool) or not isinstance(code_id, int):
+        raise ValueError("code_id must be an integer")
+    if not store.spend_recovery_code(conn, uid, code_id):
+        raise CodeUsed("that code was used already")
+    left = store.unused_recovery_codes(conn, uid)
+    return Result({"user_id": uid, "remaining": left}, uid, {"unused_codes": left + 1}, {"unused_codes": left})
+
+
+@action("auth.remember_device", "user", secret=("token_sha256",))
+def auth_remember_device(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, token_sha256: Any,
+                         user_agent: Any = None) -> Result:
+    """This browser skips the second factor for auth_remember_device_days (D-179), never a step-up.
+    -> {user_id, device_id, expires_at}."""
+    _refuse_autonomous(conn, ctx, "auth.remember_device")
+    uid = _person(conn, user_id)["id"]
+    token = _sha256_hex(token_sha256, "token_sha256")
+    if user_agent is not None and not isinstance(user_agent, str):
+        raise ValueError("user_agent must be text")
+    agent = None if user_agent is None else user_agent[:USER_AGENT_MAX]
+    expires = store.iso_ms(store._utcnow() + AuthLifetimes(conn).remember_device)
+    store.prune_remembered_devices(conn, store.iso_ms(store._utcnow() - SESSION_PRUNE_RETENTION))
+    did = store.add_remembered_device(conn, uid, token, expires, agent)
+    out = {"user_id": uid, "device_id": did, "expires_at": expires}
+    return Result(out, uid, None, {"device_id": did, "expires_at": expires})
+
+
+@action("auth.forget_devices", "user")
+def auth_forget_devices(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, device_id: Any = None) -> Result:
+    """Forget one remembered device of a user, or all. -> {user_id, forgotten: [ids]}."""
+    _refuse_machine(ctx, "auth.forget_devices")
+    uid = _person(conn, user_id, active=False)["id"]
+    if device_id is not None and (isinstance(device_id, bool) or not isinstance(device_id, int)):
+        raise ValueError("device_id must be an integer")
+    ids = store.revoke_remembered_devices(conn, uid, device_id)
+    return Result({"user_id": uid, "forgotten": ids}, uid, {"remembered": ids}, {"remembered": []},
+                  changed=bool(ids))
+
+
+@action("auth.clear_factors", "user")
+def auth_clear_factors(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Result:
+    """Remove a person's password, authenticator and recovery codes, end all their sessions and forget their
+    devices (`admin reset-auth`, on the host). -> {user_id, factors, ended_sessions, forgotten_devices}."""
+    _refuse_autonomous(conn, ctx, "auth.clear_factors")
+    uid = _person(conn, user_id, active=False)["id"]
+    kinds = store.delete_credentials(conn, uid)
+    ended, forgotten = _end_logins(conn, uid, None)
+    out = {"user_id": uid, "factors": kinds, "ended_sessions": ended, "forgotten_devices": forgotten}
+    return Result(out, uid, {"factors": kinds},
+                  {"factors": [], "ended_sessions": ended, "forgotten_devices": forgotten},
+                  changed=bool(kinds or ended or forgotten))
+
+
+@action("auth.record_failure", "auth_failure", secret=("keys",))
+def auth_record_failure(conn: sqlite3.Connection, ctx: Ctx, keys: Any) -> Result:
+    """One failed login, counted under each of `keys` (hashes of the account and of the address,
+    dashboard.auth.credentials); rows past the longest rate-limit window go. -> {recorded}. The login endpoint
+    records only attempts the rate limit let through, so a flood can't grow the tables or the audit log."""
+    if not isinstance(keys, (list, tuple)) or not 1 <= len(keys) <= FAILURE_KEYS_MAX:
+        raise ValueError(f"keys must be a list of 1-{FAILURE_KEYS_MAX} hashes")
+    checked = dict.fromkeys(_sha256_hex(k, "a failure key") for k in keys)
+    store.prune_auth_failures(conn, store.iso_ms(store._utcnow() - FAILURE_KEEP))
+    for k in checked:
+        store.add_auth_failure(conn, k)
+    return Result({"recorded": len(checked)}, NO_TARGET, None, {"failed_login_keys": len(checked)})
 
 
 # ---------------------------------------------------------------- setup codes (phase 6a W7)
@@ -5608,10 +5873,12 @@ def _revoke(conn: sqlite3.Connection, user: store.Row, version: Any) -> Result:
     ended = [r["id"] for r in store.open_auth_sessions(conn, user["id"])]
     for sid in ended:
         store.end_auth_session(conn, sid, "revoked")
+    forgotten = store.revoke_remembered_devices(conn, user["id"])
     _guard_last_owner(conn, before_owners)
     after = store._user_row(conn, user["id"])
-    return Result({**after, "revoked_tokens": tokens, "ended_sessions": ended}, user["id"], user,
-                  {**after, "revoked_tokens": tokens, "ended_sessions": ended})
+    out = {**after, "revoked_tokens": tokens, "ended_sessions": ended,
+           **({"forgotten_devices": forgotten} if forgotten else {})}
+    return Result(out, user["id"], user, out)
 
 
 @action("user.rename", "user")
