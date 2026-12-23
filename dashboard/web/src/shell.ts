@@ -22,7 +22,7 @@ export interface ShellState {
   /** The reader may pause and resume everything, which is what this switch does. A project's manager
    * pauses only that project (D-335), with a switch of its own there. */
   readonly canPause: boolean;
-  /** How long ago the backup started failing ("2d"), or null. */
+  /** How long ago the backup started failing ("2d"), or null. Shown to owners only (D-436). */
   readonly backupFailing: string | null;
 }
 
@@ -269,7 +269,7 @@ export function Shell(props: ShellProps) {
     },
   };
   return h("div", { className: "shell" }, [
-    state.backupFailing === null ? null : h("div", { className: "banner banner--backup", role: "alert" }, [
+    state.backupFailing === null || state.role !== "owner" ? null : h("div", { className: "banner banner--backup", role: "alert" }, [
       h("strong", null, "Backup is failing"),
       h("span", null, `No new safety copy for ${state.backupFailing}. Your data is only on this server until it works `
         + "again."),

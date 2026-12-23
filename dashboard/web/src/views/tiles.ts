@@ -99,9 +99,9 @@ function UsageTile(props: { readonly caption: string; readonly meter: Meter | nu
   });
 }
 
-/** Amber near the limit, red at it. */
+/** Amber from 80% (D-436), red at the limit. */
 function meterLevel(meter: Meter | null): StatusLevel | undefined {
-  if (meter === null || meter.percent < 90) return undefined;
+  if (meter === null || meter.percent < 80) return undefined;
   return meter.percent >= 98 ? "error" : "warn";
 }
 

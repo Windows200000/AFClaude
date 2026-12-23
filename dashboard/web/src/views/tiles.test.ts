@@ -146,3 +146,14 @@ test("the context is amber from 5/6 of the threshold and red from it, whatever t
     ["ok", "warn", "warn", "error"]);
   assert.deepEqual([99_999, 100_000, 120_000].map((tokens) => level(tokens, 120_000)), ["ok", "warn", "error"]);
 });
+
+test("a usage bar turns amber at 80% and red at the limit (D-436)", () => {
+  const data = sample("typical");
+  const at = (percent: number): string => tile(tiles({
+    ...data, usage: { ...data.usage, session: { percent, resetsAt: null } },
+  }), "Session");
+  assert.ok(!at(79).includes("bar--"));
+  assert.ok(at(80).includes("bar--warn"));
+  assert.ok(at(97).includes("bar--warn"));
+  assert.ok(at(98).includes("bar--error"));
+});

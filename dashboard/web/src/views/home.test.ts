@@ -118,6 +118,15 @@ test("when something is wrong the page says what and what to do", () => {
   }
 });
 
+test("the failing backup is an owner's warning, the signed-out Claude everyone's (D-436)", () => {
+  for (const role of ["owner", "manager", "editor", "viewer"] as const) {
+    const data: HomeData = { ...sample("problem"), role };
+    const html = render(h(Shell, { env: env(), state: shellState(data), home: h(Home, { data, actions: NO_ACTIONS }) }));
+    assert.ok(html.includes("Claude is signed out"), role);
+    assert.equal(html.includes("Backup is failing"), role === "owner", role);
+  }
+});
+
 test("paused by a person: the bar and the tile say so, no third time on the page", () => {
   const frame = (data: HomeData) => parse(render(h(Shell, {
     env: env(), state: shellState(data), home: h(Home, { data, actions: NO_ACTIONS }),
