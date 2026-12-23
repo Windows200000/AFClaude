@@ -62,6 +62,12 @@ def timer(at, tid="b1"):
     return [use, res]
 
 
+def stop(at, tid):
+    """The session stopped this background task itself (TaskStop)."""
+    return {"type": "assistant", "timestamp": m(at).isoformat(), "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "k" + tid, "name": "TaskStop", "input": {"task_id": tid}}]}}
+
+
 class Detect(unittest.TestCase):
     def run_at(self, now, *entries, fires=(), stops=(), limits=(), newest=None):
         flat = [x for e in entries for x in (e if isinstance(e, list) else [e])]
@@ -163,6 +169,11 @@ class Detect(unittest.TestCase):
         self.assertFalse(waits(302, owner(0), timer(1)))                        # died with its process: never reports
         chat = [owner(0), worker(1), report(30), owner(400), timer(401)]
         self.assertFalse(waits(420, *chat))                                     # a plain chat after the run's cap
+        again = [owner(0), worker(280), report(302), timer(303), owner(400), stop(401, "b1"), timer(402, "b2")]
+        self.assertTrue(waits(420, *again))                                     # its timer set again in the owner's turn
+        self.assertTrue(waits(500, *again, owner(490), stop(491, "b2"), timer(492, "b3")))       # and once more
+        self.assertFalse(waits(420, *again[:3], timer(303), report(390, "b1"), *again[4:5], timer(402, "b2")))    # it had ended
+        self.assertFalse(waits(620, owner(0), worker(1), timer(2), owner(600), timer(601)))      # died hours before
         self.assertTrue(waits(420, *chat, end=401))                             # in the run: the owner's order for it
         self.assertTrue(waits(420, owner(0), worker(280), report(400), timer(401)))       # its own turn
         self.assertFalse(waits(120, owner(0), worker(1), report(30), owner(100), timer(101), end=60))     # a limit

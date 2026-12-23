@@ -101,10 +101,15 @@ def last(fires: Iterable[datetime], stops: Iterable[datetime], limits: Iterable[
 def waits(work: Mapping[str, Sequence[Any]], now: datetime, length: timedelta, end: datetime) -> bool:
     """Background work of the run is still open: a timer, a command or a worker whose notice will wake it,
     launched within the last `length` (an older one may have died with its process and never reports). The run's:
-    launched while it was going on (up to `end`: the first limit hit after its start, at the latest its cap), or
-    later in a turn of its own; what a turn of the owner's launched after that belongs to a chat."""
-    return any(now - length <= launched <= now and (finished is None or finished > now)
-               and (launched <= end or not owners) for launched, finished, owners, _ in work["tasks"])
+    launched while it was going on (up to `end`: the first limit hit after its start, at the latest its cap),
+    later in a turn of its own, or in a turn of the owner's that began while something of the run was open (its
+    timer set again after a word of theirs); what any other turn of the owner's launched belongs to a chat."""
+    own: list[tuple[datetime, Optional[datetime]]] = []
+    for launched, finished, owners, _ in work["tasks"]:                 # in the order of their launch
+        turn = max((t for t, _ in work["turns"] if t <= launched), default=launched)
+        if launched <= end or not owners or any(turn - length <= t < turn and (f is None or f > turn) for t, f in own):
+            own.append((launched, finished))
+    return any(now - length <= t <= now and (f is None or f > now) for t, f in own)
 
 
 def detect(work: Mapping[str, Sequence[Any]], now: datetime, before: Before, newest: datetime,
