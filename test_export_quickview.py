@@ -1087,9 +1087,8 @@ class SprintTile(unittest.TestCase):
         import tasks
         conn = self.conn
         pid = store.get_project(conn, "Sprinter")["id"]
-        with mock.patch.object(actions, "SPRINT_READY", True):
-            r = actions.perform(conn, "request.add", {"kind": "sprint_start", "target": "Sprinter"},
-                                actor="owner", via="cli")
+        r = actions.perform(conn, "request.add", {"kind": "sprint_start", "target": "Sprinter"},
+                            actor="owner", via="cli")
         actions.perform(conn, "request.start", {"request_id": r["id"], "note": "sprint opened, until the week is full",
                                                 "session_id": self.SID}, actor="runner:request", via="runner")
         q = next(q for q in qv.requests_block()["requests"] if q["id"] == r["id"])
@@ -1104,12 +1103,12 @@ class SprintTile(unittest.TestCase):
 
     def test_card(self):
         """The card's block: nothing to start while SPRINT_READY is off; then the managed projects, else the open sprint."""
-        self.assertEqual(qv.sprint_block(self.NOW), {"open": None, "can_start": False})
-        with mock.patch.object(actions, "SPRINT_READY", True):
-            b = qv.sprint_block(self.NOW)
-            self.assertEqual((b["can_start"], b["projects"], b["mode"]), (True, ["Sprinter"], "week-full"))
-            self.sprint()
-            b = qv.sprint_block(self.NOW)
+        with mock.patch.object(actions, "SPRINT_READY", False):
+            self.assertEqual(qv.sprint_block(self.NOW), {"open": None, "can_start": False})
+        b = qv.sprint_block(self.NOW)
+        self.assertEqual((b["can_start"], b["projects"], b["mode"]), (True, ["Sprinter"], "week-full"))
+        self.sprint()
+        b = qv.sprint_block(self.NOW)
         self.assertEqual((b["open"]["project"], b["open"]["next"]), ("Sprinter", "working or about to plan its next step"))
         self.assertNotIn("projects", b)
         json.dumps(b)

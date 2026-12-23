@@ -29,7 +29,7 @@ requester sees, D-154/D-256):
                 sprint job (keepalive.plan_sprint_act) sends the start message once the task-manager is idle, then keeps
                 it warm. A start is refused while a sprint is open, automation is paused (install-wide or the project's:
                 unlike a run-now, a sprint is long-running automation, D-405), the project has no task-manager session,
-                the week is at its target already, and until S4 is built (actions.SPRINT_READY). It reads the usage
+                the week is at its target already, or sprint mode is off (actions.SPRINT_READY). It reads the usage
                 live and stores the week's normal reset in the row (the end rules, S3, need it).
 Refused (it can't run now) is not a failure. What a request says to its requester is in plain words, without ids or
 internals (D-263: the owner reads it on the dashboard); the technical side goes to the log. A failure alerts AND pauses automation (D-282, for now:
@@ -112,7 +112,9 @@ def work_on_now(conn, req, now, why=None, rule="D-153"):
     reason = f"{why} by {req['actor']} ({rule}: no window, budget or timing gate)"
     stall = {"uuid": key, "timestamp": now, "run_now": True, "prompt": "continue",
              "budget": "run-now: no budget gate (D-153)",
-             "project": {"project_id": pid, "name": tm["name"], "why": why}}
+             "project": {"project_id": pid, "name": tm["name"], "why": why},
+             # right before it is typed: a start refused before that leaves an ended sprint its end message
+             "sending": lambda msg: ka.drop_ended_sprint(ka.current_session(tm["session"]))}
     st = ka.load_state()
     if getattr(st, "unavailable", False):
         raise RuntimeError("the keepalive state could not be read from the database")
