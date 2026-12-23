@@ -60,6 +60,9 @@ class Done:
         self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
 
 
+FAR = datetime(2027, 1, 20, tzinfo=timezone.utc).timestamp() * 1000       # ms, after the tests' "now"
+
+
 class FakeRun:
     """The injected runner: records (argv, kw), answers from a table. `fail`: predicate on the joined argv -> rc. `strict`: a
     changing command is an error (the dry-run test)."""
@@ -125,8 +128,8 @@ class FakeRun:
             return Done("", 0 if self.t.reader_ok else 1)
         if argv[-1:] == ["--help"] and os.path.basename(argv[1]) in ("afclaude.py", "tasks.py", "backup.py"):
             return Done(self.t.help_text.get(" ".join(argv[2:]), ""), 0 if " ".join(argv[2:]) in self.t.help_text else 2)
-        if argv[:3] == ["claude", "auth", "status"]:
-            return Done("", self.login_rc)
+        if argv[:2] == ["claude", "-p"]:
+            return self.t.on_claude(self.login_rc, kw)
         if argv == ["afclaude", "status"]:
             return Done(self.wrapper)
         if argv[:1] == ["tmux"] and "has-session" in argv:
@@ -206,6 +209,14 @@ class Base(unittest.TestCase):
                   mock.patch.object(deploy, "name_prefix", return_value="afclaude")):
             p.start()
             self.addCleanup(p.stop)
+        home = os.path.join(self.tmp, "home")                          # the default Claude folder is looked at: never the real one
+        os.makedirs(os.path.join(home, ".claude"))
+        p = mock.patch.dict(os.environ, {"HOME": home})
+        p.start()
+        self.addCleanup(p.stop)
+        self.owner_dir = os.path.join(home, ".claude")
+        self.lender = os.path.join(self.ws, "work", "throwaway")          # X0 part 2's throwaway folder
+        self.on_sleep = lambda: None
         self.run = FakeRun(self)
         self.clock_t = [0.0]
         os.makedirs(self.rundir, exist_ok=True)
@@ -223,16 +234,55 @@ class Base(unittest.TestCase):
                 self.fenced = True
         if "afclaude.py" in argv and "setup" in argv:
             os.makedirs(self.config_dir, exist_ok=True)
+            with open(os.path.join(self.rundir, "setup-answers.json")) as fh:
+                if json.load(fh)["credentials"] == "carry":
+                    self.sign_in(self.config_dir, "CARRIED")
         if "unfence" in argv:
             self.fenced = False
+
+    def on_claude(self, rc, kw):
+        """The one model call of the driver. An accepted one may have renewed the login; a refused one empties it, as Claude Code does."""
+        folder = kw["env"]["CLAUDE_CONFIG_DIR"]
+        if rc:
+            self.sign_in(folder, None)
+            return Done(json.dumps({"type": "result", "is_error": True, "result": "Failed to authenticate: OAuth session expired and could not be "
+                                    "refreshed"}), rc)
+        return Done(json.dumps({"type": "result", "is_error": False, "result": "OK"}))
+
+    def sign_in(self, folder, name, expires=FAR, ends=FAR, mode=0o600):
+        """A made-up login in a Claude folder (`name` None: the emptied file of a refused one)."""
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        os.chmod(folder, 0o700)
+        path = os.path.join(folder, ".credentials.json")
+        with open(path, "w") as fh:
+            json.dump({"claudeAiOauth": {"accessToken": name and f"a-{name}", "refreshToken": name and f"r-{name}", "expiresAt": expires if name else 0,
+                                         "refreshTokenExpiresAt": ends}}, fh)
+        os.chmod(path, mode)
+
+    def signed_in(self, folder):
+        """The name of the login in a folder: None = no file, "" = an emptied one."""
+        path = os.path.join(folder, ".credentials.json")
+        if not os.path.exists(path):
+            return None
+        with open(path) as fh:
+            return (json.load(fh)["claudeAiOauth"]["accessToken"] or "a-")[2:]
+
+    def throwaway(self, name="THROWAWAY"):
+        self.sign_in(self.lender, name)
+        with open(os.path.join(self.lender, ".claude.json"), "w") as fh:
+            json.dump({"oauthAccount": {"email": "throwaway@example.invalid"}, "primaryApiKey": "never", "theme": "dark"}, fh)
+        return self.lender
 
     def write_rehearsal(self, commit=VER, streak=2):
         with open(os.path.join(self.rundir, "rehearsal.json"), "w") as fh:
             json.dump({"commit": commit, "streak": streak}, fh)
 
     def write_answers(self, **kw):
-        doc = {"claude_plan": "team", "credentials": "carry", "selection_digest": "abc", "new_data": self.new_data, "new_root": self.new_root}
+        doc = {"claude_plan": "team", "credentials": "carry", "selection_digest": "abc", "new_data": self.new_data, "new_root": self.new_root,
+               "x0_throwaway_dir": self.lender}
         doc.update(kw)
+        if not os.path.exists(self.lender):
+            self.throwaway()
         with open(os.path.join(self.rundir, "answers.json"), "w") as fh:
             json.dump(doc, fh)
 
@@ -319,6 +369,7 @@ class Base(unittest.TestCase):
         def sleep(sec):
             self.slept.append(sec)
             t[0] += sec
+            self.on_sleep()
         kw.setdefault("push", lambda text: self.pushes.append(text) or "ok")
         kw.setdefault("old_checkout", self.old)
         kw.setdefault("environ", {})
@@ -348,7 +399,6 @@ class ReadOnlyTest(unittest.TestCase):
         self.assertTrue(is_read_only(["git", "-C", "/r", "worktree", "list"]))
         self.assertTrue(is_read_only(["git", "-C", "/r", "remote", "get-url", "origin"]))
         self.assertTrue(is_read_only(["git", "-C", "/r", "ls-remote", "origin", "refs/heads/main"]))
-        self.assertTrue(is_read_only(["claude", "auth", "status"]))
         self.assertTrue(is_read_only(["tmux", "-S", "/s", "has-session", "-t", "=x"]))
         self.assertTrue(is_read_only(["docker", "ps", "-a"]))
         self.assertTrue(is_read_only([kit], {"SSH_ORIGINAL_COMMAND": "host-config get"}))
@@ -1079,37 +1129,84 @@ class LoginTest(Base):
         self.assertEqual(c.go(foreground=True), 0)
         self.assertFalse(any("claude auth login" in p for p in self.pushes))
 
-    def test_a_missing_login_pushes_the_line_and_polls_until_it_works(self):
-        self.write_answers(credentials="none")
-        answers = iter([1, 1, 1, 0, 0, 0])
-        orig = self.run.__call__
+    def calls(self):
+        return [(a, kw) for a, kw in self.run.calls if a[:2] == ["claude", "-p"]]
 
-        def run(argv, **kw):
-            if argv[:3] == ["claude", "auth", "status"]:
-                return Done("", next(answers))
-            return orig(argv, **kw)
-        c = self.make(apply=True, run=run)
+    def test_a_login_is_proved_with_one_small_isolated_call_of_that_folder(self):
+        c = self.make(apply=True, environ={"ANTHROPIC_API_KEY": "k", "CLAUDE_CODE_OAUTH_TOKEN": "k", "PATH": "/bin", "CLAUDE_CONFIG_DIR": self.owner_dir})
         self.assertEqual(c.go(foreground=True), 0, self.text())
-        line = [p for p in self.pushes if "claude auth login" in p][0]
-        self.assertIn(f"CLAUDE_CONFIG_DIR={self.config_dir} claude auth login", line)
-        self.assertIn(cutover_5e.LOGIN_POLL, self.slept)
+        (argv, kw), = self.calls()
+        for flag in ("--strict-mcp-config", "--tools=", "--setting-sources=", "--no-session-persistence"):
+            self.assertIn(flag, argv)
+        self.assertEqual(argv[argv.index("--model") + 1], "haiku")
+        self.assertEqual(argv[argv.index("--max-turns") + 1], "1")
+        self.assertEqual(kw["env"], {"PATH": "/bin", "CLAUDE_CONFIG_DIR": self.config_dir, "DISABLE_AUTOUPDATER": "1"})
+        self.assertFalse(any("auth status" in x for x in self.run.commands()))      # says "logged in" of a dead login
+
+    def test_a_missing_login_pushes_the_line_and_goes_on_by_itself_once_it_works(self):
+        self.write_answers(credentials="none")
+        self.on_sleep = lambda: self.sign_in(self.config_dir, "OWNER") if self.slept.count(cutover_5e.LOGIN_POLL) == 200 else None
+        c = self.make(apply=True)
+        self.assertEqual(c.go(foreground=True), 0, self.text())
+        line = [p for p in self.pushes if "claude auth login" in p]
+        self.assertEqual(len(line), 1)
+        self.assertIn(f"CLAUDE_CONFIG_DIR={self.config_dir} claude auth login", line[0])
+        self.assertEqual(len(self.calls()), 1)                                      # hours of waiting cost no model call
+        self.assertEqual(self.state()["phases"]["login"]["detail"], "signed in by the owner")
+
+    def test_a_sign_in_claude_refuses_is_said_and_the_next_one_counts(self):
+        self.write_answers(credentials="none")
+        self.run.login_rc = 1
+
+        def on_sleep():
+            n = self.slept.count(cutover_5e.LOGIN_POLL)
+            if n in (3, 6):
+                self.sign_in(self.config_dir, f"OWNER{n}")
+                self.run.login_rc = 1 if n == 3 else 0
+        self.on_sleep = on_sleep
+        self.assertEqual(self.make(apply=True).go(foreground=True), 0, self.text())
+        self.assertEqual(len(self.calls()), 2)
+        again = [p for p in self.pushes if "did not accept" in p]
+        self.assertEqual(len(again), 1)
+        self.assertIn("claude auth login", again[0])
 
     def test_nobody_signing_in_for_24_hours_fails_with_the_documented_state(self):
         self.write_answers(credentials="none")
-        self.run.login_rc = 1
         c = self.make(apply=True)
         self.assertEqual(c.go(foreground=True), 1)
         f = self.state()["failed"]
         self.assertEqual(f["phase"], "login")
         self.assertIn("24 hours", f["reason"])
-        self.assertTrue(any("Reminder" in p for p in self.pushes))      # one reminder
         self.assertEqual(sum("Reminder" in p for p in self.pushes), 1)
+        self.assertEqual(self.calls(), [])
+        self.sign_in(self.config_dir, "OWNER")                                      # later than that: the same run goes on from here
+        self.assertEqual(self.make(apply=True).go(continue_run=True, foreground=True), 0, self.text())
 
     def test_carried_credentials_that_do_not_work_are_a_failure_not_a_wait(self):
         self.run.login_rc = 1
         c = self.make(apply=True)
         self.assertEqual(c.go(foreground=True), 1)
         self.assertIn("carried", self.state()["failed"]["reason"])
+
+    def test_a_call_that_fails_for_another_reason_is_tried_again_and_never_taken_for_signed_out(self):
+        orig, answers = self.run.__call__, [Done("", 1, "API Error: 529 overloaded"), None]
+
+        def run(argv, **kw):
+            done = orig(argv, **kw)
+            return (answers.pop(0) if answers else None) or done if argv[:2] == ["claude", "-p"] else done
+        self.assertEqual(self.make(apply=True, run=run).go(foreground=True), 0, self.text())
+        answers += [Done("", 1, "API Error: 529 overloaded")] * 3
+        FailureTest.reset_world(self)
+        orig = self.run.__call__
+        self.assertEqual(self.make(apply=True, run=run).go(foreground=True), 1)
+        self.assertIn("529 overloaded", self.state()["failed"]["reason"])
+        self.assertEqual(self.signed_in(self.config_dir), "CARRIED")
+
+    def test_carrying_a_login_x0_found_unsafe_to_share_is_refused(self):
+        self.write_answers(credentials="carry", x0_login_copy="unsafe")
+        self.refused("--credentials none")
+        self.write_answers(credentials="none", x0_login_copy="unsafe")
+        self.assertTrue(self.make().preflight(), self.text())
 
 
 class FailureTest(Base):
@@ -2366,62 +2463,195 @@ class RehearseTest(Base):
         phases = self.state()["phases"]
         self.assertNotIn("sessions_end", phases)
         self.assertNotIn("old_down", phases)
-        self.assertIn("skipped", phases["login"]["detail"])                          # X0 part 2 has not said a copied login is safe
+        self.assertEqual(self.signed_in(self.lender), "THROWAWAY")
 
-    def throwaway(self, with_login=True):
-        """X0 part 2's throwaway Claude folder: signed in (a login file and the account block of its .claude.json)."""
-        d = os.path.join(self.tmp, "throwaway")
-        os.makedirs(d, exist_ok=True)
-        if with_login:
-            with open(os.path.join(d, ".credentials.json"), "w") as fh:
-                fh.write('{"token": "THROWAWAY"}')
-            with open(os.path.join(d, ".claude.json"), "w") as fh:
-                json.dump({"oauthAccount": {"email": "throwaway@example.invalid"}, "theme": "dark"}, fh)
-        return d
+    def rehearse(self, **kw):
+        return self.make(apply=True, mode="rehearse", **kw).go(foreground=True)
 
-    def test_the_login_copy_check_runs_only_when_x0_says_it_is_safe(self):
-        self.write_answers(x0_login_copy="safe", x0_throwaway_dir=self.throwaway())
-        self.run.login_rc = 1
-        c = self.make(apply=True, mode="rehearse")
-        self.assertEqual(c.go(foreground=True), 1)
-        self.assertEqual(self.state()["failed"]["phase"], "login")
-        self.run = FakeRun(self)
-        self.reset_world_rehearsal()
-        self.write_answers(x0_login_copy="safe", x0_throwaway_dir=self.throwaway())
-        self.assertEqual(self.make(apply=True, mode="rehearse").go(foreground=True), 0)
-        self.assertIn("signed in", self.state()["phases"]["login"]["detail"])
+    def lent(self):
+        with open(os.path.join(self.rundir, "throwaway-login.json")) as fh:
+            return json.load(fh)["holder"]
 
-    def test_the_throwaway_login_is_copied_into_the_rehearsals_config_dir_and_never_the_owners(self):
-        """M1: the bundle carries no login (always --no-credentials, whatever X0's verdict), the login phase copies the throwaway folder's, and
-        `claude auth status` is asked of the rehearsal's config dir only."""
-        self.write_answers(credentials="carry", x0_login_copy="safe", x0_throwaway_dir=self.throwaway())
-        seen = {}
-        orig = self.run.__call__
+    def during(self, needle, do):
+        """A runner that does `do()` before the first command that has `needle`."""
+        orig, todo = self.run.__call__, [do]
 
         def run(argv, **kw):
-            if argv[:3] == ["claude", "auth", "status"]:
-                seen["env"] = kw["env"]["CLAUDE_CONFIG_DIR"]
-                seen["cred"] = open(os.path.join(self.config_dir, ".credentials.json")).read()
-                seen["account"] = json.load(open(os.path.join(self.config_dir, ".claude.json")))
-                seen["mode"] = stat.S_IMODE(os.stat(os.path.join(self.config_dir, ".credentials.json")).st_mode)
+            if needle in " ".join(argv) and todo:
+                todo.pop()()
             return orig(argv, **kw)
-        c = self.make(apply=True, mode="rehearse", run=run)
-        self.assertEqual(c.go(foreground=True), 0, self.text())
-        create = [x for x in self.run.commands() if "backup.py create" in x][0]
-        self.assertIn("--no-credentials", create)
+        return run
+
+    def assert_back(self, name="THROWAWAY"):
+        self.assertEqual(self.signed_in(self.lender), name)
+        self.assertEqual(os.listdir(self.new_root) if os.path.isdir(self.new_root) else [], [])
+        self.assertEqual(self.lent(), "throwaway")
+
+    def test_the_throwaway_login_is_moved_into_the_rehearsal_and_back_and_never_the_owners(self):
+        """The bundle carries no login (always --no-credentials, whatever X0's verdict); the login phase moves the throwaway folder's in: one
+        folder has it at any time."""
+        self.write_answers(credentials="carry", x0_login_copy="unsafe")
+        self.sign_in(self.owner_dir, "OWNER")
+        seen = {}
+
+        def look():
+            seen["here"], seen["there"], seen["journal"] = self.signed_in(self.config_dir), self.signed_in(self.lender), self.lent()
+            with open(os.path.join(self.config_dir, ".claude.json")) as fh:
+                seen["account"] = json.load(fh)
+            seen["mode"] = stat.S_IMODE(os.stat(os.path.join(self.config_dir, ".credentials.json")).st_mode)
+        self.assertEqual(self.rehearse(run=self.during("--part b", look)), 0, self.text())
+        self.assertIn("--no-credentials", [x for x in self.run.commands() if "backup.py create" in x][0])
         with open(os.path.join(self.rundir, "setup-answers.json")) as fh:
             self.assertEqual(json.load(fh)["credentials"], "none")            # setup restores no login either, whatever X0 said
-        self.assertEqual(seen["env"], self.config_dir)
-        self.assertEqual(seen["cred"], '{"token": "THROWAWAY"}')
-        self.assertEqual(seen["account"], {"oauthAccount": {"email": "throwaway@example.invalid"}})   # the account block only, not the theme
-        self.assertEqual(seen["mode"], 0o600)
-        self.assertEqual(os.listdir(self.new_root), [])                                          # the copy went with the folder
+        self.assertEqual(seen, {"here": "THROWAWAY", "there": None, "journal": "rehearsal", "mode": 0o600,
+                                "account": {"oauthAccount": {"email": "throwaway@example.invalid"}}})          # no API key, no settings
+        self.assert_back()
+        self.assertEqual(self.signed_in(self.owner_dir), "OWNER")
+        self.assertNotIn("THROWAWAY", self.text() + json.dumps(self.state()))
 
-    def test_a_safe_verdict_without_the_throwaway_folder_is_refused_before_anything_runs(self):
-        self.write_answers(x0_login_copy="safe", x0_throwaway_dir=self.throwaway(with_login=False))
-        self.refused("throwaway login", self.make(mode="rehearse"))
-        self.write_answers(x0_login_copy="safe")
-        self.refused("throwaway login", self.make(mode="rehearse"))
+    def test_what_a_rehearsal_renewed_is_what_the_next_one_uses(self):
+        for n in (1, 2, 3):
+            self.run = FakeRun(self)
+            renew = self.during("--part b", lambda: self.sign_in(self.config_dir, f"RENEWED{n}", FAR + n))
+            self.assertEqual(self.rehearse(run=renew), 0, self.text())
+            self.assert_back(f"RENEWED{n}")
+        with open(os.path.join(self.rundir, "rehearsal.json")) as fh:
+            self.assertEqual(json.load(fh)["streak"], 3)
+
+    def test_a_failure_in_validation_b_gives_the_login_back(self):
+        self.run.fail = lambda cmd: 1 if "--part b" in cmd else 0
+        self.assertEqual(self.rehearse(), 1)
+        self.assert_back()
+        self.assertEqual(self.state()["failed"]["phase"], "validate_b")
+
+    def test_an_interrupt_and_a_killed_terminal_give_it_back_too(self):
+        for what, end in (("Ctrl-C", KeyboardInterrupt), ("kill-session", SystemExit)):
+            with self.subTest(what):
+                self.run = FakeRun(self)
+
+                def stop():
+                    if end is KeyboardInterrupt:
+                        raise KeyboardInterrupt
+                    signal.getsignal(signal.SIGHUP)(signal.SIGHUP, None)        # what the interpreter calls; no signal is sent
+                before = signal.getsignal(signal.SIGHUP)
+                with self.assertRaises(end):
+                    self.rehearse(run=self.during("--part b", stop))
+                self.assertIs(signal.getsignal(signal.SIGHUP), before)
+                self.assert_back()
+
+    def test_a_dead_terminal_does_not_keep_the_login_from_going_back(self):
+        c = self.make(apply=True, mode="rehearse", run=self.during("--part b", lambda: setattr(c, "out_fn", dead)))
+
+        def dead(text):
+            raise OSError(5, "Input/output error")
+        self.assertEqual(c.go(foreground=True), 0)
+        self.assert_back()
+        with open(os.path.join(self.rundir, "cutover.log")) as fh:
+            self.assertIn("Dress rehearsal passed", fh.read())
+
+    def crash(self, renewed="RENEWED"):
+        """A rehearsal that died without a word while the login was with it."""
+        os.makedirs(self.config_dir)
+        os.unlink(os.path.join(self.lender, ".credentials.json"))
+        self.sign_in(self.config_dir, renewed)
+        with open(os.path.join(self.rundir, "throwaway-login.json"), "w") as fh:
+            json.dump({"holder": "rehearsal", "src": self.lender, "dst": self.config_dir, "at": "2026-12-25T11:00:00Z"}, fh)
+
+    def test_after_a_crash_the_next_start_gives_it_back_before_anything_is_emptied(self):
+        self.crash()
+        self.refused("an interrupted rehearsal still has it", self.make(mode="rehearse"))     # a look changes nothing
+        self.assertEqual(self.signed_in(self.config_dir), "RENEWED")
+        self.assertEqual(self.rehearse(), 1)                            # the folders of the dead run are in the way ...
+        self.assertIn("clean --apply", self.text())
+        self.assertEqual(self.signed_in(self.lender), "RENEWED")          # ... but the login is home already
+        self.assertEqual(self.make(apply=True).clean(), 0, self.text())
+        self.assertEqual(self.rehearse(), 0, self.text())
+        self.assert_back("RENEWED")
+
+    def test_after_a_crash_clean_gives_it_back_first(self):
+        self.crash()
+        self.assertEqual(self.make().clean(), 0)
+        self.assertEqual(self.signed_in(self.config_dir), "RENEWED")
+        self.assertEqual(self.make(apply=True).clean(), 0, self.text())
+        self.assert_back("RENEWED")
+
+    def test_a_login_that_cannot_go_back_keeps_the_folders(self):
+        self.crash()
+        with open(os.path.join(self.config_dir, ".credentials.json"), "w") as fh:
+            fh.write("{half")
+        for go in (self.make(apply=True).clean, self.rehearse):
+            self.assertEqual(go(), 1)
+            self.assertTrue(os.path.exists(os.path.join(self.config_dir, ".credentials.json")))
+        self.assertIn("could not be read", self.text())
+        self.assertEqual(self.lent(), "rehearsal")
+
+    def test_a_failure_to_give_it_back_is_in_the_alert_and_nothing_is_emptied(self):
+        def broken():
+            with open(os.path.join(self.config_dir, ".credentials.json"), "w") as fh:
+                fh.write("{half")
+        self.assertEqual(self.rehearse(run=self.during("--part b", broken)), 1)
+        self.assertTrue(os.path.exists(os.path.join(self.config_dir, ".credentials.json")))
+        self.assertIn("NOT deleted", self.alerts[0][1])
+        self.assertIn("clean --apply", self.alerts[0][1])
+        self.assertNotIn("half", self.alerts[0][1])
+
+    def test_a_second_start_does_not_take_the_login_from_a_rehearsal_that_is_going(self):
+        self.crash()
+        lock = RunLock(os.path.join(self.rundir, "run.lock"))
+        lock.acquire()
+        self.addCleanup(lock.release)
+        self.assertEqual(self.rehearse(), 1)
+        self.assertEqual(self.signed_in(self.config_dir), "RENEWED")
+
+    def test_a_throwaway_login_claude_refuses_fails_the_rehearsal_and_says_what_is_needed(self):
+        self.run.login_rc = 1
+        self.assertEqual(self.rehearse(), 1)
+        self.assertEqual(self.state()["failed"]["phase"], "login")
+        self.assertIn(f"CLAUDE_CONFIG_DIR={self.lender} claude auth login", self.alerts[0][1])
+        self.assert_back("")
+        self.refused("signed out", self.make(mode="rehearse"))
+
+    def test_the_sources_a_rehearsal_refuses(self):
+        def link(target, *path):
+            os.symlink(target, os.path.join(*path))
+            return os.path.join(*path)
+        cred = os.path.join(self.lender, ".credentials.json")
+        kit_dir = os.path.join(self.tmp, "kitdir")
+        self.host_json["config_dirs"]["other"] = kit_dir
+        self.sign_in(self.owner_dir, "OWNER")
+        self.sign_in(kit_dir, "KIT")
+        inner = os.path.join(self.owner_dir, "sub")
+        self.sign_in(inner, "X")
+        afc = os.path.join(self.ws, ".claude-afclaude")
+        self.sign_in(afc, "OWN")
+        copy = os.path.join(self.tmp, "copy")
+        self.sign_in(copy, "OWNER", FAR + 5)
+        cases = [("not recorded", None, "no throwaway"), ("relative", "throwaway", "plain absolute"), ("missing", "/nope", "not a folder"),
+                 ("the owner's", self.owner_dir, "in use"), ("inside the owner's", inner, "in use"), ("around it", os.path.dirname(self.owner_dir), "in use"),
+                 ("the kit's", kit_dir, "in use"), ("AFClaude's own", afc, "in use"), ("the old data", self.old_data, "in use"),
+                 ("a link", link(self.lender, self.tmp, "alias"), "without links"), ("the same login elsewhere", copy, "the same login as")]
+        for what, src, needle in cases:
+            with self.subTest(what):
+                self.write_answers(x0_throwaway_dir=src)
+                self.refused(needle, self.make(mode="rehearse"))
+        self.write_answers()
+        self.assertTrue(self.make(mode="rehearse").preflight(), self.text())
+        with self.subTest("a hard link"):
+            os.link(cred, os.path.join(self.tmp, "second"))
+            self.refused("second name", self.make(mode="rehearse"))
+            os.unlink(os.path.join(self.tmp, "second"))
+        with self.subTest("others can read it"):
+            os.chmod(self.lender, 0o755)
+            self.refused("mode 700", self.make(mode="rehearse"))
+            self.sign_in(self.lender, "THROWAWAY", mode=0o644)
+            self.refused("mode 600", self.make(mode="rehearse"))
+        with self.subTest("ended"):
+            self.sign_in(self.lender, "THROWAWAY", ends=1000)
+            self.refused("has ended", self.make(mode="rehearse"))
+        with self.subTest("a login that is a link"):
+            os.unlink(cred)
+            os.symlink(os.path.join(self.owner_dir, ".credentials.json"), cred)
+            self.refused("is a link", self.make(mode="rehearse"))
 
     def test_the_rehearsals_validation_b_takes_the_one_turn_resume_and_the_real_one_does_not(self):
         c = self.make(apply=True, mode="rehearse")
@@ -2430,11 +2660,6 @@ class RehearseTest(Base):
         self.assertIn("--resume-turn", parts["b"])
         self.assertNotIn("--resume-turn", parts["a"])
         self.assertIn("--restore-record /cutover/restore-record.json", parts["b"])
-
-    def reset_world_rehearsal(self):
-        for f in os.listdir(self.rundir):
-            p = os.path.join(self.rundir, f)
-            shutil.rmtree(p) if os.path.isdir(p) else os.unlink(p)
 
     def test_a_rehearsal_cleanup_that_fails_in_any_way_is_still_alerted(self):
         self.run.fail = lambda cmd: 1 if "afclaude.py setup" in cmd else 0
