@@ -173,7 +173,8 @@ class BundleTest(unittest.TestCase):
         head, or a Haiku judge (documented for F8/D-111, not sent through a bundle of its own)."""
         session_message_kinds = {"continue", "fillup", "last_mile", "continue_foreign", "project_start",
                                  "manager_first_start", "task_start", "compact_after", "compact_after_run",
-                                 "compact_after_chat_run", "inbox_now", "run_sprint", "sprint_resume", "sprint_ping"}
+                                 "compact_after_chat_run", "inbox_now", "run_sprint", "sprint_resume", "sprint_ping",
+                                 "sprint_week_full", "sprint_end"}
         compaction_kinds = {"session_end_save", "session_end_save_retry", "session_end_save_refresh", "compact"}
         other = (set(ka.STANDING_RULES_BUNDLES.values()) | set(ur.ONLY_BUNDLES.values())
                 | {"nightly_task", "usage_haiku", "inbox_triage", "project_rules"})
@@ -402,7 +403,7 @@ class SameTextTest(unittest.TestCase):
         kinds = {"continue": {"reason": "r", "progress": "P.md"}, "last_mile": {"reason": "r", "progress": "P.md"},
                  "fillup": {"reason": "r", "progress": "P.md", "remaining": "5", "reset": "04:00"},
                  "run_sprint": {"reason": "r", "progress": "P.md"}, "sprint_resume": {"reason": "r", "progress": "P.md"},
-                 "sprint_ping": {"line": "L"},
+                 "sprint_ping": {"line": "L"}, "sprint_week_full": {"line": "L"}, "sprint_end": {"line": "L"},
                  "compact_after": {"resume": "R"}, "project_start": {"title": "T", "desc": "D", "slug": "s"},
                  "manager_first_start": {"project": "N", "path": "/p", "desc": "D", "progress": "P.md"},
                  "compact_after_run": {"resume": "R", "threshold": "150k", "started": "23:40 CET", "reason": "r",

@@ -3025,7 +3025,7 @@ REQUEST_KINDS = ("continue_now", "review_now", "work_on_now", "proposal_review",
 # sprint mode S1 (docs/sprint_plan.md §3.1; D-403): sprint_start / sprint_stop (target = a project) queue an owner's
 # sprint start / stop; the runner's request job handles them (run_now.py)
 SPRINT_REQUESTS = ("sprint_start", "sprint_stop")
-# Off until docs/sprint_plan.md S3 (the end rules) and S4 (the gate skips the other starts) are merged: request.add
+# Off until docs/sprint_plan.md S4 (the gate skips the other starts) is merged: request.add
 # and sprint.start refuse a sprint start, so no sprint can be open on a live install. S4 sets it to True.
 SPRINT_READY = False
 # phase 5a A5 (D-194): proposal_review (target = a project) wakes a task-manager for an agent's proposal; only
@@ -3177,8 +3177,8 @@ def _sprint_mode(conn: sqlite3.Connection | None, mode: Any) -> str:
 def _sprint_ready() -> None:
     """Refuse a sprint start while SPRINT_READY is off (InvalidTransition)."""
     if not SPRINT_READY:
-        raise store.InvalidTransition("sprint mode can't be started yet: its end rules and the gate that holds the "
-                                      "other starts back are not built (docs/sprint_plan.md S3, S4)")
+        raise store.InvalidTransition("sprint mode can't be started yet: the gate that holds the other starts back "
+                                      "is not built (docs/sprint_plan.md S4)")
 
 
 def _sprint_stop_pct(value: Any) -> float | None:

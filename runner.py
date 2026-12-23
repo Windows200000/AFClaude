@@ -297,7 +297,7 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("fillup", 90, planned=True, paused="handler", on_interrupt="fail", session=True,
         what="fill-up start (D-212)"),
     Job("sprint", 90, planned=True, paused="handler", on_interrupt="fail", session=True,
-        what="open sprint: its start, the resume after a session reset, the keep-warm ping (D-403)"),
+        what="open sprint: its start, the resume after a session reset, the keep-warm ping, the usage checks and its end (D-403/D-404)"),
     Job("compaction", 65, planned=True, paused="handler", on_interrupt="fail", session=True,
         what="compaction: save, /compact, the hand-off back (D-238)"),
     # S7: the inbox (docs/phase3a_plan.md §5 S7). Both run while paused (D-186/D-244: the owner's own
@@ -1430,7 +1430,7 @@ def drain_span(conn: Any) -> timedelta:
 
 def drain(conn: Any, max_wait: Optional[timedelta] = None, *, poll: float = DRAIN_POLL,
           clock: Callable[[], datetime] = _utcnow, sleep: Callable[[float], object] = time.sleep,
-          out: Callable[[str], object] = print) -> int:
+          out: Callable[[str], object] = print, claim: Optional[str] = None) -> int:
     """Before a deploy (§3.4.5): no new run that acts on a session (until the longest such timeout
     + DRAIN_MARGIN, or the next runner boot lifts it), then wait until none is running. An at-job
     whose interruption fails (on_interrupt "fail": a one-off review start) counts as one (S4).
@@ -1439,7 +1439,7 @@ def drain(conn: Any, max_wait: Optional[timedelta] = None, *, poll: float = DRAI
     span = drain_span(conn)
     until = now + span
     actions.runner_state_put(conn, {"drain": {"until": _iso(until), "at": _iso(now)}},
-                             actor=identity.cli_identity(conn).actor, via="cli")
+                             actor=identity.cli_identity(conn, claim=claim).actor, via="cli")
     wake()
     deadline = now + (max_wait if max_wait is not None else span)
     while True:
@@ -1454,8 +1454,8 @@ def drain(conn: Any, max_wait: Optional[timedelta] = None, *, poll: float = DRAI
         sleep(poll)
 
 
-def undrain(conn: Any) -> None:
-    actions.runner_state_put(conn, {"drain": None}, actor=identity.cli_identity(conn).actor, via="cli")
+def undrain(conn: Any, claim: Optional[str] = None) -> None:
+    actions.runner_state_put(conn, {"drain": None}, actor=identity.cli_identity(conn, claim=claim).actor, via="cli")
     wake()
 
 
@@ -1669,7 +1669,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     d = sub.add_parser("drain", help="before a deploy: hold new session runs, wait until none runs")
     d.add_argument("--max-wait", type=float, default=None, help="minutes to wait at most (default: the longest "
                                                                  "session-run timeout + 5)")
-    sub.add_parser("undrain", help="lift a drain")
+    u = sub.add_parser("undrain", help="lift a drain")
+    for p in (d, u):
+        p.add_argument("--cutover", action="store_true", help="the 5e cut-over driver's deploy: written as runner:cutover")
     sub.add_parser("wake", help="make the runner re-read the DB now")
     sub.add_parser("health", help="the container's health check (S8): exit 1 (the reason on stdout) when no runner "
                                   "runs or its loop heartbeat is stale; healthy in the off mode")
@@ -1696,9 +1698,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             else:
                 print_status(st)
             return 0
+        claim = identity.CUTOVER if args.cutover else None
         if args.cmd == "drain":
-            return drain(conn, timedelta(minutes=args.max_wait) if args.max_wait is not None else None)
-        undrain(conn)
+            return drain(conn, timedelta(minutes=args.max_wait) if args.max_wait is not None else None, claim=claim)
+        undrain(conn, claim)
         print("drain lifted")
         return 0
     finally:

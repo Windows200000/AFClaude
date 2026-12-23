@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for AFClaude's own Claude config dir (claudehome.py, phase 5d step X2 of docs/phase5d_plan.md §5; D-173, D-296,
 D-051, D-217, D-103, D-338, D-235). The host kit is a stub over temporary directories that does what the real
-`claude-config apply` does with a spec (the real command is tested with docs/phase5d_x2_kit_config_dir.patch): the
+`claude-config apply` does with a spec (the real command is tested in test_host_kit_claude_config.py): the
 templates, the spec, one apply twice (idempotent), the guard-hook copies with checksum and source in meta.claude_config
 (audited), drift against a changed original or a tampered copy, a rendered settings.json with no host path, the refusals
 (legacy / shared mode, a root or config dir host.json does not list, a kit without the command), `--reapply` and its start
@@ -214,6 +214,7 @@ class Provision(Fixture):
         self.assertEqual(s["hooks"]["PreToolUse"][0]["matcher"], "Bash")
         self.assertEqual(s["hooks"]["PreToolUse"][0]["hooks"][0]["statusMessage"], "Checking for destructive commands...")
         self.assertEqual(s["cleanupPeriodDays"], 90)
+        self.assertIs(s["autoContinueAtUsageLimit"], False)                # D-407: in AFClaude's own dir
         self.assertEqual(self.read("CLAUDE.md").count("hooks/"), 1)
 
     def test_every_template_hook_command_is_a_route_of_the_host_wrapper_and_every_allow_rule_is_in_the_readme(self) -> None:
@@ -227,7 +228,7 @@ class Provision(Fixture):
         readme = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "README.md")).read()
         for rule in tpl.settings["permissions"]["allow"]:
             self.assertIn(f"`{rule}`", readme, rule)
-        self.assertEqual(set(tpl.settings), {"permissions", "hooks", "cleanupPeriodDays"})
+        self.assertEqual(set(tpl.settings), {"permissions", "hooks", "cleanupPeriodDays", "autoContinueAtUsageLimit"})
         # session-rules is not in the user-level template until the repo's own hooks use the identical command (K5 2b)
         self.assertEqual(set(tpl.settings["hooks"]), {"UserPromptSubmit"})
         self.assertEqual(cmds, ["afclaude hook delegation-reminder"])

@@ -34,6 +34,7 @@ import claudehome
 import export
 import host
 import pathmap
+import project_docs
 import workroot
 
 CLAUDE_JSON = "claude/config/.claude.json"
@@ -41,8 +42,8 @@ HISTORY = "claude/config/history.jsonl"
 PROJECTS = "claude/config/projects/"
 KIT_COMMAND = "claude-restore"
 # What the kit's `claude-restore` writes under the config dir (D-400, D-338): state only, never anything Claude Code or its tools run.
-# Mirrors docker/host-kit/host_exec.py RESTORE_CONFIG_* (the kit enforces; this side sorts the rest into the record as not restored).
-CONFIG_STATE_DIRS = ("file-history", "todos", "tasks")          # + projects/, checked by projects_ok
+# Mirrors docker/host-kit/host_exec.py RESTORE_CONFIG_* and its name rules (the kit enforces; this side sorts the rest into the record
+# as not restored): projects/ is checked by projects_ok, file-history/, tasks/ and todos/ by state_ok.
 CONFIG_STATE_FILES = ("history.jsonl", ".credentials.json", ".claude.json")
 CREDENTIALS_FILE = ".credentials.json"
 # The carried .claude.json is an allowlist of known state keys (D-401); mirrors RESTORE_JSON_* of the kit. mcpServers is not carried:
@@ -54,10 +55,14 @@ JSON_KEYS = ("hasCompletedOnboarding", "lastOnboardingVersion", "theme", "numSta
 JSON_LOGIN_KEYS = ("oauthAccount", "userID", "managedSettingsNoticeSeenOrg")
 JSON_NEVER = ("primaryApiKey", "customApiKeyResponses")
 JSON_PROJECT_KEYS = ("hasTrustDialogAccepted", "hasCompletedProjectOnboarding", "projectOnboardingSeenCount",
-                     "hasClaudeMdExternalIncludesApproved", "hasClaudeMdExternalIncludesWarningShown", "lastSessionId")
+                     "hasClaudeMdExternalIncludesWarningShown", "lastSessionId")
+JSON_TRUST = "hasTrustDialogAccepted"           # kept only for a path at or below one of the host kit's roots (the kit's trust_path_ok)
 PROJECT_DIR_RE = re.compile(r"^-[A-Za-z0-9-]+\Z")        # an encoded project dir; mirrors the kit's PROJECT_DIR / SAFE_NAME
 DATA_SUFFIXES = (".jsonl", ".json", ".txt", ".md", ".log", ".csv")        # the kit's DATA_SUFFIXES
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+STATE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_@-]*(\.json)?\Z")       # the kit's STATE_NAME, TASKS_MARK and UUID
+TASKS_MARK = ".highwatermark"
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 RUNS_CODE = ("agents", "skills", "plugins")
 MAPPED_DIR = ".mapped"                 # in the staging directory: the files this module rewrote
 UNMAPPED_MAX = 200
@@ -218,24 +223,35 @@ def projects_ok(rest: Sequence[str]) -> bool:
     tail = rest[1:]
     if len(tail) == 1:
         return tail[0].endswith(".jsonl")
+    if tail[-1].casefold() in project_docs.INSTRUCTION_FILES:
+        return False
     if tail[0] == "memory":
         return len(tail) == 2 and tail[1].endswith(".md")
     return len(tail) >= 3 and tail[1] in ("subagents", "tool-results") and tail[-1].endswith(DATA_SUFFIXES) \
         and (tail[1] == "tool-results" or tail[-1].endswith((".jsonl", ".json")))
 
 
+def state_ok(rest: Sequence[str]) -> bool:
+    """`rest` below the config dir: `file-history/<session id>/<name>`, `tasks/<session id>/<name or .highwatermark>` or
+    `todos/<name>.json`, exactly that deep; the kit's restore_state_ok."""
+    if rest[0] == "todos":
+        return len(rest) == 2 and bool(STATE_NAME_RE.match(rest[1])) and rest[1].endswith(".json")
+    return len(rest) == 3 and rest[0] in ("file-history", "tasks") and bool(UUID_RE.match(rest[1])) \
+        and (bool(STATE_NAME_RE.match(rest[2])) or rest[0] == "tasks" and rest[2] == TASKS_MARK)
+
+
 def state_member(member: str, credentials: bool = True) -> bool:
     """Is the bundle member state the kit restores? A `claude/root/` member is a project's BACKLOG.md or a *.md below its backlog/
-    (the kit checks the clone); `.credentials.json` only when the bundle carries the credentials (D-401)."""
+    that is no instruction file (the kit checks the clone); `.credentials.json` only when the bundle carries the credentials (D-401)."""
     parts = member.split("/")
     if parts[1] == "root":
-        return member.endswith(".md")
+        return export.local_file_ok(member)
     rest = parts[2:]
     if rest == [CREDENTIALS_FILE]:
         return credentials
     if rest[0] == "projects":
         return projects_ok(rest[1:])
-    return (len(rest) == 1 and rest[0] in CONFIG_STATE_FILES) or (len(rest) >= 2 and rest[0] in CONFIG_STATE_DIRS)
+    return (len(rest) == 1 and rest[0] in CONFIG_STATE_FILES) or state_ok(rest)
 
 
 def not_restored(members: Sequence[str]) -> dict[str, Any]:
@@ -251,9 +267,11 @@ def not_restored(members: Sequence[str]) -> dict[str, Any]:
                       "anything else), D-400"}
 
 
-def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropped: list[str], credentials: bool = True) -> bytes:
+def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropped: list[str], credentials: bool = True,
+                    roots: Sequence[str] = (), data_dirs: Sequence[str] = ()) -> bytes:
     """`.claude.json` reduced to the allowlist of state keys (JSON_KEYS; the login keys with `credentials`; per project the trust and
-    last-session keys) with the `projects` keys and every path-like value mapped (the trust marks and the repo paths follow the new
+    last-session keys; the trust mark only for a path at or below one of the kit's `roots` and in none of its `data_dirs`, both with
+    links followed, as the kit judges it: it refuses the others) with the `projects` keys and every path-like value mapped (the trust marks and the repo paths follow the new
     places); a key that two old paths map to is an error. Every other key (hooks, helpers, MCP servers, allow rules, caches,
     primaryApiKey, customApiKeyResponses, a login the bundle does not carry) is dropped and listed in `dropped`; `claude-config apply`
     sets AFClaude's own MCP entry. The file is rewritten as JSON (Claude Code rewrites it anyway)."""
@@ -280,6 +298,10 @@ def map_claude_json(data: bytes, pm: pathmap.PathMap, unmapped: list[str], dropp
                 if isinstance(entry, dict):
                     seen_project_keys |= {x for x in entry if x not in JSON_PROJECT_KEYS}
                     entry = {x: y for x, y in entry.items() if x in JSON_PROJECT_KEYS}
+                    if JSON_TRUST in entry and (os.path.normpath(new) != new or not any(pathmap._under(new, r) for r in roots)
+                                                or any(pathmap._under(new, d) for d in data_dirs)):
+                        del entry[JSON_TRUST]
+                        dropped.append(f"projects[{new}].{JSON_TRUST}")
                 projs[new] = pm.walk(entry, f".claude.json projects[{path}]", unmapped)
             out[k] = projs
         elif k == "projects":
@@ -339,6 +361,8 @@ class ClaudeRestore:
         self.config_id = ""
         self.root_index = -1
         self.install_line = ""
+        self.roots: list[str] = []
+        self.data_dirs: list[str] = []
         self.old_root = ""
         self.same_host = True
         self.credentials = False
@@ -362,6 +386,12 @@ class ClaudeRestore:
         import setup_steps
         self.install_line = setup_steps.install_line(self.root, self.config_dir, conf)
         roots = [r for r in (conf.get("roots") or []) if isinstance(r, str)]
+        # the trust marks: the kit follows links in the roots and data folders, and only the host can (never resolved here)
+        res = conf.get("resolved")
+        if not isinstance(res, dict) or not all(isinstance(res.get(k), list) and res[k] and all(isinstance(p, str) for p in res[k])
+                                                for k in ("roots", "data")):
+            raise RestoreError(f"the host kit does not say where its folders lead (host-config `resolved`): {export.KIT_MISSING}")
+        self.roots, self.data_dirs = res["roots"], res["data"]
         # the old install is on this host when the bundle's host identity (the export recorded the hash of /etc/machine-id) is this host's,
         # or the bundle records none (D-401, fail-fast: unknown counts as the same host), or the kit lists the old workspace beside the
         # new folder (D-400): only then must the new folder keep clear of it; on another server the same folder layout is fine (the kit
@@ -416,13 +446,17 @@ class ClaudeRestore:
         rewritten: dict[str, dict[str, str]] = {}
         names: dict[str, str] = {}
         os.makedirs(os.path.join(stage, MAPPED_DIR), mode=0o700, exist_ok=True)
+        json_keys: dict[str, list[str]] = {}          # the key names .claude.json is written with: validation item 3 asks for them
         for m in write:
             f = sums[m]
             path, sha, size = staged(m), f["sha256"], f["size"]
             if m == CLAUDE_JSON:
                 path = os.path.join(stage, MAPPED_DIR, "claude.json")
                 with open(staged(m), "rb") as fh, open(path, "wb") as fo:
-                    fo.write(map_claude_json(fh.read(), pm, unmapped, dropped, self.credentials))
+                    mapped = map_claude_json(fh.read(), pm, unmapped, dropped, self.credentials, self.roots, self.data_dirs)
+                    fo.write(mapped)
+                doc = json.loads(mapped)
+                json_keys = {"top": sorted(doc), "projects": sorted(doc.get("projects") or {})}
             elif m == HISTORY:
                 path = os.path.join(stage, MAPPED_DIR, "history.jsonl")
                 map_history(staged(m), path, pm, unmapped)
@@ -443,7 +477,7 @@ class ClaudeRestore:
         record = {"mode": c["mode"], "old_config_dir": c["old_config_dir"], "config_id": self.config_id, "root_index": self.root_index,
                   "dir_map": dir_map, "unmapped_dirs": unmapped_dirs, "rewritten": rewritten, "written": len(out),
                   "bytes": sum(m.size for m in out), "not_written": owned, "not_restored": not_restored(left_out),
-                  "claude_json_dropped": dropped,
+                  "claude_json_dropped": dropped, "claude_json_keys": json_keys,
                   "differences": claudehome.carried_differences(spec, carried),
                   "files_unmapped": unmapped[:UNMAPPED_MAX], "files_unmapped_count": len(unmapped),
                   "transcripts": "contents unchanged: --resume finds a session by id in every project dir (docs/phase5d_x0_spike.md)",

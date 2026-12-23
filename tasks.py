@@ -1122,7 +1122,10 @@ def run_doc(conn, args):
         sys.stdout.write(text)
         return None
     text = sys.stdin.read() if args.text == "-" else args.text
-    if dc == "append":
+    if dc == "append" and args.cutover:
+        r = actions.perform(conn, "doc.append", {"project": proj["name"], "name": args.name, "text": entry_text(text)},
+                            actor=identity.cli_identity(conn, claim=identity.CUTOVER).actor, via="cli")
+    elif dc == "append":
         r = act(conn, "doc.append", project=proj["name"], name=args.name, text=entry_text(text))
     else:
         r = act(conn, "doc.set", project=proj["name"], name=args.name, text=text, version=args.version)
@@ -1805,6 +1808,8 @@ def parser():
     q.add_argument("name")
     q.add_argument("text", help="the entry (- = stdin)")
     q.add_argument("--project", help="name or directory (default: this directory's project)")
+    q.add_argument("--cutover", action="store_true",
+                   help="only for tools/cutover_5e.py's failure alert: written as runner:cutover, so it isn't use of the new install")
     q = ds.add_parser("set", parents=[js], help="replace a doc's whole text (goals, review:<name>)")
     q.add_argument("name")
     q.add_argument("text", help="the new text (- = stdin)")

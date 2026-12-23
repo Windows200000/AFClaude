@@ -527,6 +527,19 @@ class WorkEndSpans(unittest.TestCase):
         self.assertNotIn("work_end", seen[1][0])
         self.assertNotIn("work_ongoing", seen[1][0])
 
+    def test_a_stretch_two_sessions_runs_share_counts_once(self) -> None:
+        from unittest import mock
+        t0 = datetime(2026, 10, 10, 12, tzinfo=timezone.utc)
+
+        def r(start: float, end: float, first: float, last: float) -> dict[str, object]:
+            traj = [[m, first + (last - first) * m / (60 * (end - start)), 1.0] for m in range(15, int(60 * (end - start)) + 1, 15)]
+            return {"start": (t0 + timedelta(hours=start)).isoformat(), "end": (t0 + timedelta(hours=end)).isoformat(),
+                    "session_start_pct": first, "session_end_pct": last, "session_delta": last - first, "trajectory": traj}
+        a, inside, over = r(0, 3, 0, 60), r(1, 2, 20, 40), r(2, 4, 40, 80)      # the account's meter: 20 %/h
+        with mock.patch("run_metrics.read_rows", return_value=[a, inside, over]):
+            got = se.run_sessions("x")
+        self.assertEqual(got, [(t0, t0 + timedelta(hours=3), 0.6), (t0 + timedelta(hours=3), t0 + timedelta(hours=4), 0.2)])
+
 
 class UsageSplitTest(unittest.TestCase):
     """usage_split (D-221 measurement): run / design / other per weekly cycle."""

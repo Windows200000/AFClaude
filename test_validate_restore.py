@@ -42,8 +42,18 @@ class StubKit:
     def listing(self, *a: Any, **k: Any) -> Any:
         raise AssertionError("not used")
 
-    def fetch(self, *a: Any, **k: Any) -> Any:
-        raise AssertionError("not used")
+    state: Any = None                  # what the config dir's .claude.json holds now (bytes, or an error to raise)
+
+    def fetch(self, scope: Any, paths: Any, dest: str) -> Any:
+        if isinstance(self.state, Exception):
+            raise self.state
+        if self.state is None or (scope.kind, list(paths)) != ("json", [export.CLAUDE_JSON]):
+            raise AssertionError("not used")
+        os.makedirs(dest)
+        self.fetched_to = os.path.join(dest, "0")
+        with open(self.fetched_to, "wb") as f:
+            f.write(self.state)
+        return {export.CLAUDE_JSON: export.Fetched(self.fetched_to, "d" * 64, len(self.state), 0)}
 
     def verify(self, config_id: str, root_index: int, files: Any) -> dict[str, Any]:
         self.calls.append((config_id, root_index, dict(files)))
@@ -150,6 +160,44 @@ class PartA(Restored):
         d = self.failed(self.run_part("a"))
         self.assertEqual(list(d), [3])
         self.assertIn("another checksum (config/projects/-srv-newroot-p1/a.jsonl)", d[3])
+
+    def test_the_state_file_the_provisioning_merges_into_may_differ_but_not_be_missing(self) -> None:
+        answer = {"config": "afc", "root": 0, "checked": 3, "ok": 2, "missing": [], "missing_count": 0,
+                  "mismatch": [vr.MERGED_MEMBER], "mismatch_count": 1, "bad": [], "bad_count": 0}
+        self.json_keys({"top": ["projects", "userID"], "projects": [f"{NEW}/p1"]})
+        self.kit = StubKit(answer)
+        self.kit.state = json.dumps({"userID": "u", "theme": "dark", "projects": {f"{NEW}/p1": {}, NEW: {}}}).encode()
+        items = self.run_part("a")
+        self.assertEqual(self.failed(items), {})
+        self.assertIn("still holds the restored keys", items[2].detail)
+        self.assertFalse(os.path.exists(self.kit.fetched_to))                       # it can hold the login: not kept
+        self.kit = StubKit(dict(answer, ok=1, mismatch=[vr.MERGED_MEMBER, "config/history.jsonl"], mismatch_count=2))
+        d = self.failed(self.run_part("a"))[3]
+        self.assertIn("1 with another checksum (config/history.jsonl)", d)
+        self.kit = StubKit(dict(answer, missing=[vr.MERGED_MEMBER], missing_count=1, mismatch=[], mismatch_count=0))
+        self.assertIn("1 missing", self.failed(self.run_part("a"))[3])
+
+    def json_keys(self, keys: Any) -> None:
+        rec = dict(actions.restore_record(self.conn) or {})
+        rec["claude"] = dict(rec.get("claude") or {}, claude_json_keys=keys)
+        store.set_meta(self.conn, "restore_record", json.dumps(rec))
+        self.conn.commit()
+
+    def test_a_state_file_that_lost_what_the_restore_wrote_fails_item_3(self) -> None:
+        answer = {"config": "afc", "root": 0, "checked": 3, "ok": 2, "missing": [], "missing_count": 0,
+                  "mismatch": [vr.MERGED_MEMBER], "mismatch_count": 1, "bad": [], "bad_count": 0}
+
+        def detail(state: Any) -> str:
+            self.kit = StubKit(answer)
+            self.kit.state = state
+            return self.failed(self.run_part("a"))[3]
+        self.assertIn("no key list", detail(b"{}"))                                 # a record without the keys is no pass
+        self.json_keys({"top": ["projects", "userID"], "projects": [f"{NEW}/p1"]})
+        self.assertIn("does not parse", detail(b"{half"))
+        self.assertIn("not a JSON object", detail(b"[]"))
+        lost = detail(json.dumps({"projects": {NEW: {}}}).encode())
+        self.assertIn(f"no longer holds 2 restored key(s): userID, projects[{NEW}/p1]", lost)
+        self.assertIn("could not be read", detail(export.ExportError("claude-export: no")))
 
     def test_a_kit_answer_that_does_not_add_up_fails(self) -> None:
         self.kit = StubKit({"config": "afc", "root": 0, "checked": 3, "ok": 3, "missing": ["x"], "missing_count": 1,

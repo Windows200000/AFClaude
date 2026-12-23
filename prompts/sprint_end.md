@@ -1,0 +1,1 @@
+[keep-alive] Sprint end (D-404): the sprint is over ({line}). Finish the step you are in and let running workers end, but start nothing new. Write the state to PROGRESS.md so that a later you can go on from it, then end the run with `--run-stopped` as your last step (D-224). AFClaude sends no more pings, and you need not keep the session warm.

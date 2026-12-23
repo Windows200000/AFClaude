@@ -796,7 +796,7 @@ class RunStartedInChat(Env):
         for part in ("What is open of this run goes on (D-307/D-328, D-417)", "Go on only with work the owner ordered",
                      "If nothing is open, or everything waits for the owner's answer, start nothing", "passed 150k tokens",
                      "not started by the keep-alive (started in chat by the owner)",
-                     f"it counts since {ka._hm(self.asked)} and has no budget of its own",
+                     f"it counts since {ka._day_hm(self.asked, datetime.now(UTC))} and has no budget of its own",
                      f"which ends at {ka._hm(self.reset)}", "workers and timers it lists", "--run-stopped"):
             self.assertIn(part, after)
         self.assertNotIn("budget for this run", after)
@@ -996,6 +996,37 @@ class RunStartedInChat(Env):
                 self.assertEqual((d.due, d.trigger), (True, "run-end"), d.reason)
                 self.assertIn("No run is going on now", self.sent[-1][1])
 
+    def test_an_old_fired_run_is_not_brought_back_by_a_plain_chat(self):
+        """A fired run that never got its --run-stopped; the owner asks something, and that turn leaves a background
+        timer open: a chat, held for the owner, not a run cleared at once with "went on by itself since 05:28"."""
+        for days, limit in ((3, False), (3, True), (0.25, False), (0.1, True)):
+            with self.subTest(days=days, limit=limit):
+                self.tearDown()
+                self.setUp()
+                fired = self.now - timedelta(days=days)
+                self.write([owner(self.ago(25), "owner: how does the export work?"), self.timer(24),
+                            assistant(self.ago(20), ctx=156_000)])
+                os.utime(self.path, (self.ago(20).timestamp(),) * 2)
+                ka.save_state({"handled": {"window-start-x": {
+                    "at": fired.isoformat(), "result": "continued-in-place", "prompt": "continue", "session": SID,
+                    "reason": "window start"}}, "fires": {},
+                    "limit_hits": {"x": (fired + timedelta(hours=1)).isoformat()} if limit else {}})
+                now, st = datetime.now(UTC), ka.load_state()
+                self.assertFalse(ka.run_waits(SID, self.path, st, now))
+                self.assertNotEqual(self.compact()[0].trigger, "mid-run")
+
+    def test_the_start_carries_its_date_unless_it_is_today(self):
+        now = datetime(2026, 12, 22, 10, tzinfo=UTC)
+        for hours, want in ((3, "08:00 CET"), (12, "21.12. 23:00 CET"), (77, "19.12. 06:00 CET")):
+            fire = now - timedelta(hours=hours)
+            ka.save_state({"handled": {"x": {"at": fire.isoformat(), "result": "continued-in-place", "session": SID,
+                                             "kind": "chat", "reason": "started in chat by the owner"}}, "fires": {}})
+            self.assertEqual(ka.mid_run_text(SID, 150_000, now)["started"], want)
+
+    def timer(self, minutes, tid="t1"):
+        return entry("user", self.ago(minutes), toolUseResult={"backgroundTaskId": tid}, message={
+            "role": "user", "content": [{"type": "tool_result", "tool_use_id": "u" + tid, "content": "started"}]})
+
     def past_the_cap(self, *entries, writing=False):
         """The recorded run's 5 h ended 20 min ago; `entries` happened since its order. writing: worker a3 still is."""
         self.write([owner(self.ago(320)), assistant(self.ago(319), ctx=60_000)] +
@@ -1013,8 +1044,7 @@ class RunStartedInChat(Env):
     def test_a_run_goes_on_past_its_5_hours_while_something_is_open(self):
         """A run with timers of its own goes on over several session windows (D-402)."""
         old, last = assistant(self.ago(59), ctx=150_000), assistant(self.ago(2), ctx=156_000)
-        timer = entry("user", self.ago(60), toolUseResult={"backgroundTaskId": "t1"}, message={
-            "role": "user", "content": [{"type": "tool_result", "tool_use_id": "ut1", "content": "started"}]})
+        timer = self.timer(60)
         for case, entries, writing in (
                 ("its timer is open, the last worker reports", [self.launch(100, "a1"), timer, old, self.report(3, "a1"), last], False),
                 ("a worker reports, the other one works", [self.launch(100, "a1"), self.launch(60, "a3"), old,
@@ -1029,17 +1059,64 @@ class RunStartedInChat(Env):
                 self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_chat_run")
                 self.assertNotIn("No run is going on", self.sent[-1][1])
 
-    def test_a_fired_run_with_a_timer_left_ends_as_before(self):
-        """D-224: a fired run says itself that it stops; its quiet end stays an end."""
-        self.paused_run()
+    def fired(self, **fields):
+        """The recorded run becomes one the keep-alive started, with these fields."""
         st = ka.load_state()
         (rec,) = st["handled"].values()
         del rec["kind"]
+        rec.update({"prompt": "continue", "reason": "window start"}, **fields)
         ka.save_state(st)
-        self.assertEqual(self.compact()[0].trigger, "run-end")
+        ka.budget_eval = lambda *a, **k: {"mode": "gate", "text": "budget for this run: about +3 weekly %"}
 
-    def test_the_bookings_leave_it_out(self):
-        """Step 1 of docs/chat_run_plan.md: no run row, no fire of the usage model or the split, no fill-up."""
+    def test_a_fired_run_that_waits_for_its_timer_goes_on_too(self):
+        """D-417: no difference to a run started in chat; the text carries its budget (D-307)."""
+        self.paused_run()
+        self.fired()
+        d, rec = self.compact()
+        self.assertEqual((d.due, d.trigger), (True, "mid-run"), d.reason)
+        self.assertEqual(rec["status"], "compacted", rec.get("error"))
+        after = self.sent[-1][1]
+        self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_run")
+        self.assertIn("(window start); budget for this run: about +3 weekly %", after)
+        self.assertIn("if it was only waiting", after)
+        self.assertNotIn("No run is going on", after)
+        self.assertEqual(ka.run_active(NEW, datetime.now(UTC)), self.asked)
+
+    def test_a_fired_run_that_is_over_is_told_so(self):
+        for stopped in (True, False):                # --run-stopped with a timer left; nothing is open any more
+            with self.subTest(stopped=stopped):
+                self.tearDown()
+                self.setUp()
+                self.paused_run(stopped=not stopped)
+                self.fired()
+                if stopped:
+                    ka.mark_run_stopped(SID, self.ago(20))
+                self.assertEqual(self.compact()[0].trigger, "run-end")
+                self.assertIn("No run is going on now", self.sent[-1][1])
+
+    def test_a_fired_run_that_waits_past_its_window(self):
+        """The window's end has passed: the pace names the live one's, a fill-up isn't told to work until the reset
+        any more. Past its 5 h the budget it was granted is over too: the text of a run without one."""
+        now = datetime.now(UTC)
+        self.paused_run()
+        self.fired(prompt="fillup", run_end=self.ago(30).isoformat())
+        text = ka.mid_run_text(SID, 150_000, now)
+        self.assertEqual(text["reason"], "window start")
+        self.assertIn("budget", text)
+        self.assertIn(ka._hm(self.reset), text["pace"])
+        st = ka.load_state()
+        (rec,) = st["handled"].values()
+        rec["at"] = self.ago(330).isoformat()
+        ka.save_state(st)
+        d, _ = self.compact()
+        self.assertEqual((d.due, d.trigger), (True, "mid-run"), d.reason)
+        self.assertEqual(self.fire_kw[-1]["prompt"], "compact_after_chat_run")
+        self.assertIn(f"(went on by itself after the last run's end); it counts since {ka._day_hm(self.ago(30), datetime.now(UTC))}",
+                      self.sent[-1][1])
+
+    def test_the_bookings_count_it_and_afclaudes_fires_dont(self):
+        """Step 2 of docs/chat_run_plan.md: a run row of kind "chat"; nothing AFClaude typed for the usage
+        model or the split's fires, no fill-up yet (step 3)."""
         import pacing
         import run_metrics
         import usage_model
@@ -1050,7 +1127,8 @@ class RunStartedInChat(Env):
         path = os.path.join(self.tmp.name, "fires.json")
         with open(path, "w") as fh:
             json.dump({"handled": handled}, fh)
-        self.assertEqual([f["key"] for f in run_metrics.fires_from_states([{"handled": handled}])], ["window-start-x"])
+        self.assertEqual(sorted((f["key"], f["kind"], f["by_owner"]) for f in run_metrics.fires_from_states([{"handled": handled}])),
+                         sorted([("window-start-x", "window-start", False), (key, "chat", True)]))
         self.assertEqual(pacing.fire_times([(path, "handled", "at")]), [self.ago(90)])
         self.assertEqual(usage_model.fire_times([path]), [self.ago(90)])
         self.assertEqual(fillup.window_run(handled, self.reset)[0], "window-start-x")
@@ -2267,7 +2345,7 @@ class KaResumeFailures(unittest.TestCase):
             os.chmod(tmux, 0o755)
             env = dict(os.environ, PATH=d + ":" + os.environ["PATH"], HOME=d, KA_TRUST_ROOT=d)
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ka_resume.sh")
-            r = subprocess.run(["bash", script, "--session", SID, *tmux_args, "--message", "go", "--cwd", d, *extra],
+            r = subprocess.run(["bash", script, "--session", SID, *tmux_args, "--message", "go", "--model", "haiku", "--cwd", d, *extra],
                                env=env, capture_output=True, text=True, timeout=60)
             calls = os.path.join(d, "tmux.calls")
             self.tmux_calls = open(calls).read().splitlines() if os.path.exists(calls) else []

@@ -245,7 +245,7 @@ def step_provision(env: Env) -> dict[str, Any]:
         tries += 1
         env.out("The host kit's host.json must list the working folder" + (" and AFClaude's own Claude folder" if cdir else "")
                 + ". Only the installer writes it (D-338). On the host, as yourself (delete host.json first if it exists: the "
-                "installer keeps an existing one; add the --from and --bin you gave it before; --claude-config-dir needs the host kit "
+                "installer keeps an existing one; it takes --from and --bin from the install that is there; --claude-config-dir needs the host kit "
                 "of this checkout, version 9 or later):\n  " + install_line(root, cdir, conf))
         env.ask("Press Enter when it is done: ")
         conf = env.kit.host_config()
@@ -253,7 +253,7 @@ def step_provision(env: Env) -> dict[str, Any]:
     roots = [r for r in conf["roots"] if isinstance(r, str)]
     idx = roots.index(root)
     try:
-        env.kit.listing(export.Scope("root", str(idx)))
+        env.kit.listing(export.Scope("root", str(idx)), export.SHARED_ROOT_PREFIXES)      # the kit denies a root listing without prefixes
     except export.ExportError as e:
         raise StepError(f"the working folder {root} is not usable on the host ({e}): create it (mkdir) as the user the host "
                         "kit runs as, then run `afclaude setup` again") from e

@@ -7,7 +7,8 @@ nothing is written to the host except through the host kit's one command `claude
 
   render_settings()    settings.json from the template: the SessionStart rules hook and the delegation reminder through the
                        host wrapper (`afclaude hook ...`), `cleanupPeriodDays` from the setting
-                       `claude_transcript_retention_days`, the allow rules the README lists, and the copies of the owner's
+                       `claude_transcript_retention_days`, the allow rules the README lists, `autoContinueAtUsageLimit`
+                       false (D-407: here only, never in the owner's user settings), and the copies of the owner's
                        guard hooks, named by the session's own CLAUDE_CONFIG_DIR (no host path in the file)
   discover_guard_hooks()  the owner's PreToolUse hooks (D-296), read through the kit's `claude-export` from the root that holds
                        the owner's `.claude/settings.json`, byte for byte, each with its sha256 and source path

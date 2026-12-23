@@ -10,8 +10,9 @@ the one a check adopted, stored in the DB (runner state "models"). Versions comp
 without a minor is x.0 (claude-opus-5 < claude-opus-5-5 < claude-opus-6).
 
 Users: manager_launch.py (the task-manager's default and every project's own model setting), through it
-keepalive.launch_for (every launch, the usage review's too). The Haiku calls keep the alias `haiku`, the only
-model the host kit accepts for them; the alias moves with Claude Code itself.
+keepalive.launch_for (every launch, the usage review's too, and what `opus` / `sonnet` mean inside the session, so its
+subagents use the newest versions as well: `aliases`). The Haiku calls keep the alias `haiku`, which moves with Claude
+Code itself.
 
 The check (`check`, once a day inside the runner's `host_check` job) asks each class for its next versions with
 one minimal real call each (keepalive.POKE_ARGV with the model's full id): the next minor and the next major every
@@ -19,7 +20,7 @@ time, the other minors of both majors in turn (all of them within a week, `candi
 the call succeeded and its own `modelUsage` has output of that model; "not found" changes nothing (it costs nothing
 either); anything else (a usage limit, the login, a timeout, an overload) is unknown and is asked again sooner. The
 newer models sessions were answered by in the last days (the sampler's rows) are asked about in the same check, the
-highest version of a class first. An installed host kit that only allows `--model haiku` refuses the call: then a
+highest version of a class first. An installed host kit older than version 14 allows only `--model haiku` and refuses the call: then a
 model seen in real answers is adopted on that evidence alone, and nothing else can be found. An adoption posts one
 notice for the owner. A check never alerts and never pauses anything (its problems are lines in the job's log);
 after TROUBLE_AFTER without one usable answer the owner gets one notice (a refusing kit does not count).
@@ -136,6 +137,12 @@ def newest(conn: sqlite3.Connection, family: str) -> str:
     if family not in SEED:
         raise ValueError(f"unknown model class {family!r} ({'|'.join(FAMILIES)})")
     return _newest_in(_state(conn)[0], family)
+
+
+def aliases(conn: sqlite3.Connection) -> dict[str, str]:
+    """ka_resume.sh's options for what the CLI's aliases stand for in a launched session (D-408): without them
+    `opus` / `sonnet` are Claude Code's own versions, which may be older than the adopted ones."""
+    return {f"{family}-model": newest(conn, family) for family in ("opus", "sonnet")}
 
 
 def lift(conn: sqlite3.Connection, model: str) -> str:

@@ -133,6 +133,8 @@ class KaResume(unittest.TestCase):
     def launch_line(self, *extra):
         with tempfile.TemporaryDirectory() as d:
             shutil.copy(os.path.join(HERE, "ka_resume.sh"), d)
+            with open(os.path.join(d, ".claude.json"), "w") as fh:         # HOME's: the launch dir is marked trusted there
+                fh.write('{"projects": {}}')
             bindir = os.path.join(d, "bin")
             os.makedirs(bindir)
             tmux = os.path.join(bindir, "tmux")
@@ -141,7 +143,7 @@ class KaResume(unittest.TestCase):
             os.chmod(tmux, 0o755)
             env = dict(os.environ, PATH=bindir + ":" + os.environ["PATH"], HOME=d, KA_TRUST_ROOT=d)
             r = subprocess.run(["bash", os.path.join(d, "ka_resume.sh"), "--session", SID, "--tmux", "afc-rc-test",
-                                "--message", "go", "--cwd", d, *extra], env=env, capture_output=True, text=True,
+                                "--message", "go", "--model", "haiku", "--cwd", d, *extra], env=env, capture_output=True, text=True,
                                timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("started afc-rc-test", r.stdout)                 # run/<tmux name>.sh (3b S2)
@@ -171,9 +173,9 @@ class HostBridge(unittest.TestCase):
 
     def test_flag_accepted(self):
         self.he.check_ka_resume(["--session", SID, "--tmux", "afc-abcdef01", "--message", "go", rcs.NO_RC_FLAG,
-                                 "--new"])   # no exit
+                                 "--new", "--model", "haiku"])   # no exit
         with self.assertRaises(SystemExit):
-            self.he.check_ka_resume(["--session", SID, "--tmux", "afc-abcdef01", "--message", "go",
+            self.he.check_ka_resume(["--session", SID, "--tmux", "afc-abcdef01", "--message", "go", "--model", "haiku",
                                      "--remote-control", "off"])
 
 

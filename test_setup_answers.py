@@ -125,7 +125,11 @@ class Contract(Answering):
         rec = doc["restore_record"]
         self.assertEqual(rec["install_epoch"], 1)
         self.assertIs(type(rec["install_epoch"]), int)
-        self.assertEqual({"install_id", "install_epoch", "restored_from", "paused", "reason", "setup_kept"}, set(rec))
+        self.assertEqual({"install_id", "install_epoch", "restored_from", "paused", "reason", "setup_kept",
+                          "new_root", "new_config_dir", "recorded_at"}, set(rec))
+        mapped = self.nsql(actions.restore_record)                      # the driver hands `rec` to `validate --restore-record`
+        for key in ("new_root", "new_config_dir", "recorded_at"):
+            self.assertEqual(rec[key], mapped[key])
         self.assertEqual(rec["restored_from"]["kind"], "export")
         self.assertIs(doc["paused"], True)
         self.assertTrue(res.ok)
@@ -235,6 +239,21 @@ class Refusals(Answering):
         self.refused({**self.doc(), "restore": {**bad["restore"], "bundle": plain}}, "does not carry the Claude login")
         res = self.go({**self.doc(credentials="none"), "restore": {**bad["restore"], "bundle": plain}})
         self.assertIsNone(res.error)
+
+    def test_only_the_rehearsal_flag_lets_the_restore_take_a_rehearsals_file(self) -> None:
+        for accept in (False, True):
+            with self.subTest(accept=accept), mock.patch.object(backup, "restore", side_effect=backup.BackupError("stop here")) as r:
+                res = setup_answers.run(self.write(self.doc()), say=self.said.append, environ=self.env, kit=self.ckit,
+                                        restore_kit=self.rkit, **({"accept_rehearsal": True} if accept else {}))
+                self.assertEqual(res.steps["restore"], "failed")
+                self.assertIs(r.call_args.kwargs["accept_rehearsal"], accept)
+        argv = ["--answers", "a.json", "--stop-before", "services"]
+        for extra, accept in ((list[str](), False), (["--accept-rehearsal"], True)):
+            with self.subTest(argv=extra), mock.patch.object(setup_cli, "run_answers", return_value=0) as r:
+                self.assertEqual(setup_cli.main([*argv, *extra]), 0)
+                self.assertEqual(r.call_args.kwargs, {"accept_rehearsal": accept})
+        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            setup_cli.main(["--accept-rehearsal"])
 
     def test_a_wrong_password_restores_nothing(self) -> None:
         other = os.path.join(self.tmp, "other-pw")

@@ -476,6 +476,47 @@ class SupersetRule(ClaudeMove):
         self.assertTrue(any("credentials" in p for p in export.compare_selection(confirmed, changed)))
         with self.assertRaises(export.ExportError):
             export.compare_selection({"nonsense": 1}, now)
+        with self.assertRaisesRegex(export.ExportError, "links"):                  # a list confirmed without them
+            export.check_summary({k: v for k, v in confirmed.items() if k != "links"})
+
+    def link(self, sid: str, name: str, target: str) -> str:
+        """A link in that session's subagents dir of AFClaude's project dir -> its member path."""
+        rel = f"projects/{export.encode_cwd(self.proj)}/{sid}/subagents/{name}"
+        path = os.path.join(self.cdir, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.lexists(path):
+            os.remove(path)
+        os.symlink(os.path.join(self.cdir, "projects", export.encode_cwd(self.proj), target), path)
+        return rel
+
+    def test_a_link_that_changed_after_the_confirmation_stops_before_the_fence(self) -> None:
+        link = self.link(te.SID_A, "agent-9.jsonl", f"{te.SID_A}/subagents/agent-1.jsonl")
+        confirmed, digest = self.summary(), self.digest()
+        self.assertEqual(confirmed["links"], {link: link.replace("agent-9", "agent-1")})
+        self.link(te.SID_A, "agent-9.jsonl", f"{te.SID_F}.jsonl")                # now another session's transcript (the owner's)
+        self.assertNotEqual(self.digest(), digest)
+        with self.assertRaisesRegex(move.MoveError, "changed since it was confirmed"):
+            self.mv(claude=self.opts(accept=digest))
+        with self.assertRaisesRegex(move.MoveError, "confirmed link .*agent-9.jsonl is gone or resolves to another file"):
+            self.mv(claude=self.opts(confirmed=confirmed, accept=None))
+        os.remove(os.path.join(self.cdir, link))
+        with self.assertRaisesRegex(move.MoveError, "confirmed link .*agent-9.jsonl is gone"):
+            self.mv(claude=self.opts(confirmed=confirmed, accept=None))
+        self.unchanged()
+
+    def test_a_new_link_passes_only_to_a_file_that_is_carried_anyway(self) -> None:
+        confirmed = self.summary()
+        sid = "55555555-0000-4000-8000-0000000000dd"
+        te.put(os.path.join(self.cdir, "projects", export.encode_cwd(self.proj), sid + ".jsonl"), "after a /clear")
+        self.sql(lambda c: store.upsert_driven_session(c, sid, kind="review", tmux="x", config_dir="default", cwd=self.proj))
+        self.link(sid, "agent-9.jsonl", f"{te.SID_F}.jsonl")
+        with self.assertRaisesRegex(move.MoveError, "new link .*agent-9.jsonl brings .*, which is not carried"):
+            self.mv(claude=self.opts(confirmed=confirmed, accept=None))
+        self.unchanged()
+        link = self.link(sid, "agent-9.jsonl", f"{te.SID_A}/subagents/agent-1.jsonl")   # as Claude Code links after a /clear
+        res = self.mv(claude=self.opts(confirmed=confirmed, accept=None))
+        self.assertEqual(res["selection"]["rule"], "superset")
+        self.assertIn(f"claude/config/{link}", res["manifest"]["files"])
 
     def test_a_digest_that_does_not_match_stops_before_the_fence(self) -> None:
         with self.assertRaisesRegex(move.MoveError, "changed since it was confirmed"):
@@ -507,6 +548,95 @@ class SupersetRule(ClaudeMove):
         with self.assertRaisesRegex(move.MoveError, "kit command not available"):
             self.mv(claude=move.ClaudeOpts(kit=kit, accept="x"))
         self.unchanged()
+
+
+class RehearsalFile(ClaudeMove):
+    """`create --with-claude` without --move (5e E6): the rehearsal's move file of a running install, never with a login; a
+    list confirmed with one is compared with the login set aside."""
+
+    def confirmed(self) -> str:
+        """The dry run's summary of a list confirmed WITH the login, as the owner's selection file."""
+        summary = move._look_at_claude(move.ClaudeOpts(kit=self.stub), self.db, True)["summary"]
+        self.assertTrue(summary["credentials"])
+        path = os.path.join(self.tmp, "sel.json")
+        with open(path, "w") as fh:
+            json.dump(summary, fh)
+        return path
+
+    def create(self, *extra: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["create", "--out", self.out, "--db", self.db, "--with-claude", "--password-file", self.pwfile, *extra]
+        with mock.patch.object(export, "BridgeKit", return_value=self.stub), mock.patch("sys.stdout", out), \
+                mock.patch("sys.stderr", err):
+            return backup.main(argv), out.getvalue(), err.getvalue()
+
+    def test_a_selection_confirmed_with_the_login_passes_and_the_file_holds_none(self) -> None:
+        audit = len(self.sql(lambda c: c.execute("SELECT * FROM audit_log").fetchall()))
+        for pick in (["--confirmed-selection", self.confirmed()], ["--accept-selection", self.digest()],
+                     ["--accept-selection", self.sel_text(credentials=False)[1]]):
+            with self.subTest(pick=pick[0]):
+                rc, out, err = self.create("--no-credentials", *pick)
+                self.assertEqual(rc, 0, err)
+                res = json.loads(out)
+                m = res["manifest"]
+                self.assertEqual((m["kind"], m["claude"]["credentials"]), ("move", False))
+                self.assertNotIn(export.LOGIN_MEMBER, m["files"])
+                seen = backup.verify(res["path"], PWB)                    # verify shows what the file is
+                self.assertEqual((seen["kind"], seen["rehearsal"]), ("move", True))
+                self.assertIn("-rehearsal-", os.path.basename(res["path"]))
+                into, staged = os.path.join(self.tmp, "new-data"), os.path.join(self.tmp, "staged")
+                backup.restore(res["path"], into, password=PWB, claude_into=staged, accept_rehearsal=True)
+                self.assertFalse(os.path.exists(os.path.join(staged, "config", ".credentials.json")))
+                self.assertEqual([n for n in os.listdir(self.out)], [os.path.basename(res["path"])])    # no staging left
+                os.unlink(res["path"])
+                shutil.rmtree(into)
+                shutil.rmtree(staged)
+        self.assertIsNone(store.fence_read(self.db))              # the install runs on: no fence, nothing written
+        self.assertIsNone(self.meta("moved_at"))
+        self.assertEqual(len(self.sql(lambda c: c.execute("SELECT * FROM audit_log").fetchall())), audit)
+
+    def test_a_restore_refuses_the_rehearsals_file_without_the_flag(self) -> None:
+        rc, out, err = self.create("--no-credentials", "--confirmed-selection", self.confirmed())
+        self.assertEqual(rc, 0, err)
+        path = json.loads(out)["path"]
+        into, staged = os.path.join(self.tmp, "new-data"), os.path.join(self.tmp, "staged")
+        with self.assertRaisesRegex(backup.BackupError, "rehearsal's move file.*nothing was restored"):
+            backup.restore(path, into, password=PWB, claude_into=staged)
+        self.assertFalse(os.path.exists(os.path.join(into, backup.DB_NAME)))
+        self.assertFalse(os.path.lexists(staged))
+        argv = ["restore", path, "--into", into, "--claude-into", staged, "--password-file", self.pwfile]
+        with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as e:
+            self.assertEqual(backup.main(argv), 1)
+        self.assertIn("--accept-rehearsal", e.getvalue())
+        with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as e:
+            self.assertEqual(backup.main([*argv, "--accept-rehearsal"]), 0, e.getvalue())
+
+    def test_the_real_move_does_not_set_the_login_aside(self) -> None:
+        confirmed = json.load(open(self.confirmed()))
+        with self.assertRaisesRegex(move.MoveError, "credentials choice changed"):
+            self.mv(claude=self.opts(credentials=False, confirmed=confirmed))
+        with self.assertRaisesRegex(move.MoveError, "changed since it was confirmed"):
+            self.mv(claude=self.opts(credentials=False, accept=self.digest()))
+        self.unchanged()
+
+    def test_everything_else_in_the_list_still_counts(self) -> None:
+        path = self.confirmed()
+        te.put(os.path.join(self.cdir, "projects", export.encode_cwd(self.proj), "66666666-0000-4000-8000-000000000066.jsonl"), "STRANGER")
+        rc, _out, err = self.create("--no-credentials", "--confirmed-selection", path)
+        self.assertEqual(rc, 1)
+        self.assertIn("not AFClaude's appeared", err)
+        rc, _out, err = self.create("--no-credentials", "--accept-selection", "0" * 16)
+        self.assertIn("changed since it was confirmed", err)
+        self.assertEqual(os.listdir(self.out) if os.path.isdir(self.out) else [], [])
+
+    def test_a_login_or_a_missing_with_claude_is_refused(self) -> None:
+        rc, _out, err = self.create("--accept-selection", self.digest())
+        self.assertEqual(rc, 1)
+        self.assertIn("never carries the Claude login", err)
+        with mock.patch("sys.stderr", io.StringIO()) as e:
+            self.assertEqual(backup.main(["create", "--out", self.out, "--db", self.db, "--no-credentials"]), 1)
+        self.assertIn("belong to --with-claude", e.getvalue())
+        self.assertFalse(os.path.isdir(self.out) and os.listdir(self.out))
 
 
 class ExportPassword(ClaudeMove):

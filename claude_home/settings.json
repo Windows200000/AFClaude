@@ -22,5 +22,6 @@
       }
     ]
   },
-  "cleanupPeriodDays": 90
+  "cleanupPeriodDays": 90,
+  "autoContinueAtUsageLimit": false
 }

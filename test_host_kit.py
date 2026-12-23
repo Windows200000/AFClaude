@@ -5,6 +5,7 @@ commands, host.py's kit check and gate, the legacy bridge (docker/host_exec.py: 
 accepted by the image until the owner's install), and docker/install_host_bridge.sh against a temporary HOME (the real authorized_keys and kit are never
 touched). Nothing here signals a process or runs claude/tmux."""
 import base64
+import datetime
 import hashlib
 import importlib.util
 import io
@@ -37,7 +38,27 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
                 "8": {"whitelist": "e172cbbde6152b3c", "host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a652a724e2943e4a39e9b",  # public-check: allow (sha256 pin)
                       "ka_resume.sh": "5e1d35b7abc508288e439ba97d6009549700a8da71af72c7eeddd2c4e49328af",  # public-check: allow (sha256 pin)
-                      "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
+                      "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                "9": {"whitelist": "0833b959cb50fd56", "host_exec.py": "b12046a375d5a17812b76a7e3f6ee87d707d96f30afc984711b6bd292b664340",  # public-check: allow (sha256 pin)
+                      "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
+                      "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                "10": {"whitelist": "f016cd284829d2a4", "host_exec.py": "561e32a7223e92d156c107dfe2583df900d924e877e46ced5792461fa6a6f846",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                "11": {"whitelist": "f016cd284829d2a4", "host_exec.py": "28ccbd580748cb8d1211978cb0a88e62c1eeeab6a02cafa82ddcce0aa0995269",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                "12": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "72d5834a425f89e14c7c70377386b502311ac6933fc8a18df2151240e539d7eb",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "734ca7fc64f9247cd95918529b6bf5629e0691c6aa7badf4c64de8807cfaa237",  # public-check: allow (sha256 pin)
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                # 13 = 9..12 folded (X2, X4, E1, X5) + 5e E3: data_dirs, --edit-config, ka_resume.sh's required --cwd/KA_TRUST_ROOT
+                "13": {"whitelist": "3c33910217fc7ac7", "host_exec.py": "13b78cc8be687b7cd950db16ce9f831f82a9e1bb46f27956d52cc24952237a2a",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "0dac95895ffdc8890911a2d9219fdbcf59282b24d1ddba5ca4eac22b34d219ea",  # public-check: allow (sha256 pin)
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                # 14 = 13 + claude-verify and --no-tools (X6), the model settings, the model probe, autoContinueAtUsageLimit (D-407, D-408)
+                "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "c23772230907f5eb6cea7a785c60b033a815f2a014dde01c4c2c7cbb1024a98b",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "80f940efbbab8de342404e4e7f034eff7d0e7425a52e0a8c890561b607d50539",  # public-check: allow (sha256 pin)
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
 
@@ -48,6 +69,11 @@ def write_json(path, obj, mode=0o600):
         else:
             json.dump(obj, fh)
     os.chmod(path, mode)
+
+
+def shared_until(days=7):
+    """host.json's claude_config_shared_until, `days` from now (D-416)."""
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def good_config(root, data, **kw):
@@ -97,7 +123,7 @@ class TempDir(unittest.TestCase):
 class HostJson(TempDir):
     """A missing or malformed host.json refuses EVERY command (126), including the harmless ones."""
     COMMANDS = ("kit-version", "host-config get", "proc-snapshot", "usage-cache", "tmux-has afc-abc",
-                f"ka_resume.sh --session {SID} --tmux afc-abc --message hi")
+                f"ka_resume.sh --session {SID} --tmux afc-abc --message hi --model haiku")
 
     def assert_refused(self, why):
         for cmd in self.COMMANDS:
@@ -389,7 +415,7 @@ class Roots(TempDir):
         self.he = load_he(self.hj)
 
     def args(self, cwd=None):
-        a = ["--session", SID, "--tmux", "afc-abc", "--message", "go"]
+        a = ["--session", SID, "--tmux", "afc-abc", "--message", "go", "--model", "haiku"]
         return a + (["--cwd", cwd] if cwd is not None else [])
 
     def test_inside_is_accepted_and_resolved(self):
@@ -564,7 +590,7 @@ class InstallScript(unittest.TestCase):
             shutil.copy(os.path.join(HERE, rel), os.path.join(self.src, rel))
         self.share = os.path.join(self.home, ".local", "share", "afclaude")
 
-    def run_install(self, *extra, args=None, src=None, env_extra=None, path=None):
+    def run_install(self, *extra, args=None, src=None, env_extra=None, path=None, cwd=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("AFCLAUDE_", "XDG_", "SSH_"))}
         env["HOME"] = self.home
         env.update(env_extra or {})
@@ -572,7 +598,7 @@ class InstallScript(unittest.TestCase):
             env["PATH"] = path + ":" + env["PATH"]
         a = args if args is not None else ["--root", self.root, "--data", self.data, "--claude", self.claude]
         return subprocess.run(["bash", os.path.join(src or self.src, "docker", "install_host_bridge.sh"), *a, *extra],
-                              env=env, capture_output=True, text=True, timeout=120)
+                              env=env, cwd=cwd, capture_output=True, text=True, timeout=120)
 
     def pubkey(self, comment):
         path = os.path.join(self.tmp, "k-" + re.sub(r"\W", "", comment))
@@ -690,6 +716,149 @@ class InstallScript(unittest.TestCase):
             self.assertEqual(fh.read(), cfg)
         self.assertIn("already installed", r.stdout)
 
+    def host_json(self):
+        with open(os.path.join(self.share, "host.json")) as fh:
+            return json.load(fh)
+
+    def test_claude_config_mode_is_written_by_the_install_new_or_into_a_kept_host_json(self):
+        """phase 5d X4: the owner writes host.json only through the install (D-338): --claude-config-mode sets the key on a new
+        file and on an existing one, whose other keys stay; not given, the kept file is untouched."""
+        r = self.run_install("--claude-config-mode", "shared")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.host_json()["claude_config_mode"], "shared")
+        self.assert_ends_in(14, r)
+        # an existing file with a config_dirs key of its own: a re-run changes the mode only
+        path = os.path.join(self.share, "host.json")
+        cfg = self.host_json()
+        cfg["config_dirs"] = {"afc": os.path.join(self.root, ".claude-afclaude")}
+        os.chmod(path, 0o600)
+        write_json(path, cfg)
+        before = self.host_json()
+        r = self.run_install("--claude-config-mode", "separate", args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        after = self.host_json()
+        self.assertNotIn("claude_config_mode", after)                 # separate is the default: the key is not written
+        self.assertEqual({k: v for k, v in after.items()}, {k: v for k, v in before.items() if not k.startswith("claude_config_")})
+        self.assertIn("afc", after["config_dirs"])
+        r = self.run_install("--claude-config-mode", "shared", args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_ends_in(14, r)
+        self.assertEqual({k: v for k, v in self.host_json().items() if k != "claude_config_shared_until"}, {**after, "claude_config_mode": "shared"})
+        self.assertIn("claude_config_mode shared", r.stdout)
+        self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
+        before = self.host_json()
+        r = self.run_install(args=["--data", self.data])               # no option: kept as it is, the end date too
+        self.assertEqual(self.host_json(), before)
+        self.assertIn(before["claude_config_shared_until"], r.stdout)
+
+    def assert_ends_in(self, days, r):
+        until = self.host_json()["claude_config_shared_until"]
+        self.assertTrue(shared_until(days - 0.01) < until <= shared_until(days), until)
+        self.assertIn(f"login included, until {until}", r.stdout)
+        self.assertIn("then its export ends (login, settings, memory notes); the conversations and the list of running sessions there stay readable", r.stdout)
+
+    def test_shared_ends_by_itself_and_the_days_can_be_changed(self):
+        """D-416: `shared` always gets an end date, 14 days by default, 1 to 60 by option; printed."""
+        with open(os.path.join(self.src, "docker", "install_host_bridge.sh")) as fh:
+            self.assertIn(f"CCDAYS_MAX={load_he(os.devnull).SHARED_DAYS_MAX};", fh.read())
+        for bad in (["--claude-config-days", "3"], ["--claude-config-mode", "separate", "--claude-config-days", "3"],
+                    *(["--claude-config-mode", "shared", "--claude-config-days", d] for d in ("0", "61", "", "x", "-1", "1e1", "007"))):
+            r = self.run_install(*bad)
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn("--claude-config-days", r.stderr)
+            self.assertFalse(os.path.exists(self.share), bad)
+        r = self.run_install("--claude-config-mode", "shared", "--claude-config-days", "3")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_ends_in(3, r)
+        r = self.run_install("--claude-config-mode", "shared", "--claude-config-days", "60", args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_ends_in(60, r)
+
+    def test_a_host_json_that_says_shared_without_a_date_goes_through_the_install_and_stays_closed_until_a_run_sets_one(self):
+        """An older kit's host.json (kit 8 knows no such key, some say shared): valid, kept, and said to be closed."""
+        self.assertEqual(self.run_install().returncode, 0)
+        path = os.path.join(self.share, "host.json")
+        old = {**self.host_json(), "claude_config_mode": "shared"}
+        write_json(path, old)
+        r = self.run_install(args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.host_json(), old)
+        self.assertIn("stays closed: claude_config_mode shared has no end date", r.stdout)
+        self.assertIn("the conversations and the list of running sessions there stay readable", r.stdout)
+        r = self.run_install("--claude-config-mode", "shared", args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_ends_in(14, r)
+
+    def test_a_bad_claude_config_mode_stops_the_install_and_set_config_mode_changes_nothing_on_a_bad_file(self):
+        r = self.run_install("--claude-config-mode", "both")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("shared or separate", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.share, "host.json")))
+        self.assertEqual(self.run_install().returncode, 0)
+        path = os.path.join(self.share, "host.json")
+        with open(path) as fh:
+            before = fh.read()
+        he = os.path.join(self.src, "docker", "host-kit", "host_exec.py")
+        for mode in ("both", ""):
+            r = subprocess.run([sys.executable, he, "--set-config-mode", path, mode], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1)
+        os.chmod(path, 0o644)                                          # not this user's 0600 file: refused, untouched
+        r = subprocess.run([sys.executable, he, "--set-config-mode", path, "shared"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        with open(path) as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_claude_config_dir_is_written_by_the_install_new_or_into_a_kept_host_json(self):
+        """phase 5d X2: the owner writes host.json only through the install (D-338): --claude-config-dir sets config_dirs
+        `afclaude` on a new file and on an existing one, whose other keys and other config dirs stay."""
+        cfg_dir = os.path.join(self.root, ".claude-afclaude")
+        r = self.run_install("--claude-config-dir", cfg_dir)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.host_json()["config_dirs"], {"afclaude": cfg_dir})
+        path = os.path.join(self.share, "host.json")
+        cfg = self.host_json()
+        cfg["config_dirs"] = {"other": os.path.join(self.root, ".other")}
+        os.chmod(path, 0o600)
+        write_json(path, cfg)
+        r = self.run_install("--claude-config-dir", cfg_dir, args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.host_json(), {**cfg, "config_dirs": {"afclaude": cfg_dir, "other": os.path.join(self.root, ".other")}})
+        self.assertIn("config_dirs afclaude", r.stdout)
+        self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
+        before = self.host_json()
+        self.assertEqual(self.run_install(args=["--data", self.data]).returncode, 0)     # no option: kept as it is
+        self.assertEqual(self.host_json(), before)
+
+    def test_a_data_dir_inside_a_roots_dot_claude_stops_the_install(self):
+        """R1 (review): the kit reads the owner's hooks from <root>/.claude/: the container-writable data dir may not be there."""
+        for d in (os.path.join(self.root, ".claude"), os.path.join(self.root, ".claude", "data")):
+            r = self.run_install(args=["--root", self.root, "--data", d, "--claude", self.claude])
+            self.assertNotEqual(r.returncode, 0, d)
+            self.assertFalse(os.path.exists(os.path.join(self.share, "host.json")), d)
+
+    def test_a_bad_claude_config_dir_stops_the_install_and_set_config_dir_changes_nothing_on_a_bad_file(self):
+        home_claude = os.path.join(self.home, ".claude")
+        for bad in ("relative/dir", self.root, os.path.join(self.root, ".claude"), os.path.join(self.root, ".claude", "hooks"),
+                    os.path.join(self.root, "sub", ".claude-afclaude"), os.path.join(self.root, "proj", ".claude"),
+                    os.path.join(self.tmp, "elsewhere"), home_claude, os.path.join(home_claude, "x"),
+                    os.path.join(self.data, "cfg")):
+            r = self.run_install("--claude-config-dir", bad)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertFalse(os.path.exists(os.path.join(self.share, "host.json")), bad)
+        self.assertEqual(self.run_install().returncode, 0)
+        path = os.path.join(self.share, "host.json")
+        with open(path) as fh:
+            before = fh.read()
+        he = os.path.join(self.src, "docker", "host-kit", "host_exec.py")
+        for bad in (self.root, home_claude, "rel", os.path.join(self.root, ".claude")):
+            r = subprocess.run([sys.executable, he, "--set-config-dir", path, bad], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, bad)
+        os.chmod(path, 0o644)                                          # not this user's 0600 file: refused, untouched
+        r = subprocess.run([sys.executable, he, "--set-config-dir", path, os.path.join(self.root, ".c")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        with open(path) as fh:
+            self.assertEqual(fh.read(), before)
+
     def test_no_root_and_no_host_json_stops_before_touching_anything(self):
         r = self.run_install(args=[])
         self.assertEqual(r.returncode, 1)
@@ -700,7 +869,7 @@ class InstallScript(unittest.TestCase):
     def test_an_invalid_host_json_stops_the_install(self):
         os.makedirs(self.share)
         write_json(os.path.join(self.share, "host.json"), "{broken")
-        r = self.run_install()
+        r = self.run_install("--from", "10.20.0.0/16", "--bin", os.path.join(self.home, "bin"))   # a host.json counts as installed: both must be given
         self.assertEqual(r.returncode, 1)
         self.assertIn("not valid", r.stderr)
         self.assertEqual(self.lines(), [self.OTHER, self.OLD])
@@ -722,7 +891,7 @@ class InstallScript(unittest.TestCase):
         self.assertIn("FAILED", r.stderr)
         self.assertEqual(self.lines(), before)                        # old line kept, no new line
         self.assertFalse(os.path.lexists(os.path.join(self.share, "host-kit", "current")))
-        self.assertEqual([d for d in os.listdir(os.path.join(self.share, "host-kit")) if d.startswith(".stage")], [])
+        self.assertFalse(os.path.exists(self.share))                  # nothing of it stays
 
     def test_a_broken_kit_never_gets_the_current_link_or_a_line(self):
         self.patch_kit("emit(kit_version_json())", "sys.exit(3)")      # kit-version itself fails
@@ -734,7 +903,7 @@ class InstallScript(unittest.TestCase):
         # a newer kit is installed first; the next install's final check fails -> link and file as before
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "8"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
         # the stub ssh-keygen cannot read the key from authorized_keys: the line check fails
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
@@ -752,7 +921,7 @@ class InstallScript(unittest.TestCase):
         the link are back, nothing is left over."""
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "8"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
         real, once = shutil.which("mv"), os.path.join(self.tmp, "mv-failed")
@@ -768,6 +937,67 @@ class InstallScript(unittest.TestCase):
         kits = os.path.join(self.share, "host-kit")
         self.assertEqual(os.readlink(os.path.join(kits, "current")), before_link)
         self.assertEqual([f for f in os.listdir(kits) if f.startswith(".")], [])
+
+    def test_no_module_from_the_current_folder_or_pythonpath_runs(self):
+        """A json.py (os, re, ...) in the folder the install is started from would run as the owner."""
+        planted, ran = os.path.join(self.tmp, "planted"), os.path.join(self.tmp, "ran")
+        os.mkdir(planted)
+        for name in ("json", "secrets", "stat", "argparse", "shlex", "tempfile", "subprocess", "datetime", "re"):
+            with open(os.path.join(planted, name + ".py"), "w") as fh:
+                fh.write(f"open({ran!r}, 'a').write('{name} ')\nraise SystemExit(0)\n")
+        for extra in ([], ["--add-data", os.path.join(self.tmp, "d2"), "--claude-config-mode", "shared"]):       # a first run, and one that edits
+            r = self.run_install(*extra, cwd=planted, env_extra={"PYTHONPATH": planted})
+            self.assertFalse(os.path.exists(ran), os.path.exists(ran) and open(ran).read())
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_the_host_side_scripts_run_python_isolated(self):
+        """Every python3 with a program from stdin or -c in a script that runs on the host has -I (tools/test_compact_live.sh's own
+        checkout imports excepted); every python3 of the installer has it."""
+        for rel in ("docker/install_host_bridge.sh", "ka_resume.sh", "trust_dirs.sh", "tools/rollback_rehearsal.sh", "tools/test_compact_live.sh",
+                    "test_e2e_tmux.sh"):
+            with open(os.path.join(HERE, rel)) as fh:
+                lines = [x for x in fh.read().splitlines() if not x.lstrip().startswith("#")]
+            bad = [x for x in lines if re.search(r"\bpython3 (- |-c )", x) and 'cd "$REPO" && ' not in x]
+            if rel == "docker/install_host_bridge.sh":
+                bad += [x for x in lines if re.search(r'\bpython3 "', x)]
+            self.assertEqual(bad, [], rel)
+
+    def raw_ak(self, data=None):
+        if data is not None:
+            with open(self.ak, "wb") as fh:
+                fh.write(data)
+        with open(self.ak, "rb") as fh:
+            return fh.read()
+
+    def test_every_other_line_stays_whatever_bytes_the_file_holds(self):
+        """grep calls a file with a NUL or a non-UTF-8 byte binary and then prints none of its lines, with exit 0."""
+        other, old = self.OTHER.encode(), self.OLD.encode()
+        for why, data in {"latin-1 comment": other + b" caf\xe9\n" + old + b"\n", "NUL": other + b" \0x\n" + old + b"\n",
+                          "only a comment": b"# K\xfcche\n", "no final newline": other + b"\n" + old, "CRLF and empty lines": other + b"\r\n\n\n" + old + b"\r\n\n",
+                          "empty": b""}.items():
+            for locale in ("C", "C.UTF-8"):
+                with self.subTest(why, locale=locale):
+                    self.raw_ak(data)
+                    want = data if not data or data.endswith(b"\n") else data + b"\n"
+                    for _ in range(2):                       # the second run replaces the bridge's own line and no other
+                        r = self.run_install("--from", "10.20.0.0/16", env_extra={"LC_ALL": locale})
+                        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                        got = self.raw_ak()
+                        self.assertEqual(got[:len(want)], want)
+                        self.assertRegex(got[len(want):], rb'^command="[^\n]*",restrict ssh-ed25519 [^\n]* afclaude-host-bridge-kit\n$')
+                    self.assertEqual("old bridge line(s)" in r.stdout, old + b"\n" in want, r.stdout)
+
+    def test_a_rewrite_that_would_lose_a_line_never_replaces_the_file(self):
+        stub = os.path.join(self.tmp, "bin")
+        os.mkdir(stub)
+        write_json(os.path.join(stub, "grep"),                # drops the owner's first line, with exit 0
+                   f'#!/bin/sh\ncase "$1" in -*v*) shift; exec {shutil.which("sed")} 1d "$3";; esac\nexec {shutil.which("grep")} "$@"\n', 0o755)
+        before = self.raw_ak()
+        r = self.run_install(path=stub)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("would not hold every other line", r.stderr)
+        self.assertEqual(self.raw_ak(), before)
+        self.assertFalse(os.path.lexists(os.path.join(self.share, "host-kit", "current")))
 
     def test_a_failure_on_a_first_install_removes_the_link_and_restores_the_file(self):
         before = self.lines()
@@ -811,11 +1041,11 @@ class InstallScript(unittest.TestCase):
         with open(link) as fh:
             self.assertEqual(fh.read(), "#!/bin/sh\necho mine\n")
 
-    def test_upgrading_an_installed_kit_6_to_8(self):
-        """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 8 beside it:
+    def test_upgrading_an_installed_kit_6_to_14(self):
+        """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 14 beside it:
         host.json and the key line stay, version 6 stays as it was, `current` moves, the wrapper is installed and linked."""
         kits = os.path.join(self.share, "host-kit")
-        self.patch_kit('HOST_KIT_VERSION = "8"', 'HOST_KIT_VERSION = "6"')
+        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "6"')
         self.assertEqual(self.run_install().returncode, 0)
         six = os.path.join(kits, "6")
         os.unlink(os.path.join(six, "afclaude"))                           # kit 6 had no wrapper
@@ -827,8 +1057,8 @@ class InstallScript(unittest.TestCase):
         shutil.copy(os.path.join(HERE, "docker", "host-kit", "host_exec.py"), os.path.join(self.src, "docker", "host-kit"))
         r = self.run_install(args=["--data", self.data])                   # the install of the checkout with kit 8
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(os.readlink(os.path.join(kits, "current")), "8")
-        self.assertEqual(sorted(os.listdir(os.path.join(kits, "8"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
+        self.assertEqual(os.readlink(os.path.join(kits, "current")), "14")
+        self.assertEqual(sorted(os.listdir(os.path.join(kits, "14"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
         self.assertEqual({n: open(os.path.join(six, n), "rb").read() for n in os.listdir(six)}, before6)
         with open(os.path.join(self.share, "host.json"), "rb") as fh:
             self.assertEqual(fh.read(), conf)
@@ -837,7 +1067,7 @@ class InstallScript(unittest.TestCase):
         cur = os.path.join(kits, "current", "host_exec.py")
         env = {"SSH_ORIGINAL_COMMAND": "kit-version", "PATH": os.environ["PATH"], "HOME": self.home}
         info = json.loads(subprocess.run([cur], env=env, capture_output=True, text=True, timeout=60).stdout)
-        self.assertEqual((info["kit_version"], sorted(info["files"])), ("8", ["afclaude", "host_exec.py", "ka_resume.sh"]))
+        self.assertEqual((info["kit_version"], sorted(info["files"])), ("14", ["afclaude", "host_exec.py", "ka_resume.sh"]))
 
     def test_a_failure_after_the_wrapper_link_is_made_puts_the_old_link_back(self):
         """K5: the final check fails after the bin link was switched: it points where it did before (or is gone)."""
@@ -931,7 +1161,7 @@ class InstallScript(unittest.TestCase):
                 self.make_key(comment)
             except subprocess.CalledProcessError:
                 continue                                   # this ssh-keygen refuses such a comment itself
-            r = self.run_install()
+            r = self.run_install("--from", "172.28.0.0/24")      # (the line of the first run is gone: a re-run asks for it)
             joined = "\n".join(self.lines())
             self.assertNotIn("evil", joined)               # whichever way ssh-keygen -y prints it (this one: no comment at all)
             self.assertNotIn("a\tb", joined)
@@ -1100,12 +1330,125 @@ class InstallScript(unittest.TestCase):
         self.assertEqual(self.run_install().returncode, 0)
         self.assertEqual(len(self.backups()), 10)
 
+    def test_backups_are_pruned_by_the_time_in_their_name(self):
+        """cp -p gives a backup the date of the file it copies: the newest one can carry the oldest date."""
+        self.assertEqual(self.run_install().returncode, 0)
+        hj = os.path.join(self.share, "host.json")
+        for top in (self.ak, hj):
+            for i in range(12):
+                path = f"{top}.bak-afclaude-202001{i + 1:02d}-000000-7"
+                write_json(path, "old\n")
+                os.utime(path, (1_600_000_000 - i, 1_600_000_000 - i))
+            write_json(f"{top}.bak-afclaude-29990101-000000-7", "a clock that was wrong\n")
+            write_json(f"{top}.bak-afclaude-20200101-000000-7-old", "the sed line's own copy\n")
+            write_json(f"{top}.bak-mine", "the owner's\n")
+        first = self.backups()
+        r = self.run_install(args=["--data", self.data])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for top, there in ((self.ak, 2), (hj, 1)):             # the backups of the runs of today: the first run had no host.json to copy
+            names = [f[len(os.path.basename(top)) + 5:] for f in os.listdir(os.path.dirname(top)) if f.startswith(os.path.basename(top) + ".bak-")]
+            self.assertIn("mine", names)
+            self.assertIn("afclaude-20200101-000000-7-old", names)
+            ours = [n for n in names if re.fullmatch(r"afclaude-\d{8}-\d{6}-\d+", n)]
+            self.assertEqual(len(ours), 10)
+            self.assertEqual(sorted(n for n in ours if n.startswith("afclaude-2020")),
+                             [f"afclaude-202001{i + 1:02d}-000000-7" for i in range(12 - (9 - there), 12)])
+        self.assertEqual(len(set(self.backups()) - set(first)), 1)       # this run's own stays, whatever the names of the others say
+
+    def tree(self):
+        return sorted(os.path.join(d, f) for d, dirs, files in os.walk(self.tmp) for f in dirs + files)
+
+    def test_a_stop_before_the_first_change_leaves_no_new_folder(self):
+        data = os.path.join(self.tmp, "new", "deep", "data")
+        base = ["--data", data, "--claude", self.claude]
+        d2, r2 = os.path.join(self.tmp, "d2"), os.path.join(self.tmp, "r2", "x")
+        cases = {"no root": base, "a root inside the data folder": [*base, "--root", data + "/r"],
+                 "no claude": ["--data", data, "--root", self.root, "--claude", self.home + "/none"],
+                 "a bad --add entry": [*base, "--root", self.root, "--add-root", r2, "--add-data", r2 + "/d", "--add-data", d2, "--add-root", d2]}
+        for why, args in cases.items():
+            with self.subTest(why):
+                before = self.tree()
+                r = self.run_install(args=args)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual(self.tree(), before)
+        self.patch_kit("sys.exit(126)", "sys.exit(0)")                    # and a kit that fails its own test
+        before = self.tree()
+        r = self.run_install("--root", self.root, "--add-root", r2, "--add-data", d2, args=base)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("rejected command: FAILED", r.stderr)
+        self.assertEqual(self.tree(), before)
+
+    def test_a_stopped_change_of_an_install_leaves_no_new_folder(self):
+        self.assertEqual(self.run_install().returncode, 0)
+        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
+        before, hj = self.tree(), self.host_json()
+        d2 = os.path.join(self.tmp, "d2")
+        r = self.run_install("--add-data", d2, "--add-root", d2 + "/r", args=["--data", self.data])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.patch_kit("sys.exit(126)", "sys.exit(0)")
+        r = self.run_install("--add-data", d2, args=["--data", self.data])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual((self.tree(), self.host_json()), (before, hj))
+
+    def test_a_failed_first_install_leaves_no_host_json_and_can_be_run_again(self):
+        stub = os.path.join(self.tmp, "bin")
+        os.mkdir(stub)
+        write_json(os.path.join(stub, "ssh-keygen"),
+                   f'#!/bin/sh\ncase "$2" in *authorized_keys) exit 1;; esac\nexec {shutil.which("ssh-keygen")} "$@"\n', 0o755)
+        before = self.lines()
+        r = self.run_install(path=stub)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("back as they were", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.share, "host.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".local", "bin")))
+        self.assertEqual(self.lines(), before)
+        r = self.run_install()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_failed_first_install_leaves_no_ssh_folder_and_no_empty_authorized_keys(self):
+        stub = os.path.join(self.tmp, "bin")
+        os.mkdir(stub)
+        write_json(os.path.join(stub, "ssh-keygen"),
+                   f'#!/bin/sh\ncase "$2" in *authorized_keys) exit 1;; esac\nexec {shutil.which("ssh-keygen")} "$@"\n', 0o755)
+        ssh = os.path.dirname(self.ak)
+        for why, there in (("no ~/.ssh", None), ("no authorized_keys", []), ("an empty authorized_keys of the owner", ["authorized_keys"])):
+            with self.subTest(why):
+                shutil.rmtree(ssh, ignore_errors=True)
+                if there is not None:
+                    os.mkdir(ssh, 0o700)
+                for name in there or []:
+                    write_json(os.path.join(ssh, name), "")
+                r = self.run_install(path=stub)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("back as they were", r.stderr)
+                left = None if not os.path.exists(ssh) else [f for f in os.listdir(ssh) if ".bak-afclaude-" not in f or not there]
+                self.assertEqual(left, there)
+        shutil.rmtree(ssh, ignore_errors=True)
+        r = self.run_install()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_what_could_not_be_put_back_is_named_and_not_called_undone(self):
+        self.assertEqual(self.run_install().returncode, 0)
+        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
+        stub = os.path.join(self.tmp, "bin")
+        os.mkdir(stub)
+        write_json(os.path.join(stub, "ssh-keygen"),
+                   f'#!/bin/sh\ncase "$2" in *authorized_keys) exit 1;; esac\nexec {shutil.which("ssh-keygen")} "$@"\n', 0o755)
+        write_json(os.path.join(stub, "cp"),                 # the way back of authorized_keys fails (a full disk)
+                   f'#!/bin/sh\ncase "$3" in */authorized_keys) exit 1;; esac\nexec {shutil.which("cp")} "$@"\n', 0o755)
+        r = self.run_install(args=["--data", self.data], path=stub)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("back as they were", r.stderr)
+        self.assertIn("could NOT be put back", r.stderr)
+        self.assertIn(f"{self.ak} (its copy: {self.ak}.bak-afclaude-", r.stderr)
+
 
 LEGACY_EXEC = os.path.join(HERE, "docker", "host_exec.py")
-# sha256 of docker/host_exec.py as main has it: the owner's live authorized_keys line runs THAT file from the
-# main checkout, so merging a change of it would replace the live bridge at once, before any install. It is
+# sha256 of docker/host_exec.py: an install from before the kit runs THAT file from the main checkout, so merging a
+# change of it replaces that bridge at once. It is
 # removed only after the owner removed the old line (docs/phase5b_plan.md K2).
-LEGACY_SHA256 = "d1100bc77eb7b695a60d1e6af2fc847fdc1da29b2b26e6fd8876be4cfe30c3e9"
+LEGACY_SHA256 = "17bf10ba51fd04dc33c95c20ef00db0dd4622cf663281f893aeec6e236fb5b81"
 KIT_ONLY = [["kit-version"], ["host-config", "get"], ["tmux-check"], ["df"],
             ["clock"], ["sessions", "default"], ["transcripts", "default", "--changed-since", "0"],
             ["doc-files", "read", "/x", "PROGRESS.md"], ["claude", "auth", "status"], ["claude", "doctor"]]
@@ -1123,7 +1466,7 @@ class LegacyBridge(unittest.TestCase):
     def test_the_legacy_file_is_the_one_main_has(self):
         with open(LEGACY_EXEC, "rb") as fh:
             self.assertEqual(hashlib.sha256(fh.read()).hexdigest(), LEGACY_SHA256,
-                             "docker/host_exec.py is the live bridge until the owner's install: do not edit it "
+                             "docker/host_exec.py is the bridge from before the kit, kept for the way back: change it knowingly "
                              "(the kit's source is docker/host-kit/host_exec.py)")
 
     def test_the_kit_source_is_another_file(self):
@@ -1139,7 +1482,7 @@ class LegacyBridge(unittest.TestCase):
         he = load_he(os.devnull)
         self.assertEqual(set(he.COMMANDS) - host.LEGACY_HEADS,
                          {"kit-version", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check",
-                          "df", "clock"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
+                          "df", "clock", "claude-config", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
 
     def test_the_runner_shapes_are_accepted_by_the_legacy_bridge(self):
         shapes = ([["tmux", verb, *rest] for verb, rest in (
@@ -1166,8 +1509,8 @@ class LegacyBridge(unittest.TestCase):
             host.bridge_argv(argv)      # the image builds the shape; the legacy file's heads are LEGACY_HEADS (above)
 
     def test_kit_only_shapes_are_refused_by_the_legacy_bridge_and_become_a_kit_error(self):
-        """M4: no pre-check round trip. The command is sent once; the old bridge's rc 126 "not whitelisted"
-        becomes a HostKitError naming the install."""
+        """M4: no pre-check round trip. The command is sent once (REPO_COMMANDS ask the version first, that is denied
+        too); the old bridge's rc 126 "not whitelisted" becomes a HostKitError naming the install."""
         for argv in KIT_ONLY:
             remote = host.bridge_argv(argv)
             r = run_legacy(shlex.join(remote))
@@ -1178,7 +1521,7 @@ class LegacyBridge(unittest.TestCase):
                     mock.patch.object(host.subprocess, "run", return_value=answer) as run, \
                     self.assertRaises(host.HostKitError, msg=remote) as cm:
                 host.run_on_host(argv)
-            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_count, 2 if remote[0] in host.REPO_COMMANDS else 1)
             self.assertIn("host kit", str(cm.exception))
             self.assertIn("install_host_bridge.sh", str(cm.exception))
 
@@ -1711,7 +2054,7 @@ class KitReads(TempDir):
             self.assertFalse(self.he.haiku_shape_ok(bad), bad)
 
     def test_ka_resume_model_and_name_never_read_as_options_n3(self):
-        base = ["--session", SID, "--tmux", "afc-abcdef01", "--message", "go"]
+        base = ["--session", SID, "--tmux", "afc-abcdef01", "--message", "go", "--model", "haiku"]
         for good in (["--model", "claude-opus-5-5"], ["--model", "opus"], ["--name", "Project A: nightly (1)"],
                      ["--name", "afc-abcdef01"], ["--name", "caf\u00e9"]):
             self.he.check_ka_resume(base + good)
@@ -1735,7 +2078,7 @@ class KitReads(TempDir):
                                    lambda cmd, **kw: seen.append((cmd, kw["env"].get("KA_TRUST_ROOT"))) or
                                    subprocess.CompletedProcess(cmd, 0)), \
                     mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": f"ka_resume.sh --session {SID} --tmux "
-                                                 f"afc-abcdef01 --message go --cwd {cwd}"}), \
+                                                 f"afc-abcdef01 --message go --model haiku --cwd {cwd}"}), \
                     mock.patch.object(self.he, "log"):
                 self.assertEqual(self.he.main(), 0)
             self.assertEqual(seen[-1][1], os.path.realpath(want))
