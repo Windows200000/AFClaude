@@ -8,7 +8,7 @@ import { useEffect, useState } from "preact/hooks";
 import { Icon, type IconName } from "./components/icons.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
-import { statusClass, type StatusLevel } from "./theme.ts";
+import { chooseTheme, statusClass, storedTheme, type StatusLevel, type Theme } from "./theme.ts";
 import type { Role } from "./views/types.ts";
 
 export interface ShellState {
@@ -191,13 +191,39 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
   ]);
 }
 
+/** Dark or light (D-443). themeBoot.ts has already shown the kept choice before this renders. */
+function ThemeSwitch() {
+  const [theme, setTheme] = useState<Theme>(storedTheme);
+  const dark = theme === "dark";
+  return h(Tooltip, {
+    short: dark ? "Dark mode is on. Press for light." : "Light mode is on. Press for dark.",
+    control: true,
+    className: "nav-item nav-item--theme",
+    children: h("button", {
+      type: "button",
+      role: "switch",
+      "aria-checked": dark ? "true" : "false",
+      "aria-label": "Dark mode",
+      className: "nav-link",
+      onClick: () => {
+        const next: Theme = dark ? "light" : "dark";
+        chooseTheme(next);
+        setTheme(next);
+      },
+    }, [
+      h("span", { className: "switch", "aria-hidden": "true" }),
+      h("span", null, ["Dark", h("span", { className: "theme-more" }, " mode")]),
+    ]),
+  });
+}
+
 function Nav(props: { readonly nav: LinkContext }) {
   const { nav } = props;
   const inSettings = SETTINGS_PAGES.some((name) => name === nav.view);
   // Settings opens the first of its pages the reader may see
   const settings = SETTINGS_PAGES.find((name) => mayOpen(nav.role, name)) ?? "account";
   const pages = MAIN_PAGES.filter((name) => name === "settings" || mayOpen(nav.role, name));
-  return h("nav", { className: "nav", "aria-label": "Pages" }, pages.map((name) => h(Tooltip, {
+  return h("nav", { className: "nav", "aria-label": "Pages" }, [...pages.map((name) => h(Tooltip, {
     key: name,
     short: VIEW_TIPS[name === "settings" ? settings : name],
     control: true,
@@ -208,7 +234,7 @@ function Nav(props: { readonly nav: LinkContext }) {
       "aria-current": nav.view === name ? "page" : name === "settings" && inSettings ? "true" : undefined,
       ...nav.link(name === "settings" ? settings : name),
     }, [h(Icon, { name: PAGE_ICONS[name] }), h("span", null, VIEW_LABELS[name])]),
-  })));
+  })), h(ThemeSwitch, { key: "theme" })]);
 }
 
 /** The pages under Settings, as a row of links on each of them. */

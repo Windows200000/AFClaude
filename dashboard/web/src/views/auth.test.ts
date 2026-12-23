@@ -149,7 +149,8 @@ test("the preview shows each screen by its address", () => {
 test("nothing typed or handed out is kept: no web storage, cookie, log or address anywhere", () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..");
   const files = readdirSync(root, { recursive: true, encoding: "utf8" })
-    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
+    // theme.ts keeps the chosen look and nothing else (D-443, theme.test.ts)
+    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts") && name !== "theme.ts");
   assert.ok(files.includes(join("views", "auth.ts")));
   for (const name of files) {
     const source = readFileSync(join(root, name), "utf8");

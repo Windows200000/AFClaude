@@ -27,26 +27,25 @@
   --tooltip-duration: 120ms;
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --accent: #6a45ef;
-    --accent-text: #5a35df;
-    --accent-soft: rgba(106, 69, 239, 0.11);
-    --neutral: #8a8aa0;
-    --status-ok: #15803d;
-    --status-info: #0369a1;
-    --status-warn: #b45309;
-    --status-error: #d32020;
-    --waiting: #8a6400;
-    --waiting-soft: rgba(250, 204, 21, 0.2);
-    --bg: #f4f4f8;
-    --surface: #ffffff;
-    --surface-2: #efeff5;
-    --fg: #16161f;
-    --muted: #5d5d72;
-    --border: #dadae6;
-  }
+/* light only when the reader switched (D-443): the system's setting is not asked */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --accent: #6a45ef;
+  --accent-text: #5a35df;
+  --accent-soft: rgba(106, 69, 239, 0.11);
+  --neutral: #8a8aa0;
+  --status-ok: #15803d;
+  --status-info: #0369a1;
+  --status-warn: #b45309;
+  --status-error: #d32020;
+  --waiting: #8a6400;
+  --waiting-soft: rgba(250, 204, 21, 0.2);
+  --bg: #f4f4f8;
+  --surface: #ffffff;
+  --surface-2: #efeff5;
+  --fg: #16161f;
+  --muted: #5d5d72;
+  --border: #dadae6;
 }
 
 * {
@@ -297,9 +296,11 @@ sup {
   border-radius: var(--radius);
   background: transparent;
   color: var(--muted);
+  text-align: left;
   text-decoration: none;
   font-size: 14px;
   font-weight: 550;
+  white-space: nowrap;
 }
 
 .nav-link:hover {
@@ -310,6 +311,42 @@ sup {
 .nav-link[aria-current] {
   color: var(--accent-text);
   background: var(--accent-soft);
+}
+
+/* the dark/light switch: the menu's last entry */
+.nav-item--theme {
+  margin-top: 0.75rem;
+}
+
+.switch {
+  position: relative;
+  flex: none;
+  width: 22px;
+  height: 13px;
+  margin: 0 -2px;
+  border: 1px solid var(--muted);
+  border-radius: 999px;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+[aria-checked="true"] > .switch {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+[aria-checked="true"] > .switch::after {
+  left: 11px;
+  background: #fff;
 }
 
 .nav .tooltip-bubble {
@@ -1585,6 +1622,20 @@ select {
     justify-content: center;
     padding: 0.2rem 0;
     font-size: 11px;
+  }
+
+  .nav-item--theme {
+    margin-top: 0;
+  }
+
+  /* the tab says "Dark" only */
+  .theme-more {
+    display: none;
+  }
+
+  /* as high as the icons beside it */
+  .switch {
+    margin-block: 2.5px;
   }
 
   .nav .tooltip-bubble {

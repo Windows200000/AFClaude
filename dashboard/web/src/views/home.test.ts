@@ -178,6 +178,13 @@ test("a guest reads and can't write", () => {
   }
 });
 
+test("the menu has the dark mode switch, on for a first visit", () => {
+  const found = all(parse(page("typical"))).filter((element) => element.attributes["role"] === "switch");
+  assert.equal(found.length, 1);
+  assert.equal(found[0]?.attributes["aria-checked"], "true");
+  assert.equal(found[0]?.attributes["aria-label"], "Dark mode");
+});
+
 test("until the data is there no value is shown as if it were current", () => {
   for (const [scenario, expected] of [["loading", "Loading"], ["offline", "Can&#39;t reach AFClaude"]] as const) {
     const html = page(scenario);
