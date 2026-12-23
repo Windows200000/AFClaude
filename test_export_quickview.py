@@ -686,7 +686,7 @@ class NextRunBlock(unittest.TestCase):
             self.assertTrue(b["at_berlin"].startswith("Thu 08.10. 14:00"))
             self.assertEqual((b["expected"]["kind"], b["expected"]["predicted_end"]), ("last_stretch", 101.0))
             self.assertTrue(b["expected"]["at_berlin"].startswith("Thu 08.10. 14:00"))
-            self.assertEqual(set(seen), {"active", "deferred", "slot_next", "topup_at"})   # D-202/D-204/D-368
+            self.assertEqual(set(seen), {"active", "deferred", "slot_next", "topup_at", "sprint"})  # D-202/D-204/D-368/D-403
 
             def boom(*a, **kw):
                 raise RuntimeError("x")
@@ -704,18 +704,18 @@ class NextRunBlock(unittest.TestCase):
             qv.ka.last_mile_next_slot = lambda n: None
             qv.ka.last_stretch_topup_at = lambda n: None
             self.assertEqual(qv.runner_state(now),
-                             {"active": None, "deferred": False, "slot_next": None, "topup_at": None})
+                             {"active": None, "deferred": False, "slot_next": None, "topup_at": None, "sprint": None})
             t = datetime(2026, 10, 5, 2, 0, tzinfo=timezone.utc)
             qv.ka.run_active, qv.ka.pending_deferral = (lambda sid, n: t), (lambda sid, n: t)
             qv.ka.last_mile_next_slot = qv.ka.last_stretch_topup_at = lambda n: t
-            self.assertEqual(qv.runner_state(now), {"active": t, "deferred": t, "slot_next": t, "topup_at": t})
+            self.assertEqual(qv.runner_state(now), {"active": t, "deferred": t, "slot_next": t, "topup_at": t, "sprint": None})
 
             def boom(*a):
                 raise OSError("x")
             qv.ka.run_active, qv.ka.pending_deferral, qv.ka.last_mile_next_slot = boom, boom, boom
             qv.ka.last_stretch_topup_at = boom
             self.assertEqual(qv.runner_state(now),
-                             {"active": None, "deferred": None, "slot_next": None, "topup_at": None})   # unknown
+                             {"active": None, "deferred": None, "slot_next": None, "topup_at": None, "sprint": None})
         finally:
             qv.ka.run_active, qv.ka.pending_deferral, qv.ka.last_mile_next_slot, qv.ka.last_stretch_topup_at = olds
 
@@ -998,6 +998,127 @@ class NextUsageReview(unittest.TestCase):
             page = fh.read()
         for needle in ("next_usage_review_label", "next_usage_review_secondary", "Next usage review"):
             self.assertIn(needle, page)
+
+
+class SprintTile(unittest.TestCase):
+    """Sprint S5 (D-403/D-404, sprint plan §3.7): while a sprint is open the tile reads Sprint with the next act the
+    runner's plan stored, the mode and the end condition, in plain words."""
+
+    SID = "5555aaaa-1111-4222-8333-444444444444"
+    NOW = datetime(2026, 10, 5, 10, 0, tzinfo=timezone.utc)          # Mon 12:00 Berlin
+
+    def setUp(self):
+        testenv.fresh_db(self)
+        testenv.unpause()
+        self.addCleanup(testenv.managed_project("Sprinter", self.SID))
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        self.conn = conn
+        self.addCleanup(qv.ka.save_watch, {"acts": {}, "memo": {}, "sprint": {}})
+        qv.ka.save_watch({"acts": {}, "memo": {}, "sprint": {}})
+
+    def sprint(self, mode="week_full"):
+        pid = store.get_project(self.conn, "Sprinter")["id"]
+        row = store.add_sprint(self.conn, pid, mode, "owner", self.SID, weekly_reset_at="2026-10-08T07:00:00+00:00")
+        self.conn.commit()
+        return row
+
+    def plan(self, key, at):
+        qv.ka.save_watch({"acts": {qv.ka.act_name("sprint", self.SID): {"key": key, "at": at}}, "memo": {}, "sprint": {}})
+
+    def test_no_sprint(self):
+        self.assertIsNone(qv.sprint_view(self.NOW))
+
+    def test_next_act_per_state(self):
+        i = self.sprint()["id"]
+        later, past = "2026-10-05T12:42:00+00:00", "2026-10-05T09:59:00+00:00"
+        for key, at, text in ((f"sprint:{i}:p:1", later, "keep-warm 14:42"), (f"sprint:{i}:r:1", later, "resume 14:42"),
+                              (f"sprint:{i}:r:1", past, "resume now"), (f"sprint:{i}", past, "start now"),
+                              (f"sprint:{i}:s:1", "2026-10-06T07:01:00+00:00", "start Tue 09:01"),
+                              (f"sprint:{i}:c:1", later, "usage check 14:42"),
+                              (f"sprint:{i + 1}:p:1", later, "working")):      # an earlier sprint's act is none
+            self.plan(key, at)
+            v = qv.sprint_view(self.NOW)
+            self.assertEqual((v["next"], v["project"], v["mode"]), (text, "Sprinter", "until your week is full"), key)
+        self.assertEqual(v["end"], "ends when your week is 99% full, or at the weekly reset Thu 09:00")
+
+    def test_waiting_and_extra_reset(self):
+        i = self.sprint("extra_reset")["id"]
+        self.assertIn("after your extra reset and a second full week", qv.sprint_view(self.NOW)["end"])
+        self.conn.execute("UPDATE sprints SET status='waiting_extra_reset' WHERE id=?", (i,))
+        self.conn.commit()
+        for tag, text in (("c", "waiting for your extra reset"), ("p", "waiting for your extra reset, keep-warm 14:42")):
+            self.plan(f"sprint:{i}:{tag}:1", "2026-10-05T12:42:00+00:00")
+            self.assertEqual(qv.sprint_view(self.NOW)["next"], text)
+        self.conn.execute("UPDATE sprints SET status='open', extra_reset_at=? WHERE id=?",
+                          ("2026-10-05T08:00:00+00:00", i))
+        self.conn.commit()
+        v = qv.sprint_view(self.NOW)
+        self.assertEqual(v["mode"], "filling your week again after the extra reset")
+        self.assertTrue(v["end"].startswith("ends when your week is 99% full"), v["end"])
+
+    def test_paused(self):
+        i = self.sprint()["id"]
+        self.plan(f"sprint:{i}:p:1", "2026-10-05T12:42:00+00:00")
+        self.addCleanup(testenv.unpause)
+        conn = store.connect()
+        try:
+            actions.perform(conn, "automation.set", {"paused": True, "reason": "test"}, actor="cli", via="cli")
+        finally:
+            conn.close()
+        self.assertEqual(qv.sprint_view(self.NOW)["next"], "paused")
+
+    def test_request_list(self):
+        """A sprint request: its project's name (not the id) and the recorded outcome's note, on the page and in
+        `tasks.py run-now list`."""
+        import tasks
+        conn = self.conn
+        pid = store.get_project(conn, "Sprinter")["id"]
+        with mock.patch.object(actions, "SPRINT_READY", True):
+            r = actions.perform(conn, "request.add", {"kind": "sprint_start", "target": "Sprinter"},
+                                actor="owner", via="cli")
+        actions.perform(conn, "request.start", {"request_id": r["id"], "note": "sprint opened, until the week is full",
+                                                "session_id": self.SID}, actor="runner:request", via="runner")
+        q = next(q for q in qv.requests_block()["requests"] if q["id"] == r["id"])
+        self.assertEqual((q["kind"], q["target"], q["reason"]),
+                         ("sprint_start", "Sprinter", "sprint opened, until the week is full"))
+        line = tasks.request_line(conn, next(x for x in store.list_requests(conn, None) if x["id"] == r["id"]))
+        self.assertEqual(line.split()[2:4], ["sprint_start", "Sprinter"])
+        self.assertIn("sprint opened, until the week is full", line)
+        self.assertNotIn(f" {pid} ", line)
+        with open(PAGE_FILE) as fh:
+            self.assertIn('sprint_start: "start a sprint"', fh.read())
+
+    def test_card(self):
+        """The card's block: nothing to start while SPRINT_READY is off; then the managed projects, else the open sprint."""
+        self.assertEqual(qv.sprint_block(self.NOW), {"open": None, "can_start": False})
+        with mock.patch.object(actions, "SPRINT_READY", True):
+            b = qv.sprint_block(self.NOW)
+            self.assertEqual((b["can_start"], b["projects"], b["mode"]), (True, ["Sprinter"], "week-full"))
+            self.sprint()
+            b = qv.sprint_block(self.NOW)
+        self.assertEqual((b["open"]["project"], b["open"]["next"]), ("Sprinter", "working"))
+        self.assertNotIn("projects", b)
+        json.dumps(b)
+        with mock.patch.object(qv, "sprint_view", side_effect=RuntimeError("x")):
+            self.assertIn("RuntimeError", qv.sprint_block(self.NOW)["error"])
+        with open(PAGE_FILE) as fh:
+            html = fh.read()
+        for s in ('<section id="sprint-box" hidden>', 'api("/sprint", body)', "renderSprint(s);", 'data-sprint="stop"'):
+            self.assertIn(s, html)
+
+    def test_tile(self):
+        i = self.sprint()["id"]
+        self.plan(f"sprint:{i}:p:1", "2026-10-05T12:42:00+00:00")
+        b = qv.next_run_block({"weekly": {"percent": 10.0, "resets_at": None}}, self.NOW, {})
+        self.assertEqual((b["kind"], b["label"], b["sprint"]["next"]), ("sprint", "sprint", "keep-warm 14:42"))
+        self.assertIsNone(b["expected"])
+        self.assertTrue(b["reason"].startswith("ends when"), b["reason"])
+        self.assertNotIn("#", json.dumps(b))
+        with open(PAGE_FILE) as fh:
+            html = fh.read()
+        self.assertIn('nr.kind === "sprint"', html)
+        self.assertIn('tile("Sprint", esc(sp.next', html)
 
 
 PAGE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "quickview", "AFClaude.html")

@@ -51,6 +51,11 @@ class Computation(unittest.TestCase):
         """D-417: their pace is the owner's messages (docs/chat_run_plan.md step 3)."""
         self.assertEqual(fillup.fill_rate(rows(60, 70, 50) + [dict(r, kind="chat") for r in rows(5, 5, 5)])[0], 60.0)
 
+    def test_rate_leaves_sprint_runs_out(self):
+        sprint = {"kind": "sprint", "rate_pct_per_h": 10.0, "start": "2027-01-01T00:00:00+00:00"}
+        self.assertEqual(fillup.fill_rate(rows(60, 70, 50) + [sprint])[0], 60.0)
+        self.assertEqual(fillup.fill_rate([sprint])[0], fillup.DEFAULT_RATE)
+
     def test_rate_fallback(self):
         self.assertEqual(fillup.fill_rate([])[0], fillup.DEFAULT_RATE)
         self.assertEqual(fillup.fill_rate([{"rate_pct_per_h": None}, "junk"])[0], fillup.DEFAULT_RATE)

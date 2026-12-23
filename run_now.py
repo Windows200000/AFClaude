@@ -212,7 +212,8 @@ def sprint_start(conn, req, now):
                                                  "stop_pct": params.get("stop_pct"), "session_id": tm["session"],
                                                  "weekly_reset_at": ka._round_reset(r.week_reset).isoformat()},
                           actor=ACTOR, via=VIA)
-    return "recorded", f"sprint #{row['id']} opened ({row['mode']})", tm["session"]
+    until = "until the week is full" + (", then once more after your extra reset" if row["mode"] == "extra_reset" else "")
+    return "recorded", f"sprint opened, {until}", tm["session"]
 
 
 def sprint_stop(conn, req, now):
@@ -225,7 +226,7 @@ def sprint_stop(conn, req, now):
     params = json.loads(req["params"]) if req.get("params") else {}
     why = "owner stop" + (f": {params['reason']}" if params.get("reason") else "")
     actions.perform(conn, "sprint.end", {"sprint_id": cur["id"], "reason": why}, actor=ACTOR, via=VIA)
-    return "recorded", f"sprint #{cur['id']} ended ({why})", cur["session_id"]
+    return "recorded", f"sprint ended ({why})", cur["session_id"]
 
 
 HANDLERS = {"work_on_now": work_on_now, "continue_now": continue_now, "review_now": review_now,

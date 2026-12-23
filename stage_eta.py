@@ -81,7 +81,7 @@ import os
 import sqlite3
 import statistics
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, cast
 
@@ -144,6 +144,7 @@ class Gate:
     sources: Mapping[str, str] = field(default_factory=dict)
     design_week: float = 0.0
     design_forecast: Optional[Forecast] = None
+    sprint_target: Optional[float] = None      # an open sprint: the weekly % it runs this week up to (D-403)
 
 
 @dataclass(frozen=True)
@@ -151,7 +152,7 @@ class Slot:
     """AFClaude capacity: `sessions` session windows (<= 1) starting at `at`."""
     at: datetime
     sessions: float
-    kind: str        # night | last_stretch | design
+    kind: str        # night | last_stretch | design | sprint
 
 
 # ------------------------------------------------------------------ pacing (reused, not duplicated)
@@ -249,8 +250,32 @@ def sessions_for(stages: Sequence[Stage], default: Optional[float]) -> list[tupl
 
 # ------------------------------------------------------------------ capacity (the night gate)
 
+def _sprint_week(g: Gate, target: float, t0: datetime, w0: float, reset: datetime, fc: Forecast) -> list[Slot]:
+    """The rest of a week an open sprint fills (D-403, sprint plan §3.7): every session window from t0, back to back and
+    whatever the schedule says, until the week is at `target` % or resets."""
+    full = _full_session_cost(g.ratio)
+    cost, nxt = full, t0 + g.sched.session
+    if g.session_pct is not None and g.session_resets_at is not None and g.session_resets_at > t0:
+        cost, nxt = g.ratio * max(100.0 - g.session_pct, 0.0), g.session_resets_at     # the open window's rest
+    out: list[Slot] = []
+    used, at = 0.0, t0
+    while at < reset and full > 0:
+        room = target - (w0 + fc(t0, at) + used)
+        if room <= EPS:
+            break
+        x = min(cost, room)
+        if x > EPS:
+            out.append(Slot(at, x / full, "sprint"))
+            used += x
+        at, nxt, cost = nxt, nxt + g.sched.session, full
+    return out
+
+
 def _week(g: Gate, t0: datetime, w0: float, reset: datetime, fc: Forecast, live: bool) -> list[Slot]:
-    """AFClaude's slots in [t0, reset) with the week at w0 % at t0."""
+    """AFClaude's slots in [t0, reset) with the week at w0 % at t0; this week (live) under an open sprint: the
+    sprint's (_sprint_week), the night gate doesn't decide then. An extra reset is not predicted."""
+    if live and g.sprint_target is not None:
+        return _sprint_week(g, g.sprint_target, t0, w0, reset, fc)
     if w0 >= 100:
         return []
     full = _full_session_cost(g.ratio)
@@ -678,6 +703,10 @@ def gather(conn: sqlite3.Connection, usage: Optional[Mapping[str, Any]], now: Op
     except Exception:   # noqa: BLE001 - no run history: the fallback
         runs = []
     g = gate_inputs(usage, now)
+    if store.open_sprint(conn) is not None:
+        target = float(afclaude_config.last_stretch_target())
+        g = replace(g, sprint_target=target, sources={**g.sources, "sprint":
+                    f"a sprint is open: every session window back to back until the week is at {target:g}%"})
     default, n = history_default([(a, b) for _, a, b in done_stages(conn)], runs + design_sessions(g.ratio, run_ends=True))
     info = (f"median of {n} measured finished stages (runs + design chats, D-264)" if default is not None else
             f"{n} measured finished stage(s) < {MIN_HISTORY}: fallback {FALLBACK_SESSIONS:g} session/stage")
