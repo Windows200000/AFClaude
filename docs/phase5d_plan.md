@@ -95,10 +95,10 @@ Working root exists, writable, trusted; `working_root_origin = legacy` (warn); n
 | X2 config dir provisioning | merged; kit part is patch 9 | `claudehome.py`, `claude_home/` |
 | X3 setup CLI | merged | `setup_steps.py`, `setupstate.py`, `plans.py` |
 | X4 the `claude/` export | merged; kit part is patch 10 | `export.py` |
-| X5 restore with the path map | open, in progress on branch `5d-x5`; kit part (`claude-restore`) will be the next patch | §3.5 |
-| X6 post-restore validation | built (branch 5d-x6), review open | §3.6 |
+| X5 restore with the path map | merged; the kit part (`claude-restore`) is in kit version 14 | `restore_claude.py`, `pathmap.py`, §3.5 |
+| X6 post-restore validation | merged; the kit part (`claude-verify`) is in kit version 14 | `validate_restore.py`, §3.6 |
 | X7 host checks | merged | `hostcheck.py` |
-| X8 docs | this change | design §10.4, §11.2, §11.3, §13; README |
+| X8 docs | merged | design §10.4, §11.2, §11.3, §13; README |
 | (5e E1 gap fixes touching 5d) | merged: G2 project-local files in the export (patch 11), X5 additions below | `docs/phase5e_plan.md` §5 |
 
 **Kit patches 9-13 are folded (5e E3):** host kit 8 is installed; the kit files in the repo are now **version 14**. Version 13 = 9 (X2: `--config-dir`, `claude-config apply` / `auth-status`, installer `--claude-config-dir`) + 10 (X4: `claude-export`, `claude-purge-dry-run`, root whitelist, installer `--claude-config-mode`) + 11 (E1: the root scope for projects' `BACKLOG.md` / `backlog/**`) + 12 (X5: `claude-restore`) + E3's own part (`data_dirs`, the installer's `--add-root` / `--add-data` / `--add-config-dir` / `--drop-data`, `ka_resume.sh` without defaults). The five patch files stay in `docs/` as history, each marked FOLDED at its top: do not apply them. **Patch 13 is folded too:** `docs/phase5d_x6_kit_claude_verify.patch` (X6: `claude-verify`, read-only: every restored file present with its checksum; `ka_resume.sh --no-tools`) is part of **kit version 14**, with every data folder refused (`in_data`) where the patch knew one; 14 also carries the model settings and the model probe (D-408) and `autoContinueAtUsageLimit` (D-407), `docs/phase5e_plan.md` E3. One owner install (`docs/phase5e_plan.md` §3.3) takes the kit from 8 to the then-current version. Until it is done the host checks warn "needs the host bridge reinstall" and `afclaude export` stops with "kit command not available" (D-235), nothing fails silently.
