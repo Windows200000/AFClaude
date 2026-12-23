@@ -107,7 +107,8 @@ NO_5D_NOTE = ("this bundle holds AFClaude's own data only (database, undo histor
 
 
 CLAUDE_NOTE = ("the move file carries the Claude part (login unless --no-credentials, transcripts, settings, hooks) inside "
-               "the password envelope: restore it once, on one server only, with the same password")
+               "the password envelope: restore it once, on one server only, with the same password. A carried login works on one "
+               "side only: if the old installation renews it first, sign in anew on the new one")
 
 
 class MoveError(backup.BackupError):
@@ -741,7 +742,7 @@ def main(argv: list[str]) -> int:
                    help="also carry the Claude part (login, transcripts, settings, hooks: the export's selection), read after "
                         "the fence; the move file is then password-protected (D-381)")
     c.add_argument("--no-credentials", action="store_true",
-                   help="with --with-claude: leave the Claude login out (D-174); by default it is IN the move file")
+                   help="with --with-claude: leave the Claude login out (D-174); by default it is IN the move file. " + export.LOGIN_WARNING)
     c.add_argument("--password-file", default=None, metavar="FILE",
                    help="the password of the move file in a file only you can read (mode 600; read once; the same-host move, "
                         "D-397); without it the password is asked at the terminal, typed twice (D-381). Never on the command line")

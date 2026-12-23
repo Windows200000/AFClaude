@@ -1151,6 +1151,7 @@ class LoginTest(Base):
         line = [p for p in self.pushes if "claude auth login" in p]
         self.assertEqual(len(line), 1)
         self.assertIn(f"CLAUDE_CONFIG_DIR={self.config_dir} claude auth login", line[0])
+        self.assertIn("not `/login`", line[0])                    # the paused new copy's own alert names /login, which signs in the default folder
         self.assertEqual(len(self.calls()), 1)                                      # hours of waiting cost no model call
         self.assertEqual(self.state()["phases"]["login"]["detail"], "signed in by the owner")
 

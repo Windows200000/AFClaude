@@ -1713,7 +1713,8 @@ class Cutover:
             elif not asked:
                 asked = True
                 self.push("AFClaude's new copy needs you to sign in once so it can use your Claude account. On the server run: "
-                          + self.login_line() + " (it waits up to 24 hours and stays paused meanwhile).")
+                          + self.login_line() + " (it waits up to 24 hours and stays paused meanwhile). A second message about an "
+                          "expired Claude login may come from the new copy: this line is the answer to it, not `/login`.")
             elif not reminded and waited >= LOGIN_REMIND.total_seconds():
                 reminded = True
                 self.push("Reminder: AFClaude's new copy is still waiting for the sign-in. On the server run: " + self.login_line())

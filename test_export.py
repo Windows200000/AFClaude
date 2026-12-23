@@ -406,7 +406,7 @@ class Separate(Fixture):
         r = self.make()
         m = backup.verify(r["path"])
         text = export.guide(m)
-        for needle in ("# Reinstate guide", "2.1.353", self.root, "contains the Claude login", "## Steps", "9. **The install starts paused**",
+        for needle in ("# Reinstate guide", "2.1.353", self.root, "contains the Claude login", export.LOGIN_WARNING, "one short message", "## Steps", "9. **The install starts paused**",
                        "a bundle whose name ends in `.enc` is password-protected", "not built yet"):
             self.assertIn(needle, text.replace("A bundle", "a bundle"))
         self.assertNotIn("not password-protected yet", text)
