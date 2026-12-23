@@ -27,7 +27,7 @@ requester sees, D-154/D-256):
                 sprint job (keepalive.plan_sprint_act) sends the start message once the task-manager is idle, then keeps
                 it warm. A start is refused while a sprint is open, automation is paused (install-wide or the project's:
                 unlike a run-now, a sprint is long-running automation, D-405), the project has no task-manager session,
-                the week is at its target already, and until S3 / S4 are built (actions.SPRINT_READY). It reads the usage
+                the week is at its target already, and until S4 is built (actions.SPRINT_READY). It reads the usage
                 live and stores the week's normal reset in the row (the end rules, S3, need it).
 Refused (it can't run now) is not a failure. A failure alerts AND pauses automation (D-282, for now:
 a pre-release step makes it alert-only, design §13): the handler's own paths report it (fail_stop),
@@ -143,7 +143,7 @@ def sprint_start(conn, req, now):
     if tm is None:
         return "refused", f"unknown target: project #{pid} does not exist", None
     if not actions.SPRINT_READY:            # request.add refuses it too: a row from before
-        return "refused", "sprint mode can't be started yet (docs/sprint_plan.md S3, S4)", tm["session"]
+        return "refused", "sprint mode can't be started yet (docs/sprint_plan.md S4)", tm["session"]
     cur = store.open_sprint(conn)
     if cur is not None:
         return "refused", f"sprint #{cur['id']} is already {cur['status']}: one sprint at a time", tm["session"]

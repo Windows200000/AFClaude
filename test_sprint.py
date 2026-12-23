@@ -485,10 +485,80 @@ class Ends(unittest.TestCase):
             seen.append(sprint.end_decision(w, cur, prev, 99).action)
             prev = cur
         self.assertEqual(seen, ["continue", "continue", "extra_reset_seen", "continue"])
-        # the helper this reuses (S3 shares it, not copies): the same constant and rule as limit_ratio
-        self.assertEqual(sprint.RESET_DROP, limit_ratio.RESET_DROP)
-        for a, b in ((99, 3), (99, 98), (50, 48), (50, 48.5), (50, 51)):
-            self.assertEqual(sprint._drop(a, b), limit_ratio.one_off_drop(a, b), (a, b))
+        # the helper this reuses: the very rule of limit_ratio (usage_stale)
+        self.assertIs(sprint.one_off_drop, limit_ratio.one_off_drop)
+        self.assertEqual([limit_ratio.one_off_drop(a, b) for a, b in ((99, 3), (99, 98), (50, 48), (50, 48.5), (50, 51))],
+                         [True, False, True, False, False])
+
+    def test_the_recorded_readings_of_the_one_off_reset(self):
+        """The usage samples of 21./22.10. (UTC; session %, week %), one every 15 min: the one-off reset (its week's
+        reset time stayed), then the normal weekly one."""
+        normal = datetime(2026, 10, 22, 17, 0, tzinfo=UTC)
+        rows = [(21, 20, 45, 99, 85), (21, 21, 0, 0, 85), (21, 22, 15, 97, 100), (21, 22, 30, 48, 8), (22, 3, 0, 100, 17),
+                (22, 3, 15, 26, 21), (22, 8, 0, 100, 34), (22, 8, 15, 24, 38), (22, 16, 56, 50, 58), (22, 17, 0, 51, 0)]
+
+        def replay(mode):
+            r, prev, out = row(mode, weekly_reset_at=normal.isoformat()), None, []
+            for day, h, m, session, week in rows:
+                at = datetime(2026, 10, day, h, m, tzinfo=UTC)
+                cur = sprint.Reading(at, float(session), None, float(week), normal if at < normal else normal + timedelta(days=7))
+                self.assertIsNone(sprint.moved_week_reset(r, cur), at)
+                d = sprint.end_decision(r, cur, prev, 99)
+                if d.action != "continue":
+                    out.append((f"{day}. {h:02}:{m:02}", d.action, d.reason))
+                r["status"], prev = d.status, cur
+                if d.action == "extra_reset_seen":
+                    r["extra_reset_at"] = at.isoformat()
+                if d.status == "ended":
+                    break
+            return out
+        self.assertEqual(replay("extra_reset"), [
+            ("21. 22:15", "week_full", "the week is at 100%: waiting for the owner's extra reset"),
+            ("21. 22:30", "extra_reset_seen", "extra reset seen: the week went from 100% to 8%"),
+            ("22. 17:00", "end", "weekly reset")])
+        self.assertEqual(replay("week_full"), [("21. 22:15", "end", "week full")])
+
+    def test_a_drop_right_before_the_stored_reset_is_the_scheduled_one(self):
+        """The meter may fall a little before the stored time: no extra reset, whatever the mode and the state."""
+        for minutes, want in ((-4, "end"), (-6, "extra_reset_seen")):
+            cur = sprint.Reading(WEEK_RESET + timedelta(minutes=minutes), 1.0, None, 0.0, WEEK_RESET)
+            for status in sprint.OPEN_STATES:
+                self.assertEqual(sprint.end_decision(row("extra_reset", status), cur, rd(-5, 99.0), 99).action, want)
+        self.assertEqual(sprint.end_decision(row("extra_reset"), sprint.Reading(
+            WEEK_RESET - timedelta(minutes=2), 50.0, None, 70.0, WEEK_RESET), rd(-5, 69.0), 99).action, "continue")
+
+    def test_an_extra_reset_before_the_week_was_full(self):
+        """The owner used it early: the extra-reset mode asks for no second one, the week-full mode has more room."""
+        cur, prev = rd(0, 2.0), rd(-5, 80.0)
+        d = sprint.end_decision(row("extra_reset"), cur, prev, 99)
+        self.assertEqual((d.action, d.status), ("extra_reset_seen", "open"))
+        self.assertEqual(sprint.end_decision(row("week_full"), cur, prev, 99).action, "continue")
+        p2 = row("extra_reset", extra_reset_at=t(-60).isoformat())
+        self.assertEqual(sprint.end_decision(p2, cur, prev, 99).action, "continue")
+
+    def test_the_weeks_reset_time_moves(self):
+        r = row("week_full")
+        later = WEEK_RESET + timedelta(days=2)
+        for week_reset, want in ((later, later), (WEEK_RESET - timedelta(days=1), WEEK_RESET - timedelta(days=1)),
+                                 (WEEK_RESET + timedelta(seconds=20), None), (None, None), (t(-1), None)):
+            self.assertEqual(sprint.moved_week_reset(r, rd(0, 50.0, week_reset)), want, week_reset)
+        self.assertEqual(sprint.moved_week_reset(row("week_full", weekly_reset_at=None), rd(0, 50.0)), WEEK_RESET)
+        # right at the stored time and after it the next week's reset time is no move: the week is over
+        next_week = WEEK_RESET + timedelta(days=7)
+        for minutes in (-3, 0, 2):
+            cur = sprint.Reading(WEEK_RESET + timedelta(minutes=minutes), 1.0, None, 1.0, next_week)
+            self.assertIsNone(sprint.moved_week_reset(r, cur))
+
+    def test_when_the_cache_calls_for_a_live_reading(self):
+        r = row("extra_reset")
+        self.assertFalse(sprint.look_due(r, None, None, 99, t(0)))
+        self.assertFalse(sprint.look_due(r, rd(-5, 50.0), rd(0, 51.0), 99, t(0)))
+        self.assertTrue(sprint.look_due(r, rd(-5, 98.0), rd(0, 99.0), 99, t(0)))                 # the week is full
+        self.assertTrue(sprint.look_due(r, rd(-5, 98.0), rd(0, 3.0), 99, t(0)))                  # it was reset
+        self.assertFalse(sprint.look_due(r, rd(0, 98.0), rd(0, 3.0), 99, t(0)))                  # not newer than the job's
+        self.assertTrue(sprint.look_due(r, rd(-5, 50.0), rd(0, 50.0, WEEK_RESET + timedelta(days=1)), 99, t(0)))
+        self.assertTrue(sprint.look_due(r, rd(-5, 50.0), None, 99, WEEK_RESET))                  # the week is over
+        self.assertFalse(sprint.look_due(r, rd(-5, 50.0), sprint.Reading(t(0), 1.0, None, None, None), 99, t(0)))
 
     def test_no_blind_decisions(self):
         with self.assertRaisesRegex(ValueError, "no weekly %"):

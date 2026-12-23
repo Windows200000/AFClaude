@@ -256,7 +256,8 @@ MIN_WINDOWS = 5             # usable windows needed before the per-window ratio 
 DIST_MAX = 30               # most recent windows listed in the snapshot's distribution
 WINDOW_RECORD_VERSION = 2     # 2: + `split` (the per-category sums, usage split S3); version 1 records read as before
 SESSION_WINDOWS = os.path.join(DATA, "session_windows.jsonl")  # never pruned
-RESET_DROP = 2.0            # a meter this many points below its previous reading, same reset time: a one-off reset
+RESET_DROP = usage_stale.RESET_DROP     # one rule with sprint.py's live readings
+one_off_drop = usage_stale.one_off_drop
 
 
 def _points(rows):
@@ -283,13 +284,6 @@ def _points(rows):
     pts.sort(key=lambda p: p["t"])
     _mark_resets(pts)
     return pts
-
-
-def one_off_drop(prev_pct, cur_pct):
-    """The one-off reset rule (§3.5) for two consecutive readings of one meter whose rounded reset
-    time is the same (the caller checks that; a scheduled reset moves it): the reading is
-    >= RESET_DROP below the previous one."""
-    return cur_pct <= prev_pct - RESET_DROP
 
 
 def meter_rise(prev_pct, cur_pct):

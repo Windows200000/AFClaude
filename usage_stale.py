@@ -10,11 +10,22 @@ stale. The sampler keeps such rows (D-130: don't drop data) but marks them `usag
 the forecast / ratio code ignores the meters of stale rows. Rows written before the flag existed
 are recognised by the same age test (sample time minus usage.fetched_at), so the 34 h of frozen
 rows already in data/samples.jsonl are ignored without rewriting the file.
+
+Also here, for the same reason (limit_ratio.py's data and sprint.py's live readings share it):
+one_off_drop, when a usage meter was reset early.
 """
 from datetime import datetime, timedelta, timezone
 
 UTC = timezone.utc
 USAGE_STALE_AFTER = timedelta(minutes=45)   # 3 missed sampler runs (every 15 min)
+RESET_DROP = 2.0            # a meter this many points below its previous reading, before its reset time: a one-off reset
+
+
+def one_off_drop(prev_pct: float, cur_pct: float) -> bool:
+    """The one-off reset rule (docs/usage_split_plan.md §3.5) for two consecutive readings of one meter
+    before its scheduled reset (the caller checks that): the reading is >= RESET_DROP below the
+    previous one."""
+    return cur_pct <= prev_pct - RESET_DROP
 
 
 def ts(x):

@@ -297,7 +297,7 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("fillup", 90, planned=True, paused="handler", on_interrupt="fail", session=True,
         what="fill-up start (D-212)"),
     Job("sprint", 90, planned=True, paused="handler", on_interrupt="fail", session=True,
-        what="open sprint: its start, the resume after a session reset, the keep-warm ping (D-403)"),
+        what="open sprint: its start, the resume after a session reset, the keep-warm ping, the usage checks and its end (D-403/D-404)"),
     Job("compaction", 65, planned=True, paused="handler", on_interrupt="fail", session=True,
         what="compaction: save, /compact, the hand-off back (D-238)"),
     # S7: the inbox (docs/phase3a_plan.md §5 S7). Both run while paused (D-186/D-244: the owner's own
