@@ -196,6 +196,8 @@ Binding inputs: D-149 / D-172 (first registration is owner; several owners; owne
 
 **A8: docs and cleanup.** Design §2 (owner-question answers), §9.3 ("no person owner" instead of "users is empty"), §9.6 (subagent identification as built, the D-283 and deploy exceptions), §9.7 (machine owners per D-198), §7.2 (tables as built), §13 5a status; README file table (`roles.py`, `identity.py`); mypy list; the `roles_enforce` setting removed.
 
+- **Built (branch `5a-a8`):** the `roles_enforce` setting and shadow mode are gone: the matrix (§3.4) always decides, `Spec.owner_only` is removed with the old rule, identity conflicts always raise, the MCP service no longer refuses a network bind and `tools/deploy.py` / the 5b cut-over lost their roles gate. `tasks.py roles mode` still answers `on` (standing rules and prompts name it). Compared before and after over every action and role: no action is allowed that the live matrix (`roles_enforce=on`) refused. No migration: the `roles_shadow` table and a stored `roles_enforce` row stay and are read by nothing. **Rollback** without the shadow mode: revert the A8 merge and redeploy; the stored `roles_enforce=on` row makes the old code enforce again, and `roles mode --set shadow` exists again there.
+
 ## 6. Questions for the owner
 
 None open. D-290 answers the former question 1 (this host's own interactive sessions get the owner role) and D-291 answers the former question 2 (the usage review writes its report and numbers directly, with the task-manager still getting all results); see §0, §3.6 and §3.7.
