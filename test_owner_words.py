@@ -522,6 +522,8 @@ class Typed(unittest.TestCase):
         self.assertIsNone(owner_words.owner_prompt(entry(clear)))
         self.assertIn("inbox_now", checked)
         self.assertIn("session_end_save", checked)
+        for kind in ("sprint_resume", "sprint_ping", "sprint_week_full", "sprint_end"):   # D-403: never the owner's words
+            self.assertIn(kind, checked)
 
 
 if __name__ == "__main__":
