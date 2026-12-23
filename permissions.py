@@ -595,6 +595,7 @@ MATRIX: dict[str, Perm] = {
     "typed.record": INTERNAL,
     "log.prune": INTERNAL,
     "runner.prune": INTERNAL,
+    "picture.prune": INTERNAL,
     # --- hand-offs (§3.7: an agent's own, direct)
     "handoff.write": Perm(scope="handoff", human="editor", task_manager="if", tm_if="own_session",
                           agent="direct_if", agent_if="own_session", agent_miss="refuse"),

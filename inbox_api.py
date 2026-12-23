@@ -57,7 +57,7 @@ import os
 import re
 import sys
 from datetime import datetime
-from typing import Any, Mapping, Protocol
+from typing import Any, Mapping, NamedTuple, Protocol
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -77,6 +77,7 @@ PREFIX = "/afclaude/api/inbox"
 MSG_RE = re.compile(r"^/afclaude/api/inbox/(\d{1,9})/(retry|dismiss)$")
 NOTICE_RE = re.compile(r"^/afclaude/api/inbox/notice/(\d{1,9})/dismiss$")
 QUESTION_RE = re.compile(r"^/afclaude/api/questions/(\d{1,9})/(answer|decide)$")
+PICTURE_RE = re.compile(r"^/afclaude/api/inbox/picture/(\d{1,18})$")
 QUESTION_FIELDS = {"answer": {"answer", "option"}, "decide": {"choice", "text", "note", "version"}}
 BODY_MAX = 16 * 1024
 ACTOR, VIA = "owner", "dashboard"
@@ -116,7 +117,17 @@ class WakeRunner:
         runner.wake()
 
 
+class Picture(NamedTuple):
+    """A route's binary answer (D-428): a stored picture, its type as checked by content when it was stored."""
+    mime: str
+    data: bytes
+
+
 def reply(status: int, body: object) -> Response:
+    if isinstance(body, Picture):       # nosniff and no-store also come from the proxy's server block
+        return Response(body.data, status_code=status, media_type=body.mime,
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                                 "Content-Security-Policy": "default-src 'none'; sandbox"})
     data = json.dumps(body, ensure_ascii=False, default=str).encode()
     return Response(data, status_code=status, media_type="application/json; charset=utf-8",
                     headers={"Cache-Control": "no-store"})
@@ -193,6 +204,14 @@ def route(conn: Any, method: str, path: str, headers: Mapping[str, str], raw: by
           wake: Waker) -> tuple[int, object]:
     def body_of() -> dict[str, Any]:
         return json_body(headers, raw)
+    hit_picture = PICTURE_RE.match(path)
+    if hit_picture:                       # behind the key like every route (handle)
+        if method != "GET":
+            raise HTTPError(405, "method not allowed")
+        found = store.get_picture(conn, int(hit_picture.group(1)))
+        if found is None:
+            raise HTTPError(404, "no such picture")
+        return 200, Picture(*found)
     if path == PREFIX + "/past":
         if method != "GET":
             raise HTTPError(405, "method not allowed")
