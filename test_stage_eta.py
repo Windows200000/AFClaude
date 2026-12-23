@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402,F401  (hermetic: a temp DB, config and data dir; before the AFClaude imports)
 import actions  # noqa: E402
 import export_quickview as qv  # noqa: E402
+import pacing  # noqa: E402
 import schedule  # noqa: E402
 import stage_eta as se  # noqa: E402
 import store  # noqa: E402
@@ -275,7 +276,8 @@ class StageShareInPredict(unittest.TestCase):
 
 
 class MeasuredCapacity(unittest.TestCase):
-    """Later weeks' capacity is what AFClaude really got, robustly averaged; the current week stays the gate's."""
+    """CAPACITY_FROM="measured": later weeks' capacity is what AFClaude really got, robustly averaged; the current
+    week stays the gate's."""
 
     def test_robust_week_drops_the_extremes_of_the_last_eight(self):
         self.assertEqual(se.robust_week([50.0, 60.0, 70.0]), (None, 3))
@@ -299,6 +301,41 @@ class MeasuredCapacity(unittest.TestCase):
     def test_a_user_forecast_week_does_not_move_the_later_weeks(self):
         eta = lambda user: se.predict(stages(20.0), gate(user, w=100.0, measured_week=45.0), NOW)["stages"][0]["done_at"]   # noqa: E731
         self.assertEqual(eta(10.0), eta(80.0))
+
+
+class CapacityFrom(unittest.TestCase):
+    """gather() takes the measured weeks only when CAPACITY_FROM says so (default: the forecast, D-213)."""
+
+    def run_gather(self, weeks):
+        testenv.fresh_db(self)
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        actions.perform(conn, "task.add", {"title": "one", "project": "Cap"}, actor="cli", via="cli")
+        usage = {"weekly": {"percent": 10.0, "resets_at": RESET}}
+        got = [(NOW - i * se.WEEK, 45.0) for i in range(weeks, 0, -1)]
+        with mock.patch.object(pacing, "afclaude_weeks", return_value=got) as measure:
+            r = se.gather(conn, usage, NOW)
+        return r["assumptions"], se.assumptions_text(r), measure
+
+    def test_the_default_is_the_forecast(self):
+        self.assertEqual(se.CAPACITY_FROM, "forecast")
+        a, text, measure = self.run_gather(8)
+        measure.assert_not_called()
+        self.assertEqual((a["capacity"], a["measured_week"], a["measured_weeks"]), ("forecast", None, 0))
+        self.assertIn("capacity from the usage FORECAST:", text)
+
+    def test_measured(self):
+        with mock.patch.object(se, "CAPACITY_FROM", "measured"):
+            a, text, _ = self.run_gather(8)
+            self.assertEqual((a["capacity"], a["measured_week"], a["measured_weeks"]), ("measured", 45.0, 8))
+            self.assertIn("capacity from the MEASURED weeks", text)
+            a, text, _ = self.run_gather(3)
+        self.assertEqual((a["capacity"], a["measured_week"], a["measured_weeks"]), ("forecast", None, 3))
+        self.assertIn("FORECAST (only 3 measured weeks < 4)", text)
+
+    def test_an_unknown_value_is_an_error(self):
+        with mock.patch.object(se, "CAPACITY_FROM", "guess"), self.assertRaises(ValueError):
+            self.run_gather(8)
 
 
 class AgreedDate(unittest.TestCase):

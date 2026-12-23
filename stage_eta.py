@@ -22,13 +22,8 @@ required/(total available-user usage)".
                         AFClaude's usage over the stages, and the capacity counts only the stage share.
                         A stage with an agreed date (tasks.agreed, `tasks.py edit ID --agreed`) shows
                         that date instead of an estimate, and the stages after it count from its end.
-    available capacity  from the next weekly reset on: what AFClaude really got, the mean weekly % of
-                        its runs + design chats (pacing.afclaude_weeks) over the last CAPACITY_WEEKS
-                        measured closed weeks without the highest and the lowest one (one extreme week
-                        doesn't rule): the owner's formula with "user usage" = what AFClaude did not
-                        get (the owner's use and what stayed unused). One "measured" slot per day.
-                        This week (and, with fewer than MIN_CAPACITY_WEEKS measured weeks, every week):
-                        AFClaude's session windows as the night gate would actually allow them
+    available capacity  every week (CAPACITY_FROM = "forecast", the default, D-213: the usage
+                        prediction): AFClaude's session windows as the night gate would actually allow them
                         (D-141, D-202/D-203, D-020), with pacing's forecast of the user's use (the
                         same prediction the gate uses; pacing.py is reused, not duplicated): every
                         session-window start of the night windows (schedule.py) until the weekly
@@ -43,6 +38,12 @@ required/(total available-user usage)".
                         design chats are AFClaude work too: their steady weekly amount (D-264,
                         pacing.forecast_design: the cleaned measure, the same function the gate
                         uses) / the full session's weekly % is capacity, one "design" slot per day.
+                        CAPACITY_FROM = "measured" (not D-213's formula as the owner wrote it: needs
+                        their yes) replaces this from the next weekly reset on by what AFClaude really
+                        got, the mean weekly % of its runs + design chats (pacing.afclaude_weeks) over
+                        the last CAPACITY_WEEKS measured closed weeks without the highest and the
+                        lowest one (one extreme week doesn't rule), one "measured" slot per day; with
+                        fewer than MIN_CAPACITY_WEEKS measured weeks it stays the forecast's.
     ETA                 the stages' cumulative sessions laid onto those slots in order: stage k is
                         done in the slot where the capacity reaches the sum of stages 1..k.
     stage share         (D-264, 25.10. ETA review: capacity all counted as stage work fell the ETA
@@ -67,7 +68,7 @@ required/(total available-user usage)".
 
 Summary rate (the tooltip): sessions/day = the capacity of the week after the next reset / 7, next to
 the owner's formula as written: (100 - user usage) / the weekly % of one session window, with user
-usage = 100 - the measured AFClaude week (without one: the gate's forecast of the other use, D-266);
+usage = the gate's forecast of the other use (D-266; with a measured week: 100 - that week);
 both are scaled by the stage share (D-264) to the capacity that actually goes into stages.
 
 predict() is pure (stages + Gate in, a JSON-ready dict out). gather() reads the live inputs
@@ -106,8 +107,9 @@ UTC = timezone.utc
 WEEK = timedelta(days=7)
 DAY = timedelta(days=1)
 FALLBACK_SESSIONS = 1.0     # session windows per stage without an estimate or enough history
+CAPACITY_FROM = "forecast"  # later weeks' capacity: "forecast" (D-213, the usage prediction) | "measured"
 CAPACITY_WEEKS = 8          # measured closed weeks the capacity of later weeks is averaged over
-MIN_CAPACITY_WEEKS = 4      # fewer measured weeks: the night gate's model for every week
+MIN_CAPACITY_WEEKS = 4      # fewer measured weeks: the forecast's capacity for every week
 HISTORY_WEEKS = 26          # the usage samples read for the design chats and the measured weeks
 BERLIN = ZoneInfo("Europe/Berlin")
 MIN_HISTORY = 3             # measured finished stages before the history default is used
@@ -449,7 +451,7 @@ def predict(stages: Sequence[Stage], g: Gate, now: datetime, default: Optional[f
         "this_week_sessions": None, "user_forecast_week": None,
         "design_forecast_week": _r(g.design_week, 1), "design_sessions_per_week": None,
         "night_sessions_per_week": None, "stage_share": _r(share, 3), "stage_share_info": share_info,
-        "capacity": "gate" if g.measured_week is None else "measured",
+        "capacity": "forecast" if g.measured_week is None else "measured",
         "measured_week": _r(g.measured_week, 1), "measured_weeks": g.measured_weeks}
     out: dict[str, Any] = {"status": "ok", "reason": None, "now": _iso(now), "stages": [], "assumptions": a}
     unknown = g.weekly_pct is None or g.resets_at is None or g.resets_at <= now
@@ -531,14 +533,17 @@ def assumptions_text(result: Mapping[str, Any]) -> str:
     share = a.get("stage_share")
     share_pct = round(share * 100) if isinstance(share, (int, float)) else None
     if a.get("capacity") == "measured":
-        cap = (f"ETA = cumulative sessions / AFClaude capacity (D-213) x stage share (D-264): from the next weekly "
+        cap = (f"ETA = cumulative sessions / AFClaude capacity x stage share (D-264), capacity from the MEASURED "
+               f"weeks: from the next weekly "
                f"reset on {a.get('gate_sessions_per_week')} session windows/week ({a.get('sessions_per_day')}/day) = "
                f"what AFClaude really got, {a.get('measured_week')}% of the week (runs + design chats; mean of the "
                f"last {a.get('measured_weeks')} closed weeks without the highest and lowest), of which {share_pct}% "
                f"goes to stage work ({a.get('stage_share_info')}); this week {a.get('this_week_sessions')} left, as the "
                f"night gate allows (other user forecast {a.get('user_forecast_week')}%). ")
     else:
-        cap = (f"ETA = cumulative sessions / AFClaude capacity (D-213) x stage share (D-264): "
+        note = (a.get("sources") or {}).get("capacity")     # why not the measured weeks, if they were asked for
+        cap = (f"ETA = cumulative sessions / AFClaude capacity (D-213) x stage share (D-264), capacity from the "
+               f"usage FORECAST{f' ({note})' if note else ''}: "
                f"~{a.get('sessions_per_day')} session windows/day already counts only the {share_pct}% of usage "
                f"that goes to stage work ({a.get('stage_share_info')}) "
                f"({a.get('gate_sessions_per_week')}/week: {a.get('night_sessions_per_week')} the night gate + last stretch "
@@ -810,12 +815,16 @@ def gather(conn: sqlite3.Connection, usage: Optional[Mapping[str, Any]], now: Op
         g = replace(g, sprint_target=target, sprint_project=name, sources={**g.sources, "sprint":
                     f"a sprint of {name} is open: every session window back to back until the week is at "
                     f"{target:g}%, for its stages only"})
-    import pacing
-    weeks = cast(Callable[..., list[tuple[datetime, float]]], pacing.afclaude_weeks)(
-        sample_rows(now), cast(Callable[[], list[datetime]], pacing.fire_times)(), now,
-        cast(Callable[[], list[dict[str, Any]]], pacing.run_rows)())
-    measured, m = robust_week([p for _, p in weeks])
-    g = replace(g, measured_week=measured, measured_weeks=m)
+    if CAPACITY_FROM == "measured":
+        import pacing
+        weeks = cast(Callable[..., list[tuple[datetime, float]]], pacing.afclaude_weeks)(
+            sample_rows(now), cast(Callable[[], list[datetime]], pacing.fire_times)(), now,
+            cast(Callable[[], list[dict[str, Any]]], pacing.run_rows)())
+        measured, m = robust_week([p for _, p in weeks])
+        g = replace(g, measured_week=measured, measured_weeks=m, sources=g.sources if measured is not None else
+                    {**g.sources, "capacity": f"only {m} measured weeks < {MIN_CAPACITY_WEEKS}"})
+    elif CAPACITY_FROM != "forecast":
+        raise ValueError(f"CAPACITY_FROM must be 'forecast' or 'measured', got {CAPACITY_FROM!r}")
     share = float(afclaude_config.setting("stage_share")) / 100.0
     # the history default splits all of AFClaude's usage over the stages: the stage share of it, as the capacity
     default, n = history_default([(a, b) for _, a, b in done_stages(conn)],
