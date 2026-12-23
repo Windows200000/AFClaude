@@ -24,9 +24,15 @@ export function storedTheme(): Theme {
   }
 }
 
-/** styles.css reads this attribute; without it the page is dark. */
+/** The page's background per look (styles.css `--bg`): what a phone colours its own bars with. */
+export const THEME_COLORS: Readonly<Record<Theme, string>> = { dark: "#0d0d12", light: "#f4f4f8" };
+
+/** styles.css reads this attribute; without it the page is dark. The two meta tags of the template tell
+ * the browser the same. */
 export function showTheme(theme: Theme): void {
   document.documentElement.setAttribute("data-theme", theme);
+  document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", theme);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLORS[theme]);
 }
 
 export function chooseTheme(theme: Theme): void {

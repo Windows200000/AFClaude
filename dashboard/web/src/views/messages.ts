@@ -1,8 +1,10 @@
 // Messages to a project's task-manager (design F14, D-178, D-324): bubbles, one per message
-// (D-387), and the thread card with its reply field. A message still waiting shows yellow (D-378).
+// (D-387), the thread card with its reply field, and the list and the send state at the message box. A
+// message still waiting shows yellow, also one kept for the next run (D-378).
 import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { formatAge } from "../format.ts";
 import { Age, Field, WhenText, type Clock } from "./parts.ts";
 import type { Message, Project, Thread } from "./types.ts";
 
@@ -16,6 +18,7 @@ export function firstUnanswered(messages: readonly Message[]): number {
 function MessageState(props: { readonly message: Message; readonly clock: Clock }) {
   const { message, clock } = props;
   if (message.failed === true) return h("span", null, "Not sent");
+  if (message.sorting === true) return h("span", null, [h(Spinner, null), "Sending…"]);
   if (message.heldUntil !== undefined) {
     return h(Tooltip, {
       short: "It goes out then.",
@@ -25,8 +28,8 @@ function MessageState(props: { readonly message: Message; readonly clock: Clock 
   }
   if (message.noted === true) {
     return h(Tooltip, {
-      short: "Read and kept for later.",
-      verbose: "No quick reply needed: it is picked up with the next piece of work.",
+      short: "Kept for later; no reply yet.",
+      verbose: "No quick reply needed: it is picked up with the next piece of work. Yellow until the reply is here.",
       children: "✓ Noted",
     });
   }
@@ -42,10 +45,9 @@ export function Bubbles(props: { readonly messages: readonly Message[]; readonly
   const unanswered = firstUnanswered(props.messages);
   return h("div", { className: "bubbles" }, props.messages.map((message, index) => {
     const open = message.from === "you" && index >= unanswered;
-    // a message kept for the next run waits for no reply, so it is not yellow (D-378, D-444)
-    const noted = message.noted === true && message.failed !== true && message.heldUntil === undefined;
+    // one kept for the next run still waits for the task-manager, so it is yellow like the others (D-378)
     let className = `bubble bubble--${message.from}`;
-    if (open && !noted) className += message.failed === true ? " bubble--failed" : " bubble--waiting";
+    if (open) className += message.failed === true ? " bubble--failed" : " bubble--waiting";
     return h("div", { key: index, className }, [
       h("p", null, message.text),
       h("span", { className: "bubble-meta" }, [
@@ -59,19 +61,69 @@ export function Bubbles(props: { readonly messages: readonly Message[]; readonly
   }));
 }
 
-/** Nothing in it was answered or is on its way: every message is kept for the next run (D-250). */
+/** Its messages whose fate is known: not one that is still being sorted. */
+export function settled(thread: Thread): readonly Message[] {
+  return thread.messages.filter((message) => message.sorting !== true);
+}
+
+/** Nothing in it was answered or is on its way: every message is kept for the next run (D-250). One still
+ * being sorted does not move it yet. */
 export function isQueued(thread: Thread): boolean {
-  return thread.messages.every((message) => message.from === "you" && message.noted === true
+  const known = settled(thread);
+  return known.length > 0 && known.every((message) => message.from === "you" && message.noted === true
     && message.failed !== true && message.heldUntil === undefined);
 }
 
+/** "Follow up" under a message that waits for its reply (D-377), as on today's page: a press opens its
+ * field. What was typed is the caller's, so that closing a list loses nothing. */
+function FollowUp(props: { readonly about: string; readonly open: boolean; readonly text: string;
+  readonly onChange: (open: boolean, text: string) => void; readonly onSend: (text: string) => void }) {
+  const root = useRef<HTMLDivElement | null>(null);
+  const pressed = useRef(false);
+  useLayoutEffect(() => {
+    if (props.open && pressed.current) root.current?.querySelector("textarea")?.focus();
+    pressed.current = false;
+  }, [props.open]);
+  return h("div", { ref: root, className: "follow-up" }, [
+    h("button", {
+      type: "button",
+      className: "link-button",
+      "aria-expanded": props.open ? "true" : "false",
+      onClick: () => {
+        pressed.current = true;
+        props.onChange(!props.open, props.text);
+      },
+    }, "Follow up"),
+    props.open
+      ? h(Field, {
+        placeholder: "Follow up",
+        label: `Follow up on: ${props.about}`,
+        button: "Send",
+        value: props.text,
+        onValue: (text) => props.onChange(true, text),
+        onSend: props.onSend,
+      })
+      : null,
+  ]);
+}
+
+interface Draft {
+  readonly open: boolean;
+  readonly text: string;
+}
+
+const NO_DRAFT: Draft = { open: false, text: "" };
+
 /** The messages kept for the next run, at the message box: one line that says how many, and on a press
- * a list that opens upwards over the page, like a drop-down (D-250). Escape, a press outside or the
- * focus moving away closes it. */
-export function Queued(props: { readonly messages: readonly Message[]; readonly clock: Clock }) {
+ * a list that opens upwards over the page, like a drop-down (D-250). Each can be followed up there (D-377).
+ * Escape, a press outside or the focus moving away closes it. */
+export function Queued(props: { readonly threads: readonly Thread[]; readonly clock: Clock;
+  readonly onFollowUp: (threadId: string, text: string) => void }) {
   const [open, setOpen] = useState(false);
+  const [drafts, setDrafts] = useState<Readonly<Record<string, Draft>>>({});
   const root = useRef<HTMLDivElement | null>(null);
   const id = useId();
+  const count = props.threads.reduce((sum, thread) => sum + settled(thread).length, 0);
 
   useLayoutEffect(() => {
     const box = root.current;
@@ -106,7 +158,7 @@ export function Queued(props: { readonly messages: readonly Message[]; readonly 
     };
   }, [open]);
 
-  if (props.messages.length === 0) return null;
+  if (count === 0) return null;
   return h("div", {
     ref: root,
     className: "queued",
@@ -125,17 +177,66 @@ export function Queued(props: { readonly messages: readonly Message[]; readonly 
         "aria-expanded": open ? "true" : "false",
         "aria-controls": open ? id : undefined,
         onClick: () => setOpen((value) => !value),
-      }, `${props.messages.length} waiting for the next run ${open ? "▾" : "▴"}`),
+      }, [`${count} waiting for the next run `, h("span", { "aria-hidden": "true" }, open ? "▾" : "▴")]),
     }),
     // after the button in the page, so Tab goes into the list; it is drawn above (styles.css)
     open
       ? h("ul", { id, className: "queued-list", tabIndex: 0, "aria-label": "Waiting for the next run" },
-        props.messages.map((message, index) => h("li", { key: index }, [
-          h("span", null, message.text),
-          h(Age, { at: message.at, clock: props.clock }),
-        ])))
+        props.threads.map((thread) => {
+          const draft = drafts[thread.id] ?? NO_DRAFT;
+          return h("li", { key: thread.id }, [
+            ...thread.messages.map((message, index) => h("div", { key: index, className: "queued-line" }, [
+              h("span", { className: "queued-text" }, message.text),
+              // plain text: the list scrolls, which would cut an explanation off
+              h("span", { className: "age" }, message.sorting === true ? "Sending…"
+                : formatAge(message.at, props.clock.now)),
+            ])),
+            h(FollowUp, {
+              about: thread.messages[0]?.text ?? "",
+              open: draft.open,
+              text: draft.text,
+              onChange: (next, text) => setDrafts((all) => ({ ...all, [thread.id]: { open: next, text } })),
+              onSend: (text) => props.onFollowUp(thread.id, text),
+            }),
+          ]);
+        }))
       : null,
   ]);
+}
+
+function Spinner() {
+  return h("span", { className: "spin", "aria-hidden": "true" });
+}
+
+/** How long the check mark stays at the box. */
+export const NOTED_MS = 4000;
+
+/** At the message box (D-246): a loading mark while a message is sorted, then "Noted" for a moment when it
+ * is kept for later. One that is answered now shows up as a conversation instead. The line is always there,
+ * so a screen reader hears it change. */
+export function SendState(props: { readonly threads: readonly Thread[] }) {
+  const sorting = props.threads.flatMap((thread) => thread.messages.flatMap((message, index) =>
+    message.sorting === true ? [`${thread.id} ${index}`] : []));
+  const [noted, setNoted] = useState(0);
+  const before = useRef<readonly string[]>([]);
+
+  useLayoutEffect(() => {
+    const kept = props.threads.some((thread) => thread.messages.some((message, index) =>
+      message.sorting !== true && message.noted === true && before.current.includes(`${thread.id} ${index}`)));
+    before.current = sorting;
+    if (kept) setNoted((times) => times + 1);
+  }, [props.threads]);
+
+  useEffect(() => {
+    if (noted === 0) return undefined;
+    const timer = setTimeout(() => setNoted(0), NOTED_MS);
+    return () => clearTimeout(timer);
+  }, [noted]);
+
+  let shown = null;
+  if (sorting.length > 0) shown = [h(Spinner, null), "Sending…"];
+  else if (noted > 0) shown = [h("span", { "aria-hidden": "true" }, "✓ "), "Noted"];
+  return h("p", { className: "send-state", role: "status" }, shown);
 }
 
 export interface ThreadActions {
@@ -148,8 +249,11 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
   readonly actions: ThreadActions; readonly showProject?: boolean }) {
   const { project, thread, clock, actions } = props;
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<Draft>(NO_DRAFT);
   const answered = thread.messages.some((message) => message.from === "assistant");
   const waiting = firstUnanswered(thread.messages) < thread.messages.length;
+  // one that is only on its way or kept: a message that failed has "Try again" instead
+  const pending = waiting && thread.messages.some((message) => message.from === "you" && message.failed !== true);
   const last = thread.messages[thread.messages.length - 1];
   let className = "item thread";
 
@@ -185,6 +289,16 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
       ? h(Field, {
         placeholder: waiting ? "Follow up" : "Reply",
         button: "Send",
+        onSend: (text) => actions.followUp(project.id, thread.id, text),
+      })
+      : null,
+    // a message still waiting can be added to as well (D-377)
+    project.canWrite && !answered && pending
+      ? h(FollowUp, {
+        about: thread.messages[0]?.text ?? "",
+        open: draft.open,
+        text: draft.text,
+        onChange: (next, text) => setDraft({ open: next, text }),
         onSend: (text) => actions.followUp(project.id, thread.id, text),
       })
       : null,

@@ -211,7 +211,7 @@ class FakeFormData {
 export function fakeDom(): { document: FakeDocument; root: FakeElement; container: Element } {
   const document = new FakeDocument();
   Object.assign(globalThis, { document, HTMLElement: FakeElement, HTMLFormElement: FakeElement,
-    HTMLInputElement: FakeElement, HTMLSelectElement: FakeElement, FormData: FakeFormData,
+    HTMLInputElement: FakeElement, HTMLSelectElement: FakeElement, HTMLTextAreaElement: FakeElement, FormData: FakeFormData,
     requestAnimationFrame: (run: () => void) => setTimeout(run, 0),
     cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
     window: { scrollBy: (): void => {} } });

@@ -3,14 +3,14 @@
 // Split from preview/main.ts (mirroring shell.ts/main.ts) so it can be rendered with
 // preact-render-to-string in a test, never touching the real DOM.
 import { Fragment, h } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { formatAge } from "../format.ts";
 import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
 import { Shell, type ShellState } from "../shell.ts";
 import { TimeZonePopup } from "../views/auth.ts";
 import { Home } from "../views/home.ts";
 import { inboxCount, type HomeActions, type HomeData } from "../views/types.ts";
-import { applyAction, type PreviewAction } from "./previewActions.ts";
+import { applyAction, isSorting, type PreviewAction } from "./previewActions.ts";
 import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS, SignInDemo, type Answer }
   from "./previewAuth.ts";
 import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
@@ -122,6 +122,9 @@ function watched(env: NavigationEnv, seen: (view: ViewName) => void): PreviewEnv
   };
 }
 
+/** How long the preview takes to sort a message, so that the loading mark can be seen. */
+const SORT_MS = 1500;
+
 const browserZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 export function PreviewApp(props: PreviewAppProps) {
@@ -138,6 +141,11 @@ export function PreviewApp(props: PreviewAppProps) {
     setData(sample(next));
   };
   const change = (action: PreviewAction): void => setData((current) => applyAction(current, action));
+  useEffect(() => {
+    if (!isSorting(data)) return undefined;
+    const timer = setTimeout(() => change({ kind: "sorted" }), SORT_MS);
+    return () => clearTimeout(timer);
+  }, [data]);
   const actions = actionsFor(change, () => show("typical"));
   const answers = (value: Answer, options: readonly { readonly id: Answer; readonly label: string }[],
     set: (next: Answer) => void): Choice => ({

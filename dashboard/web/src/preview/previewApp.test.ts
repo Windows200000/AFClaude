@@ -83,12 +83,15 @@ test("pressing things changes the made-up data, and only what was pressed", () =
   assert.equal(answered.past[0]?.outcome, "Answered: By bed");
   assert.equal(inboxCount(answered), inboxCount(data) - 1);
 
-  const asked = applyAction(data, { kind: "send", project: project.id, text: "When is it done?" });
+  const ask = applyAction(data, { kind: "send", project: project.id, text: "When is it done?" });
+  assert.equal(ask.projects[0]?.threads.at(-1)?.messages[0]?.sorting, true, "not decided yet (D-246)");
+  const asked = applyAction(ask, { kind: "sorted" });
   assert.equal(asked.projects[0]?.threads.length, project.threads.length + 1);
   assert.equal(asked.projects[0]?.threads.at(-1)?.messages[0]?.noted, undefined, "a question waits for its reply");
   assert.equal(asked.projects[1], data.projects[1]);
 
-  const added = applyAction(data, { kind: "send", project: project.id, text: "Add a search" });
+  const added = applyAction(applyAction(data, { kind: "send", project: project.id, text: "Add a search" }),
+    { kind: "sorted" });
   assert.equal(added.projects[0]?.threads.at(-1)?.messages[0]?.noted, true, "anything else waits for the next run");
 
   const replied = applyAction(data, { kind: "replyNotice", id: notice.id, text: "Thanks" });

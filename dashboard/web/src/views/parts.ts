@@ -60,6 +60,8 @@ export interface FieldProps {
   readonly label?: string;
   /** Shown beside the send button. */
   readonly hint?: ComponentChildren;
+  /** Explains the box itself, on hover, on keyboard focus, or with longer explanations on a first tap. */
+  readonly tip?: { readonly short: string; readonly verbose: string };
 }
 
 /** A text field that grows with its text, with its send button. Enter sends on a keyboard. */
@@ -76,6 +78,21 @@ export function Field(props: FieldProps) {
     props.onSend(text);
     set("");
   };
+  const box = h("textarea", {
+    rows: 1,
+    value,
+    placeholder: props.placeholder,
+    "aria-label": props.label ?? props.placeholder,
+    onInput: (event: Event) => {
+      if (event.target instanceof HTMLTextAreaElement) set(event.target.value);
+    },
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        send();
+      }
+    },
+  });
   return h("form", {
     className: "field",
     onSubmit: (event: Event) => {
@@ -83,21 +100,8 @@ export function Field(props: FieldProps) {
       send();
     },
   }, [
-    h("textarea", {
-      rows: 1,
-      value,
-      placeholder: props.placeholder,
-      "aria-label": props.label ?? props.placeholder,
-      onInput: (event: Event) => {
-        if (event.target instanceof HTMLTextAreaElement) set(event.target.value);
-      },
-      onKeyDown: (event: KeyboardEvent) => {
-        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-          event.preventDefault();
-          send();
-        }
-      },
-    }),
+    props.tip === undefined ? box
+      : h(Tooltip, { ...props.tip, control: true, className: "field-box", children: box }),
     props.hint ?? null,
     h("button", { type: "submit", className: "button button--send", disabled: value.trim() === "" }, props.button),
   ]);

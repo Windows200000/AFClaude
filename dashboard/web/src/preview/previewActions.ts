@@ -11,10 +11,27 @@ export type PreviewAction =
   | { readonly kind: "followUp"; readonly project: string; readonly thread: string; readonly text: string }
   | { readonly kind: "dismissThread"; readonly project: string; readonly thread: string }
   | { readonly kind: "retry"; readonly project: string; readonly thread: string }
-  | { readonly kind: "togglePause" };
+  | { readonly kind: "togglePause" }
+  /** The message sorting has decided (the preview does this by itself a moment after a send). */
+  | { readonly kind: "sorted" };
 
 function mine(data: HomeData, text: string): Message {
   return { from: "you", text, at: data.now };
+}
+
+/** A message just sent that waits to be sorted (D-246). */
+export function isSorting(data: HomeData): boolean {
+  return data.projects.some((project) => project.threads.some(isUnsorted));
+}
+
+const isUnsorted = (thread: Thread): boolean => thread.messages.some((message) => message.sorting === true);
+
+/** A stand-in for the server's message sorting (D-444): a question waits for its reply, anything else is kept
+ * for the next run. */
+function sorted(message: Message): Message {
+  if (message.sorting !== true) return message;
+  const rest = { from: message.from, text: message.text, at: message.at };
+  return message.text.endsWith("?") ? rest : { ...rest, noted: true };
 }
 
 function projectName(data: HomeData, id: string): string {
@@ -66,27 +83,35 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
         notices: data.notices.map((notice) => notice.id !== action.id ? notice
           : { ...notice, replies: [...notice.replies, mine(data, action.text)] }),
       };
-    case "send": {
-      // a stand-in for the server's message sorting (D-444): a question waits for its reply, anything else
-      // is kept for the next run
-      const message = mine(data, action.text);
+    case "send":
       return inProject(data, action.project, (project) => ({
         ...project,
         threads: [...project.threads, {
           id: `new-${project.threads.length}-${data.past.length}`,
           needsYou: false,
           quiet: false,
-          messages: [action.text.endsWith("?") ? message : { ...message, noted: true }],
+          messages: [{ ...mine(data, action.text), sorting: true }],
         }],
       }));
-    }
     case "followUp":
       return inThread(data, action.project, action.thread, (thread) => ({
         ...thread,
         needsYou: false,
         quiet: false,
-        messages: [...thread.messages, mine(data, action.text)],
+        // a follow-up to a message not answered yet is sorted like a new one
+        messages: [...thread.messages, thread.messages.some((message) => message.from === "assistant")
+          ? mine(data, action.text) : { ...mine(data, action.text), sorting: true }],
       }));
+    case "sorted":
+      return {
+        ...data,
+        // the rest stays the very same, so only what was sorted is drawn anew
+        projects: data.projects.map((project) => !project.threads.some(isUnsorted) ? project : {
+          ...project,
+          threads: project.threads.map((thread) =>
+            isUnsorted(thread) ? { ...thread, messages: thread.messages.map(sorted) } : thread),
+        }),
+      };
     case "dismissThread": {
       const thread = data.projects.find((project) => project.id === action.project)?.threads
         .find((item) => item.id === action.thread);

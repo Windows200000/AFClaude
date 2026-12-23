@@ -23,6 +23,9 @@
   --fg: #ececf4;
   --muted: #9b9bb0;
   --border: #2d2d3c;
+  /* a text box's edge and a usage bar's track: seen on every background (3:1 and 2:1) */
+  --field-border: #6e6e88;
+  --track: #4a4a5e;
   --radius: 8px;
   --tooltip-duration: 120ms;
 }
@@ -46,6 +49,8 @@
   --fg: #16161f;
   --muted: #5d5d72;
   --border: #dadae6;
+  --field-border: #84849a;
+  --track: #b0b0c2;
 }
 
 * {
@@ -556,7 +561,7 @@ h3 {
   min-height: 36px;
   max-height: 10rem;
   padding: 7px 0.65rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--field-border);
   border-radius: var(--radius);
   background: var(--bg);
   font-size: 16px;
@@ -572,6 +577,12 @@ h3 {
 
 .field .input-cost {
   align-self: center;
+}
+
+/* a box with an explanation: the wrapper takes the box's place in the row */
+.field-box {
+  flex: 1;
+  min-width: 0;
 }
 
 /* ---- home ----------------------------------------------------------------- */
@@ -947,7 +958,7 @@ h3 {
   width: 100%;
   height: 8px;
   border-radius: 999px;
-  background: var(--surface-2);
+  background: var(--track);
 }
 
 .bar rect {
@@ -1092,34 +1103,92 @@ h3 {
   align-self: flex-start;
 }
 
+/* yellow: these still wait for the task-manager (D-378) */
+.queued > .tooltip > .link-button {
+  color: var(--waiting);
+}
+
 .queued-list {
   position: absolute;
   bottom: 100%;
   left: 0;
   z-index: 40;
   width: min(28rem, calc(100vw - 1.5rem));
-  max-height: min(14rem, var(--queued-room, 14rem));
+  max-height: min(18rem, var(--queued-room, 18rem));
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
   padding: 0 0.75rem;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--waiting);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: linear-gradient(var(--waiting-soft), var(--waiting-soft)), var(--surface);
 }
 
 .queued-list li {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 0.75rem;
   padding: 0.5rem 0;
   border-top: 1px solid var(--border);
 }
 
 .queued-list li:first-child {
   border-top: 0;
+}
+
+.queued-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.follow-up {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.follow-up .field {
+  align-self: stretch;
+}
+
+/* what happened to the message just sent (D-246) */
+.send-state {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--waiting);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.send-state:empty {
+  position: absolute;
+}
+
+.spin {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 0.3rem;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+/* in the line at the box its gap spaces the mark */
+.send-state .spin {
+  margin-right: 0;
+}
+
+@keyframes spin {
+  to { rotate: 360deg; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation-duration: 3s;
+  }
 }
 
 .composer {
@@ -1224,6 +1293,18 @@ h3 {
   animation: tip-in var(--tooltip-duration) ease;
 }
 
+/* on a touch screen a tap on the bubble is a tap on its own anchor: it closes it, nothing underneath */
+@media (hover: none) {
+  .tooltip[data-tooltip-open="true"] > .tooltip-bubble {
+    pointer-events: auto;
+  }
+}
+
+/* wider than the others: a shorter bubble finds room more easily */
+.tile > .tooltip-bubble {
+  max-width: min(320px, calc(100vw - 16px));
+}
+
 .tooltip[data-tip-side="below"] > .tooltip-bubble {
   top: 100%;
   bottom: auto;
@@ -1257,7 +1338,7 @@ h3 {
 
 .preview-banner select {
   padding: 0.1rem 0.3rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--field-border);
   border-radius: 6px;
   background: var(--surface);
   font-size: 13px;
@@ -1338,7 +1419,7 @@ select {
   width: 100%;
   min-height: 40px;
   padding: 0 0.65rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--field-border);
   border-radius: var(--radius);
   background: var(--bg);
   color: var(--fg);

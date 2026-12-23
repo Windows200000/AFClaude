@@ -5,7 +5,7 @@ import { h } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { Inbox, Notices } from "./inbox.ts";
-import { isQueued, Queued, ThreadCard } from "./messages.ts";
+import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
 import { Overview } from "./overview.ts";
 import { Age, Field, Heading, WhenText, type Clock } from "./parts.ts";
 import { cacheMinutes, rereadLevel } from "./tiles.ts";
@@ -44,15 +44,16 @@ function Tasks(props: { readonly tasks: readonly Task[] }) {
   ]);
 }
 
-/** Beside "Send" when the cache is cold, so sending would read the whole chat again (D-237). */
+/** Beside "Send" when the cache is cold, so an answer now would read the whole chat again (D-237); a
+ * message that is only kept for later costs nothing extra. */
 function RereadHint(props: { readonly data: HomeData }) {
   const cache = props.data.owner?.cache ?? null;
   if (cache === null || cacheMinutes(cache, props.data.now) > 0) return null;
   const cost = `${cache.rereadSession.toFixed(1)}%`;
   return h(Tooltip, {
-    short: `The cache is cold: sending now costs about ${cost} of a session extra, once.`,
+    short: `If this needs an answer now, it costs about ${cost} of a session extra, once.`,
     className: "input-cost",
-    children: h("span", { className: statusClass(rereadLevel(cache.rereadSession)) }, `+${cost}`),
+    children: h("span", { className: statusClass(rereadLevel(cache.rereadSession)) }, `+${cost} if now`),
   });
 }
 
@@ -60,10 +61,11 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
   readonly actions: HomeActions }) {
   const { project, data, clock, actions } = props;
   // a thread shows once: one that asks the reader something sits in the inbox instead (D-324), and one
-  // only kept for the next run sits in the list at the message box (D-250)
+  // only kept for the next run sits in the list at the message box (D-250); a message just sent is only
+  // the loading mark at the box until it is sorted (D-246)
   const mine = project.canWrite ? project.threads.filter((thread) => !thread.needsYou) : [];
-  const threads = mine.filter((thread) => !isQueued(thread));
-  const queued = mine.filter(isQueued).flatMap((thread) => thread.messages);
+  const threads = mine.filter((thread) => !isQueued(thread) && settled(thread).length > 0);
+  const queued = mine.filter(isQueued);
   return h("article", { className: "project" }, [
     h("header", { className: "item-head" }, [
       h("h3", null, project.name),
@@ -83,15 +85,21 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
     // now or waits for the next run
     project.canWrite
       ? h("div", { className: "composer" }, [
-        h(Queued, { messages: queued, clock }),
+        h(Queued, { threads: queued, clock, onFollowUp: (id, text) => actions.followUp(project.id, id, text) }),
         h(Field, {
           placeholder: "Message…",
           label: `Message to ${project.name}`,
           button: "Send",
           // the cache figures are the current project's (one task-manager chat per project)
           hint: project.current ? h(RereadHint, { data }) : null,
+          tip: {
+            short: "Answered now or kept for the next run: AFClaude decides.",
+            verbose: "A question that can't wait is answered right away. Anything else is noted and picked up "
+              + "with the next piece of work on this project.",
+          },
           onSend: (text) => actions.send(project.id, text),
         }),
+        h(SendState, { threads: project.threads }),
       ])
       : null,
   ]);

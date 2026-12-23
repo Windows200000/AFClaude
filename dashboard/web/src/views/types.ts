@@ -47,6 +47,8 @@ export interface Message {
   readonly heldUntil?: string;
   /** Read and kept for later; no reply needed now. */
   readonly noted?: boolean;
+  /** Just sent: whether it is answered now or kept for later is not decided yet (D-246). */
+  readonly sorting?: boolean;
 }
 
 export interface Thread {

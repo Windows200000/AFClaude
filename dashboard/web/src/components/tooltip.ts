@@ -76,26 +76,75 @@ export interface TooltipProps {
 
 const EDGE = 8;
 
-/** Keeps an open bubble inside the viewport: below its anchor when there is no room above, and
+export interface Rect {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
+/** Above or below, by where the bubble has room: inside `room` (below the top bar, above the phone's bottom
+ * menu) and over nothing in `keep`. Above wins when both do. `scroll` is how far the page would have to move
+ * for that side when neither has room. */
+export function pickSide(above: Rect, below: Rect, anchor: Rect, room: { readonly top: number;
+  readonly bottom: number }, keep: readonly Rect[]): { readonly side: "above" | "below"; readonly scroll: number } {
+  const clear = (bubble: Rect): boolean => keep.every((other) => bubble.right <= other.left
+    || bubble.left >= other.right || bubble.bottom <= other.top || bubble.top >= other.bottom);
+  const fits = (bubble: Rect): boolean => bubble.top >= room.top && bubble.bottom <= room.bottom && clear(bubble);
+  if (fits(above)) return { side: "above", scroll: 0 };
+  if (fits(below)) return { side: "below", scroll: 0 };
+  // neither: the page can move up to make room below, as long as the anchor stays in sight
+  const up = below.bottom - room.bottom;
+  if (clear(below) && anchor.top - up >= room.top) return { side: "below", scroll: Math.ceil(up) };
+  if (clear(above)) return { side: "above", scroll: Math.floor(above.top - room.top) };
+  return { side: anchor.top - room.top >= room.bottom - anchor.bottom ? "above" : "below", scroll: 0 };
+}
+
+/** The top of the phone's bottom menu; elsewhere the bottom of the window. */
+function floorOf(): number {
+  const menu = document.querySelector(".nav");
+  if (menu !== null && getComputedStyle(menu).position === "fixed") {
+    const rect = menu.getBoundingClientRect();
+    if (rect.top > window.innerHeight / 2) return rect.top;
+  }
+  return window.innerHeight;
+}
+
+/** Keeps an open bubble readable: on the side that has room (a tile's never over the usage tiles) and
  * pushed sideways at the edges. Set through the CSSOM (`style.setProperty`), which the CSP's
  * style-src 'self' allows; a `style` attribute in the markup it would not. */
 function place(anchor: HTMLElement): void {
   const bubble = anchor.querySelector<HTMLElement>(":scope > .tooltip-bubble");
   if (bubble === null) return;
-  anchor.removeAttribute("data-tip-side");
-  bubble.style.setProperty("--tip-shift", "0px");
-  let rect = bubble.getBoundingClientRect();
+  const width = document.documentElement.clientWidth;
+  const measure = (side: "above" | "below"): { readonly rect: Rect; readonly shift: number } => {
+    if (side === "below") anchor.setAttribute("data-tip-side", "below");
+    else anchor.removeAttribute("data-tip-side");
+    bubble.style.setProperty("--tip-shift", "0px");
+    const rect = bubble.getBoundingClientRect();
+    let shift = 0;
+    if (rect.left < EDGE) shift = EDGE - rect.left;
+    else if (rect.right > width - EDGE) shift = width - EDGE - rect.right;
+    return { shift, rect: { top: rect.top, bottom: rect.bottom, left: rect.left + shift, right: rect.right + shift } };
+  };
+  const show = (side: "above" | "below"): void => {
+    bubble.style.setProperty("--tip-shift", `${Math.round(measure(side).shift)}px`);
+  };
   const bar = document.querySelector(".topbar");
   const ceiling = bar === null || bar.contains(anchor) ? 0 : bar.getBoundingClientRect().bottom;
-  if (rect.top < ceiling + EDGE) {
-    anchor.setAttribute("data-tip-side", "below");
-    rect = bubble.getBoundingClientRect();
+  // the menu's own explanations are laid out by styles.css
+  if (anchor.closest(".nav") !== null) {
+    show(measure("above").rect.top < ceiling + EDGE ? "below" : "above");
+    return;
   }
-  const width = document.documentElement.clientWidth;
-  let shift = 0;
-  if (rect.left < EDGE) shift = EDGE - rect.left;
-  else if (rect.right > width - EDGE) shift = width - EDGE - rect.right;
-  bubble.style.setProperty("--tip-shift", `${Math.round(shift)}px`);
+  const tile = anchor.classList.contains("tile");
+  const keep = tile ? [...document.querySelectorAll(".tile--usage")].map((other) => other.getBoundingClientRect()) : [];
+  const inBar = bar !== null && bar.contains(anchor);
+  const picked = pickSide(measure("above").rect, measure("below").rect, anchor.getBoundingClientRect(),
+    { top: ceiling + EDGE, bottom: (inBar ? window.innerHeight : floorOf()) - EDGE }, keep);
+  show(picked.side);
+  // only on a touch screen: under a mouse the page would move away from the pointer
+  if (tile && picked.scroll !== 0 && !hasHover()) window.scrollBy(0, picked.scroll);
 }
 
 /**
@@ -130,9 +179,7 @@ export function Tooltip(props: TooltipProps) {
   }, [open]);
 
   useEffect(() => {
-    if (!open || hasHover()) {
-      return undefined;
-    }
+    if (!open) return undefined;
     const onOutside = (event: Event): void => {
       if (ref.current !== null && event.target instanceof Node && !ref.current.contains(event.target)) {
         setOpen(false);
@@ -150,11 +197,15 @@ export function Tooltip(props: TooltipProps) {
       "data-tooltip-open": open ? "true" : undefined,
       onMouseEnter: () => { if (hasHover()) setOpen(true); },
       onMouseLeave: () => { if (hasHover()) setOpen(false); },
-      // keyboard focus only: a mouse click or a tap is handled above and below
+      // keyboard focus only: a mouse click or a tap is handled above and below. A tapped text box counts as
+      // ":focus-visible" too, so there the tap decides, as for a button.
       onFocusIn: (event: FocusEvent) => {
-        if (event.target instanceof Element && event.target.matches(":focus-visible")) setOpen(true);
+        if (event.target instanceof Element && event.target.matches(":focus-visible")
+          && (hasHover() || event.target.tagName !== "TEXTAREA")) setOpen(true);
       },
       onFocusOut: () => setOpen(false),
+      // typing in an explained box: the explanation is out of the way
+      onInputCapture: () => setOpen(false),
       onClickCapture: (event: MouseEvent) => {
         if (hasHover()) {
           if (control) setOpen(false);
