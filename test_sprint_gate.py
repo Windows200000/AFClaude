@@ -15,7 +15,11 @@ sys.path.insert(0, HERE)
 import testenv  # noqa: E402  (hermetic DB / data dir)
 import actions  # noqa: E402
 import failstop  # noqa: E402
+import inbox  # noqa: E402
+import inbox_worker as iw  # noqa: E402
 import keepalive as ka  # noqa: E402
+import run_now  # noqa: E402
+import runner  # noqa: E402
 import store  # noqa: E402
 from test_sprint_job import GRACE, MIN, NEW, RESET, SID, EndModesWorld, at  # noqa: E402
 
@@ -342,23 +346,217 @@ class Queued(Gate):
         with open(self.path(SID), "a") as f:
             f.write(json.dumps({"timestamp": at(1).isoformat().replace("+00:00", "Z"), "sessionId": SID, **e}) + "\n")
 
+    def landed(self, since, msg):
+        return ka._sprint_landed(SID, {"at": since.isoformat(), "text": ka._sprint_text(msg)})
+
     def test_the_queue_entry_and_the_attachment_count(self):
         msg = "[keep-alive] Sprint keep-warm"
         for e in ({"type": "queue-operation", "operation": "enqueue", "content": msg},
                   {"type": "attachment", "attachment": {"type": "queued_command", "prompt": msg, "origin": {"kind": "human"}}},
                   {"type": "attachment", "attachment": {"type": "queued_command", "prompt": [{"type": "text", "text": msg}]}}):
             open(self.path(SID), "w").close()
-            self.assertFalse(ka._keepalive_landed(SID, at(0)))
+            self.assertFalse(self.landed(at(0), msg))
             self.entry(**e)
-            self.assertTrue(ka._keepalive_landed(SID, at(0)), e)
-            self.assertFalse(ka._keepalive_landed(SID, at(2)))
+            self.assertTrue(self.landed(at(0), msg), e)
+            self.assertFalse(self.landed(at(2), msg))
 
     def test_other_queued_messages_dont(self):
         self.entry(type="queue-operation", operation="enqueue", content="<task-notification>")
         self.entry(type="queue-operation", operation="dequeue")
         self.entry(type="attachment", attachment={"type": "queued_command", "prompt": "owner: hi"})
         self.entry(type="attachment", attachment={"type": "file", "prompt": "[keep-alive] x"})
-        self.assertFalse(ka._keepalive_landed(SID, at(0)))
+        self.assertFalse(self.landed(at(0), "[keep-alive] y"))
+
+    def test_another_keep_alive_message_is_not_the_sprints(self):
+        """S4 review 6: a hand-off's or a start's message typed after the attempt is no answer to it."""
+        self.entry(type="user", message={"role": "user", "content": "[keep-alive] Hand-off #3: go on"})
+        self.assertFalse(self.landed(at(0), "[keep-alive] Sprint keep-warm (sprint #1)"))
+        self.assertFalse(ka._sprint_landed(SID, {"at": at(0).isoformat()}))              # a try that typed nothing
+
+    def test_a_long_message_with_line_breaks(self):
+        msg = "[keep-alive] Sprint\n(D-403)  " + "word " * 100
+        self.entry(type="user", message={"role": "user", "content": msg.replace("\n", " ")})
+        self.assertTrue(self.landed(at(0), msg))
+
+
+class Beside(Gate):
+    """The review of S4: what the sprint's hold means for the messages, the wakes and the other projects."""
+
+    def setUp(self):
+        super().setUp()
+        for obj, name, value in ((store, "_utcnow", lambda: self.now), (iw, "log", self.logs.append),
+                                 (iw, "delivery_hold", lambda sid, path, now: self.at_limit(sid)),
+                                 (ka, "progress_note", lambda line: None),
+                                 (failstop, "_notify", lambda s, b="": self.alerts.append((self.now, s, b)))):
+            m = mock.patch.object(obj, name, value)
+            m.start()
+            self.addCleanup(m.stop)
+        self.limited = {SID, OTHER}
+        self.write_other(at(-10))
+        self.conn = store.connect()
+        self.addCleanup(self.conn.close)
+
+    def at_limit(self, sid):
+        return ("at its usage limit", None) if sid in self.limited else (None, "send-keys")
+
+    def write_other(self, t):
+        with open(self.path(OTHER), "a") as f:
+            f.write(json.dumps({"timestamp": t.isoformat(), "sessionId": OTHER, "type": "user",
+                                "message": {"role": "user", "content": "hi"}}) + "\n")
+
+    def do(self, action, **kw):
+        r = actions.perform(self.conn, action, kw, actor="owner", via="cli")
+        self.conn.commit()
+        return r
+
+    def now_msg(self, sid):
+        m = actions.perform(self.conn, "inbox.post", {"text": "Is it live?", "session_id": sid}, actor="owner", via="dashboard")
+        actions.perform(self.conn, "inbox.triage", {"message_id": m["id"], "verdict": "now", "reason": "a question"},
+                        actor="runner:inbox", via="runner")
+        self.conn.commit()
+        return m["id"]
+
+    def deliver(self, mid, now):
+        self.now = now
+        r = iw.deliver(self.conn, store.get_inbox(self.conn, mid), now, verify=lambda *a: None)
+        self.conn.commit()
+        return r
+
+    def until(self, mid):
+        return inbox.hold_until(store.get_inbox(self.conn, mid), now=self.now)
+
+    def test_a_message_held_during_a_sprint_has_no_deadline(self):
+        """S4 review 1, D-422: the start it would wait for is skipped, in every project; it must not error and pause."""
+        for sid in (SID, OTHER):
+            with self.subTest(session=sid[:8]):
+                if not self.conn.execute("SELECT 1 FROM sprints WHERE status='open'").fetchone():
+                    self.open()
+                mid = self.now_msg(sid)
+                for h in (0, 6, 30, 80):
+                    self.assertEqual(self.deliver(mid, at(h * 60)), "held")
+                    self.assertIsNone(self.until(mid))
+                self.assertTrue(inbox.message_view(store.get_inbox(self.conn, mid))["tip"].startswith("Held: "))
+                self.assertEqual((self.alerts, failstop.paused(session=sid)["paused"]), ([], False))
+                self.limited.discard(sid)
+                self.assertEqual(self.deliver(mid, at(81 * 60)), "delivered")
+
+    def test_after_the_sprint_the_deadline_counts_from_its_end(self):
+        self.open()
+        mid = self.now_msg(OTHER)
+        self.assertEqual(self.deliver(mid, at(0)), "held")
+        end = at(50 * 60)
+        self.stop(end)
+        ka._sprint_forget(self.row()["id"])
+        deadline = ka.schedule.next_session_start(end)
+        self.assertEqual(self.deliver(mid, end + MIN), "held")
+        self.assertEqual(self.until(mid), deadline)
+        self.assertEqual(self.deliver(mid, deadline + iw.START_GRACE - MIN), "held")
+        self.assertEqual(self.deliver(mid, deadline + iw.START_GRACE), "failed")
+        self.assertTrue(failstop.paused(session=OTHER)["paused"])
+
+    def test_a_message_waiting_beside_a_paused_sprint(self):
+        """The other projects' starts run then: theirs counts from the pause; the sprint's own message keeps waiting."""
+        self.open()
+        mine, other = self.now_msg(SID), self.now_msg(OTHER)
+        self.deliver(mine, at(0))
+        self.deliver(other, at(0))
+        self.now = at(50 * 60)
+        self.do("automation.set_project", project="alpha", paused=True, reason="x")
+        self.assertEqual(self.until(other), ka.schedule.next_session_start(self.now))
+        self.assertIsNone(self.until(mine))
+
+    def test_sprint_mode_off_leaves_the_deadline(self):
+        self.open()
+        with mock.patch.object(actions, "SPRINT_READY", False), \
+                mock.patch.object(ka, "sprint_held", side_effect=AssertionError("off")):
+            mid = self.now_msg(OTHER)
+            self.assertEqual(self.deliver(mid, at(0)), "held")
+            self.assertEqual(self.until(mid), ka.schedule.next_session_start(at(0)))
+
+    def wakes(self):
+        return [r for r in store.list_requests(self.conn, limit=100) if r["kind"] == "proposal_review"]
+
+    def test_an_agents_proposal_starts_no_other_project(self):
+        """S4 review 2: no request while the sprint is open, one already filed is refused; the wake comes after it."""
+        self.open()
+        self.limited.clear()
+        self.patched("stall_status", lambda sid, now: ("IDLE", "", {}))
+        r = actions.perform(self.conn, "request.wake", {"project": "beta"}, actor="runner:inbox", via="runner")
+        self.assertEqual(run_now.proposal_review(self.conn, r, self.now),
+                         ("refused", "a sprint is going: an agent's proposal waits until it is over", None))
+        self.conn.execute("DELETE FROM action_requests")
+        mid = store.add_proposal_notice(self.conn, OTHER, "P-1 by agent:x (task.edit): task.edit #3: title='x'", "agent:x")["id"]
+        self.conn.commit()
+        with mock.patch.object(runner, "wake", lambda *a, **k: True):
+            for h in (0, 30):
+                self.assertEqual(self.deliver(mid, at(h * 60)), "held")
+            self.assertEqual((self.wakes(), self.fired, self.alerts), ([], [], []))
+            self.stop()
+            ka._sprint_forget(self.row()["id"])
+            self.assertEqual(self.deliver(mid, self.now + MIN), "held")
+        self.assertEqual(len(self.wakes()), 1)
+
+    def test_a_long_turn_after_the_end_holds_only_its_own_session(self):
+        """S4 review 3: the other projects wait 20 minutes at most, by their own start or by a pick."""
+        self.open()
+        self.stop()
+        self.now = at(19)
+        self.assertEqual(self.backstop(OTHER)[1], ka.SPRINT_ENDING)
+        self.now = at(21)
+        self.assertEqual(ka.sprint_hold(self.now, SID)[1], "ending")
+        self.assertEqual(self.backstop(SID)[1], ka.SPRINT_ENDING)
+        self.assertIsNone(self.backstop(OTHER)[1])
+        self.assertEqual(self.fired, [(OTHER, "k-any")])
+        cands = [{"name": "alpha", "session": SID}, {"name": "beta", "session": OTHER}]
+        got, passed = ka._pass_over(cands)
+        self.assertEqual((got["name"], len(passed)), ("beta", 1))
+        self.assertEqual(ka._pass_over(cands[:1])[0]["name"], "alpha")                    # no other one: it waits
+
+    def request(self, project="alpha"):
+        r = self.do("request.add", kind="work_on_now", target=project)
+        return run_now.work_on_now(self.conn, r, self.now)
+
+    def test_run_now_on_the_sprints_own_project(self):
+        """S4 review 4: refused in every state of the sprint, saying which; another project's still starts."""
+        self.patched("stall_status", lambda sid, now: ("IDLE", "", {}))
+        self.patched("tmux_name", lambda sid: "afc-x")
+        self.open("extra-reset", started=False)
+        says = []
+
+        def refused():
+            self.assertEqual((says.append(self.request()) or says[-1])[0], "refused")
+            self.conn.execute("DELETE FROM action_requests")
+            self.conn.commit()
+            return says[-1][1]
+        self.assertIn("is just starting", refused())                 # its start message isn't out or answered yet
+        ka._sprint_note(self.row()["id"], started=True)
+        self.assertIn("is going", refused())
+        self.do("automation.set_project", project="alpha", paused=True, reason="x")
+        self.assertIn("paused", refused())
+        self.do("automation.set_project", project="alpha", paused=False)
+        self.conn.execute("UPDATE sprints SET status='waiting_extra_reset'")
+        self.conn.commit()
+        self.assertIn("waits for your extra reset", refused())
+        self.assertEqual(self.fired, [])
+        self.assertEqual(self.request("beta")[0], "started")
+
+    def test_a_paused_sprint_lets_the_others_start_and_goes_on_when_resumed(self):
+        """S4 review 7, D-422."""
+        self.open()
+        self.do("automation.set_project", project="alpha", paused=True, reason="x")
+        self.assertIsNone(self.backstop(OTHER)[1])
+        self.assertEqual(self.fired, [(OTHER, "k-any")])             # beta's run is going from here on
+        self.run_until(at(70))
+        self.assertEqual(self.typed, [])
+        self.do("automation.set_project", project="alpha", paused=False)
+        self.write(SID, "assistant", self.now)
+        self.run_until(at(130))
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_ping"])
+        self.assertEqual((self.row()["status"], self.alerts), ("open", []))
+        self.window(OTHER)
+        self.assertEqual(len(self.fired), 1)                         # skipped again
+        self.do("automation.set", paused=True, reason="by hand")     # an install-wide pause lifts nothing
+        self.assertEqual(ka.sprint_hold(self.now)[1], "open")
 
 
 if __name__ == "__main__":

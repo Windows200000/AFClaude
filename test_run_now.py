@@ -140,14 +140,14 @@ class WorkOnNow(Base):
         self.limited = True
         row, _ = self.decide(self.request("work_on_now", "alpha"))
         self.assertEqual(row["status"], "refused")
-        self.assertIn("at its limit until", self.result(row)["reason"])
+        self.assertIn("alpha is at its usage limit until", self.result(row)["reason"])
         self.assertFalse(failstop.paused()["paused"])              # refused is no failure
 
     def test_refused_when_the_owner_holds_it(self):
         self.held = True
         row, _ = self.decide(self.request("work_on_now", "alpha"))
         self.assertEqual(row["status"], "refused")
-        self.assertIn("the owner holds the session", self.result(row)["reason"])
+        self.assertIn("the session of alpha is open or in use", self.result(row)["reason"])
         self.assertEqual(self.fired, [])
         self.assertFalse(failstop.paused()["paused"])
 
@@ -156,7 +156,7 @@ class WorkOnNow(Base):
         self.conn.commit()
         row, _ = self.decide(r)
         self.assertEqual(row["status"], "refused")
-        self.assertIn("unknown target", self.result(row)["reason"])
+        self.assertIn("this project does not exist any more", self.result(row)["reason"])
 
     def test_a_deleted_project_is_refused_and_gets_no_task_manager(self):
         """D-323: a project deleted after the request was made is unknown to the registry (refused); one
@@ -178,7 +178,7 @@ class WorkOnNow(Base):
         self.reply = "no-reply-within-timeout"
         row, _ = self.decide(self.request("work_on_now", "alpha"))
         self.assertEqual(row["status"], "failed")
-        self.assertIn("no-reply-within-timeout", self.result(row)["reason"])
+        self.assertIn("alpha was started but didn't answer within", self.result(row)["reason"])
         self.assertTrue(failstop.paused()["paused"])
         self.assertEqual(len(self.alerts), 1)                      # reported once (by the continue's own path)
 

@@ -2047,7 +2047,7 @@ def last_stretch_act(sid, now, st, args, p):
     if automation_paused(f"the last-stretch slot {key}", sid):
         return now + LAST_MILE_RECHECK
     arm = getattr(args, "arm", False)
-    held = skip_for_sprint(sid, key, now, st, arm, "last-stretch slot")
+    held = skip_for_sprint(sid, key, now, st, arm, "last-stretch slot", pick=True)
     if held:
         return now + SPRINT_ENDING_RECHECK if held == SPRINT_ENDING else None
     head = f"last-stretch slot {key}: "
@@ -2143,7 +2143,7 @@ def window_start_pass(sid, now, args):
         progress_note(f"window-start {berlin(now)}: not resumed, {d['reason']}; clear it with "
                       f"`{resume_hint(sid)}` once the error is fixed (D-234/D-235)")
         return d
-    held = skip_for_sprint(sid, key, now, load_state(), arm, "window start")
+    held = skip_for_sprint(sid, key, now, load_state(), arm, "window start", pick=True)
     if held == SPRINT_SKIP:      # no window ping either: the sprint's own messages open the session windows
         return {"go": False, "reason": "HOLD: a sprint drives the session (D-405)", "postpone": False}
     if held:
@@ -2732,7 +2732,7 @@ def deferred_act(sid, now, st, args, key, ent, defs):
     again, then fire, postpone again or drop it. -> the next recheck time or None."""
     arm = getattr(args, "arm", False)
     paused = automation_paused(f"the postponed session-window start {key}", sid)
-    held = None if paused else skip_for_sprint(sid, key, now, st, arm, "window start (postponed)")
+    held = None if paused else skip_for_sprint(sid, key, now, st, arm, "window start (postponed)", pick=True)
     if held:
         recheck_at = now + SPRINT_ENDING_RECHECK
         if held == SPRINT_ENDING and recheck_at < (parse_ts(ent.get("deadline")) or schedule.postpone_deadline(now)):
@@ -2968,8 +2968,9 @@ def handle_fire(sid, stall, reason, st, args):
         return None
     if db_paused(f"{sid[:8]} ({reason})"):
         return "db_paused"
-    held = skip_for_sprint(sid, key, _now(), st, getattr(args, "arm", False), "start")   # its caller asked before
-    if held:                                                                              # its checks: opened since
+    held = skip_for_sprint(sid, key, _now(), st, getattr(args, "arm", False), "start",    # its caller asked before
+                           pick=bool(stall.get("pick")))                                  # its checks: opened since
+    if held:
         return SPRINT_ENDING if held == SPRINT_ENDING else None
     pre = None
     if stall.get("pick"):    # 3b S4: the project this start continues, after the gate and the timing
@@ -3065,6 +3066,7 @@ OWNER_BUSY = "owner_busy"                    # handle_fire: an owner_check start
 OWNER_BUSY_RECHECK = timedelta(minutes=5)    # ... and is retried this much later
 SPRINT_ENDING = "sprint_ending"              # handle_fire: a sprint just ended, its end message comes first (D-405)
 SPRINT_ENDING_RECHECK = timedelta(minutes=2)
+SPRINT_ENDING_OTHERS = timedelta(minutes=20)  # ... for at most this long in the other projects (sprint_hold)
 # handle_fire's answers that make its caller try the start again (start_retry: how much later), and why (the progress note)
 START_RETRY_WHY = {"db_paused": "database problem", OWNER_BUSY: "the owner is typing into or holds the session",
                    SPRINT_ENDING: "a sprint has just ended and its end message is still to come"}
@@ -3201,13 +3203,18 @@ def _pick_candidates(chained_sid):
 
 
 def _pass_over(cands):
-    """pick_start's choice among the candidates: the first, but one the owner holds (preflight) is
-    passed over while a later one exists (at most PICK_MAX_PASS_OVER). -> (the candidate, + its
-    "preflight" when it was run, or None; the passed-over lines)."""
+    """pick_start's choice among the candidates: the first, but one the owner holds (preflight), or
+    whose sprint has just ended and waits for its end message, is passed over while a later one
+    exists (at most PICK_MAX_PASS_OVER). -> (the candidate, + its "preflight" when it was run, or
+    None; the passed-over lines)."""
     passed = []
     for i, c in enumerate(cands):
         if c["session"] is None or i == len(cands) - 1 or len(passed) >= PICK_MAX_PASS_OVER:
             return c, passed
+        ending = sprint_hold(_now(), c["session"])
+        if ending and ending[1] == "ending":
+            passed.append(f"{c['name']}: {ending[0]}")
+            continue
         pre = preflight(c["session"])
         if not pre[0] and owner_holds(pre[1]):
             passed.append(f"{c['name']}: the owner holds its session ({pre[1][0]})")
@@ -3472,7 +3479,7 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
     offset = file_size(path) if held_ids and path else 0   # the held messages' markers come after
     sent_at = datetime.now(UTC)
     if stall.get("sending"):         # a sprint's attempt is on record before anything is typed (a restart in between)
-        stall["sending"]()
+        stall["sending"](msg)
     rc, out, err = fire(sid, cwd, msg, plan, driver="auto", prompt=stall.get("prompt", "continue"))
     errors = []                      # failures after the continue went out: recorded, then raised;
                                      # (subject, detail[, session]): an inbox one pauses only sid's project (D-244)
@@ -5451,6 +5458,7 @@ def _compact_now(sid, path, d, rec, head):
 SPRINT_BUSY_RECHECK = timedelta(minutes=1)    # a turn runs, a hand-off + /clear, another sender
 SPRINT_HELD_ALERT = timedelta(minutes=15)     # an act that can't be sent for this long (the owner holds the session, a
                                               # turn hangs) is alerted once, and still waits
+SPRINT_TEXT_KEPT = 200                        # characters of a sent message its attempt keeps (_sprint_landed)
 SPRINT_TURN_HUNG = timedelta(minutes=15)      # a turn that wrote nothing for this long (a tool call ends after 10 min) is
                                               # no keep-warm any more: its process may be gone, so the ping comes due
 
@@ -5515,12 +5523,15 @@ def driven_sprint(sid):
 SPRINT_SKIP = "sprint"                       # skip_for_sprint: the start is skipped and handled
 
 
-def sprint_hold(now):
+def sprint_hold(now, sid=None):
     """D-405: why no start other than the sprint's own may run now, in any project -> (reason, "open"): a sprint is
-    open, also one that waits for its extra reset; (reason, "ending"): one ended whose end message is still to come
-    (its record is there; not while its project is paused, nothing is sent then); None: starts go on as usual."""
+    open, also one that waits for its extra reset, but not while its own project is paused (D-422); (reason, "ending"):
+    one ended whose end message is still to come (its record is there; not while its project is paused, nothing is
+    sent then); None: starts go on as usual. `sid`: the session the start would continue. The sprint's own waits for
+    the end message however long its turn goes on; the others (None: any) at most SPRINT_ENDING_OTHERS."""
     import actions
     import failstop
+    import sprint
     import store
     if not actions.SPRINT_READY:
         return None
@@ -5528,23 +5539,54 @@ def sprint_hold(now):
     conn = store.connect()
     try:
         row = store.retrying(lambda: store.open_sprint(conn), conn)
-        if row is not None:
-            return f"skipped: sprint #{row['id']} drives the session (D-403, D-405)", "open"
-        row = store.retrying(lambda: store.get_sprint(conn, max(ids)), conn) if ids else None
+        going = row is not None
+        if row is None and ids:
+            row = store.retrying(lambda: store.get_sprint(conn, max(ids)), conn)
     finally:
         conn.close()
-    import sprint
-    if (row is None or row["status"] != "ended" or now - parse_ts(row["ended_at"]) > sprint.END_TOLD_FOR
-            or failstop.paused(project=int(row["project_id"]))["paused"]):
+    if row is None:
+        return None
+    paused = failstop.paused(project=int(row["project_id"]))
+    if going:       # an install-wide pause holds every start by itself, and the messages keep waiting (sprint_held)
+        return (None if paused["paused"] and paused["scope"] == "project" else
+                (f"skipped: sprint #{row['id']} drives the session (D-403, D-405)", "open"))
+    if row["status"] != "ended" or paused["paused"]:
+        return None
+    since = now - parse_ts(row["ended_at"])
+    if since > sprint.END_TOLD_FOR or (
+            since > SPRINT_ENDING_OTHERS and not (sid and _sprint_row(sid, lambda conn: row))):
         return None
     return f"sprint #{row['id']} has just ended, its end message comes first", "ending"
 
 
-def skip_for_sprint(sid, key, now, st, arm, what):
-    """The sprint's part of a start's check (sprint_hold), for the start `key` of `sid` (`what`: its name in the log).
-    -> None: go on; SPRINT_SKIP: a sprint is open, the start is recorded as handled, so nothing starts it later;
-    SPRINT_ENDING: try again in SPRINT_ENDING_RECHECK."""
-    hold = sprint_hold(now)
+def sprint_held(now, sid):
+    """D-422: for a message to `sid` that waits for a start to take it along -> None: a sprint keeps those starts back
+    (sprint_hold; for its own session also while its project is paused), so nothing is due yet; else (when it last did,
+    or None: never): the end of the last sprint or, while that is open, the pause of its project."""
+    import actions
+    import failstop
+    import store
+    if not actions.SPRINT_READY:
+        return (None,)
+    if sprint_hold(now, sid) is not None or sprint_of(sid) is not None:
+        return None
+    conn = store.connect()
+    try:
+        row = next(iter(store.retrying(lambda: store.list_sprints(conn, 1), conn)), None)
+    finally:
+        conn.close()
+    if row is None:
+        return (None,)
+    if row["ended_at"]:
+        return (parse_ts(row["ended_at"]),)
+    return (parse_ts(failstop.paused(project=int(row["project_id"]))["since"]) or now,)
+
+
+def skip_for_sprint(sid, key, now, st, arm, what, pick=False):
+    """The sprint's part of a start's check (sprint_hold), for the start `key` of `sid` (`what`: its name in the log;
+    `pick`: `sid` is only its anchor, the project comes later). -> None: go on; SPRINT_SKIP: a sprint is open, the start
+    is recorded as handled, so nothing starts it later; SPRINT_ENDING: try again in SPRINT_ENDING_RECHECK."""
+    hold = sprint_hold(now, None if pick else sid)
     if hold is None:
         return None
     why, state = hold
@@ -5647,7 +5689,7 @@ def sprint_next(row, sid, now):
     t = p.get("try") or {}
     # a restart cut the wait for its reply short, or the reply came later: it was answered
     answered = (t.get("sent") and seen.last_request and seen.last_request > parse_ts(t["at"])
-                and _keepalive_landed(sid, parse_ts(t["at"])))
+                and _sprint_landed(sid, t))
     if row["status"] not in sprint.OPEN_STATES:
         _sprint_stopped(row, sid)
         act, why = ((None, "it failed") if row["status"] != "ended" else
@@ -5750,10 +5792,10 @@ def send_to_idle(sid, now, send):
         release_lock(lock)
 
 
-def _keepalive_landed(sid, since):
-    """A keep-alive message typed at `since` or later is in the session's transcript, also one that a turn had begun
-    just before: Claude Code queues it (a queue-operation entry) and hands it to that turn (an attachment, no user
-    entry)."""
+def _sprint_landed(sid, tried):
+    """The message of the attempt `tried` (the record's "try") is in the session's transcript, also when a turn had
+    begun just before: Claude Code queues it (a queue-operation entry) and hands it to that turn (an attachment, no
+    user entry). Told by its own text: another keep-alive message of that time (a hand-off, a start) is no answer."""
     def text(e):
         if e.get("type") == "user":
             return message_text(e)
@@ -5762,10 +5804,15 @@ def _keepalive_landed(sid, since):
         a = e.get("attachment")
         return (message_text({"message": {"content": a.get("prompt")}})
                 if isinstance(a, dict) and a.get("type") == "queued_command" else None)
-    path = transcript_path(sid)
-    return bool(path) and any(
+    path, sent, since = transcript_path(sid), tried.get("text"), parse_ts(tried["at"])
+    return bool(path and sent) and any(
         not e.get("isSidechain") and (parse_ts(e.get("timestamp")) or since) > since
-        and str(text(e) or "").lstrip().startswith("[keep-alive]") for e in iter_entries(path))
+        and _sprint_text(text(e)).startswith(sent) for e in iter_entries(path))
+
+
+def _sprint_text(msg):
+    """The start of a message as an attempt keeps it (the kind, the sprint's number, its usage line), whitespace evened."""
+    return " ".join(str(msg or "").split())[:SPRINT_TEXT_KEPT]
 
 
 def _sprint_live(now, last, session=True):
@@ -5925,7 +5972,7 @@ def _sprint_line(row, r, now):
 
 def sprint_send(row, sid, act, r, now, plan, args, sending):
     """Send the act's message (under the lock): the start and the resume as an ordinary start (_fire_start: the held
-    inbox messages, the notes, its `handled` record under the act's key), the rest as a line of its own. sending()
+    inbox messages, the notes, its `handled` record under the act's key), the rest as a line of its own. sending(message)
     is called right before it is typed (it may raise NotNow). -> "" once the session replied, else what went wrong."""
     line = _sprint_line(row, r, now)
     if act.kind in ("start", "resume"):
@@ -5951,7 +5998,7 @@ def sprint_send(row, sid, act, r, now, plan, args, sending):
     if plan == "send-keys" and len(msg.encode()) > TMUX_LINE_MAX:
         raise ValueError(f"the {act.kind} message is {len(msg.encode())} bytes, over the {TMUX_LINE_MAX} tmux can type in one line")
     sent_at = datetime.now(UTC)
-    sending()
+    sending(msg)
     rc, out, err = fire(sid, cwd, msg, plan, driver="auto", prompt=prompt)
     log(f"SPRINT {act.kind.upper()} {act.key} plan={plan} rc={rc} stderr={err.strip()[:300]!r}")
     if rc != 0:
@@ -6041,7 +6088,7 @@ def _act_sprint(sid, now, args, key):
     p = _sprint_parts(row["id"]).get(part)
     tried = p and sprint.Try(p["key"], int(p["n"]), parse_ts(p["at"]), bool(p["sent"]),
                              timedelta(minutes=float(p["retry_min"])))
-    n, not_before = sprint.next_try(tried or None, key, bool(tried) and _keepalive_landed(sid, tried.at), VERIFY_TIMEOUT)
+    n, not_before = sprint.next_try(tried or None, key, bool(tried) and _sprint_landed(sid, p), VERIFY_TIMEOUT)
     if not_before is not None and not_before > now:
         return not_before, f"sprint {key}: attempt {n} waits for its reply until {berlin(not_before)}"
     # D-415: these are given up without failing the sprint, and an unread usage is no reason to pause for them either:
@@ -6052,9 +6099,10 @@ def _act_sprint(sid, now, args, key):
     last = n + 1 >= sprint.TRIES
     silent = []                             # why there is no message after all: the act is done with
 
-    def attempt(at, sent, retry=sprint.RETRY_AFTER):
+    def attempt(at, sent, retry=sprint.RETRY_AFTER, msg=None):
         _sprint_note(row["id"], **{part: {"key": key, "kind": act.kind, "n": n + 1, "at": at.isoformat(), "sent": sent,
-                                         "read": now.isoformat(), "retry_min": retry.total_seconds() / 60}})
+                                         "read": now.isoformat(), "retry_min": retry.total_seconds() / 60,
+                                         **({"text": _sprint_text(msg)} if msg else {})}})
 
     def look():
         r = _sprint_live(now, last, session=False)
@@ -6082,12 +6130,12 @@ def _act_sprint(sid, now, args, key):
             if r is None:
                 return again
 
-        def sending():
+        def sending(msg):
             check(again=True)
             cur = driven_sprint(sid)
             if cur is None or cur["id"] != row["id"] or cur["status"] != row["status"]:
                 raise NotNow("the sprint was ended", _now())
-            attempt(_now(), True)
+            attempt(_now(), True, msg=msg)
         return sprint_send(row, sid, act, r, now, plan, args, sending)
     retry = sprint.METER_RETRY if act.kind == "check" else sprint.RETRY_AFTER
     try:

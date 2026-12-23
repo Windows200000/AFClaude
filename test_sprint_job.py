@@ -294,7 +294,7 @@ class World(unittest.TestCase):
             return dict(u, fetched_at=self.now - minutes * MIN) if self.now < until else u
         return mock.patch.object(ka, "fresh_usage", fresh)
 
-    def fire(self, sid, cwd, msg, plan, driver="auto", prompt=None):
+    def fire(self, sid, cwd, msg, plan, driver="auto", prompt=None, **kw):
         self.typed.append((self.now, prompt, msg))
         if self.mode == "fail":
             return 1, "", "tmux says no"
@@ -1020,6 +1020,14 @@ class Job(World):
         self.die_while_typing(landed=False)
         self.run_until(self.now + 30 * MIN)
         self.assertEqual(self.kinds(), [("sprint_resume", t + sprint.LANDED_AFTER)])
+
+    def test_another_keep_alive_message_does_not_answer_the_lost_one(self):
+        """S4 review 6: a hand-off's message and its answer right after the restart don't settle the resume."""
+        self.die_while_typing(landed=False)
+        self.write(SID, "user", self.now - 50 * timedelta(seconds=1), "[keep-alive] Hand-off #1: go on")
+        self.write(SID, "assistant", self.now - 40 * timedelta(seconds=1))
+        self.run_until(self.now + 30 * MIN)
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_resume"])
 
     def test_a_restart_with_an_unanswered_message_retries_after_the_reply_wait(self):
         t = RESET + 2 * MIN

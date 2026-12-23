@@ -11,8 +11,9 @@ requester sees, D-154/D-256):
   work_on_now   the project's task-manager continued now with the continue prompt (+ the held inbox
                 messages and notes, like a start): no window, budget, session stop or D-274 timing
                 (D-153); the preflight, the session lock and the owner check still apply
-                (keepalive._start_session), and its limit (D-204: refused "at its limit until ...").
-                A run already going: refused "running". A project without a task-manager yet: its
+                (keepalive._start_session), and its limit (D-204: refused). A run already going, or an
+                open sprint of the project (also one that waits for its start message or the extra
+                reset: it does the starting, D-403): refused. A project without a task-manager yet: its
                 first start (keepalive._first_start -> create_task_manager, D-281), as at a start.
   continue_now  one stalled session through the dispatcher's continue path (dispatcher.continue_now:
                 the D-206 preflight, its reset), no decision row needed.
@@ -21,7 +22,8 @@ requester sees, D-154/D-256):
                 task-manager for an agent's proposal: as work_on_now (the rules of a waking owner message,
                 D-186: no window or budget gate, the preflight applies), its start's message bringing the
                 waiting proposal notices (inbox.held_insert); refused while automation is paused (install-wide
-                or the project's: the wake is automation, and a failed one pauses, so no wake loop follows).
+                or the project's: the wake is automation, and a failed one pauses, so no wake loop follows) and
+                while a sprint keeps every other start back (D-405/D-422: the notice waits, inbox_worker.proposal_wake).
   sprint_start / sprint_stop  sprint mode (docs/sprint_plan.md §3.1; D-403, D-405): open or close the project's sprint
                 row (actions sprint.start / sprint.end), the outcome "recorded". Nothing is typed here: the runner's
                 sprint job (keepalive.plan_sprint_act) sends the start message once the task-manager is idle, then keeps
@@ -29,7 +31,8 @@ requester sees, D-154/D-256):
                 unlike a run-now, a sprint is long-running automation, D-405), the project has no task-manager session,
                 the week is at its target already, and until S4 is built (actions.SPRINT_READY). It reads the usage
                 live and stores the week's normal reset in the row (the end rules, S3, need it).
-Refused (it can't run now) is not a failure. A failure alerts AND pauses automation (D-282, for now:
+Refused (it can't run now) is not a failure. What a request says to its requester is in plain words, without ids or
+internals (D-263: the owner reads it on the dashboard); the technical side goes to the log. A failure alerts AND pauses automation (D-282, for now:
 a pre-release step makes it alert-only, design §13): the handler's own paths report it (fail_stop),
 and one that did not is reported here. A crash records the request failed, then raises (the runner
 reports it). Run-now runs while automation is paused (D-282), install-wide or the project's.
@@ -70,13 +73,40 @@ def state_key(request_id):
     return f"request:{request_id}"
 
 
+def _target(conn, req):
+    """The request's project -> (its task-manager registry row, None), or (None, the refusal)."""
+    pid = int(req["target"])
+    tm = next((t for t in store.task_managers(conn) if int(t["project_id"]) == pid), None)
+    if tm is not None:
+        return tm, None
+    p = store.get_project(conn, pid)
+    ka.log(f"request #{req['id']}: project #{pid} is not in the task-manager registry")
+    return None, (f"{p['name']} has no task-manager, so nothing can be started for it" if p
+                  else "this project does not exist any more")
+
+
+def _sprint_going(row, name):
+    """Why the project `name` is not started beside its open sprint `row`, in plain words."""
+    if row["status"] == "waiting_extra_reset":
+        return f"the sprint of {name} waits for your extra reset: it goes on by itself once you used it"
+    if failstop.paused(project=int(row["project_id"])).get("paused"):
+        return f"a sprint of {name} is open but paused: it goes on by itself once automation is resumed"
+    if not ka._sprint_parts(row["id"]).get("started"):
+        return f"a sprint of {name} is just starting: its first message goes out as soon as the session is free"
+    return f"a sprint of {name} is going, it keeps the work going by itself"
+
+
 def work_on_now(conn, req, now, why=None, rule="D-153"):
     """-> (outcome, detail, session id). See the module doc. why / rule: what the start says it is
     (proposal_review's own words)."""
     pid = int(req["target"])
-    tm = next((t for t in store.task_managers(conn) if int(t["project_id"]) == pid), None)
+    tm, no = _target(conn, req)
     if tm is None:
-        return "refused", f"unknown target: project #{pid} does not exist", None
+        return "refused", no, None
+    sp = store.open_sprint(conn) if actions.SPRINT_READY else None
+    if sp is not None and int(sp["project_id"]) == pid:
+        ka.log(f"request #{req['id']}: sprint #{sp['id']} is {sp['status']}")
+        return "refused", _sprint_going(sp, tm["name"]), tm["session"]
     key = state_key(req["id"])
     why = why or f"run-now request #{req['id']}"
     reason = f"{why} by {req['actor']} ({rule}: no window, budget or timing gate)"
@@ -95,10 +125,11 @@ def work_on_now(conn, req, now, why=None, rule="D-153"):
     else:
         since = ka.run_active(sid, now, st)
         if since:
-            return "refused", f"running: a run of {tm['name']} is going (since {ka.berlin(since)})", sid
+            return "refused", f"{tm['name']} is running already, since {ka.berlin(since)}", sid
         action, detail, s = ka.stall_status(sid, now)
         if action == "WAIT_RESET":
-            return "refused", f"at its limit until {ka.berlin(s['reset'])} (D-204): {detail}", sid
+            ka.log(f"request #{req['id']}: {sid[:8]}: {detail} (D-204)")
+            return "refused", f"{tm['name']} is at its usage limit until {ka.berlin(s['reset'])}", sid
         if action == "NO_TRANSCRIPT":
             raise RuntimeError(f"the task-manager {sid[:8]} of {tm['name']} has no transcript")
         ka._start_session(sid, None, stall, reason, st, _Args(), key, night)
@@ -108,9 +139,12 @@ def work_on_now(conn, req, now, why=None, rule="D-153"):
     if res == "continued-in-place":
         return "started", ka.tmux_name(sid), sid
     if res == "preflight-failed" and h.get("held"):
-        return "refused", f"the owner holds the session ({(h.get('problems') or ['?'])[0]})", sid
-    detail = h.get("error") or "; ".join(h.get("problems") or []) or {
-        "no-reply-within-timeout": f"no reply within {ka.VERIFY_TIMEOUT}"}.get(res, "")
+        ka.log(f"request #{req['id']}: the owner holds the session {sid[:8]} ({(h.get('problems') or ['?'])[0]})")
+        return "refused", f"the session of {tm['name']} is open or in use somewhere: close it there, or go on in it", sid
+    if res == "no-reply-within-timeout":
+        ka.log(f"request #{req['id']}: {sid[:8]}: {res}")
+        return "failed", f"{tm['name']} was started but didn't answer within {ka.VERIFY_TIMEOUT.total_seconds() / 60:g} minutes", sid
+    detail = h.get("error") or "; ".join(h.get("problems") or [])
     return "failed", f"{res or 'not decided'}: {detail}".rstrip(": "), sid
 
 
@@ -124,14 +158,20 @@ def continue_now(conn, req, now):
 def review_now(conn, req, now):
     import usage_review
     ok, sid, tmux = usage_review.review_now(now, req["id"])
-    return ("started", tmux, sid) if ok else ("failed", "the review's launch failed", sid)
+    return ("started", tmux, sid) if ok else ("failed", "the usage review could not be started", sid)
 
 
 def proposal_review(conn, req, now):
     """Phase 5a A5: wake the project's task-manager for an agent's proposal (see the module doc)."""
     p = failstop.paused(project=int(req["target"]))
     if p.get("paused"):
-        return "refused", f"automation is paused ({p.get('reason') or 'no reason given'}): no wake", None
+        ka.log(f"request #{req['id']}: automation is paused ({p.get('reason') or 'no reason given'}): no wake (D-332)")
+        return "refused", "automation is paused: an agent's proposal waits until it is resumed", None
+    tm, _ = _target(conn, req)
+    held = ka.sprint_hold(now, tm and tm["session"])
+    if held is not None:
+        ka.log(f"request #{req['id']}: {held[0]}")
+        return "refused", "a sprint is going: an agent's proposal waits until it is over", None
     return work_on_now(conn, req, now, why=f"proposal review request #{req['id']} (an agent's proposal)",
                        rule="D-194/D-186")
 
@@ -139,28 +179,34 @@ def proposal_review(conn, req, now):
 def sprint_start(conn, req, now):
     """Sprint mode: open the project's sprint row (see the module doc). -> ("recorded", note, session id)."""
     pid = int(req["target"])
-    tm = next((t for t in store.task_managers(conn) if int(t["project_id"]) == pid), None)
+    tm, no = _target(conn, req)
     if tm is None:
-        return "refused", f"unknown target: project #{pid} does not exist", None
+        return "refused", no, None
     if not actions.SPRINT_READY:            # request.add refuses it too: a row from before
-        return "refused", "sprint mode can't be started yet (docs/sprint_plan.md S4)", tm["session"]
+        return "refused", "sprint mode can't be started yet", tm["session"]
     cur = store.open_sprint(conn)
     if cur is not None:
-        return "refused", f"sprint #{cur['id']} is already {cur['status']}: one sprint at a time", tm["session"]
+        other = store.get_project(conn, int(cur["project_id"]))
+        ka.log(f"request #{req['id']}: sprint #{cur['id']} is {cur['status']}")
+        return "refused", (f"a sprint of {other['name'] if other else 'another project'} is "
+                           + ("waiting for your extra reset" if cur["status"] == "waiting_extra_reset" else "going")
+                           + ": only one sprint at a time"), tm["session"]
     p = failstop.paused(project=pid)
     if p.get("paused"):
-        return "refused", f"automation is paused ({p.get('reason') or 'no reason given'}): a sprint needs it running", tm["session"]
+        ka.log(f"request #{req['id']}: automation is paused ({p.get('reason') or 'no reason given'})")
+        return "refused", "automation is paused: resume it first, then start the sprint", tm["session"]
     if not tm["session"]:
-        return "refused", f"project {tm['name']!r} has no task-manager session yet: start it first (run-now work)", None
+        return "refused", f"{tm['name']} has never been started: start the project first, then its sprint", None
     usage = ka.fresh_usage(now, force=True)
     if usage is None:                       # reported (alert + pause) by fresh_usage
-        return "failed", "the usage could not be read: no sprint starts blind (D-235)", tm["session"]
+        return "failed", "the usage could not be read, so the sprint was not started", tm["session"]
     r = sprint.reading_from_usage(usage, now)
     if r.week_pct is None or r.week_reset is None or r.week_reset <= now:
-        return "refused", "the usage reading has no weekly % or no reset time ahead: a sprint needs both", tm["session"]
+        ka.log(f"request #{req['id']}: the usage reading has no weekly % or no reset time ahead: {r}")
+        return "refused", "the usage doesn't show how full the week is or when it resets, and a sprint needs both", tm["session"]
     target = afclaude_config.last_stretch_target()
     if r.week_pct >= target:
-        return "refused", f"the week is at {r.week_pct:g}%, its target is {target:g}%: nothing to fill", tm["session"]
+        return "refused", f"the week is already at {r.week_pct:g}% (the target is {target:g}%): there is nothing to fill", tm["session"]
     params = json.loads(req["params"]) if req.get("params") else {}
     row = actions.perform(conn, "sprint.start", {"project": pid, "mode": params.get("mode"),
                                                  "stop_pct": params.get("stop_pct"), "session_id": tm["session"],
@@ -174,7 +220,8 @@ def sprint_stop(conn, req, now):
     pid = int(req["target"])
     cur = store.open_sprint(conn)
     if cur is None or int(cur["project_id"]) != pid:
-        return "refused", f"no open sprint for project #{pid}", None
+        p = store.get_project(conn, pid)
+        return "refused", f"{p['name'] if p else 'this project'} has no sprint to stop", None
     params = json.loads(req["params"]) if req.get("params") else {}
     why = "owner stop" + (f": {params['reason']}" if params.get("reason") else "")
     actions.perform(conn, "sprint.end", {"sprint_id": cur["id"], "reason": why}, actor=ACTOR, via=VIA)

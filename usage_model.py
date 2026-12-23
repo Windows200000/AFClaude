@@ -252,7 +252,7 @@ def fire_times(paths=None):
             if not isinstance(group, dict):
                 continue
             for h in group.values():
-                if (isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed")
+                if (isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed", "sprint")
                         and not chat_run.is_chat(h)):
                     out.append(_ts(h[field]))
     return sorted(t for t in out if t)

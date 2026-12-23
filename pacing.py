@@ -405,7 +405,7 @@ def fire_times(files=None):
             continue
         g = st.get(group) if isinstance(st, dict) else None
         for h in (g.values() if isinstance(g, dict) else g if isinstance(g, list) else []):
-            if (isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed")
+            if (isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed", "sprint")
                     and not chat_run.is_chat(h)):   # a run started in chat: AFClaude typed nothing (its run row counts)
                 t = _ts(h[field])
                 if t:
