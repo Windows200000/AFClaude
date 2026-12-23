@@ -501,6 +501,28 @@ def _p_self_user(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
     return who.user_id is not None and p.get("user_id") == who.user_id
 
 
+def _p_first_owner_link(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """The setup page, inside the transaction that spends a first-owner link (setup.claim_code marks it),
+    while no person is an owner."""
+    link = store.spending_link(conn) if conn.in_transaction else None
+    return link is not None and link["kind"] == "first_owner" and not store.has_person_owner(conn)
+
+
+def _p_first_owner_grant(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    return p.get("scope") == "owner" and _p_first_owner_link(conn, who, p)
+
+
+def _p_self_or_link(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """A user's own factors; or the setup page writing them while it spends a link: the first owner's, or
+    on a reset link only that user's."""
+    if who.kind != "setup":
+        return _p_self_user(conn, who, p)
+    link = store.spending_link(conn) if conn.in_transaction else None
+    if link is not None and link["kind"] == "reset":
+        return bool(p.get("user_id") == link["user_id"])
+    return _p_first_owner_link(conn, who, p)
+
+
 def _p_own_login_session(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
     """A user ends their own browser sessions: one (`session_id`), or all of theirs (`user_id`)."""
     sid = p.get("session_id")
@@ -514,7 +536,8 @@ PREDICATES: dict[str, Predicate] = {
     "pause_clear": _p_pause_clear, "own_session": _p_own_session, "assigned_task": _p_assigned_task,
     "start_pending": _p_start_pending, "alerts_doc": _p_alerts_doc, "review_session": _p_review_session,
     "review_writer": _p_review_writer, "review_report": _p_review_report, "self_user": _p_self_user,
-    "own_login_session": _p_own_login_session,
+    "own_login_session": _p_own_login_session, "first_owner_link": _p_first_owner_link,
+    "first_owner_grant": _p_first_owner_grant, "self_or_link": _p_self_or_link,
 }
 # Predicates that make a direct write only inside the agent's own project (the scope check follows them).
 PROJECT_BOUND = ("alerts_doc", "start_pending", "assigned_task", "review_report")
@@ -531,6 +554,8 @@ def _proj(scope: str = "project_strict", human: roles.Role = "editor", **kw: Any
 
 OWNER = Perm()                                                       # global, owner only: nobody else
 SELF = Perm(human=None, kinds=("user",), kinds_if="self_user", note="a person's own account")
+LINK_FACTOR = Perm(human=None, kinds=("user", "setup"), kinds_if="self_or_link",
+                   note="a person's own account, or the setup page spending a link for it")
 DEPLOY = Perm(task_manager="self_project", runner=True, note="a deploy step (D-106)")
 INTERNAL = Perm(human=None, runner=True, note="a runner's own step")
 OWNER_RUNNER = Perm(runner=True, note="the owner and a runner: no task-manager, no agent")
@@ -675,7 +700,7 @@ MATRIX: dict[str, Perm] = {
     "user_model.set": Perm(runner=True, agent="direct_if", agent_if="review_writer", agent_miss="refuse"),
     "cost_model.set": Perm(runner=True, agent="direct_if", agent_if="review_writer", agent_miss="refuse"),
     # --- users, grants, machines (A1; managers grant editor and viewer, enforced in the action too)
-    "grant.set": Perm(scope="grant", human="manager"),
+    "grant.set": Perm(scope="grant", human="manager", kinds=("setup",), kinds_if="first_owner_grant"),
     "grant.remove": Perm(scope="grant", human="manager"),
     "grant.sync_groups": Perm(human=None, kinds=("user",), kinds_if="self_user",
                               note="the OIDC login's own call (6b), for the user logging in"),
@@ -693,17 +718,18 @@ MATRIX: dict[str, Perm] = {
     "auth.session_revoke": Perm(kinds=("user",), kinds_if="own_login_session", note="an owner, or one's own"),
     # the local login (phase 6a S4): a person's factors are their own (the host owner's too); machines, agents,
     # task-managers and runners never
-    "user.create_person": OWNER,
+    "user.create_person": Perm(kinds=("setup",), kinds_if="first_owner_link"),
     "user.set_display_tz": SELF,
-    "auth.set_password": SELF,
+    "auth.set_password": LINK_FACTOR,
     "auth.rehash_password": SELF,
-    "auth.set_totp": SELF,
+    "auth.set_totp": LINK_FACTOR,
     "auth.use_totp_step": SELF,
-    "auth.set_recovery_codes": SELF,
+    "auth.set_recovery_codes": LINK_FACTOR,
     "auth.use_recovery_code": SELF,
     "auth.remember_device": SELF,
     "auth.forget_devices": Perm(kinds=("user",), kinds_if="self_user", note="an owner, or one's own"),
     "auth.clear_factors": Perm(human=None, note="admin reset-auth, on the host"),
+    "auth.clear_failures": Perm(human=None, note="admin reset-auth, on the host"),
     "auth.record_failure": Perm(human=None, kinds=("login",)),
     "setup.mint_code": OWNER,
     "setup.claim_code": Perm(human=None, kinds=("setup",)),

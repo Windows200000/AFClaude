@@ -84,6 +84,8 @@ class Env:
     login_poll: float = LOGIN_POLL
     repo_dir: Callable[[], str] = host.repo_dir
     params: dict[str, Any] = field(default_factory=dict)
+    environ: Mapping[str, str] = field(default_factory=lambda: os.environ)
+    at_terminal: Callable[[], bool] = identity.at_terminal
 
     def perform(self, name: str, params: Mapping[str, Any]) -> Any:
         return actions.perform(self.conn, name, dict(params), actor=self.actor, via=self.via)
@@ -416,11 +418,39 @@ def run_step(env: Env, name: str) -> dict[str, Any]:
     return detail
 
 
+def offer_owner_link(env: Env) -> None:
+    """The setup's last words where the dashboard is on (AFCLAUDE_PUBLIC_URL) and no person owns it yet: the
+    first owner's link (docs/phase6a_plan.md §3.5, D-293), printed here only, and only on a screen: a captured
+    run would keep a working link. Without the URL nothing changes."""
+    url = env.environ.get("AFCLAUDE_PUBLIC_URL")
+    if not url or store.has_person_owner(env.conn):
+        return
+    from dashboard import setup as signin         # late: the web's dependencies, only where the dashboard is on
+    from dashboard.security import PublicUrl
+    try:
+        PublicUrl.parse(url)
+    except ValueError as exc:                     # MCP takes more addresses than the dashboard (§10.2)
+        env.out(f"The dashboard has no owner yet, and no link can be made for one with this AFCLAUDE_PUBLIC_URL: {exc}")
+        return
+    hint = ("The dashboard has no owner yet. For the link to become it, type in a plain terminal on the server: "
+            "docker exec -it afclaude-mcp afclaude admin setup-link")
+    if not env.at_terminal():
+        env.out(hint)
+        return
+    try:
+        link = signin.mint_first_owner_link(env.conn, url, env.environ)
+    except signin.ClaudeRefused:                  # D-439: a Claude chat never gets a sign-in link
+        env.out(hint)
+        return
+    env.out(f"The dashboard has no owner yet. Open this link to become it (works once, for 24 h):\n{link}")
+
+
 def run(env: Env) -> int:
     """Everything that is not done yet, in order; resumes where an earlier run stopped. 0 when the setup is finished."""
     rec = begin(env)
     if setupstate.finished(rec):
         env.out("The setup of this install is finished.")
+        offer_owner_link(env)
         return 0
     done = [s for s in setupstate.STEPS if s in rec["steps"] and s not in ("data_dir", "install_mode")]
     if done:
@@ -431,4 +461,5 @@ def run(env: Env) -> int:
             break
         env.out(f"== {nxt}")
         run_step(env, nxt)
+    offer_owner_link(env)
     return 0

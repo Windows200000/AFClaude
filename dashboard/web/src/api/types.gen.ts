@@ -51,6 +51,13 @@ export interface FactorRequest {
 }
 
 /**
+ * `error.details` of a 403 with a reason.
+ */
+export interface ForbiddenDetails {
+  readonly reason: "no_session" | "csrf_token" | "no_second_factor";
+}
+
+/**
  * GET /api/v1/health (public, no secrets): `db` is "ok" or the kind of the database problem
  * (store.health(): missing, read_only, disk_full, corrupt, schema_too_new, ...).
  */
@@ -111,11 +118,75 @@ export interface MeUser {
  */
 export type SanitizedHtml = string & { readonly __brand: "SanitizedHtml" };
 
+/**
+ * POST /api/v1/setup/begin: the link's token, the sign-in name (a reset link has one already) and the
+ * password.
+ */
+export interface SetupBeginRequest {
+  readonly token: string;
+  readonly username?: string | null;
+  readonly password: string;
+}
+
+/**
+ * The authenticator to add: scan `qr_svg` (a data: image of `provisioning_uri`) or type the seed, then
+ * send a code to setup/confirm. Nothing is written yet; this lasts 10 minutes.
+ */
+export interface SetupBeginResponse {
+  readonly username: string;
+  readonly kind: "first_owner" | "reset";
+  readonly provisioning_uri: string;
+  readonly seed_base32: string;
+  readonly qr_svg: string;
+}
+
+/**
+ * POST /api/v1/setup/check: what the page's link is, before it shows a form. Spends nothing.
+ */
+export interface SetupCheckRequest {
+  readonly token: string;
+}
+
+/**
+ * `kind`: set unless `unknown`. `username`: the account of an open reset link.
+ */
+export interface SetupCheckResponse {
+  readonly state: "open" | "expired" | "unknown";
+  readonly kind: "first_owner" | "reset" | null;
+  readonly username: string | null;
+}
+
+/**
+ * POST /api/v1/setup/confirm: a code of the new authenticator.
+ */
+export interface SetupConfirmRequest {
+  readonly code: string;
+}
+
+/**
+ * The account is set up; sign in with it (auth/login). `recovery_codes` are shown this once.
+ */
+export interface SetupConfirmResponse {
+  readonly username: string;
+  readonly recovery_codes: readonly string[];
+}
+
+/**
+ * GET /api/v1/setup/status (public): `done` once a person is an owner. A reset link works either way.
+ */
+export interface SetupStatusResponse {
+  readonly status: "open" | "done";
+}
+
 export const ENDPOINTS = {
   health: { method: "GET", path: "/api/v1/health", access: "public", role: null, idempotent: false },
   api_schema: { method: "GET", path: "/api/v1/schema.json", access: "session", role: "viewer", idempotent: false },
   me: { method: "GET", path: "/api/v1/me", access: "public", role: null, idempotent: false },
   auth_login: { method: "POST", path: "/api/v1/auth/login", access: "public", role: null, idempotent: false },
+  setup_status: { method: "GET", path: "/api/v1/setup/status", access: "public", role: null, idempotent: false },
+  setup_check: { method: "POST", path: "/api/v1/setup/check", access: "public", role: null, idempotent: false },
+  setup_begin: { method: "POST", path: "/api/v1/setup/begin", access: "public", role: null, idempotent: false },
+  setup_confirm: { method: "POST", path: "/api/v1/setup/confirm", access: "public", role: null, idempotent: false },
   auth_factor: { method: "POST", path: "/api/v1/auth/factor", access: "public", role: null, idempotent: false },
   auth_logout: { method: "POST", path: "/api/v1/auth/logout", access: "session", role: "signed_in", idempotent: false },
 } as const;
@@ -126,6 +197,10 @@ export interface EndpointTypes {
   readonly api_schema: { readonly params: null; readonly request: null; readonly response: ApiSchemaResponse };
   readonly me: { readonly params: null; readonly request: null; readonly response: MeResponse };
   readonly auth_login: { readonly params: null; readonly request: LoginRequest; readonly response: LoginResponse };
+  readonly setup_status: { readonly params: null; readonly request: null; readonly response: SetupStatusResponse };
+  readonly setup_check: { readonly params: null; readonly request: SetupCheckRequest; readonly response: SetupCheckResponse };
+  readonly setup_begin: { readonly params: null; readonly request: SetupBeginRequest; readonly response: SetupBeginResponse };
+  readonly setup_confirm: { readonly params: null; readonly request: SetupConfirmRequest; readonly response: SetupConfirmResponse };
   readonly auth_factor: { readonly params: null; readonly request: FactorRequest; readonly response: LoginResponse };
   readonly auth_logout: { readonly params: null; readonly request: null; readonly response: LogoutResponse };
 }

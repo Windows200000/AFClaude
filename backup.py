@@ -833,6 +833,9 @@ def verify(bundle: str, password: bytes | None = None) -> dict[str, Any]:
         shutil.rmtree(work, ignore_errors=True)
 
 
+SIGN_INS_NOTE = ("dashboard sign-ins are as old as this backup: passwords changed and recovery codes used since then "
+                 "work again. Sign in and make new recovery codes.")
+
 def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli",
             at: Optional[datetime] = None, password: bytes | None = None, claude_into: str | None = None,
             claude: Any = None, accept_rehearsal: bool = False) -> dict[str, Any]:
@@ -961,6 +964,7 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
                                           f"restored from a backup (bundle of {moment}): its processes belong to the "
                                           "install that was backed up"), actor, via=via, state_actor=identity.runner_actor("restore", conn))
             claude_record = (claude.prepare(conn, manifest, claude_into, actor=actor, via=via) if claude is not None else None)
+            sign_ins = conn.execute("SELECT 1 FROM credentials WHERE kind='password' LIMIT 1").fetchone() is not None
             check = _meta(conn, "master_key_check")
             conn.execute("PRAGMA journal_mode=DELETE")       # fold the WAL in: one file to move
         finally:
@@ -996,7 +1000,7 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
                 "paused": res["paused"], "reason": res["reason"], "at": moment, "archive": placed.get(ARCHIVE_DIR),
                 "kept": sorted(p for n, p in placed.items() if n != ARCHIVE_DIR),
                 "master_key": manifest["master_key"]["key_id"] if manifest["master_key"] is not None else None,
-                "claude": claude_record}
+                "claude": claude_record, **({"sign_ins": SIGN_INS_NOTE} if sign_ins else {})}
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)

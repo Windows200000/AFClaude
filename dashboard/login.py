@@ -34,7 +34,7 @@ import store
 from dashboard import credentials
 from dashboard.auth import factors, ratelimit
 from dashboard.errors import ApiError
-from dashboard.security import client_address
+from dashboard.security import client_address, forbidden_details
 
 if TYPE_CHECKING:
     from dashboard.routes import HalfLogin, Session, SessionBackend
@@ -175,6 +175,18 @@ class LoginGuard:
                    "you, wait a while and try again. If it wasn't, someone is guessing: check who can reach the "
                    "dashboard.")
 
+    def failed_link(self, conn: sqlite3.Connection, limits: Limits) -> None:
+        """Record a setup link that leads nowhere under the address (address_limits); alert at its limit: from
+        there on sign-ins from the address are refused before failed() could tell anyone."""
+        key, rule = limits[0]
+        credentials.record_address_failure(conn, key)
+        now = _now()
+        if ratelimit.reached_limit(credentials.failure_times(conn, key), now, rule) and self.alert_due("links", now):
+            send_alert("Many invalid setup links on the dashboard",
+                       "Someone opened many setup or reset links that don't exist, from one address. No one got in, "
+                       "but sign-ins from that address are slowed down for a while. If that wasn't you, someone is "
+                       "guessing: check who can reach the dashboard.")
+
 
 @asynccontextmanager
 async def hash_slot() -> AsyncIterator[None]:
@@ -192,6 +204,12 @@ async def hash_slot() -> AsyncIterator[None]:
 
 def _limits(config: _Config, account: str, address: str) -> Limits:
     return ((account, config.account), (credentials.address_key(address), config.address))
+
+
+async def address_limits(db_path: str | None, request: Request) -> Limits:
+    """The per-address limit alone, for the setup page: a link has no account to count against."""
+    config = await _db(db_path, _config)
+    return ((credentials.address_key(client_address(request, config.proxies)), config.address),)
 
 
 def _second_factors(conn: sqlite3.Connection, user_id: int) -> tuple[CodeKind, ...]:
@@ -241,7 +259,7 @@ async def _password_step(sessions: SessionBackend, guard: LoginGuard, db_path: s
     owed = await _db(db_path, lambda conn: _second_factors(conn, uid))
     if not owed:
         raise ApiError(403, "forbidden", "this account has no second sign-in step set up, so it can't sign in: "
-                                         "reset its sign-in on the server")
+                                         "reset its sign-in on the server", forbidden_details("no_second_factor"))
     session, cookie = await sessions.start_half(request, uid, checked)
     return SignIn(session, (cookie,), owed, config.remember_days)
 

@@ -46,9 +46,11 @@ from starlette.responses import Response
 
 import actions
 import store
-from dashboard import login
+from dashboard import login, registration
 from dashboard.api_types import (PARAM_NAME_RE, ApiSchemaResponse, FactorRequest, HealthResponse, LoginRequest,
-                                 LoginResponse, LogoutResponse, MeResponse, MeUser, Model, Params, Role)
+                                 LoginResponse, LogoutResponse, MeResponse, MeUser, Model, Params, Role,
+                                 SetupBeginRequest, SetupBeginResponse, SetupCheckRequest, SetupCheckResponse,
+                                 SetupConfirmRequest, SetupConfirmResponse, SetupStatusResponse)
 from dashboard.errors import ApiError, error_response, internal
 from dashboard.security import WRITE_METHODS, PublicUrl, csrf_guard, pre_session_ok, read_body, write_guard
 
@@ -62,7 +64,8 @@ Access = Literal["public", "session"]
 API_PREFIX = "/api/v1/"
 # §9.4: the only endpoints reachable without a session (W6/W7/6b/5a add theirs by name). `me` answers
 # an anonymous browser too: it starts the pre-session whose CSRF token the login and setup posts carry.
-PUBLIC_ALLOWED = frozenset({"health", "me", "auth_login", "auth_factor"})
+PUBLIC_ALLOWED = frozenset({"health", "me", "auth_login", "auth_factor", "setup_status", "setup_check",
+                            "setup_begin", "setup_confirm"})
 # The least a session endpoint needs: "signed_in" = any signed-in person, a grant or not (the "no
 # access yet" view, sign out); then 5a's roles, each including the ones before it.
 MinRole = Literal["signed_in", "viewer", "editor", "manager", "owner"]
@@ -196,6 +199,7 @@ class AppContext:
     visible_projects: VisibleProjects
     sessions: SessionBackend = no_sessions
     logins: login.LoginGuard = field(default_factory=login.LoginGuard)
+    registrations: registration.Registrations = field(default_factory=registration.Registrations)
     reported: dict[tuple[str, str], float] = field(default_factory=dict)     # _report_db_error
 
 
@@ -586,6 +590,44 @@ async def auth_factor(call: Call) -> Reply:
                                 "Secure; HttpOnly; SameSite=Strict")
 
 
+async def setup_status(call: Call) -> Reply:
+    done = await registration.status(call.ctx.db_path)
+    return Reply(SetupStatusResponse(status="done" if done else "open"))
+
+
+async def setup_check(call: Call) -> Reply:
+    body = call.json_body(SetupCheckRequest)
+    link = await registration.check(call.ctx.logins, call.ctx.db_path, call.request, body.token)
+    return Reply(SetupCheckResponse(state=link.state, kind=link.kind, username=link.username))
+
+
+def _setup_session(call: Call) -> Session:
+    """The pre-session a registration is kept under."""
+    if call.session is None:
+        raise RuntimeError("a setup write without a session")
+    if call.principal is not None:
+        raise ApiError(409, "conflict", "sign out first")
+    return call.session
+
+
+async def setup_begin(call: Call) -> Reply:
+    body = call.json_body(SetupBeginRequest)
+    session = _setup_session(call)
+    begun = await registration.begin(call.ctx.registrations, call.ctx.logins, call.ctx.db_path, call.request,
+                                     session.id_sha256, body.token, body.username, body.password)
+    return Reply(SetupBeginResponse(username=begun.username, kind=begun.kind,
+                                    provisioning_uri=begun.provisioning_uri, seed_base32=begun.seed_base32,
+                                    qr_svg=begun.qr_svg))
+
+
+async def setup_confirm(call: Call) -> Reply:
+    body = call.json_body(SetupConfirmRequest)
+    session = _setup_session(call)
+    username, codes = await registration.confirm(call.ctx.registrations, call.ctx.db_path, session.id_sha256,
+                                                 body.code)
+    return Reply(SetupConfirmResponse(username=username, recovery_codes=codes))
+
+
 async def auth_logout(call: Call) -> Reply:
     if call.session is None:
         raise RuntimeError("auth_logout without a session")
@@ -605,6 +647,18 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("auth_login", "POST", "/api/v1/auth/login", "public", LoginRequest, LoginResponse, auth_login,
              "Sign in with name and password. Signed in on a remembered device; else the codes owed. 422 wrong "
              "name or password, 429 too many tries (Retry-After), 503 busy."),
+    Endpoint("setup_status", "GET", "/api/v1/setup/status", "public", None, SetupStatusResponse, setup_status,
+             "Whether the first owner is still to be set up."),
+    Endpoint("setup_check", "POST", "/api/v1/setup/check", "public", SetupCheckRequest, SetupCheckResponse,
+             setup_check, "What a setup or reset link is: state, kind, a reset's account. Spends nothing. 429 too "
+             "many tries."),
+    Endpoint("setup_begin", "POST", "/api/v1/setup/begin", "public", SetupBeginRequest, SetupBeginResponse,
+             setup_begin, "The link's token, name and password; answers the authenticator to add. 404 dead link, "
+             "409 name taken, 422 name or password rule, 429 too many tries, 503 busy."),
+    Endpoint("setup_confirm", "POST", "/api/v1/setup/confirm", "public", SetupConfirmRequest,
+             SetupConfirmResponse, setup_confirm,
+             "A code of the new authenticator: the account is written and the recovery codes shown once. 404 dead "
+             "link, 409 start over, 422 wrong code."),
     Endpoint("auth_factor", "POST", "/api/v1/auth/factor", "public", FactorRequest, LoginResponse, auth_factor,
              "The code after the password (authenticator or recovery code). 401: start over, 422: wrong code, "
              "429 too many tries."),

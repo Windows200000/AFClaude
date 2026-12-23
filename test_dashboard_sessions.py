@@ -492,6 +492,9 @@ class _Req:
         self.headers = {"user-agent": "test"}
 
 
+BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup_confirm")
+
+
 @unittest.skipIf(bool(SKIP), SKIP)
 class RoleMatrix(unittest.TestCase):
     """W9: every endpoint × every kind of principal against its declared role."""
@@ -529,7 +532,7 @@ class RoleMatrix(unittest.TestCase):
         self.assertEqual({e.name: e.role for e in ENDPOINTS if e.access == "session"},
                          {"api_schema": "viewer", "auth_logout": "signed_in"})
         for ep in ENDPOINTS + EXTRA:
-            if ep.name in ("auth_login", "auth_factor"):        # public writes with a body: test_dashboard_login
+            if ep.name in BODY_WRITES:          # public writes with a body: test_dashboard_login, test_dashboard_setup
                 continue
             for who in (*PRINCIPALS, "nobody"):
                 self.who = who
@@ -608,8 +611,8 @@ class RealRows(DbCase):
 
     def test_route_by_role_matrix(self):
         for ep in self.ENDPOINTS_UNDER_TEST:
-            if ep.name.startswith("auth_"):     # a body, and sign-out ends the session: test_dashboard_login
-                continue
+            if ep.name.startswith("auth_") or ep.name in BODY_WRITES:   # a body, and sign-out ends the session:
+                continue                                                # test_dashboard_login, test_dashboard_setup
             for who in (*self.users, "nobody"):
                 if ep.name == "me":
                     want = 403 if who == "machine" else 200

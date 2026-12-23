@@ -102,7 +102,7 @@ The session's role is the user's highest on any project, so it only gates the en
 - The pre-session signing key is derived from the master key, so a restart or a second process doesn't invalidate a login in progress. `AFCLAUDE_PRESESSION_KEY` and the per-process key go away; tests pass a key in.
 
 ### 3.5 Setup link and first owner (S7; D-293)
-- `afclaude admin setup-link` prints `<public URL>/setup#<token>`; `afclaude setup` prints it as its last step once the dashboard is on. The token (256 bit) is in the fragment, so no server or proxy log ever has it. It is never written to a service log.
+- `afclaude admin setup-link` prints `<public URL>/setup#<token>`; `afclaude setup` prints it as its last step once the dashboard is on. Links are made only at a terminal (D-439), so on the server: `docker exec -it afclaude-mcp afclaude admin setup-link`; without one (a Claude chat, a script, the host wrapper, which passes no terminal) the commands refuse and the setup names this command instead. The token (256 bit) is in the fragment, so no server or proxy log ever has it. It is never written to a service log.
 - Stored as a hash in `setup_codes` (kind `first_owner`), single-use, 24 h, a new link ends the old one. Minting is refused once a person owner exists; machine owners don't count.
 - The page posts the token with username and password (`setup/begin`), shows the QR code and seed, and `setup/confirm` with the first TOTP code does it all in one transaction: no person owner yet, token claimed, user + owner grant + password + TOTP + recovery codes written. Two racing browsers have one winner; any failure leaves the link usable.
 - Then the ten recovery codes, shown once, with a "saved" confirmation.

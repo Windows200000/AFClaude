@@ -42,6 +42,12 @@ def _do(conn: sqlite3.Connection, user_id: int, name: str, **params: Any) -> Any
     return actions.perform(conn, name, {"user_id": user_id, **params}, actor=f"user:{user_id}", via="dashboard")
 
 
+def _version(conn: sqlite3.Connection, user_id: int, kind: str) -> int:
+    """What a replacement is checked against (0 = none yet): of two parallel ones, the second is refused."""
+    row = store.get_credential(conn, user_id, kind)
+    return int(row["version"]) if row else 0
+
+
 def _active_person(conn: sqlite3.Connection, user_id: int) -> store.Row | None:
     user = store.get_user(conn, user_id)
     return user if user and user["kind"] == "person" and user["revoked_at"] is None else None
@@ -133,10 +139,12 @@ def replace_totp(conn: sqlite3.Connection, user_id: int, seed: bytes, code: str,
                  now: float | None = None) -> Any:
     """Set a new authenticator once the user has typed a code of it (WrongCredential otherwise); that code
     counts as used."""
+    version = _version(conn, user_id, "totp")
     step = totp.verify(seed, code, time.time() if now is None else now, None)
     if step is None:
         raise WrongCredential("the code is wrong")
-    return _do(conn, user_id, "auth.set_totp", sealed=seal_seed(user_id, seed), step=step, keep=keep)
+    return _do(conn, user_id, "auth.set_totp", sealed=seal_seed(user_id, seed), step=step, keep=keep,
+               version=version)
 
 
 def use_totp(conn: sqlite3.Connection, user_id: int, code: str, now: float | None = None) -> bool:
@@ -166,8 +174,10 @@ def make_recovery_codes(user_id: int) -> tuple[list[str], str, list[str]]:
 
 def new_recovery_codes(conn: sqlite3.Connection, user_id: int, keep: str | None = None) -> list[str]:
     """Replace the user's recovery codes. -> the new ones, the only time they exist in clear."""
+    version = _version(conn, user_id, "recovery_pepper")
     codes, sealed_pepper, hashes = make_recovery_codes(user_id)
-    _do(conn, user_id, "auth.set_recovery_codes", sealed_pepper=sealed_pepper, hashes=hashes, keep=keep)
+    _do(conn, user_id, "auth.set_recovery_codes", sealed_pepper=sealed_pepper, hashes=hashes, keep=keep,
+        version=version)
     return codes
 
 
@@ -269,6 +279,11 @@ def record_failure(conn: sqlite3.Connection, username: str, address: str, accoun
     not the name's (device_key)."""
     actions.perform(conn, "auth.record_failure", {"keys": [account or account_key(username), address_key(address)]},
                     actor="login", via="dashboard")
+
+
+def record_address_failure(conn: sqlite3.Connection, key: str) -> None:
+    """One failed attempt that names no account (a setup link's token), under an address_key."""
+    actions.perform(conn, "auth.record_failure", {"keys": [key]}, actor="login", via="dashboard")
 
 
 def failure_times(conn: sqlite3.Connection, key: str) -> list[float]:

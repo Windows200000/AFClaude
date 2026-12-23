@@ -51,6 +51,17 @@ class ErrorResponse(Model):
     error: ErrorBody
 
 
+# `error.details.reason` of the 403s a sign-in or setup screen has to tell apart. `no_session`: the cookie's
+# session is missing or expired (call `me` for a new one); `csrf_token`: the token isn't this session's (call
+# `me`); `no_second_factor`: the account can't sign in until its sign-in is reset on the server.
+ForbiddenReason = Literal["no_session", "csrf_token", "no_second_factor"]
+
+
+class ForbiddenDetails(Model):
+    """`error.details` of a 403 with a reason."""
+    reason: ForbiddenReason
+
+
 class HealthResponse(Model):
     """GET /api/v1/health (public, no secrets): `db` is "ok" or the kind of the database problem
     (store.health(): missing, read_only, disk_full, corrupt, schema_too_new, ...)."""
@@ -211,3 +222,57 @@ class SanitizedHtml(RootModel[str]):
     @classmethod
     def _only_from_render(cls, data: Any) -> Any:
         raise ValueError("SanitizedHtml comes only from dashboard.markdown.render()")
+
+
+# ---------------------------------------------------------------- setup links (§3.5, dashboard/registration.py)
+
+LinkKind = Literal["first_owner", "reset"]
+# unknown: never made, used, replaced or no longer usable (one answer for all of them)
+LinkState = Literal["open", "expired", "unknown"]
+TOKEN_INPUT_MAX = 64            # a link's token has 43 characters (dashboard.setup.TOKEN_RE)
+
+
+class SetupStatusResponse(Model):
+    """GET /api/v1/setup/status (public): `done` once a person is an owner. A reset link works either way."""
+    status: Literal["open", "done"]
+
+
+class SetupCheckRequest(Model):
+    """POST /api/v1/setup/check: what the page's link is, before it shows a form. Spends nothing."""
+    token: str = Field(max_length=TOKEN_INPUT_MAX)
+
+
+class SetupCheckResponse(Model):
+    """`kind`: set unless `unknown`. `username`: the account of an open reset link."""
+    state: LinkState
+    kind: LinkKind | None
+    username: str | None
+
+
+class SetupBeginRequest(Model):
+    """POST /api/v1/setup/begin: the link's token, the sign-in name (a reset link has one already) and the
+    password."""
+    token: str = Field(max_length=TOKEN_INPUT_MAX)
+    username: str | None = Field(default=None, max_length=64)
+    password: str = Field(max_length=PASSWORD_INPUT_MAX)
+
+
+class SetupBeginResponse(Model):
+    """The authenticator to add: scan `qr_svg` (a data: image of `provisioning_uri`) or type the seed, then
+    send a code to setup/confirm. Nothing is written yet; this lasts 10 minutes."""
+    username: str
+    kind: LinkKind
+    provisioning_uri: str
+    seed_base32: str
+    qr_svg: str
+
+
+class SetupConfirmRequest(Model):
+    """POST /api/v1/setup/confirm: a code of the new authenticator."""
+    code: str = Field(max_length=64)
+
+
+class SetupConfirmResponse(Model):
+    """The account is set up; sign in with it (auth/login). `recovery_codes` are shown this once."""
+    username: str
+    recovery_codes: list[str]
