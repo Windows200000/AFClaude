@@ -29,6 +29,11 @@ const HOURS = 60;
 const DAYS = 24 * HOURS;
 const DAY_MS = DAYS * 60_000;
 
+/** A message kept for the next run (D-250). */
+function kept(id: string, text: string, minutes: number): Thread {
+  return { id, needsYou: false, quiet: false, messages: [{ from: "you", text, at: ago(minutes), noted: true }] };
+}
+
 const PRINTING: Thread = {
   id: "th-print",
   needsYou: true,
@@ -150,18 +155,14 @@ const TYPICAL: HomeData = {
       ],
       threads: [
         PRINTING,
-        {
-          id: "th-beds",
-          needsYou: false,
-          quiet: false,
-          messages: [{ from: "you", text: "Let me move beds by dragging them", at: ago(3 * HOURS), noted: true }],
-        },
-        {
-          id: "th-cards",
-          needsYou: false,
-          quiet: false,
-          messages: [{ from: "you", text: "Bigger text on the plant cards", at: ago(50), noted: true }],
-        },
+        kept("th-beds", "Let me move beds by dragging them", 3 * HOURS),
+        kept("th-shade", "Mark which beds are in shade", 170),
+        kept("th-water", "A watering note for each plant would help", 160),
+        kept("th-harvest", "Show the expected harvest month next to every plant, also for the ones sown indoors", 140),
+        kept("th-search", "Search the plant list", 120),
+        kept("th-metric", "Use centimetres everywhere", 95),
+        kept("th-undo", "An undo for a plant moved by mistake", 70),
+        kept("th-cards", "Bigger text on the plant cards", 50),
         {
           id: "th-calendar",
           needsYou: false,
@@ -213,12 +214,7 @@ const TYPICAL: HomeData = {
         { id: "t12", title: "Service reminders", state: "later" },
       ],
       threads: [
-        {
-          id: "th-yearly",
-          needsYou: false,
-          quiet: false,
-          messages: [{ from: "you", text: "Add a yearly total to the overview", at: ago(1 * DAYS), noted: true }],
-        },
+        kept("th-yearly", "Add a yearly total to the overview", 1 * DAYS),
         {
           id: "th-total",
           needsYou: false,

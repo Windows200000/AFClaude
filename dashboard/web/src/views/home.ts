@@ -1,11 +1,11 @@
 // Home (design F1, docs/phase6a_plan.md step S1): the inbox first, then the glance, then one
-// block per project with its important tasks and its two inputs, then what is already settled
+// block per project with its important tasks and its message box, then what is already settled
 // (D-365). A pure function of HomeData; no data access here (6c connects it).
 import { h } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { Inbox, Notices } from "./inbox.ts";
-import { ThreadCard } from "./messages.ts";
+import { isQueued, Queued, ThreadCard } from "./messages.ts";
 import { Overview } from "./overview.ts";
 import { Age, Field, Heading, WhenText, type Clock } from "./parts.ts";
 import { cacheMinutes, rereadLevel } from "./tiles.ts";
@@ -59,8 +59,11 @@ function RereadHint(props: { readonly data: HomeData }) {
 function ProjectBlock(props: { readonly project: Project; readonly data: HomeData; readonly clock: Clock;
   readonly actions: HomeActions }) {
   const { project, data, clock, actions } = props;
-  // a thread shows once: one that asks the reader something sits in the inbox instead (D-324)
-  const threads = project.canWrite ? project.threads.filter((thread) => !thread.needsYou) : [];
+  // a thread shows once: one that asks the reader something sits in the inbox instead (D-324), and one
+  // only kept for the next run sits in the list at the message box (D-250)
+  const mine = project.canWrite ? project.threads.filter((thread) => !thread.needsYou) : [];
+  const threads = mine.filter((thread) => !isQueued(thread));
+  const queued = mine.filter(isQueued).flatMap((thread) => thread.messages);
   return h("article", { className: "project" }, [
     h("header", { className: "item-head" }, [
       h("h3", null, project.name),
@@ -79,14 +82,17 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
     // one box per project (D-444): the person just writes, the message sorting decides whether it is answered
     // now or waits for the next run
     project.canWrite
-      ? h(Field, {
-        placeholder: "Message…",
-        label: `Message to ${project.name}`,
-        button: "Send",
-        // the cache figures are the current project's (one task-manager chat per project)
-        hint: project.current ? h(RereadHint, { data }) : null,
-        onSend: (text) => actions.send(project.id, text),
-      })
+      ? h("div", { className: "composer" }, [
+        h(Queued, { messages: queued, clock }),
+        h(Field, {
+          placeholder: "Message…",
+          label: `Message to ${project.name}`,
+          button: "Send",
+          // the cache figures are the current project's (one task-manager chat per project)
+          hint: project.current ? h(RereadHint, { data }) : null,
+          onSend: (text) => actions.send(project.id, text),
+        }),
+      ])
       : null,
   ]);
 }

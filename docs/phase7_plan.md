@@ -120,7 +120,7 @@ D-444: the dashboard has no instruction box any more; X1 decides whether the sor
 
 ### 3.4 Messages (X2)
 - `inbox.post(project, text)` after 4b Q4 (thread, project); 7a adds the sender's role: O / M → triage as built (D-241; D-252 straight in while the task-manager is working); E → no triage: `noted`, or straight in while the task-manager is working (§0). Viewers can't post.
-- The box (D-246/D-248/D-250, D-230 tooltips): a plain text box; after sending a spinner, then a checkmark (noted) or the thread expanding once delivered and answered; a noted message disappears once `included`; until then messages sit in the project's thread area with a small status word (D-444); a held message shows "held until <start>" (D-244); an error shows a red mark with the reason and Retry. After `ui_chat_reset_hours` without a message the box is empty again; closed threads under "earlier messages".
+- The box (D-246/D-248/D-250, D-230 tooltips): a plain text box; after sending a spinner, then a checkmark (noted) or the thread expanding once delivered and answered; a noted message disappears once `included`; messages that are answered or being answered are threads with a small status word; queued (noted) messages sit in a collapsed list that opens upward over the content, scrollable (D-250); a held message shows "held until <start>" (D-244); an error shows a red mark with the reason and Retry. After `ui_chat_reset_hours` without a message the box is empty again; closed threads under "earlier messages".
 - The message is session input for a task-manager that runs with the guards bypassed (§2): the 8 KB answer limit and the hourly cap apply; the triage prompt is not a security boundary (8c tests injection through it).
 
 ### 3.5 Run-now and the request card (Y2)

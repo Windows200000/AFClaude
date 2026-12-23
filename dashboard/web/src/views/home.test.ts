@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { h } from "preact";
+import { h, render as preactRender } from "preact";
 import render from "preact-render-to-string";
 import { setVerboseTooltips } from "../components/tooltip.ts";
 import { applyAction } from "../preview/previewActions.ts";
@@ -12,7 +12,9 @@ import { PreviewApp, shellState } from "../preview/previewApp.ts";
 import { sample, SCENARIOS, type Scenario } from "../preview/samples.ts";
 import { ROUTES, type NavigationEnv } from "../router.ts";
 import { Shell } from "../shell.ts";
+import { fakeDom, settle } from "../testing/dom.ts";
 import { Home } from "./home.ts";
+import { Bubbles, isQueued, Queued } from "./messages.ts";
 import type { HomeData, HomeActions } from "./types.ts";
 
 const SCENARIO_NAMES = SCENARIOS.map((scenario) => scenario.id);
@@ -90,7 +92,7 @@ function shownWords(html: string): string {
 }
 
 // D-442: one level of box. These are the classes styles.css draws a box for; none may sit in another.
-const BOXES = ["problem", "stopped", "bubble", "tile"];
+const BOXES = ["problem", "stopped", "bubble", "tile", "queued-list"];
 
 test("no box sits inside another box, on any page or state", () => {
   const boxed = (element: Element) => classes(element).some((name) => BOXES.includes(name));
@@ -133,7 +135,7 @@ test("a normal day shows what needs the owner, the usage, the plan and the proje
   const html = page("typical");
   for (const text of ["Needs your input", "Blocking", "How should the plant list be grouped?", "By sowing month",
     "Confirm a change", "Replies waiting for you", "Notices", "Session", "Week", "Holding until", "Up next",
-    "Garden planner", "Current", "Message…", "Waiting for a reply", "Held until", "✓ Noted", "Past"]) {
+    "Garden planner", "Current", "Message…", "Waiting for a reply", "Held until", "8 waiting for the next run", "Past"]) {
     assert.ok(html.includes(text), `missing: ${text}`);
   }
   assert.ok(!html.includes("Nothing needs you."));
@@ -155,10 +157,53 @@ test("each project has one message box, and only an answered message one of its 
     assert.equal(fields.at(-1)?.attributes["aria-label"], `Message to ${data.projects[index]?.name}`);
   }
   // a message kept for later waits for no reply, so it is not yellow (D-378)
-  for (const bubble of all(parse(page("typical"))).filter((element) => textOf(element).includes("✓ Noted")
-    && classes(element).includes("bubble"))) {
-    assert.ok(!classes(bubble).includes("bubble--waiting"), textOf(bubble));
-  }
+  const noted = { from: "you" as const, text: "Later is fine", at: data.now, noted: true };
+  const bubble = render(h(Bubbles, { messages: [noted], clock: { now: data.now, timeZone: data.timeZone } }));
+  assert.ok(bubble.includes("✓ Noted") && !bubble.includes("bubble--waiting"));
+});
+
+test("messages kept for the next run wait in a closed list at the box, not among the threads (D-250)", () => {
+  const data = sample("typical");
+  const blocks = all(parse(page("typical"))).filter((element) => classes(element).includes("project"));
+  const lines = blocks.map((block) => all(block).filter((element) => classes(element).includes("queued")));
+  assert.deepEqual(lines.map((found) => found.length), [1, 0, 1], "nothing waiting: no line");
+  assert.ok(!page("typical").includes("queued-list"), "closed at first");
+  const waiting = data.projects[0]?.threads.filter(isQueued) ?? [];
+  for (const thread of waiting) assert.ok(!page("typical").includes(thread.messages[0]?.text ?? "?"));
+});
+
+test("the waiting list opens on a press and closes on Escape or a press outside (D-250)", async () => {
+  const { document, root, container } = fakeDom();
+  const messages = [{ from: "you" as const, text: "Add a search", at: "2027-03-17T10:00:00+01:00", noted: true }];
+  preactRender(h(Queued, { messages, clock: { now: "2027-03-17T12:00:00+01:00", timeZone: "UTC" } }), container);
+  const button = () => root.all().find((node) => node.localName === "button");
+  const list = () => root.all().find((node) => node.localName === "ul");
+  const open = async () => {
+    button()?.dispatch("click");
+    // without a browser Preact runs effects (which listen for Escape and the press outside) 35 ms later
+    await new Promise((done) => setTimeout(done, 60));
+    assert.equal(list()?.className, "queued-list");
+    assert.ok(list()?.textContent.includes("Add a search"));
+  };
+  assert.equal(list(), undefined);
+  await open();
+  button()?.dispatch("click");
+  await settle();
+  assert.equal(list(), undefined, "a second press on the line closes it");
+  await open();
+  list()?.focus();
+  document.dispatch("keydown", { key: "Escape" });
+  await settle();
+  assert.equal(list(), undefined);
+  assert.equal(document.activeElement, button(), "the focus goes back to the line");
+  await open();
+  document.dispatch("pointerdown", { target: list() });
+  await settle();
+  assert.notEqual(list(), undefined, "a press in the list keeps it open");
+  document.dispatch("pointerdown", { target: root });
+  await settle();
+  assert.equal(list(), undefined);
+  preactRender(null, container);
 });
 
 test("with nothing waiting the page says so and shows no notices", () => {

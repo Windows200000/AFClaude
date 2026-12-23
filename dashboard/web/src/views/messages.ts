@@ -1,7 +1,7 @@
 // Messages to a project's task-manager (design F14, D-178, D-324): bubbles, one per message
 // (D-387), and the thread card with its reply field. A message still waiting shows yellow (D-378).
 import { h } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { Age, Field, WhenText, type Clock } from "./parts.ts";
 import type { Message, Project, Thread } from "./types.ts";
@@ -57,6 +57,85 @@ export function Bubbles(props: { readonly messages: readonly Message[]; readonly
       ]),
     ]);
   }));
+}
+
+/** Nothing in it was answered or is on its way: every message is kept for the next run (D-250). */
+export function isQueued(thread: Thread): boolean {
+  return thread.messages.every((message) => message.from === "you" && message.noted === true
+    && message.failed !== true && message.heldUntil === undefined);
+}
+
+/** The messages kept for the next run, at the message box: one line that says how many, and on a press
+ * a list that opens upwards over the page, like a drop-down (D-250). Escape, a press outside or the
+ * focus moving away closes it. */
+export function Queued(props: { readonly messages: readonly Message[]; readonly clock: Clock }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement | null>(null);
+  const id = useId();
+
+  useLayoutEffect(() => {
+    const box = root.current;
+    const list = box?.querySelector("ul");
+    if (!open || !box || !list) return;
+    // no taller than the room below the top bar, so its first lines are never behind it; with the line
+    // itself just under the bar, the page moves down first
+    const bar = document.querySelector(".topbar");
+    let room = box.getBoundingClientRect().top - (bar === null ? 0 : bar.getBoundingClientRect().bottom) - 8;
+    if (room < 96) {
+      window.scrollBy(0, room - 96);
+      room = 96;
+    }
+    list.style.setProperty("--queued-room", `${Math.floor(room)}px`);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (root.current?.contains(document.activeElement)) root.current.querySelector("button")?.focus();
+      setOpen(false);
+    };
+    const onOutside = (event: Event): void => {
+      if (root.current?.contains(event.target as Node) === false) setOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onOutside);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onOutside);
+    };
+  }, [open]);
+
+  if (props.messages.length === 0) return null;
+  return h("div", {
+    ref: root,
+    className: "queued",
+    onFocusOut: (event: FocusEvent) => {
+      const next = event.relatedTarget as Node | null;
+      if (next !== null && root.current?.contains(next) === false) setOpen(false);
+    },
+  }, [
+    h(Tooltip, {
+      short: "Kept for later; no reply yet.",
+      verbose: "They are picked up with the next piece of work on this project.",
+      control: true,
+      children: h("button", {
+        type: "button",
+        className: "link-button",
+        "aria-expanded": open ? "true" : "false",
+        "aria-controls": open ? id : undefined,
+        onClick: () => setOpen((value) => !value),
+      }, `${props.messages.length} waiting for the next run ${open ? "▾" : "▴"}`),
+    }),
+    // after the button in the page, so Tab goes into the list; it is drawn above (styles.css)
+    open
+      ? h("ul", { id, className: "queued-list", tabIndex: 0, "aria-label": "Waiting for the next run" },
+        props.messages.map((message, index) => h("li", { key: index }, [
+          h("span", null, message.text),
+          h(Age, { at: message.at, clock: props.clock }),
+        ])))
+      : null,
+  ]);
 }
 
 export interface ThreadActions {

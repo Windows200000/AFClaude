@@ -116,6 +116,20 @@ export class FakeElement extends FakeNode {
     this.ownerDocument.activeElement = this;
   }
 
+  /** Where a list hangs is measured in a real browser only. */
+  readonly style = { setProperty: (): void => {} };
+
+  getBoundingClientRect(): { top: number; bottom: number } {
+    return { top: 0, bottom: 0 };
+  }
+
+  contains(other: FakeNode | null): boolean {
+    for (let at = other; at !== null; at = at.parentNode) {
+      if (at === this) return true;
+    }
+    return false;
+  }
+
   showModal(): void {
     this.open = true;
   }
@@ -159,9 +173,24 @@ export class FakeDocument {
     return new FakeNode(3, data);
   }
 
-  addEventListener(): void {}
+  private readonly listeners = new Map<string, (event: object) => void>();
 
-  removeEventListener(): void {}
+  addEventListener(type: string, listener: (event: object) => void): void {
+    this.listeners.set(type, listener);
+  }
+
+  removeEventListener(type: string): void {
+    this.listeners.delete(type);
+  }
+
+  /** A key or a press somewhere on the page, for whoever listens on the whole document. */
+  dispatch(type: string, event: object): void {
+    this.listeners.get(type)?.(event);
+  }
+
+  querySelector(): null {
+    return null;
+  }
 }
 
 class FakeFormData {
@@ -184,7 +213,8 @@ export function fakeDom(): { document: FakeDocument; root: FakeElement; containe
   Object.assign(globalThis, { document, HTMLElement: FakeElement, HTMLFormElement: FakeElement,
     HTMLInputElement: FakeElement, HTMLSelectElement: FakeElement, FormData: FakeFormData,
     requestAnimationFrame: (run: () => void) => setTimeout(run, 0),
-    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id) });
+    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+    window: { scrollBy: (): void => {} } });
   const root = document.createElement("div");
   return { document, root, container: root as unknown as Element };
 }

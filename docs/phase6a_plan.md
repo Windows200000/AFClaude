@@ -63,7 +63,7 @@ The names W0–W11 in code comments, the README and the 6b/6c plans mean the old
 ## 3. Design details of what is left
 
 ### 3.1 The first owner preview (S1, S2; D-211)
-**Content.** Static files with dummy data, no backend: the preview build has no API client transport but the mock, and its page forbids every connection (`connect-src 'none'`). Screens in S1: the frame with the top bar, and Home (inbox with one answer field per question, one message box per project with its messages and their status words (D-444), reply bubbles and the yellow "waiting" state, the two usage lines, "Holding until", the lineup). In S2: sign-in, second step, setup link page, recovery codes, account, time-zone popup.
+**Content.** Static files with dummy data, no backend: the preview build has no API client transport but the mock, and its page forbids every connection (`connect-src 'none'`). Screens in S1: the frame with the top bar, and Home (inbox with one answer field per question, one message box per project (D-444) with its collapsed list of queued messages (D-250), reply bubbles and the yellow "waiting" state, the two usage lines, "Holding until", the lineup). In S2: sign-in, second step, setup link page, recovery codes, account, time-zone popup.
 
 **Screens without endpoints.** Views are pure functions of their props (`src/views/*.ts`). Home's dummy data lives in `src/preview/samples.ts`; 6c swaps the props for generated types and keeps the views. A test asserts that the real build imports nothing from `src/preview/`.
 

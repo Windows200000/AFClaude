@@ -1085,6 +1085,49 @@ h3 {
   margin: 0;
 }
 
+/* the messages waiting for the next run, over the page above the message box (D-250), never above the
+   phone's bottom bar */
+.queued {
+  position: relative;
+  align-self: flex-start;
+}
+
+.queued-list {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 40;
+  width: min(28rem, calc(100vw - 1.5rem));
+  max-height: min(14rem, var(--queued-room, 14rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+  padding: 0 0.75rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.queued-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.queued-list li:first-child {
+  border-top: 0;
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
 .tasks li {
   display: flex;
   align-items: center;
