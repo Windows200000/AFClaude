@@ -406,7 +406,7 @@ def fire_times(files=None):
         g = st.get(group) if isinstance(st, dict) else None
         for h in (g.values() if isinstance(g, dict) else g if isinstance(g, list) else []):
             if (isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed")
-                    and not chat_run.is_chat(h)):   # a run started in chat still counts as chat (chat_run_plan.md)
+                    and not chat_run.is_chat(h)):   # a run started in chat: AFClaude typed nothing (its run row counts)
                 t = _ts(h[field])
                 if t:
                     out.append(t)
@@ -420,8 +420,9 @@ def autonomous_spans(rows, fires):
     AUTO_MAX. Everything outside these spans is user usage, including the owner's own chats with
     the task-manager session (D-018) and rises no local transcript explains. The fires' typed-in messages are
     counted by the first sample after them (samples are 15 min apart), so a sample's own prompts
-    are reduced by the fires inside its interval first (as usage_model.user_signal does); without
+    are reduced by the fires inside its interval first (usage_model.typed_by_fires); without
     that, every run ended at its first sample and its usage was fitted as the user's."""
+    from usage_model import typed_by_fires
     spans = []
     for f in fires:
         end = f + AUTO_MAX
@@ -435,7 +436,7 @@ def autonomous_spans(rows, fires):
                 break
             act = r.get("activity")
             own = _dict(_dict(act).get("own"))
-            if _count(own, "human_prompts") > sum(1 for x in fires if start - FIRE_SLACK < x <= t):
+            if _count(own, "human_prompts") > typed_by_fires(own, fires, start, t):
                 end = t
                 break
             if start >= f and isinstance(act, dict) and "own" in act and not any(_count(own, k) for k in TURNS):
@@ -455,6 +456,17 @@ def run_rows():
     propagate (D-235): the decision then fails visibly instead of counting runs as the user."""
     import run_metrics
     return run_metrics.read_rows()
+
+
+def fired_rows(runs):
+    """The run rows without the runs the owner started in chat (by_owner, D-417): what the forecast
+    is fitted on and scored against. Booked and shown, such a run is a run like any other
+    (cycle_split); in the forecast it stays part of the owner's chats, so the nights go on leaving
+    room for work ordered in chat (D-325; docs/chat_run_plan.md §4.1). A run AFClaude started goes on to the
+    end of its own work here (its forecast_work_end, run_metrics.update), also where the booked row ends at the
+    run the owner started meanwhile."""
+    return [dict(r, work_end=r["forecast_work_end"]) if _dict(r).get("forecast_work_end") else r
+            for r in runs or () if not _dict(r).get("by_owner")]
 
 
 def run_spans(rows, fires, runs=None):
@@ -600,22 +612,23 @@ def user_intervals(rows, fires, runs=None):
     """-> [(t0, t1, weekly-% rise outside AFClaude's runs)] of consecutive samples in one weekly
     cycle (<= 1 h apart), 0 inside an autonomous AFClaude run (run_spans; in a run's work tail its
     other use, D-310). Outside the runs = the user's other use + the owner's design chats
-    (other_intervals: without the design chats)."""
+    (other_intervals: without the design chats) + the runs started in chat (fired_rows)."""
     return [(t0, t1, dw - d if tail else 0.0 if auto else dw)
-            for t0, t1, dw, auto, _, d, tail in _intervals(rows, fires, runs)]
+            for t0, t1, dw, auto, _, d, tail in _intervals(rows, fires, fired_rows(runs))]
 
 
 def other_intervals(rows, fires, runs=None):
     """-> [(t0, t1, the user's other weekly-% use)]: outside AFClaude's runs and without the
     owner's design chats (in a run's work tail: without its design share, the run's, D-310); what
-    the night gate forecasts (forecast_user, D-308)."""
+    the night gate forecasts (forecast_user, D-308). In a run started in chat: as in a chat (fired_rows)."""
     return [(t0, t1, 0.0 if auto and not tail else dw - d)
-            for t0, t1, dw, auto, _, d, tail in _intervals(rows, fires, runs)]
+            for t0, t1, dw, auto, _, d, tail in _intervals(rows, fires, fired_rows(runs))]
 
 
 def design_intervals(rows, fires, runs=None):
     """-> [(t0, t1, design-chat weekly-% rise)] (D-266: the owner's chats with the task-manager
-    outside runs and their work tails, _intervals' design part)."""
+    outside runs and their work tails, _intervals' design part). A run started in chat is a run here
+    (the booking, stage_eta's measured sessions); the forecast's measure is clean_design_intervals()."""
     return [(t0, t1, 0.0 if tail else d) for t0, t1, _, _, _, d, tail in _intervals(rows, fires, runs)]
 
 
@@ -643,7 +656,9 @@ def owner_design(t0, t1, d, ends):
 
 def clean_design_intervals(rows, fires, runs=None):
     """-> [(t0, t1, the owner's design chats, cleaned)]: design_intervals() through owner_design()
-    (D-325), the measure the design-chat forecast is fitted on."""
+    (D-325), the measure the design-chat forecast is fitted on: chats and the runs started in them
+    together (fired_rows)."""
+    runs = fired_rows(runs)
     ends = design_run_ends(runs)
     return [(t0, t1, owner_design(t0, t1, d, ends)) for t0, t1, d in design_intervals(rows, fires, runs)]
 
@@ -695,8 +710,9 @@ class Profile(list):
     a closed cycle with a final reading and enough sample coverage), cycle_end (the open cycle's reset), used (the user's
     use so far in it, at as_of), budget_weight; design_week (the owner's design chats' steady
     weekly %, cleaned, D-325; forecast_design), design_booked_week (the same uncleaned, for the
-    info), design_weeks (the closed weeks it was measured over) and design_used (the open cycle's
-    design chats so far, as booked: already in the weekly %, AFClaude's usage, D-308). All the
+    info; both with the runs started in chat, fired_rows), design_weeks (the closed weeks it was
+    measured over) and design_used (the open cycle's design chats so far, the runs started in them
+    too: already in the weekly %, AFClaude's usage, D-308). All the
     rest is the user's OTHER use; design chats are separate (D-266)."""
     week_total = None
     cycle_end = None
@@ -715,12 +731,13 @@ def fit_profile(rows, fires, now, runs=None, params=None):
     shrunk toward the mean rate) from the last FIT_CYCLES closed cycles, plus the weekly budget
     of the open cycle: the user's OTHER use (outside AFClaude's runs and the design chats). Plus
     the owner's design chats' steady weekly amount (D-264), from the cleaned measure (D-325,
-    owner_design): 168 x their rise / the covered hours of the same closed cycles. runs =
-    run_metrics rows (default: none). params = predictor_params() (default: read them).
+    owner_design): 168 x their rise / the covered hours of the same closed cycles; the runs started
+    in chat count as chats here (fired_rows). runs = run_metrics rows (default: none). params = predictor_params() (default: read them).
     -> (Profile | None, info text)."""
     P = predictor_params()[0] if params is None else {**PREDICTOR_DEFAULTS, **params}
     rows = sorted((r for r in rows if _ts(_dict(r).get("at")) and _ts(r["at"]) <= now + timedelta(minutes=1)),
                   key=lambda r: _ts(r["at"]))
+    runs = fired_rows(runs)
     iv = _intervals(rows, fires, runs)
     ends = design_run_ends(runs)
     closed = sorted({x[4] for x in iv if x[4] is not None and x[4] <= now})[-FIT_CYCLES:]
@@ -1454,7 +1471,8 @@ def threshold_lines(ti):
            else "predicted week end ± ? (too little data)",
            (f"forecast per week: other user use {f['other_week']:g}% + your design chats {f['design_week']:g}% "
             f"(cleaned, D-325; booked {f['design_booked_week']:g}%; mean of {f['design_weeks']} week(s)); the "
-            f"gate adds both, design chats already used count as AFClaude's usage (D-308)"
+            f"gate adds both, the chats with the runs started in them (D-417), design chats already used count as "
+            f"AFClaude's usage (D-308)"
             if f.get("other_week") is not None else f"forecast: {f.get('source')}"),
            f"threshold {t['active']:g}% ({t['source']}; dynamic default {t['dynamic_default']:g}%"
            f"{pm(t['dynamic_default_sd'])} = one session window left)"]

@@ -141,8 +141,8 @@ class Fire(DB):
 
 
 class Callers(unittest.TestCase):
-    """Every fire() call in the code passes driver= (a literal: owner for the inbox delivery, auto for every
-    other one) and prompt=. The callers' own suites check the values at run time (test_compaction,
+    """Every fire() call in the code passes driver= (a literal: auto; the inbox delivery's is the owner's
+    unless it is a notice of an agent's proposal) and prompt=. The callers' own suites check the values at run time (test_compaction,
     test_inbox, test_dispatcher, test_pick, test_usage_review)."""
     EXPECTED = {"keepalive.py": 6, "dispatcher.py": 1, "inbox_worker.py": 1, "usage_review.py": 1}
 
@@ -175,8 +175,9 @@ class Callers(unittest.TestCase):
             with self.subTest(path=path, line=n.lineno):
                 self.assertIn("driver", kw)
                 self.assertIn("prompt", kw)
-                self.assertIsInstance(kw["driver"], ast.Constant)
-                self.assertEqual(kw["driver"].value, "owner" if path == "inbox_worker.py" else "auto")
+                self.assertEqual(ast.unparse(kw["driver"]),
+                                 "'auto' if m['origin'] == store.PROPOSAL_ORIGIN else 'owner'"
+                                 if path == "inbox_worker.py" else "'auto'")
         self.assertEqual(found, self.EXPECTED)
 
     def test_every_send_without_fire_records_first(self):

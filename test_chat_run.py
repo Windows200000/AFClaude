@@ -148,17 +148,33 @@ class Detect(unittest.TestCase):
         """First seen late (AFClaude was down): the record is the current run's, never one that is over."""
         chat = [owner(0)] + [e for i in range(0, 420, 60) for e in (worker(i + 1, f"w{i}"), report(i + 59, f"w{i}"))]
         got = self.run_at(400, *chat)
+        self.assertEqual(got, cr.ChatRun(m(359), cr.BY_OWNER_EARLIER))          # not the fired run's before it
+        got = self.run_at(400, keepalive(0), *chat[1:], fires=[-310])
         self.assertEqual(got, cr.ChatRun(m(359), cr.WENT_ON))
 
     def test_a_run_waits_as_long_as_something_of_its_own_is_open(self):
-        def waits(at, *es):
+        def waits(at, *es, end=300):
             es = [e for x in es for e in (x if isinstance(x, list) else [x])]
-            return cr.waits(run_metrics.main_work(es, T - timedelta(days=1), m(at)), m(at), L)
+            return cr.waits(run_metrics.main_work(es, T - timedelta(days=1), m(at)), m(at), L, m(end))
         self.assertTrue(waits(40, owner(0), timer(1)))                          # 22.12. 19:12: until the next window
         self.assertTrue(waits(40, owner(0), worker(1)))
         self.assertFalse(waits(45, owner(0), timer(1), report(41, "b1")))
         self.assertFalse(waits(40, owner(0)))
         self.assertFalse(waits(302, owner(0), timer(1)))                        # died with its process: never reports
+        chat = [owner(0), worker(1), report(30), owner(400), timer(401)]
+        self.assertFalse(waits(420, *chat))                                     # a plain chat after the run's cap
+        self.assertTrue(waits(420, *chat, end=401))                             # in the run: the owner's order for it
+        self.assertTrue(waits(420, owner(0), worker(280), report(400), timer(401)))       # its own turn
+        self.assertFalse(waits(120, owner(0), worker(1), report(30), owner(100), timer(101), end=60))     # a limit
+
+    def test_the_owners_message_that_started_it(self):
+        sid = "abcdefgh-1"
+        rec = {"kind": cr.KIND, "reason": cr.BY_OWNER, "at": m(0).isoformat(), "session": "other-after-a-clear"}
+        key = cr.key_of(m(0), sid)
+        self.assertEqual(cr.owner_start(key, rec, sid), m(0))
+        self.assertIsNone(cr.owner_start(key, rec, rec["session"]))              # typed in the session before the /clear
+        self.assertIsNone(cr.owner_start(key, dict(rec, reason=cr.WENT_ON), sid))
+        self.assertIsNone(cr.owner_start(key, {"at": m(0).isoformat()}, sid))    # a fired run
 
     def test_the_key_is_the_transcripts_time(self):
         self.assertEqual(cr.key_of(T, SID), "chat-run-2026-12-22T09:00:00+00:00-abcdef01")

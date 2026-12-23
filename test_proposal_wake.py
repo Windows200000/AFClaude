@@ -124,6 +124,7 @@ class Wake(test_run_now.Base):
 
     def fake_fire(self, sid, cwd, msg, plan, **kw):
         self.sent.append((sid, msg, plan))
+        self.fire_kw = getattr(self, "fire_kw", []) + [kw]
         return 0, "", ""
 
     def notice(self, n=1):
@@ -152,6 +153,22 @@ class Wake(test_run_now.Base):
         self.assertIn("tasks.py review", msg)
         self.assertEqual(self.msg(mid)["status"], "delivered")
         self.assertEqual(self.wakes(), [])
+
+    def test_the_notice_is_afclaudes_message_whatever_the_prompts_wording(self):
+        """Its driver in typed_messages, and what the readers of the transcript see in its opening."""
+        import owner_words
+        self.running = True
+        with mock.patch.object(inbox, "prompt", return_value="[AFClaude inbox #{id}] Please review ({at}): {text} {notes}"):
+            mid = self.notice()
+            self.assertEqual(self.process(), {"delivered": 1})
+        ((_, msg, _),) = self.sent
+        self.assertEqual(msg[:len(owner_words.proposal_opening(mid))], owner_words.proposal_opening(mid))
+        self.assertIn("Please review", msg)
+        self.assertEqual(self.fire_kw[0]["driver"], "auto")
+        self.assertEqual(owner_words.prompt_kind({"origin": {"kind": "human"}}, msg), "keepalive")
+        plain = inbox.now_message(self.msg(mid), None)               # the default wording: nothing put in front
+        self.assertTrue(owner_words.is_proposal_notice(plain))
+        self.assertEqual(plain.count("[AFClaude inbox #"), 1)
 
     def test_an_idle_task_manager_is_woken_once_without_window_or_budget_gate(self):
         mid = self.notice()

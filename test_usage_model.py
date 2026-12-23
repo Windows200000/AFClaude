@@ -259,6 +259,9 @@ class Activity(unittest.TestCase):
         self.assertAlmostEqual(um.minutes_since_user(self.NOW, rows, []), 30)        # no fire: a user prompt
         rows[1]["activity"]["own"]["human_prompts"] = 2                               # fire + a real prompt
         self.assertAlmostEqual(um.minutes_since_user(self.NOW, rows, [fire]), 30)
+        for human, auto, want in ((0, 2, 300), (1, 1, 30), (1, 0, 300)):          # counted apart (auto_prompts)
+            rows[1]["activity"]["own"].update(human_prompts=human, auto_prompts=auto)
+            self.assertAlmostEqual(um.minutes_since_user(self.NOW, rows, [fire]), want)
 
     def test_rise_without_local_turns_is_the_user(self):
         rows = [row(self.NOW - timedelta(minutes=30), w=50), row(self.NOW - timedelta(minutes=15), w=52),

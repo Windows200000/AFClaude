@@ -1751,8 +1751,8 @@ def note_chat_run(sid, now, st):
     chat, or a run went on past its 5 h cap or a limit): chat_run.detect decides, and the run gets the
     `handled` record a start would have written, kind "chat". From then on it is a run for every
     reader (run_active: the mid-run /clear, the dashboard, run-now, chaining, the usage readings). Nothing
-    is typed and no fire is counted (st["fires"]: the night's cap; usage_model, run_metrics and pacing
-    leave the kind out). While a sprint runs (from its answered start message on) none is written: its work
+    is typed and no fire is counted (st["fires"]: the night's cap; usage_model's and pacing's fire_times
+    leave the kind out); run_metrics books it as a run, kind "chat". While a sprint runs (from its answered start message on) none is written: its work
     is the sprint's, whose start and resume write records of their own. Decided from the state as it is in
     the DB, and checked again right before the write (a start or a stop may have come meanwhile; a later
     start is newer and wins anyway); the key comes from the transcript, so a second look writes nothing
@@ -2375,6 +2375,12 @@ def planned_next_start(sid, now, u, rows, ratio):
 
 def _hm(t):
     return t.astimezone(BERLIN).strftime("%H:%M %Z")
+
+
+def _day_hm(t, now):
+    """_hm with the date before it when that isn't today's."""
+    t = t.astimezone(BERLIN)
+    return (f"{t:%d.%m.} " if t.date() != now.astimezone(BERLIN).date() else "") + _hm(t)
 
 
 def run_pace_text(sid, stall, now, u):
@@ -4885,26 +4891,27 @@ def latest_run_record(sid, st, now):
                        and parse_ts(v.get("at")) == fire), None)
 
 
-def chat_run_waits(sid, path, st, now):
-    """D-417: the session's latest run was ordered in chat and is only paused: no clean stop and no /clear at a
-    run's end since, and something of its own is still open (chat_run.waits: a timer until the next session
-    window, a long test run). It is quiet for more than RUN_IDLE, so run_active says None, but its hand-off +
-    /clear is a mid-run one: on 22.12. at 19:12 a paused run was told that no run is going on, and what it did
-    afterwards would have counted as no run until the owner wrote again (chat_run.last). A session limit is no
-    stop: its own timer goes on after the reset (D-402). Also past the record's 5 h, for as long as something is
-    open: a run with timers of its own goes on over several session windows, and only the next launch of a turn
-    of its own gets it a new record (note_chat_run). A fired run is told to stop with --run-stopped, so its quiet
-    end stays one (D-224)."""
+def run_waits(sid, path, st, now):
+    """D-417: the session's latest run, fired or ordered in chat, is only paused: no clean stop (--run-stopped,
+    D-224) and no /clear at a run's end since, and something of its own is still open (chat_run.waits: a timer
+    until the next session window, a long test run). It is quiet for more than RUN_IDLE, so run_active says None,
+    but its hand-off + /clear is a mid-run one: on 22.12. at 19:12 a paused run was told that no run is going on,
+    and what it did afterwards would have counted as no run until the owner wrote again (chat_run.last). A session
+    limit is no stop: its own timer goes on after the reset (D-402). Also past the record's 5 h, for as long as
+    something is open: a run with timers of its own goes on over several session windows, and only the next launch
+    of a turn of its own gets it a new record (note_chat_run). A timer set in a plain chat after the run's 5 h (or
+    after a limit hit) doesn't bring a run back that never got its --run-stopped."""
     import chat_run
     import run_metrics
-    fire, rec = latest_run_record(sid, st, now)
-    if not chat_run.is_chat(rec):
+    fire = latest_run_fire(sid, st, now)
+    if fire is None:
         return False
-    _, stops, _, comps = run_marks(session_chain(sid, st), st)
+    _, stops, hits, comps = run_marks(session_chain(sid, st), st)
     if any(fire <= t <= now for t in stops + comps):
         return False
+    end = min([t for t in hits if t >= fire] + [fire + afclaude_config.SESSION_LENGTH])
     work = run_metrics.main_work(iter_entries(path), datetime.min.replace(tzinfo=UTC), now)
-    return chat_run.waits(work, now, afclaude_config.SESSION_LENGTH)
+    return chat_run.waits(work, now, afclaude_config.SESSION_LENGTH, end)
 
 
 def run_ended(sid, sc, st, now):
@@ -5060,7 +5067,7 @@ def compaction_plan(sid, now, args):
         note_auto_compactions(sid, sc, now)
     state = ct.context_state(sc, model, now, threshold)
     st = load_state()
-    using = run_active(sid, now, st) is not None or (state["above"] and chat_run_waits(sid, path, st, now))
+    using = run_active(sid, now, st) is not None or (state["above"] and run_waits(sid, path, st, now))
     mid = ct.mid_run_hold(sc, now, threshold) if using and state["above"] else ct.MID_RUN_UNCHECKED
     d = ct.decide(now, state, run_using=using, run_ended=not using and run_ended(sid, sc, st, now),
                   busy=compaction_busy_reason(path, now, subagents=not using, sid=sid, st=st), mid_run_hold=mid)
@@ -5123,8 +5130,10 @@ def mid_run_text(sid, threshold, now):
     session window's end, as run_pace_text does for any start without it); the budget evaluated now
     (budget_eval: what the run may still use, the same text a start's continue carries) and the
     pacing (run_pace_text). -> dict(threshold, started, reason, budget, pace); a run started in chat
-    (chat_run, D-417) has no budget, so its fields lack it (compact_after_chat_run.md). No run or a failed
-    budget evaluation raises failstop.Failed (the compaction is not started: D-234/D-235)."""
+    (chat_run, D-417) has no budget, so its fields lack it (compact_after_chat_run.md), and so has a fired one
+    that still waits after its session length (run_waits): its budget was for that window, what goes on is the
+    run note_chat_run records at the next launch. No run or a failed budget evaluation raises failstop.Failed
+    (the compaction is not started: D-234/D-235)."""
     import chat_run
     import failstop
     st = load_state()
@@ -5132,19 +5141,22 @@ def mid_run_text(sid, threshold, now):
     if rec is None:
         raise failstop.Failed("no run to go on with after a mid-run compaction", f"no run fire of {sid[:8]} found")
     u = usage_cache_checked()
-    budget = {}
-    if not chat_run.is_chat(rec):
+    budget, reason = {}, " ".join(str(rec.get("reason") or "").split())[:300]
+    if not chat_run.is_chat(rec) and now - fire > afclaude_config.SESSION_LENGTH:
+        fire, reason = fire + afclaude_config.SESSION_LENGTH, chat_run.WENT_ON
+    elif not chat_run.is_chat(rec):
         b = budget_eval(u, now, display=True)   # a failure is reported once, as the compaction's (_compaction_failed)
         if b.get("mode") == "failed":
             raise failstop.Failed("the run's budget could not be evaluated for the mid-run compaction", b["reason"])
         budget = {"budget": b["text"]}
     run_end = parse_ts(rec.get("run_end")) if rec.get("run_end") else None
-    if run_end and run_end <= now and chat_run.is_chat(rec):    # it waited past its window's end (chat_run_waits)
+    if run_end and run_end <= now:    # it went on or waited past its window's end (run_waits)
         run_end = None
+    elif budget:
+        reason += MID_RUN_KIND.get(rec.get("prompt"), "")
     pace = run_pace_text(sid, {"run_end": run_end} if run_end else {}, now, u)
-    return {"threshold": f"{threshold / 1000:.0f}k", "started": _hm(fire),
-            "reason": " ".join(str(rec.get("reason") or "").split())[:300] + MID_RUN_KIND.get(rec.get("prompt"), ""),
-            "pace": pace, **budget}
+    return {"threshold": f"{threshold / 1000:.0f}k", "started": _day_hm(fire, now),
+            "reason": reason, "pace": pace, **budget}
 
 
 def _compaction_logged(sid, key, decision, line):
@@ -5206,8 +5218,8 @@ def handoff_give_back(sid, rec, steps=None):
 
 def _compact_now(sid, path, d, rec, head):
     """The flow (compact_with_handoff: save, /clear, follow), then the hand-off back into the new
-    session (compact_after.md; after a mid-run reset compact_after_run.md or, for a run started in chat,
-    compact_after_chat_run.md: the run goes on) and its
+    session (compact_after.md; after a mid-run reset compact_after_run.md or, for a run without a budget
+    (mid_run_text), compact_after_chat_run.md: the run goes on) and its
     reply, under the new id's send lock too; recorded either way (the record keeps the old id as
     "session", the new one as "new_session"; post_tokens: the new session's first turn). A failure:
     _compaction_failed."""
@@ -5230,7 +5242,7 @@ def _compact_now(sid, path, d, rec, head):
             cwd = launch_cwd(None, sid, path)   # 5e: the row's (mapped) cwd, which fire() writes back onto the row
             run = mid_run_text(sid, rec["threshold"], datetime.now(UTC)) if d.trigger == "mid-run" else None
             after = ("compact_after" if run is None else
-                     "compact_after_run" if "budget" in run else "compact_after_chat_run")   # D-417: ordered in chat
+                     "compact_after_run" if "budget" in run else "compact_after_chat_run")   # D-417: no budget
 
             def build(resume, notes):    # the message after the /clear
                 if run is None:

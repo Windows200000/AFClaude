@@ -354,6 +354,148 @@ def sample_row(minute, session, weekly, wend=WEND, stale=False):
     return {"at": t.isoformat(), "tag": "cron", "usage": u, "own_w_tokens": 1000, "other_w_tokens": 10}
 
 
+class ChatRuns(unittest.TestCase):
+    """A run started in chat (D-417, chat_run.py) is booked like a fired one: a row of kind "chat"."""
+    def rec(self, at, chat=None, session=SID, **kw):
+        r = dict({"at": at.isoformat(), "result": "continued-in-place", "session": session}, **kw)
+        return dict(r, kind="chat", reason=chat) if chat else r
+
+    def fires(self, **handled):
+        return [(f["key"], f["kind"], f["by_owner"]) for f in rm.fires_from_states([{"handled": handled}])]
+
+    def test_kinds_and_who_started_it(self):
+        import chat_run
+        self.assertEqual(rm.fire_kind("chat-run-x", {"kind": "chat"}), "chat")
+        self.assertEqual(self.fires(**{
+            "chat-run-a": self.rec(F, chat_run.BY_OWNER), "window-start-b": self.rec(M(400)),
+            "chat-run-c": self.rec(M(700), chat_run.WENT_ON), "chat-run-d": self.rec(M(1000), chat_run.WENT_ON),
+            "chat-run-e": self.rec(M(1300), chat_run.BY_OWNER), "chat-run-f": self.rec(M(1600), chat_run.WENT_ON)}),
+            [("chat-run-a", "chat", True), ("window-start-b", "window-start", False),
+             ("chat-run-c", "chat", False), ("chat-run-d", "chat", False),       # went on after the fired run
+             ("chat-run-e", "chat", True), ("chat-run-f", "chat", True)])        # went on after the owner's
+
+    def test_went_on_looks_at_its_own_session_and_without_a_run_before_is_the_owners(self):
+        import chat_run
+        self.assertEqual(self.fires(**{"window-start-b": self.rec(F, session="other"),
+                                       "chat-run-c": self.rec(M(400), chat_run.WENT_ON)})[1], ("chat-run-c", "chat", True))
+
+    def test_an_owners_run_first_seen_late_is_not_the_fired_ones(self):
+        import chat_run
+        got = self.fires(**{"window-start-b": self.rec(F), "chat-run-c": self.rec(M(700), chat_run.BY_OWNER_EARLIER),
+                            "chat-run-d": self.rec(M(1000), chat_run.WENT_ON)})
+        self.assertEqual([by for *_, by in got], [False, True, True])
+
+    def test_the_fill_time_line_leaves_them_out_as_the_fill_up_does(self):
+        import fillup
+        rows = [{"kind": k, "start": M(i).isoformat(), "rate_pct_per_h": r, "empty_to_full_min": 6000 / r, "fill_min": 6000 / r}
+                for i, (k, r) in enumerate((("window-start", 25), ("chat", 80), ("chat", 90)))]
+        got = rm.summary(rows)
+        self.assertEqual((got["n"], got["n_rated"], got["median_empty_to_full_min"], got["median_fill_min"], got["n_fills"]),
+                         (3, 1, 240, 240, 1))
+        self.assertEqual(fillup.fill_rate(rows)[0], 25.0)
+        self.assertEqual(got["last"]["kind"], "chat")
+        self.assertIsNone(rm.summary(rows[1:])["median_empty_to_full_min"])
+
+    def test_went_on_across_a_clear_keeps_the_origin(self):
+        """Fired, cleared mid-run at 150k (D-328), still going past its session length: AFClaude's own run."""
+        import chat_run
+        cleared = {"old": {"to": "mid", "at": M(100).isoformat()}, "mid": {"to": SID, "at": M(200).isoformat()}}
+        for first, by_owner in ((self.rec(F, session="old"), False), (self.rec(F, chat_run.BY_OWNER, session="old"), True)):
+            handled = {"first": first, "chat-run-c": self.rec(M(320), chat_run.WENT_ON),
+                       "chat-run-d": self.rec(M(620), chat_run.WENT_ON, session="other")}
+            for states in ([{"handled": handled, "cleared": cleared}], [{"handled": handled}, {"cleared": cleared}]):
+                got = {f["key"]: f["by_owner"] for f in rm.fires_from_states(states)}
+                self.assertEqual(got, {"first": by_owner, "chat-run-c": by_owner, "chat-run-d": True})
+
+    def test_a_chat_run_is_never_merged_with_another_fire(self):
+        import chat_run
+        fires = rm.fires_from_states([{"handled": {"chat-run-a": self.rec(F, chat_run.BY_OWNER),
+                                                   "window-start-b": self.rec(M(5)), "chat-run-c": self.rec(M(9), chat_run.BY_OWNER)}}])
+        self.assertEqual([g["fires"] for g in rm.group_fires(fires)], [["chat-run-a"], ["window-start-b"], ["chat-run-c"]])
+
+    def test_the_snapshot_taken_when_it_was_noted_is_no_start_value(self):
+        """The record comes minutes after the owner's message: its reading already has the run's use."""
+        usage = {"fetched_at": M(16).isoformat(), "session": {"percent": 30.0, "resets_at": WEND.isoformat()},
+                 "weekly": {"percent": 75.0, "resets_at": WRESET.isoformat()}}
+        r = rm.compute_run(dict(run(), kind="chat", by_owner=True, usage=usage), [rd(-3, 10, 70), rd(30, 40, 77)],
+                           every(0, 40), [], now=M(300))
+        self.assertEqual((r["kind"], r["by_owner"], r["session_start_pct"], r["weekly_start_pct"]), ("chat", True, 10, 70))
+        early = dict(usage, fetched_at=M(-1).isoformat())
+        r = rm.compute_run(dict(run(), kind="chat", by_owner=True, usage=early), [rd(30, 40, 77)], every(0, 40), [], now=M(300))
+        self.assertEqual(r["session_start_pct"], 30.0)
+        self.assertFalse(rm.compute_run(run(), [], None, [], now=M(300))["by_owner"])
+
+
+class ChatRunAfterAFiredOne(unittest.TestCase):
+    """A run AFClaude started works on while the owner orders work in chat (independent review of D-417's booking):
+    its own work stays AFClaude's in the forecast (D-325), and the split counts nothing twice. The meter rises by 2 % per
+    15 min for 4 h, the run's worker reports after 3 h 55 min."""
+    T = datetime(2026, 10, 6, 8, tzinfo=UTC)                # Tue 10:00 Berlin
+    RESET = datetime(2026, 10, 8, 7, tzinfo=UTC)
+    A, B = "a" * 8 + "-1", "b" * 8 + "-1"
+
+    def at(self, minutes):
+        return self.T + timedelta(minutes=minutes)
+
+    def book(self, chat=None, stop=None, worker=235):
+        """The fired run of session A at 08:00, stopped after `stop` min; the owner's run at 09:00 in session `chat`.
+        -> (the rows, the forecast's user and design part, the booked run and design part)."""
+        import chat_run
+        import limit_ratio
+        import pacing as pm
+        own = {"tokens": {"claude-sonnet-5": {"out": 100, "think": 0}}}
+        samples = [{"at": self.at(15 * i).isoformat(), "activity": {"own": own if i else {}, "other": {}},
+                    "usage": {"weekly": {"percent": 2.0 * i, "resets_at": self.RESET.isoformat()}}} for i in range(17)]
+        handled = {"window-start-a": {"at": self.T.isoformat(), "result": "continued-in-place", "session": self.A}}
+        if chat:
+            handled["chat-run-b"] = {"at": self.at(60).isoformat(), "result": "continued-in-place", "session": chat,
+                                     "kind": "chat", "reason": chat_run.BY_OWNER}
+        state = {"handled": handled, "run_stops": {self.at(stop).isoformat(): self.A} if stop else {}}
+
+        def activity(sid, lo, hi):
+            tasks = [(self.at(20), self.at(worker), False, False)] if sid == self.A else []
+            prompts = [(self.T, False)] if sid == self.A else []
+            if sid == chat:
+                prompts.append((self.at(60), True))
+            return [t for t in map(self.at, range(0, 241, 5)) if lo <= t <= hi], [], {"tasks": tasks, "prompts": prompts}
+        with tempfile.TemporaryDirectory() as d:
+            sp, sa = os.path.join(d, "state.json"), os.path.join(d, "samples.jsonl")
+            with open(sp, "w") as fh:
+                json.dump(state, fh)
+            _write(sa, samples)
+            rows = rm.update(now=self.at(540), out_path=os.path.join(d, "runs.jsonl"), state_paths=[sp], samples_path=sa,
+                             watch_path=os.path.join(d, "none"), projects_dir=d, session="x", activity_fn=activity)
+        split = pm.cycle_split(samples, limit_ratio.combine_spans(rows, [], self.RESET), self.RESET)
+        return (rows, sum(v for *_, v in pm.user_intervals(samples, [], rows)),
+                sum(v for *_, v in pm.clean_design_intervals(samples, [], rows)), split["run_pct"], split["design_pct"])
+
+    def test_the_fired_runs_work_stays_its_own_in_the_forecast(self):
+        for name, args in (("no chat", {}), ("no chat, stopped", {"stop": 50}),
+                           ("the owner's run in another session", {"chat": self.B}),
+                           ("in the same session, the workers go on", {"chat": self.A, "stop": 50})):
+            with self.subTest(name):
+                rows, user, design, run, booked = self.book(**args)
+                self.assertEqual((user, design), (0.0, 0.0))
+                self.assertEqual((run, booked), (32.0, 0.0))                     # of 32 %: nothing counted twice
+                self.assertTrue(all(r["final"] for r in rows))
+
+    def test_the_booked_rows(self):
+        (fired, chat), *_ = self.book(chat=self.A, stop=50)
+        self.assertEqual((fired["end"], fired["work_end"]), (rm.iso(self.at(50)), rm.iso(self.at(60))))
+        self.assertEqual(fired["forecast_work_end"], rm.iso(self.at(235)))        # its worker's report
+        self.assertNotIn("forecast_work_end", chat)
+        (fired, chat), *_ = self.book(chat=self.B)
+        self.assertEqual((fired["end"], fired["end_reason"]), (rm.iso(self.at(240)), "idle"))
+        self.assertNotIn("forecast_work_end", fired)
+
+    def test_the_owners_run_after_it_stays_in_the_owners_part(self):
+        """The fired run is over when the owner writes: the forecast sees chat from 09:00 on, the booking a run."""
+        rows, user, design, run, booked = self.book(chat=self.A, stop=45, worker=30)
+        self.assertEqual(rows[0]["forecast_work_end"], rm.iso(self.at(55)))
+        self.assertEqual((user, design), (24.0, 24.0))
+        self.assertEqual((run, booked), (32.0, 0.0))
+
+
 class Update(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -415,6 +557,20 @@ class Update(unittest.TestCase):
         self.assertEqual(rows2, rows)                         # final: not recomputed, file not rewritten
         self.assertEqual(calls, [])
         self.assertEqual(os.path.getmtime(self.out), mtime)
+
+    def test_a_chat_record_gets_a_row_and_the_final_rows_stay(self):
+        import chat_run
+        first = self.up(M(400))
+        with open(self.state) as fh:
+            st = json.load(fh)
+        st["handled"]["chat-run-x"] = {"at": M(420).isoformat(), "result": "continued-in-place", "session": SID,
+                                       "kind": "chat", "reason": chat_run.BY_OWNER}
+        with open(self.state, "w") as fh:
+            json.dump(st, fh)
+        rows = self.up(M(430))
+        self.assertEqual(rows[0], first[0])
+        self.assertEqual((rows[1]["run_id"], rows[1]["kind"], rows[1]["by_owner"], rows[1]["start"]),
+                         ("chat-run-x", "chat", True, M(420).isoformat()))
 
     def test_stop_marks_from_the_state(self):
         """The keepalive state's run_stops (--run-stopped, D-224) end the run of their session."""

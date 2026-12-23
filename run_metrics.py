@@ -3,7 +3,8 @@
 
 One row per AFClaude run in the DB (usage_runs; telemetry.py, D-161). A run is a real fire recorded by
 keepalive.py (keepalive_state.json `handled` entries with a result in keepalive.RUN_RESULTS:
-a session-window start, a postponed start, a last-stretch slot, or a manual start); fires a few
+a session-window start, a postponed start, a last-stretch slot, a manual start, or a run started in
+chat, D-417: kind "chat"); fires a few
 minutes apart are one run (FIRE_MERGE: the double last-stretch fire of 01.10.2026).
 
 Per run: start (the fire), kind, session % and weekly % at the start, the session-% trajectory,
@@ -121,7 +122,10 @@ def _num(x):
 
 
 def fire_kind(key, rec=None):
-    """keepalive's handled key (+ record) -> window-start | postponed-start | last-stretch | fill-up | sprint | manual."""
+    """keepalive's handled key (+ record) -> window-start | postponed-start | last-stretch | fill-up | sprint | chat | manual."""
+    import chat_run
+    if chat_run.is_chat(rec):
+        return chat_run.KIND  # D-417: started in chat, or gone on past its 5 h
     reason = str((rec or {}).get("reason") or "")
     if key.startswith("fillup-"):
         return "fill-up"      # D-212: the rest of a session window, shortly before its reset
@@ -140,32 +144,49 @@ def fire_kind(key, rec=None):
 
 def fires_from_states(states, default_session=None):
     """keepalive_state.json dicts -> real fires, oldest first, one per handled key:
-    {key, at, kind, session, usage (the cache at the fire, if recorded), result}. A run started in
-    chat (chat_run.py, D-417) is no fire and gets no run row yet (docs/chat_run_plan.md step 2)."""
+    {key, at, kind, session, usage (the cache at the fire, if recorded), result, by_owner}. A run started
+    in chat (chat_run.py, D-417) counts like a fire: its row is of kind "chat". by_owner: the owner's
+    message started it; one that went on by itself (chat_run.WENT_ON) takes it from the session's run
+    before, also from before a /clear (session_chain; a fired one: False; none known: True, the owner's chat
+    as it was counted before D-417). The forecast alone tells them apart (pacing.fired_rows)."""
     import chat_run
-    seen = {}
+    import keepalive as ka
+    seen, links = {}, {}
     for st in states:
+        links.update((st or {}).get("cleared") or {})
         for key, rec in ((st or {}).get("handled") or {}).items():
-            if not isinstance(rec, dict) or rec.get("result") not in RUN_RESULTS or key in seen or chat_run.is_chat(rec):
+            if not isinstance(rec, dict) or rec.get("result") not in RUN_RESULTS or key in seen:
                 continue
             at = ts(rec.get("at"))
             if at is None:
                 continue
             seen[key] = {"key": key, "at": at, "kind": fire_kind(key, rec), "result": rec.get("result"),
-                         "session": rec.get("session") or default_session, "usage": rec.get("usage")}
-    return sorted(seen.values(), key=lambda f: f["at"])
+                         "session": rec.get("session") or default_session, "usage": rec.get("usage"),
+                         "by_owner": chat_run.is_chat(rec),
+                         "went_on": chat_run.is_chat(rec) and rec.get("reason") == chat_run.WENT_ON}
+    out, before = sorted(seen.values(), key=lambda f: f["at"]), {}
+    for f in out:
+        root = f["session"] and ka.session_chain(f["session"], {"cleared": links})[-1]
+        if f.pop("went_on"):
+            f["by_owner"] = before.get(root, True)
+        before[root] = f["by_owner"]
+    return out
 
 
 def group_fires(fires):
     """Fires closer than FIRE_MERGE to a run's first fire are one run (a duplicate fire of the same
-    slot). -> [{run_id, at, kind, session, usage, fires: [keys]}], oldest first."""
+    slot). A run started in chat is never merged: its record is written only when no run is going on.
+    -> [{run_id, at, kind, session, usage, by_owner, fires: [keys]}], oldest first."""
+    import chat_run
     runs = []
     for f in sorted(fires, key=lambda f: f["at"]):
-        if runs and f["at"] - runs[-1]["at"] < FIRE_MERGE and f["session"] == runs[-1]["session"]:
+        if runs and f["at"] - runs[-1]["at"] < FIRE_MERGE and f["session"] == runs[-1]["session"] \
+                and chat_run.KIND not in (f["kind"], runs[-1]["kind"]):
             runs[-1]["fires"].append(f["key"])
             continue
         runs.append({"run_id": f["key"], "at": f["at"], "kind": f["kind"], "session": f["session"],
-                     "usage": f.get("usage"), "result": f.get("result"), "fires": [f["key"]]})
+                     "usage": f.get("usage"), "result": f.get("result"), "fires": [f["key"]],
+                     "by_owner": bool(f.get("by_owner"))})
     return runs
 
 
@@ -308,7 +329,8 @@ def compute_run(run, readings, activity=None, limit_hits=(), now=None, next_fire
     """One run's metrics row (pure).
 
     run:        {run_id, at, kind, session, fires, usage?} (group_fires); usage = the cache at the fire
-                ({session: {percent, resets_at}, weekly: {...}, fetched_at}), optional
+                ({session: {percent, resets_at}, weekly: {...}, fetched_at}), optional; one read later
+                (a run started in chat is noted minutes after its start) is no start value
     readings:   merge_readings() output, any time range (stale ones are counted and skipped)
     activity:   sorted datetimes of the run session's transcript entries (main + subagents), or
                 None if unknown (then no idle end can be detected)
@@ -321,6 +343,7 @@ def compute_run(run, readings, activity=None, limit_hits=(), now=None, next_fire
                 work_end (D-310), or None (then the work ends with the run, unless activity
                 follows within RUN_IDLE)
     """
+    import chat_run
     now = now or datetime.now(UTC)
     fire = run["at"]
     cap = fire + SESSION_LENGTH
@@ -333,7 +356,8 @@ def compute_run(run, readings, activity=None, limit_hits=(), now=None, next_fire
     # -- start values: the fire's own cache snapshot, else the latest reading at the fire
     start = None
     fu = run.get("usage") if isinstance(run.get("usage"), dict) else None
-    if fu and not usage_stale.is_stale(fu.get("fetched_at"), fire, START_MAX_AGE):
+    if fu and not usage_stale.is_stale(fu.get("fetched_at"), fire, START_MAX_AGE) \
+            and not (run.get("kind") == chat_run.KIND and (ts(fu.get("fetched_at")) or fire) > fire + START_SLACK):
         start = {"t": ts(fu.get("fetched_at")) or fire, "src": "fire",
                  "session": _num((fu.get("session") or {}).get("percent")),
                  "session_resets_at": ts((fu.get("session") or {}).get("resets_at")),
@@ -500,6 +524,7 @@ def compute_run(run, readings, activity=None, limit_hits=(), now=None, next_fire
 
     return {
         "v": ROW_VERSION, "run_id": run["run_id"], "session": run.get("session"), "kind": run.get("kind"),
+        "by_owner": bool(run.get("by_owner")),      # started by the owner's message in chat (D-417)
         "fires": list(run.get("fires") or [run["run_id"]]),
         "start": iso(fire), "start_berlin": bstr(fire),
         "end": iso(end), "end_berlin": bstr(end), "end_reason": reason, "limit_kind": limit_kind,
@@ -525,13 +550,15 @@ def compute_run(run, readings, activity=None, limit_hits=(), now=None, next_fire
 def summary(rows):
     """The quickview's fill-time line: the last run (fill time, or rate + extrapolated time to
     full) and the median empty-to-full time over the recorded runs with a rate (D-140: plus the
-    spread). Pure."""
+    spread), without the runs started in chat, as fillup.fill_rate (docs/chat_run_plan.md step 3). Pure."""
+    import chat_run
     rows = [r for r in rows or [] if isinstance(r, dict)]
     if not rows:
         return {"n": 0}
     last = max(rows, key=lambda r: r.get("start") or "")
-    rated = [r["empty_to_full_min"] for r in rows if r.get("empty_to_full_min")]
-    fills = [r["fill_min"] for r in rows if r.get("fill_min") and (r.get("session_start_pct") or 0) <= 5]
+    paced = [r for r in rows if not chat_run.is_chat(r)]
+    rated = [r["empty_to_full_min"] for r in paced if r.get("empty_to_full_min")]
+    fills = [r["fill_min"] for r in paced if r.get("fill_min") and (r.get("session_start_pct") or 0) <= 5]
     keys = ("run_id", "kind", "start_berlin", "end_berlin", "end_reason", "limit_kind", "ongoing",
             "duration_min", "session_start_pct", "session_end_pct", "weekly_delta", "t95_min",
             "fill_min", "fill_min_est", "rate_pct_per_h", "empty_to_full_min", "user_share")
@@ -731,7 +758,10 @@ def write_rows(rows, path=None):
 def update(now=None, out_path=None, state_paths=None, samples_path=None, watch_path=None,
            projects_dir=None, session=None, activity_fn=None):
     """Recompute every run whose row is missing or not final yet, keep the final rows untouched,
-    rewrite the runs file (only if something changed). -> all rows, oldest first."""
+    rewrite the runs file (only if something changed). A run ends at the next one of its own session
+    (session_successors) at the latest; runs of different sessions may overlap. Where that next run was
+    started by the owner in chat (by_owner, D-417), the row also has "forecast_work_end": the work's end as if
+    the chat had not become a run (pacing.fired_rows). -> all rows, oldest first."""
     now = now or datetime.now(UTC)
     out_path = out_path or RUNS_FILE
     if session is None:
@@ -769,20 +799,27 @@ def update(now=None, out_path=None, state_paths=None, samples_path=None, watch_p
                 stops.append((t, sid))
     for i in todo:
         run = runs[i]
-        nxt = runs[i + 1]["at"] if i + 1 < len(runs) else None
         acts, hits, work = (None, [], None)
-        chain = []
+        chain, later = [], runs[i + 1:]
         if run.get("session"):   # up to now: the run's work may go on past its window (D-310, work_end)
             import keepalive as ka   # D-328: a run goes on in the sessions a mid-run /clear made
             chain = ka.session_successors(run["session"], {"cleared": links})
-            for sid in chain:
-                a, h, w = activity_fn(sid, run["at"] - timedelta(minutes=1),
-                                      max(run["at"] + SESSION_LENGTH + RUN_IDLE, min(now, nxt or now)))
-                acts, hits, work = _merge_activity((acts, hits, work), (a, h, w))
+            later = [r for r in later if not r.get("session") or r["session"] in chain]     # another session's run ends none
+        nxt = later[0]["at"] if later else None
+        # the forecast counts a run the owner started in chat with the chats: it doesn't end AFClaude's own work there
+        own_nxt = nxt if run.get("by_owner") else next((r["at"] for r in later if not r.get("by_owner")), None)
+        for sid in chain:
+            a, h, w = activity_fn(sid, run["at"] - timedelta(minutes=1),
+                                  max(run["at"] + SESSION_LENGTH + RUN_IDLE, min(now, own_nxt or now)))
+            acts, hits, work = _merge_activity((acts, hits, work), (a, h, w))
         if not hits:   # the watcher's detection times (its own session only)
             hits = [h for h in hits_state if run["at"] <= h[0] <= run["at"] + SESSION_LENGTH]
         own = [t for t, sid in stops if not run.get("session") or sid is None or sid in chain]
-        rows[run["run_id"]] = compute_run(run, readings, acts, hits, now=now, next_fire=nxt, stops=own, work=work)
+        row = compute_run(run, readings, acts, hits, now=now, next_fire=nxt, stops=own, work=work)
+        if own_nxt != nxt:
+            alone = compute_run(run, readings, acts, hits, now=now, next_fire=own_nxt, stops=own, work=work)
+            row.update(forecast_work_end=alone["work_end"], final=row["final"] and alone["final"])    # pacing.fired_rows
+        rows[run["run_id"]] = row
     ordered = [rows[r["run_id"]] for r in runs if r["run_id"] in rows]
     ordered += [r for k, r in rows.items() if k not in {x["run_id"] for x in runs}]   # never drop a row
     ordered.sort(key=lambda r: r.get("start") or "")

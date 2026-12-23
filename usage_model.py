@@ -277,6 +277,13 @@ def _dict(x):
     return x if isinstance(x, dict) else {}
 
 
+def typed_by_fires(own, fires, start, end):
+    """How many of a sample's own human_prompts are the messages of the fires inside its interval. The sampler
+    counts what AFClaude typed apart ("auto_prompts": also a queued notice); only a fire it didn't recognise
+    there, or a row from before that counter, leaves its message among the human ones."""
+    return max(0, sum(1 for f in fires if start - FIRE_SLACK < f <= end) - _count(own, "auto_prompts"))
+
+
 def user_signal(row, prev, fires):
     """True if this sample interval shows the user (not AFClaude) using Claude."""
     a = _dict(row.get("activity"))
@@ -287,8 +294,7 @@ def user_signal(row, prev, fires):
     if hp:
         end = _ts(row["at"])
         start = _ts(row.get("since")) or (_ts(prev["at"]) if prev else end - timedelta(minutes=15))
-        injected = sum(1 for f in fires if start - FIRE_SLACK < f <= end)
-        if hp > injected:
+        if hp > typed_by_fires(own, fires, start, end):
             return True
     w, pw = _weekly_pct(row), (_weekly_pct(prev) if prev else None)
     local_turns = _count(own, "assistant_turns") + _count(own, "subagent_turns")
