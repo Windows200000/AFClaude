@@ -160,7 +160,7 @@ class Packaging(unittest.TestCase):
     def test_compose_stops_before_any_container_when_unset(self):
         if shutil.which("docker") is None:
             self.skipTest("no docker")
-        r = subprocess.run(["docker", "compose", "-f", os.path.join(HERE, "docker", "compose.services.yml"), "config"],
+        r = subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", os.path.join(HERE, "docker", "compose.services.yml"), "config"],
                            env=clean_env(AFCLAUDE_HOST_NAME="test-host"), capture_output=True, text=True, timeout=60, cwd=HERE)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("AFCLAUDE_DATA is not set", r.stderr)

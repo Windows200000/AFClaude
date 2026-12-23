@@ -7,3 +7,5 @@ mypy_extensions==1.1.0
 pathspec==1.1.1
 librt==0.16.0
 ast-serialize==0.12.1
+# A lint helper the workers use by hand; pinned so tools/sync_venv.py keeps it.
+pyflakes==4.0.0

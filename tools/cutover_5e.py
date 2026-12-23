@@ -1309,8 +1309,8 @@ class Cutover:
         co = self.new_checkout()
         self.step(["git", "-C", co, "config", "core.hooksPath", ".githooks"], "setting core.hooksPath", timeout=60)
         self.step([sys.executable, "-I", "-m", "venv", os.path.join(co, ".venv")], "making the venv", timeout=VENV_LIMIT)
-        self.step([os.path.join(co, ".venv", "bin", "pip"), "install", "-q", "-r", os.path.join(co, "requirements-dev.txt"), "-r",
-                   os.path.join(co, "requirements-dashboard.txt")], "installing the venv's requirements", timeout=VENV_LIMIT)
+        self.step([os.path.join(co, ".venv", "bin", "python"), os.path.join(co, "tools", "sync_venv.py")],
+                  "installing the venv's requirements", timeout=VENV_LIMIT)
         self.write_env_files()
 
     def write_env_files(self) -> None:

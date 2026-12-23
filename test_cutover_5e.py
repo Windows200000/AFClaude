@@ -869,6 +869,8 @@ class ApplyTest(Base):
         self.assertIn(f"git clone --branch main ssh://remote/proj.git {os.path.join(self.new_root, 'Other')}", t)
         self.assertIn(f"git -C {os.path.join(self.new_root, 'AFClaude')} config core.hooksPath .githooks", t)
         self.assertIn("-m venv " + os.path.join(self.new_root, "AFClaude", ".venv"), t)
+        co = os.path.join(self.new_root, "AFClaude")
+        self.assertIn(f"{co}/.venv/bin/python {co}/tools/sync_venv.py", t)
 
     def test_a_clone_at_another_commit_fails(self):
         orig = self.run.__call__
