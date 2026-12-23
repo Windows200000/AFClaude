@@ -1138,24 +1138,6 @@ CREATE TABLE IF NOT EXISTS agent_proposals (
     decided_at   TEXT
 );
 CREATE INDEX IF NOT EXISTS agent_proposals_open ON agent_proposals(project_id, status);
--- A3's shadow log (permissions.py): one row per write or read the matrix would have refused, turned into a
--- proposal or filtered while roles_enforce is `shadow`; the list `tasks.py roles shadow` prints. Append-only;
--- A8 removes it with the setting.
-CREATE TABLE IF NOT EXISTS roles_shadow (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts          TEXT NOT NULL,
-    day         TEXT NOT NULL,                     -- the Berlin calendar day of ts (the daily list)
-    actor       TEXT NOT NULL,
-    session     TEXT,
-    via         TEXT NOT NULL,
-    action      TEXT NOT NULL,                     -- an action name, or read:<what>
-    outcome     TEXT NOT NULL CHECK (outcome IN ('proposal', 'refused', 'filtered')),
-    reason      TEXT NOT NULL,
-    project_id  INTEGER
-);
-CREATE INDEX IF NOT EXISTS roles_shadow_day ON roles_shadow(day, actor, action);
-CREATE TRIGGER IF NOT EXISTS roles_shadow_no_update BEFORE UPDATE ON roles_shadow
-BEGIN SELECT RAISE(ABORT, 'roles_shadow is append-only'); END;
 """
 
 # ---- the decision store (D-242; phase 4b of §7.6, D-107/D-151/D-158/D-176; decisions.py): one row per
@@ -1295,7 +1277,7 @@ COLUMNS = {
     # runners, people and every row before this column). `origin` (A4): JSON {"proposal": id, "agent": actor}
     # on a write applied from an approved proposal (via 'proposal', actor = the reviewer).
     "audit_log": [("session", "TEXT"), ("origin", "TEXT")],
-    # phase 5a A4: 1 = a proposal recorded while roles_enforce was `shadow`: the write was already applied under
+    # phase 5a A4: 1 = a proposal recorded in the shadow week (before 5a A8): the write was already applied under
     # the old rule (status 'approved', reviewer 'shadow'), the row is the record the run summary lists
     # A4 part 2: alerted_at = when the proposal_alert tick told the owner it waited past proposal_alert_hours
     "agent_proposals": [("shadow", "INTEGER NOT NULL DEFAULT 0"), ("alerted_at", "TEXT")],
@@ -3940,42 +3922,6 @@ def host_machine_users(conn: sqlite3.Connection, hostname: str) -> list[int]:
         "AND t.hostname_at_issue=? WHERE u.kind='machine' AND u.revoked_at IS NULL ORDER BY u.id", (hostname,))]
 
 
-def host_owner_machine(conn: sqlite3.Connection, hostname: str, issued_before: str | None = None) -> bool:
-    """Is there an unrevoked machine user holding a token issued on `hostname` and an owner grant? A7's
-    precondition for roles_enforce=on (D-330): until then this host's own sessions act as the owner `cli`.
-    `issued_before`: only a token issued at or before that time counts (`roles mode --set on` waits a night)."""
-    return conn.execute(
-        "SELECT 1 FROM users u JOIN grants g ON g.user_id=u.id AND g.scope='owner' "
-        "JOIN machine_tokens t ON t.user_id=u.id AND t.revoked_at IS NULL AND t.hostname_at_issue=? "
-        "AND (? IS NULL OR t.created_at<=?) "
-        "WHERE u.kind='machine' AND u.revoked_at IS NULL LIMIT 1", (hostname, issued_before, issued_before)
-    ).fetchone() is not None
-
-
-def add_roles_shadow(conn: sqlite3.Connection, day: str, actor: str, session: str | None, via: str, action: str,
-                     outcome: str, reason: str, project_id: int | None) -> None:
-    conn.execute("INSERT INTO roles_shadow(ts, day, actor, session, via, action, outcome, reason, project_id) "
-                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                 (now_iso(), day, actor, session, via, action, outcome, reason, project_id))
-
-
-def roles_shadow_list(conn: sqlite3.Connection, day: str | None = None, since: str | None = None) -> list[Row]:
-    """The shadow log grouped for the daily list: one row per (day, actor, action, outcome, reason) with its
-    count and first / last time; one `day`, or every day from `since` on (YYYY-MM-DD), else all."""
-    where, args = [], []
-    if day is not None:
-        where.append("day=?")
-        args.append(day)
-    if since is not None:
-        where.append("day>=?")
-        args.append(since)
-    rows = conn.execute(
-        "SELECT day, actor, action, outcome, reason, COUNT(*) AS n, MIN(ts) AS first_ts, MAX(ts) AS last_ts, "
-        "MIN(project_id) AS project_id FROM roles_shadow" + (" WHERE " + " AND ".join(where) if where else "")
-        + " GROUP BY day, actor, action, outcome, reason ORDER BY day DESC, n DESC, actor, action", args)
-    return [dict(r) for r in rows]
-
-
 # ---- agent proposals (phase 5a A4, §3.7): written only through actions.py (perform's capture, proposal.review)
 
 PROPOSAL_OPEN = ("proposed", "postponed")      # waiting for the task-manager's review
@@ -4144,16 +4090,15 @@ def mark_proposals_alerted(conn: sqlite3.Connection, ids: Sequence[int]) -> None
 
 
 def add_proposal(conn: sqlite3.Connection, project_id: int | None, run_id: int | None, actor: str, action: str,
-                 payload: object, version_seen: int | None, summary: str, shadow: bool = False) -> Row:
-    """One proposal. `shadow`: the write was applied already (roles_enforce was `shadow`): the row is born
-    decided ('approved' by the reviewer 'shadow') so it never counts as pending."""
+                 payload: object, version_seen: int | None, summary: str) -> Row:
+    """One proposal, waiting for the task-manager's review. (Rows with `shadow`=1 are old: the shadow week's
+    records of writes applied already, born decided.)"""
     now = now_iso()
     cur = conn.execute(
         "INSERT INTO agent_proposals(project_id, run_id, actor, action, payload, version_seen, summary, status, "
-        "reviewer, note, created_at, decided_at, shadow) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'proposed', ?)",
         (project_id, run_id, actor, action, json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str),
-         version_seen, summary, "approved" if shadow else "proposed", "shadow" if shadow else None,
-         "applied under roles_enforce=shadow" if shadow else None, now, now if shadow else None, int(shadow)))
+         version_seen, summary, now))
     row = get_proposal(conn, _rowid(cur))
     assert row is not None     # just written, in the same connection
     return row

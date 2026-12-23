@@ -3,10 +3,8 @@
 One table (`MATRIX`) holds a `Perm` per action; `check()` resolves the caller's principal (roles.parse_actor,
 its grants, the project it manages or works in) and the target's project(s) and returns a `Verdict`:
 allowed, proposal (an agent's write that becomes a proposal for the task-manager, actions.perform A4) or refused.
-`check()` only reads. actions.perform() acts on the verdict according to the `roles_enforce` setting: in
-shadow mode (the default, all of A3) it logs a non-allowed verdict (actions.roles_shadow_add, the
-`roles_shadow` table, the list `tasks.py roles shadow` prints) and the write goes on under the old
-owner_only rule; with `on` a refusal raises Forbidden.
+`check()` only reads. actions.perform() acts on the verdict: allowed runs, proposal is stored, refused raises
+RoleRefusal (always; there is no other rule besides the actions' own checks).
 
 Owner decisions it carries out: D-149/D-172 (global = owner only, several owners), D-184/D-190/D-192 (manager =
 editor + forcing a run + granting editor/viewer; editors and managers make project decisions), D-186 (the

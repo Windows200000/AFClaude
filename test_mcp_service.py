@@ -1,6 +1,6 @@
 """mcp_service.py (phase 5b K4/K5): the one serve path (D-343): /health answered by the Gate, everything else
-through to the app (token check, hostname header: test_mcp_http.py), the start refusals (unmounted data, a bind beyond
-loopback while roles are not on), and the real app behind the gate."""
+through to the app (token check, hostname header: test_mcp_http.py), the start refusals (unmounted data), and the real app behind
+the gate."""
 import asyncio
 import contextlib
 import io
@@ -12,7 +12,6 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402,F401  (hermetic: before the AFClaude imports)
-import actions  # noqa: E402
 import mcp_http  # noqa: E402
 import mcp_service  # noqa: E402
 import service  # noqa: E402
@@ -132,23 +131,9 @@ class StartTest(unittest.TestCase):
         self.assertIsInstance(run.call_args[0][0], mcp_service.Gate)
         self.assertEqual((run.call_args[1]["host"], run.call_args[1]["port"]), ("127.0.0.1", 8123))
 
-    def test_a_bind_beyond_loopback_is_refused_until_roles_are_on(self):
-        """M1, on the service's own bind (the container's 0.0.0.0): exit 78 and no listener while roles_enforce is shadow."""
+    def test_the_containers_bind_beyond_loopback_starts(self):
         testenv.fresh_db(self)
-        conn = store.connect()
-        self.assertEqual(actions.roles_mode(conn), "shadow")
-        err = io.StringIO()
-        with mock.patch.object(service, "start", return_value="id"), mock.patch.object(store, "_notify"), \
-                contextlib.redirect_stderr(err), \
-                mock.patch.object(mcp_service.uvicorn, "run", side_effect=AssertionError("must not listen")):
-            self.assertEqual(mcp_service.serve("0.0.0.0", 8000), 78)
-        self.assertIn("roles_enforce", err.getvalue())
         with mock.patch.object(service, "start", return_value="id"), contextlib.redirect_stdout(io.StringIO()), \
-                mock.patch.object(mcp_service.uvicorn, "run") as run, mock.patch.object(mcp_http, "REQUIRE_REMOTE", False):
-            self.assertEqual(mcp_service.serve("127.0.0.1", 8000), 0)        # loopback is fine in shadow
-            run.assert_called_once()
-        with mock.patch.object(actions, "roles_mode", return_value="on"), \
-                mock.patch.object(service, "start", return_value="id"), contextlib.redirect_stdout(io.StringIO()), \
                 mock.patch.object(mcp_service.uvicorn, "run") as run, mock.patch.object(mcp_http, "REQUIRE_REMOTE", False):
             self.assertEqual(mcp_service.serve("0.0.0.0", 8000), 0)
             run.assert_called_once()

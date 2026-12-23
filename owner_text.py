@@ -174,8 +174,7 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
      "Full owner rights over AFClaude were given to another user or machine. If that wasn't you, tell the "
      "task-manager right away."),
     (r"^role refusal:", "AFClaude blocked one of its agents from doing something it isn't allowed to do."),
-    (r"roles_enforce setting|^a refusal (?:could not be audited|alert could not be sent)|"
-     r"shadow log could not be written|^the read filter failed",
+    (r"^a refusal (?:could not be audited|alert could not be sent)|^the read filter failed",
      "AFClaude's permission check for its agents failed, so it holds work to stay on the safe side."),
     # scheduled backups (backup.py, phase 5c B3)
     (r"^the daily database backup failed",

@@ -107,8 +107,7 @@ def summary(run: Mapping[str, Any], writes: Sequence[Mapping[str, Any]],
     """The summary stored in agent_runs.summary at close. `writes`: the audit rows the agent wrote during the
     run, ALL of them (direct ones too: D-182 wants a summary of every write); `proposals`: the run's
     agent_proposals rows. Proposals are split: `pending` (open, with their payloads), `decided`, and
-    `shadow` (the write was applied under roles_enforce=shadow, so it also appears in `writes`: what would
-    have been a proposal once enforced). `noticed`: the ids of open proposals that already reached the
+    `shadow` (old runs: the write was applied in the shadow week, so it also appears in `writes`). `noticed`: the ids of open proposals that already reached the
     task-manager as inbox notices (a separate session's, A5 part 2): listed under `noticed`, not `pending`,
     so a delivery names them by id only. Code changes are not repeated: the task-manager reads the run's
     branch with change_manifest.py (D-243)."""
@@ -132,7 +131,7 @@ def summary(run: Mapping[str, Any], writes: Sequence[Mapping[str, Any]],
 
 
 def refused_text(s: Mapping[str, Any]) -> str:
-    """", N refused" for a run whose writes the matrix refused (roles_enforce=on); they are listed with the writes."""
+    """", N refused" for a run whose writes the matrix refused; they are listed with the writes."""
     return f", {s['refused']} refused" if s.get("refused") else ""
 
 
