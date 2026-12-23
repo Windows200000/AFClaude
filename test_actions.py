@@ -1328,6 +1328,8 @@ class EveryAction(Base):
             ("auth.forget_devices", {"user_id": 3}),
             ("auth.clear_factors", {"user_id": 3}),
             ("auth.record_failure", {"keys": ["8" * 64]}),
+            ("masterkey.rotate", {"old_check": "ab" * 32, "check": "cd" * 32, "key_id": "123456abcdef",   # after
+                                  "values": []}),                                      # clear_factors: no sealed row
         ]
         # a new action needs a line here; decision.seed is CLI-only (refused for the dashboard), its audit rows
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row

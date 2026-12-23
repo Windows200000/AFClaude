@@ -58,7 +58,7 @@ NO_AGENT_NO_TM = exp("A A A A R R A R R R R R R".replace(" ", ""))       # edito
 CLASSES = [
     (("project.add project.move project.delete project.manager_launch session.decide session.clear rule.add "
       "rule.remove setting.set setting.reset window.set prompt.set prompt.reset user.rename user.revoke "
-      "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code decision.confirm install.unfenced "
+      "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code decision.confirm install.unfenced masterkey.rotate "
       "install.setup_step install.working_root install.path_map install.setup_setting"
       ).split(), OWNER_GLOBAL),
     (("question.import setting.import install.stamp install.legacy_root install.claude_config install.restored install.moved prompt.defaults_sync prompt_var.migrate "
