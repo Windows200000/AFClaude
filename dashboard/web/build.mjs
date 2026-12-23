@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Builds dashboard/web for production (docs/phase6a_plan.md §3.8): one hashed JS bundle and one
-// hashed CSS file under dist/assets/ (immutable, security.py's cache rule), and dist/index.html
-// from the template with no inline script or style (the CSP forbids both). Needs the pinned
-// Node (tools/node.py); run through `npm run build` or test_dashboard_web.py.
+// Builds dashboard/web for production (docs/phase6a_plan.md §3.8): one hashed JS bundle, the small
+// theme script that runs ahead of it (src/themeBoot.ts, D-443) and one hashed CSS file under
+// dist/assets/ (immutable, security.py's cache rule), and dist/index.html from the template with no
+// inline script or style (the CSP forbids both). Needs the pinned Node (tools/node.py); run through
+// `npm run build` or test_dashboard_web.py.
 //
 // `--preview` (npm run build:preview, docs/phase6a_plan.md §3.9, D-211) builds the owner preview
 // instead: entry point src/preview/main.ts (wired to a mock transport, never the real
@@ -34,16 +35,36 @@ async function main() {
     metafile: true,
     logLevel: "silent",
   });
+  // a plain script, not a module: it must run before the first paint (src/themeBoot.ts)
+  const boot = await build({
+    entryPoints: [path.join(here, "src/themeBoot.ts")],
+    bundle: true,
+    format: "iife",
+    target: "es2022",
+    minify: true,
+    sourcemap: false,
+    outdir,
+    entryNames: "assets/theme-[hash]",
+    metafile: true,
+    logLevel: "silent",
+  });
+  const themeJs = Object.keys(boot.metafile.outputs).find((file) => file.endsWith(".js"));
+  if (themeJs === undefined) {
+    throw new Error("esbuild did not produce the theme script");
+  }
   const outputs = Object.keys(result.metafile.outputs);
   const js = outputs.find((file) => file.endsWith(".js"));
   const css = outputs.find((file) => file.endsWith(".css"));
   if (js === undefined || css === undefined) {
     throw new Error(`esbuild did not produce both a JS and a CSS asset: ${outputs.join(", ") || "(none)"}`);
   }
-  const asUrl = (outputPath) => `/${path.relative(outdir, outputPath)}`;
+  // the app is served at the root of its own host; the preview from a sub-folder behind a proxy,
+  // so it must ask for its files relative to its own page (docs/phase6a_plan.md §3.1)
+  const asUrl = (outputPath) => `${isPreview ? "./" : "/"}${path.relative(outdir, outputPath)}`;
   const template = await readFile(templatePath, "utf8");
-  const html = template.replace("__APP_CSS__", asUrl(css)).replace("__APP_JS__", asUrl(js));
-  if (html.includes("__APP_")) {
+  const html = template.replace("__THEME_JS__", asUrl(themeJs)).replace("__APP_CSS__", asUrl(css))
+    .replace("__APP_JS__", asUrl(js));
+  if (/__[A-Z_]+__/.test(html)) {
     throw new Error(`${templatePath} has an unfilled placeholder`);
   }
   await mkdir(outdir, { recursive: true });

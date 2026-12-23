@@ -1,26 +1,56 @@
-/* The shell's styling (docs/phase6a_plan.md §3.8). Visual design is D-074/D-230's (final look
-   comes with 6c's real views); this scaffold only sets the tokens and the shell/tooltip
-   mechanics so nothing here needs to change shape later. No inline `style` anywhere in the TS:
-   the CSP (dashboard/security.py) is style-src 'self' only. */
+/* The dashboard's look (D-074: purple accent, vibrant status colours, rigid but sleek; D-230:
+   very simple, no filler). At most one level of box (D-442): the usage tiles, the alerts, the message
+   bubbles and the dialog have one, nothing inside them has another; everything else is set apart by
+   headings, space and thin lines. Buttons, fields, chips and phase tiles are controls. One stylesheet for the real build and the preview. No inline `style`
+   anywhere in the TS: the CSP (dashboard/security.py) is style-src 'self' only. */
 
 :root {
-  --accent: #7c5cff;        /* D-074: purple main accent */
+  color-scheme: dark;
+  --accent: #7654ff;
+  --accent-text: #b4a2ff;
+  --accent-soft: rgba(124, 92, 255, 0.18);
+  --neutral: #a9a9bd;
+  --blocked: #c81e1e;
   --status-ok: #22c55e;
   --status-info: #38bdf8;
   --status-warn: #f59e0b;
   --status-error: #ef4444;
-  --bg: #0b0b12;
-  --fg: #e8e8f0;
-  --border: #2a2a3a;
+  --waiting: #facc15;
+  --waiting-soft: rgba(250, 204, 21, 0.14);
+  --bg: #0d0d12;
+  --surface: #17171f;
+  --surface-2: #1f1f2a;
+  --fg: #ececf4;
+  --muted: #9b9bb0;
+  --border: #2d2d3c;
+  /* a text box's edge and a usage bar's track: seen on every background (3:1 and 2:1) */
+  --field-border: #6e6e88;
+  --track: #4a4a5e;
+  --radius: 8px;
   --tooltip-duration: 120ms;
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f7f7fb;
-    --fg: #16161f;
-    --border: #dcdce8;
-  }
+/* light only when the reader switched (D-443): the system's setting is not asked */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --accent: #6a45ef;
+  --accent-text: #5a35df;
+  --accent-soft: rgba(106, 69, 239, 0.11);
+  --neutral: #8a8aa0;
+  --status-ok: #15803d;
+  --status-info: #0369a1;
+  --status-warn: #b45309;
+  --status-error: #d32020;
+  --waiting: #8a6400;
+  --waiting-soft: rgba(250, 204, 21, 0.2);
+  --bg: #f4f4f8;
+  --surface: #ffffff;
+  --surface-2: #efeff5;
+  --fg: #16161f;
+  --muted: #5d5d72;
+  --border: #dadae6;
+  --field-border: #84849a;
+  --track: #b0b0c2;
 }
 
 * {
@@ -31,27 +61,206 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font-family: system-ui, sans-serif;
+  font-family: -apple-system, "Segoe UI", Roboto, Cantarell, system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: break-word;
 }
 
+button,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: var(--accent-text);
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+sup {
+  font-size: 0.65em;
+  line-height: 0;
+  margin-left: 0.05em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.icon {
+  flex: none;
+}
+
+/* the anchor of a tooltip: first, so that any class on it may lay it out differently */
+.tooltip {
+  position: relative;
+  display: inline-flex;
+}
+
+/* for a screen reader only: what a colour says on screen */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- frame ---------------------------------------------------------------- */
+
 .shell {
-  display: flex;
-  flex-direction: column;
   min-height: 100vh;
 }
 
 .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.5rem 1rem;
+  gap: 1rem;
+  height: 56px;
+  padding: 0 1rem;
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.brand-name {
+  order: -1;
+  font-weight: 700;
+}
+
+.brand .brand-mark {
+  order: -2;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  height: 34px;
+  padding: 0 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.pill--static {
+  cursor: default;
+}
+
+.pill--paused {
+  border-color: var(--status-warn);
+}
+
+.pill .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.tile-caption {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.icon-button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: var(--fg);
+  border-radius: var(--radius);
+}
+
+.badge {
+  position: absolute;
+  top: -1px;
+  right: -3px;
+  display: inline-flex;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+}
+
+.verbose-toggle {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: transparent;
+  font-weight: 700;
+}
+
+.verbose-toggle--on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
 }
 
 .dot {
   display: inline-block;
-  width: 0.6rem;
-  height: 0.6rem;
+  flex: none;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: currentColor;
 }
@@ -61,101 +270,1465 @@ body {
 .status-warn { color: var(--status-warn); }
 .status-error { color: var(--status-error); }
 
-.badge {
-  display: inline-flex;
-  min-width: 1.2rem;
-  padding: 0 0.3rem;
-  border-radius: 999px;
-  background: var(--accent);
-  color: white;
-  font-size: 0.75rem;
-  justify-content: center;
+.frame {
+  display: flex;
+  align-items: flex-start;
 }
 
 .nav {
+  position: sticky;
+  top: 56px;
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  border-bottom: 1px solid var(--border);
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  width: 176px;
+  padding: 0.75rem 0.5rem;
+  z-index: 10;
+}
+
+.nav-item {
+  display: flex;
 }
 
 .nav-link {
-  color: var(--fg);
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.45rem 0.6rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
   text-decoration: none;
-  padding: 0.25rem 0.5rem;
-  border-radius: 0.25rem;
+  font-size: 14px;
+  font-weight: 550;
+  white-space: nowrap;
 }
 
-.nav-link[aria-current="page"] {
+.nav-link:hover {
+  color: var(--fg);
+  background: var(--surface-2);
+}
+
+.nav-link[aria-current] {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+/* the dark/light switch: the menu's last entry */
+.nav-item--theme {
+  margin-top: 0.75rem;
+}
+
+.switch {
+  position: relative;
+  flex: none;
+  width: 22px;
+  height: 13px;
+  margin: 0 -2px;
+  border: 1px solid var(--muted);
+  border-radius: 999px;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+[aria-checked="true"] > .switch {
+  border-color: var(--accent);
   background: var(--accent);
-  color: white;
+}
+
+[aria-checked="true"] > .switch::after {
+  left: 11px;
+  background: #fff;
+}
+
+.nav .tooltip-bubble {
+  top: 50%;
+  bottom: auto;
+  left: 100%;
+  margin: 0 0 0 0.4rem;
+  transform: translateY(-50%);
 }
 
 .view {
+  flex: 1;
+  min-width: 0;
   padding: 1rem;
 }
 
-.verbose-toggle {
-  margin-left: auto;
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: 50%;
-  border: 1px solid var(--border);
+.view h1 {
+  margin-bottom: 0.5rem;
+  font-size: 20px;
+}
+
+.subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.subnav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.subnav-link:hover {
+  color: var(--fg);
+}
+
+.subnav-link[aria-current="page"] {
+  border-bottom-color: var(--accent);
+  color: var(--accent-text);
+}
+
+/* ---- banners -------------------------------------------------------------- */
+
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  padding: 0.75rem 1rem;
+}
+
+.banner--backup {
+  background: #c81e1e;
+  color: #fff;
+}
+
+.banner--backup strong {
+  font-size: 17px;
+}
+
+/* ---- shared pieces -------------------------------------------------------- */
+
+/* one entry of a list: set apart by a line above it, never boxed */
+.item {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--border);
+}
+
+h2 {
+  font-size: 13px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+h3 {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.count {
+  display: inline-block;
+  min-width: 19px;
+  margin-left: 0.45rem;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  letter-spacing: 0;
+  line-height: 19px;
+  text-align: center;
+}
+
+.count--quiet {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.empty {
+  color: var(--muted);
+}
+
+.item-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.45rem;
+  min-height: 20px;
+}
+
+.item-text {
+  margin-bottom: 0.6rem;
+}
+
+.tag {
+  display: inline-block;
+  padding: 0 0.45rem;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 19px;
+  white-space: nowrap;
+}
+
+.tag--blocked {
+  background: var(--blocked);
+  color: #fff;
+}
+
+.tag--decision,
+.tag--current {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.age {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.button {
+  min-height: 36px;
+  padding: 0 0.9rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: #fff;
+  font-weight: 650;
+  font-size: 14px;
+}
+
+.button:disabled,
+.button[aria-disabled="true"] {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: default;
+}
+
+.button--quiet {
+  border-color: var(--border);
   background: transparent;
   color: var(--fg);
-  cursor: pointer;
 }
 
-.verbose-toggle--on {
-  background: var(--accent);
-  color: white;
+.link-button {
+  padding: 0.2rem 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.actions--quiet {
+  justify-content: flex-end;
+  gap: 1rem;
+  margin-top: 0.3rem;
+}
+
+.field {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.45rem;
+}
+
+.field textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  max-height: 10rem;
+  padding: 7px 0.65rem;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-size: 16px;
+  line-height: 20px;
+  resize: none;
+  field-sizing: content;
+}
+
+.field textarea:focus {
   border-color: var(--accent);
+  outline: none;
 }
 
-/* Tooltip (D-230): instant, ~120ms fade/scale, dropped under prefers-reduced-motion. */
-.tooltip {
-  position: relative;
-  display: inline-flex;
+.field .input-cost {
+  align-self: center;
 }
 
-.tooltip-bubble {
-  position: absolute;
-  bottom: 100%;
-  left: 50%;
-  transform: translate(-50%, 2px) scale(0.96);
-  margin-bottom: 0.3rem;
-  padding: 0.25rem 0.5rem;
-  border-radius: 0.25rem;
-  background: var(--fg);
-  color: var(--bg);
-  font-size: 0.75rem;
+/* a box with an explanation: the wrapper takes the box's place in the row */
+.field-box {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---- home ----------------------------------------------------------------- */
+
+.home {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.home-top,
+.home-rest,
+.inbox,
+.notices,
+.projects,
+.overview,
+.plan,
+.replies {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.inbox,
+.notices,
+.projects {
+  gap: 0;
+}
+
+/* a list's heading keeps its distance from the first line */
+.inbox > h2,
+.notices > h2,
+.projects > h2 {
+  margin-bottom: 0.6rem;
+}
+
+.home-top,
+.home-rest {
+  gap: 1.75rem;
+}
+
+.home-top:empty {
+  display: none;
+}
+
+.overview,
+.plan {
+  gap: 1.5rem;
+}
+
+/* the alerts are the only panels on the page */
+.problem,
+.stopped {
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--status-error);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+}
+
+.problem p {
+  margin: 0.25rem 0 0;
+}
+
+.problem .button {
+  margin-top: 0.6rem;
+}
+
+.stopped {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  border-color: var(--status-warn);
+}
+
+.options {
+  display: grid;
+  gap: 0.35rem;
+  margin-bottom: 0.55rem;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  min-height: 36px;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 14px;
+  text-align: left;
+}
+
+/* for a reader who can't answer: a plain list, nothing to press */
+.option--static {
+  min-height: 0;
+  padding: 0.1rem 0;
+  border: 0;
+  background: transparent;
+}
+
+.option--picked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.option-key {
+  color: var(--accent-text);
+  font-weight: 750;
+}
+
+/* What needs the reader, as on the temp dashboard (D-445): no cards and no dividers, only a line at
+   the left; each question's text field marks where it ends and the next one starts. */
+.inbox .item {
+  margin-bottom: 1.1rem;
+  padding: 0.1rem 0 0.1rem 0.75rem;
+  border: 0;
+  border-left: 3px solid var(--accent);
+}
+
+.inbox .item:last-child {
+  margin-bottom: 0;
+}
+
+.inbox .item-text:last-child {
+  margin-bottom: 0;
+}
+
+.inbox .options {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.inbox .option {
+  width: auto;
+}
+
+.inbox .option--static {
+  margin-right: 0.75rem;
+}
+
+/* the answer field over the whole width, its button below */
+.inbox .question .field {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.inbox .question .field textarea {
+  flex: none;
+  align-self: stretch;
+}
+
+.replies h3 {
+  margin-bottom: 0.6rem;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.thread {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.thread .item-head {
+  margin: 0;
+}
+
+.thread--folded {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  text-align: left;
+}
+
+.folded-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--tooltip-duration) ease, transform var(--tooltip-duration) ease;
+  text-overflow: ellipsis;
 }
 
-.tooltip:hover .tooltip-bubble,
-.tooltip:focus-within .tooltip-bubble,
-.tooltip[data-tooltip-open="true"] .tooltip-bubble {
-  opacity: 1;
-  transform: translate(-50%, 0) scale(1);
+.folded-meta {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .tooltip-bubble {
-    transition: none;
-    transform: translate(-50%, 0) scale(1);
+.bubbles {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.bubble {
+  max-width: 88%;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+
+.bubble--you {
+  align-self: flex-end;
+  border-bottom-right-radius: 3px;
+  background: var(--accent-soft);
+}
+
+.bubble--assistant {
+  align-self: flex-start;
+  border-bottom-left-radius: 3px;
+  background: var(--surface-2);
+}
+
+.bubble--waiting {
+  border-color: var(--waiting);
+  background: var(--waiting-soft);
+}
+
+.bubble--failed {
+  border-color: var(--status-error);
+  background: transparent;
+}
+
+.bubble-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.bubble--assistant .bubble-meta {
+  justify-content: flex-start;
+}
+
+.bubble-meta .link-button {
+  padding: 0;
+  font-size: 12px;
+}
+
+.bubble--waiting .bubble-meta > .tooltip:first-child {
+  color: var(--waiting);
+  font-weight: 650;
+}
+
+.bubble--failed .bubble-meta > span:first-child {
+  color: var(--status-error);
+  font-weight: 650;
+}
+
+.notice strong {
+  min-width: 0;
+}
+
+.notice .item-text {
+  margin-bottom: 0.2rem;
+}
+
+.notice .field,
+.notice .bubbles {
+  margin-top: 0.5rem;
+}
+
+/* overview */
+
+/* the usage and context tiles (D-426): six columns, so a row holds two usage tiles or three small ones */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.tile {
+  grid-column: span 2;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: default;
+}
+
+.tile--usage {
+  grid-column: span 3;
+}
+
+.tile--wide {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.tile--word {
+  justify-content: center;
+}
+
+.tile--warn {
+  border-color: var(--status-warn);
+}
+
+.tile--error {
+  border-color: var(--status-error);
+}
+
+.tile-caption {
+  white-space: nowrap;
+}
+
+/* the smallest phones: "AFClaude / you" must still fit a third of the row */
+@media (max-width: 370px) {
+  .tile {
+    padding-inline: 0.45rem;
+  }
+
+  .tile .tile-caption {
+    letter-spacing: 0.02em;
   }
 }
 
-/* Preview build only (D-211, §3.9): a plain fact, not marketing copy, so it stays out of
-   D-230's "no filler text" -- it names what the owner is looking at, nothing else. Unused by the
-   production shell/build. */
-.preview-banner {
-  padding: 0.4rem 1rem;
-  background: var(--status-info);
-  color: #0b0b12;
-  font-size: 0.8rem;
+.tile-value {
+  font-size: 21px;
+  font-weight: 750;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
+
+.tile-counts {
+  display: inline-flex;
+  gap: 0.6rem;
+}
+
+.donut {
+  display: block;
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke-width: 7;
+}
+
+.donut-afclaude {
+  stroke: var(--accent);
+}
+
+.donut-you {
+  stroke: var(--neutral);
+}
+
+.tile-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.note-old {
+  color: var(--status-warn);
+}
+
+.bar {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--track);
+}
+
+.bar rect {
+  fill: var(--accent);
+}
+
+.bar--warn rect {
+  fill: var(--status-warn);
+}
+
+.bar--error rect {
+  fill: var(--status-error);
+}
+
+.input-cost {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.phases h2,
+.lineup h2 {
+  margin-bottom: 0.6rem;
+}
+
+.phase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 0.35rem;
+}
+
+.phase-wrap {
+  display: flex;
+}
+
+.phase {
+  position: relative;
+  display: grid;
+  flex: 1;
+  grid-template-columns: auto 1fr;
+  align-content: space-between;
+  gap: 0 0.35rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+
+.phase-number {
+  color: var(--muted);
+  font-weight: 750;
+}
+
+.phase-name {
+  font-weight: 600;
+}
+
+.phase-eta {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.phase--done {
+  border-color: var(--status-ok);
+}
+
+.phase--done .phase-eta {
+  color: var(--status-ok);
+}
+
+.phase--doing {
+  border-color: var(--status-warn);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.phase--finishing {
+  border-color: var(--status-info);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.phase--blocked {
+  border-color: var(--status-error);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.lineup li {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.lineup li:first-child {
+  border-top: 0;
+}
+
+.lineup-position {
+  width: 1.1rem;
+  color: var(--accent-text);
+  font-weight: 750;
+  text-align: center;
+}
+
+.lineup-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.lineup-project {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lineup-eta {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* projects */
+
+.project {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 1rem 0 1.25rem;
+  border-top: 2px solid var(--border);
+}
+
+.project .item-head {
+  margin: 0;
+}
+
+/* the messages waiting for the next run, over the page above the message box (D-250), never above the
+   phone's bottom bar */
+.queued {
+  position: relative;
+  align-self: flex-start;
+}
+
+/* yellow: these still wait for the task-manager (D-378) */
+.queued > .tooltip > .link-button {
+  color: var(--waiting);
+}
+
+.queued-list {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 40;
+  width: min(28rem, calc(100vw - 1.5rem));
+  max-height: min(18rem, var(--queued-room, 18rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+  padding: 0 0.75rem;
+  border: 1px solid var(--waiting);
+  border-radius: var(--radius);
+  background: linear-gradient(var(--waiting-soft), var(--waiting-soft)), var(--surface);
+}
+
+.queued-list li {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.queued-list li:first-child {
+  border-top: 0;
+}
+
+.queued-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.follow-up {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.follow-up .field {
+  align-self: stretch;
+}
+
+/* what happened to the message just sent (D-246) */
+.send-state {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--waiting);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.send-state:empty {
+  position: absolute;
+}
+
+.spin {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 0.3rem;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+/* in the line at the box its gap spaces the mark */
+.send-state .spin {
+  margin-right: 0;
+}
+
+@keyframes spin {
+  to { rotate: 360deg; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation-duration: 3s;
+  }
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.tasks li {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.2rem 0;
+}
+
+.task .dot { color: var(--muted); }
+.task--blocked .dot { color: var(--status-error); }
+.task--doing .dot { color: var(--status-warn); }
+.task--next .dot { color: var(--accent); }
+
+.task--later {
+  color: var(--muted);
+}
+
+.threads {
+  display: flex;
+  flex-direction: column;
+}
+
+/* past */
+
+.past summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.past li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.15rem 0.6rem;
+  align-items: baseline;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13.5px;
+}
+
+.past-outcome {
+  grid-column: 2;
+  grid-row: 2;
+  color: var(--muted);
+}
+
+.past li .age {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+/* loading */
+
+.home-state {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+/* ---- tooltip (D-230): instant, ~120ms fade/scale on the way in ------------ */
+
+.tooltip-bubble {
+  display: none;
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  z-index: 50;
+  width: max-content;
+  max-width: min(260px, calc(100vw - 16px));
+  margin-bottom: 6px;
+  padding: 0.4rem 0.6rem;
+  transform: translateX(calc(-50% + var(--tip-shift, 0px)));
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-weight: 450;
+  font-style: normal;
+  letter-spacing: normal;
+  line-height: 1.35;
+  text-align: left;
+  text-transform: none;
+  white-space: pre-line;
+  pointer-events: none;
+}
+
+.tooltip[data-tooltip-open="true"] > .tooltip-bubble {
+  display: block;
+  animation: tip-in var(--tooltip-duration) ease;
+}
+
+/* on a touch screen a tap on the bubble is a tap on its own anchor: it closes it, nothing underneath */
+@media (hover: none) {
+  .tooltip[data-tooltip-open="true"] > .tooltip-bubble {
+    pointer-events: auto;
+  }
+}
+
+/* wider than the others: a shorter bubble finds room more easily */
+.tile > .tooltip-bubble {
+  max-width: min(320px, calc(100vw - 16px));
+}
+
+.tooltip[data-tip-side="below"] > .tooltip-bubble {
+  top: 100%;
+  bottom: auto;
+  margin: 6px 0 0;
+}
+
+/* no scaling and no sideways movement: the bubble is measured while this starts (tooltip.ts,
+   place()), and either would leave it cut off at the left edge */
+@keyframes tip-in {
+  from { opacity: 0; translate: 0 3px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tooltip[data-tooltip-open="true"] > .tooltip-bubble {
+    animation: none;
+  }
+}
+
+/* ---- preview build only (D-211) ------------------------------------------- */
+
+.preview-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.35rem 1rem;
+  border-bottom: 1px dashed var(--accent);
+  font-size: 12.5px;
+}
+
+.preview-banner select {
+  padding: 0.1rem 0.3rem;
+  border: 1px solid var(--field-border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+/* ---- sign-in, setup and account ------------------------------------------- */
+
+input,
+select {
+  accent-color: var(--accent);
+}
+
+.bare {
+  display: flex;
+  justify-content: center;
+  padding: 2rem 1rem;
+}
+
+.auth {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  width: 100%;
+  max-width: 22rem;
+  height: max-content;
+}
+
+.auth h1 {
+  font-size: 20px;
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 700;
+}
+
+.auth-step {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.auth-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+}
+
+.form,
+.app-step,
+.codes,
+.new-password {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.new-password {
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+
+.new-password .entry {
+  align-self: stretch;
+}
+
+.entry {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.entry input,
+.entry select {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 0.65rem;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  /* under 16px a phone zooms into the field */
+  font-size: 16px;
+}
+
+.entry input:read-only {
+  color: var(--muted);
+}
+
+.entry-hint {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.form-error {
+  color: var(--status-error);
+  font-weight: 600;
+}
+
+.form-done {
+  color: var(--status-ok);
+  font-weight: 600;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 32px;
+}
+
+.check input {
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+/* dark on white in both themes, so a phone can read it */
+.qr {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 11rem;
+  height: 11rem;
+  background: #fff;
+  color: #16161f;
+}
+
+.secret {
+  text-align: center;
+  user-select: all;
+}
+
+.code-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+  gap: 0.25rem 0.75rem;
+  padding: 0.6rem 0;
+  border-block: 1px solid var(--border);
+  text-align: center;
+  /* one tap takes all of them */
+  user-select: all;
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  width: min(24rem, calc(100% - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.dialog:not([open]) {
+  display: none;
+}
+
+.dialog h2 {
+  font-size: 18px;
+}
+
+.dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.account {
+  display: flex;
+  flex-direction: column;
+  max-width: 34rem;
+}
+
+.account-part {
+  padding: 1rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.account-you {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.account h2 {
+  margin-bottom: 0.5rem;
+  font-size: 15px;
+}
+
+.account .button {
+  align-self: flex-start;
+}
+
+/* only the headings a step change moves to */
+.auth h1:focus {
+  outline: none;
+}
+
+.account-problem {
+  position: sticky;
+  /* under the top bar */
+  top: 62px;
+  z-index: 2;
+}
+
+.account-problem:empty {
+  display: none;
+}
+
+.account-problem .form-error {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--status-error);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.account-you,
+.account-row,
+.devices li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.account-row {
+  justify-content: space-between;
+}
+
+.devices li {
+  min-height: 44px;
+}
+
+.device-name {
+  flex: 1;
+  min-width: 8rem;
+}
+
+.device-age {
+  color: var(--muted);
+}
+
+/* ---- the preview's own line ----------------------------------------------- */
+
+.preview-banner nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.25rem;
+}
+
+.preview-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.4rem;
+}
+
+.preview-link[aria-current="page"] {
+  font-weight: 700;
+  text-decoration: none;
+}
+
+/* ---- wide screens --------------------------------------------------------- */
+
+@media (min-width: 1080px) {
+  .home {
+    grid-template-columns: minmax(0, 1fr) 360px;
+    grid-template-rows: auto 1fr;
+    column-gap: 1.5rem;
+  }
+
+  .overview {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+
+  .home-top,
+  .home-rest {
+    grid-column: 1;
+  }
+}
+
+/* ---- fingers: everything to press is at least 44px high ------------------- */
+
+@media (pointer: coarse) {
+  .button,
+  .option,
+  .link-button,
+  .nav-link,
+  .pill,
+  .subnav-link,
+  .field textarea,
+  .entry input,
+  .entry select,
+  .preview-banner select,
+  .preview-link,
+  .check {
+    min-height: 44px;
+  }
+
+  .link-button {
+    min-width: 44px;
+  }
+
+  summary {
+    padding-block: 0.8rem;
+  }
+
+  .icon-button,
+  .verbose-toggle {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+/* ---- phone ---------------------------------------------------------------- */
+
+@media (max-width: 760px) {
+  .topbar {
+    gap: 0.55rem;
+    padding: 0 0.6rem;
+  }
+
+  .brand-name {
+    display: none;
+  }
+
+  .pill {
+    padding: 0 0.55rem;
+  }
+
+  .view {
+    padding: 0.75rem 0.75rem 80px;
+  }
+
+  .nav {
+    position: fixed;
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 0;
+    width: auto;
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    /* above an open tooltip (.tooltip-bubble): no explanation is drawn over the bar */
+    z-index: 60;
+  }
+
+  .nav-link {
+    flex-direction: column;
+    gap: 2px;
+    min-height: 48px;
+    justify-content: center;
+    padding: 0.2rem 0;
+    font-size: 11px;
+  }
+
+  .nav-item--theme {
+    margin-top: 0;
+  }
+
+  /* the tab says "Dark" only */
+  .theme-more {
+    display: none;
+  }
+
+  /* as high as the icons beside it */
+  .switch {
+    margin-block: 2.5px;
+  }
+
+  .nav .tooltip-bubble {
+    top: auto;
+    bottom: 100%;
+    left: 50%;
+    margin: 0 0 6px;
+    transform: translateX(calc(-50% + var(--tip-shift, 0px)));
+  }
+
+  .bubble {
+    max-width: 94%;
+  }
+}
+

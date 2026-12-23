@@ -1,0 +1,340 @@
+// Made-up data for the owner preview (docs/phase6a_plan.md §3.1, step S1): invented projects,
+// questions and numbers, one set per state Home can be in. Nothing here comes from a real
+// install. Times are fixed, so the page reads the same whenever it is opened.
+import type { HomeData, Thread } from "../views/types.ts";
+
+export const SCENARIOS = [
+  { id: "typical", label: "A normal day" },
+  { id: "quiet", label: "Nothing waiting" },
+  { id: "problem", label: "Something is wrong" },
+  { id: "editor", label: "Someone who helps on two projects" },
+  { id: "guest", label: "Read-only guest" },
+  { id: "loading", label: "Still loading" },
+  { id: "offline", label: "No connection" },
+] as const;
+
+export type Scenario = (typeof SCENARIOS)[number]["id"];
+
+export function isScenario(value: string): value is Scenario {
+  return SCENARIOS.some((scenario) => scenario.id === value);
+}
+
+const NOW = "2027-03-17T15:40:00+01:00";
+
+function ago(minutes: number): string {
+  return new Date(new Date(NOW).getTime() - minutes * 60_000).toISOString();
+}
+
+const HOURS = 60;
+const DAYS = 24 * HOURS;
+const DAY_MS = DAYS * 60_000;
+
+/** A message kept for the next run (D-250). */
+function kept(id: string, text: string, minutes: number): Thread {
+  return { id, needsYou: false, quiet: false, messages: [{ from: "you", text, at: ago(minutes), noted: true }] };
+}
+
+const PRINTING: Thread = {
+  id: "th-print",
+  needsYou: true,
+  quiet: false,
+  messages: [
+    { from: "you", text: "Can a plan be printed?", at: ago(55) },
+    {
+      from: "assistant",
+      text: "Yes. One page per bed reads well; a single overview page gets very small with more than six beds. "
+        + "Which one should I build?",
+      at: ago(48),
+    },
+  ],
+};
+
+const TYPICAL: HomeData = {
+  load: "ok",
+  now: NOW,
+  timeZone: "Europe/Berlin",
+  role: "owner",
+  paused: null,
+  runner: "idle",
+  problems: [],
+  questions: [
+    {
+      id: "q-group",
+      project: "garden",
+      text: "How should the plant list be grouped?",
+      options: [
+        { key: "A", text: "By bed" },
+        { key: "B", text: "By sowing month" },
+        { key: "C", text: "By plant family" },
+      ],
+      blocking: true,
+      at: ago(2 * HOURS),
+    },
+    {
+      id: "q-trash",
+      project: "recipes",
+      text: "Should a deleted recipe be kept for 30 days, in case it was a mistake?",
+      options: [],
+      blocking: false,
+      at: ago(1 * DAYS),
+    },
+  ],
+  proposals: [
+    {
+      id: "p-units",
+      project: "bikes",
+      text: "You chose to show distances in miles. All the old rides to be imported are in kilometres. "
+        + "Show kilometres instead?",
+      at: ago(5 * HOURS),
+    },
+  ],
+  notices: [
+    {
+      id: "n-night",
+      title: "Last night was skipped",
+      text: "Your weekly usage was nearly full, so no work was done. It carries on tonight.",
+      at: ago(8 * HOURS),
+      replies: [],
+    },
+    {
+      id: "n-photos",
+      title: "Recipe photos are smaller now",
+      text: "All photos were shrunk so the list loads faster. The originals are kept for 30 days; reply if you "
+        + "want them back.",
+      at: ago(1 * DAYS),
+      replies: [],
+    },
+  ],
+  usage: {
+    session: { percent: 42, resetsAt: "2027-03-17T16:20:00+01:00" },
+    week: { percent: 61, resetsAt: "2027-03-21T03:00:00+01:00" },
+    readAt: ago(3),
+  },
+  holding: { kind: "until", at: "2027-03-17T23:00:00+01:00" },
+  owner: {
+    fill: { toFullMs: 2 * 60 * 60_000, lastRun: { at: ago(11 * HOURS), from: 3, to: 96 }, topUpAt: null },
+    forecast: { weekEnd: 78, threshold: 94 },
+    expectedStart: "2027-03-18T04:00:00+01:00",
+    context: { tokens: 80_000, estimated: false, threshold: 150_000, breakEven: 140_000 },
+    cache: { expiresAt: "2027-03-17T16:40:00+01:00", rereadSession: 2.1, rereadWeek: 0.2 },
+    host: { ranAt: ago(12), total: 18, issues: [] },
+    split: { afclaudePoints: 23, ownPoints: 38 },
+    review: { at: "2027-04-02T10:00:00+02:00", label: "Next usage review" },
+  },
+  phases: {
+    project: "Garden planner",
+    steps: [
+      { id: "s1", name: "Plant list", state: "done", etaMs: null },
+      { id: "s2", name: "Bed layout", state: "done", etaMs: null },
+      { id: "s3", name: "Reminders", state: "finishing", etaMs: 1 * DAY_MS },
+      { id: "s4", name: "Sharing", state: "doing", etaMs: 3 * DAY_MS },
+      { id: "s5", name: "Printing", state: "pending", etaMs: 7 * DAY_MS },
+      { id: "s6", name: "Weather", state: "blocked", etaMs: 14 * DAY_MS },
+      { id: "s7", name: "Phone app", state: "pending", etaMs: null },
+    ],
+  },
+  lineup: [
+    { project: "Garden planner", stage: "Printing", etaMs: 7 * DAY_MS },
+    { project: "Recipe box", stage: "Search", etaMs: 9 * DAY_MS },
+    { project: "Bike log", stage: "Old rides", etaMs: 16 * DAY_MS },
+    { project: "Recipe box", stage: "Shopping list", etaMs: null },
+  ],
+  projects: [
+    {
+      id: "garden",
+      name: "Garden planner",
+      current: true,
+      canWrite: true,
+      tasks: [
+        { id: "t1", title: "Group the plant list", state: "blocked" },
+        { id: "t2", title: "Share a plan by link", state: "doing" },
+        { id: "t3", title: "Frost warning for planted beds", state: "next" },
+        { id: "t4", title: "Colours for each bed", state: "later" },
+        { id: "t5", title: "Copy last year's plan", state: "later" },
+        { id: "t6", title: "Seed packet photos", state: "later" },
+      ],
+      threads: [
+        PRINTING,
+        kept("th-beds", "Let me move beds by dragging them", 3 * HOURS),
+        kept("th-shade", "Mark which beds are in shade", 170),
+        kept("th-water", "A watering note for each plant would help", 160),
+        kept("th-harvest", "Show the expected harvest month next to every plant, also for the ones sown indoors", 140),
+        kept("th-search", "Search the plant list", 120),
+        kept("th-metric", "Use centimetres everywhere", 95),
+        kept("th-undo", "An undo for a plant moved by mistake", 70),
+        kept("th-cards", "Bigger text on the plant cards", 50),
+        {
+          id: "th-calendar",
+          needsYou: false,
+          quiet: false,
+          messages: [{ from: "you", text: "Could the sowing reminders also go to my calendar?", at: ago(12) }],
+        },
+      ],
+    },
+    {
+      id: "recipes",
+      name: "Recipe box",
+      current: false,
+      canWrite: true,
+      tasks: [
+        { id: "t7", title: "Search by ingredient", state: "next" },
+        { id: "t8", title: "Shopping list from a recipe", state: "later" },
+        { id: "t9", title: "Scale portions", state: "later" },
+      ],
+      threads: [
+        {
+          id: "th-photos",
+          needsYou: false,
+          quiet: false,
+          messages: [
+            { from: "you", text: "Did the photo upload get faster?", at: ago(3 * HOURS) },
+            { from: "assistant", text: "Yes, a photo now takes about 2 seconds instead of 9.", at: ago(170) },
+            { from: "assistant", text: "The old photos were shrunk too.", at: ago(140) },
+          ],
+        },
+        {
+          id: "th-sort",
+          needsYou: false,
+          quiet: true,
+          messages: [
+            { from: "you", text: "Can I sort recipes by cooking time?", at: ago(2 * DAYS) },
+            { from: "assistant", text: "Yes, it is in the sort menu now.", at: ago(2 * DAYS - 6) },
+          ],
+        },
+      ],
+    },
+    {
+      id: "bikes",
+      name: "Bike log",
+      current: false,
+      canWrite: true,
+      tasks: [
+        { id: "t10", title: "Import old rides", state: "next" },
+        { id: "t11", title: "Yearly overview", state: "later" },
+        { id: "t12", title: "Service reminders", state: "later" },
+      ],
+      threads: [
+        kept("th-yearly", "Add a yearly total to the overview", 1 * DAYS),
+        {
+          id: "th-total",
+          needsYou: false,
+          quiet: false,
+          messages: [{
+            from: "you",
+            text: "Which rides are missing from last summer?",
+            at: ago(95),
+            heldUntil: "2027-03-17T23:00:00+01:00",
+          }],
+        },
+      ],
+    },
+  ],
+  past: [
+    { id: "h1", project: "Garden planner", text: "Which unit for bed sizes?", outcome: "Answered: centimetres",
+      at: ago(3 * DAYS) },
+    { id: "h2", project: "Recipe box", text: "Is there a dark mode?", outcome: "Put away", at: ago(6 * DAYS) },
+    { id: "h3", project: "Garden planner", text: "Keep the last 5 versions of a plan", outcome: "Confirmed",
+      at: ago(9 * DAYS) },
+  ],
+};
+
+const QUIET: HomeData = {
+  ...TYPICAL,
+  runner: "working",
+  questions: [],
+  proposals: [],
+  notices: [],
+  holding: { kind: "now" },
+  // a run is filling the session: the cache is about to run out, the rest of the week is used later
+  owner: TYPICAL.owner && {
+    ...TYPICAL.owner,
+    fill: { toFullMs: 2 * 60 * 60_000, lastRun: { at: ago(11 * HOURS), from: 3, to: 96 },
+      topUpAt: "2027-03-17T15:50:00+01:00" },
+    cache: { expiresAt: "2027-03-17T15:48:00+01:00", rereadSession: 1.2, rereadWeek: 0.1 },
+    context: { tokens: 128_000, estimated: false, threshold: 150_000, breakEven: 140_000 },
+  },
+  phases: TYPICAL.phases,
+  projects: TYPICAL.projects.map((project) => ({
+    ...project,
+    tasks: project.tasks.filter((task) => task.state !== "blocked"),
+    threads: project.threads.filter((thread) => thread.id === "th-sort"),
+  })),
+};
+
+const PROBLEM: HomeData = {
+  ...TYPICAL,
+  runner: "problem",
+  paused: { since: ago(4 * HOURS), reason: "Stopped after an error while saving. Nothing was lost",
+    byError: true },
+  problems: [
+    { kind: "backup", since: ago(2 * DAYS) },
+    { kind: "login", since: "2027-03-16T23:40:00+01:00" },
+  ],
+  usage: {
+    session: { percent: 8, resetsAt: "2027-03-17T19:00:00+01:00" },
+    week: { percent: 93, resetsAt: "2027-03-18T04:30:00+01:00" },
+    readAt: ago(4 * HOURS),
+  },
+  holding: { kind: "paused" },
+  owner: TYPICAL.owner && {
+    ...TYPICAL.owner,
+    forecast: { weekEnd: 99, threshold: 94 },
+    expectedStart: null,
+    context: { tokens: 163_000, estimated: true, threshold: 150_000, breakEven: 140_000 },
+    cache: { expiresAt: "2027-03-17T11:40:00+01:00", rereadSession: 4.3, rereadWeek: 0.4 },
+    host: {
+      ranAt: ago(20),
+      total: 18,
+      issues: [
+        { level: "fail", name: "Backup copy", detail: "no new copy for 2 days",
+          fix: "check that the backup disk is connected" },
+        { level: "warn", name: "Disk space", detail: "91% full", fix: "delete old logs" },
+        { level: "warn", name: "Updates", detail: "a restart is waiting", fix: "restart the server when quiet" },
+      ],
+    },
+    split: { afclaudePoints: 58, ownPoints: 35 },
+  },
+  projects: TYPICAL.projects.map((project) => project.id !== "bikes" ? project : {
+    ...project,
+    threads: [{
+      id: "th-failed",
+      needsYou: false,
+      quiet: false,
+      messages: [{ from: "you", text: "Please stop importing until I have checked the file.", at: ago(30),
+        failed: true }],
+    }],
+  }),
+};
+
+/** An added user's Home: their projects only, and nothing of the owner's (D-298). */
+const EDITOR: HomeData = {
+  ...TYPICAL,
+  role: "editor",
+  owner: null,
+  notices: [],
+  proposals: [],
+  past: TYPICAL.past.filter((item) => item.project !== "Bike log"),
+  // may write in one of the two, only read the other
+  projects: TYPICAL.projects.filter((project) => project.id !== "bikes")
+    .map((project) => project.id === "garden" ? project : { ...project, canWrite: false, threads: [] }),
+  lineup: TYPICAL.lineup.filter((item) => item.project !== "Bike log"),
+  questions: TYPICAL.questions.filter((question) => question.project !== "bikes"),
+};
+
+const GUEST: HomeData = {
+  ...EDITOR,
+  role: "viewer",
+  projects: EDITOR.projects.map((project) => ({ ...project, canWrite: false, threads: [] })),
+};
+
+export function sample(scenario: Scenario): HomeData {
+  switch (scenario) {
+    case "typical": return TYPICAL;
+    case "quiet": return QUIET;
+    case "problem": return PROBLEM;
+    case "editor": return EDITOR;
+    case "guest": return GUEST;
+    case "loading": return { ...TYPICAL, load: "loading" };
+    case "offline": return { ...TYPICAL, load: "unreachable", runner: "problem" };
+  }
+}

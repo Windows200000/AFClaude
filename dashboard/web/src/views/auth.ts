@@ -1,0 +1,273 @@
+// The screens before the app (docs/phase6a_plan.md §3.4, §3.5): sign-in, second step, the setup
+// link's page, the recovery codes, "no access yet" and the time-zone popup. Functions of their
+// props; what they call is connected to the server in step S8.
+import { h, type ComponentChildren } from "preact";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { Dialog } from "../components/dialog.ts";
+import { Button, Check, CodeInput, ErrorText, failureText, Form, Input, NewPassword, Submit, type Failure, type Reply }
+  from "./forms.ts";
+
+/** One centred column under the name. Each new step takes the keyboard and the screen reader along:
+ * to its first field (`toField`), else to its heading, so nothing is scrolled past. */
+function AuthCard(props: { readonly title: string; readonly step?: string; readonly toField?: boolean;
+  readonly children: ComponentChildren }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const field = props.toField === true ? "input:not([readonly]):not([type=checkbox])" : "h1";
+    ref.current?.querySelector<HTMLElement>(field)?.focus();
+  }, [props.title, props.step]);
+  return h("div", { ref, className: "auth" }, [
+    h("p", { className: "auth-brand" }, [h("span", { className: "brand-mark", "aria-hidden": "true" }), "AFClaude"]),
+    props.step === undefined ? null : h("p", { className: "auth-step" }, props.step),
+    h("h1", { tabIndex: -1 }, props.title),
+    props.children,
+  ]);
+}
+
+export interface SignInProps {
+  readonly error?: Failure | null;
+  readonly busy?: boolean;
+  readonly onSignIn: (name: string, password: string) => void;
+}
+
+export function SignIn(props: SignInProps) {
+  const error = props.error ?? null;
+  return h(AuthCard, {
+    title: "Sign in",
+    toField: true,
+    children: h(Form, {
+      answer: error,
+      busy: props.busy,
+      onSend: (value) => props.onSignIn(value("username"), value("password")),
+      children: [
+        h(Input, { label: "Name", name: "username", autocomplete: "username" }),
+        h(Input, { label: "Password", name: "password", type: "password", autocomplete: "current-password" }),
+        h(ErrorText, { of: error, text: error === null ? null : failureText(error, "Name or password is wrong.") }),
+        h(Submit, { text: "Sign in", busy: props.busy }),
+      ],
+    }),
+  });
+}
+
+export interface SecondStepProps {
+  /** How long "remember this device" lasts; 0 = the choice is off (auth_remember_device_days). */
+  readonly rememberDays: number;
+  readonly error?: Failure | null;
+  readonly busy?: boolean;
+  readonly recovery?: boolean;
+  readonly onCode: (kind: "app" | "recovery", code: string, remember: boolean) => void;
+  readonly onStartOver: () => void;
+}
+
+export function SecondStep(props: SecondStepProps) {
+  const [recovery, setRecovery] = useState(props.recovery === true);
+  // the answer to the other kind of code says nothing about this one
+  const [before, setBefore] = useState<Failure | null>(null);
+  const error = props.error === before ? null : props.error ?? null;
+  return h(AuthCard, {
+    title: "Enter your code",
+    toField: true,
+    children: [
+      h(Form, {
+        // a new form for the other kind of code, so nothing typed carries over
+        key: recovery ? "recovery" : "app",
+        answer: error,
+        busy: props.busy,
+        onSend: (value) => props.onCode(recovery ? "recovery" : "app", value("code"), value("remember") === "on"),
+        children: [
+          recovery
+            ? h(Input, { label: "Recovery code", name: "code", autocomplete: "off" })
+            : h(CodeInput, {}),
+          props.rememberDays > 0
+            ? h(Check, { name: "remember", label: `Skip the code here for ${props.rememberDays} days` })
+            : null,
+          h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That code is wrong.") }),
+          h(Submit, { text: "Continue", busy: props.busy }),
+        ],
+      }),
+      h("p", { className: "auth-links" }, [
+        h("button", { type: "button", className: "link-button", onClick: () => {
+          setBefore(props.error ?? null);
+          setRecovery(!recovery);
+        } }, recovery ? "Use the authenticator app" : "Use a recovery code"),
+        h("button", { type: "button", className: "link-button", onClick: props.onStartOver }, "Start over"),
+      ]),
+    ],
+  });
+}
+
+/** What the server hands out to add an authenticator app. */
+export interface AppSecret {
+  /** The QR code as a data: image (CSP img-src), or null in the preview. */
+  readonly qr: string | null;
+  readonly secret: string;
+}
+
+/** The QR code, the key to type instead, and the first code that proves it worked. `back` is the way
+ * out of this step. */
+export function AppStep(props: { readonly app: AppSecret; readonly button: string; readonly error?: Failure | null;
+  readonly busy?: boolean | undefined; readonly back: { readonly text: string; readonly onClick: () => void };
+  readonly onCode: (code: string) => void }) {
+  const error = props.error ?? null;
+  return h("div", { className: "app-step" }, [
+    h("p", null, "Scan this with your authenticator app, or type the key."),
+    props.app.qr === null
+      ? h("div", { className: "qr", role: "img", "aria-label": "QR code" }, "QR code")
+      : h("img", { className: "qr", src: props.app.qr, alt: "QR code" }),
+    h("p", { className: "secret" }, h("code", null, props.app.secret.replace(/(.{4})(?=.)/g, "$1 "))),
+    h(Form, {
+      answer: error,
+      busy: props.busy,
+      onSend: (value) => props.onCode(value("code")),
+      children: [
+        h(CodeInput, {}),
+        h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That code is wrong.") }),
+        h(Submit, { text: props.button, busy: props.busy }),
+      ],
+    }),
+    h("p", { className: "auth-links" },
+      h("button", { type: "button", className: "link-button", onClick: props.back.onClick }, props.back.text)),
+  ]);
+}
+
+/** The codes, shown once. One tap selects them all; going on needs the "saved" tick. */
+export function RecoveryCodes(props: { readonly codes: readonly string[]; readonly onDone: () => void }) {
+  const [saved, setSaved] = useState(false);
+  return h("div", { className: "codes" }, [
+    h("p", null, "Each works once if you lose your app. They are shown only now."),
+    h("ul", { className: "code-list", "aria-label": "Recovery codes" },
+      props.codes.map((code) => h("li", { key: code }, h("code", null, code)))),
+    h(Check, { name: "saved", label: "I saved them", onChange: setSaved }),
+    h("button", { type: "button", className: "button", disabled: !saved, onClick: props.onDone }, "Done"),
+  ]);
+}
+
+/** Where the setup link's page is. `reset` is a link that gives an existing user a new sign-in. */
+export type SetupState =
+  | { readonly step: "checking"; readonly error?: Failure }
+  | { readonly step: "dead" }
+  | { readonly step: "account"; readonly name?: string; readonly reset: boolean; readonly error?: SetupError }
+  | { readonly step: "app"; readonly app: AppSecret; readonly error?: Failure }
+  | { readonly step: "codes"; readonly codes: readonly string[] };
+
+export type SetupError = Exclude<Reply, { readonly kind: "changed" }>;
+
+export interface SetupProps {
+  readonly state: SetupState;
+  readonly busy?: boolean;
+  readonly onAccount: (name: string, password: string) => void;
+  readonly onCode: (code: string) => void;
+  /** Asks again whether the link works, after the server couldn't be reached. */
+  readonly onRetry: () => void;
+  /** Back to the first step. */
+  readonly onStartOver: () => void;
+  readonly onDone: () => void;
+}
+
+export function Setup(props: SetupProps) {
+  const state = props.state;
+  switch (state.step) {
+    case "checking": {
+      const error = state.error ?? null;
+      return h(AuthCard, { title: "Set up AFClaude", children: error === null
+        ? h("p", { className: "empty", role: "status" }, "Checking the link…")
+        : h("div", { className: "form" }, [
+          h(ErrorText, { of: error, text: failureText(error, "The link was refused.") }),
+          h(Button, { text: "Try again", quiet: false, busy: props.busy, onClick: props.onRetry }),
+        ]) });
+    }
+    case "dead":
+      return h(AuthCard, { title: "This link no longer works",
+        children: h("p", null, "It was used already or is older than 24 hours. Make a new one on the server.") });
+    case "account": {
+      const error = state.error ?? null;
+      return h(AuthCard, {
+        title: state.reset ? "New sign-in" : "Set up AFClaude",
+        step: "Step 1 of 3",
+        toField: true,
+        children: h(Form, {
+          answer: error,
+          busy: props.busy,
+          onSend: (value) => props.onAccount(value("username"), value("password")),
+          children: [
+            h(Input, { label: "Name", name: "username", autocomplete: "username",
+              ...(state.name === undefined ? {} : { value: state.name, readOnly: true }) }),
+            h(NewPassword, { label: state.reset ? "New password" : "Password" }),
+            h(ErrorText, { of: error, text: error === null ? null
+              : error.kind === "refused" ? error.message : failureText(error, "Name or password was refused.") }),
+            h(Submit, { text: "Next", busy: props.busy }),
+          ],
+        }),
+      });
+    }
+    case "app":
+      return h(AuthCard, { title: "Add your app", step: "Step 2 of 3",
+        children: h(AppStep, { app: state.app, button: "Next", busy: props.busy, onCode: props.onCode,
+          back: { text: "Start over", onClick: props.onStartOver },
+          ...(state.error === undefined ? {} : { error: state.error }) }) });
+    case "codes":
+      return h(AuthCard, { title: "Save your recovery codes", step: "Step 3 of 3",
+        children: h(RecoveryCodes, { codes: state.codes, onDone: props.onDone }) });
+  }
+}
+
+/** A signed-in person whom nobody has given a role yet (design §2). */
+export function NoAccess(props: { readonly name: string; readonly onSignOut: () => void }) {
+  return h(AuthCard, { title: "No access yet", children: [
+    h("p", null, `You're signed in as ${props.name}. An owner has to give you access.`),
+    h("button", { type: "button", className: "button button--quiet", onClick: props.onSignOut }, "Sign out"),
+  ] });
+}
+
+/** Every zone the browser knows, with the ones in use even if it doesn't list them. */
+export function zones(...used: readonly string[]): readonly string[] {
+  return [...new Set([...Intl.supportedValuesOf("timeZone"), ...used])].sort();
+}
+
+export function ZoneSelect(props: { readonly value: string; readonly label: string;
+  readonly extra?: readonly string[]; readonly onChange: (zone: string) => void }) {
+  const ref = useRef<HTMLSelectElement | null>(null);
+  // shows what is in force: a choice that couldn't be saved goes back
+  useLayoutEffect(() => {
+    if (ref.current !== null) ref.current.value = props.value;
+  });
+  return h("label", { className: "entry" }, [
+    props.label,
+    h("select", {
+      ref,
+      name: "zone",
+      onChange: (event: Event) => {
+        if (event.target instanceof HTMLSelectElement) props.onChange(event.target.value);
+      },
+    }, zones(props.value, ...(props.extra ?? [])).map((zone) =>
+      h("option", { key: zone, value: zone, selected: zone === props.value }, zone))),
+  ]);
+}
+
+export interface TimeZonePopupProps {
+  /** The browser's zone, offered first (D-148). */
+  readonly browser: string;
+  readonly current: string;
+  /** An owner's choice also moves the run hours. */
+  readonly owner: boolean;
+  /** The last try to save it failed. */
+  readonly error?: Failure | null;
+  readonly busy?: boolean;
+  readonly onSave: (zone: string) => void;
+  readonly onKeep: () => void;
+}
+
+export function TimeZonePopup(props: TimeZonePopupProps) {
+  const [zone, setZone] = useState(props.browser);
+  return h(Dialog, { title: "Your time zone", onClose: props.onKeep, children: [
+    h(ZoneSelect, { label: "Show times in", value: zone, extra: [props.current], onChange: setZone }),
+    props.owner ? h("p", { className: "entry-hint" }, "The run hours use it too.") : null,
+    h(ErrorText, { of: props.error ?? null,
+      text: props.error === undefined || props.error === null ? null : failureText(props.error, "That didn't work.") }),
+    h("div", { className: "actions" }, [
+      h(Button, { text: "Save", quiet: false, busy: props.busy, onClick: () => props.onSave(zone) }),
+      zone === props.current ? null : h("button", { type: "button", className: "button button--quiet",
+        onClick: props.onKeep }, `Keep ${props.current}`),
+    ]),
+  ] });
+}

@@ -61,6 +61,15 @@ def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, cwd=WEB, env=env, capture_output=True, text=True, timeout=600)
 
 
+def _asset_urls(index_path: str, prefix: str) -> list[str]:
+    """The script and stylesheet URLs of a built index.html that don't start with `prefix`; fails when
+    the page names none."""
+    with open(index_path, encoding="utf-8") as fh:
+        urls = re.findall(r'(?:src="|rel="stylesheet" href=")([^"]+)"', fh.read())
+    assert urls, f"{index_path} names no script or stylesheet"
+    return [u for u in urls if not u.startswith(prefix)]
+
+
 class NodeExtractKeepsModes(unittest.TestCase):
     """tools/node.py unpacks the pinned tarball with its exec bits, also as an unmapped-uid root (`unshare -Ur`),
     where an extraction that keeps the archive's owner fails its chown and skips the chmod."""
@@ -113,6 +122,13 @@ class FrontendScaffold(unittest.TestCase):
         assets = os.path.join(WEB, "dist", "assets")
         self.assertTrue(any(f.endswith(".js") for f in os.listdir(assets)))
         self.assertTrue(any(f.endswith(".css") for f in os.listdir(assets)))
+        # served from the site's root, and without any of the preview's made-up data
+        self.assertEqual(_asset_urls(os.path.join(WEB, "dist", "index.html"), "/assets/"), [])
+        for name in os.listdir(assets):
+            with open(os.path.join(assets, name), encoding="utf-8") as fh:
+                text = fh.read()
+            for dummy in ("made-up data", "Garden planner"):
+                self.assertNotIn(dummy, text, f"{name} holds something from src/preview/")
 
     def test_preview_build(self) -> None:
         """docs/phase6a_plan.md W4 (§3.9, D-211): dummy-data-only, disconnected from any
@@ -127,6 +143,8 @@ class FrontendScaffold(unittest.TestCase):
         with open(index_path, encoding="utf-8") as fh:
             index_html = fh.read()
         self.assertIn("connect-src 'none'", index_html)
+        # it is served from a sub-folder behind a proxy: an absolute URL would miss it
+        self.assertEqual(_asset_urls(index_path, "./assets/"), [])
         assets = os.path.join(WEB, "dist-preview", "assets")
         js_files = [f for f in os.listdir(assets) if f.endswith(".js")]
         self.assertTrue(js_files)

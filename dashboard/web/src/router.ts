@@ -1,6 +1,7 @@
 // The typed route table over `history` (docs/phase6a_plan.md §3.8): the F-views (design
 // docs/dashboard_design/02_users_roles_and_access.md §2,
-// docs/dashboard_design/03_main_flows.md F1-F13; F14 is embedded in F1, not its own route) as a fixed list.
+// docs/dashboard_design/03_main_flows.md F1-F13; F14 is embedded in F1, not its own route) as a fixed list,
+// plus the sign-in and setup pages.
 // No router package.
 
 export type ViewName =
@@ -17,6 +18,8 @@ export type ViewName =
   | "account"     // F11
   | "audit"       // F12
   | "host"        // F13
+  | "login"       // sign-in, outside the app's frame
+  | "setup"       // the page a setup link opens, outside the frame too
   | "not_found";
 
 type KnownView = Exclude<ViewName, "not_found">;
@@ -40,6 +43,8 @@ export const ROUTES: readonly RouteEntry[] = [
   { name: "account", path: "/account" },
   { name: "audit", path: "/audit" },
   { name: "host", path: "/host" },
+  { name: "login", path: "/login" },
+  { name: "setup", path: "/setup" },
 ];
 
 const BY_PATH: ReadonlyMap<string, KnownView> = new Map(ROUTES.map((route) => [route.path, route.name]));
@@ -64,6 +69,8 @@ export interface NavigationEnv {
   pushState(path: string): void;
   replaceState(path: string): void;
   onPopState(listener: () => void): () => void;
+  /** What a link to `path` carries in its href; absent: the path itself. */
+  href?(path: string): string;
 }
 
 export function browserEnv(): NavigationEnv {

@@ -27,7 +27,7 @@ Binding inputs: D-070 (built from scratch, not from the temp dashboard), D-071 (
 | typed schema, generators, contract tests | `dashboard/api_types.py`, `codegen.py`, `schema.json`, `web/src/api/types.gen.ts` | built (W2) |
 | TS scaffold: client, router, shell, tooltip with "?" toggle, styles, source checks | `dashboard/web/`, `test_dashboard_web.py` | built (W3). Views are empty placeholders; no login or setup view; some labels and tooltips show command, file or phase names |
 | preview build with mock transport and typed fixtures | `dashboard/web/src/preview/`, `npm run build:preview` | built (W4) |
-| preview publish | `tools/build_preview.py`, `export_quickview.preview_block()`, setting `preview_publish_enabled` (off) | built, never run; can't work under a sub-path yet (§3.1) |
+| preview publish | `tools/build_preview.py`, `export_quickview.preview_block()` | built, never run; can't work under a sub-path yet (§3.1) |
 | pinned Node.js | `tools/node.py` (into `dashboard/web/.node/`) | built (W0); 24.22.1, arm64 hash only |
 | sessions, CSRF token, lifetimes, role gate, route × role matrix | `dashboard/sessions.py`, `auth_sessions`, actions `auth.session_*`, settings `auth_*` | built (W5, W9). The hook `sessions.no_roles` still raises |
 | project visibility | `routes.VisibleProjects` | the hook `routes.no_grants` still raises |
@@ -63,7 +63,7 @@ The names W0–W11 in code comments, the README and the 6b/6c plans mean the old
 ## 3. Design details of what is left
 
 ### 3.1 The first owner preview (S1, S2; D-211)
-**Content.** Static files with dummy data, no backend: the preview build has no API client transport but the mock, and its page forbids every connection (`connect-src 'none'`). Screens in S1: the frame with the top bar, and Home (inbox with one answer field per question, message box with queued list, reply bubbles and the yellow "waiting" state, the two usage lines, "Holding until", the lineup). In S2: sign-in, second step, setup link page, recovery codes, account, time-zone popup.
+**Content.** Static files with dummy data, no backend: the preview build has no API client transport but the mock, and its page forbids every connection (`connect-src 'none'`). Screens in S1: the frame with the top bar, and Home (inbox with one answer field per question, one message box per project (D-444) with its collapsed list of queued messages (D-250), reply bubbles and the yellow "waiting" state, the two usage lines, "Holding until", the lineup). In S2: sign-in, second step, setup link page, recovery codes, account, time-zone popup.
 
 **Screens without endpoints.** Views are pure functions of their props (`src/views/*.ts`). Home's dummy data lives in `src/preview/samples.ts`; 6c swaps the props for generated types and keeps the views. A test asserts that the real build imports nothing from `src/preview/`.
 
@@ -130,7 +130,8 @@ The session's role is the user's highest on any project, so it only gates the en
 | **S5** | roles and visibility hooks | 30–40 | Sonnet | **yes** | – | `dashboard/access.py` (new), `app.py`, the two stubs in `sessions.py` / `routes.py` | **now** |
 | **S6** | login, second factor, logout | 70–80 | Sonnet | **yes** | S4, S5 | `dashboard/routes.py`, `api_types.py`, `sessions.py`, `dashboard/auth/`, `masterkey.py`, one setting in `actions.py` | build now; see below |
 | **S7** | setup link, first owner, reset | 70–80 | Sonnet | **yes** | S6, S3 (segno) | `dashboard/setup.py`, `routes.py`, `api_types.py`, `tools/afclaude_admin.py`, `afclaude.py`; `setup_steps.py` | build now; **merge after the move** |
-| **S8** | connect the screens to the API | 60–70 | Sonnet | **yes** | S2, S7 | `dashboard/web/src/`; `me` in `routes.py` | after S7 |
+| **S7b** | account page endpoints | 50–60 | Sonnet | **yes** | S7 (S4 provides the actions) | `dashboard/routes.py`, `api_types.py`, `dashboard/auth/` | after S7, before S8 |
+| **S8** | connect the screens to the API | 60–70 | Sonnet | **yes** | S2, S7b | `dashboard/web/src/`; `me` in `routes.py` | after S7b |
 | **S9** | image, web service | 60–70 | Sonnet | **yes** | S3, S8 | `docker/*`, `.dockerignore`, `web.py` | **after the move** |
 | **S10** | machine registration over the API | 40–50 | Sonnet | **yes** | S6 | `dashboard/routes.py`, `api_types.py`, `tasks.py` | after S7 (same files) |
 | **S11** | master-key rotation | 50–60 | Sonnet | **yes** | S4 | `masterkey.py`, `afclaude.py`, `actions.py` | **after the move** |
@@ -139,7 +140,7 @@ The session's role is the user's highest on any project, so it only gates the en
 - **Models:** Sonnet builds everything, Opus does the reviews (D-307). S4, S6 and S7 are the ones to give to Opus if a first Sonnet attempt needs rework.
 - **Reviews (D-411):** every step gets one review; the marked ones get a second, independent one that tries to break it. Gate 8a (with D-215's skill) is separate and later.
 - **Can start right now, side by side:** S1, S3 and S5 share no file. S4 joins as soon as 5a's cleanup branch is merged.
-- **Then:** S2 beside S4 / S6 (TypeScript only against Python only). S6 → S7 → S8 is one chain, because each regenerates `schema.json` and `types.gen.ts`. S10 runs after S7 in that chain, beside S9 or S11.
+- **Then:** S2 beside S4 / S6 (TypeScript only against Python only). S6 → S7 → S7b → S8 is one chain, because each regenerates `schema.json` and `types.gen.ts`. S10 runs after S7 in that chain, beside S9 or S11.
 - **One branch at a time on `store.py` / `actions.py`:** S4, then S6's setting, then S11. They also wait for any other open branch on those files.
 - **While 5e waits for the owner:** S1, S2, S3 and S5 may be merged and used; nothing the runner, the MCP server or the move does depends on them. S4 (tables only, the move bundle carries the whole DB) and S6 don't change behaviour either. But a merge of `store.py` or `actions.py` is live on the host at once and changes the code the move was rehearsed with, so the task-manager merges S4 and S6 either before a fresh rehearsal or after the move, never between a passed rehearsal and the cut-over.
 - **Must wait for the move:** S7 (edits the setup the move runs), S9 (image, compose), S11 (the master key travels in the bundle).
@@ -153,7 +154,7 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 **S1: first owner preview.** D-211, D-074, D-230, D-249, D-250, D-297, D-298, D-300, D-324, D-365, D-378, D-387, D-409, D-345, D-347.
 - **Build:** the four fixes of §3.1; Home and the frame with dummy data; plain labels and tooltips everywhere (no command, file, phase or decision names); the publish notice in plain words with the link.
 - **Tests:** relative URLs in the preview build and absolute ones in the real build; hash navigation under a sub-path; the real bundle contains nothing from `src/preview/`; no static text matches a list of internal words; a tooltip for every element that has one; render tests for each Home state; `test_build_preview`, `test_dashboard_web`, `test_export_quickview`.
-- **Done when:** the built preview, served from a sub-folder by a plain local file server, shows both widths (390 px and desktop) in screenshots with working navigation. Then the task-manager merges, sets `preview_publish_enabled`, publishes, recreates the nginx container, and asks the owner for the one proxy rule.
+- **Done when:** the built preview, served from a sub-folder by a plain local file server, shows both widths (390 px and desktop) in screenshots with working navigation. Then the task-manager merges, publishes, recreates the nginx container, and asks the owner for the one proxy rule.
 - **Risk:** Home gets rebuilt in 6c. Limited by keeping views free of data access.
 
 **S2: sign-in, setup and account screens.** D-071, D-148, D-150, D-162, D-179, D-293, D-230.
@@ -206,8 +207,14 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 - **Done when:** link → registration → login works end to end in the test client on a fresh DB and on a copy of a migrated one.
 - **Risk:** it edits `setup_steps.py`, which the move uses. That is why it merges after the move.
 
+**S7b: account page endpoints. Extra security review.** D-150, D-162, D-179, D-235.
+- **Build:** what S2's account page asks for, for the signed-in person only, on S4's actions: change the password (the current one is asked for), replace the authenticator app (the old one stays until the new one's first code is confirmed), new recovery codes, list and end their own sessions, list and forget their remembered devices. Changing a factor ends the other sessions and remembered devices. How they re-authenticate before replacing the app or making new codes is decided in this step (design §9 step-up); S2's screens don't ask yet.
+- **Tests:** another person's session or device can't be listed or ended; a wrong current password changes nothing and counts toward the lockout; an unconfirmed new app leaves the old one working; the old recovery codes stop working; no secret or code appears in a log or audit row.
+- **Done when:** each action of the account page works against `create_app()` in the test client, with real rows.
+
 **S8: connect the screens. Extra security review.** D-148, D-173, D-211, D-293.
-- **Build:** S2's callbacks on the typed client; `me` returns the name and display zone; a 401 anywhere leads to sign-in and back; the token is read from the fragment and removed from the address bar at once; the time-zone popup once per person: it sets their display zone, and for an owner also the run windows' time zone.
+- **Build:** S2's callbacks on the typed client; `me` returns the name and display zone; a 401 anywhere leads to sign-in and back; the token is read from the fragment and removed from the address bar at once; the time-zone popup once per person: it sets their display zone, and for an owner also the run windows' time zone. The passkey offer of D-293 is not part of this step: 6b adds it to these screens.
+- **From the join:** §7.
 - **Tests:** each flow against the mock transport, including expiry in the middle of a login; no redirect to a foreign address after sign-in; codes and seeds leave memory when the screen closes.
 - **Done when:** the real build, served by `create_app()` on localhost in a test, goes from link to Home. Preview republished.
 
@@ -235,3 +242,32 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 ## 6. Questions for the owner
 
 None open. One thing only the owner can do, once, after S1: the proxy rule of §3.1. Until then the preview is published but has no address.
+
+## 7. S8: what the join showed
+
+Found when S2's screens and S6's login API were put on one branch; nothing is connected yet. Paths are under `dashboard/` (`web/…` = `web/src/…`); line numbers are of the join.
+
+**Sign-in: change the server (S7b or S8)**
+- A 403 `forbidden` means two things the client can only tell apart by the message: no or expired session (`security.py:178`; an expired half login or pre-session answers this, not 401, because `sessions.py:209-211` finds no session) and "no second sign-in step set up" (`login.py:243`). Add a `details.reason` to both.
+- `me` has no name (`api_types.py:65-67`; `web/views/auth.ts:215` and `web/views/account.ts:18` need it).
+- `me.time_zone` is the run windows' zone (`routes.py:527-535`), not the person's display zone, and nothing says whether the person has chosen one yet (`web/views/auth.ts:247`, popup once per person). No endpoint sets it.
+
+**Sign-in: change the screens or the client (S8)**
+- Code kinds are `app` / `recovery` on the screen (`web/views/auth.ts:58,76`), `totp` / `recovery_code` in the API (`api_types.py:80,91`); `remember` is `remember_device`, `rememberDays` is `remember_days`. Use the API's names.
+- The second step has no prop for the owed `second_factors`, so it always starts with the app code and always offers a recovery code (`web/views/auth.ts:52-93`). With no codes left, trying one counts as a failed sign-in.
+- "No second sign-in step" (403) has no state: `SignInProps.error` is a `Failure` without the server's sentence (`web/views/forms.ts:11-15`, `web/views/auth.ts:28`). Add `refused`, as `SetupError` has.
+- An expired code step is 401 (`login.py:249-250`, `routes.py:580`) or, once the token itself ran out, 403. Both are `expired`; "Start over" must call `me` again for a new pre-session. The same after sign-out (`LogoutResponse` carries no token) and when the sign-in page stayed open past the pre-session's life: on the 403, call `me` and send once more.
+- 429 carries `details.retry_after_s` (`login.py:155`); the screen wants `minutes` (`web/views/forms.ts:13`): round up. `forms.ts:27` then says "1 minutes".
+- Wrong name, password or code is 422 `validation` (`login.py:236,275`), and so is an over-long field (`api_types.py:85-92`: name 64, password 512, code 64). The inputs have no `maxLength` (`web/views/forms.ts:98-117`); with it, 422 can safely mean `wrong`.
+- 503 `unavailable` (busy, database) and a network error are `away`. A proxy's 502 or 504 page is not JSON and becomes `internal` (`web/api/client.ts:73-76`): map those statuses to `unavailable`. `internal` (500), 413 and an unexplained 403 have no screen state (`web/views/forms.ts:11-15`): add a general one.
+- `health`'s 503 has no `error` body, so `send` would throw on it (`routes.py:520`, `web/api/client.ts:78-80`): fix the client before anything calls it.
+- The code field's pattern lets 7 digits and 6 spaces through (`web/views/forms.ts:136`); the server refuses them and counts the try (`auth/totp.py:47-50`).
+
+**Account page: decide in S7b**
+- No endpoints yet. `Device` wants a string `id`, `label`, `lastUsed`, `current` (`web/views/account.ts:10-15`). Sessions give a number id, `last_seen_at` and a raw `user_agent` (`credentials.py:229-237`); remembered devices give only `created_at`, `expires_at`, `user_agent` (`credentials.py:223-226`), so there is no last use and no `current`. Screen: show "added" for them (no new column). Server: the label from the user agent.
+- `appSince` and `codesLeft` (`web/views/account.ts:22-23`) need an endpoint of their own.
+- A refused new password (the server's rule, at most 128 characters) has no state: `password` is a `Failure` or `changed` (`web/views/account.ts:27`), and `NewPassword` has no maximum (`web/views/forms.ts:123-131`). Screen: use `Reply`, which has `refused`.
+- `step_up_required` has no state on any screen (`web/views/account.ts:27-33`). A factor change rotates the session, so its answer must carry the new CSRF token.
+
+**Setup page: check in S7**
+- The account step needs `name` and `reset` (`web/views/auth.ts:149`), and `dead` is shown before anything is typed (`auth.ts:148`). `setup/status` as planned in §3.5 says only `open` or `done`: a call that takes the token has to answer whether the link lives, its kind and, for a reset, the name.

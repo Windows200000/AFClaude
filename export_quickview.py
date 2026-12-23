@@ -248,22 +248,16 @@ def preview_block():
     tools/build_preview.py (host-only: it needs the pinned Node, D-292, which the manager
     container does not have and whose root filesystem is read-only besides data/ and /tmp, so
     nothing here ever tries to build) -- safe to call from every export, in the container or on
-    the host. {"enabled": False} while preview_publish_enabled is off (the default: no file read,
-    no new behaviour); else {"enabled": True, "available", "version", "built_at_berlin",
-    "url_path"} from OUT/PREVIEW_SUBDIR/preview_meta.json, or available: False with a reason if
-    nothing has been published yet. Never raises (a display path, D-239)."""
-    try:
-        if not afclaude_config.setting("preview_publish_enabled"):
-            return {"enabled": False}
-    except Exception as e:  # noqa: BLE001 - shown on the page instead
-        return {"enabled": False, "error": f"{type(e).__name__}: {e}"[:300]}
+    the host. {"enabled": False} while no preview is published (no meta file: the normal case on an
+    install where none was ever built); else {"enabled": True, "available", "version",
+    "built_at_berlin", "url_path"} from OUT/PREVIEW_SUBDIR/preview_meta.json, or available: False
+    with the error if that file is broken. Never raises (a display path, D-239)."""
     meta_path = os.path.join(OUT, PREVIEW_SUBDIR, "preview_meta.json")
     try:
         with open(meta_path, encoding="utf-8") as fh:
             meta = json.load(fh)
     except FileNotFoundError:
-        return {"enabled": True, "available": False,
-                "reason": "not built yet (tools/build_preview.py, run on the host)"}
+        return {"enabled": False}
     except (OSError, ValueError) as e:   # noqa: BLE001 - shown on the page instead
         return {"enabled": True, "available": False, "error": f"{type(e).__name__}: {e}"[:300]}
     return {"enabled": True, "available": True, "version": meta.get("version"),

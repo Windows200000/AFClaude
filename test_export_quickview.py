@@ -378,20 +378,11 @@ class PreviewBlock(unittest.TestCase):
         self.old_out = qv.OUT
         self.addCleanup(lambda: setattr(qv, "OUT", self.old_out))
         qv.OUT = self.tmp.name
-        self.addCleanup(testenv.set_setting, "preview_publish_enabled", None)
 
-    def test_disabled_by_default_no_file_access(self):
+    def test_nothing_published_is_the_quiet_case(self):
         self.assertEqual(qv.preview_block(), {"enabled": False})
 
-    def test_enabled_but_nothing_published_yet(self):
-        testenv.set_setting("preview_publish_enabled", True)
-        out = qv.preview_block()
-        self.assertEqual(out["enabled"], True)
-        self.assertFalse(out["available"])
-        self.assertIn("reason", out)
-
-    def test_enabled_and_published(self):
-        testenv.set_setting("preview_publish_enabled", True)
+    def test_published(self):
         meta_dir = os.path.join(self.tmp.name, qv.PREVIEW_SUBDIR)
         os.makedirs(meta_dir)
         with open(os.path.join(meta_dir, "preview_meta.json"), "w") as fh:
@@ -402,7 +393,6 @@ class PreviewBlock(unittest.TestCase):
                               "url_path": f"/private/{qv.PREVIEW_SUBDIR}/"})
 
     def test_corrupt_meta_is_shown_not_raised(self):
-        testenv.set_setting("preview_publish_enabled", True)
         meta_dir = os.path.join(self.tmp.name, qv.PREVIEW_SUBDIR)
         os.makedirs(meta_dir)
         with open(os.path.join(meta_dir, "preview_meta.json"), "w") as fh:

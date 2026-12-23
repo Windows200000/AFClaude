@@ -13,4 +13,12 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
     csrf_token: "preview-sample-csrf-token",
     time_zone: "Europe/Berlin",
   },
+  auth_login: {
+    signed_in: false,
+    csrf_token: "preview-sample-csrf-token",
+    second_factors: ["totp", "recovery_code"],
+    remember_days: 7,
+  },
+  auth_factor: { signed_in: true, csrf_token: "preview-sample-csrf-token", second_factors: [], remember_days: 7 },
+  auth_logout: { signed_in: false },
 };

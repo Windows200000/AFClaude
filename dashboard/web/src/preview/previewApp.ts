@@ -1,40 +1,192 @@
-// The owner preview's root component (docs/phase6a_plan.md §3.9, D-211): the real `Shell` behind
-// a one-line banner naming the role the mock `me` fixture answers with, so it's never mistaken
-// for a live session. Split from preview/main.ts (mirroring shell.ts/main.ts) so it can be
-// rendered with preact-render-to-string in a test, never touching the real DOM.
+// The owner preview's root component (docs/phase6a_plan.md §3.9, D-211): the real `Shell` and
+// screens over made-up data, under one line that says so, links to them and switches their states.
+// Split from preview/main.ts (mirroring shell.ts/main.ts) so it can be rendered with
+// preact-render-to-string in a test, never touching the real DOM.
 import { Fragment, h } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import type { ApiClient } from "../api/client.ts";
-import type { MeResponse } from "../api/types.gen.ts";
-import { browserEnv, type NavigationEnv } from "../router.ts";
-import { Shell } from "../shell.ts";
+import { formatAge } from "../format.ts";
+import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
+import { Shell, type ShellState } from "../shell.ts";
+import { TimeZonePopup } from "../views/auth.ts";
+import { Home } from "../views/home.ts";
+import { inboxCount, type HomeActions, type HomeData } from "../views/types.ts";
+import { applyAction, isSorting, type PreviewAction } from "./previewActions.ts";
+import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS, SignInDemo, type Answer }
+  from "./previewAuth.ts";
+import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
 
-export function PreviewBanner(props: { readonly me: MeResponse | null }) {
-  const role = props.me?.user?.role ?? "signed out";
-  return h(
-    "div",
-    { className: "preview-banner", role: "note" },
-    `Preview build -- sample data only, not connected to any backend (role shown: ${role}).`,
-  );
+const SCREENS = [
+  { name: "inbox", label: "Home" },
+  { name: "login", label: "Sign in" },
+  { name: "setup", label: "Set up" },
+  { name: "account", label: "Account" },
+] as const;
+
+/** The states one screen can be shown in. */
+export interface Choice {
+  readonly value: string;
+  readonly options: readonly { readonly id: string; readonly label: string }[];
+  readonly onChange: (next: string) => void;
+}
+
+export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo: (path: string) => string;
+  readonly choice: Choice }) {
+  const { choice } = props;
+  return h("div", { className: "preview-banner", role: "note" }, [
+    h("span", null, "Preview with made-up data"),
+    h("nav", { "aria-label": "Preview screens" }, SCREENS.map((screen) => h("a", {
+      key: screen.name,
+      className: "preview-link",
+      "aria-current": props.view === screen.name ? "page" : undefined,
+      // a plain link: following it changes the fragment, which the router hears
+      href: props.linkTo(href(screen.name)),
+    }, screen.label))),
+    h("label", null, [
+      "Show: ",
+      h("select", {
+        // a new list per screen
+        key: props.view,
+        onChange: (event: Event) => {
+          if (event.target instanceof HTMLSelectElement) choice.onChange(event.target.value);
+        },
+      }, choice.options.map((item) =>
+        h("option", { key: item.id, value: item.id, selected: item.id === choice.value }, item.label))),
+    ]),
+  ]);
+}
+
+export function shellState(data: HomeData): ShellState {
+  const backup = data.problems.find((problem) => problem.kind === "backup");
+  const ready = data.load === "ok";
+  return {
+    ready,
+    role: data.role,
+    paused: data.paused !== null,
+    runner: data.runner,
+    inboxCount: ready ? inboxCount(data) : 0,
+    canPause: ready && data.role === "owner",
+    backupFailing: backup === undefined ? null : formatAge(backup.since, data.now),
+  };
+}
+
+function actionsFor(change: (action: PreviewAction) => void, reload: () => void): HomeActions {
+  return {
+    answer: (id, text) => change({ kind: "answer", id, text }),
+    decide: (id, accept) => change({ kind: "decide", id, accept }),
+    dismissNotice: (id) => change({ kind: "dismissNotice", id }),
+    replyNotice: (id, text) => change({ kind: "replyNotice", id, text }),
+    send: (project, text) => change({ kind: "send", project, text }),
+    followUp: (project, thread, text) => change({ kind: "followUp", project, thread, text }),
+    dismissThread: (project, thread) => change({ kind: "dismissThread", project, thread }),
+    retry: (project, thread) => change({ kind: "retry", project, thread }),
+    reload,
+  };
 }
 
 export interface PreviewAppProps {
-  readonly client: ApiClient;
-  readonly env?: NavigationEnv;
+  readonly env: NavigationEnv;
+  readonly scenario?: Scenario;
 }
 
+interface PreviewEnv extends NavigationEnv {
+  /** Goes to a page from outside the shell, which has its own router. */
+  go(path: string): void;
+}
+
+/** The env as the preview needs it: it hears every move, also the shell's own. */
+function watched(env: NavigationEnv, seen: (view: ViewName) => void): PreviewEnv {
+  const listeners = new Set<() => void>();
+  const moved = (): void => seen(resolve(env.pathname()));
+  return {
+    ...env,
+    pushState: (path) => {
+      env.pushState(path);
+      moved();
+    },
+    onPopState: (listener) => {
+      listeners.add(listener);
+      const stop = env.onPopState(() => {
+        moved();
+        listener();
+      });
+      return () => {
+        listeners.delete(listener);
+        stop();
+      };
+    },
+    go: (path) => {
+      env.pushState(path);
+      moved();
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+/** How long the preview takes to sort a message, so that the loading mark can be seen. */
+const SORT_MS = 1500;
+
+const browserZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 export function PreviewApp(props: PreviewAppProps) {
-  const [me, setMe] = useState<MeResponse | null>(null);
+  const [view, setView] = useState<ViewName>(() => resolve(props.env.pathname()));
+  const [env] = useState(() => watched(props.env, setView));
+  const [scenario, setScenario] = useState<Scenario>(props.scenario ?? "typical");
+  const [data, setData] = useState<HomeData>(() => sample(props.scenario ?? "typical"));
+  const [signInAnswer, setSignInAnswer] = useState<Answer>("works");
+  const [setupAnswer, setSetupAnswer] = useState<Answer>("new");
+  const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
+  const [askZone, setAskZone] = useState(false);
+  const show = (next: Scenario): void => {
+    setScenario(next);
+    setData(sample(next));
+  };
+  const change = (action: PreviewAction): void => setData((current) => applyAction(current, action));
   useEffect(() => {
-    let cancelled = false;
-    props.client.me(null).then((result) => {
-      if (!cancelled && result.ok) {
-        setMe(result.value);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [props.client]);
-  return h(Fragment, null, [h(PreviewBanner, { me }), h(Shell, { env: props.env ?? browserEnv() })]);
+    if (!isSorting(data)) return undefined;
+    const timer = setTimeout(() => change({ kind: "sorted" }), SORT_MS);
+    return () => clearTimeout(timer);
+  }, [data]);
+  const actions = actionsFor(change, () => show("typical"));
+  const answers = (value: Answer, options: readonly { readonly id: Answer; readonly label: string }[],
+    set: (next: Answer) => void): Choice => ({
+    value,
+    options,
+    onChange: (next) => {
+      const found = options.find((item) => item.id === next);
+      if (found !== undefined) set(found.id);
+    },
+  });
+  const choice: Choice = view === "login" ? answers(signInAnswer, SIGN_IN_ANSWERS, setSignInAnswer)
+    : view === "setup" ? answers(setupAnswer, SETUP_ANSWERS, setSetupAnswer)
+    : view === "account" ? answers(accountAnswer, ACCOUNT_ANSWERS, setAccountAnswer)
+    : { value: scenario, options: SCENARIOS, onChange: (next) => { if (isScenario(next)) show(next); } };
+  const setZone = (timeZone: string): void => setData((current) => ({ ...current, timeZone }));
+  return h(Fragment, null, [
+    h(PreviewBanner, { view, choice, linkTo: (path) => env.href === undefined ? path : env.href(path) }),
+    h(Shell, {
+      env,
+      state: shellState(data),
+      onTogglePause: () => change({ kind: "togglePause" }),
+      // keyed by the state shown, so half-typed text and opened lists don't carry over
+      home: h(Home, { key: scenario, data, actions }),
+      login: h(SignInDemo, { key: signInAnswer, answer: signInAnswer,
+        onSignedIn: () => {
+          setAskZone(true);
+          env.go(href("inbox"));
+        } }),
+      setup: h(SetupDemo, { key: setupAnswer, answer: setupAnswer, onDone: () => env.go(href("login")) }),
+      account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
+        now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
+    }),
+    askZone ? h(TimeZonePopup, {
+      browser: browserZone(),
+      current: data.timeZone,
+      owner: data.role === "owner",
+      onSave: (timeZone) => {
+        setZone(timeZone);
+        setAskZone(false);
+      },
+      onKeep: () => setAskZone(false),
+    }) : null,
+  ]);
 }
