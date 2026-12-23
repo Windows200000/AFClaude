@@ -35,10 +35,11 @@ export function shellState(data: HomeData): ShellState {
   const ready = data.load === "ok";
   return {
     ready,
+    role: data.role,
     paused: data.paused !== null,
     runner: data.runner,
     inboxCount: ready ? inboxCount(data) : 0,
-    canPause: ready && !data.viewer,
+    canPause: ready && data.role === "owner",
     backupFailing: backup === undefined ? null : formatAge(backup.since, data.now),
   };
 }

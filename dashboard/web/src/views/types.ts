@@ -2,6 +2,10 @@
 // props and nothing else. The preview fills them with made-up data (src/preview/samples.ts);
 // 6c swaps them for the generated API types and keeps the views. Instants are ISO strings.
 
+/** What the reader may do, highest first in rights: owner, manager, editor, viewer (design §2). On Home
+ * it is their highest on any project; what they may do in one project is `Project.canWrite`. */
+export type Role = "viewer" | "editor" | "manager" | "owner";
+
 export interface Option {
   readonly key: string;
   readonly text: string;
@@ -81,13 +85,16 @@ export interface Project {
 
 export interface Meter {
   readonly percent: number;
-  readonly resetsAt: string;
+  /** Null while no window is open: it starts with the next use. */
+  readonly resetsAt: string | null;
 }
 
 export type Holding =
   | { readonly kind: "now" }
   | { readonly kind: "until"; readonly at: string }
-  | { readonly kind: "paused" };
+  | { readonly kind: "paused" }
+  /** The next start could not be worked out. */
+  | { readonly kind: "unknown" };
 
 export type PhaseState = "done" | "doing" | "finishing" | "blocked" | "pending";
 
@@ -116,6 +123,8 @@ export interface PastItem {
 /** The task-manager's chat: its size, the size it is reset at, the size a reset pays off from. */
 export interface ContextStatus {
   readonly tokens: number;
+  /** Worked out, not read from the chat's own count. */
+  readonly estimated: boolean;
   readonly threshold: number;
   readonly breakEven: number;
 }
@@ -157,7 +166,7 @@ export interface OwnerStatus {
   readonly context: ContextStatus | null;
   readonly cache: CacheStatus | null;
   readonly host: HostStatus | null;
-  /** This week's usage in weekly percent points. */
+  /** This week's usage in weekly percent points; null until there are enough readings. */
   readonly split: { readonly afclaudePoints: number; readonly ownPoints: number } | null;
   readonly review: { readonly at: string; readonly label: string } | null;
 }
@@ -171,9 +180,9 @@ export interface HomeData {
   readonly load: "ok" | "loading" | "unreachable";
   readonly now: string;
   readonly timeZone: string;
-  /** Read-only guest: no answers, no messages, no pause (D-196). */
-  readonly viewer: boolean;
-  readonly paused: { readonly since: string; readonly reason: string } | null;
+  readonly role: Role;
+  /** `byError`: AFClaude stopped itself, so the reason is news; else a person pressed pause. */
+  readonly paused: { readonly since: string; readonly reason: string; readonly byError: boolean } | null;
   readonly runner: "working" | "idle" | "problem";
   readonly problems: readonly Problem[];
   readonly questions: readonly Question[];
@@ -203,6 +212,11 @@ export interface HomeActions {
   reload(): void;
 }
 
+/** The reader may answer and decide in this project; what belongs to no project is the owner's. */
+export function mayAnswer(data: HomeData, projectId: string): boolean {
+  return data.role === "owner" || data.projects.some((project) => project.id === projectId && project.canWrite);
+}
+
 /** Threads waiting for the reader (the badge and the "Replies waiting for you" box). */
 export function repliesForYou(data: HomeData): readonly { readonly project: Project; readonly thread: Thread }[] {
   return data.projects.flatMap((project) =>
@@ -211,6 +225,7 @@ export function repliesForYou(data: HomeData): readonly { readonly project: Proj
 
 /** The inbox badge: what needs the reader, notices not counted (they need nothing). */
 export function inboxCount(data: HomeData): number {
-  if (data.viewer || data.load !== "ok") return 0;
-  return data.questions.length + data.proposals.length + repliesForYou(data).length;
+  if (data.load !== "ok") return 0;
+  return [...data.questions, ...data.proposals].filter((item) => mayAnswer(data, item.project)).length
+    + repliesForYou(data).length;
 }

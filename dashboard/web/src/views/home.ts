@@ -25,7 +25,7 @@ function TaskRow(props: { readonly task: Task }) {
     h(Tooltip, {
       short: `${TASK_WORDS[task.state]}.`,
       className: "dot-wrap",
-      children: h("span", { className: "dot", "aria-label": TASK_WORDS[task.state] }),
+      children: h("span", { className: "dot", role: "img", "aria-label": TASK_WORDS[task.state] }),
     }),
     h("span", null, task.title),
   ]);
@@ -186,11 +186,12 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
             ". To fix it, sign in to Claude again on the server: it can't be done from here or from your phone's "
             + "Claude app."]),
         ])),
-      data.paused === null
+      // the bar and the tile already say "Paused": a card only when AFClaude stopped itself, with why
+      data.paused === null || !data.paused.byError
         ? null
-        : h("div", { className: "card paused-bar" }, [
-          h("strong", null, "Paused"),
-          h("span", null, [data.paused.reason, " · since ", h(WhenText, { at: data.paused.since, clock })]),
+        : h("div", { className: "card stopped" }, [
+          h("strong", null, data.paused.reason),
+          h("span", null, ["since ", h(WhenText, { at: data.paused.since, clock })]),
         ]),
       h(Inbox, { data, actions }),
       h(Notices, { data, actions }),

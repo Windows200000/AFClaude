@@ -20,7 +20,9 @@ function PhaseTile(props: { readonly phase: Phase; readonly number: number }) {
   const eta = phase.state === "done" ? "✓" : formatEta(phase.etaMs);
   let expected = "";
   if (phase.state !== "done") {
-    expected = phase.etaMs === null ? " No estimate yet." : ` Done in about ${formatEta(phase.etaMs).slice(1)}.`;
+    expected = phase.etaMs === null
+      ? " No estimate yet."
+      : ` Done in ${formatEta(phase.etaMs).replace("~", "about ")}.`;
   }
   return h(Tooltip, {
     short: `${PHASE_WORDS[phase.state]}.${expected}`,
@@ -28,6 +30,8 @@ function PhaseTile(props: { readonly phase: Phase; readonly number: number }) {
     children: h("span", { className: `phase phase--${phase.state}` }, [
       h("span", { className: "phase-number" }, String(props.number)),
       h("span", { className: "phase-name" }, phase.name),
+      // the state is a colour on screen; a screen reader gets it as a word
+      h("span", { className: "unseen" }, PHASE_WORDS[phase.state]),
       h("span", { className: "phase-eta" }, eta),
     ]),
   });

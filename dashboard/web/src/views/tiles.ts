@@ -18,6 +18,8 @@ const REREAD_WARN = 2.5;
 const REREAD_ERROR = 4;
 /** The host checks run hourly; older results no longer say how the server is now. */
 const HOST_STALE_MS = 150 * MINUTE_MS;
+/** Usage is read every few minutes; an older reading no longer says what is used now. */
+const USAGE_STALE_MS = 30 * MINUTE_MS;
 
 /** Whole minutes the prompt cache still holds; 0 once it has run out. */
 export function cacheMinutes(cache: CacheStatus, now: string): number {
@@ -37,6 +39,8 @@ export function contextLevel(context: ContextStatus): StatusLevel {
 
 const kTokens = (tokens: number): string => `${Math.round(tokens / 1000)}k`;
 const percentText = (value: number): string => `${value.toFixed(1)}%`;
+const isOlder = (at: string, now: string, limitMs: number): boolean =>
+  new Date(now).getTime() - new Date(at).getTime() > limitMs;
 const lines = (...parts: readonly (string | null)[]): string => parts.filter((part) => part !== null).join("\n");
 
 interface TileProps {
@@ -70,9 +74,15 @@ function Tile(props: TileProps) {
 
 /** A usage bar as an SVG rectangle: the CSP allows no style attribute to set a width. */
 function UsageTile(props: { readonly caption: string; readonly meter: Meter | null; readonly clock: Clock;
-  readonly level: StatusLevel | undefined; readonly tip: string; readonly more: string }) {
-  const { meter, clock, level } = props;
+  readonly level: StatusLevel | undefined; readonly readAt: string | null; readonly tip: string;
+  readonly more: string }) {
+  const { meter, clock, level, readAt } = props;
   const percent = meter === null ? 0 : Math.max(0, Math.min(100, meter.percent));
+  let note: ComponentChildren;
+  if (meter === null) note = "no reading";
+  else if (readAt !== null && isOlder(readAt, clock.now, USAGE_STALE_MS)) {
+    note = h("span", { className: "note-old" }, `read ${formatAge(readAt, clock.now)} ago`);
+  } else note = meter.resetsAt === null ? "not started" : ["resets ", h(WhenText, { at: meter.resetsAt, clock })];
   const barClass = level === undefined ? "bar" : `bar bar--${level}`;
   return h(Tile, {
     caption: props.caption,
@@ -84,8 +94,7 @@ function UsageTile(props: { readonly caption: string; readonly meter: Meter | nu
     extra: [
       h("svg", { className: barClass, viewBox: "0 0 100 6", preserveAspectRatio: "none", "aria-hidden": "true" },
         h("rect", { x: "0", y: "0", width: String(percent), height: "6" })),
-      h("span", { className: "tile-note" },
-        meter === null ? "no reading" : ["resets ", h(WhenText, { at: meter.resetsAt, clock })]),
+      h("span", { className: "tile-note" }, note),
     ],
   });
 }
@@ -100,8 +109,11 @@ function Usage(props: { readonly data: HomeData; readonly clock: Clock }) {
   const { data, clock } = props;
   const { usage, owner } = data;
   const read = usage.readAt === null ? "Not read yet." : `Read ${formatAge(usage.readAt, clock.now)} ago.`;
-  const resets = (meter: Meter | null): string | null =>
-    meter === null ? null : `Resets ${formatFull(meter.resetsAt, clock.timeZone)}.`;
+  const resets = (meter: Meter | null): string | null => {
+    if (meter === null) return null;
+    if (meter.resetsAt === null) return "It starts with the next use.";
+    return `Resets ${formatFull(meter.resetsAt, clock.timeZone)}.`;
+  };
   const fill = owner?.fill ?? null;
   const forecast = owner?.forecast ?? null;
   const overWeek = forecast !== null && forecast.weekEnd > forecast.threshold;
@@ -110,6 +122,7 @@ function Usage(props: { readonly data: HomeData; readonly clock: Clock }) {
       caption: "Session",
       meter: usage.session,
       clock,
+      readAt: usage.readAt,
       level: meterLevel(usage.session),
       tip: lines(
         resets(usage.session),
@@ -127,6 +140,7 @@ function Usage(props: { readonly data: HomeData; readonly clock: Clock }) {
       caption: "Week",
       meter: usage.week,
       clock,
+      readAt: usage.readAt,
       level: meterLevel(usage.week) ?? (overWeek ? "warn" : undefined),
       tip: lines(
         resets(usage.week),
@@ -142,7 +156,7 @@ function Usage(props: { readonly data: HomeData; readonly clock: Clock }) {
 
 function Holding(props: { readonly data: HomeData; readonly clock: Clock }) {
   const { data, clock } = props;
-  const { holding } = data;
+  const { holding, paused } = data;
   const expected = data.owner?.expectedStart ?? null;
   let value: ComponentChildren;
   let level: StatusLevel | undefined;
@@ -154,7 +168,14 @@ function Holding(props: { readonly data: HomeData; readonly clock: Clock }) {
   } else if (holding.kind === "paused") {
     value = "Paused";
     level = "warn";
-    tip = "Nothing starts until you resume.";
+    // since when and why sit here: the page repeats them only when AFClaude stopped itself
+    tip = lines(
+      paused === null ? null : `${paused.reason}, since ${formatFull(paused.since, clock.timeZone)}.`,
+      data.role === "owner" ? "Nothing starts until you resume." : "Nothing starts until it is resumed.",
+    );
+  } else if (holding.kind === "unknown") {
+    value = "?";
+    tip = "Could not be worked out.";
   } else {
     value = h(WhenText, { at: holding.at, clock });
     tip = lines(
@@ -162,7 +183,7 @@ function Holding(props: { readonly data: HomeData; readonly clock: Clock }) {
       expected === null ? null : `With your usual use: ${formatFull(expected, clock.timeZone)}.`,
     );
   }
-  const until = holding.kind === "until";
+  const until = holding.kind === "until" || holding.kind === "unknown";
   return h(Tile, {
     // with no time to show, the one word stands alone in the middle
     ...(until ? { caption: "Holding until" } : {}),
@@ -179,7 +200,7 @@ function Context(props: { readonly context: ContextStatus | null }) {
   const { context } = props;
   return h(Tile, {
     caption: "Context",
-    value: context === null ? "?" : kTokens(context.tokens),
+    value: context === null ? "?" : `${context.estimated ? "~" : ""}${kTokens(context.tokens)}`,
     ...(context === null ? {} : { level: contextLevel(context) }),
     tip: context === null ? "Could not be read." : lines(
       `${kTokens(context.tokens)} of ${kTokens(context.threshold)}.`,
@@ -219,7 +240,7 @@ function Reread(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
       cold ? "A message to the task-manager now costs this much of a session extra, once."
         : "A message after the cache runs out costs this much of a session extra, once.",
       `It reads ${context === null ? "the chat" : kTokens(context.tokens)} again: about `
-        + `${percentText(cache.rereadWeek)} of the week.`,
+        + `${cache.rereadWeek.toFixed(2)}% of the week.`,
     ),
     more: "A cold cache means the whole chat is read again before the answer, at the full price.",
   });
@@ -232,7 +253,7 @@ function HostChecks(props: { readonly host: HostStatus | null; readonly clock: C
   }
   const failed = host.issues.filter((issue) => issue.level === "fail");
   const warned = host.issues.filter((issue) => issue.level === "warn");
-  const stale = new Date(clock.now).getTime() - new Date(host.ranAt).getTime() > HOST_STALE_MS;
+  const stale = isOlder(host.ranAt, clock.now, HOST_STALE_MS);
   const level: StatusLevel = failed.length > 0 ? "error" : warned.length > 0 || stale ? "warn" : "ok";
   // failures and warnings keep their own colour; "✓" only when there is neither and the result is fresh
   const counts = [
@@ -282,7 +303,7 @@ function Split(props: { readonly owner: OwnerStatus }) {
   return h(Tile, {
     caption: "AFClaude / you",
     value: share === null ? "–" : h(Donut, { share }),
-    tip: split === null ? "Could not be read." : lines(
+    tip: split === null ? "Not enough readings yet this week." : lines(
       "This week's usage so far:",
       share === null ? null : `AFClaude (purple) ${share}%, you (grey) ${100 - share}%.`,
       `AFClaude ${split.afclaudePoints} points, you ${split.ownPoints} points.`,
@@ -295,9 +316,10 @@ function Split(props: { readonly owner: OwnerStatus }) {
 function Review(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
   const { review } = props.owner;
   const { clock } = props;
+  const left = review === null ? 0 : new Date(review.at).getTime() - new Date(clock.now).getTime();
   return h(Tile, {
     caption: "Usage review",
-    value: review === null ? "–" : formatDuration(new Date(review.at).getTime() - new Date(clock.now).getTime()),
+    value: review === null ? "–" : left <= 0 ? "due" : formatDuration(left),
     tip: review === null ? "None planned."
       : lines(`${review.label}: ${formatFull(review.at, clock.timeZone)}.`),
     more: "A look back at how usage went, to adjust the limits.",

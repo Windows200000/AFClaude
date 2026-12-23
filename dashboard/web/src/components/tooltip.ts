@@ -1,7 +1,7 @@
 // Custom tooltip + the "?" verbose toggle (D-230, D-249, docs/phase6a_plan.md §3.8). Built with
 // Preact's `h()` directly (no JSX/.tsx): keeps the toolchain to tsc + esbuild, nothing else.
-import { h, type ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { cloneElement, h, isValidElement, type ComponentChildren } from "preact";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 
 // One in-memory toggle for verbose tooltips (D-249): no web storage (design §9.8), so it resets
 // on reload; 7b turns it into a per-user setting instead. A module-level value plus a tiny
@@ -110,10 +110,24 @@ export function Tooltip(props: TooltipProps) {
   const text = verbose && props.verbose !== undefined ? props.verbose : props.short;
   const ref = useRef<HTMLSpanElement | null>(null);
   const control = props.control === true;
+  const id = useId();
+  // a screen reader reads the text along with whatever takes the focus: the button, or the wrapper
+  const children = control && isValidElement(props.children)
+    ? cloneElement(props.children, { "aria-describedby": id })
+    : props.children;
 
   useLayoutEffect(() => {
     if (open && ref.current !== null) place(ref.current);
   }, [open, text]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
 
   useEffect(() => {
     if (!open || hasHover()) {
@@ -155,7 +169,8 @@ export function Tooltip(props: TooltipProps) {
         }
       },
       tabIndex: control ? undefined : 0,
+      "aria-describedby": control ? undefined : id,
     },
-    [props.children, h("span", { className: "tooltip-bubble", role: "tooltip" }, text)],
+    [children, h("span", { id, className: "tooltip-bubble", role: "tooltip" }, text)],
   );
 }

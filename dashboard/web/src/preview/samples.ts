@@ -7,6 +7,7 @@ export const SCENARIOS = [
   { id: "typical", label: "A normal day" },
   { id: "quiet", label: "Nothing waiting" },
   { id: "problem", label: "Something is wrong" },
+  { id: "editor", label: "Someone who helps on two projects" },
   { id: "guest", label: "Read-only guest" },
   { id: "loading", label: "Still loading" },
   { id: "offline", label: "No connection" },
@@ -47,7 +48,7 @@ const TYPICAL: HomeData = {
   load: "ok",
   now: NOW,
   timeZone: "Europe/Berlin",
-  viewer: false,
+  role: "owner",
   paused: null,
   runner: "idle",
   problems: [],
@@ -109,7 +110,7 @@ const TYPICAL: HomeData = {
     fill: { toFullMs: 2 * 60 * 60_000, lastRun: { at: ago(11 * HOURS), from: 3, to: 96 }, topUpAt: null },
     forecast: { weekEnd: 78, threshold: 94 },
     expectedStart: "2027-03-18T04:00:00+01:00",
-    context: { tokens: 80_000, threshold: 150_000, breakEven: 140_000 },
+    context: { tokens: 80_000, estimated: false, threshold: 150_000, breakEven: 140_000 },
     cache: { expiresAt: "2027-03-17T16:40:00+01:00", rereadSession: 2.1, rereadWeek: 0.2 },
     host: { ranAt: ago(12), total: 18, issues: [] },
     split: { afclaudePoints: 23, ownPoints: 38 },
@@ -242,7 +243,7 @@ const QUIET: HomeData = {
     fill: { toFullMs: 2 * 60 * 60_000, lastRun: { at: ago(11 * HOURS), from: 3, to: 96 },
       topUpAt: "2027-03-17T15:50:00+01:00" },
     cache: { expiresAt: "2027-03-17T15:48:00+01:00", rereadSession: 1.2, rereadWeek: 0.1 },
-    context: { tokens: 128_000, threshold: 150_000, breakEven: 140_000 },
+    context: { tokens: 128_000, estimated: false, threshold: 150_000, breakEven: 140_000 },
   },
   phases: TYPICAL.phases,
   projects: TYPICAL.projects.map((project) => ({
@@ -256,7 +257,8 @@ const QUIET: HomeData = {
 const PROBLEM: HomeData = {
   ...TYPICAL,
   runner: "problem",
-  paused: { since: ago(4 * HOURS), reason: "Stopped after an error while saving. Nothing was lost" },
+  paused: { since: ago(4 * HOURS), reason: "Stopped after an error while saving. Nothing was lost",
+    byError: true },
   problems: [
     { kind: "backup", since: ago(2 * DAYS) },
     { kind: "login", since: "2027-03-16T23:40:00+01:00" },
@@ -271,7 +273,7 @@ const PROBLEM: HomeData = {
     ...TYPICAL.owner,
     forecast: { weekEnd: 99, threshold: 94 },
     expectedStart: null,
-    context: { tokens: 163_000, threshold: 150_000, breakEven: 140_000 },
+    context: { tokens: 163_000, estimated: true, threshold: 150_000, breakEven: 140_000 },
     cache: { expiresAt: "2027-03-17T11:40:00+01:00", rereadSession: 4.3, rereadWeek: 0.4 },
     host: {
       ranAt: ago(20),
@@ -297,17 +299,25 @@ const PROBLEM: HomeData = {
   }),
 };
 
-const GUEST: HomeData = {
+/** An added user's Home: their projects only, and nothing of the owner's (D-298). */
+const EDITOR: HomeData = {
   ...TYPICAL,
-  viewer: true,
+  role: "editor",
   owner: null,
   notices: [],
   proposals: [],
   past: TYPICAL.past.filter((item) => item.project !== "Bike log"),
+  // may write in one of the two, only read the other
   projects: TYPICAL.projects.filter((project) => project.id !== "bikes")
-    .map((project) => ({ ...project, canWrite: false, threads: [], queued: [] })),
+    .map((project) => project.id === "garden" ? project : { ...project, canWrite: false, threads: [], queued: [] }),
   lineup: TYPICAL.lineup.filter((item) => item.project !== "Bike log"),
   questions: TYPICAL.questions.filter((question) => question.project !== "bikes"),
+};
+
+const GUEST: HomeData = {
+  ...EDITOR,
+  role: "viewer",
+  projects: EDITOR.projects.map((project) => ({ ...project, canWrite: false, threads: [], queued: [] })),
 };
 
 export function sample(scenario: Scenario): HomeData {
@@ -315,6 +325,7 @@ export function sample(scenario: Scenario): HomeData {
     case "typical": return TYPICAL;
     case "quiet": return QUIET;
     case "problem": return PROBLEM;
+    case "editor": return EDITOR;
     case "guest": return GUEST;
     case "loading": return { ...TYPICAL, load: "loading" };
     case "offline": return { ...TYPICAL, load: "unreachable", runner: "problem" };

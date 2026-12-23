@@ -1,22 +1,26 @@
 // The app shell: the frame around every view (docs/phase6a_plan.md §3.8, design §3/§3.1): top bar
-// (automation, runner dot, inbox badge, "?"), navigation
-// (a side list on a wide screen, a bottom tab bar on a phone; the less used pages sit under Settings,
-// D-075) and the failed-backup banner above everything (D-350). A function of its props; real data is 6c's. Built with Preact's `h()`
-// directly (no JSX/.tsx).
+// (automation, runner dot, inbox badge, "?"), navigation (a side list on a wide screen, a bottom tab
+// bar on a phone; the less used pages sit under Settings, D-075; only the pages the reader's role may
+// open, D-298/D-299) and the failed-backup banner above everything (D-350). A function of its props;
+// real data is 6c's. Built with Preact's `h()` directly (no JSX/.tsx).
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Icon, type IconName } from "./components/icons.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
 import { statusClass, type StatusLevel } from "./theme.ts";
+import type { Role } from "./views/types.ts";
 
 export interface ShellState {
   /** The data is there. Until then the bar shows no values, so none can be mistaken for current ones. */
   readonly ready: boolean;
+  /** The reader's highest role, known from the sign-in, before any page data; null = not known yet. */
+  readonly role: Role | null;
   readonly paused: boolean;
   readonly runner: "working" | "idle" | "problem";
   readonly inboxCount: number;
-  /** The reader may pause and resume (D-335: not a viewer). */
+  /** The reader may pause and resume everything, which is what this switch does. A project's manager
+   * pauses only that project (D-335), with a switch of its own there. */
   readonly canPause: boolean;
   /** How long ago the backup started failing ("2d"), or null. */
   readonly backupFailing: string | null;
@@ -25,6 +29,7 @@ export interface ShellState {
 /** What the real build shows until 6c wires real data in (design §3.1). */
 export const PLACEHOLDER_STATE: ShellState = {
   ready: false,
+  role: null,
   paused: false,
   runner: "idle",
   inboxCount: 0,
@@ -75,6 +80,24 @@ export const SETTINGS_PAGES: readonly KnownView[] = [
   "settings", "window", "status", "account", "prompts", "driven", "host", "audit",
 ];
 
+/** The pages about the whole install are the owner's: stopped chats (D-299), the hours, the budget and the
+ * server (D-149, D-298). A manager also needs General, to let people into a project (D-192). The other
+ * pages show each reader their own projects. This only keeps the menu honest: what a page holds is
+ * decided by the server, per request (dashboard/routes.py: every endpoint declares its role, the default
+ * is owner). */
+const RESTRICTED: Partial<Record<ViewName, readonly Role[]>> = {
+  stalled: ["owner"],
+  window: ["owner"],
+  status: ["owner"],
+  host: ["owner"],
+  settings: ["owner", "manager"],
+};
+
+export function mayOpen(role: Role | null, name: ViewName): boolean {
+  const roles = RESTRICTED[name];
+  return roles === undefined || (role !== null && roles.includes(role));
+}
+
 const PAGE_ICONS: Readonly<Record<(typeof MAIN_PAGES)[number], IconName>> = {
   inbox: "home",
   queue: "queue",
@@ -120,6 +143,7 @@ function Automation(props: { readonly state: ShellState; readonly onTogglePause:
 }
 
 interface LinkContext {
+  readonly role: Role | null;
   readonly view: ViewName;
   readonly link: (name: KnownView) => { href: string; onClick: (event: MouseEvent) => void };
 }
@@ -136,7 +160,10 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
       children: [
         h("span", { className: "brand-mark" }, "AF"),
         state.ready || state.runner === "problem"
-          ? h("span", { className: `dot dot--runner ${statusClass(runner.level)}`, "aria-label": runner.label }) : null,
+          ? h("span", {
+            className: `dot dot--runner ${statusClass(runner.level)}`, role: "img", "aria-label": runner.label,
+          })
+          : null,
         h("span", { className: "brand-name" }, "AFClaude"),
       ],
     }),
@@ -160,16 +187,19 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
 function Nav(props: { readonly nav: LinkContext }) {
   const { nav } = props;
   const inSettings = SETTINGS_PAGES.some((name) => name === nav.view);
-  return h("nav", { className: "nav", "aria-label": "Pages" }, MAIN_PAGES.map((name) => h(Tooltip, {
+  // Settings opens the first of its pages the reader may see
+  const settings = SETTINGS_PAGES.find((name) => mayOpen(nav.role, name)) ?? "account";
+  const pages = MAIN_PAGES.filter((name) => name === "settings" || mayOpen(nav.role, name));
+  return h("nav", { className: "nav", "aria-label": "Pages" }, pages.map((name) => h(Tooltip, {
     key: name,
-    short: VIEW_TIPS[name],
+    short: VIEW_TIPS[name === "settings" ? settings : name],
     control: true,
     className: "nav-item",
     children: h("a", {
       className: "nav-link",
       // Settings stays marked while one of its pages is open
       "aria-current": nav.view === name ? "page" : name === "settings" && inSettings ? "true" : undefined,
-      ...nav.link(name),
+      ...nav.link(name === "settings" ? settings : name),
     }, [h(Icon, { name: PAGE_ICONS[name] }), h("span", null, VIEW_LABELS[name])]),
   })));
 }
@@ -177,7 +207,8 @@ function Nav(props: { readonly nav: LinkContext }) {
 /** The pages under Settings, as a row of links on each of them. */
 function SettingsNav(props: { readonly nav: LinkContext }) {
   const { nav } = props;
-  return h("nav", { className: "subnav", "aria-label": "Settings pages" }, SETTINGS_PAGES.map((name) => h(Tooltip, {
+  const pages = SETTINGS_PAGES.filter((name) => mayOpen(nav.role, name));
+  return h("nav", { className: "subnav", "aria-label": "Settings pages" }, pages.map((name) => h(Tooltip, {
     key: name,
     short: VIEW_TIPS[name],
     control: true,
@@ -191,8 +222,12 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
   if (view === "inbox" && props.home !== undefined) {
     return h("main", { className: "view view--home", "data-view": view }, props.home);
   }
-  if (view === "not_found") {
-    return h("main", { className: "view", "data-view": view }, h("p", { className: "empty" }, "No such page."));
+  // a page the reader may not open reads like one that doesn't exist; no role yet: neither is said
+  const allowed = mayOpen(props.nav.role, view);
+  if (view === "not_found" || !allowed) {
+    const unknown = !allowed && props.nav.role === null;
+    return h("main", { className: "view", "data-view": unknown ? undefined : "not_found" },
+      h("p", { className: "empty" }, unknown ? "Not loaded yet." : "No such page."));
   }
   const inSettings = SETTINGS_PAGES.includes(view);
   // every other view is a placeholder route until 6c and phase 7 build it
@@ -217,6 +252,7 @@ export function Shell(props: ShellProps) {
   useEffect(() => router.subscribe(setView), [router]);
   const state = props.state ?? PLACEHOLDER_STATE;
   const nav: LinkContext = {
+    role: state.role,
     view,
     link: (name) => {
       const route = ROUTES.find((entry) => entry.name === name);

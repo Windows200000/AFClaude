@@ -6,15 +6,25 @@ import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
 import { setVerboseTooltips } from "../components/tooltip.ts";
-import { PreviewApp } from "../preview/previewApp.ts";
-import { SCENARIOS, type Scenario } from "../preview/samples.ts";
+import { applyAction } from "../preview/previewActions.ts";
+import { PreviewApp, shellState } from "../preview/previewApp.ts";
+import { sample, SCENARIOS, type Scenario } from "../preview/samples.ts";
 import { ROUTES, type NavigationEnv } from "../router.ts";
+import { Shell } from "../shell.ts";
+import { Home } from "./home.ts";
+import type { HomeData, HomeActions } from "./types.ts";
 
 const SCENARIO_NAMES = SCENARIOS.map((scenario) => scenario.id);
 
 function env(path = "/"): NavigationEnv {
   return { pathname: () => path, pushState: () => {}, replaceState: () => {}, onPopState: () => () => {} };
 }
+
+const nothing = (): void => {};
+const NO_ACTIONS: HomeActions = {
+  answer: nothing, decide: nothing, dismissNotice: nothing, replyNotice: nothing, ask: nothing, instruct: nothing,
+  followUp: nothing, dismissThread: nothing, retry: nothing, reload: nothing,
+};
 
 const page = (scenario: Scenario, path = "/") => render(h(PreviewApp, { env: env(path), scenario }));
 
@@ -59,6 +69,10 @@ const classes = (element: Element) => (element.attributes["class"] ?? "").split(
 const textOf = (element: Element): string =>
   element.children.map((child) => (typeof child === "string" ? child : textOf(child))).join(" ");
 
+/** The text on the page itself, without the tooltips' own. */
+const onPage = (element: Element): string => element.attributes["role"] === "tooltip" ? ""
+  : element.children.map((child) => (typeof child === "string" ? child : onPage(child))).join(" ");
+
 function inTooltip(element: Element): boolean {
   for (let at: Element | null = element; at !== null; at = at.parent) {
     if (classes(at).includes("tooltip")) return true;
@@ -83,8 +97,8 @@ test("a normal day shows what needs the owner, the usage, the plan and the proje
   }
   assert.ok(!html.includes("Nothing needs you."));
   assert.ok(!html.includes("Claude is signed out"));
-  const questions = all(parse(html)).filter((element) => classes(element).includes("card--question"));
-  assert.ok(questions.length > 0 || html.includes("Your answer"));
+  const questions = all(parse(html)).filter((element) => classes(element).includes("question"));
+  assert.equal(questions.length, 2);
   assert.equal(html.match(/placeholder="Your answer"/g)?.length, 2, "one answer field per question");
 });
 
@@ -101,6 +115,30 @@ test("when something is wrong the page says what and what to do", () => {
   for (const text of ["Backup is failing", "Claude is signed out", "sign in to Claude again", "Paused", "Not sent",
     "Try again", "Resume AFClaude"]) {
     assert.ok(html.includes(text), `missing: ${text}`);
+  }
+});
+
+test("paused by a person: the bar and the tile say so, no third time on the page", () => {
+  const frame = (data: HomeData) => parse(render(h(Shell, {
+    env: env(), state: shellState(data), home: h(Home, { data, actions: NO_ACTIONS }),
+  })));
+  const data = applyAction(sample("typical"), { kind: "togglePause" });
+  assert.equal(onPage(frame(data)).match(/\bPaused\b/g)?.length, 2);
+  assert.ok(textOf(frame(data)).includes("Paused by you, since"), "who and since when, on hover");
+  assert.ok(!all(frame(data)).some((element) => classes(element).includes("stopped")));
+  // AFClaude stopped itself: the reason is news, so it gets a card, without the word again
+  const stopped = all(parse(page("problem"))).filter((element) => classes(element).includes("stopped"));
+  assert.equal(stopped.length, 1);
+  assert.ok(stopped[0] !== undefined && textOf(stopped[0]).includes("Stopped after an error"));
+  assert.ok(stopped[0] !== undefined && !textOf(stopped[0]).includes("Paused"));
+});
+
+test("someone who helps on two projects answers only where they may write, and can't pause", () => {
+  const html = page("editor");
+  const questions = all(parse(html)).filter((element) => classes(element).includes("question"));
+  assert.deepEqual(questions.map((question) => textOf(question).includes("Answer")), [true, false]);
+  for (const text of ["Bike log", "Pause AFClaude", "Context", "AFClaude / you"]) {
+    assert.ok(!html.includes(text), `must not see: ${text}`);
   }
 });
 

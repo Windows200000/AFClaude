@@ -1,4 +1,4 @@
-// Source checks (docs/phase6a_plan.md §3.8): no explicit `any` in src/api/, and no raw-HTML or
+// Source checks (docs/phase6a_plan.md §3.8): no explicit `any`, and no raw-HTML or
 // code-from-string sink anywhere in src/. Plain text scans, deliberately independent of the
 // TypeScript compiler (a type-checker bug or a future relaxed tsconfig should not silently
 // reopen either hole) and of any lint package (keeps the pinned toolchain small, D-292).
@@ -26,15 +26,23 @@ async function tsFiles(dir: string): Promise<string[]> {
   return files;
 }
 
-// a word-boundary match on "any" as a type, not inside "ApiClient" / "many" / a comment's prose;
-// this is deliberately conservative (it also flags "any" in a comment) -- it must only ever find
-// fewer problems to review, never more code it quietly accepts
-const ANY_RE = /\bany\b/;
-const FORBIDDEN = [/\binnerHTML\b/, /\bdangerouslySetInnerHTML\b/, /\beval\s*\(/, /\bnew\s+Function\s*\(/];
+// "any" as a type: after a colon, a bracket, a union or `as`, or as an array; not the word in prose
+const ANY_RE = /(?:[:<|&,(=]|\bas|=>)\s*any\b(?!\s+[a-z])|\bany\[\]/;
+const FORBIDDEN = [/\binnerHTML\b/, /\bdangerouslySetInnerHTML\b/, /\bouterHTML\b/, /\binsertAdjacentHTML\b/,
+  /\bdocument\.write/, /\bsrcdoc\b/i, /javascript:/i, /\beval\s*\(/, /\bnew\s+Function\s*\(/];
 
-test("no explicit `any` in src/api/", async () => {
-  const files = await tsFiles(path.join(SRC, "api"));
-  assert.ok(files.length > 0, "expected at least one file under src/api/");
+test("the `any` check finds the type, not the word", () => {
+  for (const code of ["let a: any;", "x as any", "Map<string, any>", "any[]", "(v: any) => v", "string | any"]) {
+    assert.ok(ANY_RE.test(code), code);
+  }
+  for (const code of ["// before any page data", "their highest on any project", "many: number"]) {
+    assert.ok(!ANY_RE.test(code), code);
+  }
+});
+
+test("no explicit `any` in src/", async () => {
+  const files = await tsFiles(SRC);
+  assert.ok(files.length > 0, "expected at least one file under src/");
   const offenders: string[] = [];
   for (const file of files) {
     const text = await readFile(file, "utf8");

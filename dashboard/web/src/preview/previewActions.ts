@@ -112,7 +112,11 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
       }));
     case "togglePause": {
       if (data.paused === null) {
-        return { ...data, paused: { since: data.now, reason: "Paused by you" }, holding: { kind: "paused" } };
+        return {
+          ...data,
+          paused: { since: data.now, reason: "Paused by you", byError: false },
+          holding: { kind: "paused" },
+        };
       }
       return {
         ...data,

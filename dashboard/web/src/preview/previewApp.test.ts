@@ -58,7 +58,13 @@ test("the inbox badge counts what waits for the owner, and nothing before it is 
   assert.ok(shellState(sample("typical")).inboxCount > 0);
   const loading = shellState(sample("loading"));
   assert.deepEqual([loading.ready, loading.inboxCount, loading.canPause], [false, 0, false]);
-  assert.equal(shellState(sample("guest")).canPause, false);
+  // the switch stops everything: an owner's only (D-335)
+  for (const scenario of ["editor", "guest"] as const) {
+    assert.equal(shellState(sample(scenario)).canPause, false);
+  }
+  assert.equal(shellState(sample("typical")).canPause, true);
+  assert.equal(shellState(sample("guest")).inboxCount, 0);
+  assert.equal(shellState(sample("editor")).inboxCount, 2, "one question and one reply of the project they write in");
 });
 
 test("pressing things changes the made-up data, and only what was pressed", () => {

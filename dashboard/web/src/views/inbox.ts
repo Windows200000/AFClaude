@@ -5,10 +5,12 @@ import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { Bubbles, ThreadCard } from "./messages.ts";
 import { Age, Field, Heading, type Clock } from "./parts.ts";
-import { repliesForYou, type HomeActions, type HomeData, type Notice, type Proposal, type Question } from "./types.ts";
+import {
+  mayAnswer, repliesForYou, type HomeActions, type HomeData, type Notice, type Proposal, type Question,
+} from "./types.ts";
 
 function QuestionCard(props: { readonly question: Question; readonly project: string; readonly clock: Clock;
-  readonly viewer: boolean; readonly actions: HomeActions }) {
+  readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { question, actions } = props;
   const [text, setText] = useState("");
   return h("article", { className: "card question" }, [
@@ -29,7 +31,7 @@ function QuestionCard(props: { readonly question: Question; readonly project: st
       : h("div", { className: "options" }, question.options.map((option) => {
         const value = `${option.key}) ${option.text}`;
         const label = [h("span", { className: "option-key" }, option.key), h("span", null, option.text)];
-        return props.viewer
+        return !props.canAnswer
           ? h("div", { key: option.key, className: "option option--static" }, label)
           : h("button", {
             key: option.key,
@@ -39,7 +41,7 @@ function QuestionCard(props: { readonly question: Question; readonly project: st
             onClick: () => setText(value),
           }, label);
       })),
-    props.viewer
+    !props.canAnswer
       ? null
       : h(Field, {
         placeholder: "Your answer",
@@ -52,7 +54,7 @@ function QuestionCard(props: { readonly question: Question; readonly project: st
 }
 
 function ProposalCard(props: { readonly proposal: Proposal; readonly project: string; readonly clock: Clock;
-  readonly actions: HomeActions }) {
+  readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { proposal, actions } = props;
   return h("article", { className: "card proposal" }, [
     h("header", { className: "card-head" }, [
@@ -66,7 +68,7 @@ function ProposalCard(props: { readonly proposal: Proposal; readonly project: st
       h(Age, { at: proposal.at, clock: props.clock }),
     ]),
     h("p", { className: "card-text" }, proposal.text),
-    h("div", { className: "actions" }, [
+    !props.canAnswer ? null : h("div", { className: "actions" }, [
       h("button", { type: "button", className: "button", onClick: () => actions.decide(proposal.id, true) }, "Confirm"),
       h("button", {
         type: "button",
@@ -84,23 +86,26 @@ function projectName(data: HomeData, id: string): string {
 export function Inbox(props: { readonly data: HomeData; readonly actions: HomeActions }) {
   const { data, actions } = props;
   const clock = { now: data.now, timeZone: data.timeZone };
+  const viewer = data.role === "viewer";
   const replies = repliesForYou(data);
   const count = data.questions.length + data.proposals.length + replies.length;
   return h("section", { className: "inbox" }, [
     h(Heading, {
-      text: data.viewer ? "Open questions" : "Needs your input",
+      text: viewer ? "Open questions" : "Needs your input",
       count,
-      tip: data.viewer ? "Questions waiting for an answer." : "Things only you can settle.",
-      verbose: data.viewer
+      tip: viewer ? "Questions waiting for an answer." : "Things only you can settle.",
+      verbose: viewer
         ? "You can read them; the people who run these projects answer them."
         : "Work that depends on an answer waits; everything else carries on without you.",
     }),
-    count === 0 ? h("p", { className: "empty" }, data.viewer ? "No open questions." : "Nothing needs you.") : null,
+    count === 0 ? h("p", { className: "empty" }, viewer ? "No open questions." : "Nothing needs you.") : null,
     ...data.questions.map((question) => h(QuestionCard, {
-      key: question.id, question, project: projectName(data, question.project), clock, viewer: data.viewer, actions,
+      key: question.id, question, project: projectName(data, question.project), clock,
+      canAnswer: mayAnswer(data, question.project), actions,
     })),
     ...data.proposals.map((proposal) => h(ProposalCard, {
-      key: proposal.id, proposal, project: projectName(data, proposal.project), clock, actions,
+      key: proposal.id, proposal, project: projectName(data, proposal.project), clock,
+      canAnswer: mayAnswer(data, proposal.project), actions,
     })),
     replies.length === 0
       ? null
@@ -139,7 +144,7 @@ function NoticeCard(props: { readonly notice: Notice; readonly clock: Clock; rea
 
 export function Notices(props: { readonly data: HomeData; readonly actions: HomeActions }) {
   const { data, actions } = props;
-  if (data.viewer || data.notices.length === 0) return null;
+  if (data.role === "viewer" || data.notices.length === 0) return null;
   const clock = { now: data.now, timeZone: data.timeZone };
   return h("section", { className: "notices" }, [
     h(Heading, {

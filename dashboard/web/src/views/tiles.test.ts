@@ -48,8 +48,8 @@ test("the state of each figure shows as a colour", () => {
   assert.ok(tile(of("quiet"), "Context").includes('status-warn">128k<'));
   const bad = of("problem");
   assert.ok(tile(bad, "Context").startsWith(" tile--error"));
-  assert.ok(tile(bad, "Week").startsWith(" tile--usage") || tile(bad, "Week").startsWith(" tile--warn"));
-  assert.ok(bad.includes("bar--warn"));
+  assert.ok(tile(bad, "Week").startsWith(" tile--warn tile--usage"), tile(bad, "Week").slice(0, 60));
+  assert.ok(tile(bad, "Week").includes("bar--warn") && !tile(bad, "Session").includes("bar--warn"));
   assert.ok(tile(bad, "Host checks").includes('<span class="status-error">1</span><span class="status-warn">2</span>'));
   assert.ok(bad.includes("To fix: delete old logs."));
 });
@@ -72,7 +72,7 @@ test("the split is a ring, its figures only in the tooltip and the label (D-297'
   assert.ok(split.includes('class="donut-afclaude"') && split.includes('class="donut-you"'));
   assert.ok(split.includes('stroke-dasharray="36 64"') && split.includes('stroke-dasharray="60 40"'));
   assert.ok(split.includes("AFClaude (purple) 38%, you (grey) 62%."));
-  const inner = split.slice(split.indexOf(">") + 1).split('<span class="tooltip-bubble"')[0] ?? "";
+  const inner = split.slice(split.indexOf(">") + 1).split(/<span [^>]*class="tooltip-bubble"/)[0] ?? "";
   const shown = inner.replace(/<[^>]*>/g, "");
   assert.ok(!/\d/.test(shown), `no figure on the tile itself: ${shown}`);
   // one side only: a whole ring, no gap and no empty arc
@@ -100,6 +100,32 @@ test("a figure that could not be read shows as unknown, its tile stays", () => {
   }
 });
 
+test("a usage reading older than half an hour says how old it is instead of its reset", () => {
+  const old = tile(of("problem"), "Week");
+  assert.ok(old.includes('<span class="note-old">read 4h ago</span>'), old);
+  assert.ok(old.includes("Resets "), "the reset stays in the tooltip");
+  assert.ok(!of("typical").includes("note-old"));
+});
+
+test("no open window, no next start, an estimated context and an overdue review say so", () => {
+  const data = sample("typical");
+  assert.ok(data.owner !== null && data.owner.context !== null);
+  const html = tiles({
+    ...data,
+    usage: { ...data.usage, session: { percent: 0, resetsAt: null } },
+    holding: { kind: "unknown" },
+    owner: {
+      ...data.owner,
+      context: { ...data.owner.context, estimated: true },
+      review: { at: "2027-03-17T10:00:00+01:00", label: "Next usage review" },
+    },
+  });
+  assert.ok(tile(html, "Session").includes('class="tile-note">not started<'));
+  assert.ok(state(html).includes(">Holding until</span>") && state(html).includes(">?<"));
+  assert.ok(tile(html, "Context").includes(">~80k<"));
+  assert.ok(tile(html, "Usage review").includes(">due<"));
+});
+
 test("old host check results are not shown as fine", () => {
   const data = sample("typical");
   assert.ok(data.owner !== null && data.owner.host !== null);
@@ -115,7 +141,7 @@ test("minutes left and the price colour", () => {
 });
 
 test("the context is amber from 5/6 of the threshold and red from it, whatever the threshold", () => {
-  const level = (tokens: number, threshold: number) => contextLevel({ tokens, threshold, breakEven: 0 });
+  const level = (tokens: number, threshold: number) => contextLevel({ tokens, estimated: false, threshold, breakEven: 0 });
   assert.deepEqual([124_999, 125_000, 149_999, 150_000].map((tokens) => level(tokens, 150_000)),
     ["ok", "warn", "warn", "error"]);
   assert.deepEqual([99_999, 100_000, 120_000].map((tokens) => level(tokens, 120_000)), ["ok", "warn", "error"]);

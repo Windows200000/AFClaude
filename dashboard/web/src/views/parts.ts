@@ -33,7 +33,7 @@ export function Dot(props: { readonly level: StatusLevel; readonly tip: string; 
     short: props.tip,
     ...(props.verbose === undefined ? {} : { verbose: props.verbose }),
     className: "dot-wrap",
-    children: h("span", { className: `dot ${statusClass(props.level)}`, "aria-label": props.tip }),
+    children: h("span", { className: `dot ${statusClass(props.level)}`, role: "img", "aria-label": props.tip }),
   });
 }
 
