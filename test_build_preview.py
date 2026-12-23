@@ -169,6 +169,18 @@ class PreviewPublishEnabledGate(unittest.TestCase):
         self.assertEqual(block["url_path"], f"/private/{qv.PREVIEW_SUBDIR}/")
         self.assertIn("version", block)
 
+    def test_notice_is_in_plain_words_with_the_link(self):
+        with mock.patch.object(bp.actions, "perform") as perform:
+            bp.post_notice()
+        _conn, action, args = perform.call_args.args
+        self.assertEqual(action, "notice.post")
+        self.assertIn(f"](/private/{qv.PREVIEW_SUBDIR}/)", args["text"])
+        # notice.post refuses ids and code names (D-345/D-347): a refused notice is only logged here
+        self.assertEqual(bp.actions.notice_unreadable(args["title"], args["text"]), [])
+
+    def test_a_change_of_the_build_script_counts_as_a_source_change(self):
+        self.assertIn(os.path.join(bp.WEB, "build.mjs"), bp._source_files())
+
 
 if __name__ == "__main__":
     unittest.main()

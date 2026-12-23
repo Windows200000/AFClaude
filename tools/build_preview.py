@@ -18,7 +18,7 @@ script's own notice). export_quickview.preview_block() reports what is published
 
 Skips the npm build entirely (no Node needed, nothing written) when dashboard/web's sources have
 not changed since the last successful publish: a sha256 over every file in dashboard/web/src/,
-package.json and package-lock.json, stored in preview_meta.json next to the published files.
+package.json, package-lock.json and build.mjs, stored in preview_meta.json next to the published files.
 
 Behind the preview_publish_enabled setting (default off, D-235): off, this does nothing at all
 (printed, exit 0) -- the owner opts in once the website host's proxy exists. On a new version it posts one
@@ -50,7 +50,8 @@ import tools.node as node_tool  # noqa: E402
 
 WEB = os.path.join(HERE, "dashboard", "web")
 DIST_PREVIEW = os.path.join(WEB, "dist-preview")
-SOURCE_FILES = (os.path.join(WEB, "package.json"), os.path.join(WEB, "package-lock.json"))
+# build.mjs decides what the bundle looks like too, so a change there republishes like a source change
+SOURCE_FILES = (os.path.join(WEB, "package.json"), os.path.join(WEB, "package-lock.json"), os.path.join(WEB, "build.mjs"))
 SOURCE_DIRS = (os.path.join(WEB, "src"),)
 META_NAME = "preview_meta.json"
 NPM_TIMEOUT = 300
@@ -160,19 +161,15 @@ def publish(version, src_hash, now):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def post_notice(version):
-    """D-211/D-306: one dashboard notice per newly published version. Best-effort: the preview is
-    already published on disk by the time this runs, so a DB hiccup here is logged, not raised."""
-    title = f"Dashboard preview built ({version}, D-211)"
-    text = (f"A new owner preview build of the dashboard UI is published on this host at "
-            f"`/afclaude/{qv.PREVIEW_SUBDIR}/` behind the quickview's key (version `{version}`). "
-            f"Disconnected from the backend: dummy fixture data only, `connect-src 'none'`.\n\n"
-            f"Not reachable yet as `/private/{qv.PREVIEW_SUBDIR}/` on the website host: that needs "
-            f"one more nginx location on the website host proxying `/private/{qv.PREVIEW_SUBDIR}/` to this "
-            f"export's `/afclaude/{qv.PREVIEW_SUBDIR}/` and adding the quickview key header "
-            f"server-side, the same way `/private/AFClaude.html` already proxies to "
-            f"`/afclaude/AFClaude.html` (D-253). Once that exists this notice's link will work for "
-            f"every later version too.")
+def post_notice():
+    """D-211/D-306: one dashboard notice per newly published version, in plain words (D-345/D-347: notice.post
+    refuses ids and code names). Best-effort: the preview is already published on disk by the time this runs,
+    so a DB hiccup here is logged, not raised."""
+    title = "New dashboard preview ready"
+    text = (f"You can look at the new dashboard here: [open the preview](/private/{qv.PREVIEW_SUBDIR}/). "
+            "It shows made-up data and is not connected to anything, so clicking around changes nothing.\n\n"
+            "If the link says the page is not found, your web server still needs a rule for this address: ask me "
+            "for it. Reply with anything you would like different.")
     try:
         conn = store.connect()
         try:
@@ -209,7 +206,7 @@ def main(argv=None):
     print(f"tools/build_preview.py: published version {version} to "
           f"{os.path.join(qv.OUT, qv.PREVIEW_SUBDIR)}")
     if meta is None or meta.get("version") != version:
-        post_notice(version)
+        post_notice()
     return 0
 
 
