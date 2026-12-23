@@ -546,6 +546,12 @@ class Notices(Env):
                              [(m["id"], 2, True)])
             audit = store.audit_log(c, 5, "inbox")
             self.assertEqual(audit[0]["actor"], "cli")
+            with self.assertRaisesRegex(ToolError, "with a verb"):               # D-440
+                asyncio.run(ms.afclaude_reply(f["id"], "Ok?", needs_input=True, options=["okay"]))
+            with self.assertRaisesRegex(ToolError, "need needs_input"):
+                asyncio.run(ms.afclaude_reply(f["id"], "Ok?", options=["Yes, write the docs"]))
+            run(ms.afclaude_reply(f["id"], "Write them?", needs_input=True, options=["Yes, write the docs"]))
+            self.assertEqual(inbox.view(self.conn())["threads"][0]["options"], ["Yes, write the docs"])
             with self.assertRaisesRegex(ToolError, "no inbox message #999"):
                 asyncio.run(ms.afclaude_reply(999, "x"))
             with self.assertRaisesRegex(ToolError, "answer must not be empty"):
@@ -906,8 +912,9 @@ class Stdio(unittest.TestCase):
         # status / postpone words of the two (phase 5a A6: 20529; the identity text went into INSTRUCTIONS), 20750
         # for the hand-off's held_workers (D-340: 20670, after shortening the hand-off description), 20900 for
         # afclaude_request's sprint kinds and mode (sprint mode S1: 20899, description kept short; the CLI has stop_pct and reason),
-        # 21050 for the UI review rule in afclaude_ask (D-438: 21009)
-        self.assertLess(size, 21050, f"tool list is {size} bytes")
+        # 21050 for the UI review rule in afclaude_ask (D-438: 21009), 21250 for afclaude_reply's options (D-440: 21197,
+        # about 190 bytes: the parameter's schema and one short sentence)
+        self.assertLess(size, 21250, f"tool list is {size} bytes")
         a = json.loads(added.content[0].text)
         self.assertFalse(added.is_error)
         self.assertEqual((a["project"], a["project_source"], a["title"]), ("StdioProj", "cwd", "via stdio"))

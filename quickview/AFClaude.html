@@ -849,7 +849,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       esc(n.updated_berlin || n.posted_berlin);
     var t = n.thread, wait = t && t.waiting, seen = t ? replyCount(t.rows) : 0;
     return '<div class="item ntc' + (wait ? " wait" : "") + '"><div class="src">' + src + "</div><strong>" + esc(n.title) + "</strong>" + md(n.text) + picsHtml(n.pictures) +
-      (t ? t.rows.map(msgItem).join("") : "") +
+      (t ? t.rows.map(msgItem).join("") + replyOptions(t) : "") +
       '<div class="thr-reply">' + draft("r" + n.id, 2, "Your reply to this notice") +
       '<button type="button" data-reply-notice="' + n.id + '">Send</button></div>' +
       '<div class="thr-end"><span class="t"></span><button type="button" data-notice="' + n.id + '" data-seen="' + seen + '"' +
@@ -862,11 +862,18 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     var n = t.notice;       // D-409: a reply to a notice dismissed meanwhile: the card says what it was about
     return (q ? '<details><summary>Question #' + q.id + ": " + esc(q.title) + "</summary>" + md(q.text) + picsHtml(q.pictures) + "</details>" : "") +
       (n ? "<details><summary>Notice: " + esc(n.title) + "</summary>" + md(n.text) + picsHtml(n.pictures) + "</details>" : "") +
-      t.rows.map(msgItem).join("") +
+      t.rows.map(msgItem).join("") + replyOptions(t) +
       '<div class="thr-reply">' + draft("t" + t.id, 2, "Your reply in this thread") +
       '<button type="button" data-thread="' + t.id + '">Send</button></div>' +
       '<div class="thr-end"><span class="t"></span>' + (t.answered === false ? "" : '<button type="button" data-dismiss="' + t.id +
       '" data-seen="' + replyCount(t.rows) + '" data-tip="Last activity ' + esc(t.activity_berlin) + '">Dismiss</button>') + "</div>";
+  }
+  // D-440: the suggested answers of the thread's newest reply, one button each like a question's options
+  function replyOptions(t) {
+    var opts = (t.options || []).map(function (o, i) {
+      return '<button type="button" data-ropt="' + t.id + '" data-i="' + i + '">' + esc(o) + "</button>";
+    }).join("");
+    return opts ? '<div class="q-opts">' + opts + "</div>" : "";
   }
   function cardItem(t) {   // a thread in the message area: collapsed after ui_chat_reset_hours of quiet (t.collapsed)
     var open = cardOpen[t.id] != null ? cardOpen[t.id] : !t.collapsed;
@@ -998,6 +1005,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
         if (t.id !== id) return t;
         var n = JSON.parse(JSON.stringify(t));
         n.needs_input = false;
+        n.options = [];
         n.collapsed = false;
         n.rows.push(m);
         return n;
@@ -1006,6 +1014,40 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     }).catch(function (e) {
       b.disabled = false;
       if (note) note.textContent = "Not sent: " + e.message;
+    });
+  });
+  // D-440: a suggested answer goes as the owner's follow-up in that thread, by the same endpoint as a typed one
+  // (`option`: the server takes it only while it is still offered); what is typed in the box stays
+  document.addEventListener("click", function (ev) {
+    var b = ev.target.closest && ev.target.closest("button[data-ropt]");
+    if (!b) return;
+    var id = Number(b.getAttribute("data-ropt")), item = b.closest(".thr, .card, .ntc"),
+      note = item && item.querySelector(".thr-end .t"), btns = b.parentNode.querySelectorAll("button"),
+      all = threads.concat(notices.map(function (n) { return n.thread; }).filter(Boolean)),
+      t = all.filter(function (x) { return x.id === id; })[0];
+    if (!t) return;
+    var lock = function (on) { Array.prototype.forEach.call(btns, function (x) { x.disabled = on; }); };
+    lock(true);
+    if (note) note.textContent = "";
+    api("", { text: t.options[Number(b.getAttribute("data-i"))], parent: id, option: true }).then(function (m) {
+      var done = function (x) {
+        if (!x || x.id !== id) return x;
+        var c = JSON.parse(JSON.stringify(x));
+        c.needs_input = false;
+        c.options = [];
+        c.collapsed = false;
+        c.waiting = true;
+        c.rows.push(m);
+        return c;
+      };
+      setThreads(threads.map(done), notices.map(function (n) {
+        return n.thread && n.thread.id === id ? Object.assign({}, n, { thread: done(n.thread) }) : n;
+      }), questions, threadErr);
+      pollMessages(true);
+    }).catch(function (e) {
+      lock(false);
+      if (note) note.textContent = "Not sent: " + e.message;
+      if (/no longer offered/.test(e.message)) pollMessages(false);   // stale: the page reloads
     });
   });
   // D-409: Send on a notice card posts the reply to that notice; the card shows it at once, waiting
@@ -1024,6 +1066,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
         var c = JSON.parse(JSON.stringify(n));
         c.thread = c.thread || { id: m.id, rows: [] };
         c.thread.waiting = true;
+        c.thread.options = [];
         c.thread.rows.push(m);
         return c;
       }), questions, threadErr);

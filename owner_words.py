@@ -224,7 +224,7 @@ def inbox_messages(conn: sqlite3.Connection, session: str) -> list[Evidence]:
 def option_answer(conn: sqlite3.Connection, quotes: Sequence[str] | str, session: Optional[str],
                   ref: Optional[str]) -> Optional[Evidence]:
     """The owner's click on an answer button as the proof of a decision: `ref` is `inbox:N` and that row is the
-    owner's option answer (origin option, to a question) in `session`. Only then, and only for the exact text of
+    owner's option answer (origin option: to a question, or a suggested answer of a reply, D-440) in `session`. Only then, and only for the exact text of
     the option the owner picked (one quote, equal to the row's text after whitespace normalisation): a click is
     not free speech, so no other words and no quote from inside it (a typed message is found by find, a
     click never by it). None: `ref` is not such a row (the caller goes on with find, which says what is wrong).
@@ -233,21 +233,23 @@ def option_answer(conn: sqlite3.Connection, quotes: Sequence[str] | str, session
     if m is None or not session or not any(c["name"] == "origin" for c in conn.execute(
             "PRAGMA table_info(inbox_messages)")):
         return None
-    r = conn.execute("SELECT id, created_at, text, question_id, session_id FROM inbox_messages WHERE id = ? "
-                     "AND created_by = 'owner' AND origin = 'option' AND question_id IS NOT NULL",
-                     (int(m.group(1)),)).fetchone()
+    r = conn.execute("SELECT id, created_at, text, question_id, parent_id, session_id FROM inbox_messages WHERE id = ? "
+                     "AND created_by = 'owner' AND origin = 'option' "
+                     "AND (question_id IS NOT NULL OR parent_id IS NOT NULL)", (int(m.group(1)),)).fetchone()
     if r is not None and r["session_id"] not in store.session_family(conn, session):   # D-328: across its /clears
         r = None
     at = store.parse_iso(r["created_at"]) if r is not None else None
     if r is None or at is None:
         return None
     qs = [normalise(q) for q in ([quotes] if isinstance(quotes, str) else quotes)]
+    of = (f"question #{r['question_id']}" if r["question_id"] is not None
+          else f"your reply on inbox #{r['parent_id']}")
     if qs != [normalise(r["text"])]:
-        raise OwnerWordsError(f"inbox #{r['id']} is the owner's click on an answer button of question "
-                              f"#{r['question_id']}: only the option's exact text counts as their words "
+        raise OwnerWordsError(f"inbox #{r['id']} is the owner's click on an answer button of {of}: "
+                              f"only the option's exact text counts as their words "
                               f"(\"{normalise(r['text'])}\"), no other words and no part of it")
     return Evidence(f"inbox:{r['id']}", at, r["text"],
-                    f"option \"{normalise(r['text'])}\" of question #{r['question_id']} (inbox #{r['id']})")
+                    f"option \"{normalise(r['text'])}\" of {of} (inbox #{r['id']})")
 
 
 # ---------------------------------------------------------------- the lookup

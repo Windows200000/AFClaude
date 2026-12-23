@@ -1397,7 +1397,10 @@ COLUMNS = {
                        ("notice_id", "INTEGER"),
                        # D-409: {"title", "text"} of the notice as it stood when the owner wrote this message of a
                        # notice's thread (a refreshed review notice keeps what was replied to)
-                       ("notice_quote", "TEXT")],
+                       ("notice_quote", "TEXT"),
+                       # D-440: the suggested answers of the newest reply on this message (inbox reply --option, a JSON
+                       # list), set anew by every reply; offered while the thread waits for the owner (inbox.offered_options)
+                       ("reply_options", "TEXT")],
     # phase 4b Q3: the owner confirmed this task-manager entry (decision.confirm, question.decide); from then
     # on it is protected like an owner's entry (D-104)
     "decisions": [("confirmed_at", "TEXT"), ("confirmed_by", "TEXT")],
@@ -3393,6 +3396,20 @@ def question_options(options: object) -> list[str] | None:
     return out
 
 
+# D-440: an option of a reply that is only one of these (case, spaces and punctuation ignored) doesn't say what it approves
+BARE_AGREEMENTS = ("ok", "okay", "yes", "no", "sure", "fine", "ja", "nein")
+
+
+def reply_options(options: object) -> list[str] | None:
+    """The suggested answers of a reply to the owner (D-440): as question_options, and none may be a bare agreement."""
+    out = question_options(options)
+    for o in out or []:
+        if "".join(c for c in o.casefold() if c.isalnum()) in ("", *BARE_AGREEMENTS):
+            raise ValueError(f"option {o!r} does not say what it approves: name the action with a verb, "
+                             'e.g. "Yes, remove the switch"')
+    return out
+
+
 def ask_question(conn: sqlite3.Connection, question: object, project: object = None,
                  created_by_session: object = None, title: object = None, options: object = None,
                  decision_id: str | None = None) -> Row:
@@ -5369,7 +5386,7 @@ INBOX_VERDICTS = ("now", "note")
 INBOX_TEXT_MAX = 4000          # characters (a "now" message is typed into tmux in one go)
 INBOX_FIELDS = ("status", "verdict", "verdict_reason", "triaged_at", "triage_cost_usd", "triage_usage",
                 "hold", "hold_since", "retry_after", "triage_attempts", "delivered_at", "delivered_via", "included_at", "included_by",
-                "answer", "answered_at", "error", "error_at", "dismissed_at", "needs_input", "answer_parts")
+                "answer", "answered_at", "error", "error_at", "dismissed_at", "needs_input", "answer_parts", "reply_options")
 
 
 def inbox_replies(m: Mapping[str, Any]) -> list[dict[str, str]]:
