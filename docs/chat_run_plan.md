@@ -49,7 +49,7 @@ Checked against six weeks of transcripts, with prompts at most 60 min apart grou
 
 A dashboard message AFClaude types into the session (`[AFClaude inbox #N]`) is the owner's message, not a turn of the session's own. A turn AFClaude starts (the save prompt, the message after a /clear) is neither. The second sign also needs a write 15 min after the owner's message, so a worker that died keeps no chat going.
 
-**The record.** Key `chat-run-<time of at>-<session>`, `result: continued-in-place`, `kind: chat`, `prompt: chat`, `session`, `usage` (the cached reading), `run_end` (the live session window's end, else `at` + 5 h), `reason: "started in chat by the owner"` or "went on by itself after the last run's end".
+**The record.** Key `chat-run-<time of at>-<session>`, `result: continued-in-place`, `kind: chat`, `prompt: chat`, `session`, `usage` (the cached reading), `run_end` (the live session window's end, else `at` + 5 h), `reason: "started in chat by the owner"`, "started in chat by the owner in an earlier session window" (first seen more than 5 h after the message: `at` is then the current stretch's start) or "went on by itself after the last run's end".
 - `at` = the owner's last prompt before the sign, if it came after the session's last run end; else (after a limit or the 5 h cap) the first turn after that end. Work first seen when it is older than 5 h gets the time of its current window.
 - `budget_pct` is empty: work ordered in chat has no budget (as run-now, D-153). Texts say so and never invent one.
 - It does not count in `st["fires"]`, and it types nothing.
