@@ -7,6 +7,16 @@ import type { EndpointName, EndpointTypes } from "../api/types.gen.ts";
 
 export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["response"] } = {
   health: { status: "ok", db: "ok" },
+  setup_status: { status: "open" },
+  setup_check: { state: "open", kind: "first_owner", username: null },
+  setup_begin: {
+    username: "sample",
+    kind: "first_owner",
+    provisioning_uri: "otpauth://totp/AFClaude:sample?secret=SAMPLE",
+    seed_base32: "SAMPLE",
+    qr_svg: "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E",
+  },
+  setup_confirm: { username: "sample", recovery_codes: ["sample-code-1", "sample-code-2"] },
   api_schema: { openapi: "3.1.0", info: {}, paths: {}, components: {} },
   me: {
     user: { id: 1, role: "owner" },

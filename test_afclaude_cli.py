@@ -54,7 +54,7 @@ class Routes(unittest.TestCase):
     def test_the_planned_commands_are_the_plans_list(self):
         listed = set(afclaude.ROUTES) | set(afclaude.PLANNED) | {"hook"}
         self.assertEqual(listed, {"runner", "mcp", "web", "host", "key", "setup", "machine", "tasks", "hook", "keepalive",
-                                  "usage-report", "prompts", "workroot", "export", "restore", "validate", "status"})   # validate, status: 5d X6; workroot: 5d X1, export: 5d X4, setup: 5d X2 (--reapply), restore: 5d X5
+                                  "usage-report", "prompts", "workroot", "export", "restore", "validate", "status", "admin"})   # admin: 6a S7; validate, status: 5d X6; workroot: 5d X1, export: 5d X4, setup: 5d X2 (--reapply), restore: 5d X5
 
 
 class Command(unittest.TestCase):

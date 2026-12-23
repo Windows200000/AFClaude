@@ -893,6 +893,21 @@ class MasterKey(KeyBase):
         finally:
             conn.close()
 
+    def test_a_restore_with_password_sign_ins_says_how_to_reset_them(self):
+        conn = store.connect(self.src)
+        try:
+            with store.transaction(conn):
+                uid = store.add_user(conn, "person", "ann", "cli")["id"]
+                store.add_person_login(conn, uid, "ann", None)
+        finally:
+            conn.close()
+        r = backup.restore(backup.create(self.out, self.src)["path"], os.path.join(self.tmp, "plain"))
+        self.assertNotIn("sign_ins", r)
+        from dashboard.auth import passwords
+        self.do(self.src, "auth.set_password", user_id=uid, phc=passwords.hash_password("correct horse battery"), version=0)
+        r = backup.restore(backup.create(self.out, self.src)["path"], os.path.join(self.tmp, "signed"))
+        self.assertIn("make new recovery codes", r["sign_ins"])
+
     def test_without_the_cryptography_package_create_verify_and_restore_end_in_one_error_line(self):
         """The host's bare python3 has no `cryptography`: a key-carrying bundle then fails clean, not with a traceback."""
         res = backup.create(self.out, self.src)
