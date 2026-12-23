@@ -5002,6 +5002,18 @@ def run_waits(sid, path, st, now):
     return chat_run.waits(work, now, afclaude_config.SESSION_LENGTH, end)
 
 
+def chat_waits(sid, path, st, now):
+    """D-417: no run is going, but the session has something open for later (a timer set in chat, nothing else yet):
+    the message after its /clear must not say that nothing goes on (compact_after_waiting.md). What was set before a
+    clean stop or an earlier /clear doesn't count: a keep-warm timer left over from a stopped run. (`now`: the check's
+    time, so the /clear about to come, recorded with it, is no earlier one.)"""
+    import chat_run
+    import run_metrics
+    _, stops, _, comps = run_marks(session_chain(sid, st), st)
+    since = max([t for t in stops + comps if t < now], default=datetime.min.replace(tzinfo=UTC))
+    return chat_run.waits(run_metrics.main_work(iter_entries(path), since, now), now, afclaude_config.SESSION_LENGTH, now)
+
+
 def run_ended(sid, sc, st, now):
     """D-238 (a): the session's latest run (run_active None: the caller checks) did something and
     the session's last prompt since its fire was the run's (a keep-alive message, a task
@@ -5354,7 +5366,7 @@ def handoff_give_back(sid, rec, steps=None):
 
 def _compact_now(sid, path, d, rec, head):
     """The flow (compact_with_handoff: save, /clear, follow), then the hand-off back into the new
-    session (compact_after.md; after a mid-run reset compact_after_run.md or, for a run without a budget
+    session (compact_after.md, with something set for later open compact_after_waiting.md; after a mid-run reset compact_after_run.md or, for a run without a budget
     (mid_run_text), compact_after_chat_run.md: the run goes on) and its
     reply, under the new id's send lock too; recorded either way (the record keeps the old id as
     "session", the new one as "new_session"; post_tokens: the new session's first turn). A failure:
@@ -5377,7 +5389,8 @@ def _compact_now(sid, path, d, rec, head):
             proj = session_progress(sid)
             cwd = launch_cwd(None, sid, path)   # 5e: the row's (mapped) cwd, which fire() writes back onto the row
             run = mid_run_text(sid, rec["threshold"], datetime.now(UTC)) if d.trigger == "mid-run" else None
-            after = ("compact_after" if run is None else
+            waiting = run is None and chat_waits(sid, path, load_state(), rec["at"])     # before the save stops them
+            after = ("compact_after_waiting" if waiting else "compact_after" if run is None else
                      "compact_after_run" if "budget" in run else "compact_after_chat_run")   # D-417: no budget
 
             def build(resume, notes):    # the message after the /clear

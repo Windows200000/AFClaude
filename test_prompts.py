@@ -172,7 +172,7 @@ class BundleTest(unittest.TestCase):
         (ka.STANDING_RULES_BUNDLES), a usage_review one-off (ur.ONLY_BUNDLES), the nightly task
         head, or a Haiku judge (documented for F8/D-111, not sent through a bundle of its own)."""
         session_message_kinds = {"continue", "fillup", "last_mile", "continue_foreign", "project_start",
-                                 "manager_first_start", "task_start", "compact_after", "compact_after_run",
+                                 "manager_first_start", "task_start", "compact_after", "compact_after_waiting", "compact_after_run",
                                  "compact_after_chat_run", "inbox_now", "run_sprint", "sprint_resume", "sprint_ping",
                                  "sprint_week_full", "sprint_end"}
         compaction_kinds = {"session_end_save", "session_end_save_retry", "session_end_save_refresh", "compact"}
@@ -404,7 +404,8 @@ class SameTextTest(unittest.TestCase):
                  "fillup": {"reason": "r", "progress": "P.md", "remaining": "5", "reset": "04:00"},
                  "run_sprint": {"reason": "r", "progress": "P.md"}, "sprint_resume": {"reason": "r", "progress": "P.md"},
                  "sprint_ping": {"line": "L"}, "sprint_week_full": {"line": "L"}, "sprint_end": {"line": "L"},
-                 "compact_after": {"resume": "R"}, "project_start": {"title": "T", "desc": "D", "slug": "s"},
+                 "compact_after": {"resume": "R"}, "compact_after_waiting": {"resume": "R"},
+                 "project_start": {"title": "T", "desc": "D", "slug": "s"},
                  "manager_first_start": {"project": "N", "path": "/p", "desc": "D", "progress": "P.md"},
                  "compact_after_run": {"resume": "R", "threshold": "150k", "started": "23:40 CET", "reason": "r",
                                        "budget": "b", "pace": "p"},
@@ -423,8 +424,8 @@ class SameTextTest(unittest.TestCase):
             "manager_first_start", project="N", path="/p", progress="P.md", hooked=False,
             desc=ka.load_prompt("first_start_desc_ref").format(command="python3 /x/tasks.py project show N", size=20000))
         out["run_project"] = ka.load_prompt("run_project").format(project="N")   # a fragment, as keepalive uses it
-        for part in ka.RULES_PARTS:
         out["chat_run_pace"] = ka.load_prompt("chat_run_pace").format(started="10:00 CET", reason="r", pace="p")   # D-417
+        for part in ka.RULES_PARTS:
             out[f"standing_rules {part}"] = ka.standing_rules(part)
         out["project_rules"] = ka.project_rules()        # what `keepalive.py --rules-for` prints (the old inline tail)
         for trigger in ka.TRIGGER_TEXT:
