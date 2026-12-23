@@ -1518,20 +1518,91 @@ class UsedByTheDriverTest(Base):
         self.assertIn("Do not unfence", self.alerts[-1][1])
         self.assertIn("started again", self.alerts[-1][1])
 
-    def test_use_found_late_with_services_that_will_not_start_names_the_command(self):
-        def fail(cmd):
-            return 1 if self.alerts_expected and cmd.endswith("tools/deploy.py --cutover") else 0
-        self.alerts_expected = False
-        self.go_failing_at("validate --part b")
-        self.run.fail = fail
-        self.alerts_expected = True
-        driver = self.make()
+    def make_new_db_with_a_task_manager(self):
+        """A continued run writes the start insert: the new install needs somebody to get it."""
+        self.make_new_db_plain()
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE projects SET manager_session = '00000000-0000-4000-8000-000000000009'")
+        conn.commit()
+        conn.close()
 
+    make_new_db_plain = make_new_db
+
+    def lines_since(self, started):
+        return [" ".join(argv) for argv, _kw in self.run.calls[started:]]
+
+    def refused_with_a_restart_that_fails(self, stage, fails):
+        """A run (failed at `stage`, or finished when None), use that arrives while the rollback asks, and a restart that fails at `fails`;
+        then --continue-run."""
+        self.make_new_db = self.make_new_db_with_a_task_manager
+        if stage:
+            self.go_failing_at(stage)
+        else:
+            self.assertEqual(self.make(apply=True).go(foreground=True), 0, self.text())
+            self.assertTrue(self.state()["finished"])
+        self.run.fail = lambda cmd: int(fails(cmd))
+        driver = self.make()
         driver.ask = self.owner_writes_while_asked
         self.assertEqual(driver.rollback(), 1, self.text())
-        self.assertIn("could NOT be started again", self.alerts[-1][1])
-        self.assertIn("deploy.py --cutover", self.alerts[-1][1])
+        phases = self.state()["phases"]
+        self.assertEqual([phases[n]["status"] for n in ("services_up", "validate_b") if n in phases].count("done"), 0, phases)
+        self.assertFalse(self.state()["finished"])
+        alert = self.alerts[-1][1]
+        self.assertIn("did NOT finish", alert)
+        self.assertIn("cutover --apply --continue-run", alert)
+        self.assertNotIn("start them with", alert)                       # deploy.py by hand would start no quickview
         self.assertFalse([1 for argv, _kw in self.run.calls if "unfence" in argv])
+        # still failing: the continued run fails too and does not say finished
+        self.assertEqual(self.make(apply=True).go(foreground=True, continue_run=True), 1, self.text())
+        self.assertFalse(self.state()["finished"])
+        self.run.fail = lambda cmd: 0
+        started = len(self.run.calls)
+        self.assertEqual(self.make(apply=True).go(foreground=True, continue_run=True), 0, self.text())
+        lines = self.lines_since(started)
+        self.assertTrue([ln for ln in lines if ln.endswith("tools/deploy.py --cutover")], lines)
+        self.assertTrue([ln for ln in lines if STAGES["quickview"](ln)], lines)
+        self.assertTrue([ln for ln in lines if "validate --part b" in ln], lines)
+        self.assertTrue(self.state()["finished"])
+        return alert
+
+    def test_a_failed_restart_after_a_failed_validation_is_done_again_by_continue_run(self):
+        self.refused_with_a_restart_that_fails("validate --part b", STAGES["deploy"])
+
+    def test_a_failed_restart_after_a_failed_start_insert_is_done_again_by_continue_run(self):
+        self.refused_with_a_restart_that_fails("start-insert add", STAGES["deploy"])
+
+    def test_a_quickview_that_will_not_start_again_is_named_and_started_by_continue_run(self):
+        alert = self.refused_with_a_restart_that_fails("start-insert add", STAGES["quickview"])
+        self.assertIn("quickview", alert)
+
+    def test_a_finished_run_whose_restart_fails_is_no_longer_finished(self):
+        self.refused_with_a_restart_that_fails(None, STAGES["deploy"])
+
+    def test_a_restart_that_works_leaves_the_state_as_it_was(self):
+        self.go_failing_at("validate --part b")
+        before = self.state()["phases"]
+        driver = self.make()
+        driver.ask = self.owner_writes_while_asked
+        self.assertEqual(driver.rollback(), 1, self.text())
+        self.assertEqual(self.state()["phases"], before)
+
+    def test_services_removed_by_a_rollback_that_then_failed_are_started_by_continue_run(self):
+        self.make_new_db = self.make_new_db_with_a_task_manager
+        self.go_failing_at("start-insert add")
+        self.run.fail = lambda cmd: int("quickview" in cmd and cmd.endswith(" down"))
+        self.assertEqual(self.make().rollback(), 1, self.text())
+        self.run.fail = lambda cmd: 0
+        started = len(self.run.calls)
+        self.assertEqual(self.make(apply=True).go(foreground=True, continue_run=True), 0, self.text())
+        self.assertTrue([ln for ln in self.lines_since(started) if ln.endswith("tools/deploy.py --cutover")])
+
+    def test_continue_run_never_starts_the_new_side_once_the_old_fence_is_gone(self):
+        self.go_failing_at("validate --part b")
+        self.fenced = False
+        started = len(self.run.calls)
+        self.assertEqual(self.make(apply=True).go(foreground=True, continue_run=True), 1, self.text())
+        self.assertIn("not fenced any more", self.text())
+        self.assertFalse([ln for ln in self.lines_since(started) if "deploy.py" in ln])
 
     def test_a_rollback_that_fails_before_the_fence_ends_never_says_to_unfence(self):
         self.go_failing_at("validate --part b")
@@ -1899,8 +1970,8 @@ class StatusAndCleanTest(Base):
         os.makedirs(os.path.join(self.new_data, "bridge"))
         open(os.path.join(self.new_data, "bridge", "k"), "w").close()
         open(os.path.join(self.new_data, "afclaude.db"), "w").close()
-        os.makedirs(os.path.join(self.new_root, "AFClaude"))
-        self.assertEqual(self.make(apply=True).clean(), 0)
+        os.makedirs(os.path.join(self.new_root, ".claude-afclaude", "projects"))
+        self.assertEqual(self.make(apply=True).clean(), 0, self.text())
         self.assertEqual(os.listdir(self.new_data), ["bridge"])
         self.assertEqual(os.listdir(self.new_root), [])
 
@@ -1991,6 +2062,51 @@ class StatusAndCleanTest(Base):
                 self.assertTrue(os.path.isfile(os.path.join(dest, "code.py")))
                 self.assertTrue(os.path.exists(os.path.join(self.new_data, "afclaude.db")))
 
+    def test_clean_names_what_nothing_of_the_move_made_at_the_top_of_the_new_root(self):
+        def loose(root: str) -> str:
+            with open(os.path.join(root, "notes.txt"), "w") as fh:
+                fh.write("mine\n")
+            return "notes.txt"
+
+        def folder(root: str) -> str:
+            os.makedirs(os.path.join(root, "scratch"))
+            with open(os.path.join(root, "scratch", "a.py"), "w") as fh:
+                fh.write("mine\n")
+            return "scratch"
+
+        def empty_folder(root: str) -> str:
+            os.makedirs(os.path.join(root, "later"))
+            return "later"
+
+        def link(root: str) -> str:
+            os.symlink(self.ws, os.path.join(root, ".claude-afclaude"))
+            return ".claude-afclaude"
+
+        for make in (loose, folder, empty_folder, link):
+            with self.subTest(make.__name__):
+                shutil.rmtree(self.new_root, ignore_errors=True)
+                shutil.rmtree(self.new_data, ignore_errors=True)
+                self.checkout_with_a_restored_file()
+                name = make(self.new_root)
+                self.lines.clear()
+                self.assertEqual(self.clean_with_real_git(), 1, self.text())
+                self.assertIn(f"{os.path.join(self.new_root, name)}: not made by the clone", self.text())
+                self.assertTrue(os.path.lexists(os.path.join(self.new_root, name)))
+
+    def test_clean_takes_the_setups_folder_restored_files_and_ignored_files_in_a_clone(self):
+        dest, _ = self.checkout_with_a_restored_file()
+        os.makedirs(os.path.join(self.new_root, ".claude-afclaude", "projects"))
+        with open(os.path.join(self.new_root, "top.md"), "w") as fh:
+            fh.write("restored top\n")
+        conn = sqlite3.connect(os.path.join(self.new_data, "afclaude.db"))
+        files = json.loads(conn.execute("SELECT value FROM meta WHERE key = 'restore_files'").fetchone()[0])
+        files["root/top.md"] = backup._sha256(os.path.join(self.new_root, "top.md"))
+        conn.execute("UPDATE meta SET value = ? WHERE key = 'restore_files'", (json.dumps(files),))
+        conn.commit()
+        conn.close()
+        self.assertEqual(self.clean_with_real_git(), 0, self.text())
+        self.assertEqual(os.listdir(self.new_root), [])
+
     def test_clean_keeps_a_checkout_the_run_has_no_record_of(self):
         os.makedirs(os.path.join(self.new_root, "mine", ".git"))
         self.assertEqual(self.make(apply=True).clean(), 1)
@@ -2020,6 +2136,8 @@ class StatusAndCleanTest(Base):
         self.assertTrue(os.path.exists(os.path.join(other, "keep.txt")))
         # recorded by the owner with plan --save: allowed
         self.write_answers(new_root=other)
+        os.unlink(os.path.join(other, "keep.txt"))
+        os.makedirs(os.path.join(other, ".claude-afclaude"))
         c = self.make(apply=True)
         c.new_root = other
         self.assertEqual(c.clean(), 0, self.text())
@@ -2034,13 +2152,13 @@ class StatusAndCleanTest(Base):
         self.assertTrue(os.path.exists(os.path.join(real, "keep.txt")))
 
     def test_clean_refuses_during_a_fenced_unfinished_cutover_and_leaves_the_state_alone(self):
-        os.makedirs(os.path.join(self.new_root, "AFClaude"))
+        os.makedirs(os.path.join(self.new_root, ".claude-afclaude"))
         with open(os.path.join(self.rundir, "state.json"), "w") as fh:
             json.dump({"mode": "cutover", "finished": False, "phases": {"move_file": {"status": "done"}}, "fenced": True}, fh)
         self.fenced = True
         self.assertEqual(self.make(apply=True).clean(), 1)
         self.assertIn("reached the fence and did not finish", self.text())
-        self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
+        self.assertTrue(os.path.isdir(os.path.join(self.new_root, ".claude-afclaude")))
         # after a rollback it is allowed again
         with open(os.path.join(self.rundir, "state.json"), "w") as fh:
             json.dump({"mode": "cutover", "finished": False, "rolled_back": True, "phases": {}}, fh)
@@ -2068,12 +2186,12 @@ class StatusAndCleanTest(Base):
         self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
 
     def test_clean_fence_guard_covers_a_state_without_a_mode(self):
-        os.makedirs(os.path.join(self.new_root, "AFClaude"))
+        os.makedirs(os.path.join(self.new_root, ".claude-afclaude"))
         with open(os.path.join(self.rundir, "state.json"), "w") as fh:
             json.dump({"finished": True, "phases": {"move_file": {"status": "done"}}}, fh)      # no "mode": taken as a cut-over
         self.assertEqual(self.make(apply=True).clean(), 1)
         self.assertIn("reached the fence", self.text())
-        self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
+        self.assertTrue(os.path.isdir(os.path.join(self.new_root, ".claude-afclaude")))
         with open(os.path.join(self.rundir, "state.json"), "w") as fh:                             # a rehearsal's state is not a fence
             json.dump({"mode": "rehearse", "phases": {"move_file": {"status": "done"}}}, fh)
         self.assertEqual(self.make(apply=True).clean(), 0, self.text())
@@ -2113,9 +2231,9 @@ class StatusAndCleanTest(Base):
         self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
 
     def test_a_dry_run_clean_changes_nothing(self):
-        os.makedirs(os.path.join(self.new_root, "AFClaude"))
+        os.makedirs(os.path.join(self.new_root, ".claude-afclaude"))
         self.assertEqual(self.make().clean(), 0)
-        self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
+        self.assertTrue(os.path.isdir(os.path.join(self.new_root, ".claude-afclaude")))
 
 
 class RehearseTest(Base):
