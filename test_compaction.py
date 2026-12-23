@@ -657,7 +657,7 @@ class CompactMidRun(Env):
         self.assertIn("during the run, when its context passed the threshold", after)
         new = self.latest(unconsumed=False)
         for part in (f"Hand-off #{new['id']}", "The run goes on (D-307/D-328)", "cleared this session after a hand-off", "passed 150k tokens",
-                     f"The run started at {ka._hm(self.fire)} (window start, GO)", self.BUDGET,
+                     f"The run started at {ka._day_hm(self.fire, datetime.now(UTC))} (window start, GO)", self.BUDGET,
                      f"which ends at {ka._hm(self.run_end)}", "hand-off's next steps", "--run-stopped"):
             self.assertIn(part, after)
         self.assertNotIn("READY", after)
