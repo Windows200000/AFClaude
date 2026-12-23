@@ -107,3 +107,18 @@ test("an error response is surfaced with its code, message and details", async (
   assert.equal(!result.ok && result.code, "unauthenticated");
   assert.equal(!result.ok && result.message, "sign in");
 });
+
+test("an answer without the API's error body: a proxy's page, or `health`'s 503", async () => {
+  const html = (status: number): Response => new Response("<html>no</html>", { status });
+  for (const [status, code] of [[502, "unavailable"], [504, "unavailable"], [503, "unavailable"],
+    [413, "payload_too_large"], [500, "internal"], [403, "internal"], [200, "internal"]] as const) {
+    const core = new RequestCore(recordingTransport([html(status)]).transport);
+    const result = await core.send("GET", "/api/v1/me", null, { idempotent: false });
+    assert.equal(result.ok ? "ok" : result.code, code, String(status));
+  }
+  const down = { status: "unavailable", db: "missing" };
+  const client = createClient(recordingTransport([fakeResponse(503, down)]).transport);
+  const health = await client.api.health(null);
+  assert.equal(health.ok ? "ok" : health.code, "unavailable");
+  assert.deepEqual(health.ok ? null : health.details, down);
+});
