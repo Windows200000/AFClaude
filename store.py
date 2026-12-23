@@ -2516,6 +2516,19 @@ def counts(conn: sqlite3.Connection) -> dict[str, int]:
 
 TASK_STATUSES = ("pending", "in_progress", "finishing", "blocked", "done", "cancelled")
 OPEN_STATUSES = ("pending", "in_progress", "finishing", "blocked")
+# A title "Dashboard 6a: <stage name>" is a step of a phase on the dashboard; the owner wants the names short.
+PHASE_RE = re.compile(r"^Dashboard\s+(\d+)([a-z]?)\s*:?\s*(.*)$", re.I)
+STAGE_NAME_MAX = 25
+
+
+def stage_name_warning(title: str) -> str | None:
+    """A warning (never an error) for a phase step's name over STAGE_NAME_MAX characters, else None."""
+    m = PHASE_RE.match(title.strip())
+    name = m.group(3) if m else ""
+    if len(name) <= STAGE_NAME_MAX:
+        return None
+    return (f"the stage name {name!r} has {len(name)} characters, at most {STAGE_NAME_MAX}: use plain words that say "
+            "what it is, details go in the description")
 TASK_KINDS = ("task", "backlog_project")       # what add_task / update_task accept
 QUESTION_KIND = "question"   # v4: a manager question (ask_question), born blocked, closed by its answer
 ALL_TASK_KINDS = TASK_KINDS + (QUESTION_KIND,)

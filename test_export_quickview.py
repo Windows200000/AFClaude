@@ -182,6 +182,46 @@ class DocsFromTheDb(unittest.TestCase):
                 qv.HERE = old_here
 
 
+class GoalsFreshness(unittest.TestCase):
+    """The page says when the goal list last changed (the DB doc's content, not the export's time) and can show a cut
+    line in full."""
+    def test_a_cut_line_keeps_the_full_text(self):
+        long = "word " * 40
+        short, cut = qv.parse_goals(f"1. [x] short one\n2. [~] {long}\n")
+        self.assertNotIn("full", short)
+        self.assertTrue(cut["text"].endswith("..."))
+        self.assertEqual(cut["full"], long.strip())
+
+    def test_changed_at_is_the_last_content_change(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(qv.host, "repo_dir", lambda: d):
+            testenv.notes_project(d)
+            self.assertIsNone(qv.goals_changed_at())
+            conn = store.connect()
+            try:
+                def put(text, at):
+                    with mock.patch.object(store, "now_iso", return_value=at):
+                        actions.perform(conn, "doc.set", {"project": "notes-" + os.path.basename(d), "name": "goals",
+                                                          "text": text}, actor="cli", via="cli")
+                put("1. [~] a\n", "2026-03-01T10:00:00+00:00")
+                put("1. [~] a\n", "2026-03-02T10:00:00+00:00")      # the same text again: not a change
+                self.assertEqual(qv.goals_changed_at(), "2026-03-01T10:00:00+00:00")
+                put("1. [x] a\n", "2026-03-03T10:00:00+00:00")
+                self.assertEqual(qv.goals_changed_at(), "2026-03-03T10:00:00+00:00")
+            finally:
+                conn.close()
+
+    def test_a_long_phase_step_name_warns(self):
+        self.assertIsNone(store.stage_name_warning("Dashboard 6a: " + "x" * 25))
+        self.assertIn("26 characters", store.stage_name_warning("Dashboard 6a: " + "x" * 26))
+        self.assertIsNone(store.stage_name_warning("A task that is no phase step, however long its title"))
+
+    def test_the_page_shows_both(self):
+        with open(PAGE_FILE, encoding="utf-8") as fh:
+            page = fh.read()
+        for part in ('id="goals-at"', "goalsAge(s.goals_changed_at)", "g.full"):
+            self.assertIn(part, page)
+
+
 class NoProgressLogOnThePage(unittest.TestCase):
     """D-347: the task-manager's own log stays off the website: no progress_log in status.json, no
     log list on the page."""

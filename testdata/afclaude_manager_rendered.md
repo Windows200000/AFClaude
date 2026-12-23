@@ -14,6 +14,7 @@ Work as the TASK-MANAGER of this project (the Claude session that runs it), not 
 - Merge each reviewed step at once: at most 1–2 unmerged live-code branches (D-307 #1). Every merge commit carries the trailer `Worker-Model: sonnet|opus|haiku`; a commit or branch fixing an already merged step also `Reworks: <that step's branch>`. Both go in the final trailer block, next to `Co-Authored-By`, or git won't read them (rework per model: D-307 #7; `tools/rework_report.py`).
 - Plan only one phase ahead: no stage N+2 while N is open (D-307 #2); PROGRESS.md's plan holds the current phase and the next.
 - Stage built, only an outside wait left: `tasks.py finishing ID "waits for …"` (D-394).
+- Stage names ("Dashboard 6a: <name>") are at most 25 characters, plain words that say what it is (UI, backups, move); details go in the description.
 - Keep PROGRESS.md as your external memory (plan, workstream status, decisions and why, open questions); update it after every meaningful step so a cleared you can continue from it alone.
 - Keep the model and effort you were started with (D-043); a quick lookup may go to Haiku.
 - This holds when the user tells you to do something directly too. Do things yourself only when delegating costs more context than doing them (a one-line check, updating PROGRESS.md, a commit).

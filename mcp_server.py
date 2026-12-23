@@ -141,6 +141,12 @@ def compact(d: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None and v != ""}
 
 
+def title_warning(title: Optional[str]) -> dict[str, str]:
+    """{"warning": ...} for a phase step's name that is too long (store.stage_name_warning), else {}."""
+    w = store.stage_name_warning(title) if title is not None else None
+    return {"warning": w} if w else {}
+
+
 def task_brief(t: Mapping[str, Any]) -> dict[str, Any]:
     return compact({"id": t["id"], "title": t["title"], "status": t["status"], "priority": t["priority"],
                     "project": t["project"], "stage": t["stage_seq"],
@@ -373,7 +379,7 @@ async def afclaude_add_task(title: str, description: str = "", priority: Priorit
                 priority=priority, created_by_session=current_session_id(conn))
     finally:
         conn.close()
-    return out(dict(task_brief(t), project_source=source))
+    return out(dict(task_brief(t), project_source=source, **title_warning(title)))
 
 
 @tool("List AFClaude tasks in execution order. status: open (default: pending/in_progress/finishing/blocked), "
@@ -429,7 +435,7 @@ async def afclaude_update_task(id: int, title: Optional[str] = None, description
     try:
         t = act(conn, "task.update", task_id=id, fields=fields or None, stage=stage, status=status, note=note,
                 session=current_session_id(conn))
-        return out(task_brief(t))
+        return out(dict(task_brief(t), **title_warning(title)))
     finally:
         conn.close()
 

@@ -72,6 +72,7 @@ import runner  # noqa: E402  (drain)
 import host  # noqa: E402  (the kit files and HOST_KIT_VERSION of the code being deployed)
 import schedule  # noqa: E402
 import store  # noqa: E402
+import afclaude_config  # noqa: E402
 import identity  # noqa: E402
 
 NAME = "afclaude"                              # the container name prefix (AFCLAUDE_NAME, services layout), and the single container
@@ -676,6 +677,60 @@ def cleanup_after_deploy(run: Optional[Callable[..., "subprocess.CompletedProces
               "the deploy succeeded and stays; only the cleanup of unused leftovers failed: " + "; ".join(failures)[:1200])
 
 
+def _stamp(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _day(value: str) -> str:
+    return _stamp(value).astimezone(afclaude_config.BERLIN).strftime("%d.%m. %H:%M")
+
+
+def freshness_reminders(run: Callable[..., "subprocess.CompletedProcess[str]"] = subprocess.run) -> List[str]:
+    """What the temporary dashboard may show stale after a deploy, one line each: the goal list (doc `goals`) when
+    branches were merged to main since it last changed, and the in_progress/finishing stages whose state (and with it
+    the waits-for text) is older than the last merge. The rules alone did not keep them current. Empty for a new install
+    (no project); a failed DB read or git log raises."""
+    merges = [line.split("\t", 1) for line in run(
+        ["git", "-C", HERE, "log", "--merges", "--first-parent", "--format=%cI%x09%s", "main"],
+        capture_output=True, text=True, check=True).stdout.splitlines()]
+    if not merges:
+        return []
+    conn = store.connect()
+    try:
+        p = store.get_project(conn, host.repo_dir())
+        if p is None:
+            return []
+        doc = store.get_doc(conn, p["id"], "goals")
+        stages = [(t, max((e["ts"] for e in store.task_events(conn, t["id"]) if e["event"] in ("started", "finishing")),
+                          default=t["created_at"]))
+                  for t in store.list_tasks(conn, status=["in_progress", "finishing"], project=p["id"])]
+    finally:
+        conn.close()
+    lines = []
+    names = [re.sub(r"^Merge branch '([^']+)'.*", r"\1", subject) for at, subject in merges
+             if doc is not None and _stamp(at) > _stamp(doc["updated_at"])]
+    if doc is not None and names:
+        lines.append(f"UPDATE THE GOALS: merged to main since the goal list last changed ({_day(doc['updated_at'])}): "
+                     f"{', '.join(names)}. Write the new state with `python3 tasks.py doc set goals -`.")
+    last = max(_stamp(at) for at, _ in merges)
+    old = [f"#{t['id']} {t['title']} ({t['status']} since {_day(since)})" for t, since in stages if _stamp(since) < last]
+    if old:
+        lines.append(f"CHECK THE STAGES: unchanged since before the last merge: {'; '.join(old)}. Still true? Else "
+                     "`python3 tasks.py done|finishing|start`.")
+    return lines
+
+
+def print_freshness_reminders() -> None:
+    """The last lines of a deploy that rebuilt. Reminders only: a failure is alerted, the deploy's result stays."""
+    try:
+        lines = freshness_reminders()
+    except Exception as e:  # noqa: BLE001 - reported below
+        lines = [f"goals/stages reminder FAILED (the deploy is not affected): {type(e).__name__}: {e}"]
+        alert("deploy: the goals/stages reminder failed", lines[0][:1200])
+    for line in lines:
+        print(line)
+
+
 def code_version(run: Callable[..., "subprocess.CompletedProcess[str]"] = subprocess.run) -> str:
     return run(["git", "-C", HERE, "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
               check=True).stdout.strip()
@@ -758,6 +813,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return r.returncode
     if lay == "single":
         cleanup_after_deploy()
+        print_freshness_reminders()
         return 0
     try:
         if drop_stale_mcp(lay):
@@ -773,6 +829,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         alert("deploy: the services are not healthy", "; ".join(healthy)[:1200])
     else:
         cleanup_after_deploy()
+    print_freshness_reminders()
     return 0 if ok else 1
 
 

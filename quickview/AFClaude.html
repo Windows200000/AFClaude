@@ -69,6 +69,7 @@ details.card > summary .mut { flex: none; margin-left: 0; font-size: 12px; }
 .goals .done .t { color: #9ca3af; text-decoration: line-through; }
 .goals .cur .t { color: #fff; font-weight: 600; }
 .goals .blocked .t { color: #f59e0b; }
+.goals summary { font-weight: inherit; }
 .tick { width: 1.2em; }
 .tag { font-size: 11px; background: #7e22ce; color: #fff; border-radius: 4px; padding: 0 6px; margin-left: 6px; vertical-align: 1px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
@@ -265,7 +266,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   <section>
     <h2>Progress</h2>
     <div id="phases" class="phases"></div>
-    <h3 class="sub">Goals</h3>
+    <h3 class="sub">Goals <span id="goals-at" class="mut"></span></h3>
     <ol id="goals" class="goals"></ol>
   </section>
 
@@ -522,7 +523,19 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     $("usage").innerHTML = out.join("");
   }
 
+  // "updated today 13:20" / "updated yesterday 13:20" / "updated 3 days ago": calendar days in Europe/Berlin
+  function goalsAge(iso) {
+    if (!iso) return "last change unknown";
+    var at = new Date(iso);
+    var day = function (d) { return Date.parse(new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin" }).format(d)); };
+    var days = Math.round((day(new Date()) - day(at)) / 864e5);
+    if (days > 1) return "updated " + days + " days ago";
+    return "updated " + (days === 1 ? "yesterday " : "today ") +
+      new Intl.DateTimeFormat("de-DE", { timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit" }).format(at);
+  }
+
   function renderGoals(s) {
+    $("goals-at").textContent = goalsAge(s.goals_changed_at);
     var goals = s.goals || [];
     var markText = { "x": "done", "~": "in progress", " ": "open", "!": "blocked" };
     var markIcon = { "x": '<span class="ok">✓</span>', "~": '<span class="warn">◐</span>', " ": "○", "!": '<span class="bad">✗</span>' };
@@ -531,8 +544,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       var sideStart = g.side && (i === 0 || !goals[i - 1].side);
       return '<li class="' + cls + (g.side ? " side" : "") + '"' + (sideStart ? ' style="margin-top:6px"' : "") + '>' +
         '<span class="tick">' + (markIcon[g.marker] || "○") + '</span>' +
-        '<span class="t">' + esc(g.text) + '<span class="tag" title="' + esc(markText[g.marker] || "") + '">' +
-        (g.side ? "side" : "") + '</span></span></li>';
+        '<span class="t">' + (g.full ? "<details><summary>" + esc(g.text) + "</summary>" + esc(g.full) + "</details>" : esc(g.text)) +
+        '<span class="tag" title="' + esc(markText[g.marker] || "") + '">' + (g.side ? "side" : "") + '</span></span></li>';
     }).join("") || '<li class="mut">No goals found in GOALS.md.</li>';
   }
 

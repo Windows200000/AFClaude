@@ -3,8 +3,10 @@
 container-quiet wait logic, the three-service flow and the health wait, with fake `docker` output, stub
 subprocess calls and a fake clock/sleep (no docker, no real waiting)."""
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
@@ -13,6 +15,7 @@ import testenv  # noqa: F401  (first: a temp DB and data dir, no live settings)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "tools"))
+import actions  # noqa: E402
 import deploy  # noqa: E402
 import schedule  # noqa: E402
 
@@ -505,6 +508,77 @@ class ThreeServicesTest(unittest.TestCase):
         self.assertIn("a, b, c", msgs[-1])
 
 
+class FreshnessReminderTest(unittest.TestCase):
+    """The deploy's last lines: the branches merged since the goal list last changed, and the started or finishing
+    stages whose state is older than the last merge."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        patcher = mock.patch.object(deploy.host, "repo_dir", lambda: d)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        db = mock.patch.object(deploy.store, "DB_PATH", os.path.join(d, "t.db"))   # its started stages stay its own
+        db.start()
+        self.addCleanup(db.stop)
+        deploy.store.connect(create=True).close()
+        testenv.notes_project(d)
+        self.project = "notes-" + os.path.basename(d)
+        self.calls = []
+
+    def act(self, at, action, **args):
+        conn = deploy.store.connect()
+        try:
+            with mock.patch.object(deploy.store, "now_iso", return_value=at):
+                return actions.perform(conn, action, args, actor="cli", via="cli")
+        finally:
+            conn.close()
+
+    def set_goals(self, at="2026-03-02T10:00:00+00:00"):
+        self.act(at, "doc.set", project=self.project, name="goals", text="1. [~] a goal\n")
+
+    def git(self, *merges):
+        def run(cmd, **kw):
+            self.calls.append(cmd)
+            return FakeCompleted("".join(f"{at}\t{subject}\n" for at, subject in merges))
+        return run
+
+    def test_names_the_merged_branches_since_the_last_change(self):
+        self.set_goals()
+        lines = deploy.freshness_reminders(self.git(
+            ("2026-03-04T10:00:00+01:00", "Merge branch 'one': x, y"), ("2026-03-03T10:00:00+01:00", "Merge of a tag"),
+            ("2026-03-01T10:00:00+01:00", "Merge branch 'old'")))
+        self.assertEqual(len(lines), 1)
+        self.assertIn("(02.03. 11:00): one, Merge of a tag. ", lines[0])
+        self.assertEqual(self.calls[0][-1], "main")
+
+    def test_names_the_stages_unchanged_since_before_the_last_merge(self):
+        before, after = "2026-03-01T10:00:00+00:00", "2026-03-05T10:00:00+00:00"
+        ids = [self.act(before, "task.add", title=f"Dashboard 6a: {n}", project=self.project)["id"]
+               for n in ("old", "waits", "fresh", "pending")]
+        self.act(before, "task.start", task_id=ids[0])
+        self.act(before, "task.start", task_id=ids[1])
+        self.act(before, "task.finishing", task_id=ids[1], waits_for="three nights")
+        self.act(after, "task.start", task_id=ids[2])
+        lines = deploy.freshness_reminders(self.git(("2026-03-03T10:00:00+00:00", "Merge branch 'one'")))
+        self.assertEqual(len(lines), 1)       # no goals doc: no goals line
+        self.assertIn(f"#{ids[0]} Dashboard 6a: old (in_progress since 01.03. 11:00); #{ids[1]} Dashboard 6a: waits "
+                      "(finishing since 01.03. 11:00). ", lines[0])
+
+    def test_nothing_merged_since_says_nothing(self):
+        self.set_goals()
+        self.assertEqual(deploy.freshness_reminders(self.git(("2026-03-01T10:00:00+00:00", "Merge branch 'a'"))), [])
+        self.assertEqual(deploy.freshness_reminders(self.git()), [])
+
+    def test_a_failure_is_printed_and_alerted_not_raised(self):
+        boom = subprocess.CalledProcessError(128, ["git", "log"])
+        with mock.patch.object(deploy, "freshness_reminders", side_effect=boom), \
+             mock.patch.object(deploy, "alert") as alerted, mock.patch("builtins.print") as printed:
+            deploy.print_freshness_reminders()
+        self.assertIn("reminder FAILED", printed.call_args[0][0])
+        alerted.assert_called_once()
+
+
 class MainFlowTest(unittest.TestCase):
     """main() end to end with stubs: drain the runner, recreate the three services with one compose call,
     wait for three health checks; an unhealthy service is exit 1."""
@@ -515,6 +589,7 @@ class MainFlowTest(unittest.TestCase):
         events = []
         runs = []
         self.stale = []
+        self.reminders = []
 
         def run(cmd, **kw):
             if cmd[:3] in (["docker", "image", "prune"], ["docker", "builder", "prune"]):
@@ -533,6 +608,7 @@ class MainFlowTest(unittest.TestCase):
              mock.patch.object(deploy, "alert", side_effect=lambda s, b: events.append(("alert", s))), \
              mock.patch.object(deploy, "drop_stale_mcp", side_effect=lambda lay, **k: self.stale.append(lay) or False), \
              mock.patch.object(deploy, "code_version", return_value="abc1234"), \
+             mock.patch.object(deploy, "print_freshness_reminders", side_effect=lambda: self.reminders.append(list(events))), \
              mock.patch.object(deploy.store, "connect", return_value=mock.Mock()), \
              mock.patch.object(deploy.store, "writers_mark", return_value=None), \
              mock.patch.object(deploy.runner, "drain", side_effect=lambda *a, **k: events.append("drain") or 0), \
@@ -542,6 +618,13 @@ class MainFlowTest(unittest.TestCase):
              mock.patch("builtins.print"):
             rc = deploy.main(list(argv))
         return rc, events, runs
+
+    def test_the_freshness_reminders_come_last_and_only_after_a_rebuild(self):
+        _, events, _ = self._main()
+        self.assertEqual(self.reminders, [events])      # once, after everything else
+        with mock.patch.object(deploy, "lift_drain", return_value=0):
+            self._main(compose_rc=1)
+        self.assertEqual(self.reminders, [])
 
     def test_order_drain_quiet_recreate_health(self):
         rc, events, runs = self._main()
@@ -678,6 +761,7 @@ class DrainViaContainerTest(unittest.TestCase):
              mock.patch.object(deploy, "env_value", return_value=""), \
              mock.patch.object(deploy, "drop_stale_mcp", return_value=False), \
              mock.patch.object(deploy, "code_version", return_value="abc1234"), \
+             mock.patch.object(deploy, "print_freshness_reminders"), \
              mock.patch.object(deploy, "alert", side_effect=lambda s, b: events.append(("alert", s))), \
              mock.patch.object(deploy.store, "connect", return_value=mock.Mock()), \
              mock.patch.object(deploy.store, "writers_mark", return_value="container" if marked else None), \
@@ -792,6 +876,7 @@ class LiveLikeEnvTest(unittest.TestCase):
                  mock.patch.object(deploy, "ENV_FILE", envfile), \
                  mock.patch.object(deploy, "check_start_guard", return_value=True), \
                  mock.patch.object(deploy, "code_version", return_value="abc1234"), \
+                 mock.patch.object(deploy, "print_freshness_reminders"), \
                  mock.patch.object(deploy.store, "connect", return_value=mock.Mock()), \
                  mock.patch.object(deploy.store, "writers_mark", return_value=None), \
                  mock.patch.object(deploy.runner, "drain", return_value=0), \
