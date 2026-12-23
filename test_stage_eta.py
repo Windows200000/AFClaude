@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -412,6 +413,89 @@ class GatherShare(unittest.TestCase):
                                               self.started - timedelta(days=1), now)
         self.assertEqual((staged, total), (total, total))
         self.assertEqual(share, 1.0)
+
+
+class SprintSpan(unittest.TestCase):
+    """Sprint S5 (D-403, sprint plan §3.7): while a sprint is open, this week's capacity is every session window back to
+    back up to its target; after the reset the nightly plan again."""
+
+    def week(self, g):
+        return [s for s in se.capacity_slots(g, NOW, RESET) if s.at < RESET]
+
+    def test_back_to_back_windows_until_the_target(self):
+        g = gate(0.0, w=10.0, sprint_target=99.0, session_pct=60.0, session_resets_at=NOW + timedelta(hours=2))
+        slots = self.week(g)
+        self.assertEqual({s.kind for s in slots}, {"sprint"})
+        self.assertEqual([s.at for s in slots[:3]],
+                         [NOW, NOW + timedelta(hours=2), NOW + timedelta(hours=2) + SCHED.session])
+        self.assertAlmostEqual(slots[0].sessions, 0.4)                                  # the open window's rest
+        self.assertAlmostEqual(sum(s.sessions for s in slots) * RATIO * 100.0, 89.0)    # 10 % -> 99 %
+        self.assertLess(slots[-1].at, self.week(gate(0.0, w=10.0))[-1].at)              # sooner than the nights
+
+    def test_a_full_week_has_none_and_the_next_week_is_the_nightly_plan(self):
+        g = gate(0.0, w=99.0, sprint_target=99.0)
+        self.assertEqual(self.week(g), [])
+        later = se.capacity_slots(g, NOW, RESET + se.WEEK)
+        self.assertEqual(later, se.capacity_slots(gate(0.0, w=99.0), NOW, RESET + se.WEEK)[-len(later):])
+        self.assertNotIn("sprint", {s.kind for s in later})
+
+    def test_gather_reads_the_open_sprint(self):
+        testenv.fresh_db(self)
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        pid = store.add_project(conn, "Sprinter")["id"]
+        seen = []
+        with mock.patch.object(se, "predict", side_effect=lambda stages, g, *a, **kw: seen.append(g)), \
+                mock.patch.object(se, "design_sessions", return_value=[]):
+            se.gather(conn, None, NOW, runs_path=os.devnull)
+            store.add_sprint(conn, pid, "week_full", "owner")
+            conn.commit()
+            se.gather(conn, None, NOW, runs_path=os.devnull)
+        self.assertEqual([g.sprint_target for g in seen], [None, 99.0])
+        self.assertIn("sprint", seen[1].sources)
+
+
+class SprintProject(unittest.TestCase):
+    """S5 review M1 (D-403, D-422): the sprint's windows serve only its own project's stages."""
+
+    def stages(self):
+        return [se.Stage(1, "other first", "Other", "pending", 2.0), se.Stage(2, "own", "Sprinter", "pending", 2.0),
+                se.Stage(3, "own, nothing left", "Sprinter", "pending", 0.0)]
+
+    def eta(self, **kw):
+        g = gate(0.0, w=10.0, **kw)
+        return {s["id"]: s for s in se.predict(self.stages(), g, NOW)["stages"]}
+
+    def test_another_projects_stage_waits_for_the_normal_plan(self):
+        normal = self.eta()
+        sprint = self.eta(sprint_target=99.0, sprint_project="Sprinter")
+        self.assertLess(sprint[2]["done_at"], sprint[1]["done_at"])           # behind it in order, served first
+        self.assertLess(sprint[2]["done_at"], normal[2]["done_at"])
+        self.assertGreaterEqual(sprint[1]["done_at"], normal[1]["done_at"])   # none of the sprint's windows
+        self.assertEqual(sprint[3]["eta_days"], 0.0)
+        self.assertEqual(sprint[2]["cum_sessions"], 4.0)
+
+    def test_without_a_stage_of_its_project_the_sprint_shortens_nothing(self):
+        normal = self.eta()
+        sprint = self.eta(sprint_target=99.0, sprint_project="Nobody")
+        for i in (1, 2):
+            self.assertGreaterEqual(sprint[i]["done_at"], normal[i]["done_at"])
+
+    def test_gather_names_the_project_and_drops_the_sprint_while_it_is_paused(self):
+        testenv.fresh_db(self)
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        pid = store.add_project(conn, "Sprinter")["id"]
+        store.add_sprint(conn, pid, "week_full", "owner")
+        conn.commit()
+        seen = []
+        with mock.patch.object(se, "predict", side_effect=lambda stages, g, *a, **kw: seen.append(g)), \
+                mock.patch.object(se, "design_sessions", return_value=[]):
+            se.gather(conn, None, NOW, runs_path=os.devnull)
+            store.put_project_pause(conn, pid, True, "test")
+            conn.commit()
+            se.gather(conn, None, NOW, runs_path=os.devnull)
+        self.assertEqual([(g.sprint_target, g.sprint_project) for g in seen], [(99.0, "Sprinter"), (None, None)])
 
 
 class StoreAndDashboard(unittest.TestCase):

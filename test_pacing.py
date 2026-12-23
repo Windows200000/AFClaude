@@ -857,7 +857,8 @@ class Predictor(unittest.TestCase):
             p = os.path.join(d, "st.json")
             with open(p, "w") as fh:
                 json.dump({"handled": {"a": {"at": "2026-10-01T12:00:00Z", "result": "continued-in-place"},
-                                       "b": {"at": "2026-10-01T13:00:00Z", "result": "dry-run"}}}, fh)
+                                       "b": {"at": "2026-10-01T13:00:00Z", "result": "dry-run"},
+                                       "c": {"at": "2026-10-01T14:00:00Z", "result": "sprint"}}}, fh)
             self.assertEqual(pm.fire_times([(p, "handled", "at"), (p + "x", "handled", "at")]),
                              [Z("2026-10-01T12:00:00Z")])
 

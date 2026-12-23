@@ -320,7 +320,8 @@ class Activity(unittest.TestCase):
             ks, ds = os.path.join(d, "ka.json"), os.path.join(d, "dp.json")
             with open(ks, "w") as fh:
                 json.dump({"handled": {"a": {"at": "2026-01-05T10:00:00+00:00", "result": "continued-in-place"},
-                                       "b": {"at": "2026-01-05T10:05:00+00:00", "result": "dry-run"}}}, fh)
+                                       "b": {"at": "2026-01-05T10:05:00+00:00", "result": "dry-run"},
+                                       "c": {"at": "2026-01-05T10:06:00+00:00", "result": "sprint"}}}, fh)
             with open(ds, "w") as fh:
                 json.dump({"sessions": {"x": {"sent_at": "2026-01-05T11:00:00+00:00"}}}, fh)
             got = um.fire_times([ks, ds, os.path.join(d, "missing.json")])

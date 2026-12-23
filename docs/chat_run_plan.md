@@ -74,7 +74,7 @@ A dashboard message AFClaude types into the session (`[AFClaude inbox #N]`) is t
 
 **Not touched:** an owner-driven chat without workers still waits for the idle trigger; sessions that are not a project's task-manager are never looked at.
 
-**Sprints.** An open sprint does not count as `run_active`: its start and resume write a record, keep-warm pings don't, and the record ends after 5 h or 15 min of quiet. The sprint's messages are AFClaude's own, never the owner's chat. From the sprint's answered start message on its work is the sprint's and the detector writes nothing; before that a chat run goes on as one. Two gaps stay for step 4, both before a sprint can be started (`actions.SPRINT_READY`): a sprint that works on past 5 h without a resume has no open record, so its clear at 150k is held while workers run; and a sprint waiting at its stop with nothing of its own open gets the run-end clear with "no run is going on" (with a timer of its own open: the mid-run one, since step 2).
+**Sprints.** A sprint's start and resume write a record, keep-warm pings don't. The sprint's messages are AFClaude's own, never the owner's chat. From the sprint's answered start message on its work is the sprint's and the detector writes nothing; before that a chat run goes on as one. Since S4 of docs/sprint_plan.md (§3.8) an open sprint is itself the going run for every reader (`keepalive.sprint_run`), without a record of kind `sprint`: also past 5 h without a resume and while it waits at its stop or for the extra reset, so it gets the mid-run clear and never the run-end one.
 
 ## 3. Hand-off + /clear at 150k
 
@@ -135,4 +135,4 @@ Each step is one brief on a live-code branch, with an Opus review (D-411).
    - *Start values.* The reading in the record is taken when the run is noted, so it is no start value; the readings before the owner's message are.
    - *Fill rate.* `fillup.fill_rate` leaves chat rows out: the owner's messages set their pace. Step 3 decides whether that stays.
 3. **Fill-up and pace.** The fill-up after a chat-started run; the pace and window end given to the task-manager once when its chat becomes a run, through the prompt hook if it also runs for worker reports (to check), else with the next message; no extra typed turn. Also: whether the mid-run path should need something open (a run whose last turn ended with nothing in the background has stopped, fired or not; today the text settles it). Also: a chat that only set a timer for later (§3) must not be told after a clear that nothing goes on.
-4. **Sprint.** Before a sprint can be started (with S4 of docs/sprint_plan.md): work of a running sprint past its record's 5 h gets a record of kind `sprint`, a sprint at its stop is a run that waits; tests for both.
+4. **Sprint.** Done with S4 of docs/sprint_plan.md, without a record of kind `sprint`: an open, started sprint counts as the going run (`keepalive.sprint_run`), also at its stop; tests in `test_sprint_gate`.

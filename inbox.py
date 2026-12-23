@@ -40,6 +40,8 @@ usage limit) is held and tried again while the hold lasts, at most until the nex
 start (D-244, hold_deadline): that start's message takes it along (held_insert, keepalive's
 _fire_start), marked as needing an answer; still not out by then is an error. A start whose gate
 passed fires late in its session window (D-274): the hold then lasts until that planned start.
+While a sprint keeps the starts back there is no such limit (D-422): the message goes in once it
+can, and after the sprint the limit counts from its end (held_deadline).
 
 A triage call that fails for a cause that passes by itself (the account's usage limit, an expired login, a
 timeout, an overloaded API; D-244, D-355) is no error yet: the message waits, untriaged and shown as held
@@ -405,13 +407,29 @@ def planned_start(start: datetime, cfg: schedule.Config | None = None) -> dateti
     return t if t is not None and t > start else None
 
 
-def hold_until(m: dict[str, Any], cfg: schedule.Config | None = None) -> datetime | None:
-    """The deadline of a held message (hold_deadline of its hold_since; a held triage: its
+def held_deadline(m: dict[str, Any], since: datetime, now: datetime,
+                  cfg: schedule.Config | None = None) -> tuple[bool, datetime | None]:
+    """The deadline of the message `m` held since `since` -> (whether it has one, hold_deadline). It has
+    none while a sprint keeps back the start it would wait for (D-422, keepalive.sprint_held); after
+    that it counts from when the sprint last did."""
+    if actions.SPRINT_READY:
+        import keepalive      # (keepalive imports inbox)
+        held: Callable[[datetime, str], tuple[datetime | None] | None] = getattr(keepalive, "sprint_held")   # untyped
+        current: Callable[[str], str] = getattr(keepalive, "current_session")
+        last = held(now, current(m["session_id"]))
+        if last is None:
+            return False, None
+        since = max(since, last[0] or since)
+    return True, hold_deadline(since, cfg)
+
+
+def hold_until(m: dict[str, Any], cfg: schedule.Config | None = None, now: datetime | None = None) -> datetime | None:
+    """The deadline of a held message (held_deadline of its hold_since; a held triage: its
     retry_after, the usage limit's reset), else None."""
     if m.get("hold") and m.get("retry_after"):
         return _ts(m["retry_after"])
     since = _ts(m.get("hold_since")) if m.get("hold") else None
-    return hold_deadline(since, cfg) if since is not None else None
+    return held_deadline(m, since, now or datetime.now(timezone.utc), cfg)[1] if since is not None else None
 
 
 def seen(path: str, offset: int, mark: str) -> bool:
@@ -569,7 +587,7 @@ def message_view(m: dict[str, Any], cfg: schedule.Config | None = None, now: dat
                  reset: timedelta | None = None, is_covered: bool = False) -> dict[str, Any]:
     """The box's view of one message. `is_covered`: a reply on a later message of its thread answered it (covered):
     it shows as answered, not waiting."""
-    until = hold_until(m, cfg) if m["status"] == "pending" else None
+    until = hold_until(m, cfg, now) if m["status"] == "pending" else None
     return {"id": m["id"], "waiting": waiting(m, now, reset) and not is_covered, "at": m["created_at"], "at_berlin": berlin(m["created_at"], VIEW_FMT),
             "text": m["text"], "status": m["status"], "state": "answered" if is_covered else state(m),
             "tip": "Answered in this thread" if is_covered else tip(m, until),

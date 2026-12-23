@@ -759,9 +759,11 @@ def continue_now(conn, sid, now, request_id):
         p = Pass(conn, cfg, st, now, True, quiet=True)   # its request alerts and pauses once (D-282)
         managed = managed_projects(conn)
         run = p.afclaude_run(sid, managed)
-        if run:
-            return "refused", run + ("; continue a task-manager with `tasks.py run-now work PROJECT`"
-                                     if sid in managed else "")
+        if run:                       # D-204; the owner reads the refusal in the request list (D-263)
+            log(f"run-now request #{request_id}: continue_now {sid[:8]}: refused ({run})")
+            return "refused", (f"this is the task-manager of {managed[sid]['name']}: it isn't continued after a limit, "
+                               "ask for a run-now of the project instead" if sid in managed else
+                               "this session works an AFClaude task: it isn't continued after a limit")
         excluded = excluded_sessions(cfg, conn)
         if sid in excluded:
             return "refused", f"excluded: {excluded[sid]}"

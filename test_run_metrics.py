@@ -670,6 +670,17 @@ class Update(unittest.TestCase):
 
 
 class Summary(unittest.TestCase):
+    def test_summary_leaves_sprint_runs_out_of_the_medians(self):
+        """Sprint S5: a sprint's run can be the last run shown, but no median counts it."""
+        night = {"run_id": "a", "kind": "window-start", "start": "2026-10-01T00:00:00+00:00", "empty_to_full_min": 80.0,
+                 "fill_min": 80.0, "session_start_pct": 0.0}
+        sprint = {"run_id": "s", "kind": "sprint", "start": "2026-10-02T00:00:00+00:00", "empty_to_full_min": 400.0,
+                  "fill_min": 400.0, "session_start_pct": 0.0}
+        s = rm.summary([night, sprint])
+        self.assertEqual((s["n"], s["n_rated"], s["median_empty_to_full_min"], s["median_fill_min"], s["n_fills"]),
+                         (2, 1, 80.0, 80.0, 1))
+        self.assertEqual(s["last"]["kind"], "sprint")
+
     def test_summary(self):
         self.assertEqual(rm.summary([]), {"n": 0})
         rows = [{"run_id": "a", "start": "2026-10-01T00:00:00+00:00", "empty_to_full_min": 80.0, "fill_min": 80.0,

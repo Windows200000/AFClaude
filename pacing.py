@@ -405,7 +405,7 @@ def fire_times(files=None):
             continue
         g = st.get(group) if isinstance(st, dict) else None
         for h in (g.values() if isinstance(g, dict) else g if isinstance(g, list) else []):
-            if (isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed")
+            if (isinstance(h, dict) and h.get(field) and h.get("result") not in ("dry-run", "preflight-failed", "sprint")
                     and not chat_run.is_chat(h)):   # a run started in chat: AFClaude typed nothing (its run row counts)
                 t = _ts(h[field])
                 if t:
@@ -1028,7 +1028,7 @@ def decide(usage, now, params=None, rows=None, long_rows=None, msu=None, activit
 # ------------------------------------------------------------------ next run (D-166)
 
 NEXT_RUN_LABELS = {"now": "running now", "night": "night window", "last_stretch": "last stretch",
-                   "postponed": "postponed after activity", "after_reset": "after the weekly reset",
+                   "postponed": "postponed after activity", "after_reset": "after the weekly reset", "sprint": "sprint",
                    "unknown": "unknown"}
 
 
@@ -1220,11 +1220,17 @@ def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None
 
 
 def next_run(usage, now, decision=None, rows=None, fires=None, active=None, deferred=None, slot_next=None,
-             topup_at=None):
+             topup_at=None, sprint=None):
     """next_run_core() from a keepalive usage dict with the live ratio, forecast and settings
     (as decide()); decision = the decide()/budget_eval() dict for now (computed if None); active /
     deferred / slot_next = the runner's state (keepalive.run_active(), keepalive.pending_deferral(),
-    keepalive.last_mile_next_slot())."""
+    keepalive.last_mile_next_slot()). sprint = the open sprint as shown ({at, next, project, mode, end}, sprint plan
+    §3.7; D-403): it runs outside the gate, so it replaces the walk (kind "sprint", its end condition as the reason,
+    no `expected`)."""
+    if sprint:
+        return {"at": sprint.get("at"), "kind": "sprint", "label": NEXT_RUN_LABELS["sprint"], "reason": sprint["end"],
+                "predicted_end": None, "threshold": None, "last_stretch_at": None, "expected": None,
+                "sprint": {k: sprint.get(k) for k in ("next", "project", "mode")}, "forecast_source": None}
     w = (usage or {}).get("weekly") or {}
     s = (usage or {}).get("session") or {}
     if decision is None:

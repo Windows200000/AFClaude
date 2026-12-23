@@ -15,6 +15,9 @@ nothing new is published and the request has passed nginx's X-AFClaude-Key check
                                          text is a follow-up in it (D-324); a failed message is refused (409).
                                          `notice` (instead of `parent`): a reply to that notice, in its card
                                          (D-409); a dismissed notice is refused (409)
+  POST /afclaude/api/inbox/sprint        {"action": "start"|"stop", "project": name, "mode"?: "week-full"|
+                                         "extra-reset"} -> 202: the Sprint card's request (D-403), queued for the
+                                         runner (run_now.py); a start is refused while sprint mode can't start (409)
   POST /afclaude/api/inbox/<id>/retry    a failed message again -> 200
   POST /afclaude/api/inbox/<id>/dismiss  an answered thread (its first message's id) leaves the dashboard (D-304) -> 200;
                                          {"seen"?: n}: the replies the card showed; with more by now nothing is
@@ -165,6 +168,27 @@ def seen_of(body: dict[str, Any]) -> dict[str, Any]:
     return {"seen": body["seen"]} if "seen" in body else {}
 
 
+def sprint_request(conn: Any, body: dict[str, Any], wake: Waker) -> tuple[int, object]:
+    """The dashboard's Sprint card (sprint plan §3.1; D-403): queue the start or stop of a project's sprint
+    (request.add, as the owner; the runner's request job does the rest, run_now.py). A start is refused until sprint
+    mode is ready (actions.SPRINT_READY), while one is open, or for an unknown project."""
+    extra = set(body) - {"action", "project", "mode"}
+    if extra:
+        raise HTTPError(400, f"unknown field(s) {sorted(extra)}")
+    action = body.get("action")
+    if action not in ("start", "stop"):
+        raise HTTPError(400, 'action must be "start" or "stop"')
+    if not isinstance(body.get("project"), str):      # the name; a number past the DB's range would be its error
+        raise HTTPError(400, "project must be the project's name")
+    params: dict[str, Any] = {"kind": f"sprint_{action}", "target": body["project"]}
+    if "mode" in body:
+        params["mode"] = body["mode"]
+    r = actions.perform(conn, "request.add", params, actor=ACTOR, via=VIA)
+    log(f"sprint {action}: request #{r['id']} queued by the owner")
+    wake.set()
+    return 202, {"id": r["id"], "status": r["status"]}
+
+
 def route(conn: Any, method: str, path: str, headers: Mapping[str, str], raw: bytes | None,
           wake: Waker) -> tuple[int, object]:
     def body_of() -> dict[str, Any]:
@@ -173,6 +197,10 @@ def route(conn: Any, method: str, path: str, headers: Mapping[str, str], raw: by
         if method != "GET":
             raise HTTPError(405, "method not allowed")
         return 200, inbox.past(conn)
+    if path == PREFIX + "/sprint":
+        if method != "POST":
+            raise HTTPError(405, "method not allowed")
+        return sprint_request(conn, body_of(), wake)
     if path == PREFIX:
         if method == "GET":
             return 200, inbox.view(conn)

@@ -57,7 +57,9 @@ A hold is shown on the message and tried again by the next pass while it lasts (
 wake-or-30-s-tick), at most until the next session-window start after
 it began (D-244, inbox.hold_deadline; the dashboard shows "held until"):
 that start's message takes the message along (keepalive._fire_start, inbox.held_insert: with its
-marker and how to answer) and marks it delivered. Still pending START_GRACE after that start (the
+marker and how to answer) and marks it delivered. While a sprint keeps the starts back (its own
+project's and all others', D-405) the message just waits and goes in once it can; the limit counts
+from the sprint's end then (D-422, inbox.held_deadline). Still pending START_GRACE after that start (the
 start was skipped, held, failed or postponed; the session still held or at its limit) is an error;
 so is a hold with no session-window start ahead at all. After the send the message must show up in
 the session's transcript within VERIFY_TIMEOUT, else error.
@@ -451,15 +453,15 @@ def delivery_hold(sid: str, path: str, now: datetime) -> tuple[str | None, str]:
 
 def hold(conn: Any, m: dict[str, Any], why: str, now: datetime) -> str:
     """The message can't go in now: held (shown on it, tried again by the next pass) until its
-    deadline (the next session-window start after the hold began, D-244) + START_GRACE, then an
-    error. -> "held" | "failed"."""
+    deadline (the next session-window start after the hold began, D-244; none while a sprint keeps
+    the starts back, D-422) + START_GRACE, then an error. -> "held" | "failed"."""
     since = (store.parse_iso(m["hold_since"]) if m["hold_since"] else None) or now
-    deadline = inbox.hold_deadline(since)
-    if deadline is None:
+    limited, deadline = inbox.held_deadline(m, since, now)
+    if limited and deadline is None:
         failed(conn, m, "inbox message held without a window start to wait for",
                f"no session-window start is scheduled (window_days); the reason: {why}")
         return "failed"
-    if now >= deadline + START_GRACE:
+    if deadline is not None and now >= deadline + START_GRACE:
         failed(conn, m, "inbox message held past its window start",
                f"held since {ka.berlin(since)} until the window start {ka.berlin(deadline)}, but that start "
                f"did not take it along (skipped, held, failed or postponed; see the progress notes); "
@@ -484,7 +486,8 @@ def hold(conn: Any, m: dict[str, Any], why: str, now: datetime) -> str:
 # request (request.wake, at most one open per project), run at once by the runner's request job with the
 # rules of a waking owner message (D-186: no window or budget gate, the preflight applies; run_now.py), whose
 # start's message takes the notice along (inbox.held_insert). Not while automation is paused (the wake is
-# automation: a failed wake pauses, D-235/D-282, so a wake loop can't follow): the notice is held. One wake per
+# automation: a failed wake pauses, D-235/D-282, so a wake loop can't follow) and not while a sprint keeps the
+# starts back (D-405/D-422): the notice is held, the wake comes after it. One wake per
 # notice: once woken (WAKE_HOLD) it waits for that request; refused or failed, it is held until the next start
 # takes it along, like any held message (inbox.hold_deadline: after that an error). A notice that arrives while
 # another one's request is open shares that request; if that request's start had built its message before the
@@ -509,6 +512,8 @@ def proposal_wake(conn: Any, m: dict[str, Any], sid: str, now: datetime) -> str 
     if p.get("paused"):
         return hold(conn, m, f"automation is paused ({p.get('reason') or 'no reason given'}): no wake for an "
                              "agent's proposal until it is resumed", now)
+    if ka.sprint_hold(now, sid):
+        return hold(conn, m, "a sprint is going: no wake for an agent's proposal until it is over", now)
     req = store.open_request(conn, "proposal_review", str(pid))
     if req is None and woken(m):
         last = store.latest_request(conn, "proposal_review", str(pid))

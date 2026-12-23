@@ -274,6 +274,11 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     <div id="decision" class="decision mut">–</div>
   </section>
 
+  <section id="sprint-box" hidden>
+    <h2>Sprint</h2>
+    <div id="sprint"></div>
+  </section>
+
   <section>
     <h2>Run-now requests</h2>
     <div id="requests"></div>
@@ -415,6 +420,11 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     }
     var nr = k.next_run || {};   // D-166: when the next run takes place, not the budget rule
     if (nr.error) out.push(tile("Holding until", "–", '<div class="mut">' + esc(nr.error) + "</div>"));
+    else if (nr.kind === "sprint") {   // D-403: an open sprint and its next act
+      var sp = nr.sprint || {};
+      out.push(tile("Sprint", esc(sp.next || "?"), '<div class="mut"><strong>' + esc(sp.project || "?") + "</strong>: " +
+        esc(sp.mode || "?") + '</div><div class="mut">' + esc(nr.reason || "?") + "</div>"));
+    }
     else if (nr.kind) {
       // D-200: the main line assumes no more usage; the forecast-based expectation is secondary
       var ex = nr.expected, exTxt = "";
@@ -1108,13 +1118,68 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("msg-form").requestSubmit(); }
   });
 
+  // D-403/D-404: the Sprint card. Stop while a sprint runs; Start only once one can be started (s.sprint.can_start),
+  // else the card stays hidden. The request goes through the inbox endpoint (inbox_api.py), the runner does the rest.
+  var sprintNote = null, sprintOpen = null;
+  // what became of the card's last request, once the export's request list (s.requests) knows it
+  function sprintOutcome(s) {
+    var q = sprintNote && ((s.requests || {}).requests || []).filter(function (x) { return x.id === sprintNote.id; })[0];
+    if (!q || q.status === "open") return;
+    sprintNote.bad = q.status === "refused" || q.status === "failed";
+    sprintNote.text = (q.status === "refused" ? "Refused" : q.status === "failed" ? "Failed" : "Done") + (q.reason ? ": " + q.reason : ".");
+  }
+  function renderSprint(s) {
+    var b = s.sprint || {}, sp = b.open, h = "", names = b.projects || [];
+    var had = $("sprint-project"), pick = had ? [had.value, $("sprint-mode").value] : [names[0], b.mode];
+    sprintOpen = sp ? sp.project : null;
+    if (b.error) h = '<p class="bad">' + esc(b.error) + "</p>";
+    else if (sp) h = "<div><strong>" + esc(sp.project) + "</strong>: " + esc(sp.next) + '</div><div class="mut">' +
+      esc(sp.mode) + "; " + esc(sp.end) + '</div><button type="button" data-sprint="stop">Stop sprint</button>';
+    else if (b.can_start && names.length) {
+      var opt = function (v, text, sel) { return '<option value="' + esc(v) + '"' + (v === sel ? " selected" : "") + ">" + esc(text) + "</option>"; };
+      h = '<select id="sprint-project" aria-label="Project">' + names.map(function (n) { return opt(n, n, pick[0]); }).join("") +
+        '</select> <select id="sprint-mode" aria-label="End">' + opt("week-full", "Until your week is full", pick[1]) +
+        opt("extra-reset", "Also after your extra reset", pick[1]) + '</select> <button type="button" data-sprint="start">Start sprint</button>';
+    }
+    sprintOutcome(s);
+    if (sprintNote && !sprintNote.bad && sprintNote.open !== !!sp) sprintNote = null;   // the page caught up with what was asked for
+    $("sprint-box").hidden = !h && !(sprintNote && sprintNote.bad);
+    $("sprint").innerHTML = h + (sprintNote ? '<div id="sprint-note" class="' + (sprintNote.bad ? "bad" : "mut") + '">' +
+      esc(sprintNote.text) + "</div>" : "");
+  }
+  $("sprint").addEventListener("click", function (ev) {
+    var btn = ev.target.closest("button[data-sprint]");
+    if (!btn) return;
+    var body = { action: btn.getAttribute("data-sprint") };
+    if (body.action === "start") {
+      body.project = $("sprint-project").value;
+      body.mode = $("sprint-mode").value;
+      if (!window.confirm("A sprint uses up your week outside the usual plan. Start it?")) return;
+    } else {
+      body.project = sprintOpen;
+      if (!window.confirm("Stop the sprint?")) return;
+    }
+    btn.disabled = true;
+    var say = function (note) {   // one note, replaced by the next
+      sprintNote = note;
+      note.open = body.action === "stop";
+      var d = $("sprint-note");
+      if (!d) { d = document.createElement("div"); d.id = "sprint-note"; $("sprint").appendChild(d); }
+      d.className = note.bad ? "bad" : "mut";
+      d.textContent = note.text;
+    };
+    api("/sprint", body).then(function (r) { say({ id: r.id, text: "Sent. The page shows the outcome after its next update." }); })
+      .catch(function (e) { btn.disabled = false; say({ bad: true, text: e.message }); });
+  });
+
+  var REQUEST_WORDS = {sprint_start: "start a sprint", sprint_stop: "stop the sprint"};
   function renderRequests(s) {   // phase 3b S5: open, started, refused and failed run-now requests
     var r = s.requests || {};
     if (r.error) { $("requests").innerHTML = '<p class="bad">' + esc(r.error) + "</p>"; return; }
     $("requests").innerHTML = (r.requests || []).map(function (q) {
       var st = q.status === "failed" ? "bad" : (q.status === "open" ? "" : "mut");
       return '<div class="sess">#' + esc(q.id) + ' <span class="' + st + '">' + esc(q.status) + "</span> " +
-        esc(q.kind) + (q.target ? " " + esc(q.target) : "") + ' <span class="mut">' + esc(q.at_berlin || "") +
+        esc(REQUEST_WORDS[q.kind] || q.kind) + (q.target ? " " + esc(q.target) : "") + ' <span class="mut">' + esc(q.at_berlin || "") +
         " by " + esc(q.by) + "</span>" + (q.tmux ? " <code>" + esc(q.tmux) + "</code>" : "") +
         (q.reason ? ' <span class="mut">' + esc(q.reason) + "</span>" : "") + "</div>";
     }).join("") || '<p class="mut">No run-now requests (tasks.py run-now work PROJECT | continue SESSION | review).</p>';
@@ -1193,7 +1258,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       var ageMin = (Date.now() - new Date(s.generated_at).getTime()) / 60000;
       $("updated").textContent = "exported " + berlin(s.generated_at) + (ageMin > 10 ? " (" + Math.round(ageMin) + " min ago, export stale?)" : "");
       $("updated").className = "meta" + (ageMin > 10 ? " stale" : "");
-      renderPageVersion(s); renderBackup(s); renderPaused(s); renderUsage(s); renderContext(s); renderPhases(s); renderGoals(s); renderDecision(s); renderInput(s); renderRequests(s); renderCron(s);
+      renderPageVersion(s); renderBackup(s); renderPaused(s); renderUsage(s); renderContext(s); renderPhases(s); renderGoals(s); renderDecision(s); renderInput(s); renderSprint(s); renderRequests(s); renderCron(s);
       if ($("past-box").open) loadPast();
       docList($("docs"), s.docs, "title");
       docList($("prompts"), s.prompts, "name");

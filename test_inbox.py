@@ -22,6 +22,7 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1724,6 +1725,37 @@ class Endpoint(Served):
 
 
 # ---------------------------------------------------------------- the CLI and the quickview
+
+class SprintEndpoint(Served):
+    """Sprint S5: the Sprint card's POST queues the owner's sprint request (D-403)."""
+    PATH = "/afclaude/api/inbox/sprint"
+
+    def test_start_stop_and_refusals(self):
+        store.add_project(self.conn, "Sprinter")
+        self.conn.commit()
+        body = {"action": "start", "project": "Sprinter", "mode": "extra-reset"}
+        st, out = self.call("POST", self.PATH, body)               # SPRINT_READY is off
+        self.assertEqual(st, 409)
+        self.assertIn("can't be started yet", out["error"])
+        self.assertFalse(self.wake.is_set())
+        with mock.patch.object(actions, "SPRINT_READY", True):
+            st, out = self.call("POST", self.PATH, body)
+        self.assertEqual((st, out["status"]), (202, "open"))
+        self.assertTrue(self.wake.is_set())
+        st, stop = self.call("POST", self.PATH, {"action": "stop", "project": "Sprinter"})
+        self.assertEqual(st, 202)
+        rows = {r["id"]: r for r in store.list_requests(self.conn, None)}
+        self.assertEqual((rows[out["id"]]["kind"], json.loads(rows[out["id"]]["params"])["mode"], rows[out["id"]]["actor"]),
+                         ("sprint_start", "extra-reset", "owner"))
+        self.assertEqual(rows[stop["id"]]["kind"], "sprint_stop")
+        for bad, code in ((dict(body, action="go"), 400), (dict(body, stop=1), 400),
+                          ({"action": "stop", "project": "nope"}, 404), ({"action": "stop"}, 400),
+                          ({"action": "stop", "project": 10 ** 30}, 400), ({"action": "stop", "project": 1}, 400)):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.call("POST", self.PATH, bad)[0], code)
+        self.assertEqual(self.call("GET", self.PATH)[0], 405)
+        self.assertEqual(self.call("POST", self.PATH, body, key=None)[0], 401)
+
 
 class NoticeReplyEndpoint(Served):
     """D-409: the reply field of a notice card posts to the message box's endpoint with `notice`."""
