@@ -45,6 +45,10 @@ INBOX_PREFIX = "[AFClaude inbox #"           # the owner's dashboard message del
 PROPOSAL_NOTICE = re.compile(r"\[AFClaude inbox #\d+\] An agent's proposal ")
 KEEPALIVE_PREFIXES = ("[keep-alive]", "This session was compacted", "You are the long-running", "[AFClaude",
                       "/compact", "<command-name>/compact", "/clear", "<command-name>/clear")   # D-328: the /clear it types
+# the host check's one Haiku turn (hostcheck.check_prompt: the e2e check, the post-restore validation's items 7 and 8).
+# "[AFClaude" makes it AFClaude's prompt; the prompt hook also delivers nothing that is told only once to it: in a
+# rehearsal the resumed task-manager's session reaches the live database, and the throwaway turn would swallow it
+HOST_CHECK_PREFIX = "[AFClaude host check]"
 INTERRUPT_PREFIX = "[Request interrupted"
 # Claude Code stores a long text typed with `tmux send-keys -l` as a bracketed paste: the prompt text is
 # "\n\n<pasted_content id=\"..\">\n<text>\n</pasted_content id=\"..\">\n", origin human, promptSource "typed".

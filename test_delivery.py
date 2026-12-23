@@ -29,8 +29,10 @@ sys.path.insert(0, HERE)
 import testenv  # noqa: E402,F401  (temp DB first)
 import actions  # noqa: E402
 import delivery  # noqa: E402
+import hostcheck  # noqa: E402
 import identity  # noqa: E402
 import keepalive  # noqa: E402
+import owner_words  # noqa: E402
 import proposals  # noqa: E402
 import store  # noqa: E402
 import tasks  # noqa: E402
@@ -575,6 +577,31 @@ class Texts(unittest.TestCase):
         self.assertIn("4 more: tasks.py runs --show 9", text)
         self.assertEqual(proposals.pending_text(0), "")
         self.assertEqual(proposals.notice_text([]), "")
+
+
+class HostCheckPrompt(PromptHook):
+    """The host check's throwaway turn takes nothing that is told only once: in a rehearsal the resumed
+    task-manager's session reaches the live database."""
+    note, status = InboxPrompt.note, InboxPrompt.status
+    pace, rows = RunPace.pace, RunPace.rows
+
+    def test_a_noted_message_a_pace_note_and_a_run_still_wait_after_it(self):
+        run = self.finished_run()
+        mid = self.note("please keep the colours")
+        self.pace()
+        text = hostcheck.check_prompt(101, 202)
+        self.assertEqual(owner_words.prompt_kind({}, text), "keepalive")          # never the owner's words
+        for prompt in (text, f"\n\n<pasted_content id=\"1\">\n{text}\n</pasted_content id=\"1\">\n"):
+            out, err = self.prompt(text=prompt)
+            self.assertEqual((out, err), (reminder.REMINDER, ""))
+            self.assertEqual((self.delivered(run["id"]), self.status(mid)), (None, "noted"))
+            self.assertIn("pace_notes", self.rows())
+        out, _ = self.prompt()                                                # the next real prompt gets all three
+        for part in ("please keep the colours", "this chat counts as a run", "1 subagent run(s) finished"):
+            self.assertIn(part, out)
+        self.assertEqual(self.status(mid), "included")
+        self.assertIsNotNone(self.delivered(run["id"]))
+        self.assertNotIn("pace_notes", self.rows())
 
 
 if __name__ == "__main__":

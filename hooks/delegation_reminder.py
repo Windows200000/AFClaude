@@ -67,8 +67,9 @@ LOCAL_PREFIXES = ("/", "!", "#")    # a slash command, bash mode, a memory note:
 INBOX_ACTOR = "runner:hook"        # the harness's hook, not the agent (as tasks.py run-hook)
 
 
-def run_notice(session):
-    """The notice of undelivered runs for this session if it is a task-manager, else ''. A DB that is not
+def run_notice(session, prompt=""):
+    """The notice of undelivered runs for this session if it is a task-manager, else ''; never for the host check's
+    prompt (owner_words.HOST_CHECK_PREFIX: the notice is told once, and its turn is thrown away). A DB that is not
     there is an error in the live checkout (D-235); in another checkout (a worktree, .git is no directory) there
     is nothing to deliver. Every DB wait is BUSY s with no retry, so the hook ends well inside its timeout and
     the notice is claimed only once its text is built (delivery.notice_for_session)."""
@@ -86,7 +87,10 @@ def run_notice(session):
         return ""
     sys.path.insert(0, REPO)
     import delivery
+    import owner_words
     import store
+    if owner_words.unwrap_paste(prompt or "").lstrip().startswith(owner_words.HOST_CHECK_PREFIX):
+        return ""
     with store.quick_waits(BUSY):
         conn = store.connect(db)
         try:
@@ -162,7 +166,8 @@ def pace_notice(session, prompt):
     """D-417: the pace of the run this session's chat has become, once: the keep-alive's note is deleted before its
     text is returned (every DB wait is BUSY s, no retry), else ''. A "[keep-alive]" message takes its place: a start
     or a sprint's message brings its own pace, a save prompt is followed by a /clear. Past the window's end it is
-    void (the next note drops it); a local command leaves it for the next prompt."""
+    void (the next note drops it); a local command and the host check's prompt (owner_words.HOST_CHECK_PREFIX) leave
+    it for the next prompt."""
     if not session:
         return ""
     db = db_path()
@@ -182,7 +187,8 @@ def pace_notice(session, prompt):
     import store
     note = json.loads(row[0])
     text = owner_words.unwrap_paste(prompt or "").lstrip()
-    if text.startswith(LOCAL_PREFIXES) or datetime.fromisoformat(note["until"]) <= datetime.now(timezone.utc):
+    if text.startswith(LOCAL_PREFIXES + (owner_words.HOST_CHECK_PREFIX,)) \
+            or datetime.fromisoformat(note["until"]) <= datetime.now(timezone.utc):
         return ""
     with store.quick_waits(BUSY):
         conn = store.connect(db)
@@ -215,7 +221,7 @@ def main():
     if is_afclaude(data.get("cwd") or os.getcwd()):
         context = REMINDER
         try:
-            notice = run_notice(data.get("session_id"))
+            notice = run_notice(data.get("session_id"), data.get("prompt"))
         except Exception as e:      # noqa: BLE001 - shown, not swallowed (D-235, D-331); the prompt still goes through
             notice = BUSY_NOTE if busy(e) else f"AFClaude: the run-summary notice failed: {type(e).__name__}: {e}"
             print(notice, file=sys.stderr)

@@ -1686,11 +1686,11 @@ LAUNCH_SETTINGS = ("working_root", "working_root_origin", "claude_config_mode", 
 
 
 def launch_plan(conn: sqlite3.Connection, kind: str | None, cwd: str | None, *, row_config_dir: str | None = None,
-                bridge_readers: bool = True, restore_validation: bool = False) -> workroot.LaunchPlan:
+                bridge_readers: bool = True, for_validation: bool = False) -> workroot.LaunchPlan:
     """Where a launch runs (workroot.launch_plan) from this database's settings: the working root, the Claude config
     dir and the cwd. Every launch asks (keepalive.fire, the host check's end-to-end session): WorkingRootUnset
     while no root is chosen, WorkingRootError for any other launch that does not add up, and for a saved
-    setting that fails its own check (never the code default in its place, D-235). `restore_validation`: only for the
+    setting that fails its own check (never the code default in its place, D-235). `for_validation`: only for the
     test session of validation part B item 7, which the setup gate lets through before the setup is finished
     (setupstate.gate)."""
     values: dict[str, Any] = {}
@@ -1702,7 +1702,7 @@ def launch_plan(conn: sqlite3.Connection, kind: str | None, cwd: str | None, *, 
     place = workroot.launch_plan(values, kind, cwd, row_config_dir=row_config_dir, bridge_readers=bridge_readers)
     if values["working_root_origin"] == workroot.ORIGIN_LEGACY:
         return place                    # an install that predates the setup: no record read, so a damaged one can't block it
-    why = setupstate.gate(setup_state(conn), values["working_root_origin"], restore_validation=restore_validation)
+    why = setupstate.gate(setup_state(conn), values["working_root_origin"], for_validation=for_validation)
     if why is not None:                 # phase 5d X3: a new or restored install starts nothing before its setup is done
         raise workroot.SetupUnfinished(why)
     return place
@@ -1748,6 +1748,8 @@ def _write_setting(conn: sqlite3.Connection, ctx: Ctx, key: str, value: Any, ver
     old = row["value"] if row else None
     if old == value:
         return Result(_setting_view(conn, key), key, {"value": old}, {"value": value}, changed=False)
+    if key == "automation_paused" and not (value if value is not None else spec.default()):
+        _require_setup_for_resume(conn)       # a resume by any path (automation.set holds the validation's check too)
     store.put_setting(conn, key, value, ctx.actor)
     if key == "working_root":                 # the setup's choice (a restore or the legacy step writes its own origin)
         store.put_setting(conn, "working_root_origin", workroot.ORIGIN_SETUP, ctx.actor)
@@ -1817,13 +1819,16 @@ def setting_import(conn: sqlite3.Connection, ctx: Ctx, source: Any, values: Any,
 def automation_set(conn: sqlite3.Connection, ctx: Ctx, paused: Any, reason: Any = None, force: Any = False) -> Result:
     """Pause / resume every runner (idempotent). Running sessions keep running. A pause records
     `reason` (why: a runner's failure, D-234/D-235; None keeps the current one); a resume clears
-    it. One audit row with both values. A restored install (meta.restore_record) is not resumed before its post-restore
-    validation passed parts a and b (validation_pending; phase 5d X6, docs/phase5d_plan.md §3.6): refused with the pending
+    it. One audit row with both values. A restored or moved install is not resumed before its setup is finished
+    (resume_blocked_by_setup; `force` does not lift that). A restored install (meta.restore_record) is not resumed before
+    its post-restore validation passed parts a and b (validation_pending; phase 5d X6, docs/phase5d_plan.md §3.6): refused with the pending
     items named, unless a person (host owner, user or machine user: the actor's principal, not the autonomy flag) passes `force`,
     which also lifts a damaged restore or validation record (named in the audit row).
     -> the automation_paused view + "reason"."""
     p = _bool(paused)
     override: str | None = None            # what a person's `force` lifted: the audit row says so
+    if not p:
+        _require_setup_for_resume(conn)
     if not p and store.get_meta(conn, RESTORE_RECORD_META) is not None and _bool(get_setting(conn, "automation_paused")):
         # `force` counts for a person (the host owner, a user, a machine user), never for an agent: the actor's principal decides
         forced = _bool(force) and not ctx.autonomous and roles.parse_actor(ctx.actor).kind in ("host", "user", "machine")
@@ -2029,6 +2034,38 @@ def setup_pending(conn: sqlite3.Connection) -> Optional[str]:
         raise ValueError(f"the saved setting working_root_origin is {source}")
     return setupstate.pending(store.get_meta(conn, setupstate.META_KEY), store.get_meta(conn, "install_id"),
                               install_epoch(conn), origin, store.get_meta(conn, "restored_from") is not None)
+
+
+def resume_blocked_by_setup(conn: sqlite3.Connection) -> Optional[str]:
+    """Why a restored or moved install may not be resumed: its setup is not finished, so the launch check
+    (setupstate.gate) refuses every session and the next start would only fail; or None: never restored (a new
+    install's runner waits by itself, setup_pending), the legacy root, or a finished setup. A damaged record or an
+    invalid working_root_origin is a ValueError (D-235)."""
+    if store.get_meta(conn, "restored_from") is None:
+        return None
+    origin, source = effective_setting(conn, "working_root_origin")
+    if source.startswith("invalid"):
+        raise ValueError(f"the saved setting working_root_origin is {source}")
+    if origin == workroot.ORIGIN_LEGACY:
+        return None                     # as launch_plan: no record read, so a damaged one can't block it
+    rec = setup_state(conn)
+    if setupstate.gate(rec, origin) is None:
+        return None
+    return (f"the setup of this restored install is not finished (next: "
+            f"{setupstate.STEP_WORDS[setupstate.next_step(rec) or 'finish']}): run `afclaude setup`, in the container, "
+            "to finish it, then resume")
+
+
+def _require_setup_for_resume(conn: sqlite3.Connection) -> None:
+    """Refuse to lift the pause while resume_blocked_by_setup says why; no `force`: every start would fail anyway."""
+    if not _bool(get_setting(conn, "automation_paused")):
+        return
+    try:
+        why = resume_blocked_by_setup(conn)
+    except ValueError as e:
+        why = str(e)
+    if why is not None:
+        raise ValueError(f"automation stays paused: {why}")
 
 
 @action("install.setup_step", "install")
@@ -2270,8 +2307,9 @@ def validation_pending(conn: sqlite3.Connection) -> str | None:
 
 @action("install.validation", "install")
 def install_validation(conn: sqlite3.Connection, ctx: Ctx, part: Any, ok: Any, items: Any) -> Result:
-    """Record one part of the post-restore validation (validate_restore.py, phase 5d X6; the runner records part c at the first
-    continue): `items` is [{item, name, ok, detail}], `ok` must be true exactly when every item is. Belongs to the restore record
+    """Record one part of the post-restore validation (validate_restore.py, phase 5d X6; part c, the first continue, is
+    not recorded automatically: it is checked by hand): `items` is [{item, name, ok, detail}], `ok` must be true
+    exactly when every item is. Belongs to the restore record
     in meta.restore_record (a record of another restore is replaced). -> {part, ok}."""
     if part not in VALIDATION_PARTS:
         raise ValueError(f"part must be one of {', '.join(VALIDATION_PARTS)}")
