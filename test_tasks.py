@@ -941,6 +941,16 @@ class CLI(Base):
             rc = tasks.main(["--db", self.db] + list(argv))
         return rc, out.getvalue(), err.getvalue()
 
+    def test_a_long_stage_name_warns_and_is_still_saved(self):
+        long = "Dashboard 6a: " + "x" * 26
+        rc, out, err = self.run_cli("add", long, "--json")
+        self.assertEqual(rc, 0)
+        self.assertIn("warning: the stage name", err)
+        rc, _, err = self.run_cli("edit", str(json.loads(out)["id"]), "--title", "Dashboard 6a: move")
+        self.assertEqual((rc, err), (0, ""))
+        rc, _, err = self.run_cli("edit", str(json.loads(out)["id"]), "--title", long)
+        self.assertIn("at most 25", err)
+
     def test_flow(self):
         rc, out, _ = self.run_cli("add", "Write the MCP server", "-p", "high", "--project", "/p/AFClaude",
                                   "-d", "goal 4", "--json")

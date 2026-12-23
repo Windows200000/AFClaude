@@ -108,6 +108,11 @@ class Tasks(Env):
         self.assertFalse(any("approv" in k for k in rows[m["id"]]))
 
     def test_add_defaults_to_callers_cwd(self):
+        long = "Dashboard 6a: " + "x" * 26
+        added = run(ms.afclaude_add_task(long, project="Other"))
+        self.assertIn("at most 25", added["warning"])
+        self.assertNotIn("warning", run(ms.afclaude_update_task(added["id"], title="Dashboard 6a: move")))
+        self.assertIn("at most 25", run(ms.afclaude_update_task(added["id"], title=long))["warning"])
         t = run(ms.afclaude_add_task("Write the dispatcher"))
         self.assertEqual((t["project"], t["project_source"], t["priority"], t["stage"], t["status"]),
                          ("Proj", "cwd", "high", 1, "pending"))

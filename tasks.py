@@ -1136,6 +1136,10 @@ def run_doc(conn, args):
 
 def run(conn, args):
     c = args.cmd
+    if c in ("add", "edit") and args.title is not None:
+        warning = store.stage_name_warning(args.title)
+        if warning:
+            print(f"warning: {warning}", file=sys.stderr)
     if c == "add":
         task_out(args, act(conn, "task.add", title=args.title, description=args.description,
                            project=project_ref(args.project), priority=args.priority, kind=args.kind,

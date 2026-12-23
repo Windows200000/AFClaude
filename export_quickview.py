@@ -279,7 +279,8 @@ SIDE_RE = re.compile(r"^-\s*\[( |x|X|~|!)\]\s*(.+)$")
 def parse_goals(md):
     """One entry per top-level goal line and per 'Side work' bullet, in
     GOALS.md order. marker is one of ' ', 'x', '~', '!'. Long entries are
-    truncated to a single short line (first sentence / up to ~140 chars)."""
+    truncated to a single short line (first sentence / up to ~140 chars); a cut
+    line also carries `full`, which the page shows on expand."""
     out, in_side = [], False
     for line in (md or "").splitlines():
         if line.strip().lower().startswith("side work"):
@@ -295,12 +296,21 @@ def parse_goals(md):
         if len(short) > 140:
             short = short[:137].rstrip() + "..."
         out.append({"marker": marker if marker in "x~!" else " ", "text": short, "side": in_side})
+        if short != text:
+            out[-1]["full"] = text
     return out
+
+
+def goals_changed_at():
+    """When the goal list's content last changed (ISO), or None without a goals doc in the DB: docs.updated_at moves
+    with a new entry only (the same text again writes none), so never the export's or a file's time."""
+    at = db_doc("goals")[1]
+    return at.isoformat() if at else None
 
 
 # ------------------------------------------------------------ task-store stages
 
-PHASE_RE = re.compile(r"^Dashboard\s+(\d+)([a-z]?)\s*:?\s*(.*)$", re.I)
+PHASE_RE = store.PHASE_RE
 
 
 def _stage(t, eta=None):
@@ -1278,6 +1288,7 @@ def main():
         "keepalive": keepalive_and_usage(now),
         "context": context_block(now),
         "goals": parse_goals(doc_source("GOALS.md", os.path.join(HERE, "GOALS.md"))[0]),
+        "goals_changed_at": goals_changed_at(),
         "stages": stages(ka.read_usage_cache(), now),
         "preview_from": PREVIEW_FROM,  # D-211: owner-preview marker for the phase strip (§10.9)
         "preview": preview_block(),  # D-211/D-306: the owner preview build, if published (tools/build_preview.py)
