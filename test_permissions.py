@@ -67,7 +67,7 @@ CLASSES = [
     (["writers.set", "start_insert.set", "models.forget"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
     (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
-      "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear "
+      "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune "
       "notice.post_once start_insert.consume sprint.start sprint.update sprint.end").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
       "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "

@@ -526,6 +526,26 @@ CREATE TABLE IF NOT EXISTS notices (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS notices_source ON notices(source) WHERE source IS NOT NULL;
 CREATE INDEX IF NOT EXISTS notices_open ON notices(dismissed_at, id);
+
+-- Pictures on a question, a notice or one reply of the task-manager (D-428, pictures.py): the bytes live only here
+-- (never in audit or proposal rows), so backups and moves carry them (D-161). Exactly one owner: task_id (a
+-- question), notice_id, or inbox_id + reply (its place in the message's answer_parts). Removed once the owner item
+-- has been closed for picture_retention_days (picture.prune). Additive, no schema_version bump.
+CREATE TABLE IF NOT EXISTS pictures (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id    INTEGER,
+    notice_id  INTEGER,
+    inbox_id   INTEGER,
+    reply      INTEGER,
+    mime       TEXT NOT NULL,
+    bytes      INTEGER NOT NULL,
+    sha256     TEXT NOT NULL,
+    caption    TEXT,
+    data       BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    CHECK ((task_id IS NOT NULL) + (notice_id IS NOT NULL) + (inbox_id IS NOT NULL) = 1)
+);
 """
 
 # ---- telemetry (dashboard phase 2c, D-161, §7.2/§7.3): the usage files' rows in the DB.
@@ -5361,16 +5381,20 @@ _THREAD_ANSWERED = ("(r.status='answered' OR EXISTS (SELECT 1 FROM inbox_message
                     "AND a.answered_at IS NOT NULL))")
 
 
+# the root r has a thread card (inbox_threads; picture.prune keeps the pictures of one)
+_THREAD_SHOWN = (f"(({_THREAD_ANSWERED} AND (r.dismissed_at IS NULL "
+                 "OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
+                 "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)))) "
+                 f"OR (NOT {_THREAD_ANSWERED} AND EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id)))")
+
+
 def inbox_threads(conn: sqlite3.Connection, limit: int = 200) -> list[list[Row]]:
     """The threads the owner can see (D-324, D-377), oldest first: each is its first message (no parent) followed by
     its follow-ups, in id order. The thread is answered (the first message or a follow-up has a reply), or its first
     message still waits for its reply and the owner followed it up already (a message that waits has no card until
     then). A dismissed thread is out until a follow-up or a reply to one came after the dismissal (inbox_revived)."""
     roots = conn.execute(
-        f"SELECT * FROM inbox_messages r WHERE r.parent_id IS NULL AND (({_THREAD_ANSWERED} AND (r.dismissed_at IS NULL "
-        "OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
-        "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)))) "
-        f"OR (NOT {_THREAD_ANSWERED} AND EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id))) "
+        f"SELECT * FROM inbox_messages r WHERE r.parent_id IS NULL AND {_THREAD_SHOWN} "
         f"ORDER BY r.id DESC LIMIT {int(limit)}").fetchall()
     kids: dict[int, list[Row]] = {}
     if roots:
@@ -5409,6 +5433,65 @@ def inbox_past_threads(conn: sqlite3.Connection, limit: int = 100) -> list[list[
                               ids):
             kids.setdefault(c["parent_id"], []).append(_inbox_dict(c))
     return [[_inbox_dict(r), *kids.get(r["id"], [])] for r in roots]
+
+
+# ---- pictures (D-428) ----
+
+def add_pictures(conn: sqlite3.Connection, items: Sequence[Mapping[str, Any]], actor: str, *,
+                 task_id: int | None = None, notice_id: int | None = None, inbox_id: int | None = None,
+                 reply: int | None = None) -> list[dict[str, Any]]:
+    """Store checked pictures (pictures.prepare) on their one owner -> their metadata, in order."""
+    out: list[dict[str, Any]] = []
+    for p in items:
+        cur = conn.execute("INSERT INTO pictures(task_id, notice_id, inbox_id, reply, mime, bytes, sha256, caption, "
+                           "data, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (task_id, notice_id, inbox_id, reply, p["mime"], len(p["data"]), p["sha256"], p["caption"],
+                            p["data"], now_iso(), actor))
+        out.append({"id": cur.lastrowid, "bytes": len(p["data"]), "sha256": p["sha256"], "caption": p["caption"]})
+    return out
+
+
+def picture_index(conn: sqlite3.Connection) -> dict[tuple[str, int, int | None], list[dict[str, Any]]]:
+    """Every picture's id and caption (no bytes), by owner: ("task"|"notice"|"inbox", its id, the reply's index or
+    None), in the order they were attached."""
+    out: dict[tuple[str, int, int | None], list[dict[str, Any]]] = {}
+    for r in conn.execute("SELECT id, task_id, notice_id, inbox_id, reply, caption FROM pictures ORDER BY id"):
+        kind = "task" if r["task_id"] is not None else "notice" if r["notice_id"] is not None else "inbox"
+        out.setdefault((kind, r[f"{kind}_id"], r["reply"]), []).append({"id": r["id"], "caption": r["caption"]})
+    return out
+
+
+def get_picture(conn: sqlite3.Connection, picture_id: int) -> tuple[str, bytes] | None:
+    r = conn.execute("SELECT mime, data FROM pictures WHERE id=?", (picture_id,)).fetchone()
+    return (r["mime"], bytes(r["data"])) if r else None
+
+
+def expired_pictures(conn: sqlite3.Connection, cutoff: str) -> list[int]:
+    """The pictures whose owner has been closed since before `cutoff` (now_iso format): a notice dismissed, a
+    thread dismissed and quiet since, a question done or cancelled; kept while a thread about it is still shown
+    (D-304, D-409). A picture whose owner row is gone counts as expired."""
+    # a thread (root r) still shown (a dismissed one can have come back), or active since the cutoff
+    live = (f"({_THREAD_SHOWN} OR r.dismissed_at >= :cut OR r.created_at >= :cut "
+            "OR r.answered_at >= :cut OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
+            "(c.created_at >= :cut OR c.answered_at >= :cut)))")
+    notice = ("EXISTS (SELECT 1 FROM notices n WHERE n.id={} AND "
+              "(n.dismissed_at IS NULL OR n.dismissed_at >= :cut))")
+    rows = conn.execute(
+        "SELECT p.id FROM pictures p WHERE "
+        "(p.task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=p.task_id AND "
+        "(t.status NOT IN ('done', 'cancelled') OR COALESCE(t.done_at, t.answered_at, t.updated_at) >= :cut)) "
+        f"AND NOT EXISTS (SELECT 1 FROM inbox_messages r WHERE r.question_id=p.task_id AND {live})) "
+        f"OR (p.notice_id IS NOT NULL AND NOT {notice.format('p.notice_id')} "
+        f"AND NOT EXISTS (SELECT 1 FROM inbox_messages r WHERE r.notice_id=p.notice_id AND {live})) "
+        "OR (p.inbox_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inbox_messages m JOIN inbox_messages r "
+        "ON r.id=COALESCE(m.parent_id, m.id) WHERE m.id=p.inbox_id AND CASE WHEN r.notice_id IS NULL "
+        f"THEN {live} ELSE {notice.format('r.notice_id')} OR {live} END)) "
+        "ORDER BY p.id", {"cut": cutoff}).fetchall()
+    return [r["id"] for r in rows]
+
+
+def delete_pictures(conn: sqlite3.Connection, ids: Sequence[int]) -> int:
+    return sum(conn.execute("DELETE FROM pictures WHERE id=?", (i,)).rowcount for i in ids)
 
 
 def inbox_notice_root(conn: sqlite3.Connection, notice_id: int) -> Row | None:
@@ -6908,6 +6991,8 @@ def _main(argv: list[str] | None = None) -> int:
                 return 0
             out = actions.perform(conn, "log.prune", {"batch_size": args.batch_size},
                                   actor="runner:retention", via="runner")
+            out["pictures"] = actions.perform(conn, "picture.prune", {}, actor="runner:retention",
+                                              via="runner")["removed"]      # D-428
             print(json.dumps(out, ensure_ascii=False))
             return 0
         except (DBError, ValueError) as e:

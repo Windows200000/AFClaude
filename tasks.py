@@ -35,9 +35,11 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py decide SESSION continue|ignore|clear [--note N]   (current stall only)
     tasks.py rule add session|project MATCH continue|ignore [--note N]
     tasks.py rule list | rule rm ID
-    tasks.py question ask "text" [--title T] [--option O ...] [--project P]
+    tasks.py question ask "text" [--title T] [--option O ...] [--project P] [--image FILE [--caption C] ...]
                                            ask the owner (plain words, the whole question in the text;
-                                           D-279); --option: a short answer choice, repeatable
+                                           D-279); --option: a short answer choice, repeatable; --image: a
+                                           picture under it (D-428: png, jpeg or webp, at most 6 of 2 MB; also
+                                           on notice post and inbox reply; links go in as full addresses)
     tasks.py question list [--answered]    the open questions (--answered: the recent answered or closed ones)
     tasks.py question answer ID "text"     the owner's answer to a plain question (question.answer: stored on it
                                            and as an owner message to the task-manager; refused for an autonomous
@@ -188,6 +190,7 @@ import manager_launch  # noqa: E402  (D-260: the task-manager launch choices)
 import identity  # noqa: E402  (phase 5a A2: who is acting)
 import host as host_mod  # noqa: E402  (register-host is refused in the container)
 import proposals  # noqa: E402  (phase 5a A4: the run summary text)
+import pictures  # noqa: E402  (D-428: --image files)
 import delivery  # noqa: E402  (phase 5a A5: run summaries into the task-manager's context)
 import worker_hold  # noqa: E402  (D-340: hold workers across the hand-off + /clear)
 import worker_carry  # noqa: E402  (D-340: continue a finished worker after a /clear)
@@ -1290,7 +1293,8 @@ def run_inbox_messages(conn, args):
         m = store.inbox_row(conn, args.id)
         return dump(m) if args.json else print_inbox_message(m, full=True)
     if ic == "reply":
-        m = act(conn, "inbox.reply", message_id=args.id, answer=args.answer, needs_input=args.needs_input)
+        m = act(conn, "inbox.reply", message_id=args.id, answer=args.answer, needs_input=args.needs_input,
+                **picture_params(args))
     else:   # retry
         m = act(conn, "inbox.retry", message_id=args.id)
     if args.json:
@@ -1504,6 +1508,37 @@ def print_question(q):
         print(f"   answer ({berlin(q['answered_at'])}): {q['answer']}")
 
 
+class _ImageArg(argparse.Action):
+    """--image FILE, repeatable; a --caption after it belongs to it."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        namespace.images = [*(namespace.images or []), [values, None]]
+
+
+class _CaptionArg(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        images = getattr(namespace, "images", None)
+        if not images or images[-1][1] is not None:
+            parser.error("--caption goes after the --image it describes, one each")
+        images[-1][1] = values
+
+
+def add_image_args(q):
+    q.add_argument("--image", dest="images", action=_ImageArg, metavar="FILE",
+                   help=f"a picture for the owner (png, jpeg or webp by content; at most {pictures.MAX_COUNT} of "
+                        f"{pictures.MAX_BYTES // (1024 * 1024)} MB; repeatable)")
+    q.add_argument("--caption", action=_CaptionArg, help="the caption of the --image before it (e.g. \"A\")")
+
+
+def picture_params(args):
+    """The `pictures` param of the --image files (D-428), {} without one."""
+    if not args.images:
+        return {}
+    if len(args.images) > pictures.MAX_COUNT:           # before any file is read
+        raise ValueError(f"too many pictures ({len(args.images)} > {pictures.MAX_COUNT})")
+    return {"pictures": [pictures.from_file(path, caption) for path, caption in args.images]}
+
+
 def run_question(conn, args):
     """Phase 4b Q3: questions for the owner (ask, list, answer, close). The owner answers on the dashboard, or here."""
     qc = args.question_cmd
@@ -1525,7 +1560,7 @@ def run_question(conn, args):
             p = store.get_project(conn, host_mod.caller_dir())
             project = p["name"] if p else None
         q = act(conn, "task.ask", question=args.text, title=args.title, options=args.option, project=project,
-                created_by_session=os.environ.get("CLAUDE_CODE_SESSION_ID"))
+                created_by_session=os.environ.get("CLAUDE_CODE_SESSION_ID"), **picture_params(args))
     elif qc == "answer":
         q = act(conn, "question.answer", task_id=args.id, answer=args.text)
     else:   # close
@@ -1547,7 +1582,7 @@ def run_notice(conn, args):
         return None
     if nc == "post":
         text = sys.stdin.read() if args.text == "-" else args.text
-        params = {"title": args.title, "text": text}
+        params = {"title": args.title, "text": text, **picture_params(args)}
         if args.project:
             params["project"] = doc_project(conn, args.project)["id"]
         n = act(conn, "notice.post", **params)
@@ -1678,6 +1713,7 @@ def parser():
     q.add_argument("--needs-input", action="store_true",
                    help="the reply asks the owner something or waits for their decision: it shows under "
                         "'Needs your input' until they answer or dismiss it (D-324)")
+    add_image_args(q)
     q = ibs.add_parser("retry", parents=[js], help="send a failed message again")
     q.add_argument("id", type=int)
     p = sub.add_parser("handoff", help="compaction hand-offs (D-144)")
@@ -1870,6 +1906,7 @@ def parser():
     q.add_argument("--option", action="append", help="a short answer choice (repeat for more); the owner may "
                                                      "always type an answer of their own")
     q.add_argument("--project", help="name or directory (default: the project of the current directory)")
+    add_image_args(q)
     q = qs.add_parser("list", parents=[js], help="the open questions")
     q.add_argument("--answered", action="store_true", help="the recent answered or closed ones instead")
     q.add_argument("--limit", type=int, default=30, help="with --answered: how many (default 30)")
@@ -1887,6 +1924,7 @@ def parser():
     q.add_argument("--text", required=True, help=f"the full content, at most {store.NOTICE_TEXT_MAX} "
                                                  "characters; - = stdin")
     q.add_argument("--project", help="name or directory of the project it is about (default: none)")
+    add_image_args(q)
     q = ns.add_parser("list", parents=[js], help="the notices still shown")
     q.add_argument("--all", action="store_true", help="also the dismissed ones")
     q = ns.add_parser("dismiss", parents=[js], help="dismiss a notice")

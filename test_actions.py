@@ -663,7 +663,7 @@ class SettingActions(Base):
                           "runner_timeout_sprint": 90.0,
                           "runner_timeout_compaction": 65.0, "runner_timeout_inbox": 5.0,
                           "runner_timeout_inbox_verify": 0.5, "runner_timeout_request": 90.0, "runner_start_catchup": 30.0,
-                          "runner_runs_retention_days": 30.0, "restore_starts_paused": True,
+                          "runner_runs_retention_days": 30.0, "picture_retention_days": 30.0, "restore_starts_paused": True,
                           "backup_time": "03:40", "backup_keep": 14, "backup_weekly_day": "sun",
                           "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0,
                           "db_wal_retention_days": 7, "db_wal_max_mb": 128, "db_wal_archive_max_mb": 2048, "db_wal_min_free_mb": 1024, "db_wal_lag_alert_s": 120,
@@ -1210,7 +1210,7 @@ class EveryAction(Base):
             ("handoff.consume", {"handoff_id": 1, "start_key": "window-start-2026-10-09"}),
             ("start_insert.set", {"session_id": SID, "text": "AFClaude moved.", "source": "cutover-5e"}),   # 5e
             ("start_insert.consume", {"session_ids": [SID], "by": "window-start-2026-10-09"}),
-            ("log.prune", {}), ("runner.prune", {}),
+            ("log.prune", {}), ("picture.prune", {}), ("runner.prune", {}),
             ("user_model.set", {"doc": {"schema": "afclaude.user_model/1", "weeks_of_data": 1}}),
             ("cost_model.set", {"doc": __import__("compact_timing").BUILTIN}),
             ("doc.append", {"project": "P", "name": "progress", "text": "- x\n"}),
