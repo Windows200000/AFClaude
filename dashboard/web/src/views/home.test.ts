@@ -2,6 +2,7 @@
 // string through the preview's made-up data: the texts per state, a tooltip wherever something
 // needs one (D-230) and no internal word anywhere on screen.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
@@ -103,6 +104,18 @@ test("no box sits inside another box, on any page or state", () => {
         }
       }
     }
+  }
+});
+
+test("the questions on top have a line at the left and no card (D-445)", async () => {
+  const css = await readFile(new URL("../styles.css", import.meta.url), "utf8");
+  const rule = /\n\.inbox \.item \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(rule, /border-left: 3px solid/);
+  assert.match(rule, /border: 0;/);
+  assert.ok(!/background|box-shadow|border-radius/.test(rule));
+  for (const element of all(parse(page("typical"))).filter((found) => classes(found).includes("question"))) {
+    assert.equal(all(element).filter((found) => found.tag === "textarea").length, 1);
+    assert.equal(element.parent?.attributes["class"], "inbox");
   }
 });
 

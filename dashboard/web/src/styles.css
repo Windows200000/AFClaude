@@ -686,19 +686,51 @@ h3 {
   font-weight: 750;
 }
 
+/* What needs the reader, as on the temp dashboard (D-445): no cards and no dividers, only a line at
+   the left; each question's text field marks where it ends and the next one starts. */
+.inbox .item {
+  margin-bottom: 1.1rem;
+  padding: 0.1rem 0 0.1rem 0.75rem;
+  border: 0;
+  border-left: 3px solid var(--accent);
+}
+
+.inbox .item:last-child {
+  margin-bottom: 0;
+}
+
+.inbox .item-text:last-child {
+  margin-bottom: 0;
+}
+
+.inbox .options {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.inbox .option {
+  width: auto;
+}
+
+.inbox .option--static {
+  margin-right: 0.75rem;
+}
+
+/* the answer field over the whole width, its button below */
+.inbox .question .field {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.inbox .question .field textarea {
+  flex: none;
+  align-self: stretch;
+}
+
 .replies h3 {
-  padding: 0.75rem 0 0.25rem;
-  border-top: 1px solid var(--border);
+  margin-bottom: 0.6rem;
   color: var(--muted);
   font-size: 13px;
-}
-
-.replies .item {
-  border-top: 0;
-}
-
-.replies .item + .item {
-  border-top: 1px solid var(--border);
 }
 
 .thread {
