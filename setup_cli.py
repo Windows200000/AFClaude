@@ -266,7 +266,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
-        print("error: the setup was interrupted: nothing was saved", file=sys.stderr)
+        if os.environ.get("AFCLAUDE_IN_CONTAINER"):
+            print("error: the setup was interrupted: the steps it had finished stay saved; run `afclaude setup` again to continue from there",
+                  file=sys.stderr)
+        else:                              # the host part: nothing of it is saved before save_choice, its last step
+            print("error: the setup was interrupted. This part saves the data folder only at its end: run `python3 afclaude.py setup` "
+                  "again. If it then says the folder already holds a database, follow what that message says", file=sys.stderr)
         return 1
 
 

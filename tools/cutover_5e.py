@@ -102,6 +102,14 @@ TMUX_SESSION = "afclaude-cutover-5e"
 CONTAINER_RUN = "/cutover"             # where the run folder is mounted in a one-off container
 CONTAINER_DATA = "/app/data"
 SERVICE = "afclaude-runner"
+# What a one-off runs as `sh -c ONEOFF_SH sh <argv>`. It replaces the image's entrypoint, the only other writer of the bridge's
+# known_hosts file (the image's AFCLAUDE_BRIDGE_KNOWN_HOSTS), so it writes that file itself, from the same mounted host public key:
+# host key checking stays strict, and without the file nothing runs (D-235). `exec python3 "$@"`: the arguments, the exit code and
+# stdout are the command's own.
+ONEOFF_SH = ('KH="${AFCLAUDE_BRIDGE_KNOWN_HOSTS:-/tmp/afclaude_known_hosts}"; HK="${AFCLAUDE_HOST_PUBKEY:-/run/host_ssh/ssh_host_ed25519_key.pub}"; '
+             'K="$(cut -d" " -f1,2 "$HK")" && case "$K" in *" "?*) printf "afclaude-host %s\\n" "$K" >"$KH" ;; *) false ;; esac || '
+             '{ echo "one-off: no known_hosts for the host bridge (host key $HK, file $KH): nothing was run" >&2; exit 78; }; exec python3 "$@"')
+ALERT_CHARS = 1400                     # a failure alert's text (notify cuts a body at 1500)
 GUARD = timedelta(minutes=60)          # as cutover_5b: no session-window start within this of now
 SESSIONS_WAIT = timedelta(minutes=15)  # §3.4 step 2
 LOGIN_WAIT = timedelta(hours=24)       # §3.4 step 7
@@ -267,6 +275,16 @@ def derive_folders(working_root: str) -> "tuple[str, str]":
     return (os.path.join(parent, DATA_NAME), os.path.join(parent, WORK_NAME))
 
 
+def alert_text(reason: str, end: str) -> str:
+    """`reason + end` within ALERT_CHARS: `end` (the state and the next step) stays whole. A too long reason loses its middle: what failed is at
+    its start, and the error, at its end, gets the larger share."""
+    room = ALERT_CHARS - len(end)
+    if len(reason) > room:
+        keep = max(0, room - len(" [...] "))
+        reason = reason[:keep // 4] + " [...] " + reason[len(reason) - (keep - keep // 4):]
+    return reason + end
+
+
 def env_text_for(old_text: str, flips: Mapping[str, str]) -> str:
     """An install's .env text carried over with the flipped keys replaced (cutover_5b's editor, this driver's marker)."""
     return cutover_5b.set_env_lines(old_text, flips).replace("# phase 5b K7 cut-over (tools/cutover_5b.py)",
@@ -338,6 +356,11 @@ class Cutover:
     def render(self, argv: List[str], env: Optional[Mapping[str, str]] = None) -> str:
         return cutover_5b.render(argv, env)
 
+    def named(self, argv: List[str]) -> str:
+        """A command as a failure or alert text names it: ONEOFF_SH is a placeholder there, so it does not fill the text (the log and the dry
+        run have the whole command)."""
+        return self.render(["<known_hosts script>" if a == ONEOFF_SH else a for a in argv])
+
     def out(self, text: str) -> None:
         logged = False
         if self.log_path and self.apply and os.path.isdir(os.path.dirname(self.log_path)):
@@ -372,9 +395,9 @@ class Cutover:
         try:
             r: "subprocess.CompletedProcess[str]" = self.run(argv, **kw)
         except subprocess.TimeoutExpired:
-            raise CutoverError(f"`{self.render(argv)}` did not finish within {timeout} s" + self.stop_container(argv))
+            raise CutoverError(f"`{self.named(argv)}` did not finish within {timeout} s" + self.stop_container(argv))
         except OSError as e:
-            raise CutoverError(f"`{self.render(argv)}`: {e}")
+            raise CutoverError(f"`{self.named(argv)}`: {e}")
         if r.stdout or r.stderr:
             self.out("      " + ((r.stdout or "") + (r.stderr or "")).strip().replace("\n", "\n      ")[:2000])
         return r
@@ -401,7 +424,7 @@ class Cutover:
              cwd: Optional[str] = None) -> "Optional[subprocess.CompletedProcess[str]]":
         r = self.act(argv, timeout=timeout, env=env, cwd=cwd)
         if r is not None and r.returncode != 0:
-            raise CutoverError(f"{what} failed (rc {r.returncode}): `{self.render(argv)}`: {((r.stderr or r.stdout) or '').strip()[:300]}")
+            raise CutoverError(f"{what} failed (rc {r.returncode}): `{self.named(argv)}`: {((r.stderr or r.stdout) or '').strip()[:300]}")
         return r
 
     # --- overridable facts (tests would otherwise read the real schedule, kit, database, disk) -------------------
@@ -579,16 +602,16 @@ class Cutover:
         return env
 
     def oneoff(self, new: bool, argv: Sequence[str], mounts: Sequence["tuple[str, str, str]"] = ()) -> "tuple[List[str], dict[str, str]]":
-        """`docker compose run --rm --no-deps --name N --entrypoint python3 afclaude-runner <argv>` on the OLD or the NEW side: a one-off container
-        of the image on that side's data folder, with the run folder mounted (the move file, the private password file). Named, so a timeout can
-        remove it by name (stop_container)."""
+        """`docker compose run --rm --no-deps --name N --entrypoint sh afclaude-runner -c ONEOFF_SH sh <argv>` on the OLD or the NEW side: a
+        one-off container of the image on that side's data folder that runs `python3 <argv>`, with the run folder mounted (the move file, the
+        private password file). Named, so a timeout can remove it by name (stop_container)."""
         checkout = self.new_checkout() if new else self.old
         vols: List[str] = []
         for host_path, cont_path, mode in mounts:
             vols += ["-v", f"{host_path}:{cont_path}:{mode}"]
         sub = next((a for a in argv[1:] if not a.startswith("-")), "x")
         name = f"{TMUX_SESSION}-{'new' if new else 'old'}-{os.path.splitext(argv[0])[0]}-{sub}"
-        return (self.compose(checkout, "run", "--rm", "--no-deps", "--name", name, "--entrypoint", "python3", *vols, SERVICE, *argv),
+        return (self.compose(checkout, "run", "--rm", "--no-deps", "--name", name, "--entrypoint", "sh", *vols, SERVICE, "-c", ONEOFF_SH, "sh", *argv),
                 self.side_env(new))
 
     def run_mount(self, mode: str) -> "tuple[str, str, str]":
@@ -1496,7 +1519,7 @@ class Cutover:
         if r is None:
             return
         if r.returncode != 0:
-            raise CutoverError(f"the setup with the restore on the new install failed (rc {r.returncode}): `{self.render(argv)}`: {self.setup_failure(r)}")
+            raise CutoverError(f"the setup with the restore on the new install failed (rc {r.returncode}): `{self.named(argv)}`: {self.setup_failure(r)}")
         try:
             doc = json.loads(r.stdout)
             steps = list(doc["steps"])
@@ -1818,7 +1841,7 @@ class Cutover:
         self.out(f"FAILED in {phase}: {reason}")
         self.out(f"  {where} Next: {nxt}")
         if self.apply:
-            text = f"{reason}. {where} Next: {nxt}"
+            text = alert_text(reason, f". {where} Next: {nxt}")
             try:
                 self.alert(f"5e cut-over failed in {phase}", text)
             except Exception as e:  # noqa: BLE001 - after the fence the old database refuses writes: said, and put where the next install reads it
@@ -1836,7 +1859,7 @@ class Cutover:
             if self.new_db_facts() is None:
                 return
             argv, env = self.oneoff(True, ["tasks.py", "doc", "append", "--cutover", "--project", self.aff_name(), "alerts",
-                                           f"- **{subject}**\n  {text[:1400]}"])
+                                           f"- **{subject}**\n  {text[:ALERT_CHARS]}"])
             self.step(argv, "writing the alert into the new install", timeout=STEP_LIMIT, env=env)
         except Exception as e:  # noqa: BLE001 - the push and the state file still carry it; said, not swallowed
             self.out(f"!! the alert could not be written into the new install: {type(e).__name__}: {e}")

@@ -356,8 +356,8 @@ def _preflight(out_dir: str, db: str, undo_history: Optional[str], force: bool, 
     if rollback.inside_service():
         raise MoveError("this is a service container (runner, web or mcp): the service exits on the move fence, the "
                         "container with it, and the move with that. Run it from a one-off container of the same image "
-                        "on the same data volume (`docker compose run --rm --entrypoint python3 <runner service> "
-                        "backup.py create --move ...`), or on the host with the containers stopped")
+                        f"on the same data volume ({backup.oneoff_hint('create --move ...')}), or on the host with the "
+                        "containers stopped")
     if not os.path.isfile(db):
         raise MoveError(f"no database at {db}")
     if undo_history is not None and undo_history not in CHOICES:
