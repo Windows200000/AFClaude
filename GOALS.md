@@ -3,7 +3,7 @@
 Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open questions in the AFClaude DB / quickview). One short line per goal (the page cuts at 140 characters), updated at every merge, deploy and owner answer.
 
 1. [~] Permission prompts can't freeze a run: automatic refusal with a log, the rule in every prompt, a watchdog (being built)
-2. [~] Sprint mode, started from the dashboard: built, goes live with the next update; fixes from its review follow
+2. [x] Sprint mode can be started from the dashboard: live since 23.12. 13:24; fixes from its review follow
 3. [~] Phase 5a, users and roles: live; the clean-up of the old switch is in review, then 5a is done
 4. [~] Phase 5b, containers: live; the last clean-up comes after the move
 5. [x] Phase 5c, backups: done
