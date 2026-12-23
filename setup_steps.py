@@ -84,6 +84,7 @@ class Env:
     login_poll: float = LOGIN_POLL
     repo_dir: Callable[[], str] = host.repo_dir
     params: dict[str, Any] = field(default_factory=dict)
+    environ: Mapping[str, str] = field(default_factory=lambda: os.environ)
 
     def perform(self, name: str, params: Mapping[str, Any]) -> Any:
         return actions.perform(self.conn, name, dict(params), actor=self.actor, via=self.via)
@@ -416,11 +417,27 @@ def run_step(env: Env, name: str) -> dict[str, Any]:
     return detail
 
 
+def offer_owner_link(env: Env) -> None:
+    """The setup's last words where the dashboard is on (AFCLAUDE_PUBLIC_URL) and no person owns it yet: the
+    first owner's link (docs/phase6a_plan.md §3.5, D-293), printed here only. Without the URL nothing changes."""
+    url = env.environ.get("AFCLAUDE_PUBLIC_URL")
+    if not url or store.has_person_owner(env.conn):
+        return
+    from dashboard import setup as signin         # late: the web's dependencies, only where the dashboard is on
+    try:
+        link = signin.mint_first_owner_link(env.conn, url, env.environ)
+    except signin.ClaudeRefused:                  # D-439: a Claude chat never gets a sign-in link
+        env.out("The dashboard has no owner yet: run `afclaude admin setup-link` in a plain terminal.")
+        return
+    env.out(f"The dashboard has no owner yet. Open this link to become it (works once, for 24 h):\n{link}")
+
+
 def run(env: Env) -> int:
     """Everything that is not done yet, in order; resumes where an earlier run stopped. 0 when the setup is finished."""
     rec = begin(env)
     if setupstate.finished(rec):
         env.out("The setup of this install is finished.")
+        offer_owner_link(env)
         return 0
     done = [s for s in setupstate.STEPS if s in rec["steps"] and s not in ("data_dir", "install_mode")]
     if done:
@@ -431,4 +448,5 @@ def run(env: Env) -> int:
             break
         env.out(f"== {nxt}")
         run_step(env, nxt)
+    offer_owner_link(env)
     return 0

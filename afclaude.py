@@ -50,6 +50,7 @@ ROUTES: dict[str, Route] = {
     "mcp": Route("mcp_server.py", help="the MCP server: stdio (the default) | serve (HTTP, the mcp service)"),
     "web": Route("web.py", unbuffered=True, help="the web service: serve | health (/health and the inbox API on a unix socket)"),
     "tasks": Route("tasks.py", help="the task store CLI (projects, tasks, decisions, docs, questions, ...)"),
+    "admin": Route("tools/afclaude_admin.py", help="dashboard sign-in, in a plain terminal: setup-link | reset-auth <user_id> (tools/afclaude_admin.py)"),
     "machine": Route("tasks.py", ("machine",), help="machine users: code | register | register-host (on the host, not here) | list | rename | revoke"),
     "keepalive": Route("keepalive.py", help="the keep-alive CLI: --decide | --run-stopped | ... (keepalive.py)"),
     "usage-report": Route("usage_report.py", help="the usage report (usage_report.py)"),

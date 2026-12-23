@@ -34,7 +34,7 @@ import store
 from dashboard import credentials
 from dashboard.auth import factors, ratelimit
 from dashboard.errors import ApiError
-from dashboard.security import client_address
+from dashboard.security import client_address, forbidden_details
 
 if TYPE_CHECKING:
     from dashboard.routes import HalfLogin, Session, SessionBackend
@@ -194,6 +194,12 @@ def _limits(config: _Config, account: str, address: str) -> Limits:
     return ((account, config.account), (credentials.address_key(address), config.address))
 
 
+async def address_limits(db_path: str | None, request: Request) -> Limits:
+    """The per-address limit alone, for the setup page: a link has no account to count against."""
+    config = await _db(db_path, _config)
+    return ((credentials.address_key(client_address(request, config.proxies)), config.address),)
+
+
 def _second_factors(conn: sqlite3.Connection, user_id: int) -> tuple[CodeKind, ...]:
     found: list[CodeKind] = []
     if store.get_credential(conn, user_id, "totp") is not None:
@@ -241,7 +247,7 @@ async def _password_step(sessions: SessionBackend, guard: LoginGuard, db_path: s
     owed = await _db(db_path, lambda conn: _second_factors(conn, uid))
     if not owed:
         raise ApiError(403, "forbidden", "this account has no second sign-in step set up, so it can't sign in: "
-                                         "reset its sign-in on the server")
+                                         "reset its sign-in on the server", forbidden_details("no_second_factor"))
     session, cookie = await sessions.start_half(request, uid, checked)
     return SignIn(session, (cookie,), owed, config.remember_days)
 

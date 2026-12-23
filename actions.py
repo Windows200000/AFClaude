@@ -5562,7 +5562,7 @@ def auth_use_totp_step(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, step: A
 
 @action("auth.set_recovery_codes", "user", secret=("sealed_pepper", "hashes", "keep"))
 def auth_set_recovery_codes(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, sealed_pepper: Any, hashes: Any,
-                            keep: Any = None) -> Result:
+                            keep: Any = None, version: Any = None) -> Result:
     """A new set of recovery codes (their hashes under the sealed pepper); every old code stops working.
     -> {user_id, version, codes, ended_sessions, forgotten_devices}."""
     from dashboard.auth import recovery
@@ -5573,7 +5573,7 @@ def auth_set_recovery_codes(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, se
     checked = [_sha256_hex(h, "a recovery code hash") for h in hashes]
     if len(set(checked)) != len(checked):
         raise ValueError("the recovery code hashes must differ")
-    res = _set_factor(conn, uid, "recovery_pepper", _sealed(sealed_pepper, "sealed_pepper"), keep, None)
+    res = _set_factor(conn, uid, "recovery_pepper", _sealed(sealed_pepper, "sealed_pepper"), keep, version)
     store.put_recovery_codes(conn, uid, checked)
     res.result["codes"] = len(checked)
     return res
@@ -5637,6 +5637,18 @@ def auth_clear_factors(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Resu
                   changed=bool(kinds or ended or forgotten))
 
 
+@action("auth.clear_failures", "user", secret=("keys",))
+def auth_clear_failures(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, keys: Any) -> Result:
+    """Forget the failed sign-ins counted under the account's keys (`admin reset-auth`: a locked-out owner
+    gets in at once; an address's own count stays). -> {user_id, cleared}."""
+    _refuse_autonomous(conn, ctx, "auth.clear_failures")
+    uid = _person(conn, user_id, active=False)["id"]
+    if not isinstance(keys, (list, tuple)) or not 1 <= len(keys) <= FAILURE_KEYS_MAX:
+        raise ValueError(f"keys must be a list of 1-{FAILURE_KEYS_MAX} hashes")
+    n = store.delete_auth_failures(conn, [_sha256_hex(k, "a failure key") for k in keys])
+    return Result({"user_id": uid, "cleared": n}, uid, {"failures": n}, {"failures": 0}, changed=bool(n))
+
+
 @action("auth.record_failure", "auth_failure", secret=("keys",))
 def auth_record_failure(conn: sqlite3.Connection, ctx: Ctx, keys: Any) -> Result:
     """One failed login, counted under each of `keys` (hashes of the account and of the address,
@@ -5657,12 +5669,10 @@ def auth_record_failure(conn: sqlite3.Connection, ctx: Ctx, keys: Any) -> Result
 
 # ---------------------------------------------------------------- setup codes (phase 6a W7)
 #
-# docs/phase6a_plan.md §3.7, design §9.3 / §10.4. dashboard/setup.py generates the raw code, hashes it
-# and (for 'first_owner') races to claim it and create the first owner in one transaction; this module
-# never sees a raw code, only its sha256 (mint_code's caller hashes it) and a row id (claim_code's
-# caller already matched the submission against the open row in constant time, store.open_setup_code).
-# The actual 'first_owner' -> a user row is 5a's (store.setup_codes has no users FK yet, §7.1): until
-# then dashboard.setup's OwnerRegistry hook raises, same as sessions.py's no_roles.
+# docs/phase6a_plan.md §3.5 (S7). dashboard/setup.py generates the raw token of a setup or reset link and
+# hashes it; this module only ever sees its sha256. For 'first_owner' the claim, the new user, its owner
+# grant and its factors are one transaction, written as the actor "setup" (permissions.py allows it those
+# only while that transaction spends the link).
 
 SETUP_CODE_TTL_MAX_H = 24 * 30
 
@@ -5681,15 +5691,16 @@ def _setup_code_id(v: Any) -> int:
 def setup_mint_code(conn: sqlite3.Connection, ctx: Ctx, kind: Any, code_hash: Any, ttl_hours: Any,
                     user_id: Any = None) -> Result:
     """A fresh one-time code, already hashed by the caller: dashboard/setup.py generates the raw
-    code and keeps it only long enough to print or show it once, never passing it to this module or
-    into the audit log. 'first_owner' (user_id None, minted while the install has no owner yet --
-    this module can't check that itself without 5a's users table, so the caller decides when) or
-    'reset' (user_id set, afclaude admin reset-auth). Supersedes any other open code of the same
+    token and keeps it only long enough to print it once, never passing it to this module or into
+    the audit log. 'first_owner' (user_id None, refused once a person is an owner) or 'reset'
+    (user_id set, afclaude admin reset-auth). Supersedes any other open code of the same
     (kind, user_id) first, so at most one is ever live. -> {id, kind, user_id, expires_at}."""
     _refuse_machine(ctx, "setup.mint_code")
     _refuse_autonomous(conn, ctx, "setup.mint_code")
     k, h = _setup_kind(kind), _sha256_hex(code_hash, "code_hash")
     uid = None if user_id is None else _user_id(user_id)
+    if k == "first_owner" and store.has_person_owner(conn):
+        raise store.InvalidTransition("the dashboard has an owner already: no new setup link")
     if isinstance(ttl_hours, bool) or not isinstance(ttl_hours, (int, float)) or not 0 < ttl_hours <= SETUP_CODE_TTL_MAX_H:
         raise ValueError(f"ttl_hours must be a number in (0, {SETUP_CODE_TTL_MAX_H}]")
     expires_at = store.iso_ms(store._utcnow() + timedelta(hours=ttl_hours))
@@ -5701,11 +5712,11 @@ def setup_mint_code(conn: sqlite3.Connection, ctx: Ctx, kind: Any, code_hash: An
 
 @action("setup.claim_code", "setup_code")
 def setup_claim_code(conn: sqlite3.Connection, ctx: Ctx, id: Any, kind: Any, user_id: Any = None) -> Result:
-    """Spend one setup code by row id: the caller already matched the submitted code against this
-    row in constant time (dashboard.setup.SetupFlow, store.open_setup_code) and names the (kind,
-    user_id) it expects, so a claim can't be replayed against a different code than the one it was
-    checked against. Single use and not expired; store.claim_setup_code's UPDATE ... WHERE used_at IS
-    NULL is the race guard (two browsers claiming the same code: one winner). -> {id, kind, user_id}."""
+    """Spend one setup code by row id: the caller found the row by the submitted token's hash
+    (dashboard.setup) and names the (kind, user_id) it expects. Single use and not expired;
+    store.claim_setup_code's UPDATE ... WHERE used_at IS NULL is the race guard (two browsers
+    claiming the same code: one winner). Marks the connection's transaction as spending this link,
+    which is what lets the `setup` actor write the registration. -> {id, kind, user_id}."""
     cid, k = _setup_code_id(id), _setup_kind(kind)
     uid = None if user_id is None else _user_id(user_id)
     row = store.get_setup_code_by_id(conn, cid)
@@ -5718,6 +5729,7 @@ def setup_claim_code(conn: sqlite3.Connection, ctx: Ctx, id: Any, kind: Any, use
         raise store.InvalidTransition("this code has expired")
     if not store.claim_setup_code(conn, cid, now):
         raise store.InvalidTransition("this code has already been used")   # lost the race
+    store.mark_spending_link(conn, k, uid)
     return Result({"id": cid, "kind": k, "user_id": uid}, cid, {"used_at": None}, {"used_at": now})
 
 

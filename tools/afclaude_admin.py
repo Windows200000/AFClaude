@@ -1,55 +1,88 @@
 #!/usr/bin/env python3
-"""Host-access admin commands for the dashboard's local auth (phase 6a W7,
-docs/phase6a_plan.md §3.7, §9.3: lockout recovery).
+"""Server-side sign-in commands of the dashboard (docs/phase6a_plan.md §3.5; D-293, D-439).
 
-    .venv/bin/python tools/afclaude_admin.py reset-auth <user_id>
+    afclaude admin setup-link            a link for the first owner; refused once a person is one
+    afclaude admin reset-auth <user_id>  lockout recovery: end the user's sessions and remembered devices,
+                                         clear their factors and counted failures, print a reset link
 
-Ends the user's browser sessions, clears their login factors and prints a fresh one-time code they
-can use at /setup (a 'reset' code, dashboard.setup.reset_auth) -- never stored except as its hash,
-never logged anywhere else. A placeholder today (D-235, fails loudly, not quietly): clearing factors
-needs W6's credentials/recovery_codes tables and 5a's users table, neither built yet, so this refuses
-with a clear error until a real dashboard.setup.OwnerRegistry is wired in (W10's `afclaude` entrypoint
-is expected to own that wiring and may fold this command into itself then).
+A link works once, for 24 h, and a new one ends the old one. It is printed here and nowhere else (only its
+hash is stored). Run them in a plain terminal: they refuse a Claude chat. They need AFCLAUDE_PUBLIC_URL, the
+address the dashboard is opened at.
 """
 from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+import actions  # noqa: E402
+import masterkey  # noqa: E402
 import store  # noqa: E402
 from dashboard import setup  # noqa: E402
 
+URL_ENV = "AFCLAUDE_PUBLIC_URL"
 
-def reset_auth(user_id: int, db_path: str | None) -> int:
-    conn = store.connect(db_path)
+
+def _connect(db_path: str | None) -> sqlite3.Connection:
+    """The database with its master key loaded (reset-auth counts the account's failures under it)."""
+    path = os.path.abspath(db_path or store.current_db())
+    conn = store.connect(path)
     try:
-        code = setup.reset_auth(conn, user_id)
+        masterkey.ensure(os.path.dirname(path), conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _public_url() -> str:
+    url = os.environ.get(URL_ENV)
+    if not url:
+        raise ValueError(f"{URL_ENV} is not set: it is the address the dashboard is opened at")
+    return url
+
+
+def setup_link(db_path: str | None) -> int:
+    url = _public_url()
+    conn = _connect(db_path)
+    try:
+        link = setup.mint_first_owner_link(conn, url)
     finally:
         conn.close()
-    print(f"user {user_id}: signed out of every session; sign in again at /setup with this one-time "
-         f"code (it expires, single use):\n{code}")
+    print(f"Open this link to become the dashboard's first owner (works once, for 24 h):\n{link}")
+    return 0
+
+
+def reset_auth(user_id: int, db_path: str | None) -> int:
+    url = _public_url()
+    conn = _connect(db_path)
+    try:
+        username, link = setup.reset_auth(conn, user_id, url)
+    finally:
+        conn.close()
+    print(f"{username} (user {user_id}) is signed out everywhere and can't sign in until this link is used to set "
+          f"a new password and authenticator (works once, for 24 h):\n{link}")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--db", dest="db_path", default=None, help="database path (default: store.DB_PATH)")
+    parser.add_argument("--db", dest="db_path", default=None, help="database path (default: the data folder's)")
     sub = parser.add_subparsers(dest="command", required=True)
-    reset = sub.add_parser("reset-auth", help="end a user's sessions, clear their login factors, mint a fresh code")
+    sub.add_parser("setup-link", help="print a link for the first owner")
+    reset = sub.add_parser("reset-auth", help="sign a user out, clear their factors, print a reset link")
     reset.add_argument("user_id", type=int)
     args = parser.parse_args(argv)
     try:
-        if args.command == "reset-auth":
-            return reset_auth(args.user_id, args.db_path)
-        raise AssertionError(f"unknown command {args.command!r}")
-    except NotImplementedError as exc:
-        print(f"afclaude_admin.py: not available yet: {exc}", file=sys.stderr)
-        return 1
-    except (ValueError, LookupError) as exc:
-        print(f"afclaude_admin.py: {exc}", file=sys.stderr)
+        if args.command == "setup-link":
+            return setup_link(args.db_path)
+        return reset_auth(args.user_id, args.db_path)
+    except (setup.ClaudeRefused, actions.Forbidden, masterkey.MasterKeyError, store.DataDirError,
+            store.InvalidTransition, ValueError, LookupError) as exc:
+        print(f"afclaude admin: {exc}", file=sys.stderr)
         return 1
 
 

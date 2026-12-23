@@ -20,9 +20,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from pydantic import JsonValue
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from dashboard.api_types import ForbiddenDetails, ForbiddenReason
 from dashboard.errors import ApiError, error_response
 
 BODY_MAX = 64 * 1024     # the largest field is a prompt (16 KB, actions.PROMPT_MAX) plus JSON overhead
@@ -171,14 +173,20 @@ def client_address(request: Request, trusted: Sequence[str]) -> str:
     return str(ip)
 
 
+def forbidden_details(reason: ForbiddenReason) -> dict[str, JsonValue]:
+    """`error.details` of a 403 a client has to tell apart (api_types.ForbiddenReason)."""
+    return dict(ForbiddenDetails(reason=reason).model_dump())
+
+
 def csrf_guard(request: Request, expected: str | None) -> None:
     """A write's X-CSRF-Token (§9.8): exactly one, equal to the session's token (`expected`; None =
     the request has no session, so it can carry no token). Raises ApiError 403."""
     if expected is None:
-        raise ApiError(403, "forbidden", "no session: reload the page")
+        raise ApiError(403, "forbidden", "no session: reload the page", forbidden_details("no_session"))
     sent = request.headers.getlist(CSRF_HEADER)
     if len(sent) != 1 or not hmac.compare_digest(sent[0].encode("utf-8"), expected.encode("utf-8")):
-        raise ApiError(403, "forbidden", "missing or wrong CSRF token: reload the page")
+        raise ApiError(403, "forbidden", "missing or wrong CSRF token: reload the page",
+                       forbidden_details("csrf_token"))
 
 
 async def read_body(request: Request, limit: int = BODY_MAX) -> bytes:

@@ -134,6 +134,26 @@
     "title": "FactorRequest",
     "type": "object"
    },
+   "ForbiddenDetails": {
+    "additionalProperties": false,
+    "description": "`error.details` of a 403 with a reason.",
+    "properties": {
+     "reason": {
+      "enum": [
+       "no_session",
+       "csrf_token",
+       "no_second_factor"
+      ],
+      "title": "Reason",
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "title": "ForbiddenDetails",
+    "type": "object"
+   },
    "HealthResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/health (public, no secrets): `db` is \"ok\" or the kind of the database problem\n(store.health(): missing, read_only, disk_full, corrupt, schema_too_new, ...).",
@@ -301,6 +321,202 @@
     "title": "SanitizedHtml",
     "type": "string",
     "x-brand": "SanitizedHtml"
+   },
+   "SetupBeginRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/setup/begin: the link's token, the sign-in name (a reset link has one already) and the\npassword.",
+    "properties": {
+     "password": {
+      "maxLength": 512,
+      "title": "Password",
+      "type": "string"
+     },
+     "token": {
+      "maxLength": 64,
+      "title": "Token",
+      "type": "string"
+     },
+     "username": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Username"
+     }
+    },
+    "required": [
+     "token",
+     "password"
+    ],
+    "title": "SetupBeginRequest",
+    "type": "object"
+   },
+   "SetupBeginResponse": {
+    "additionalProperties": false,
+    "description": "The authenticator to add: scan `qr_svg` (a data: image of `provisioning_uri`) or type the seed, then\nsend a code to setup/confirm. Nothing is written yet; this lasts 10 minutes.",
+    "properties": {
+     "kind": {
+      "enum": [
+       "first_owner",
+       "reset"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "provisioning_uri": {
+      "title": "Provisioning Uri",
+      "type": "string"
+     },
+     "qr_svg": {
+      "title": "Qr Svg",
+      "type": "string"
+     },
+     "seed_base32": {
+      "title": "Seed Base32",
+      "type": "string"
+     },
+     "username": {
+      "title": "Username",
+      "type": "string"
+     }
+    },
+    "required": [
+     "username",
+     "kind",
+     "provisioning_uri",
+     "seed_base32",
+     "qr_svg"
+    ],
+    "title": "SetupBeginResponse",
+    "type": "object"
+   },
+   "SetupCheckRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/setup/check: what the page's link is, before it shows a form. Spends nothing.",
+    "properties": {
+     "token": {
+      "maxLength": 64,
+      "title": "Token",
+      "type": "string"
+     }
+    },
+    "required": [
+     "token"
+    ],
+    "title": "SetupCheckRequest",
+    "type": "object"
+   },
+   "SetupCheckResponse": {
+    "additionalProperties": false,
+    "description": "`kind`: set unless `unknown`. `username`: the account of an open reset link.",
+    "properties": {
+     "kind": {
+      "anyOf": [
+       {
+        "enum": [
+         "first_owner",
+         "reset"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Kind"
+     },
+     "state": {
+      "enum": [
+       "open",
+       "expired",
+       "unknown"
+      ],
+      "title": "State",
+      "type": "string"
+     },
+     "username": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Username"
+     }
+    },
+    "required": [
+     "state",
+     "kind",
+     "username"
+    ],
+    "title": "SetupCheckResponse",
+    "type": "object"
+   },
+   "SetupConfirmRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/setup/confirm: a code of the new authenticator.",
+    "properties": {
+     "code": {
+      "maxLength": 64,
+      "title": "Code",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code"
+    ],
+    "title": "SetupConfirmRequest",
+    "type": "object"
+   },
+   "SetupConfirmResponse": {
+    "additionalProperties": false,
+    "description": "The account is set up; sign in with it (auth/login). `recovery_codes` are shown this once.",
+    "properties": {
+     "recovery_codes": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Recovery Codes",
+      "type": "array"
+     },
+     "username": {
+      "title": "Username",
+      "type": "string"
+     }
+    },
+    "required": [
+     "username",
+     "recovery_codes"
+    ],
+    "title": "SetupConfirmResponse",
+    "type": "object"
+   },
+   "SetupStatusResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/setup/status (public): `done` once a person is an owner. A reset link works either way.",
+    "properties": {
+     "status": {
+      "enum": [
+       "open",
+       "done"
+      ],
+      "title": "Status",
+      "type": "string"
+     }
+    },
+    "required": [
+     "status"
+    ],
+    "title": "SetupStatusResponse",
+    "type": "object"
    }
   }
  },
@@ -514,6 +730,152 @@
     "summary": "This API's OpenAPI 3.1 document.",
     "x-access": "session",
     "x-role": "viewer"
+   }
+  },
+  "/api/v1/setup/begin": {
+   "post": {
+    "operationId": "setup_begin",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SetupBeginRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupBeginResponse"
+        }
+       }
+      },
+      "description": "The link's token, name and password; answers the authenticator to add. 404 dead link, 409 name taken, 422 name or password rule, 429 too many tries, 503 busy."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The link's token, name and password; answers the authenticator to add. 404 dead link, 409 name taken, 422 name or password rule, 429 too many tries, 503 busy.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/setup/check": {
+   "post": {
+    "operationId": "setup_check",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SetupCheckRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupCheckResponse"
+        }
+       }
+      },
+      "description": "What a setup or reset link is: state, kind, a reset's account. Spends nothing. 429 too many tries."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "What a setup or reset link is: state, kind, a reset's account. Spends nothing. 429 too many tries.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/setup/confirm": {
+   "post": {
+    "operationId": "setup_confirm",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SetupConfirmRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupConfirmResponse"
+        }
+       }
+      },
+      "description": "A code of the new authenticator: the account is written and the recovery codes shown once. 404 dead link, 409 start over, 422 wrong code."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A code of the new authenticator: the account is written and the recovery codes shown once. 404 dead link, 409 start over, 422 wrong code.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/setup/status": {
+   "get": {
+    "operationId": "setup_status",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupStatusResponse"
+        }
+       }
+      },
+      "description": "Whether the first owner is still to be set up."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Whether the first owner is still to be set up.",
+    "x-access": "public"
    }
   }
  }
