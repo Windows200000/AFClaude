@@ -61,6 +61,10 @@ class DbCase(unittest.TestCase):
         self.addCleanup(setattr, store, "_utcnow", saved)
         self.conn = store.connect(self.db, create=True)
         self.addCleanup(self.conn.close)
+        for uid in range(7, 13):       # the matrix asks that a session's user exists
+            self.conn.execute("INSERT INTO users(id, kind, label, created_at, created_by) "
+                              "VALUES (?, 'person', ?, ?, 'owner')", (uid, f"login{uid}", store.now_iso()))
+        self.conn.commit()
 
     def act(self, name, params, actor="user:7"):
         return actions.perform(self.conn, name, params, actor=actor, via="dashboard")
