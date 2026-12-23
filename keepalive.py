@@ -1609,9 +1609,9 @@ def sprint_run(session_id, now, st):
     """D-403: the run of the open sprint `session_id` drives, from its answered start message until the sprint ends:
     also older than a session length, idle at its stop or at a limit until the reset, or waiting for the extra reset.
     -> the sprint's latest start or resume (its start time if none is on record), None: no such sprint (no DB read
-    while sprint mode is off)."""
+    while sprint mode is off), or it is paused (D-422: the usual ends decide then)."""
     row = sprint_of(session_id)
-    if row is None or not _sprint_parts(row["id"]).get("started"):
+    if row is None or not _sprint_parts(row["id"]).get("started") or _sprint_paused(row):
         return None
     begun = parse_ts(row["started_at"])
     fire = latest_run_fire(session_id, st, now)
@@ -2345,9 +2345,11 @@ def run_timing(sid, now, u, d):
 
 def running_session(now, st=None):
     """The task-manager of the registry (rank order) whose run is going right now (run_active), or
-    None. A start then is chained onto that run and keeps its project (D-274, D-281)."""
+    None. A start then is chained onto that run and keeps its project (D-274, D-281); so not one of a paused
+    sprint, though its last turn may still go on: the start is another project's then (D-422)."""
     st = st if st is not None else load_state()
-    return next((t["session"] for t in registry_sessions() if run_active(t["session"], now, st) is not None), None)
+    return next((t["session"] for t in registry_sessions() if run_active(t["session"], now, st) is not None
+                 and not _sprint_paused(sprint_of(t["session"]))), None)
 
 
 def _gate_row(d, defer, now_flag, what, key, sid):
@@ -5454,7 +5456,8 @@ def _compact_now(sid, path, d, rec, head):
 # planned from the row and the record at the next tick, so a restart in between loses nothing. A usage cache that
 # would decide something, or the week's reset time, makes a `check` due: a reading of its own, nothing typed. While
 # the sprint waits for the owner's extra reset there is one every 5 min. A usage that was reset early makes the
-# resume due at once (part "lifted"). An ended sprint's record stays until its end message is done with.
+# resume due at once (part "lifted"). An ended sprint's record stays until its end message is done with, or a
+# new run of its session begins.
 SPRINT_BUSY_RECHECK = timedelta(minutes=1)    # a turn runs, a hand-off + /clear, another sender
 SPRINT_HELD_ALERT = timedelta(minutes=15)     # an act that can't be sent for this long (the owner holds the session, a
                                               # turn hangs) is alerted once, and still waits
@@ -5520,6 +5523,12 @@ def driven_sprint(sid):
     return _sprint_row(sid, lambda conn: None if store.open_sprint(conn) else store.get_sprint(conn, max(ids))) if ids else None
 
 
+def _sprint_paused(row):
+    """The open sprint `row` (None: no sprint) doesn't act now: automation is paused, install-wide or its project's."""
+    import failstop
+    return row is not None and failstop.paused(project=int(row["project_id"]))["paused"]
+
+
 SPRINT_SKIP = "sprint"                       # skip_for_sprint: the start is skipped and handled
 
 
@@ -5561,14 +5570,15 @@ def sprint_hold(now, sid=None):
 
 def sprint_held(now, sid):
     """D-422: for a message to `sid` that waits for a start to take it along -> None: a sprint keeps those starts back
-    (sprint_hold; for its own session also while its project is paused), so nothing is due yet; else (when it last did,
-    or None: never): the end of the last sprint or, while that is open, the pause of its project."""
+    (sprint_hold; for its own session also while its project is paused, and until its end message is done with), so
+    nothing is due yet; else (when it last did, or None: never): the end of the last sprint (for its own session the
+    time its record was dropped, _sprint_forget) or, while that is open, the pause of its project."""
     import actions
     import failstop
     import store
     if not actions.SPRINT_READY:
         return (None,)
-    if sprint_hold(now, sid) is not None or sprint_of(sid) is not None:
+    if sprint_hold(now, sid) is not None or driven_sprint(sid) is not None:
         return None
     conn = store.connect()
     try:
@@ -5578,7 +5588,9 @@ def sprint_held(now, sid):
     if row is None:
         return (None,)
     if row["ended_at"]:
-        return (parse_ts(row["ended_at"]),)
+        over = load_watch().get("sprint_over") or {}         # another id, or none: that sprint had no record to drop
+        own = over.get("id") == row["id"] and _sprint_row(sid, lambda conn: row) is not None
+        return (parse_ts(over["at"] if own else row["ended_at"]),)
     return (parse_ts(failstop.paused(project=int(row["project_id"]))["since"]) or now,)
 
 
@@ -5619,8 +5631,26 @@ def _sprint_note(sprint_id, **parts):
 
 
 def _sprint_forget(sprint_id):
-    """Drop an ended sprint's record: nothing is due for it any more."""
-    _sprint_note(sprint_id, **{n: None for n in _sprint_parts(sprint_id)})
+    """Drop an ended sprint's record: nothing is due for it any more. When that was stays on record ("sprint_over"):
+    until then its session's starts were held back (sprint_held). Not stored: raises."""
+    doc = load_watch()
+    if not _sprint_parts(sprint_id):
+        return
+    doc["sprint"].clear()                    # an older sprint's too, as in _sprint_note
+    doc["sprint_over"] = {"id": sprint_id, "at": _now().isoformat()}
+    if not save_watch(doc):
+        raise RuntimeError(f"sprint #{sprint_id}'s record could not be dropped")
+
+
+def drop_ended_sprint(sid):
+    """A start of `sid` is about to be typed: the end message of a sprint of its project that has ended ("start nothing
+    new, end the run") must not reach the new run."""
+    import sprint
+    row = driven_sprint(sid)
+    if row is not None and row["status"] not in sprint.OPEN_STATES:
+        _sprint_stopped(row, sid)
+        _sprint_forget(row["id"])
+        log(f"sprint #{row['id']}: no end message any more, a new run of {sid[:8]} starts")
 
 
 def _sprint_record(parts):
@@ -5692,7 +5722,9 @@ def sprint_next(row, sid, now):
                 and _sprint_landed(sid, t))
     if row["status"] not in sprint.OPEN_STATES:
         _sprint_stopped(row, sid)
+        fire = latest_run_fire(sid, load_state(), now)
         act, why = ((None, "it failed") if row["status"] != "ended" else
+                    (None, "a new run has begun since") if fire and fire > parse_ts(row["ended_at"]) else
                     (None, "it was answered") if answered and t.get("kind") == "end" else
                     sprint.next_end(int(row["id"]), parse_ts(row["ended_at"]), _sprint_record(p), seen, now))
         if why:
@@ -5728,8 +5760,11 @@ def plan_sprint_act(sid, now):
     """The plan step of the sprint job: its next act stored (store_act), none without a sprint of this session's
     project (driven_sprint) or while automation is paused (the act is planned anew once that is cleared). -> its time
     or None."""
+    import sprint
     row = driven_sprint(sid)
     act = None
+    if row is not None and row["status"] not in sprint.OPEN_STATES:
+        _sprint_stopped(row, sid)            # also while paused: a run started in chat meanwhile is seen as one (D-417)
     if row is not None and not automation_paused(f"sprint #{row['id']}", sid):
         act = sprint_next(row, sid, now)
     if row is not None:

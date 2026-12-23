@@ -6282,7 +6282,8 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     StateComponent("keepalive.fillup", "runner:keepalive"),          # plan, test
     # the watcher passes under the resident runner (phase 3a S6): acts = the act run each pass's plan
     # step planned ({key, at, run}, one row per job), memo = the log-once memory of the pass children,
-    # sprint = what the sprint job remembers of the open sprint (one row per field, keepalive._sprint_note)
+    # sprint = what the sprint job remembers of the open sprint (one row per field, keepalive._sprint_note);
+    # sprint_over (one row) = the last sprint whose record was dropped, and when (keepalive._sprint_forget)
     StateComponent("keepalive.watch", "runner:keepalive", ("acts", "memo", "sprint")),
     StateComponent("keepalive.usage_refresh", "runner:keepalive", ("window_start",)),
     StateComponent("dispatcher", "runner:dispatcher", ("sessions", "handled", "starts", "alerted", "rc_held")),

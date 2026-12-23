@@ -15,12 +15,14 @@ sys.path.insert(0, HERE)
 import testenv  # noqa: E402  (hermetic DB / data dir)
 import actions  # noqa: E402
 import failstop  # noqa: E402
+import fillup  # noqa: E402
 import inbox  # noqa: E402
 import inbox_worker as iw  # noqa: E402
 import keepalive as ka  # noqa: E402
 import run_now  # noqa: E402
 import runner  # noqa: E402
 import store  # noqa: E402
+import test_sprint_job as sprint_job  # noqa: E402
 from test_sprint_job import GRACE, MIN, NEW, RESET, SID, EndModesWorld, at  # noqa: E402
 
 OTHER = "5b5b5b5b-2222-4000-8000-000000000003"        # another project's task-manager
@@ -42,6 +44,8 @@ class Gate(EndModesWorld):
 
     def fire_start(self, sid, stall, reason, st, args, key, night, plan):
         self.fired.append((sid, key))
+        if stall.get("sending"):              # as the real one, right before it types
+            stall["sending"]("msg")
         st["handled"][key] = {"at": self.now.isoformat(), "result": "continued-in-place", "session": sid}
         ka.save_state(st)
 
@@ -557,6 +561,100 @@ class Beside(Gate):
         self.assertEqual(len(self.fired), 1)                         # skipped again
         self.do("automation.set", paused=True, reason="by hand")     # an install-wide pause lifts nothing
         self.assertEqual(ka.sprint_hold(self.now)[1], "open")
+
+    # ---- the re-check of S4
+
+    raw = sprint_job.SprintAndChatRun.raw
+
+    def parts(self):
+        return ka.load_watch().get("sprint")
+
+    def ended_while_paused(self):
+        """A sprint stopped while automation is paused: its end message is still to come."""
+        self.patched("stall_status", lambda sid, now, *a: ("IDLE", "", None))
+        self.patched("tmux_name", lambda sid: "afc-x")
+        self.open()
+        self.limited.clear()
+        self.do("automation.set", paused=True, reason="by hand")
+        self.stop(at(30))
+        self.now = at(60)
+
+    def goes_on(self):
+        """The new run worked, the pause is cleared: what is due for the sprint then."""
+        self.write(SID, "assistant", self.now)
+        self.do("automation.set", paused=False)
+        self.now = at(65)
+        self.patched("_sprint_busy", lambda path, now: None)
+        ka.plan_sprint_act(SID, self.now)
+        return self.act()
+
+    def test_a_run_now_after_the_end_gets_no_end_message(self):
+        self.patched("STATE_FILE", None)                             # the DB: two writers' saves are merged
+        self.ended_while_paused()
+        self.assertEqual(self.request()[0], "started")
+        self.assertFalse(self.parts())
+        self.assertIn(at(30).isoformat(), ka.load_state()["run_stops"])       # the sprint's own run is over, not the new one
+        self.assertIsNone(self.goes_on())
+        self.assertEqual(ka.run_active(SID, self.now, ka.load_state()), at(60))
+
+    def test_a_refused_run_now_leaves_the_end_message(self):
+        self.ended_while_paused()
+        with mock.patch.object(self, "preflight", (False, ["attached: the owner has it open"], None)), \
+                mock.patch.object(ka, "owner_holds", lambda problems: True):
+            self.assertEqual(self.request()[0], "refused")
+        self.assertTrue(self.parts())
+        self.assertTrue(self.goes_on()["key"].endswith(":e"))
+
+    def test_a_run_started_in_chat_after_the_end_gets_no_end_message(self):
+        """D-417: also when it began while automation was paused and nothing of the sprint was planned."""
+        self.ended_while_paused()
+        self.now = at(31)
+        self.job("watch")
+        self.assertTrue(self.parts())
+        self.assertEqual(len(sprint_job.SprintAndChatRun.worked(self, 40)), 1)
+        self.assertTrue(self.parts())                                # paused: nothing is planned yet
+        self.assertIsNone(self.goes_on())
+        self.assertFalse(self.parts())
+
+    def test_a_paused_sprint_is_no_running_run(self):
+        """D-422: another project's window start keeps its own late timing (D-274), it isn't chained to the sprint."""
+        self.open()
+        self.now = n = ka.schedule.next_session_start(at(0))
+        self.write(SID, "assistant", n - 5 * MIN)                    # its last turn may still go on
+        late = {"start": n + timedelta(hours=2), "end": ka.session_window_end(n), "resets_inside": False, "reason": "late"}
+        for name, value in (("_fillup_rows", lambda *a: []), ("_fillup_ratio", lambda *a: None)):
+            self.patched(name, value)
+
+        def timing():
+            with mock.patch.object(fillup, "run_start", lambda **kw: dict(late)):
+                return ka.run_timing(OTHER, n, {"session": {}}, {"go": True})
+        self.assertEqual((ka.run_active(SID, n), timing()["start"]), (at(0), n))              # going: chained
+        self.do("automation.set_project", project="alpha", paused=True, reason="x")
+        self.assertEqual((ka.run_active(SID, n), ka.running_session(n), timing()["start"]), (None, None, late["start"]))
+        self.do("automation.set_project", project="alpha", paused=False)
+        self.assertEqual(ka.running_session(n), SID)
+
+    def test_the_own_sessions_deadline_counts_from_the_dropped_record(self):
+        """D-422: its starts are held back until the end message is done with, however long that takes."""
+        self.open()
+        mine, other = self.now_msg(SID), self.now_msg(OTHER)
+        for mid in (mine, other):
+            self.assertEqual(self.deliver(mid, at(0)), "held")
+        n = ka.schedule.next_session_start(at(0))
+        end = n - 10 * MIN
+        self.stop(end)
+        self.now = n + 2 * 60 * MIN
+        self.assertEqual(self.deliver(mine, self.now), "held")
+        self.assertIsNone(self.until(mine))
+        self.do("automation.set_project", project="alpha", paused=True, reason="x")
+        self.assertIsNone(self.until(mine))                          # nothing is sent meanwhile either
+        self.do("automation.set_project", project="alpha", paused=False)
+        ka._sprint_forget(self.row()["id"])
+        dropped = self.now
+        self.assertEqual(self.deliver(mine, dropped + MIN), "held")
+        self.assertEqual((self.until(mine), self.until(other)),
+                         (ka.schedule.next_session_start(dropped), ka.schedule.next_session_start(end)))
+        self.assertEqual((self.alerts, failstop.paused(session=SID)["paused"]), ([], False))
 
 
 if __name__ == "__main__":

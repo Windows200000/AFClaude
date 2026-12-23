@@ -112,7 +112,9 @@ def work_on_now(conn, req, now, why=None, rule="D-153"):
     reason = f"{why} by {req['actor']} ({rule}: no window, budget or timing gate)"
     stall = {"uuid": key, "timestamp": now, "run_now": True, "prompt": "continue",
              "budget": "run-now: no budget gate (D-153)",
-             "project": {"project_id": pid, "name": tm["name"], "why": why}}
+             "project": {"project_id": pid, "name": tm["name"], "why": why},
+             # right before it is typed: a start refused before that leaves an ended sprint its end message
+             "sending": lambda msg: ka.drop_ended_sprint(ka.current_session(tm["session"]))}
     st = ka.load_state()
     if getattr(st, "unavailable", False):
         raise RuntimeError("the keepalive state could not be read from the database")
