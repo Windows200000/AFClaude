@@ -1320,7 +1320,8 @@ class EndModes(EndModesWorld):
                 self.mode = mode
                 n = len(self.reads)
                 self.run_until(at(180))
-                self.assertEqual([k for k, _ in self.kinds()], ["sprint_ping"] * sprint.TRIES)
+                # a wait for a reply lasts until the cache is cold: no second attempt then
+                self.assertEqual([k for k, _ in self.kinds()], ["sprint_ping"] * (sprint.TRIES if mode == "fail" else 1))
                 self.assertEqual((self.row()["status"], len(self.alerts)), ("waiting_extra_reset", 1))
                 self.assertIn("was not kept warm", self.alerts[0][1])
                 self.assertFalse(failstop.paused(session=SID)["paused"])
@@ -1337,8 +1338,9 @@ class EndModes(EndModesWorld):
         self.write(SID, "assistant", at(75))        # it works again by itself: the next ping counts anew
         self.typed.clear()
         self.run_until(at(180))
-        self.assertEqual([k for k, _ in self.kinds()], ["sprint_ping"] * sprint.TRIES)
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_ping"])
         self.assertEqual((self.row()["status"], len(self.alerts)), ("waiting_extra_reset", 1))
+        self.assertIsNone(ka.load_watch()["sprint"].get(f"{self.row()['id']}:try"))
 
     def test_a_ping_outside_the_wait_still_fails_the_sprint(self):
         self.open()

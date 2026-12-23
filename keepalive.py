@@ -5848,12 +5848,26 @@ def _sprint_unanswered(row, sid, act, n, error):
     if not _sprint_parts(row["id"]).get("warned"):
         what = "told that the week is full" if act.kind == "week_full" else "kept warm"
         alert(f"sprint #{row['id']}: {sid[:8]} was not {what}",
-              f"{n} attempts failed, the last one: {error}. The sprint still waits for the extra reset, reads the usage "
-              f"every {sprint.CHECK_EVERY.total_seconds() / 60:.0f} min and resumes the session once the reset is used. "
+              f"Attempts that failed: {n}, the last one: {error}. The sprint still waits for the extra reset, reads "
+              f"the usage every {sprint.CHECK_EVERY.total_seconds() / 60:.0f} min and resumes the session once the reset is used. "
               "Further unanswered messages of this wait are only logged.")
     done = {"told": True} if act.kind == "week_full" else {"unwarmed": act.key}
     _sprint_note(row["id"], warned=True, **{"try": None, "wait": None}, **done)
     return None, f"sprint {act.key}: given up after {n} attempts ({error}); the checks go on"
+
+
+def _sprint_gone_cold(sid, now):
+    """After a check: a message of the wait that failed, but whose next attempt no longer comes (sprint._next_waiting:
+    a session with a cold cache is left alone), is given up like after its last one, so its alert is not missed."""
+    import sprint
+    row = driven_sprint(sid)
+    t = (_sprint_parts(row["id"]).get("try") or {}) if row is not None and row["status"] == "waiting_extra_reset" else {}
+    if t.get("kind") not in ("week_full", "ping") or (t["sent"] and now - parse_ts(t["at"]) < VERIFY_TIMEOUT):
+        return
+    last = _sprint_seen(sid, now).last_request
+    if last is None or now - last > sprint.CACHE_LIFE:
+        log(_sprint_unanswered(row, sid, sprint.Act(t["kind"], t["key"], now), int(t["n"]),
+                               "no reply, and its prompt cache has expired")[1])
 
 
 def _act_sprint(sid, now, args, key):
@@ -5952,6 +5966,7 @@ def _act_sprint(sid, now, args, key):
             _sprint_forget(row["id"])
         elif act.kind == "check":
             _sprint_note(row["id"], look=None)
+            _sprint_gone_cold(sid, _now())
         elif silent:
             _sprint_note(row["id"], told=True)
         else:
