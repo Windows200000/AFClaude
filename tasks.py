@@ -175,7 +175,6 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Mapping
-from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -627,9 +626,6 @@ def write_machine_file(path, rec, replace=True):
         raise
 
 
-
-
-
 def _undo_registration(conn, r, why):
     """register-host failed after the machine user was registered: revoke it (its token with it), so the owner
     re-runs the command; when even that fails, say exactly what is left and how to finish by hand."""
@@ -652,7 +648,6 @@ def register_host(conn, args):
     is full control, D-290), inside the container (the token belongs to the host: K2), when this host has a
     machine user already (a lost token is re-issued with `machine code --user ID`), or when the token file
     can't be written (checked before the code is spent)."""
-    import socket
     import roles
     env = os.environ
     if host_mod.in_container():

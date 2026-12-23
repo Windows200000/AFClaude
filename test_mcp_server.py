@@ -24,6 +24,7 @@ import testenv  # noqa: E402,F401  (before any AFClaude module: runner_state.gua
 import actions  # noqa: E402
 import afclaude_config  # noqa: E402
 import host  # noqa: E402
+import identity  # noqa: E402
 import store  # noqa: E402
 
 # The MCP SDK lives in the .venv (Python >= 3.10); under another interpreter every test here is
@@ -797,6 +798,11 @@ class Prompts(Env):
         self.assertIn(" ".join(prompts.default("rules_pointer").split()), hooked)
         self.assertNotIn("NOTE-OTHER", hooked + neutral)
         self.assertLess(len(neutral), len(b["text"]))
+        # another project's variable values are not shown to a caller without a role there (the default text is)
+        with mock.patch.object(ms, "who", return_value=identity.Identity(actor="machine:77", kind="machine", user_id=77)):
+            with self.assertRaisesRegex(Exception, "no project 'Other'"):
+                run(ms.afclaude_prompts("bundle", "project_rules", project="Other"))
+            self.assertNotIn("NOTE-OTHER", run(ms.afclaude_prompts("bundle", "project_rules"))["text"])
         for bad, msg in ((("render", "nope"), "no prompt"), (("bundle", "nope"), "no bundle"),
                          (("render", None), "needs name"), (("render", "compact", "nobody"), "no project")):
             with self.assertRaisesRegex(ToolError, msg):

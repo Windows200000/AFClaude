@@ -157,11 +157,12 @@ Resolver = Callable[[sqlite3.Connection, Params], Scope]
 
 def _project_ref(conn: sqlite3.Connection, ref: Any, create_is_global: bool = False) -> Optional[int]:
     """A `project` param (name, id or directory; None = no project) -> its id; None for no project and, with
-    create_is_global, for a name that doesn't exist (task.add creates it: creating a project is global)."""
+    create_is_global, for a name that doesn't exist (task.add creates it: creating a project is global). Read
+    exactly as the actions read it: the text "1" is a name, never project 1."""
     if ref is None or (isinstance(ref, str) and not ref.strip()):
         return None
     try:
-        p = store.get_project(conn, int(ref) if isinstance(ref, str) and ref.isdigit() else ref)
+        p = store.get_project(conn, ref)
     except ValueError as e:
         raise Unresolved(str(e)) from None
     if p is None:
@@ -190,7 +191,7 @@ def _task_project(conn: sqlite3.Connection, task_id: Any) -> Optional[int]:
 
 def _r_task(conn: sqlite3.Connection, p: Params) -> Scope:
     out = [_task_project(conn, p.get("task_id"))]
-    if p.get("project") is not None:               # task.edit's project field: the target counts too
+    if "project" in p:                             # task.edit's project field: the target counts too (None: no project)
         out.append(_project_ref(conn, p["project"], create_is_global=True))
     return tuple(dict.fromkeys(out))
 
@@ -219,35 +220,47 @@ def _afclaude_scope(conn: sqlite3.Connection, perm: Perm, scope: Scope) -> Scope
     return tuple(own if p is None else p for p in scope)
 
 
-def _session_project(conn: sqlite3.Connection, sid: Any) -> Optional[int]:
+def _session_projects(conn: sqlite3.Connection, sid: Any) -> Scope:
+    """Every project the session is the task-manager of (one session may run several: a write to it reaches them all),
+    else the one it was started for, else none (global)."""
     if not isinstance(sid, str):
-        return None
-    fam = tuple(store.session_family(conn, sid))
-    r = conn.execute(_in("SELECT id FROM projects WHERE manager_session IN ({marks}) ORDER BY rank, id LIMIT 1",
-                         fam), fam).fetchone()
-    if r is not None:
-        return int(r[0])
-    r = conn.execute(_in("SELECT project_id FROM driven_sessions WHERE project_id IS NOT NULL AND session_id "
-                         "IN ({marks}) LIMIT 1", fam), fam).fetchone()
-    return None if r is None else int(r[0])
+        return SCOPE_GLOBAL
+    fam = tuple(store.session_family(conn, sid.strip()))
+    rows = conn.execute(_in("SELECT id FROM projects WHERE manager_session IN ({marks}) ORDER BY rank, id",
+                            fam), fam).fetchall()
+    if not rows:
+        rows = conn.execute(_in("SELECT project_id FROM driven_sessions WHERE project_id IS NOT NULL AND session_id "
+                                "IN ({marks}) LIMIT 1", fam), fam).fetchall()
+    return tuple(int(r[0]) for r in rows) or SCOPE_GLOBAL
+
+
+def _r_project_edit(conn: sqlite3.Connection, p: Params) -> Scope:
+    """project.edit: the project, and those a session named as its task-manager already runs: taking over another
+    project's session would open that session's inbox and hand-offs."""
+    pid = _project_ref(conn, p.get("project"))
+    return tuple(dict.fromkeys((pid, *(x for x in _session_projects(conn, p.get("manager_session")) if x is not None))))
 
 
 def _r_handoff(conn: sqlite3.Connection, p: Params) -> Scope:
-    if p.get("project") is not None:
-        return (_project_ref(conn, p["project"]),)
-    return (_session_project(conn, p.get("session_id")),)
+    """The project named and the session's own: the hand-off is given back to the session, whatever project it names."""
+    own = _session_projects(conn, p.get("session_id"))
+    if p.get("project") is None:
+        return own
+    return tuple(dict.fromkeys((_project_ref(conn, p["project"]), *(x for x in own if x is not None))))
 
 
 def _r_inbox_post(conn: sqlite3.Connection, p: Params) -> Scope:
     """Where a message goes: its project, else its session's project, else the first task-manager's (D-064). A reply
     to a notice (D-409) is held to the notice's own scope: who may dismiss it may reply (an install-wide one is
-    global: the owner)."""
+    global: the owner). A follow-up (`parent`, D-324) goes to its thread's session."""
     if p.get("notice") is not None:
         return _r_notice(conn, {"notice_id": p["notice"]})
+    if p.get("parent") is not None:
+        return _r_inbox_message(conn, {"message_id": p["parent"]})
     if p.get("project") is not None:
         return (_project_ref(conn, p["project"]),)
     if p.get("session_id") is not None:
-        return (_session_project(conn, p["session_id"]),)
+        return _session_projects(conn, p["session_id"])
     tms = store.manager_sessions(conn)
     if not tms:
         raise Unresolved("no task-manager session exists")
@@ -259,7 +272,7 @@ def _r_inbox_message(conn: sqlite3.Connection, p: Params) -> Scope:
     m = store.get_inbox(conn, mid) if isinstance(mid, int) and not isinstance(mid, bool) else None
     if m is None:
         raise Unresolved(f"no inbox message {mid!r}")
-    return (_session_project(conn, m["session_id"]),)
+    return _session_projects(conn, m["session_id"])
 
 
 def _r_notice(conn: sqlite3.Connection, p: Params) -> Scope:
@@ -302,6 +315,7 @@ SCOPES: dict[str, Resolver] = {
     "global": lambda conn, p: SCOPE_GLOBAL,
     "project": _r_project,
     "project_strict": _r_project_strict,
+    "project_edit": _r_project_edit,
     "task": _r_task,
     "decision": _r_decision,
     "doc": _r_project_strict,
@@ -521,7 +535,7 @@ MATRIX: dict[str, Perm] = {
     "project.move": OWNER,
     "project.delete": OWNER,
     "project.manager_launch": OWNER,
-    "project.edit": _proj(human="manager", agent="refuse", runner=True),
+    "project.edit": _proj("project_edit", human="manager", agent="refuse", runner=True),
     "project.priority": _proj(),
     # --- stalled sessions and standing rules: global, owner only (D-299)
     "session.decide": OWNER,

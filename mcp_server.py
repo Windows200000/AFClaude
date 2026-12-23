@@ -781,7 +781,7 @@ def prompt_preview(conn: sqlite3.Connection, project: Optional[str], declared: s
     pvals, path = None, None
     if project is not None and project.strip():
         p = store.get_project(conn, int(project) if project.isdigit() else project)
-        if p is None:
+        if p is None or not visible(conn, "prompts", [p], lambda x: x["id"]):
             raise store.NotFound(f"no project {project!r}")
         pvals, path = prompts.project_values(conn, p["id"]), p["path"] or None
     system = prompts.preview_system(path, dict(values or {}), declared)

@@ -147,8 +147,9 @@ def resolve_session(conn: sqlite3.Connection, env_sid: str | None,
     counts when it is in the env id's chain (-> the chain's newest id) or when neither side is a session
     AFClaude knows (an interactive session's /clear, which the store does not follow). A stamp outside the
     chain of a session AFClaude drives is ignored (the process's own chain wins); a stamp naming another
-    driven session than the process's own is a conflict (IdentityConflict: refused). Without an env id a stamp naming a session AFClaude knows is ignored too: a stamp
-    alone never makes a caller a driven session or a task-manager."""
+    driven session than the process's own is a conflict (IdentityConflict: refused), and so is one naming a
+    session AFClaude knows without an env id: a stamp alone never makes a caller a driven session or a
+    task-manager."""
     if env_sid is None:
         if stamp_sid is None:
             return None, "none"
@@ -209,7 +210,7 @@ def read_token(env: Mapping[str, str], path: str | None = None) -> tuple[Optiona
 
 
 def host_name(env: Mapping[str, str] | None = None) -> str:
-    """This host's name for every host check (the D-330 roles precondition, the clone check, register-host): HOST_VAR
+    """This host's name for every host check (the clone check, register-host): HOST_VAR
     (the host wrapper's, per call), else HOST_NAME_VAR (compose passes it from docker/.env: inside a container
     socket.gethostname() is the container id, which no machine token was issued on), else socket.gethostname()
     (a plain host shell). Unset and empty are the same."""

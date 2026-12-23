@@ -54,9 +54,6 @@ class Refused(RuntimeError):
     """The server will not start like this (a message for the owner; D-235)."""
 
 
-LOOPBACK = ("127.0.0.1", "localhost", "::1")
-
-
 class HostnameMiddleware:
     """Pure ASGI: puts the request's `X-AFClaude-Hostname` into HOSTNAME for the bearer middleware behind it
     (a TokenVerifier is handed the token only)."""

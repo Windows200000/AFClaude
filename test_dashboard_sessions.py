@@ -712,9 +712,8 @@ class RealRows(DbCase):
 
     def test_the_declared_project_is_checked_before_the_handler(self):
         """Every project endpoint x person x project, "viewer on A, manager on B" included: 404 without
-        a grant there, 403 below the role, and a refused write never reaches its handler (in shadow mode,
-        where actions.perform would not refuse)."""
-        self.assertEqual(actions.roles_mode(self.conn), "shadow")
+        a grant there, 403 below the role, and a refused write never reaches its handler (before
+        actions.perform's own check)."""
         self.app_with(*SCOPED)
         a, b = self.a, self.b
         on = {"manager": {a: "manager"}, "editor": {a: "editor"}, "viewer": {a: "viewer"},

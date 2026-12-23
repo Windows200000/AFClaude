@@ -9,6 +9,8 @@ actions.perform applies it. Temp DBs only.
                   global settings or the project rank; agents' direct writes and proposals; D-283's pause clear
   always          perform does what the matrix says; nothing an autonomous caller was refused before A8 opened up;
                   what an older DB still holds (the roles_enforce row, roles_shadow) changes nothing
+  around          ways past the matrix: an unknown or oddly written target, another project's session named next to an
+                  own project, a crashing check, a reused idempotency key
   reads           read_filter narrows a listing to what the caller may see
 
     python3 -m unittest test_permissions
@@ -17,7 +19,6 @@ import contextlib
 import io
 import json
 import os
-import socket
 import sqlite3
 import sys
 import tempfile
@@ -30,9 +31,7 @@ sys.path.insert(0, HERE)
 import testenv  # noqa: E402,F401  (temp DB first)
 import actions  # noqa: E402
 import failstop  # noqa: E402
-import identity  # noqa: E402
 import permissions  # noqa: E402
-import roles  # noqa: E402
 import store  # noqa: E402
 import tasks  # noqa: E402
 
@@ -634,6 +633,120 @@ class Always(Base):
             with contextlib.redirect_stdout(out):
                 tasks.main(["--db", self.db, *argv])
             self.assertIn(want, out.getvalue())
+
+
+class Around(Base):
+    """Ways around the matrix (5a A8 review): a target it can't find, a crashing check, a replayed key."""
+
+    # required fields with a value their action takes, so that only the target can stop the write
+    FILL = {"title": "pwned", "text": "pwned text", "answer": "yes", "question": "why?", "note": "n", "reason": "r",
+            "body": "b", "content": "c", "words": "one two three", "name": "progress", "topics": ["x"], "add": ["x"],
+            "keywords": ["x"], "priority": "low", "position": 1, "decision": "reject", "action": "dismiss",
+            "author": "task-manager", "session": "aaaaaaaa-0000-4000-8000-0000000000ff", "status": "done",
+            "direction": "up", "to": 1, "result": "r", "value": "v", "option": 0, "choice": 0}
+    TARGETS = ("task_id", "decision", "notice_id", "notice", "message_id", "proposal_id", "project", "target")
+
+    def content(self):
+        """Every table but what a refusal itself writes (its audit row and alert)."""
+        skip = {"audit_log", "app_log", "docs", "doc_versions", "idempotency_keys", "alerts", "sqlite_sequence", "meta"}
+        names = [r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+        return {n: [tuple(r) for r in self.conn.execute(f'SELECT * FROM "{n}"')] for n in names if n not in skip}
+
+    def test_a_target_the_matrix_cannot_find_never_lets_a_write_through(self):
+        """check() lets `target not found` pass because the action refuses it: it must, for every form SQLite or
+        int() would still match to the real row ('5', 5.0, ' 5', '#5')."""
+        ran, tried = [], 0
+        base = self.content()
+        for name, spec in sorted(actions.ACTIONS.items()):
+            perm = permissions.MATRIX[name]
+            if perm.credential or perm.scope == "global":
+                continue
+            allowed = spec.params | (set(spec.extra_names) if spec.extra else set())
+            good = {**{k: self.FILL.get(k, "x") for k in spec.required}, **self.params.get(name, {})}
+            for key in [k for k in self.TARGETS if k in good and k in allowed]:
+                v = good[key]
+                pid = {"alpha": self.A}.get(v, v)
+                odd = [str(pid), f" {pid}", f"#{pid}", f"{pid}.0", [pid], {"id": pid}, True, b"5", 2**70, "%", "alpha ",
+                       " alpha", "ALPHA"]
+                if isinstance(pid, int):
+                    odd += [float(pid), -pid]
+                for bad in odd:
+                    for who in ("none", "machine_ungranted", "viewer", "tm_other", "agent"):
+                        params = {k: x for k, x in {**good, key: bad}.items() if k in allowed}
+                        if self.verdict(name, params, who) == "proposal":
+                            continue
+                        tried += 1
+                        with mock.patch.object(actions, "_refusal_after"), contextlib.suppress(
+                                ValueError, TypeError, OverflowError, sqlite3.InterfaceError, sqlite3.ProgrammingError,
+                                store.NotFound, actions.Forbidden, actions.Conflict, store.DBError):
+                            actions.perform(self.conn, name, params, actor=self.actor[who], via="mcp")
+                            ran.append(f"{name} {key}={bad!r} by {who}")
+        self.assertGreater(tried, 500)
+        self.assertEqual(ran, [], "\n".join(ran))
+        self.assertEqual(self.content(), base)
+
+    def verdict(self, name, params, who):
+        try:
+            return permissions.check(self.conn, name, params, self.actor[who]).outcome
+        except Exception:                                            # noqa: BLE001 - perform makes it a refusal
+            return "crash"
+
+    def test_a_reference_is_read_as_the_action_reads_it(self):
+        """The text "1" names a project, never project 1: it must not create one (or write to one called so)."""
+        n = self.conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+        for name, f in (("task.add", {"title": "x"}), ("task.ask", {"question": "x?"}), ("task.edit", {"task_id": self.task})):
+            for who in ("manager", "editor", "machine_granted", "tm_own", "agent"):
+                with self.subTest(name, who=who):
+                    self.assertEqual(self.outcome(name, who, project=str(self.A), **f), "refused")
+        # out of its project (None and "" are the same: a task of no project is global, §0)
+        for who in ("manager", "editor", "tm_own", "agent"):
+            for none in (None, "", " "):
+                self.assertEqual(self.outcome("task.edit", who, project=none, title="x"), "refused", (who, none))
+        self.assertEqual(self.outcome("task.edit", "owner", project=None), "allowed")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0], n)
+
+    def test_another_projects_session_is_not_reached_through_a_project_of_ones_own(self):
+        """A follow-up, a hand-off and a task-manager session are held to the project whose session they reach."""
+        theirs = self.cli("inbox.post", text="hi", project="beta")["id"]
+        for who in ("manager", "editor", "machine_granted"):
+            self.assertEqual(permissions.check(self.conn, "inbox.post", {"text": "x", "parent": theirs},
+                                               self.actor[who]).outcome, "refused", who)
+            self.assertEqual(permissions.check(self.conn, "inbox.post", {"text": "x", "parent": self.msg},
+                                               self.actor[who]).outcome, "allowed", who)
+            for sid in (self.sess["B"], f" {self.sess['B']} "):
+                self.assertEqual(self.outcome("handoff.write", who, project="alpha", session_id=sid, body={}), "refused", who)
+            self.assertEqual(self.outcome("handoff.write", who, project="alpha", session_id=self.sess["A"], body={}),
+                             "allowed", who)
+        for who in ("manager", "tm_own"):
+            self.assertEqual(self.outcome("project.edit", who, manager_session=self.sess["B"]), "refused", who)
+            self.assertEqual(self.outcome("project.edit", who, manager_session=self.sess["AG"]), "allowed", who)
+            self.assertEqual(self.outcome("project.edit", who, manager_session=""), "allowed", who)
+        self.cli("project.edit", project="alpha", manager_session=self.sess["B"])    # the owner may share a session
+        self.assertEqual(self.outcome("inbox.post", "editor", project=None, session_id=self.sess["B"]), "refused")
+        self.assertEqual(permissions.check(self.conn, "inbox.dismiss", {"message_id": theirs},
+                                           self.actor["editor"]).outcome, "refused")
+
+    def test_a_crashing_check_refuses_and_is_alerted(self):
+        for who in ("owner", "tm_own", "agent", "runner"):
+            actions._roles_logged.clear()
+            with self.subTest(who), mock.patch.object(permissions, "check", side_effect=RuntimeError("boom")), \
+                    mock.patch.object(actions, "_refusal_after") as after, \
+                    self.assertRaises(actions.RoleRefusal) as e:
+                actions.perform(self.conn, "task.edit", {"task_id": self.task, "title": "no"}, actor=self.actor[who],
+                                via="mcp")
+            self.assertIn("the permission check itself failed (RuntimeError: boom)", str(e.exception))
+            after.assert_called_once()
+        self.assertEqual(store.get_task(self.conn, self.task)["title"], "t")
+        self.assertEqual(store.list_proposals(self.conn, open_only=True), store.list_proposals(self.conn)[:1])
+
+    def test_an_idempotency_key_never_hands_its_answer_to_another_actor(self):
+        req = {"title": "keyed", "project": "alpha"}
+        got = actions.perform(self.conn, "task.add", req, actor=self.actor["editor"], via="mcp", key="k" * 12)
+        again = actions.perform(self.conn, "task.add", req, actor=self.actor["editor"], via="mcp", key="k" * 12)
+        self.assertEqual(got["id"], again["id"])
+        for who in ("host", "none", "machine_ungranted", "tm_own", "agent"):
+            with self.subTest(who), self.assertRaises(actions.Conflict):
+                actions.perform(self.conn, "task.add", req, actor=self.actor[who], via="mcp", key="k" * 12)
 
 
 class Reads(Base):
