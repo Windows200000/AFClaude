@@ -16,6 +16,7 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                Later column (COLUMNS, no version bump): projects.manager_session
                (goal 5: a managed project's stages are worked by that session,
                not by per-task dispatcher sessions).
+               Later column (COLUMNS, no version bump): tasks.agreed (a stage's agreed date, stage_eta.py)
                Later column (COLUMNS, no version bump): tasks.estimated_sessions
                (D-213: how many full session windows the stage still needs, set by
                the task-manager or the stage-ETA review; NULL = stage_eta.py's default).
@@ -168,6 +169,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from types import FrameType
 from typing import Any, Literal, TypeVar, overload
+from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 from datadir import DataDirError as DataDirError, ENV_FILE as ENV_FILE, data_dir as data_dir, import_dir as import_dir   # noqa: E402  (AFCLAUDE_DATA, no default: D-180)
@@ -1289,7 +1291,9 @@ COLUMNS = {
               # question to the human inbox (A4 uses them; NULL everywhere until then)
               ("blocked_by", "TEXT"), ("forwarded_at", "TEXT"),
               # D-394: what a `finishing` stage's last piece waits for (a short plain phrase; NULL otherwise)
-              ("waits_for", "TEXT")],
+              ("waits_for", "TEXT"),
+              # a stage's agreed date "from/to" (agreed_span): the stage ETA shows it instead of an estimate
+              ("agreed", "TEXT")],
     "task_events": [],
     # phase 5a A2 (§3.1): the Claude session behind a machine, task-manager or agent actor (NULL for the host,
     # runners, people and every row before this column). `origin` (A4): JSON {"proposal": id, "agent": actor}
@@ -2517,7 +2521,7 @@ PRIORITIES = ("high", "medium", "low")          # order = execution order
 DEFAULT_PRIORITY = "high"
 DECISIONS = ("continue", "ignore")
 RULE_SCOPES = ("session", "project")
-TASK_EDITABLE = ("title", "description", "project", "priority", "kind", "estimated_sessions")
+TASK_EDITABLE = ("title", "description", "project", "priority", "kind", "estimated_sessions", "agreed")
 ESTIMATE_MAX = 100.0          # estimated_sessions: full session windows a stage still needs (D-213)
 PROJECT_EDITABLE = ("name", "description", "path", "manager_session")
 PROJECT_LAUNCH = ("manager_model", "manager_effort")   # D-260: only through set_project_launch (owner-only)
@@ -2634,6 +2638,38 @@ def _estimate(value: object) -> float | None:
         raise ValueError(f"estimated_sessions must be a number of session windows in 0..{ESTIMATE_MAX:g} "
                          f"or null, got {value!r}")
     return float(value)
+
+
+def agreed_span(value: object) -> tuple[datetime, datetime] | None:
+    """tasks.agreed, a stage's agreed date, as (from, to): "FROM..TO" or one date (ISO, Berlin unless an
+    offset is given; a date without a time spans its whole day; "/" separates too, as it is stored). None or
+    "": no agreed date. Anything else raises ValueError."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"agreed must be a date or FROM..TO, got {value!r}")
+    parts = [p.strip() for p in value.replace("..", "/").split("/")]
+    if len(parts) > 2:
+        raise ValueError(f"agreed must be a date or FROM..TO, got {value!r}")
+
+    def moment(text: str, last: bool) -> datetime:
+        try:
+            t = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError(f"agreed: {text!r} is not a date (YYYY-MM-DD [HH:MM])") from None
+        if last and len(text) == 10:
+            t = t.replace(hour=23, minute=59)
+        return t if t.tzinfo else t.replace(tzinfo=ZoneInfo("Europe/Berlin"))
+
+    start, end = moment(parts[0], False), moment(parts[-1], True)
+    if end < start:
+        raise ValueError(f"agreed: {value!r} ends before it starts")
+    return start, end
+
+
+def _agreed(value: object) -> str | None:
+    span = agreed_span(value)
+    return "/".join(t.isoformat(timespec="minutes") for t in span) if span else None
 
 
 def _position(value: object, what: str) -> int:
@@ -3138,7 +3174,7 @@ def next_ready_task(conn: sqlite3.Connection, kind: object = None, project: obje
 
 def _update(conn: sqlite3.Connection, task_id: int, event: str, fields: Mapping[str, object]) -> Row:
     clean: dict[str, str | float | None] = {
-        k: _estimate(v) if k == "estimated_sessions" else _clean_task_field(k, v)
+        k: _estimate(v) if k == "estimated_sessions" else _agreed(v) if k == "agreed" else _clean_task_field(k, v)
         for k, v in fields.items() if k != "project"}
     with transaction(conn):
         t = _task_row(conn, task_id)
@@ -3166,7 +3202,7 @@ def _update(conn: sqlite3.Connection, task_id: int, event: str, fields: Mapping[
 
 
 def update_task(conn: sqlite3.Connection, task_id: int, **fields: object) -> Row:
-    """Change title/description/project/priority/kind/estimated_sessions. Logs one 'updated'
+    """Change title/description/project/priority/kind/estimated_sessions/agreed. Logs one 'updated'
     event with {field: [old, new]} (nothing is logged if nothing changed).
     A new project appends the task as that project's last stage. A decision question's kind, title and
     description follow its entry (reword_question), nobody edits them."""

@@ -10,6 +10,8 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py edit ID [--title T] [-d TEXT] [--project P] [--kind K] [--sessions N|""]
                                            --sessions: estimated session windows the stage still
                                            needs (stage ETA, D-213); "" clears it
+                  [--agreed "FROM..TO"|""] an agreed date (ISO, Berlin; or one date): the stage ETA shows
+                                           it instead of an estimate, later stages count from it
     tasks.py prio ID high|medium|low       one stage's priority
     tasks.py move ID N                     stage N (1 = first) within its project
     tasks.py project add NAME [-d TEXT] [--path DIR] [--rank N]
@@ -1190,8 +1192,10 @@ def run(conn, args):
                                ("project", project_ref(args.project)), ("kind", args.kind)) if v is not None}
         if args.sessions is not None:
             f["estimated_sessions"] = float(args.sessions) if args.sessions.strip() else None
+        if args.agreed is not None:
+            f["agreed"] = args.agreed
         if not f:
-            raise ValueError("nothing to change (use --title/-d/--project/--kind/--sessions)")
+            raise ValueError("nothing to change (use --title/-d/--project/--kind/--sessions/--agreed)")
         task_out(args, act(conn, "task.edit", task_id=args.id, **f))
     elif c == "prio":
         task_out(args, act(conn, "task.priority", task_id=args.id, priority=args.priority))
@@ -1666,6 +1670,8 @@ def parser():
     p.add_argument("--kind", choices=store.TASK_KINDS)
     p.add_argument("--sessions", metavar="N", help='estimated session windows this stage still needs '
                    '(stage ETA, D-213); "" = clear (the default from history is used)')
+    p.add_argument("--agreed", metavar="FROM..TO", help='the stage\'s agreed date, e.g. "2026-12-24 18:00..2026-12-28 06:00" '
+                   'or "2026-12-24" (Berlin); shown instead of the estimate; "" = clear')
     p = sub.add_parser("prio", parents=[js], help="set one stage's priority")
     p.add_argument("id", type=int)
     p.add_argument("priority", choices=store.PRIORITIES)

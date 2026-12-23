@@ -945,7 +945,7 @@ def task_ask(conn: sqlite3.Connection, ctx: Ctx, question: Any, project: Any = N
 
 @action("task.edit", "task", extra=store.TASK_EDITABLE)
 def task_edit(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, version: Any = None, **fields: Any) -> Result:
-    """title / description / project (None = no project) / priority / kind."""
+    """title / description / project (None = no project) / priority / kind / estimated_sessions / agreed."""
     return _task_change(conn, task_id, version, lambda: store.update_task(conn, task_id, **fields))
 
 
