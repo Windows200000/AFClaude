@@ -287,11 +287,12 @@ class Terminal(Notices):
             return None, send("send-keys", lambda again=False: None)
         for target, name, new in ((ka.host, "run_on_host", host_call), (ka, "send_to_idle", idle), (ka, "tmux_name", lambda s: "afc-x"),
                                   (ka, "launch_cwd", lambda *a: "/p"), (pp.time, "sleep", self.slept.append),
-                                  (ka, "fire", lambda sid, cwd, text, plan, **kw: self.sent.append((plan, kw["prompt"], text)) or (0, "", "")),
                                   (permission_log, "record", lambda payload, now: self.logged.append(payload))):
             p = mock.patch.object(target, name, new)
             p.start()
             self.addCleanup(p.stop)
+        # no patch: its cleanup runs after Env's tearDown and would put Env's fake back for every later module
+        ka.fire = lambda sid, cwd, text, plan, **kw: self.sent.append((plan, kw["prompt"], text)) or (0, "", "")
         self.fired(30)
         self.asked = [call(self.ago(2), "u1"), call(self.ago(2), "u2", "Bash")]
         self.talk(*self.asked)
