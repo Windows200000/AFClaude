@@ -291,12 +291,31 @@ class SubagentModels(Bridge):
         for opts, want in ((o + s, {**eo, **es}), (o, eo), (s, es)):
             r, line = self.run_ka("--model", "claude-opus-5-6", *opts)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(self.settings(line), {"env": want})
+            self.assertEqual(self.settings(line)["env"], want)
+            self.assert_hooks(self.settings(line), os.path.join(self.tmp, "ka"))
 
-    def test_without_them_no_settings(self):
+    def assert_hooks(self, settings, repo):
+        """The refusing hooks (D-424) run `repo`'s permission_prompt.py; one that can't run refuses too."""
+        hooks = settings["hooks"]
+        self.assertEqual(set(hooks), {"PermissionRequest", "Elicitation"})
+        for event, rc, more in (("PermissionRequest", 1, {"onFailure": "block"}), ("Elicitation", 2, {})):
+            command = f"python3 {thk.shlex.quote(repo + '/permission_prompt.py')} || exit {rc}"
+            self.assertEqual(hooks[event], [{"hooks": [{"type": "command", "command": command, "timeout": 30, **more}]}])
+
+    def test_without_them_only_the_hooks(self):
+        for repo in (None, os.path.join(self.tmp, "a checkout")):
+            with mock.patch.dict(os.environ, {"KA_REPO": repo} if repo else {}):
+                r, line = self.run_ka("--model", "haiku")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(set(self.settings(line)), {"hooks"})
+            self.assert_hooks(self.settings(line), repo or os.path.join(self.tmp, "ka"))
+
+    def test_a_hook_that_cannot_run_ends_as_a_refusal(self):
         r, line = self.run_ka("--model", "haiku")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("--settings", line)
+        hooks = self.settings(line)["hooks"]
+        for event, rc in (("PermissionRequest", 1), ("Elicitation", 2)):     # no permission_prompt.py in this folder
+            got = subprocess.run(["bash", "-c", hooks[event][0]["hooks"][0]["command"]], input=b"{}", capture_output=True, timeout=60)
+            self.assertEqual(got.returncode, rc)
 
     def test_bad_ids_and_no_model_are_refused_by_the_script_and_the_kit(self):
         he = thk.load_he(self.hj)

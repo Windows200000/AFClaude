@@ -889,6 +889,7 @@ class KaResume(unittest.TestCase):
         self.assertIn(f"Bash(python3 {repo}/keepalive.py --rules-for:*)", text)
         self.assertIn("claude agents:*", text)
         self.assertEqual(text.count("--rules-for"), 1)
+        self.assertIn(f"python3 {repo}/permission_prompt.py", text)      # the refusing hook (D-424) is the repo's too
 
     def test_without_KA_REPO_it_is_the_scripts_own_dir_and_a_path_the_rule_syntax_cannot_hold_is_refused(self):
         self.assertEqual(self.run_ka().returncode, 0)

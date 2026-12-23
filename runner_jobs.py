@@ -44,7 +44,7 @@ import sys
 import tempfile
 import traceback
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, TextIO
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -207,6 +207,22 @@ def wal_check_tick() -> str:
 
 
 FUNCTIONS["wal_check"] = ("wal_check.log", wal_check_tick)
+
+
+def refusals_import_tick() -> str:
+    """D-425: the refused permission prompts from the hook's file into the database (permission_log.import_queue)."""
+    import permission_log
+    import store
+    conn = store.connect()
+    try:
+        line = permission_log.import_queue(conn, datetime.now(timezone.utc))
+    finally:
+        conn.close()
+    print(line)
+    return line
+
+
+FUNCTIONS["refusals_import"] = ("refusals_import.log", refusals_import_tick)
 
 # phase 3a S7 (docs/phase3a_plan.md §5 S7): the inbox's own passes (inbox_worker.py), replacing the
 # legacy mode's worker thread (gone since S9).

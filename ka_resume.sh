@@ -26,13 +26,15 @@
 #    --opus-model / --sonnet-model: the full ids the aliases `opus` / `sonnet` stand for in the session, so its subagents run on
 #    the versions AFClaude adopted (D-408): `--settings` with ANTHROPIC_DEFAULT_OPUS_MODEL / _SONNET_MODEL, which wins over the
 #    project's settings and the process environment; none = Claude Code's own versions;
+#    every start also gets the hooks that refuse a permission prompt or an MCP server's form while nobody is there
+#    (`--settings`, KA_REPO's permission_prompt.py, D-424), so they hold in every project, not only in AFClaude's own;
 #    --no-tools: start it with no tools at all and no MCP server (`--tools "" --strict-mcp-config`): a one-turn probe of a restored
 #    session (afclaude validate --resume-turn, kit 14) must not act on the project's settings that allow tasks.py, deploy or MCP tools;
 #    --no-remote-control: start it without --remote-control, the session category's setting,
 #    D-269 / remote_control.py; a live tmux session keeps what it was started with)
 set -euo pipefail
 DIR="$(dirname "$(readlink -f "$0")")"
-SID="" T="" MSG="" CWD="" NAME="" MODEL="" OPUS="" SONNET="" EFFORT=high NEW=0 RC=(--remote-control) CFG="" TOOLS=() SETTINGS=()
+SID="" T="" MSG="" CWD="" NAME="" MODEL="" OPUS="" SONNET="" EFFORT=high NEW=0 RC=(--remote-control) CFG="" TOOLS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --session) SID="$2"; shift 2;;
@@ -65,8 +67,6 @@ for pair in "opus=$OPUS" "sonnet=$SONNET"; do
   [ -z "${pair#*=}" ] || [[ "${pair#*=}" =~ ^claude-"${pair%%=*}"-[0-9]{1,2}(-[0-9]{1,2})?$ ]] ||
     { echo "--${pair%%=*}-model ${pair#*=} is no full ${pair%%=*} model id" >&2; exit 2; }
 done
-ALIASES="${OPUS:+\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"$OPUS\"}${SONNET:+${OPUS:+,}\"ANTHROPIC_DEFAULT_SONNET_MODEL\":\"$SONNET\"}"
-[ -z "$ALIASES" ] || SETTINGS=(--settings "{\"env\":{$ALIASES}}")
 # <repo>/data is the container's read-write mount: a .claude/settings.json (hooks) or CLAUDE.md
 # written there would run on the host in a session started there (review k2 H3). docker/host_exec.py
 # refuses it too (and any --cwd that is not already its own realpath); this is the same check for a
@@ -160,6 +160,18 @@ esac
 # only that one script of the AFClaude checkout with that one option (KA_REPO; the rule syntax breaks on , ( ) in the path)
 KA_REPO="${KA_REPO:-$DIR}"
 [[ "$KA_REPO" == /* && "$KA_REPO" != *[,\(\)$'\n']* ]] || { echo "KA_REPO $KA_REPO must be an absolute path without , ( ) or a newline" >&2; exit 2; }
+# The hooks of D-423/D-424, for the session and its subagents: they only refuse, outside a run the prompt opens as always. A hook
+# that can't run refuses too ("onFailure": block; the form hook's exit 2), so a checkout without the file never freezes a run.
+SETTINGS="$(python3 -I - "$KA_REPO/permission_prompt.py" "$OPUS" "$SONNET" <<'PY'
+import json, shlex, sys
+script, opus, sonnet = sys.argv[1:4]
+def hook(rc, **more):
+    return [{"hooks": [{"type": "command", "command": f"python3 {shlex.quote(script)} || exit {rc}", "timeout": 30, **more}]}]
+env = {k: v for k, v in (("ANTHROPIC_DEFAULT_OPUS_MODEL", opus), ("ANTHROPIC_DEFAULT_SONNET_MODEL", sonnet)) if v}
+print(json.dumps({**({"env": env} if env else {}),
+                  "hooks": {"PermissionRequest": hook(1, onFailure="block"), "Elicitation": hook(2)}}))
+PY
+)"
 ALLOW="Bash($DIR/ka_resume.sh:*),Bash(claude agents:*),Bash(python3 $KA_REPO/keepalive.py --rules-for:*)"
 # the host kit (host_exec.py) names a directory outside its versioned install dir
 RUN_DIR="${AFCLAUDE_KIT_RUN:-$DIR/run}"
@@ -176,7 +188,7 @@ mkdir -p "$RUN_DIR"
   # env -i drops everything: the session's own config dir has to be named here (phase 5d X1)
   [ -z "$CFG" ] || printf 'CLAUDE_CONFIG_DIR=%q ' "$CFG"
   printf 'claude'
-  printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} ${TOOLS[@]+"${TOOLS[@]}"} ${SETTINGS[@]+"${SETTINGS[@]}"} --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
+  printf ' %q' "${START[@]}" ${RC[@]+"${RC[@]}"} ${TOOLS[@]+"${TOOLS[@]}"} --settings "$SETTINGS" --name "$NAME" --model "$MODEL" --effort "$EFFORT" \
     --permission-mode "$MODE" "--allowedTools=$ALLOW" -- "$MSG"
   echo
 } >"$RUN"

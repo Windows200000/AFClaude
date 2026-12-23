@@ -3461,8 +3461,9 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
                          and not stall.get("run_now") else (None, []))
     # 5a A5 (D-188): the project's postponed proposals come back at its next continue; a failure raises (abort)
     postponed = proposals_postponed(project["project_id"], cwd) if project else None
-    msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(stall.get("insert"), pace), held),
-                                                            postponed), insert), notes), tasks))
+    refused = refusals_open(project["project_id"], cwd) if project else None   # D-425, the same way
+    msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(
+        stall.get("insert"), pace), held), postponed), refused), insert), notes), tasks))
     if plan == "send-keys" and len(msg.encode()) > TMUX_LINE_MAX:
         # typed into the running session: tmux would refuse the line, so abort the start before anything goes out
         # (D-235); a resume plan passes the message as an argument and has no such limit (kept as it was)
@@ -4714,6 +4715,18 @@ def proposals_postponed(project_id, cwd):
     conn = store.connect()
     try:
         return delivery.postponed_insert(conn, int(project_id), cwd or None)
+    finally:
+        conn.close()
+
+
+def refusals_open(project_id, cwd):
+    """D-425: the project's refused permission prompts without a permanent way yet, as one line for a start's
+    message (permission_log.open_insert), or None. A DB failure raises: the caller aborts the start (D-235)."""
+    import permission_log
+    import store
+    conn = store.connect()
+    try:
+        return permission_log.open_insert(conn, int(project_id), cwd or None)
     finally:
         conn.close()
 
@@ -6440,7 +6453,8 @@ def _fillup_plan_any(sid, now):
 
 def watch_tick(sid, now, args):
     """The runner's `watch` job: the detection (watch_pass) and the plan steps of the last stretch,
-    the postponed / planned start, the fill-up and an open sprint (their acts stored, store_act). Each part's
+    the postponed / planned start, the fill-up and an open sprint (their acts stored, store_act), and the look
+    for a call that stands still (permission_prompt.py). Each part's
     failure is reported as the watcher reports it (fail_stop) and the others still run. -> the
     result, next_due: the next last-stretch slot start, the fill-up's prefetch or recheck time."""
     st = load_state()
@@ -6457,6 +6471,11 @@ def watch_tick(sid, now, args):
         store_act("last_stretch", sid, p and p["key"], p and now, now, hold=True)
     except Exception as e:   # noqa: BLE001
         fail_stop(f"watcher pass failed: {type(e).__name__}", str(e)[:500])
+    try:
+        import permission_prompt
+        permission_prompt.watch_open_calls(sid, now)     # D-423: a call nobody answers: a notice for the owner
+    except Exception as e:   # noqa: BLE001
+        fail_stop(f"open-call check failed: {type(e).__name__}", str(e)[:500])
     try:
         plan_deferred_act(sid, now, st)
     except Exception as e:   # noqa: BLE001

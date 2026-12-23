@@ -245,6 +245,9 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("dispatcher", 25, every=10 * MIN, paused="handler", what="dispatcher"),
     Job("quickview", 2, every=3 * MIN, pause_on_failure=False, what="quickview export"),
     Job("docs_import", 5, every=10 * MIN, what="docs import"),
+    # D-425: only a log; a failure alerts, the lines stay in their file for the next round
+    Job("refusals_import", 2, every=10 * MIN, offset=50 * SEC, pause_on_failure=False,
+        what="import of the refused permission prompts (permission_log.import_queue)"),
     Job("prune_logs", 10, daily=(3, 17), what="log retention"),
     Job("prune_runs", 10, daily=(3, 27), what="runner run-record retention (runner_runs)"),
     # phase 5c B3 (D-287): the daily database backup, write-once with retention (backup.py, backup_keep); its time
@@ -346,7 +349,7 @@ LATE_STOP_GRACE = 8.0
 # their cron lines in the same commit; S9 removed the crontabs).
 RUNNER_OWNS: frozenset[str] = frozenset({"stall_scan", "prune_runs", "status_snapshot", "sampler", "dispatcher",
                                          "quickview", "docs_import", "prune_logs", "usage_review", "at", "window_start",
-                                         "proposal_alert", "host_check", "backup", "wal_check",
+                                         "proposal_alert", "host_check", "backup", "wal_check", "refusals_import",
                                          "inbox", "inbox_verify", "request"}
                                         | WATCHER_PASSES)
 

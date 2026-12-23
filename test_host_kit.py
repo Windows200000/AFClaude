@@ -58,6 +58,10 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                 # 14 = 13 + claude-verify and --no-tools (X6), the model settings, the model probe, autoContinueAtUsageLimit (D-407, D-408)
                 "14": {"whitelist": "fd3f1f09f1607788", "host_exec.py": "c23772230907f5eb6cea7a785c60b033a815f2a014dde01c4c2c7cbb1024a98b",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "80f940efbbab8de342404e4e7f034eff7d0e7425a52e0a8c890561b607d50539",  # public-check: allow (sha256 pin)
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                # 15 = 14 + the refusing hooks in every start and tmux-refuse (D-424)
+                "15": {"whitelist": "0e1b2e96076914bb", "host_exec.py": "8d8ade708d253f55a0b1c873163a68d0bb39494900cd3803f72ce16f3297d4af",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "e6e5be7caf115c3af5bd2b033a99d7851c8c6282675f60f66380104aadc1dc93",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
@@ -903,7 +907,7 @@ class InstallScript(unittest.TestCase):
         # a newer kit is installed first; the next install's final check fails -> link and file as before
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
         # the stub ssh-keygen cannot read the key from authorized_keys: the line check fails
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
@@ -921,7 +925,7 @@ class InstallScript(unittest.TestCase):
         the link are back, nothing is left over."""
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
         real, once = shutil.which("mv"), os.path.join(self.tmp, "mv-failed")
@@ -1041,11 +1045,11 @@ class InstallScript(unittest.TestCase):
         with open(link) as fh:
             self.assertEqual(fh.read(), "#!/bin/sh\necho mine\n")
 
-    def test_upgrading_an_installed_kit_6_to_14(self):
+    def test_upgrading_an_installed_kit_6_to_15(self):
         """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 14 beside it:
         host.json and the key line stay, version 6 stays as it was, `current` moves, the wrapper is installed and linked."""
         kits = os.path.join(self.share, "host-kit")
-        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "6"')
+        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "6"')
         self.assertEqual(self.run_install().returncode, 0)
         six = os.path.join(kits, "6")
         os.unlink(os.path.join(six, "afclaude"))                           # kit 6 had no wrapper
@@ -1057,8 +1061,8 @@ class InstallScript(unittest.TestCase):
         shutil.copy(os.path.join(HERE, "docker", "host-kit", "host_exec.py"), os.path.join(self.src, "docker", "host-kit"))
         r = self.run_install(args=["--data", self.data])                   # the install of the checkout with kit 8
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(os.readlink(os.path.join(kits, "current")), "14")
-        self.assertEqual(sorted(os.listdir(os.path.join(kits, "14"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
+        self.assertEqual(os.readlink(os.path.join(kits, "current")), "15")
+        self.assertEqual(sorted(os.listdir(os.path.join(kits, "15"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
         self.assertEqual({n: open(os.path.join(six, n), "rb").read() for n in os.listdir(six)}, before6)
         with open(os.path.join(self.share, "host.json"), "rb") as fh:
             self.assertEqual(fh.read(), conf)
@@ -1067,7 +1071,7 @@ class InstallScript(unittest.TestCase):
         cur = os.path.join(kits, "current", "host_exec.py")
         env = {"SSH_ORIGINAL_COMMAND": "kit-version", "PATH": os.environ["PATH"], "HOME": self.home}
         info = json.loads(subprocess.run([cur], env=env, capture_output=True, text=True, timeout=60).stdout)
-        self.assertEqual((info["kit_version"], sorted(info["files"])), ("14", ["afclaude", "host_exec.py", "ka_resume.sh"]))
+        self.assertEqual((info["kit_version"], sorted(info["files"])), ("15", ["afclaude", "host_exec.py", "ka_resume.sh"]))
 
     def test_a_failure_after_the_wrapper_link_is_made_puts_the_old_link_back(self):
         """K5: the final check fails after the bin link was switched: it points where it did before (or is gone)."""
@@ -1380,7 +1384,7 @@ class InstallScript(unittest.TestCase):
 
     def test_a_stopped_change_of_an_install_leaves_no_new_folder(self):
         self.assertEqual(self.run_install().returncode, 0)
-        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
         before, hj = self.tree(), self.host_json()
         d2 = os.path.join(self.tmp, "d2")
         r = self.run_install("--add-data", d2, "--add-root", d2 + "/r", args=["--data", self.data])
@@ -1430,7 +1434,7 @@ class InstallScript(unittest.TestCase):
 
     def test_what_could_not_be_put_back_is_named_and_not_called_undone(self):
         self.assertEqual(self.run_install().returncode, 0)
-        self.patch_kit('HOST_KIT_VERSION = "14"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
         write_json(os.path.join(stub, "ssh-keygen"),
@@ -1449,7 +1453,7 @@ LEGACY_EXEC = os.path.join(HERE, "docker", "host_exec.py")
 # change of it replaces that bridge at once. It is
 # removed only after the owner removed the old line (docs/phase5b_plan.md K2).
 LEGACY_SHA256 = "17bf10ba51fd04dc33c95c20ef00db0dd4622cf663281f893aeec6e236fb5b81"
-KIT_ONLY = [["kit-version"], ["host-config", "get"], ["tmux-check"], ["df"],
+KIT_ONLY = [["kit-version"], ["host-config", "get"], ["tmux-check"], ["tmux-refuse", "afc-00000000"], ["df"],
             ["clock"], ["sessions", "default"], ["transcripts", "default", "--changed-since", "0"],
             ["doc-files", "read", "/x", "PROGRESS.md"], ["claude", "auth", "status"], ["claude", "doctor"]]
 
@@ -1481,7 +1485,7 @@ class LegacyBridge(unittest.TestCase):
     def test_a_new_kit_command_is_known_to_the_legacy_list(self):
         he = load_he(os.devnull)
         self.assertEqual(set(he.COMMANDS) - host.LEGACY_HEADS,
-                         {"kit-version", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check",
+                         {"kit-version", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check", "tmux-refuse",
                           "df", "clock", "claude-config", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
 
     def test_the_runner_shapes_are_accepted_by_the_legacy_bridge(self):
@@ -2160,6 +2164,53 @@ class KitReads(TempDir):
         for cmd in ("tmux-check afc-x", "tmux-check now"):
             self.assertEqual(self.call(cmd).returncode, 126, cmd)
 
+    PROMPT = (" Do you want to create x.txt?\n ❯ 1. Yes\n   2. Yes, and switch to accept edits (shift+tab)\n   3. No\n"
+              "\n Esc to cancel · Tab to amend\n\n\n")
+    SERVER = ("New MCP server found in this project: notes\n\n ❯ 1. Use this MCP server\n   2. Continue without it\n\n"
+              "{} to confirm · {}\n")
+
+    def refuse(self, pane, clients="", rc=0):
+        """tmux_refuse with a stubbed tmux: what it printed and every tmux call it made."""
+        calls, out = [], io.StringIO()
+
+        def run(argv, **kw):
+            calls.append(argv[1:])
+            text = {"list-clients": clients, "capture-pane": pane, "send-keys": ""}[argv[1]]
+            return subprocess.CompletedProcess(argv, rc if argv[1] == "capture-pane" else 0, text, "boom")
+        with mock.patch.object(self.he.subprocess, "run", run), mock.patch("sys.stdout", out), mock.patch("sys.stderr"):
+            code = self.he.tmux_refuse("afc-00000000")
+        return code, json.loads(out.getvalue() or "null"), calls
+
+    def test_tmux_refuse_types_one_escape_into_a_prompt(self):
+        for pane, kind in ((self.PROMPT, "permission"), (self.SERVER.format("Enter", "Esc to cancel"), "server"),
+                           (self.SERVER.format("enter", "esc to reject"), "server")):
+            code, said, calls = self.refuse(pane, clients=f"{int(time.time()) - 3600}\n")
+            self.assertEqual((code, said), (0, {"refused": kind, "why": ""}))
+            self.assertEqual([c[0] for c in calls], ["list-clients", "capture-pane", "send-keys"])   # the look is the last thing before
+            self.assertEqual(calls[-1], ["send-keys", "-t", "=afc-00000000:", "Escape"])
+
+    def test_tmux_refuse_types_nothing_into_anything_else(self):
+        box = "\n──────\n❯ \n──────\n  auto mode on · esc to interrupt\n"
+        for pane in ("", "$ ", self.PROMPT + box, self.SERVER.format("Enter", "Esc to cancel") + box,         # a quoted prompt
+                     " Do you want to go?\n ❯ 1. Yes\n   2. No\n", " ❯ 1. Yes\n   2. No\n Esc to cancel\n",
+                     " Do you want to go?\n ❯ 1. Yes\n   2. Maybe\n Esc to cancel\n",
+                     " Which colour?\n ❯ 1. Red\n   2. Blue\n Enter to select · Esc to cancel\n",
+                     " Select a model\n ❯ 1. Default\n Enter to confirm · Esc to cancel\n", box):
+            code, said, calls = self.refuse(pane)
+            self.assertEqual((code, said), (0, {"refused": None, "why": "no prompt"}), pane)
+            self.assertNotIn("send-keys", [c[0] for c in calls])
+        code, said, calls = self.refuse(self.PROMPT, clients=f"{int(time.time()) - 9999}\n{int(time.time()) - 30}\n")
+        self.assertEqual((code, said), (0, {"refused": None, "why": "in use"}))       # the owner is at it
+        self.assertNotIn("send-keys", [c[0] for c in calls])
+        code, said, calls = self.refuse(self.PROMPT, rc=1)
+        self.assertEqual((code, said), (1, None))
+        self.assertNotIn("send-keys", [c[0] for c in calls])
+
+    def test_tmux_refuse_takes_one_afclaude_session(self):
+        for cmd in ("tmux-refuse", "tmux-refuse main", "tmux-refuse afc-a afc-b", "tmux-refuse =afc-a"):
+            self.assertEqual(self.call(cmd).returncode, 126, cmd)
+        self.assertEqual(host.bridge_argv(["tmux-refuse", "afc-00000000"]), ["tmux-refuse", "afc-00000000"])
+
     def test_every_new_bridge_shape_is_built_by_host_py_and_accepted_by_the_kit(self):
         proj = os.path.join(self.root, "proj")
         os.mkdir(proj)
@@ -2179,7 +2230,8 @@ class KitReads(TempDir):
                      ["doc-files", "read", proj], ["doc-files", "read", "rel", "GOALS.md"],
                      ["doc-files", "read", proj, "README.md"], ["doc-files", "write", proj, "GOALS.md"],
                      ["doc-files", "read", proj, "GOALS.md", "GOALS.md"], ["df", "-h"], ["clock", "x"],
-                     ["tmux-check", "x"]):
+                     ["tmux-check", "x"], ["tmux-refuse"], ["tmux-refuse", "main"], ["tmux-refuse", "=afc-a"],
+                     ["tmux-refuse", "afc-a", "Enter"]):
             with self.assertRaises(ValueError, msg=argv):
                 host.bridge_argv(argv)
 

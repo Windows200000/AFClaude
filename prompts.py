@@ -168,6 +168,8 @@ PROMPTS: dict[str, Prompt] = {
     "nightly_tasks_due": Prompt(("tasks",), used_by="a night start's continue (nightly_tasks.start_insert)"),
     "proposals_postponed": Prompt(("postponed", "tools"), used_by="a continue's insert naming the postponed "
                                   "agent proposals (delivery.postponed_insert, phase 5a A5)"),
+    "refusals_open": Prompt(("refused", "tools"), used_by="a run's first message, naming the refused permission prompts "
+                            "without a permanent way (permission_log.open_insert, D-425)"),
     "nightly_task": Prompt(("name", "report", "title"), used_by="head of a nightly task brief"),
     "usage_haiku": Prompt(("gaps", "n", "name", "prompts", "totals"), used_by="usage_sampler Haiku judge"),
 }

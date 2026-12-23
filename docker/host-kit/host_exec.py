@@ -39,6 +39,8 @@ KA_REPO use it, none given = `repo`; D-406):
   tmux-clients <name>      tmux list-clients -F '#{client_activity}' (read-only: the owner typing in an
                            attached terminal holds a compaction, D-238)
   tmux-capture <name>      tmux capture-pane -e -p (read-only: a draft in the input box holds a compaction)
+  tmux-refuse <name>       one Escape into the pane, only if it shows a permission prompt or the question about a new
+                           tool server right now and nobody typed there lately (D-424); JSON {refused, why}
   tmux-rename <name> <new>
                            tmux rename-session (the one-time rename to a readable name, D-281)
   (<name>: a tmux session name, afc-<[a-z0-9-], at most 36>: TMUX below, names.py)
@@ -177,14 +179,14 @@ import time
 from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
 
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
-# host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`, `--opus-model` / `--sonnet-model`, `--model` required, the model probe). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+# host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`, `--opus-model` / `--sonnet-model`, `--model` required, the model probe; 15: ka_resume.sh's refusing hooks, `tmux-refuse`). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
-HOST_KIT_VERSION = "14"
+HOST_KIT_VERSION = "15"
 CONFIG_FORMAT = 2
 # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
 COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
             "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
-            "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-rename", "transcript-read",
+            "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-refuse", "tmux-rename", "transcript-read",
             "transcripts", "usage-cache")
 OUT_MAX = 2 * 1024 * 1024    # bytes of output this file produces itself (the commands it only runs write straight through)
 KIT_DIR = os.path.dirname(os.path.abspath(__file__))   # <share>/afclaude/host-kit/current when run by sshd
@@ -1386,6 +1388,54 @@ def tmux_check() -> int:
     return 0
 
 
+# ------------------------------------------------------------------ tmux-refuse (D-424, kit version 15)
+
+REFUSE_QUIET = 600           # seconds without a key from an attached terminal: below it the owner is using the session
+
+
+def refusable_dialog(text: str) -> Optional[str]:
+    """What a pane capture (plain text) shows, as far as Escape is a plain "no" to it: "permission" (Claude Code's
+    permission prompt), "server" (the question about a new tool server at a session's start), else None. The dialog's
+    footer must be the pane's last line: with the input box there the chat may quote anything. Kept identical in
+    permission_prompt.py (this file runs alone; test_permission_prompt.py compares them)."""
+    lines = [ln.strip() for ln in text.split("\n") if ln.strip()][-40:]
+    if not lines or not re.search(r"\besc to (cancel|reject)\b", lines[-1], re.I):
+        return None
+    yes = [i for i, ln in enumerate(lines) if re.match(r"(❯ *)?1\. Yes\b", ln)]
+    if yes and any(re.match(r"(❯ *)?[2-5]\. No\b", ln) for ln in lines[yes[-1]:]) \
+            and any(re.search(r"\bDo you want to\b", ln) for ln in lines[max(0, yes[-1] - 3):yes[-1]]):
+        return "permission"
+    if re.search(r"\benter to confirm\b", lines[-1], re.I) and any(re.search(r"\bNew MCP servers? found\b", ln) for ln in lines):
+        return "server"
+    return None
+
+
+def tmux_refuse(name: str) -> int:
+    """Say no to the prompt session `name` stands still on: look at the terminal's use and the pane, and only then, at
+    once, one Escape. Never another key, and none into anything else the pane may show."""
+    here = safe_cwd()
+
+    def tmux(*a: str) -> str:
+        r = subprocess.run(["tmux", *a], env=ENV, cwd=here, capture_output=True, text=True, timeout=CHECK_TIMEOUT)
+        if r.returncode != 0:
+            raise RuntimeError(f"tmux {a[0]} rc={r.returncode}: {r.stderr.strip()[:200]}")
+        return r.stdout
+
+    try:
+        keys = [int(x) for x in tmux("list-clients", "-t", "=" + name, "-F", "#{client_activity}").split() if x.isdigit()]
+        kind = refusable_dialog(tmux("capture-pane", "-p", "-t", "=" + name + ":"))
+        why = "no prompt" if kind is None else "in use" if keys and time.time() - max(keys) < REFUSE_QUIET else ""
+        if not why:
+            tmux("send-keys", "-t", "=" + name + ":", "Escape")
+    except (RuntimeError, subprocess.TimeoutExpired) as e:
+        log(f"tmux-refuse {name} FAILED: {e}")
+        print(f"host_exec: tmux-refuse failed: {e}", file=sys.stderr)
+        return 1
+    log(f"OK tmux-refuse {name}: {why or 'refused a ' + str(kind) + ' prompt'}")
+    print(json.dumps({"refused": None if why else kind, "why": why}))
+    return 0
+
+
 # ------------------------------------------------------------------ claude-config apply (phase 5d X2, kit version 9)
 
 CONFIG_STDIN_MAX = 4 * 1024 * 1024                          # bytes of one apply spec
@@ -2410,6 +2460,8 @@ def main() -> int:
     elif head == "clock" and not args:
         emit(json.dumps({"epoch_ms": int(time.time() * 1000)}) + "\n")
         return 0
+    elif head == "tmux-refuse" and len(args) == 1 and TMUX.match(args[0]):
+        return tmux_refuse(args[0])
     elif head == "tmux-check" and not args:
         return tmux_check()
     elif head == "kit-version" and not args:

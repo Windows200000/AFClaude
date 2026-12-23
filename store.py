@@ -106,6 +106,9 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                one row per sprint (a task-manager driven until the week is full), at most one open; written
                only through actions.py's sprint.* actions; action_requests.params (COLUMNS) carries a
                sprint_start request's mode and stop.
+               permission_refusals / refusal_causes (D-425, additive the same way, REFUSALS_SCHEMA): the
+               permission prompts AFClaude's hook refused during a run, grouped by cause
+               (permission_log.py; actions.py's refusal.* write them).
                typed_messages (goal 12 S2, additive the same way, TYPED_SCHEMA): every message
                AFClaude typed or launched with (keepalive.fire; actions.py's typed.record), its driver
                and the hash of its text, for the usage split's "who drove a turn".
@@ -1040,6 +1043,41 @@ CREATE TABLE IF NOT EXISTS sprints (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sprints_one_open ON sprints((1)) WHERE status IN ('open', 'waiting_extra_reset');
 """
+# ---- refused permission prompts (D-425; permission_log.py): one row per call the hook refused because nobody was there
+# to answer its prompt (uid = the log line it was imported from; did_next: what the session did instead, followed_at when
+# that was looked up), and one row per cause (what a permanent way would solve at once), per project (NULL: a folder no
+# project has). state: open | solved, with the task-manager's note on how; a solved cause refused again opens again.
+# Written only through actions.py's refusal.* actions. Additive, no schema_version bump.
+REFUSALS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS refusal_causes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id  INTEGER REFERENCES projects(id),
+    cause       TEXT NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'solved')),
+    note        TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    updated_by  TEXT NOT NULL             -- the actor
+);
+CREATE UNIQUE INDEX IF NOT EXISTS refusal_causes_one ON refusal_causes(COALESCE(project_id, 0), cause);
+CREATE TABLE IF NOT EXISTS permission_refusals (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid         TEXT NOT NULL UNIQUE,
+    at          TEXT NOT NULL,
+    project_id  INTEGER REFERENCES projects(id),
+    cause_id    INTEGER NOT NULL REFERENCES refusal_causes(id),
+    session_id  TEXT NOT NULL,
+    agent_id    TEXT,                     -- NULL: the main session itself
+    agent_type  TEXT,
+    tool        TEXT NOT NULL,
+    wanted      TEXT NOT NULL,
+    reason      TEXT NOT NULL,            -- '' = not known
+    cwd         TEXT NOT NULL,
+    did_next    TEXT,
+    followed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS permission_refusals_cause ON permission_refusals(cause_id, at);
+"""
 SPRINT_MODES = ("week_full", "extra_reset")
 SPRINT_OPEN = ("open", "waiting_extra_reset")
 SPRINT_CLOSED = ("ended", "failed")
@@ -1687,6 +1725,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(SETUP_SCHEMA)
     conn.executescript(TYPED_SCHEMA)
     conn.executescript(SPRINTS_SCHEMA)
+    conn.executescript(REFUSALS_SCHEMA)
     conn.executescript(ROLES_SCHEMA)
     with transaction(conn):    # BEGIN IMMEDIATE: concurrent connects add each column once
         _init_decisions_fts(conn)
@@ -2958,7 +2997,8 @@ def set_project_launch(conn: sqlite3.Connection, ref: object, **fields: str | No
 # Every table that points at projects(id) (a test checks the list against the schema's foreign keys): a
 # project that any of them still has a row for is not deleted (D-323), nothing is cascaded.
 PROJECT_REFERENCES = ("tasks", "driven_sessions", "handoffs", "project_pauses", "notices", "docs",
-                      "prompt_vars", "decisions", "grants", "agent_runs", "agent_proposals", "sprints")
+                      "prompt_vars", "decisions", "grants", "agent_runs", "agent_proposals", "sprints",
+                      "refusal_causes", "permission_refusals")
 
 
 def project_blockers(conn: sqlite3.Connection, project_id: int) -> list[str]:
@@ -4384,6 +4424,69 @@ def list_requests(conn: sqlite3.Connection, status: str | None = None, limit: in
         rows = conn.execute(f"SELECT * FROM action_requests WHERE status=? ORDER BY id DESC LIMIT {int(limit)}",
                             (status,))
     return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------- refused permission prompts (D-425, REFUSALS_SCHEMA)
+
+def get_refusal_cause(conn: sqlite3.Connection, cause_id: int) -> Row | None:
+    r = conn.execute("SELECT * FROM refusal_causes WHERE id=?", (cause_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def list_refusal_causes(conn: sqlite3.Connection, project_id: int | None = None, state: str | None = None) -> list[Row]:
+    """The causes with how often and when they were last refused, open ones first, then the newest (project_id None:
+    of all projects)."""
+    rows = conn.execute(
+        "SELECT c.*, p.name AS project_name, COUNT(r.id) AS count, MAX(r.at) AS last_at FROM refusal_causes c "
+        "LEFT JOIN projects p ON p.id = c.project_id LEFT JOIN permission_refusals r ON r.cause_id = c.id "
+        "WHERE (?1 IS NULL OR c.project_id = ?1) AND (?2 IS NULL OR c.state = ?2) "
+        "GROUP BY c.id ORDER BY c.state = 'solved', last_at DESC, c.id DESC", (project_id, state))
+    return [dict(r) for r in rows]
+
+
+def list_refusals(conn: sqlite3.Connection, cause_id: int, limit: int = 20) -> list[Row]:
+    return [dict(r) for r in conn.execute("SELECT * FROM permission_refusals WHERE cause_id=? ORDER BY at DESC, id DESC "
+                                          "LIMIT ?", (cause_id, int(limit)))]
+
+
+def refusals_to_follow(conn: sqlite3.Connection) -> list[Row]:
+    """The refusals whose session was not yet looked at for what it did instead."""
+    return [dict(r) for r in conn.execute("SELECT * FROM permission_refusals WHERE followed_at IS NULL ORDER BY id")]
+
+
+def add_refusal(conn: sqlite3.Connection, e: Mapping[str, object], project_id: int | None, actor: str) -> bool:
+    """One imported log line (permission_log.parse) and its cause: a new cause is open, a solved one opens again and
+    keeps its note. -> False when the line was imported before."""
+    if conn.execute("SELECT 1 FROM permission_refusals WHERE uid=?", (e["uid"],)).fetchone():
+        return False
+    now = now_iso()
+    c = conn.execute("SELECT id, state FROM refusal_causes WHERE COALESCE(project_id, 0)=? AND cause=?",
+                     (project_id or 0, e["cause"])).fetchone()
+    if c is None:
+        cause_id = _rowid(conn.execute("INSERT INTO refusal_causes(project_id, cause, created_at, updated_at, updated_by) "
+                                       "VALUES (?, ?, ?, ?, ?)", (project_id, e["cause"], now, now, actor)))
+    else:
+        cause_id = int(c["id"])
+        if c["state"] == "solved":
+            set_refusal_cause(conn, cause_id, "open", None, actor)
+    conn.execute("INSERT INTO permission_refusals(uid, at, project_id, cause_id, session_id, agent_id, agent_type, tool, wanted, "
+                 "reason, cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (e["uid"], e["at"], project_id, cause_id, e.get("session") or "", e.get("agent_id"), e.get("agent_type"),
+                  e["tool"], e.get("wanted") or "", e.get("reason") or "", e.get("cwd") or ""))
+    return True
+
+
+def set_refusal_cause(conn: sqlite3.Connection, cause_id: int, state: str, note: str | None, actor: str) -> Row:
+    """note None keeps the one it has."""
+    conn.execute("UPDATE refusal_causes SET state=?, note=COALESCE(?, note), updated_at=?, updated_by=? WHERE id=?",
+                 (state, note, now_iso(), actor, cause_id))
+    r = get_refusal_cause(conn, cause_id)
+    assert r is not None
+    return r
+
+
+def set_refusal_followed(conn: sqlite3.Connection, refusal_id: int, did_next: str | None) -> None:
+    conn.execute("UPDATE permission_refusals SET did_next=?, followed_at=? WHERE id=?", (did_next, now_iso(), refusal_id))
 
 
 # ---------------------------------------------------------------- sprints (sprint mode S1, SPRINTS_SCHEMA)

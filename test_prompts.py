@@ -17,6 +17,7 @@ import inbox
 import delivery  # noqa: E402
 import keepalive as ka
 import nightly_tasks
+import permission_log
 import prompts
 import store
 import usage_review as ur
@@ -448,6 +449,8 @@ class SameTextTest(unittest.TestCase):
             with mock.patch.object(store, "list_proposals",
                                    return_value=[{"id": 4, "summary": "task.edit #1: title='x'"}]):
                 out["postponed insert"] = delivery.postponed_insert(conn, 1)    # phase 5a A5
+            with mock.patch.object(store, "list_refusal_causes", return_value=[{"id": 3, "cause": "a file outside", "count": 2}]):
+                out["refusals insert"] = permission_log.open_insert(conn, 1, "/x")       # D-425
         finally:
             conn.close()
         out["inbox triage"] = inbox.triage_prompt("a {message}")
