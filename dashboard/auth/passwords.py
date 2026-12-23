@@ -14,7 +14,8 @@ breach list (the plan asks for none). Normalising first means the same password 
 keyboard or OS still matches.
 
 One Argon2id runs at a time in a process: with lanes > 1, cryptography 50 on OpenSSL fails (MemoryError) or
-hangs when two threads derive at once, so every derive and verify here holds `_ARGON2`.
+hangs when two threads derive at once, so every derive and verify here holds `_ARGON2`. One that waits longer
+than ARGON2_WAIT_S for it raises HashStuck: a hash that hangs must show, not make every login wait for ever.
 
 Pure: no tables, no I/O. A login for an unknown username calls `verify_dummy()` so it costs the
 same time as a wrong password (§3.6)."""
@@ -27,6 +28,8 @@ import re
 import secrets
 import threading
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from cryptography.exceptions import InvalidKey
@@ -53,7 +56,22 @@ class Params:
 
 FLOOR = Params(memory_kib=64 * 1024, iterations=3, lanes=4)
 PARAMS = FLOOR   # what new hashes use; raise it here (never below FLOOR), old hashes rehash at login
+ARGON2_WAIT_S = 30.0         # a hash takes well under a second, and few callers wait (login.HASH_SLOTS)
 _ARGON2 = threading.Lock()   # see the module docstring
+
+
+class HashStuck(RuntimeError):
+    """Another hash has held the lock for ARGON2_WAIT_S: it hangs, and only a restart helps."""
+
+
+@contextmanager
+def _one_argon2() -> Iterator[None]:
+    if not _ARGON2.acquire(timeout=ARGON2_WAIT_S):
+        raise HashStuck(f"no password hash could start for {ARGON2_WAIT_S:g} s: one hangs, restart the service")
+    try:
+        yield
+    finally:
+        _ARGON2.release()
 
 
 class PasswordRuleError(ValueError):
@@ -123,7 +141,7 @@ def hash_password(password: str, params: Params = PARAMS) -> str:
         raise ValueError(f"Argon2id parameters {params} are below the floor {FLOOR}")
     kdf = Argon2id(salt=secrets.token_bytes(SALT_BYTES), length=HASH_BYTES,
                    iterations=params.iterations, lanes=params.lanes, memory_cost=params.memory_kib)
-    with _ARGON2:
+    with _one_argon2():
         return kdf.derive_phc_encoded(normalize(password).encode("utf-8"))
 
 
@@ -134,7 +152,7 @@ def verify_password(password: str, phc: str) -> bool:
     must keep working if the rule changes)."""
     parse(phc)
     try:
-        with _ARGON2:
+        with _one_argon2():
             Argon2id.verify_phc_encoded(normalize(password).encode("utf-8", "surrogatepass"), phc)
     except InvalidKey:
         return False
@@ -150,7 +168,12 @@ def needs_rehash(phc: str, params: Params = PARAMS) -> bool:
 
 @functools.cache
 def _dummy_hash() -> str:
-    return hash_password(secrets.token_urlsafe(24))
+    """A PHC string nobody has a password for: random bytes, not a derived hash, so the first unknown name after a
+    start costs one hash like every other one."""
+    def b64(n: int) -> str:
+        return base64.b64encode(secrets.token_bytes(n)).rstrip(b"=").decode("ascii")
+    return (f"$argon2id$v={ARGON2_VERSION}$m={PARAMS.memory_kib},t={PARAMS.iterations},p={PARAMS.lanes}"
+            f"${b64(SALT_BYTES)}${b64(HASH_BYTES)}")
 
 
 def verify_dummy(password: str) -> bool:

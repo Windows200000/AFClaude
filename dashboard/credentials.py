@@ -1,7 +1,7 @@
 """The local login's factors in the DB (phase 6a S4, docs/phase6a_plan.md §3.2; D-150, D-179): where a password,
 a seed or a code is hashed or sealed before it reaches actions.py, and checked against what is stored.
-Synchronous, on the caller's connection (the endpoints run them in a thread). Nothing calls them yet: the login
-(S6), the setup (S7) and the account page will.
+Synchronous, on the caller's connection (the endpoints run them in a thread): the login
+(login.py) calls them, the setup (S7) and the account page will.
 
 A user's writes go through actions.perform as that user (via `dashboard`), a failed login as `login`. Secrets
 are only ever arguments and return values here: no error, row or audit entry carries one. masterkey.ensure must
