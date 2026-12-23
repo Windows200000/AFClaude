@@ -49,8 +49,9 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, IO, Iterator, Optional, Protocol, Sequence
+from typing import Any, Callable, IO, Iterable, Iterator, Optional, Protocol, Sequence
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -62,6 +63,12 @@ import workroot  # noqa: E402
 MODES = workroot.MODES
 CLAUDE_JSON = ".claude.json"
 CREDENTIALS_FILE = ".credentials.json"
+SETTINGS_FILE = "settings.json"
+# Claude Code's own cleanup (5e §3.2): transcripts whose file mtime is older than cleanupPeriodDays of the config dir's
+# settings.json are deleted by itself; this is its value when none is set (seen with 2.1.356).
+CLAUDE_CLEANUP_DEFAULT_DAYS = 30
+CLEANUP_NOTE = "removed by Claude's own cleanup since"
+DAY_SECONDS = 86400
 # The account block of .claude.json: who the login is. Left out of the copy with --no-credentials (D-174), together with
 # CREDENTIALS_FILE.
 ACCOUNT_KEYS = ("oauthAccount", "userID", "primaryApiKey", "customApiKeyResponses", "managedSettingsNoticeSeenOrg")
@@ -383,6 +390,7 @@ class SessionRef:
     included: bool = True
     why: str = ""
     project_dir: Optional[str] = None   # the transcript's project dir on the host (None: no transcript found)
+    last_write: Optional[int] = None    # its mtime there (what Claude Code's cleanup goes by; not part of the digest)
 
 
 @dataclass
@@ -741,6 +749,9 @@ def select_shared(config: Listing, root: Listing, facts: Facts, credentials: boo
         t = resolve_link(config, e)
         sel.links[e.path] = t.path
         files[e.path] = Entry(e.path, "f", t.size, t.mtime)
+    for s in sel.sessions:
+        at = files.get(f"projects/{s.project_dir}/{s.session_id}.jsonl")
+        s.last_write = at.mtime if at else None
     for rel in sorted(files):
         m = _PROJECT_FILE.match(rel)
         sid = session_of(rel)
@@ -951,6 +962,7 @@ class ClaudePart:
     files: dict[str, dict[str, Any]]        # member -> {sha256, size, mtime}
     paths: dict[str, str]                   # member -> the staged file
     selection_digest: str = ""              # Selection.digest() of what was carried (a move records it in its audit row)
+    removed_by_cleanup: list[str] = field(default_factory=list)   # confirmed sessions Claude Code's cleanup removed since
 
 
 def check_section(c: Any, files: dict[str, Any]) -> None:
@@ -1050,13 +1062,15 @@ def config_bytes(config: Listing, sel: Selection) -> int:
 
 def selection_summary(sel: Selection) -> dict[str, Any]:
     """What the owner confirmed, in a form that can be compared later (the move's superset rule, 5e E2): per session its
-    id, kind, whether it is carried and its project dir, the project and memory dirs, the files that belong to no
+    id, kind, whether it is carried, its project dir and its transcript's last write (not in the digest: only for telling a
+    transcript Claude Code's cleanup removed since), the project and memory dirs, the files that belong to no
     session (settings, hooks, CLAUDE.md, the .claude.json subset, the history, the root's files) and the carried links with
     the file each resolves to."""
     extras = sorted(i.member for i in sel.items if "/projects/" not in i.member and "/file-history/" not in i.member
                     and "/tasks/" not in i.member)
     return {"digest": sel.digest(), "mode": sel.mode, "credentials": sel.credentials,
-            "sessions": [{"session_id": s.session_id, "kind": s.kind, "included": s.included, "project_dir": s.project_dir}
+            "sessions": [{"session_id": s.session_id, "kind": s.kind, "included": s.included, "project_dir": s.project_dir,
+                          "last_write": s.last_write}
                          for s in sorted(sel.sessions, key=lambda s: s.session_id)],
             "project_dirs": sorted(sel.project_dirs), "memory_dirs": sorted(sel.memory_dirs), "extras": extras,
             "foreign": {d: sorted(v) for d, v in sorted(sel.foreign.items())}, "links": dict(sorted(sel.linked().items()))}
@@ -1081,6 +1095,8 @@ def check_summary(s: Any) -> dict[str, Any]:
     if not all(isinstance(x, dict) and isinstance(x.get("session_id"), str) and isinstance(x.get("kind"), str)
                and isinstance(x.get("included"), bool) for x in s["sessions"]):
         raise ExportError("the confirmed selection's sessions must be {session_id, kind, included, project_dir}")
+    if not all(x.get("last_write") is None or type(x["last_write"]) is int for x in s["sessions"]):
+        raise ExportError("the confirmed selection's last_write must be a whole number of seconds")
     if not all(isinstance(x, str) for k in SUMMARY_LISTS[1:] for x in s[k]):
         raise ExportError("the confirmed selection's project_dirs, memory_dirs and extras must be lists of text")
     f = s.get("foreign")
@@ -1110,13 +1126,112 @@ def _carried_target(target: str, summary: dict[str, Any]) -> bool:
     return session_of(target) in {s["session_id"] for s in summary["sessions"] if s["included"]}
 
 
-def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> list[str]:
+# ------------------------------------------------------------------ a confirmed transcript that Claude Code removed itself
+
+@dataclass
+class Cleanup:
+    """What tells whether a confirmed transcript that is gone was removed by Claude Code's own cleanup (5e §3.2)."""
+    days: Optional[int]                             # the source config dir's cleanup period; None: unreadable (`why`)
+    why: str
+    known: dict[str, Optional[float]]               # session id -> the newest write the DB knows (None: its time is unreadable)
+    now: float
+
+
+def cleanup_days(kit: Kit, cscope: Scope, config: Listing, dest: str) -> tuple[Optional[int], str]:
+    """cleanupPeriodDays of the config dir's settings.json (Claude Code's default when the file or the key is absent).
+    -> (days, "") or (None, why it can't be told)."""
+    at = next((e for e in config.entries if e.path == SETTINGS_FILE), None)
+    if at is None:
+        return CLAUDE_CLEANUP_DEFAULT_DAYS, ""
+    if at.kind != "f":
+        return None, f"{SETTINGS_FILE} is not a regular file"
+    got = kit.fetch(cscope, [SETTINGS_FILE], dest)[SETTINGS_FILE]
+    try:
+        with open(got.local, "rb") as fh:
+            settings = json.loads(fh.read().decode())
+        if not isinstance(settings, dict):
+            raise ValueError("not an object")
+    except ValueError as e:
+        return None, f"{SETTINGS_FILE} can't be read ({e})"
+    days = settings.get("cleanupPeriodDays", CLAUDE_CLEANUP_DEFAULT_DAYS)
+    if type(days) is not int or days < 1:
+        return None, f"cleanupPeriodDays in {SETTINGS_FILE} is not a whole number of at least 1"
+    return days, ""
+
+
+def known_writes(conn: sqlite3.Connection, session_ids: Iterable[str]) -> dict[str, Optional[float]]:
+    """The newest write of each session's transcript the DB knows of (epoch seconds), from the transcript scanner's row:
+    updated_at (when it last saw the file grow, so never before the write) or the latest entry's timestamp. No row, no
+    key; a time that can't be read gives None."""
+    import store
+    out: dict[str, Optional[float]] = {}
+    for sid in session_ids:
+        row = store.get_session(conn, sid)
+        if row is None:
+            continue
+        try:
+            times = [t.timestamp() for t in (store.parse_iso(row["updated_at"]), store.parse_iso(row["last_activity"])) if t]
+        except (ValueError, TypeError):
+            out[sid] = None
+            continue
+        if times:
+            out[sid] = max(times)
+    return out
+
+
+def cleanup_evidence(kit: Kit, conn: sqlite3.Connection, ch: Chosen) -> Cleanup:
+    """The Cleanup of this look at the host (`ch`, while its staging directory still exists)."""
+    days, why = cleanup_days(kit, ch.cscope, ch.config, os.path.join(ch.stage, "cleanup"))
+    return Cleanup(days, why, known_writes(conn, [s.session_id for s in ch.sel.sessions]), time.time())
+
+
+def removed_by_cleanup(confirmed: dict[str, Any], current: dict[str, Any],
+                       cleanup: Optional[Cleanup]) -> tuple[list[str], dict[str, str]]:
+    """The confirmed sessions whose transcript is gone and whose age explains it: the last write (the later of the
+    confirmed summary's and the DB's) is at least the cleanup period ago. Only a session still listed, carried and of the
+    same kind, with no transcript anywhere now. -> (their ids, {id of a gone one that is not accepted: why})."""
+    removed: list[str] = []
+    why: dict[str, str] = {}
+    if cleanup is None:
+        return removed, why
+    try:
+        new = {s["session_id"]: s for s in current["sessions"]}
+        for c in confirmed["sessions"]:
+            sid = c["session_id"]
+            n = new.get(sid)
+            if not (c["included"] and c["project_dir"] is not None and n is not None and n["included"]
+                    and n["kind"] == c["kind"] and n["project_dir"] is None):
+                continue
+            times = [t for t in (c.get("last_write"), cleanup.known.get(sid)) if t is not None]
+            if cleanup.days is None:
+                why[sid] = cleanup.why
+            elif sid in cleanup.known and cleanup.known[sid] is None:
+                why[sid] = "the DB's time of its last write can't be read"
+            elif not times:
+                why[sid] = "no time of its last write is known"
+            elif cleanup.now - max(times) < cleanup.days * DAY_SECONDS:
+                why[sid] = (f"last written {(cleanup.now - max(times)) / DAY_SECONDS:.1f} days ago, Claude Code removes "
+                            f"only after {cleanup.days}")
+            else:
+                removed.append(sid)
+    except (KeyError, TypeError, AttributeError) as e:
+        raise ExportError(f"the confirmed selection is not a selection summary ({type(e).__name__}: {e})") from e
+    return sorted(removed), why
+
+
+def cleanup_note(removed: Sequence[str]) -> str:
+    return f"{CLEANUP_NOTE}: {len(removed)} ({', '.join(removed)})"
+
+
+def compare_selection(confirmed: dict[str, Any], current: dict[str, Any], cleanup: Optional[Cleanup] = None) -> list[str]:
     """The move's superset rule (docs/phase5e_plan.md §3.2): the current selection may differ from the one the owner
     confirmed only by AFClaude sessions of a confirmed kind, in a confirmed project dir, started since. -> the problems
     (empty: accepted). No new project dir, nothing the owner confirmed missing or changed in kind, no other file, no
     session that is not AFClaude's in those dirs that the owner did not see (it is never carried, but it is news), the
     same credentials choice. A confirmed link is still there and resolves to the same file; a new link only to a file that
-    is carried anyway (a link's content is what its target holds: any other target was never confirmed)."""
+    is carried anyway (a link's content is what its target holds: any other target was never confirmed). Excused, with
+    `cleanup`: a session removed_by_cleanup names, the confirmed links in its folders, and a project dir (not a memory
+    dir) that held only such sessions."""
     try:
         problems: list[str] = []
         if (confirmed["mode"], confirmed["credentials"]) != (current["mode"], current["credentials"]):
@@ -1125,10 +1240,14 @@ def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> lis
         old = {s["session_id"]: s for s in confirmed["sessions"]}
         new = {s["session_id"]: s for s in current["sessions"]}
         kinds = {s["kind"] for s in confirmed["sessions"] if s["included"]}
+        removed, why = removed_by_cleanup(confirmed, current, cleanup)
         for sid, c in old.items():
             n = new.get(sid)
+            if sid in removed:
+                continue
             if c["included"] and (n is None or not n["included"] or n["kind"] != c["kind"] or n["project_dir"] != c["project_dir"]):
-                problems.append(f"the confirmed session {sid} is missing, changed or no longer carried")
+                problems.append(f"the confirmed session {sid} is missing, changed or no longer carried"
+                                + (f" ({why[sid]})" if sid in why else ""))
             elif not c["included"] and n is not None and n["included"]:
                 problems.append(f"session {sid} was skipped when confirmed and would be carried now")
         for sid, n in new.items():
@@ -1142,6 +1261,8 @@ def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> lis
             if new_ids:
                 problems.append(f"a session that is not AFClaude's appeared in {d}: {new_ids[0]}")
         for link, target in sorted(confirmed["links"].items()):
+            if link not in current["links"] and session_of(link) in removed:
+                continue
             if current["links"].get(link) != target:
                 problems.append(f"the confirmed link {link} is gone or resolves to another file")
         for link, target in sorted(current["links"].items()):
@@ -1149,6 +1270,10 @@ def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> lis
                 problems.append(f"the new link {link} brings {target}, which is not carried as itself")
         for key, what in (("project_dirs", "project dirs"), ("memory_dirs", "memory dirs"), ("extras", "settings, hook and root files")):
             added, gone = sorted(set(current[key]) - set(confirmed[key])), sorted(set(confirmed[key]) - set(current[key]))
+            if key == "project_dirs":       # a dir that held only removed sessions went with them (a memory dir stays a problem)
+                gone = [d for d in gone if d in confirmed["memory_dirs"] or not (
+                    held := [s["session_id"] for s in confirmed["sessions"] if s["included"] and s["project_dir"] == d])
+                    or not set(held) <= set(removed)]
             if added:
                 problems.append(f"new {what} that were not confirmed: {', '.join(added[:3])}")
             if gone:
@@ -1169,6 +1294,7 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
     ch = choose(kit, conn, work, credentials)
     facts, cscope, rscope, cid, config, claude_json, jfetch, sel, stage = (
         ch.facts, ch.cscope, ch.rscope, ch.cid, ch.config, ch.claude_json, ch.jfetch, ch.sel, ch.stage)
+    gone: list[str] = []
     if facts.mode != workroot.MODE_SEPARATE:
         text = sel.listing_text()
         echo(text)
@@ -1180,7 +1306,10 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
                 raise ExportError(f"the selection changed since it was confirmed (digest {sel.digest()}, accepted "
                                   f"{accept}): look at it again and confirm the new one")
         elif confirmed is not None:
-            drift = compare_selection(confirmed, selection_summary(sel))
+            summary, cleanup = selection_summary(sel), cleanup_evidence(kit, conn, ch)
+            drift = compare_selection(confirmed, summary, cleanup)
+            if not drift and (gone := removed_by_cleanup(confirmed, summary, cleanup)[0]):
+                echo(cleanup_note(gone))
             if drift:
                 raise ExportError("the selection differs from the confirmed one by more than new sessions of the confirmed "
                                   f"kinds in the confirmed project dirs: {'; '.join(drift[:4])}"
@@ -1268,7 +1397,7 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
                       if facts.mode == workroot.MODE_SHARED else {}),
         "live_transcripts": {"sessions": liv, "note": LIVE_NOTE},
         "repos": repos_of(projects, claude_json)}
-    return ClaudePart(section, files, paths_out, sel.digest())
+    return ClaudePart(section, files, paths_out, sel.digest(), gone)
 
 
 def _projects(conn: sqlite3.Connection) -> list[dict[str, Any]]:

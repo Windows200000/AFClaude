@@ -1268,7 +1268,10 @@ class Cutover:
         self.make_password()
         before = set(glob.glob(self.run_path(MOVE_DIR, "afclaude-*")))
         argv, env = self.oneoff(False, self.move_argv(), [self.run_mount("rw")])
-        self.step(argv, "the move (pause, drain, fence, the bundle)" if self.mode == "cutover" else "the rehearsal's bundle", timeout=MOVE_LIMIT, env=env)
+        r = self.step(argv, "the move (pause, drain, fence, the bundle)" if self.mode == "cutover" else "the rehearsal's bundle", timeout=MOVE_LIMIT, env=env)
+        for line in (r.stderr or "").splitlines() if r is not None else []:     # said again: the logged output is cut off
+            if line.startswith(export.CLEANUP_NOTE):
+                self.out(f"  {line}")
         new = sorted(set(glob.glob(self.run_path(MOVE_DIR, "afclaude-*"))) - before)
         if len(new) != 1:
             raise CutoverError(f"expected one new move file in {self.run_path(MOVE_DIR)}, found {len(new)}")

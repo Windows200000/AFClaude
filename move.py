@@ -137,10 +137,13 @@ def _look_at_claude(opts: ClaudeOpts, db: str, dry_run: bool) -> dict[str, Any]:
     stops before the fence and asks (docs/phase5e_plan.md §3.2)."""
     kit = opts.kit or export.BridgeKit()
     conn = rollback._open(db, True)
+    cleanup: Optional[export.Cleanup] = None
     try:
         with tempfile.TemporaryDirectory(prefix="afclaude-claude-look-") as work:
             try:
                 ch = export.choose(kit, conn, work, opts.credentials)
+                if opts.confirmed is not None and ch.sel.mode == "shared":
+                    cleanup = export.cleanup_evidence(kit, conn, ch)
             except export.ExportError as e:
                 raise MoveError(f"the Claude data can't be read: {e}") from e
     finally:
@@ -148,7 +151,7 @@ def _look_at_claude(opts: ClaudeOpts, db: str, dry_run: bool) -> dict[str, Any]:
     sel = ch.sel
     summary = export.selection_summary(sel)
     out: dict[str, Any] = {"mode": sel.mode, "digest": sel.digest(), "listing": sel.listing_text(), "summary": summary,
-                           "how": None, "rule": None, "problems": [], "confirmed": None,
+                           "how": None, "rule": None, "problems": [], "confirmed": None, "removed_by_cleanup": [],
                            "claude_bytes": export.config_bytes(ch.config, sel)}
     if sel.mode != "shared":
         out["how"], out["rule"] = "separate: the whole config dir, nothing to pick", "separate"
@@ -162,7 +165,8 @@ def _look_at_claude(opts: ClaudeOpts, db: str, dry_run: bool) -> dict[str, Any]:
         try:
             export.check_summary(opts.confirmed)          # the shape and the digest, before the fence: they reach the audit row
             aside = export.without_login if opts.login_aside else dict
-            problems = export.compare_selection(aside(opts.confirmed), aside(summary))
+            problems = export.compare_selection(aside(opts.confirmed), aside(summary), cleanup)
+            gone = export.removed_by_cleanup(opts.confirmed, summary, cleanup)[0]
         except export.ExportError as e:
             raise MoveError(str(e)) from e
         out["problems"], out["confirmed"] = problems, opts.confirmed["digest"]
@@ -172,6 +176,10 @@ def _look_at_claude(opts: ClaudeOpts, db: str, dry_run: bool) -> dict[str, Any]:
                             + (f" (+{len(problems) - 4} more)" if len(problems) > 4 else "")
                             + f". Nothing was changed. Current digest {sel.digest()}: confirm the new list first")
         out["how"], out["rule"] = "a superset of the confirmed list (new sessions of confirmed kinds in confirmed project dirs)", "superset"
+        if gone:
+            out["how"] += f"; {export.cleanup_note(gone)}"
+            out["removed_by_cleanup"] = gone
+            print(export.cleanup_note(gone), file=sys.stderr)
     elif opts.confirm is not None and not dry_run and opts.confirm(out["listing"]):
         out["how"], out["rule"], out["confirmed"] = "confirmed at the prompt", "prompt", sel.digest()
     elif not dry_run:
@@ -179,6 +187,15 @@ def _look_at_claude(opts: ClaudeOpts, db: str, dry_run: bool) -> dict[str, Any]:
                         f"--accept-selection {sel.digest()} (the list as it is now), --confirmed-selection FILE (the summary of a "
                         "list confirmed earlier) or run at a terminal to see the list and confirm it:\n" + out["listing"])
     return out
+
+
+def removed_entry(look: dict[str, Any], part: export.ClaudePart) -> dict[str, str]:
+    """{"removed_by_cleanup": "id,id"} for the move's audit row and result, {} when none: what the look before the fence
+    or the read after it found removed by Claude Code's cleanup (5e §3.2). One that only the read found is named here."""
+    if late := sorted(set(part.removed_by_cleanup) - set(look["removed_by_cleanup"])):
+        print(export.cleanup_note(late), file=sys.stderr)
+    gone = sorted(set(part.removed_by_cleanup) | set(look["removed_by_cleanup"]))
+    return {"removed_by_cleanup": ",".join(gone)} if gone else {}
 
 
 def rehearsal_file(out_dir: str, db: Optional[str], claude: ClaudeOpts, password_file: Optional[str],
@@ -212,7 +229,8 @@ def rehearsal_file(out_dir: str, db: Optional[str], claude: ClaudeOpts, password
         if conn is not None:
             conn.close()
         shutil.rmtree(work, ignore_errors=True)
-    return {**made, "claude": {"digest": look["digest"], "confirmed": look["confirmed"], "how": look["how"]}}
+    return {**made, "claude": {"digest": look["digest"], "confirmed": look["confirmed"], "how": look["how"],
+                               "removed_by_cleanup": look["removed_by_cleanup"]}}
 
 
 def confirmed_file(path: str) -> dict[str, Any]:
@@ -622,7 +640,8 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
                              "session_check": "skipped" if no_session_check else "checked",
                              "selection": None if part is None else {
                                  "mode": look["mode"], "confirmed": look["confirmed"], "current": part.selection_digest,
-                                 "rule": look["rule"], "credentials": claude.credentials if claude is not None else None}},
+                                 "rule": look["rule"], "credentials": claude.credentials if claude is not None else None,
+                                 **removed_entry(look, part)}},
                             actor=actor, via="cli")
         finally:
             conn.close()
@@ -633,7 +652,8 @@ def move(out_dir: str, db: Optional[str] = None, undo_history: Optional[str] = N
                 "session_check": "skipped" if no_session_check else "checked", "catch_up": caught, "swept": swept,
                 "fence": store.fence_file(db), "expected_bytes": facts["expected_bytes"],
                 "encrypted": made["encrypted"], "selection": None if part is None else {
-                    "mode": look["mode"], "confirmed": look["confirmed"], "current": part.selection_digest, "rule": look["rule"]},
+                    "mode": look["mode"], "confirmed": look["confirmed"], "current": part.selection_digest, "rule": look["rule"],
+                    **removed_entry(look, part)},
                 "next_steps": [f"copy {made['path']} to the new server and check it there: `python3 backup.py verify BUNDLE`"
                                + (" --password-file FILE" if made["encrypted"] else ""),
                                "stop the containers here: `docker compose down` (the fence keeps them read-only if they "

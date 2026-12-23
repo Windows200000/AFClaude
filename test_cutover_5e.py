@@ -2267,6 +2267,18 @@ class RehearseTest(Base):
         super().setUp()
         self.write_answers()
 
+    def test_what_claudes_cleanup_removed_since_the_confirmation_is_said_again_in_the_run(self):
+        """The move names it on stderr; the step's logged output is cut off, so the driver prints that line itself."""
+        note = "removed by Claude's own cleanup since: 1 (abc)"
+        orig = self.run.__call__
+
+        def run(argv, **kw):
+            done = orig(argv, **kw)
+            return Done(done.stdout, 0, f"other\n{note}\n") if "backup.py create" in " ".join(argv) else done
+        c = self.make(apply=True, mode="rehearse", run=run)
+        self.assertEqual(c.go(foreground=True), 0, self.text())
+        self.assertIn(f"\n  {note}", self.text())
+
     def test_a_rehearsal_does_what_the_real_run_does_except_the_fence_and_leaves_nothing(self):
         os.makedirs(os.path.join(self.new_data, "bridge"))
         seen = {}
