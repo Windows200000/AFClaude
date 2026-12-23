@@ -34,6 +34,7 @@ import re
 import socket
 import sqlite3
 import stat
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Optional
@@ -108,6 +109,13 @@ def in_claude_session(env: Mapping[str, str]) -> bool:
     carry CLAUDECODE and the session id; a plain shell or a runner has neither. The guard bypass alone
     (CLAUDE_GUARD_DISABLE=1, only ka_resume.sh sets it) marks a session AFClaude launched too."""
     return bool(env.get(SESSION_VAR)) or bool(env.get(CLAUDE_VAR)) or env.get(GUARD_VAR) == "1"
+
+
+def at_terminal() -> bool:
+    """A person can be typing and reading here: both ends are a terminal. A Claude chat's Bash, a script and a
+    captured or logged run have none, inside a container too, where the chat's own marks are lost. A faked
+    terminal passes: this is a guard against accidents, not proof."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
 
 
 def family(conn: sqlite3.Connection, sid: str) -> list[str]:

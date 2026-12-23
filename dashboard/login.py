@@ -175,6 +175,18 @@ class LoginGuard:
                    "you, wait a while and try again. If it wasn't, someone is guessing: check who can reach the "
                    "dashboard.")
 
+    def failed_link(self, conn: sqlite3.Connection, limits: Limits) -> None:
+        """Record a setup link that leads nowhere under the address (address_limits); alert at its limit: from
+        there on sign-ins from the address are refused before failed() could tell anyone."""
+        key, rule = limits[0]
+        credentials.record_address_failure(conn, key)
+        now = _now()
+        if ratelimit.reached_limit(credentials.failure_times(conn, key), now, rule) and self.alert_due("links", now):
+            send_alert("Many invalid setup links on the dashboard",
+                       "Someone opened many setup or reset links that don't exist, from one address. No one got in, "
+                       "but sign-ins from that address are slowed down for a while. If that wasn't you, someone is "
+                       "guessing: check who can reach the dashboard.")
+
 
 @asynccontextmanager
 async def hash_slot() -> AsyncIterator[None]:

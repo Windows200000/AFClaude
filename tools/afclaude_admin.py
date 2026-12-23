@@ -6,8 +6,9 @@
                                          clear their factors and counted failures, print a reset link
 
 A link works once, for 24 h, and a new one ends the old one. It is printed here and nowhere else (only its
-hash is stored). Run them in a plain terminal: they refuse a Claude chat. They need AFCLAUDE_PUBLIC_URL, the
-address the dashboard is opened at.
+hash is stored). Run them in a plain terminal (`docker exec -it afclaude-mcp afclaude admin ...`): they refuse a
+Claude chat and a run whose output goes anywhere but a screen. They need AFCLAUDE_PUBLIC_URL, the address the
+dashboard is opened at.
 """
 from __future__ import annotations
 
@@ -19,11 +20,20 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import actions  # noqa: E402
+import identity  # noqa: E402
 import masterkey  # noqa: E402
 import store  # noqa: E402
 from dashboard import setup  # noqa: E402
 
 URL_ENV = "AFCLAUDE_PUBLIC_URL"
+
+
+def _need_terminal(command: str) -> None:
+    """D-439: links are made only in a normal terminal. A chat's `docker exec` brings no mark of the chat along,
+    but no terminal either; nor does a logged run, which would keep a working link in its log."""
+    if not identity.at_terminal():
+        raise ValueError("sign-in links are made only in a plain terminal, never by a Claude chat or a script "
+                         f"(D-439). On the server, type: docker exec -it afclaude-mcp afclaude admin {command}")
 
 
 def _connect(db_path: str | None) -> sqlite3.Connection:
@@ -46,6 +56,7 @@ def _public_url() -> str:
 
 
 def setup_link(db_path: str | None) -> int:
+    _need_terminal("setup-link")
     url = _public_url()
     conn = _connect(db_path)
     try:
@@ -57,6 +68,7 @@ def setup_link(db_path: str | None) -> int:
 
 
 def reset_auth(user_id: int, db_path: str | None) -> int:
+    _need_terminal(f"reset-auth {user_id}")
     url = _public_url()
     conn = _connect(db_path)
     try:

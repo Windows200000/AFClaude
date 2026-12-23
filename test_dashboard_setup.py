@@ -25,6 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import testenv  # noqa: E402,F401  (temp DB first)
 import actions  # noqa: E402
+import identity  # noqa: E402
 import store  # noqa: E402
 
 _MISSING = [m for m in ("starlette", "pydantic", "jsonschema", "cryptography", "segno") if importlib.util.find_spec(m) is None]
@@ -426,12 +427,33 @@ class Links(base.Case if not SKIP else unittest.TestCase):
             self.error(self.begin(c, token), 503, "unavailable")
 
     def test_guessed_tokens_are_rate_limited_per_address(self):
-        c, token = self.browser(), self.link()
+        c = self.browser()
         codes = [self.post(c, "setup/check", {"token": "A" * 43}).status_code for _ in range(40)]
         self.assertIn(429, codes)
         self.assertEqual(set(codes), {200, 429})
-        self.error(self.begin(c, token), 429, "rate_limited")
-        self.assertEqual(self.check(self.browser(base.OTHER), token)["state"], "open")
+        self.error(self.begin(c, "B" * 43), 429, "rate_limited")
+        self.assertEqual(self.check(self.browser(base.OTHER), "A" * 43)["state"], "unknown")
+
+    def test_junk_from_the_same_address_never_blocks_a_real_link(self):
+        c, link = self.browser(), self.link()
+        for _ in range(21):
+            r = self.post(c, "setup/check", {"token": "A" * 43})
+        self.error(r, 429, "rate_limited")
+        before = self.rows("SELECT COUNT(*) FROM auth_failures")
+        self.assertEqual(self.check(c, link)["state"], "open")
+        self.assertEqual(self.confirm(c, self.now_code(self.begun(c, link))).status_code, 200)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM auth_failures"), before)
+
+    def test_reaching_the_limit_with_junk_links_tells_the_owner_once(self):
+        c = self.browser()
+        for _ in range(19):
+            self.check(c, "A" * 43)
+        self.assertEqual(self.alerts, [])
+        for _ in range(6):
+            self.post(c, "setup/check", {"token": "short"})
+        self.assertEqual([subject for subject, _ in self.alerts], ["Many invalid setup links on the dashboard"])
+        self.assertNotIn(base.HOME, self.alerts[0][1])
+        self.error(self.sign_in(c), 429, "rate_limited")       # what the alert is about
 
     def test_setup_writes_need_the_pre_session_and_say_why_they_are_refused(self):
         c = self.browser()
@@ -517,9 +539,10 @@ class Links(base.Case if not SKIP else unittest.TestCase):
 
     # ------------------------------------------------ the server's commands
 
-    def admin(self, *argv, **env):
+    def admin(self, *argv, terminal=True, **env):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, {"AFCLAUDE_PUBLIC_URL": PUBLIC, **env}), \
+                mock.patch.object(identity, "at_terminal", lambda: terminal), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = afclaude_admin.main(["--db", self.db, *argv])
         return code, out.getvalue(), err.getvalue()
@@ -536,17 +559,39 @@ class Links(base.Case if not SKIP else unittest.TestCase):
             self.assertEqual((code, out), (1, ""), (argv, env))
             self.assertTrue(err.startswith("afclaude admin: "), err)
 
+    def test_admin_commands_without_a_terminal_change_nothing(self):
+        """D-439: a chat's `docker exec` carries no mark of the chat, but has no terminal either."""
+        before = self.rows("SELECT COUNT(*) FROM audit_log"), self.rows("SELECT COUNT(*) FROM credentials")
+        for argv in (("setup-link",), ("reset-auth", str(self.ann))):
+            code, out, err = self.admin(*argv, terminal=False)
+            self.assertEqual((code, out), (1, ""), argv)
+            self.assertIn("docker exec -it afclaude-mcp afclaude admin " + " ".join(argv), err)
+        self.assertEqual((self.rows("SELECT COUNT(*) FROM audit_log"), self.rows("SELECT COUNT(*) FROM credentials")), before)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM setup_codes")[0][0], 0)
+
+    def test_a_terminal_is_both_ends(self):
+        for ends in ((True, True), (True, False), (False, True), (False, False)):
+            with mock.patch.object(sys, "stdin", mock.Mock(isatty=lambda: ends[0])), \
+                    mock.patch.object(sys, "stdout", mock.Mock(isatty=lambda: ends[1])):
+                self.assertEqual(identity.at_terminal(), all(ends), ends)
+
     def test_the_setup_ends_with_the_link_where_the_dashboard_is_on(self):
         said = []
 
-        def offer(**environ):
+        def offer(terminal=True, **environ):
             said.clear()
-            setup_steps.offer_owner_link(setup_steps.Env(self.conn, None, "cli", out=said.append, environ=environ))
+            setup_steps.offer_owner_link(setup_steps.Env(self.conn, None, "cli", out=said.append, environ=environ,
+                                                         at_terminal=lambda: terminal))
             return "\n".join(said)
         self.assertEqual(offer(), "")
         text = offer(AFCLAUDE_PUBLIC_URL=PUBLIC)
         self.assertEqual(setup.find_link(self.conn, setup.hash_token(self.token(text.split()[-1]))).state, "open")
-        self.assertNotIn("/setup#", offer(AFCLAUDE_PUBLIC_URL=PUBLIC, CLAUDECODE="1"))
+        for refused in (offer(AFCLAUDE_PUBLIC_URL=PUBLIC, CLAUDECODE="1"),
+                        offer(terminal=False, AFCLAUDE_PUBLIC_URL=PUBLIC)):      # a logged run keeps no working link
+            self.assertNotIn("/setup#", refused)
+            self.assertIn("afclaude admin setup-link", refused)
+        for url in ("http://dash.example", "https://dash.example/mcp"):          # good enough for MCP only
+            self.assertIn("AFCLAUDE_PUBLIC_URL", offer(AFCLAUDE_PUBLIC_URL=url))
         self.act_cli("grant.set", user_id=self.ann, scope="owner")
         self.assertEqual(offer(AFCLAUDE_PUBLIC_URL=PUBLIC), "")
 

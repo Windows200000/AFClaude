@@ -3,7 +3,7 @@
 code of it, spends the link and writes the account, all in one transaction (two browsers: one winner; any
 failure leaves nothing behind and the link usable). Between the two only this process's memory holds the
 registration (the password's hash, the seed): a restart loses it and the page starts over. A token that leads
-nowhere counts against the address's sign-in limit.
+nowhere counts against the address's sign-in limit; a real link works whatever others tried from that address.
 """
 from __future__ import annotations
 
@@ -88,17 +88,17 @@ async def status(db_path: str | None) -> bool:
 
 
 async def check(guard: login.LoginGuard, db_path: str | None, request: Request, token: str) -> setup.Link:
-    """What `token` leads to; nothing is spent. 429 after too many tries from this address."""
+    """What `token` leads to; nothing is spent. 429 after too many unknown ones from this address. A real link is
+    looked up first and never limited: 256 bit can't be guessed, and behind a proxy that isn't named in the
+    settings everyone shares one address, so a stranger's junk would keep the owner out."""
+    if setup.TOKEN_RE.match(token):
+        link = await login._db(db_path, lambda conn: setup.find_link(conn, setup.hash_token(token)))
+        if link.state != "unknown":
+            return link
     limits = await login.address_limits(db_path, request)
-
-    def look(conn: sqlite3.Connection) -> setup.Link:
-        link = setup.find_link(conn, setup.hash_token(token)) if setup.TOKEN_RE.match(token) else setup.UNKNOWN
-        if link.state == "unknown":
-            credentials.record_address_failure(conn, limits[0][0])
-        return link
-
     async with guard.attempt(db_path, limits):
-        return await login._db(db_path, look)
+        await login._db(db_path, lambda conn: guard.failed_link(conn, limits))
+    return setup.UNKNOWN
 
 
 async def begin(regs: Registrations, guard: login.LoginGuard, db_path: str | None, request: Request,
