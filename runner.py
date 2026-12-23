@@ -382,7 +382,8 @@ def log(msg: str) -> None:
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
     except OSError as e:
-        sys.stderr.write(f"runner log: {type(e).__name__}: {e}\n")
+        with contextlib.suppress(OSError):   # stderr gone too (no reader): data/runner.log below still gets the line
+            sys.stderr.write(f"runner log: {type(e).__name__}: {e}\n")
     runner_state.log_lines(COMPONENT, line)
 
 
@@ -1210,6 +1211,9 @@ class Runner:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self.wake_event.wait(), delay)
             await self._stop_children()
+        except BaseException:
+            await self._abort_children()
+            raise
         finally:
             loop.remove_reader(sock.fileno())
             sock.close()
@@ -1261,6 +1265,16 @@ class Runner:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _abort_children(self) -> None:
+        """The loop raised: end every child task here, before asyncio.run does. Its cleanup cancels EVERY
+        task, also asyncio's own one that connects a starting child's pipes, and then waits without end for
+        that child (CPython 3.12): the runner neither exited nor took a SIGTERM. Cancelling only our own
+        tasks leaves that one to finish."""
+        tasks = list(self.tasks.values()) + list(self.sup_tasks.values())
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
 
 # ---------------------------------------------------------------- watchdog, lock, watcher check
 
@@ -1283,9 +1297,11 @@ class Watchdog(threading.Thread):
         while True:
             time.sleep(self.every)
             if self.stuck():
-                self.log_fn(f"ERROR: runner: the loop has not passed for more than {self.stale:g} s; exiting "
-                            f"({WATCHDOG_EXIT}) so the container restarts")
-                self.exit_fn(WATCHDOG_EXIT)
+                try:
+                    self.log_fn(f"ERROR: runner: the loop has not passed for more than {self.stale:g} s; exiting "
+                                f"({WATCHDOG_EXIT}) so the container restarts")
+                finally:    # a log that fails must not leave the wedged process running
+                    self.exit_fn(WATCHDOG_EXIT)
                 return
 
 

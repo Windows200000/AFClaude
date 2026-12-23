@@ -23,6 +23,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -753,6 +754,78 @@ class Process(unittest.TestCase):
             self.assertTrue(actions.runner_state_get(conn)["clean_exit"])
         finally:
             conn.close()
+
+    def test_a_loop_that_raises_while_a_child_starts_still_exits(self):
+        """A pass that raises (an unfinished setup did, at the first pass) with a supervised child not yet or
+        half started: asyncio.run's cleanup cancelled the task connecting its pipes too and then waited for the
+        child without end, deaf to SIGTERM. The runner exits with EXIT_CRASH, the child is gone."""
+        for passes in (1, 2):       # 1: the child's task has not run yet; 2: its spawn is under way
+            with self.subTest(passes=passes):
+                testenv.unpause()
+                conn = store.connect()
+                try:
+                    actions.runner_state_put(conn, {"boot": None, "clean_exit": None, "crashed": None},
+                                             actor="runner", via="runner")
+                finally:
+                    conn.close()
+                d = tempfile.mkdtemp(prefix="afc-runner-child-", dir="/tmp")
+                self.addCleanup(shutil.rmtree, d, True)
+                child = os.path.join(d, "child.py")
+                with open(child, "w", encoding="utf-8") as fh:
+                    fh.write("import time\ntime.sleep(20)\n")
+                p = self.popen(f"runner.SUPERVISED = {{'litestream': ({child!r},)}}\n"
+                               "seen = []\n"
+                               "def plan(self, now):\n"
+                               "    seen.append(1)\n"
+                               f"    if len(seen) < {passes}:\n"
+                               "        self.wake_event.set()\n"
+                               "        return []\n"
+                               "    raise RuntimeError('the pass broke')\n"
+                               "runner.Runner.plan = plan\n")
+                try:
+                    out, err = p.communicate(timeout=15)      # under the child's sleep: nothing waits for it
+                finally:
+                    if p.poll() is None:
+                        p.kill()
+                        p.wait(10)
+                self.assertEqual(p.returncode, runner.EXIT_CRASH, err)
+                self.assertIn("the pass broke", out + err)
+
+    def test_sigterm_exits_cleanly_when_the_output_has_no_reader(self):
+        p = self.popen()
+        try:
+            self.booted(p)
+            p.stdout.close()
+            p.stderr.close()
+            p.send_signal(signal.SIGTERM)
+            self.assertEqual(p.wait(30), 0)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait(10)
+        conn = store.connect()
+        try:
+            self.assertTrue(actions.runner_state_get(conn)["clean_exit"])
+        finally:
+            conn.close()
+
+    def test_log_never_raises_and_the_watchdogs_exit_even_when_the_log_fails(self):
+        class Gone(io.StringIO):
+            def write(self, s):
+                raise BrokenPipeError("no reader")
+        with mock.patch.object(sys, "stdout", Gone()), mock.patch.object(sys, "stderr", Gone()), \
+                mock.patch.object(runner_state, "log_lines"):
+            runner.log("a line")
+        exits, broken = [], mock.Mock(side_effect=BrokenPipeError("no reader"))
+        wd = runner.Watchdog(lambda: 0.0, stale=0, every=0, exit_fn=exits.append, log_fn=broken)
+        with self.assertRaises(BrokenPipeError):
+            wd.run()
+        with mock.patch.object(store, "fence_blocks", return_value={}), \
+                mock.patch.object(store, "fence_message", return_value="fenced"), \
+                mock.patch.object(store, "fence_exit_code", return_value=99), \
+                mock.patch.object(threading, "excepthook"):
+            store.start_fence_watch("t", poll=0, exit_fn=exits.append, log=broken).join(10)
+        self.assertEqual(exits, [runner.WATCHDOG_EXIT, 99])
 
     def test_a_blocked_loop_makes_the_watchdog_exit_the_process(self):
         """S8: the only watchdog. A job whose child call blocks the asyncio loop synchronously (here: a
