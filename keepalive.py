@@ -3506,8 +3506,9 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
                          and not stall.get("run_now") else (None, []))
     # 5a A5 (D-188): the project's postponed proposals come back at its next continue; a failure raises (abort)
     postponed = proposals_postponed(project["project_id"], cwd) if project else None
-    msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(stall.get("insert"), pace), held),
-                                                            postponed), insert), notes), tasks))
+    refused = refusals_open(project["project_id"], cwd) if project else None   # D-425, the same way
+    msg = build(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(with_notes(
+        stall.get("insert"), pace), held), postponed), refused), insert), notes), tasks))
     if plan == "send-keys" and len(msg.encode()) > TMUX_LINE_MAX:
         # typed into the running session: tmux would refuse the line, so abort the start before anything goes out
         # (D-235); a resume plan passes the message as an argument and has no such limit (kept as it was)
@@ -4759,6 +4760,18 @@ def proposals_postponed(project_id, cwd):
     conn = store.connect()
     try:
         return delivery.postponed_insert(conn, int(project_id), cwd or None)
+    finally:
+        conn.close()
+
+
+def refusals_open(project_id, cwd):
+    """D-425: the project's refused permission prompts without a permanent way yet, as one line for a start's
+    message (permission_log.open_insert), or None. A DB failure raises: the caller aborts the start (D-235)."""
+    import permission_log
+    import store
+    conn = store.connect()
+    try:
+        return permission_log.open_insert(conn, int(project_id), cwd or None)
     finally:
         conn.close()
 
@@ -6703,7 +6716,23 @@ def long_running_tick(now, args):
     return {"note": f"long-running: {', '.join(hits)} alerted" if hits else ""}
 
 
-TICKS = {"watch": watch_tick, "compaction_check": compaction_check_tick, "run_readings": run_readings_tick}
+def prompt_watch_tick(sid, now, args):
+    """The runner's `prompt_watch` job (D-423, D-424): a session standing still on a prompt (permission_prompt.py's
+    second net). Each look's failure is reported, the other still runs."""
+    import permission_prompt
+    note = ""
+    try:
+        note = permission_prompt.watch_pane(sid, now)
+    except Exception as e:   # noqa: BLE001 - an error (D-234/D-235)
+        fail_stop(f"look for an open prompt failed: {type(e).__name__}", str(e)[:500])
+    try:
+        permission_prompt.watch_open_calls(sid, now)
+    except Exception as e:   # noqa: BLE001
+        fail_stop(f"open-call check failed: {type(e).__name__}", str(e)[:500])
+    return {"status": "ok", "note": note}
+
+
+TICKS = {"prompt_watch": prompt_watch_tick, "watch": watch_tick, "compaction_check": compaction_check_tick, "run_readings": run_readings_tick}
 TICK_ONCE = {"compaction_check": long_running_tick}   # once per tick, after its task-managers' passes
 
 

@@ -311,6 +311,15 @@ def _r_proposal(conn: sqlite3.Connection, p: Params) -> Scope:
     return (row["project_id"],)
 
 
+def _r_refusal(conn: sqlite3.Connection, p: Params) -> Scope:
+    """A kind of refused call belongs to the project it was refused in (D-425)."""
+    cid = p.get("cause_id")
+    row = store.get_refusal_cause(conn, cid) if isinstance(cid, int) and not isinstance(cid, bool) else None
+    if row is None:
+        raise Unresolved(f"no refused kind of call #{cid}")
+    return (row["project_id"],)
+
+
 SCOPES: dict[str, Resolver] = {
     "global": lambda conn, p: SCOPE_GLOBAL,
     "project": _r_project,
@@ -326,6 +335,7 @@ SCOPES: dict[str, Resolver] = {
     "request": _r_request,
     "grant": _r_grant,
     "proposal": _r_proposal,
+    "refusal": _r_refusal,
 }
 
 
@@ -607,6 +617,7 @@ MATRIX: dict[str, Perm] = {
     "typed.record": INTERNAL,
     "log.prune": INTERNAL,
     "runner.prune": INTERNAL,
+    "picture.prune": INTERNAL,
     # --- hand-offs (§3.7: an agent's own, direct)
     "handoff.write": Perm(scope="handoff", human="editor", task_manager="if", tm_if="own_session",
                           agent="direct_if", agent_if="own_session", agent_miss="refuse"),
@@ -618,6 +629,10 @@ MATRIX: dict[str, Perm] = {
     "notice.post": _proj("notice"),
     "notice.dismiss": Perm(scope="notice", human="editor"),
     "notice.post_once": INTERNAL,      # a runner's notice, once per source (D-382)
+    "refusal.import": INTERNAL,        # the hook's log of refused permission prompts (D-425)
+    "refusal.followed": INTERNAL,
+    "refusal.solve": _proj("refusal"),
+    "refusal.reopen": _proj("refusal"),
     # --- the task-manager's review of agents' proposals (§3.7; owners, managers and editors from 7a, D-190)
     "run.open": INTERNAL,
     "run.close": INTERNAL,

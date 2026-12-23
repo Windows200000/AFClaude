@@ -107,6 +107,9 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                one row per sprint (a task-manager driven until the week is full), at most one open; written
                only through actions.py's sprint.* actions; action_requests.params (COLUMNS) carries a
                sprint_start request's mode and stop.
+               permission_refusals / refusal_causes (D-425, additive the same way, REFUSALS_SCHEMA): the
+               permission prompts AFClaude's hook refused during a run, grouped by cause
+               (permission_log.py; actions.py's refusal.* write them).
                typed_messages (goal 12 S2, additive the same way, TYPED_SCHEMA): every message
                AFClaude typed or launched with (keepalive.fire; actions.py's typed.record), its driver
                and the hash of its text, for the usage split's "who drove a turn".
@@ -526,6 +529,26 @@ CREATE TABLE IF NOT EXISTS notices (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS notices_source ON notices(source) WHERE source IS NOT NULL;
 CREATE INDEX IF NOT EXISTS notices_open ON notices(dismissed_at, id);
+
+-- Pictures on a question, a notice or one reply of the task-manager (D-428, pictures.py): the bytes live only here
+-- (never in audit or proposal rows), so backups and moves carry them (D-161). Exactly one owner: task_id (a
+-- question), notice_id, or inbox_id + reply (its place in the message's answer_parts). Removed once the owner item
+-- has been closed for picture_retention_days (picture.prune). Additive, no schema_version bump.
+CREATE TABLE IF NOT EXISTS pictures (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id    INTEGER,
+    notice_id  INTEGER,
+    inbox_id   INTEGER,
+    reply      INTEGER,
+    mime       TEXT NOT NULL,
+    bytes      INTEGER NOT NULL,
+    sha256     TEXT NOT NULL,
+    caption    TEXT,
+    data       BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    CHECK ((task_id IS NOT NULL) + (notice_id IS NOT NULL) + (inbox_id IS NOT NULL) = 1)
+);
 """
 
 # ---- telemetry (dashboard phase 2c, D-161, §7.2/§7.3): the usage files' rows in the DB.
@@ -1041,6 +1064,41 @@ CREATE TABLE IF NOT EXISTS sprints (
     end_reason       TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sprints_one_open ON sprints((1)) WHERE status IN ('open', 'waiting_extra_reset');
+"""
+# ---- refused permission prompts (D-425; permission_log.py): one row per call the hook refused because nobody was there
+# to answer its prompt (uid = the log line it was imported from; did_next: what the session did instead, followed_at when
+# that was looked up), and one row per cause (what a permanent way would solve at once), per project (NULL: a folder no
+# project has). state: open | solved, with the task-manager's note on how; a solved cause refused again opens again.
+# Written only through actions.py's refusal.* actions. Additive, no schema_version bump.
+REFUSALS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS refusal_causes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id  INTEGER REFERENCES projects(id),
+    cause       TEXT NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'solved')),
+    note        TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    updated_by  TEXT NOT NULL             -- the actor
+);
+CREATE UNIQUE INDEX IF NOT EXISTS refusal_causes_one ON refusal_causes(COALESCE(project_id, 0), cause);
+CREATE TABLE IF NOT EXISTS permission_refusals (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid         TEXT NOT NULL UNIQUE,
+    at          TEXT NOT NULL,
+    project_id  INTEGER REFERENCES projects(id),
+    cause_id    INTEGER NOT NULL REFERENCES refusal_causes(id),
+    session_id  TEXT NOT NULL,
+    agent_id    TEXT,                     -- NULL: the main session itself
+    agent_type  TEXT,
+    tool        TEXT NOT NULL,
+    wanted      TEXT NOT NULL,
+    reason      TEXT NOT NULL,            -- '' = not known
+    cwd         TEXT NOT NULL,
+    did_next    TEXT,
+    followed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS permission_refusals_cause ON permission_refusals(cause_id, at);
 """
 SPRINT_MODES = ("week_full", "extra_reset")
 SPRINT_OPEN = ("open", "waiting_extra_reset")
@@ -1673,6 +1731,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(SETUP_SCHEMA)
     conn.executescript(TYPED_SCHEMA)
     conn.executescript(SPRINTS_SCHEMA)
+    conn.executescript(REFUSALS_SCHEMA)
     conn.executescript(ROLES_SCHEMA)
     with transaction(conn):    # BEGIN IMMEDIATE: concurrent connects add each column once
         _init_decisions_fts(conn)
@@ -2991,7 +3050,8 @@ def set_project_launch(conn: sqlite3.Connection, ref: object, **fields: str | No
 # Every table that points at projects(id) (a test checks the list against the schema's foreign keys): a
 # project that any of them still has a row for is not deleted (D-323), nothing is cascaded.
 PROJECT_REFERENCES = ("tasks", "driven_sessions", "handoffs", "project_pauses", "notices", "docs",
-                      "prompt_vars", "decisions", "grants", "agent_runs", "agent_proposals", "sprints")
+                      "prompt_vars", "decisions", "grants", "agent_runs", "agent_proposals", "sprints",
+                      "refusal_causes", "permission_refusals")
 
 
 def project_blockers(conn: sqlite3.Connection, project_id: int) -> list[str]:
@@ -4382,6 +4442,78 @@ def list_requests(conn: sqlite3.Connection, status: str | None = None, limit: in
     return [dict(r) for r in rows]
 
 
+# ---------------------------------------------------------------- refused permission prompts (D-425, REFUSALS_SCHEMA)
+
+def get_refusal_cause(conn: sqlite3.Connection, cause_id: int) -> Row | None:
+    r = conn.execute("SELECT * FROM refusal_causes WHERE id=?", (cause_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def list_refusal_causes(conn: sqlite3.Connection, project_id: int | None = None, state: str | None = None) -> list[Row]:
+    """The causes with how often and when they were last refused, open ones first, then the newest (project_id None:
+    of all projects)."""
+    rows = conn.execute(
+        "SELECT c.*, p.name AS project_name, COUNT(r.id) AS count, MAX(r.at) AS last_at FROM refusal_causes c "
+        "LEFT JOIN projects p ON p.id = c.project_id LEFT JOIN permission_refusals r ON r.cause_id = c.id "
+        "WHERE (?1 IS NULL OR c.project_id = ?1) AND (?2 IS NULL OR c.state = ?2) "
+        "GROUP BY c.id ORDER BY c.state = 'solved', last_at DESC, c.id DESC", (project_id, state))
+    return [dict(r) for r in rows]
+
+
+def list_refusals(conn: sqlite3.Connection, cause_id: int, limit: int = 20) -> list[Row]:
+    return [dict(r) for r in conn.execute("SELECT * FROM permission_refusals WHERE cause_id=? ORDER BY at DESC, id DESC "
+                                          "LIMIT ?", (cause_id, int(limit)))]
+
+
+def refusals_to_follow(conn: sqlite3.Connection) -> list[Row]:
+    """The refusals whose session was not yet looked at for what it did instead."""
+    return [dict(r) for r in conn.execute("SELECT * FROM permission_refusals WHERE followed_at IS NULL ORDER BY id")]
+
+
+REFUSAL_TWICE = 3.5          # seconds: the two copies of the hook start together
+
+
+def add_refusal(conn: sqlite3.Connection, e: Mapping[str, object], project_id: int | None, actor: str) -> bool:
+    """One imported log line (permission_log.parse) and its cause: a new cause is open, a solved one opens again and
+    keeps its note. -> False when the line was imported before, or is the same refusal logged by the hook's second copy
+    (a session AFClaude started in a repo that has the hook itself)."""
+    if conn.execute("SELECT 1 FROM permission_refusals WHERE uid=?", (e["uid"],)).fetchone():
+        return False
+    if e.get("session") and conn.execute(
+            "SELECT 1 FROM permission_refusals WHERE session_id=? AND COALESCE(agent_id, '')=? AND tool=? AND wanted=? "
+            "AND ABS(julianday(at) - julianday(?)) * 86400 < ?",
+            (e["session"], e.get("agent_id") or "", e["tool"], e.get("wanted") or "", e["at"], REFUSAL_TWICE)).fetchone():
+        return False
+    now = now_iso()
+    c = conn.execute("SELECT id, state FROM refusal_causes WHERE COALESCE(project_id, 0)=? AND cause=?",
+                     (project_id or 0, e["cause"])).fetchone()
+    if c is None:
+        cause_id = _rowid(conn.execute("INSERT INTO refusal_causes(project_id, cause, created_at, updated_at, updated_by) "
+                                       "VALUES (?, ?, ?, ?, ?)", (project_id, e["cause"], now, now, actor)))
+    else:
+        cause_id = int(c["id"])
+        if c["state"] == "solved":
+            set_refusal_cause(conn, cause_id, "open", None, actor)
+    conn.execute("INSERT INTO permission_refusals(uid, at, project_id, cause_id, session_id, agent_id, agent_type, tool, wanted, "
+                 "reason, cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (e["uid"], e["at"], project_id, cause_id, e.get("session") or "", e.get("agent_id"), e.get("agent_type"),
+                  e["tool"], e.get("wanted") or "", e.get("reason") or "", e.get("cwd") or ""))
+    return True
+
+
+def set_refusal_cause(conn: sqlite3.Connection, cause_id: int, state: str, note: str | None, actor: str) -> Row:
+    """note None keeps the one it has."""
+    conn.execute("UPDATE refusal_causes SET state=?, note=COALESCE(?, note), updated_at=?, updated_by=? WHERE id=?",
+                 (state, note, now_iso(), actor, cause_id))
+    r = get_refusal_cause(conn, cause_id)
+    assert r is not None
+    return r
+
+
+def set_refusal_followed(conn: sqlite3.Connection, refusal_id: int, did_next: str | None) -> None:
+    conn.execute("UPDATE permission_refusals SET did_next=?, followed_at=? WHERE id=?", (did_next, now_iso(), refusal_id))
+
+
 # ---------------------------------------------------------------- sprints (sprint mode S1, SPRINTS_SCHEMA)
 
 def get_sprint(conn: sqlite3.Connection, sprint_id: int) -> Row | None:
@@ -5361,16 +5493,20 @@ _THREAD_ANSWERED = ("(r.status='answered' OR EXISTS (SELECT 1 FROM inbox_message
                     "AND a.answered_at IS NOT NULL))")
 
 
+# the root r has a thread card (inbox_threads; picture.prune keeps the pictures of one)
+_THREAD_SHOWN = (f"(({_THREAD_ANSWERED} AND (r.dismissed_at IS NULL "
+                 "OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
+                 "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)))) "
+                 f"OR (NOT {_THREAD_ANSWERED} AND EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id)))")
+
+
 def inbox_threads(conn: sqlite3.Connection, limit: int = 200) -> list[list[Row]]:
     """The threads the owner can see (D-324, D-377), oldest first: each is its first message (no parent) followed by
     its follow-ups, in id order. The thread is answered (the first message or a follow-up has a reply), or its first
     message still waits for its reply and the owner followed it up already (a message that waits has no card until
     then). A dismissed thread is out until a follow-up or a reply to one came after the dismissal (inbox_revived)."""
     roots = conn.execute(
-        f"SELECT * FROM inbox_messages r WHERE r.parent_id IS NULL AND (({_THREAD_ANSWERED} AND (r.dismissed_at IS NULL "
-        "OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
-        "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)))) "
-        f"OR (NOT {_THREAD_ANSWERED} AND EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id))) "
+        f"SELECT * FROM inbox_messages r WHERE r.parent_id IS NULL AND {_THREAD_SHOWN} "
         f"ORDER BY r.id DESC LIMIT {int(limit)}").fetchall()
     kids: dict[int, list[Row]] = {}
     if roots:
@@ -5409,6 +5545,65 @@ def inbox_past_threads(conn: sqlite3.Connection, limit: int = 100) -> list[list[
                               ids):
             kids.setdefault(c["parent_id"], []).append(_inbox_dict(c))
     return [[_inbox_dict(r), *kids.get(r["id"], [])] for r in roots]
+
+
+# ---- pictures (D-428) ----
+
+def add_pictures(conn: sqlite3.Connection, items: Sequence[Mapping[str, Any]], actor: str, *,
+                 task_id: int | None = None, notice_id: int | None = None, inbox_id: int | None = None,
+                 reply: int | None = None) -> list[dict[str, Any]]:
+    """Store checked pictures (pictures.prepare) on their one owner -> their metadata, in order."""
+    out: list[dict[str, Any]] = []
+    for p in items:
+        cur = conn.execute("INSERT INTO pictures(task_id, notice_id, inbox_id, reply, mime, bytes, sha256, caption, "
+                           "data, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (task_id, notice_id, inbox_id, reply, p["mime"], len(p["data"]), p["sha256"], p["caption"],
+                            p["data"], now_iso(), actor))
+        out.append({"id": cur.lastrowid, "bytes": len(p["data"]), "sha256": p["sha256"], "caption": p["caption"]})
+    return out
+
+
+def picture_index(conn: sqlite3.Connection) -> dict[tuple[str, int, int | None], list[dict[str, Any]]]:
+    """Every picture's id and caption (no bytes), by owner: ("task"|"notice"|"inbox", its id, the reply's index or
+    None), in the order they were attached."""
+    out: dict[tuple[str, int, int | None], list[dict[str, Any]]] = {}
+    for r in conn.execute("SELECT id, task_id, notice_id, inbox_id, reply, caption FROM pictures ORDER BY id"):
+        kind = "task" if r["task_id"] is not None else "notice" if r["notice_id"] is not None else "inbox"
+        out.setdefault((kind, r[f"{kind}_id"], r["reply"]), []).append({"id": r["id"], "caption": r["caption"]})
+    return out
+
+
+def get_picture(conn: sqlite3.Connection, picture_id: int) -> tuple[str, bytes] | None:
+    r = conn.execute("SELECT mime, data FROM pictures WHERE id=?", (picture_id,)).fetchone()
+    return (r["mime"], bytes(r["data"])) if r else None
+
+
+def expired_pictures(conn: sqlite3.Connection, cutoff: str) -> list[int]:
+    """The pictures whose owner has been closed since before `cutoff` (now_iso format): a notice dismissed, a
+    thread dismissed and quiet since, a question done or cancelled; kept while a thread about it is still shown
+    (D-304, D-409). A picture whose owner row is gone counts as expired."""
+    # a thread (root r) still shown (a dismissed one can have come back), or active since the cutoff
+    live = (f"({_THREAD_SHOWN} OR r.dismissed_at >= :cut OR r.created_at >= :cut "
+            "OR r.answered_at >= :cut OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
+            "(c.created_at >= :cut OR c.answered_at >= :cut)))")
+    notice = ("EXISTS (SELECT 1 FROM notices n WHERE n.id={} AND "
+              "(n.dismissed_at IS NULL OR n.dismissed_at >= :cut))")
+    rows = conn.execute(
+        "SELECT p.id FROM pictures p WHERE "
+        "(p.task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=p.task_id AND "
+        "(t.status NOT IN ('done', 'cancelled') OR COALESCE(t.done_at, t.answered_at, t.updated_at) >= :cut)) "
+        f"AND NOT EXISTS (SELECT 1 FROM inbox_messages r WHERE r.question_id=p.task_id AND {live})) "
+        f"OR (p.notice_id IS NOT NULL AND NOT {notice.format('p.notice_id')} "
+        f"AND NOT EXISTS (SELECT 1 FROM inbox_messages r WHERE r.notice_id=p.notice_id AND {live})) "
+        "OR (p.inbox_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inbox_messages m JOIN inbox_messages r "
+        "ON r.id=COALESCE(m.parent_id, m.id) WHERE m.id=p.inbox_id AND CASE WHEN r.notice_id IS NULL "
+        f"THEN {live} ELSE {notice.format('r.notice_id')} OR {live} END)) "
+        "ORDER BY p.id", {"cut": cutoff}).fetchall()
+    return [r["id"] for r in rows]
+
+
+def delete_pictures(conn: sqlite3.Connection, ids: Sequence[int]) -> int:
+    return sum(conn.execute("DELETE FROM pictures WHERE id=?", (i,)).rowcount for i in ids)
 
 
 def inbox_notice_root(conn: sqlite3.Connection, notice_id: int) -> Row | None:
@@ -6908,6 +7103,8 @@ def _main(argv: list[str] | None = None) -> int:
                 return 0
             out = actions.perform(conn, "log.prune", {"batch_size": args.batch_size},
                                   actor="runner:retention", via="runner")
+            out["pictures"] = actions.perform(conn, "picture.prune", {}, actor="runner:retention",
+                                              via="runner")["removed"]      # D-428
             print(json.dumps(out, ensure_ascii=False))
             return 0
         except (DBError, ValueError) as e:

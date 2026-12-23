@@ -64,6 +64,9 @@ MODES = workroot.MODES
 CLAUDE_JSON = ".claude.json"
 CREDENTIALS_FILE = ".credentials.json"
 SETTINGS_FILE = "settings.json"
+# What the owner reads wherever the login is offered (D-174; X0 part 2: the first side to renew a shared login signs the other out).
+LOGIN_WARNING = ("Whoever has this file can use the Claude account. The login in it stops working as soon as the old installation renews it, "
+                 "which it does by itself while Claude is used there; and using the login on both sides signs one of them out.")
 # Claude Code's own cleanup (5e §3.2): transcripts whose file mtime is older than cleanupPeriodDays of the config dir's
 # settings.json are deleted by itself; this is its value when none is set (seen with 2.1.356).
 CLAUDE_CLEANUP_DEFAULT_DAYS = 30
@@ -245,7 +248,7 @@ class BridgeKit:
 
     def check(self) -> None:
         try:
-            info = getattr(host, "check_kit")()
+            info = getattr(host, "check_kit")(old_ok=True, oldest=getattr(host, "NEW_ARGS_KIT"))
         except getattr(host, "HostKitError") as e:
             raise ExportError(f"the host kit does not match this code: {e}") from e
         if info is None or not set(KIT_COMMANDS) <= set(info.get("commands", [])):
@@ -539,7 +542,7 @@ class Selection:
         if self.linked():
             out.append("Links, each copied as a regular file with the content of its target:")
             out += [f"  {a} -> {b}" for a, b in sorted(self.linked().items())]
-        out.append(f"Credentials: {'INCLUDED (the login of this Claude account goes into the bundle)' if self.credentials else 'left out'}")
+        out.append(f"Credentials: {f'INCLUDED. {LOGIN_WARNING}' if self.credentials else 'left out'}")
         return "\n".join(out)
 
 
@@ -1453,8 +1456,7 @@ def guide(manifest: dict[str, Any]) -> str:
     c = manifest["claude"]
     n_files = len(c["files"])
     total = sum(f["size"] for f in c["files"])
-    creds = ("The bundle **contains the Claude login** (D-174): whoever has the bundle can use the Claude account. The old "
-             "host must stop using it (it is fenced by a move). A bundle whose name ends in `.enc` is password-protected "
+    creds = ("The bundle **contains the Claude login** (D-174). " + LOGIN_WARNING + " A bundle whose name ends in `.enc` is password-protected "
              "(D-381: the password typed when it was made is asked again by `verify` and `restore`, or given as "
              "`--password-file`); a plain `.tar.gz` is **not**: keep it as private as the account and make the next one with "
              "`--password-file` or `--ask-password`."
@@ -1495,7 +1497,10 @@ def guide(manifest: dict[str, Any]) -> str:
               "the new config dir, `claude/root/...` into the working root, through the host kit's whitelisted restore; the "
               "files are listed with sha256 in the manifest. `plugins/` and `skills/` that `settings.json` enables are not in "
               "the bundle: install them again.",
-              ("6. **Credentials** are in the bundle: nothing to do, check with `claude auth status` for the new config dir."
+              ("6. **The Claude login** is in the bundle, but works only if the old installation hasn't renewed it since the export (it "
+               "does so by itself every few hours of use): stop Claude there for good, then try it here with one short message "
+               "(`claude auth status` can say \"logged in\" of a login that no longer works). If it is refused, sign in anew for the "
+               "new config dir (`claude auth login` with `CLAUDE_CONFIG_DIR` set to it)."
                if c["credentials"] else
                "6. **Sign Claude in** for the new config dir (`claude auth login` with `CLAUDE_CONFIG_DIR` set to it): the "
                "credentials were left out of this bundle."),
@@ -1575,7 +1580,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ap.add_argument("--out", required=True, metavar="DIR", help="where the bundle is written (private, never an existing file)")
         ap.add_argument("--no-credentials", action="store_true",
                         help="leave the Claude login out (.credentials.json and the account block of .claude.json); by default "
-                             "they are IN the bundle (D-174)")
+                             "they are IN the bundle (D-174). " + LOGIN_WARNING)
         ap.add_argument("--shared-selection", action="store_true",
                         help="shared mode: print the session and project list for the owner to confirm; exports after a yes at the "
                              "prompt, or with --accept DIGEST")

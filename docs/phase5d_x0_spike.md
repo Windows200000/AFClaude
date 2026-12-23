@@ -99,11 +99,11 @@ One run, in this order (all within about a minute):
 ## Organisation settings
 Claude Code says in A and B that the organisation may apply global configuration. What arrives: `remote-settings.json` with one key (`channelsEnabled`), identical to the owner's default folder, and `policy-limits.json` with the same restrictions as there (Remote Control not started by default; product feedback, connector file up- and downloads and MCP events off). No effect on the tests, and nothing specific to a new folder.
 
-Two things a new folder gets by itself: the account's connectors and synced plugins (about 40 MCP servers, most of them asking for a sign-in), and `agentPushNotifEnabled: true` in its `settings.json` (seen in A and B, which both ran Remote Control sessions). `claudehome.check` compares that file by checksum, so it would report "differs from what AFClaude applied: edited by hand?".
+Two things a new folder gets by itself: the account's connectors and synced plugins (about 40 MCP servers, most of them asking for a sign-in), and `agentPushNotifEnabled: true` in its `settings.json` (seen in A and B, which both ran Remote Control sessions). `claudehome.check` compares that file by checksum; it accepts this one key (`CLAUDE_WRITTEN`), any other difference is still reported as a hand edit.
 
 ## Rules for the move
 - `credentials: none`: `create --move` with `--no-credentials`; the owner signs in once in the new Claude folder. The owner's sessions keep using the default folder, so a carried login would sign out either them or AFClaude.
 - Never run two folders on copies of one login, not even briefly. A login may be *moved* (one holder at a time), never copied.
 - `claude auth status` is no proof that a login works. Where it matters, make one cheap model call.
-- `x0_login_copy` is `unsafe`. The rehearsal then skips its login step, but still runs validation part B, whose item 6 needs a signed-in folder: the driver needs a change before E6 (move the throwaway login in and, refreshed or not, back out again), or the owner signs in to the rehearsal's folder.
+- `x0_login_copy` is `unsafe`. The rehearsal moves the throwaway login into its own folder for validation part B and, renewed or not, back out again (`tools/throwaway_login.py`; a journal says which side holds it, so a crash in between is settled at the next start).
 - An export that carries the login (D-174's default) is only good while the old install no longer runs, and only if that login was not refreshed after the export was made. A login in an older bundle is dead.

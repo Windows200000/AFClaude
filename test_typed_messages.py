@@ -143,8 +143,9 @@ class Fire(DB):
 class Callers(unittest.TestCase):
     """Every fire() call in the code passes driver= (a literal: auto; the inbox delivery's is the owner's
     unless it is a notice of an agent's proposal) and prompt=. The callers' own suites check the values at run time (test_compaction,
-    test_inbox, test_dispatcher, test_pick, test_usage_review)."""
-    EXPECTED = {"keepalive.py": 6, "dispatcher.py": 1, "inbox_worker.py": 1, "usage_review.py": 1}
+    test_inbox, test_dispatcher, test_pick, test_usage_review, test_permission_prompt)."""
+    EXPECTED = {"keepalive.py": 6, "dispatcher.py": 1, "inbox_worker.py": 1, "usage_review.py": 1,
+                "permission_prompt.py": 1}
 
     def calls(self):
         out = []

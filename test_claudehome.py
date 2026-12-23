@@ -410,6 +410,21 @@ class Drift(Fixture):
         out = self.sql(lambda c: claudehome.check(c, self.kit, changed))
         self.assertEqual([x.level for x in out if x.name == "template CLAUDE.md"], ["warn"])
 
+    def test_a_key_claude_code_adds_to_its_settings_is_no_hand_edit(self) -> None:
+        self.provision()
+        applied = json.loads(self.read("settings.json"))
+        path = os.path.join(self.cdir, "settings.json")
+        put(path, json.dumps({**applied, "agentPushNotifEnabled": True}, indent=2) + "\n")
+        f = self.findings()["settings.json"]
+        self.assertEqual(f.level, "ok")
+        self.assertIn("agentPushNotifEnabled", f.text)
+        for what, text in (("another key", json.dumps({**applied, "agentPushNotifEnabled": True, "model": "x"})),
+                           ("a changed value next to it", json.dumps({**applied, "agentPushNotifEnabled": True, "cleanupPeriodDays": 31})),
+                           ("no on/off value", json.dumps({**applied, "agentPushNotifEnabled": "x"})), ("only an unknown key", json.dumps({**applied, "y": 1}))):
+            with self.subTest(what):
+                put(path, text)
+                self.assertEqual(self.findings()["settings.json"].level, "warn")
+
     def test_never_provisioned(self) -> None:
         (f,) = self.sql(lambda c: claudehome.check(c, self.kit))
         self.assertEqual(f.level, "fail")

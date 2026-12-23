@@ -88,6 +88,7 @@ import workroot  # noqa: E402  (pure: the working-root rules and the launch plan
 import plans  # noqa: E402  (pure: the per-plan defaults, phase 5d X3)
 import setupstate  # noqa: E402  (pure: the setup steps and the record meta.setup_state, phase 5d X3)
 import pathmap  # noqa: E402  (pure: the restore's old-to-new path map, phase 5d X5)
+import pictures as pictures_mod  # noqa: E402  (pure: accepted picture types, limits, metadata, D-428)
 
 # `proposal` (A4): a write applied from an approved proposal; only proposal.review sets it, no caller passes it.
 VIAS = ("cli", "mcp", "dashboard", "runner", "proposal")
@@ -278,7 +279,7 @@ def perform(conn: sqlite3.Connection, name: str, params: Mapping[str, Any] | Non
         return store.retrying(lambda: _perform(conn, spec, name, req, ctx, request_sha), conn)
     except store.DBError as e:
         if e.escalation is None:
-            store.report_db_error(e, actor=actor, action=name, params=req, payload_sha=request_sha,
+            store.report_db_error(e, actor=actor, action=name, params=pictures_mod.redact(req), payload_sha=request_sha,
                                   db_path=_db_path(conn))
         raise
 
@@ -331,6 +332,9 @@ def _perform_tx(conn: sqlite3.Connection, spec: Spec, name: str, params: Mapping
         if verdict.outcome == "refused":
             raise RoleRefusal(f"{name} refused for {actor}: {verdict.reason}", verdict)
         if verdict.outcome != "allowed":
+            if params.get("pictures"):         # fail fast (D-235): a proposal would not keep them
+                raise RoleRefusal(f"{name} refused for {actor}: a proposal can't carry pictures; give the "
+                                  "files to the task-manager", verdict)
             # An agent's write in its project: stored for the task-manager, nothing applied (D-182, D-188).
             # Proposals need no one to be up: the row waits (nothing is applied by timeout, §3.7).
             prop = _capture_proposal(conn, ctx, name, params, verdict)
@@ -771,10 +775,13 @@ def task_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, description: Any = 
 
 @action("task.ask", "task")
 def task_ask(conn: sqlite3.Connection, ctx: Ctx, question: Any, project: Any = None, created_by_session: Any = None,
-             title: Any = None, options: Any = None) -> Result:
+             title: Any = None, options: Any = None, pictures: Any = None) -> Result:
     """A manager question: a task of kind 'question', born blocked (§4.6). options: short answer choices
-    (a list of strings, optional; the owner may always type an answer of their own)."""
+    (a list of strings, optional; the owner may always type an answer of their own). pictures: see pictures.py."""
+    checked = pictures_mod.prepare(pictures)
     t = store.ask_question(conn, question, project, created_by_session or ctx.session, title, options)
+    if checked:
+        t = {**t, "pictures": store.add_pictures(conn, checked, ctx.actor, task_id=t["id"])}
     return Result(t, t["id"], None, t)
 
 
@@ -1473,6 +1480,8 @@ SETTINGS: dict[str, Setting] = {
     # phase 5c B4: stat the WAL, `litestream ltx`, at most one checkpoint
     "runner_timeout_wal_check": _num(2, 0.5, 720, "Runner: minutes a WAL-archive check may take before it is "
                                      "killed and fails (D-234)", "automation"),
+    "runner_timeout_refusals_import": _num(2, 0.5, 720, "Runner: minutes the import of the refused permission prompts "
+                                           "may take before it is killed and fails (D-234)", "automation"),
     "runner_timeout_status_snapshot": _num(2, 0.5, 720, "Runner: minutes a status-snapshot run may take before it "
                                            "is killed and fails (D-234)", "automation"),
     # phase 5b K6: the lower bound is the sum of the scheduled checks' own timeouts + 1 min
@@ -1506,6 +1515,9 @@ SETTINGS: dict[str, Setting] = {
     "runner_timeout_watch": _num(12, 0.5, 720, "Runner: minutes a keep-alive watch pass (limit detection, the "
                                  "plans of the last stretch, the postponed starts and the fill-up) may take "
                                  "before it is killed and fails (D-234)", "automation"),
+    "runner_timeout_prompt_watch": _num(25, 0.5, 720, "Runner: minutes the look for a session standing still on a "
+                                        "permission prompt (D-424) may take before it is killed and fails (D-234)",
+                                        "automation"),
     "runner_timeout_run_readings": _num(10, 0.5, 720, "Runner: minutes a run reading (the usage during a run, "
                                         "D-207) may take before it is killed and fails (D-234)", "automation"),
     "runner_timeout_compaction_check": _num(15, 0.5, 720, "Runner: minutes the compaction check (D-238, and the "
@@ -1538,6 +1550,8 @@ SETTINGS: dict[str, Setting] = {
     "runner_start_catchup": _num(30, 0, 30, "Runner: a session-window start the runner missed (down at that "
                                  "time) still runs when it is back within this many minutes; a later one is "
                                  "an error that pauses automation (missed start, D-257)", "automation"),
+    "picture_retention_days": _num(30, 1, 3650, "How many days the pictures of a question, notice or message "
+                                   "thread stay after it was closed or dismissed (D-428)", section="storage"),
     "runner_runs_retention_days": _num(30, 1, 3650, "Runner: days of run records (runner_runs) kept before the "
                                        "runner's daily prune deletes them", "storage"),
     # --- backup / restore (phase 5c, docs/phase5c_plan.md; backup.py). Read from the RESTORED database
@@ -3661,11 +3675,14 @@ def inbox_retry(conn: sqlite3.Connection, ctx: Ctx, message_id: Any) -> Result:
 
 
 @action("inbox.reply", "inbox")
-def inbox_reply(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, answer: Any, needs_input: Any = False) -> Result:
+def inbox_reply(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, answer: Any, needs_input: Any = False,
+                pictures: Any = None) -> Result:
     """The task-manager's answer, shown on the dashboard. A second reply is its own entry (D-387: its own bubble) and
     brings a dismissed thread back (D-304). `needs_input` (D-324): the reply asks the owner something or waits
     for their decision; its thread then shows under "Needs your input" until the owner answers or dismisses it.
-    Each reply sets the flag anew: a later one without it clears it."""
+    Each reply sets the flag anew: a later one without it clears it. pictures: see pictures.py; they belong to
+    this reply's bubble."""
+    checked = pictures_mod.prepare(pictures)
     text = store._text(answer, "answer", required=True)
     if len(text) > store.INBOX_TEXT_MAX:
         raise ValueError(f"answer is too long ({len(text)} > {store.INBOX_TEXT_MAX} characters)")
@@ -3679,7 +3696,11 @@ def inbox_reply(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, answer: Any
                                status="answered", answer=full, answered_at=now, hold=None,
                                answer_parts=json.dumps(parts, ensure_ascii=False),
                                dismissed_at=None, needs_input=int(needs_input))
-    return _inbox_change(before, after)
+    res = _inbox_change(before, after)
+    if checked:
+        added = store.add_pictures(conn, checked, ctx.actor, inbox_id=before["id"], reply=len(parts) - 1)
+        res = Result({**res.result, "pictures": added}, res.target_id, res.before, {**res.after, "pictures": added})
+    return res
 
 
 def _check_seen(seen: Any) -> None:
@@ -3761,18 +3782,24 @@ def notice_unreadable(title: object, text: object) -> list[str]:
 
 
 @action("notice.post", "notice")
-def notice_post(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, project: Any = None) -> Result:
+def notice_post(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, project: Any = None,
+                pictures: Any = None) -> Result:
     """A notice for the owner (D-306): `title`, `text` (the full content, D-279), optionally about
     one project. It stays on the dashboard until the owner dismisses it. Refused when it holds
     something the owner can't read (D-345/D-347, notice_unreadable): write what happened, what it
-    means for them and what they can do, in plain words."""
-    problems = notice_unreadable(title, text)
+    means for them and what they can do, in plain words. pictures: see pictures.py; their captions are checked
+    like the text."""
+    checked = pictures_mod.prepare(pictures)
+    captions = [p["caption"] for p in checked if p["caption"]]
+    problems = notice_unreadable(title, "\n".join([text, *captions]) if captions and isinstance(text, str) else text)
     if problems:
         raise ValueError("notice refused, the owner can't read it (D-345): " + "; ".join(problems) +
                          ". Rephrase in plain words: what happened, what it means for the owner, what they can do "
                          "(no ids, commands, file names, hashes, branch names or code names; no 'Nothing to do' line).")
     pid = store._project_row(conn, project)["id"] if project is not None else None
     n = store.add_notice(conn, title, text, pid, ctx.actor)
+    if checked:
+        n = {**n, "pictures": store.add_pictures(conn, checked, ctx.actor, notice_id=n["id"])}
     return Result(n, n["id"], None, n)
 
 
@@ -3792,6 +3819,53 @@ def notice_post_once(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, 
         return Result({"posted": False, "notice": before}, before["id"], before, before, changed=False)
     n = store.add_notice(conn, title, text, None, ctx.actor, source=source)
     return Result({"posted": True, "notice": n}, n["id"], None, n)
+
+
+# ---- refused permission prompts (D-425; permission_log.py)
+
+@action("refusal.import", "refusal")
+def refusal_import(conn: sqlite3.Connection, ctx: Ctx, rows: Any) -> Result:
+    """The hook's log lines (permission_log.parse) into the database, each once (its uid). The project: the one the
+    session is the task-manager of, else the one its folder is in, else none. -> {"new": how many were new}."""
+    if not isinstance(rows, list):
+        raise ValueError("rows must be a list")
+    new = 0
+    for e in rows:
+        cwd = str(e.get("cwd") or "")
+        p = store.session_project(conn, str(e.get("session") or "")) or (store.get_project(conn, cwd) if cwd.startswith("/") else None)
+        new += store.add_refusal(conn, e, int(p["id"]) if p else None, ctx.actor)
+    return Result({"new": new}, None, {"new": 0}, {"new": new}, changed=new > 0)
+
+
+@action("refusal.followed", "refusal")
+def refusal_followed(conn: sqlite3.Connection, ctx: Ctx, rows: Any) -> Result:
+    """What the sessions did after the refusals `rows` ({id, did_next}; did_next None: nothing was found)."""
+    for r in rows:
+        store.set_refusal_followed(conn, int(r["id"]), r["did_next"])
+    return Result(len(rows), None, {"followed": 0}, {"followed": len(rows)}, changed=bool(rows))
+
+
+def _refusal_cause(conn: sqlite3.Connection, ctx: Ctx, cause_id: Any, state: str, note: Optional[str]) -> Result:
+    before = store.get_refusal_cause(conn, cause_id) if isinstance(cause_id, int) and not isinstance(cause_id, bool) else None
+    if before is None:
+        raise store.NotFound(f"no refused kind of call #{cause_id}")
+    after = store.set_refusal_cause(conn, before["id"], state, note, ctx.actor)
+    return Result(after, before["id"], before, after)
+
+
+@action("refusal.solve", "refusal")
+def refusal_solve(conn: sqlite3.Connection, ctx: Ctx, cause_id: Any, note: Any) -> Result:
+    """A kind of refused call has a permanent way that needs no prompt; `note` says which. It opens again by itself when
+    such a call is refused once more. Records only: it changes no permission."""
+    if not isinstance(note, str) or not note.strip():
+        raise ValueError("a note is needed: how is it done without a prompt now?")
+    return _refusal_cause(conn, ctx, cause_id, "solved", note.strip()[:1000])
+
+
+@action("refusal.reopen", "refusal")
+def refusal_reopen(conn: sqlite3.Connection, ctx: Ctx, cause_id: Any, note: Any = None) -> Result:
+    """Undo refusal.solve (note None keeps the old one)."""
+    return _refusal_cause(conn, ctx, cause_id, "open", note.strip()[:1000] if isinstance(note, str) and note.strip() else None)
 
 
 @action("notice.dismiss", "notice")
@@ -6373,6 +6447,16 @@ def log_prune(conn: sqlite3.Connection, ctx: Ctx, batch_size: Any = 1000) -> Res
     deleted = store.prune_app_log(conn, cutoffs, batch_size=_check_batch_size(batch_size))
     after = {"deleted": deleted, "total": sum(deleted.values()), "cutoffs": cutoffs, "batch_size": batch_size}
     return Result(after, "app_log", None, after, changed=True)
+
+
+@action("picture.prune", "picture")
+def picture_prune(conn: sqlite3.Connection, ctx: Ctx) -> Result:
+    """Daily, with log.prune (D-428): delete the pictures whose question, notice or thread has been closed for
+    picture_retention_days (store.expired_pictures). Always writes one audit row with the ids, as log.prune."""
+    cutoff = _iso(store._utcnow() - timedelta(days=get_setting(conn, "picture_retention_days")))
+    ids = store.expired_pictures(conn, cutoff)
+    out = {"removed": store.delete_pictures(conn, ids), "ids": ids, "cutoff": cutoff}
+    return Result(out, "pictures", None, out, changed=True)
 
 
 JOB_ON_INTERRUPT = ("rerun", "fail")   # an at-job's payload on_interrupt (phase 3a S4; absent: the runner's default)

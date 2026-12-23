@@ -162,7 +162,7 @@ EXIT_CRASH = EXIT_REPORTED                # serve() failed and reported it (fail
 TINY = timedelta(microseconds=1)
 SUPERVISE_DELAY = 5.0                     # S7: a supervised child that exited is started again after this long
 # The keep-alive watcher's passes (S6; the watcher itself is gone since S9).
-WATCHER_PASSES = frozenset({"watch", "run_readings", "compaction_check", "last_stretch", "deferred_start", "fillup",
+WATCHER_PASSES = frozenset({"watch", "prompt_watch", "run_readings", "compaction_check", "last_stretch", "deferred_start", "fillup",
                             "sprint", "compaction"})
 # Where a planned job's next act is (S6): the keep-alive's runner state, acts.<job>:<sid8> = {key, at, run,
 # session} per task-manager of the registry (3b S3; its plan step writes it, keepalive.store_act; the runner
@@ -245,6 +245,9 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("dispatcher", 25, every=10 * MIN, paused="handler", what="dispatcher"),
     Job("quickview", 2, every=3 * MIN, pause_on_failure=False, what="quickview export"),
     Job("docs_import", 5, every=10 * MIN, what="docs import"),
+    # D-425: only a log; a failure alerts, the lines stay in their file for the next round
+    Job("refusals_import", 2, every=10 * MIN, offset=50 * SEC, pause_on_failure=False,
+        what="import of the refused permission prompts (permission_log.import_queue)"),
     Job("prune_logs", 10, daily=(3, 17), what="log retention"),
     Job("prune_runs", 10, daily=(3, 27), what="runner run-record retention (runner_runs)"),
     # phase 5c B3 (D-287): the daily database backup, write-once with retention (backup.py, backup_keep); its time
@@ -285,6 +288,9 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("watch", 12, every=MIN, offset=15 * SEC,
         what="keep-alive watch: limit detection; the plans of the last stretch, the postponed / planned starts, "
              "the fill-up and an open sprint"),
+    # reads; types only into a session that stands still, after its own fresh checks (a rerun starts with them again)
+    Job("prompt_watch", 25, every=MIN, offset=25 * SEC,
+        what="the look for a session standing still on a permission prompt (D-424): refused with Escape, or a notice"),
     Job("run_readings", 10, every=5 * MIN, offset=50 * SEC, what="usage readings during a run (D-207)"),
     Job("compaction_check", 15, every=MIN, offset=45 * SEC, paused="handler",
         what="compaction check (D-238): is one due; a long-running review / request session (3c S2's detector)"),
@@ -352,7 +358,7 @@ LATE_STOP_GRACE = 8.0
 # their cron lines in the same commit; S9 removed the crontabs).
 RUNNER_OWNS: frozenset[str] = frozenset({"stall_scan", "prune_runs", "status_snapshot", "sampler", "dispatcher",
                                          "quickview", "docs_import", "prune_logs", "usage_review", "at", "window_start",
-                                         "proposal_alert", "host_check", "backup", "wal_check",
+                                         "proposal_alert", "host_check", "backup", "wal_check", "refusals_import",
                                          "inbox", "inbox_verify", "request"}
                                         | WATCHER_PASSES)
 

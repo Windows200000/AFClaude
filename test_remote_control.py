@@ -152,12 +152,14 @@ class KaResume(unittest.TestCase):
 
     def test_default_has_remote_control(self):
         line = self.launch_line()
-        self.assertIn(" --resume abcdef01-0000-4000-8000-000000000001 --remote-control --name afc-rc-test ", line)
+        self.assertIn(" --resume abcdef01-0000-4000-8000-000000000001 --remote-control --settings ", line)
+        self.assertIn(" --name afc-rc-test ", line)
 
     def test_no_remote_control(self):
         line = self.launch_line("--new", "--no-remote-control")
         self.assertNotIn("--remote-control", line)
-        self.assertIn(" --session-id abcdef01-0000-4000-8000-000000000001 --name afc-rc-test ", line)
+        self.assertIn(" --session-id abcdef01-0000-4000-8000-000000000001 --settings ", line)
+        self.assertIn(" --name afc-rc-test ", line)
 
 
 class HostBridge(unittest.TestCase):

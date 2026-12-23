@@ -196,6 +196,7 @@ HOST_ENTRIES = {
     "store.py": (["store.py", "fence-status"], None),
     "tasks.py": (["tasks.py", "project", "list"], None),
     "keepalive.py": (["keepalive.py", "--session-rules", "manager"], None),
+    "permission_prompt.py": (["permission_prompt.py"], SESSION),
     "decisions.py": (["decisions.py", "hook", "--part", "1", "--of", "3"], SESSION),
     "usage_report.py": (["usage_report.py", "--help"], None),
     "backup.py": (["backup.py", "list"], None),

@@ -108,7 +108,7 @@ class BridgeVerifyKit(claudehome.BridgeConfigKit):
     def check(self) -> None:
         super().check()
         try:
-            info = getattr(host, "check_kit")()
+            info = getattr(host, "check_kit")(old_ok=True, oldest=getattr(host, "NEW_ARGS_KIT"))
         except getattr(host, "HostKitError") as e:
             raise export.ExportError(f"the host kit does not match this code: {e}") from e
         if info is None or KIT_COMMAND not in info.get("commands", []):

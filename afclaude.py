@@ -67,6 +67,7 @@ HOOKS: dict[str, Route] = {
     "session-rules": Route("keepalive.py", ("--session-rules",), help="the standing rules for a session start: manager | afclaude"),
     "decisions": Route("decisions.py", ("hook",), help="the decisions TLDR for a session start: --part N --of M"),
     "identity": Route("identity_hook.py", help="the identity stamp for a tool call: mcp | bash"),
+    "permission-prompt": Route("permission_prompt.py", help="refuses a permission prompt nobody would answer (D-424)"),
     "delegation-reminder": Route("hooks/delegation_reminder.py", help="the manager's delegation reminder for a prompt (UserPromptSubmit; AFClaude's own Claude dir, 5d X2)"),
 }
 # Named in the plan, not built yet: refused loudly instead of doing something else (D-235).
