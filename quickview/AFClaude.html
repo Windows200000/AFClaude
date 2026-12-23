@@ -566,7 +566,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   var etaTip = "";      // D-213: the assumptions behind the stage ETAs (stages.eta.text)
   function etaSpan(t) {
     if (!t.eta) return "";
-    return '<span class="eta" title="' + esc("done in " + t.eta + " (cumulative, " + t.eta_sessions + " session windows) · " + etaTip) + '">' + esc(t.eta) + "</span>";
+    return '<span class="eta" title="' + esc((/^\d/.test(t.eta) ? "agreed: " + t.eta : "done in " + t.eta + " (cumulative, " + t.eta_sessions + " session windows)") + " · " + etaTip) + '">' + esc(t.eta) + "</span>";
   }
   function stageLi(t, label) {
     return '<li class="' + esc(t.status) + '" title="' + esc(ST_TEXT[t.status] || t.status) + '">' +
@@ -610,7 +610,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
         out.push('<div class="ph-detail"><strong>Phase ' + sel.n + "</strong> " +
           '<span class="mut">' + esc(ST_TEXT[sel.status] || sel.status) + (sel.current ? " · current" : "") +
           (sel.total > 1 ? " · " + sel.done + "/" + sel.total + " done" : "") +
-          (sel.eta ? ' · <span title="' + esc(etaTip) + '">done in ' + esc(sel.eta) + "</span>" : "") + '</span><ul class="steps">' +
+          (sel.eta ? ' · <span title="' + esc(etaTip) + '">' + (/^\d/.test(sel.eta) ? "agreed: " : "done in ") + esc(sel.eta) + "</span>" : "") + '</span><ul class="steps">' +
           sel.steps.map(function (x) { return stageLi(x, (sel.total > 1 ? "<b>" + esc(x.key) + "</b> " : "") + esc(x.title)); }).join("") +
           "</ul></div>");
       }
