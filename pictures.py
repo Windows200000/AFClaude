@@ -68,7 +68,10 @@ def _orientation(exif: bytes) -> int:
     order = {b"II": "little", b"MM": "big"}.get(tiff[:2])
     if not exif.startswith(b"Exif\0\0") or order is None:
         return 1
-    num = lambda a, n: int.from_bytes(tiff[a:a + n], "little" if order == "little" else "big")
+
+    def num(at: int, n: int) -> int:
+        return int.from_bytes(tiff[at:at + n], "little" if order == "little" else "big")
+
     ifd = num(4, 4)
     for i in range(num(ifd, 2)):
         at = ifd + 2 + 12 * i
