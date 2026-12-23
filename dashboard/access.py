@@ -1,0 +1,63 @@
+"""Who a signed-in user is and which projects they may see (phase 6a S5, docs/phase6a_plan.md §3.3;
+D-149, D-172, D-196, D-298): the `roles` hook of dashboard.sessions and the `visible_projects` hook of
+dashboard.routes, read from 5a's users and grants and decided by roles.py.
+
+Read on every call, never cached, so a revoked user or a removed grant works at once. Fail closed: an
+unknown or revoked user is nobody (no session), a machine user gets no role and no project (D-198: even
+as an owner it has no dashboard login), and a grant row of an unknown shape or a database error raises
+(500, 503), never "no grants" (D-235).
+
+The role here is the user's highest on any project: it gates an endpoint, not a project. A handler
+about one project still has to check that project (visible_projects; writes: actions.perform).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from starlette.concurrency import run_in_threadpool
+
+import roles
+import store
+from dashboard.routes import Principal, Visibility
+
+
+@dataclass(frozen=True)
+class Access:
+    """The two hooks over one database (`db_path`, None = store.DB_PATH)."""
+    db_path: str | None
+
+    async def principal(self, user_id: int) -> Principal | None:
+        """The session user's kind and highest role; None = may not be signed in (unknown, revoked)."""
+        found = await run_in_threadpool(self._read, user_id)
+        if found is None:
+            return None
+        kind, grants = found
+        if kind != "person":
+            return Principal(user_id, "machine")
+        held = [roles.effective_role(grants, project) for project in {None, *(g.project_id for g in grants)}]
+        best = max((r for r in held if r is not None), key=lambda r: roles.ROLE_RANK[r], default=None)
+        return Principal(user_id, role=best)
+
+    async def visible_projects(self, principal: Principal) -> Visibility:
+        """Every project for an owner, else the ones with any grant (roles.visible_projects)."""
+        found = await run_in_threadpool(self._read, principal.user_id)
+        if found is None or found[0] != "person":
+            return Visibility(all_projects=False)
+        grants = found[1]
+        if roles.is_owner(grants):
+            return Visibility(all_projects=True)
+        return Visibility(False, roles.visible_projects(grants, ()))      # the ids matter for owners only
+
+    def _read(self, user_id: int) -> tuple[str, list[roles.GrantRow]] | None:
+        conn = store.connect(self.db_path)
+        try:
+            user = store.get_user(conn, user_id)
+            if user is None or user["revoked_at"] is not None or user["kind"] not in roles.USER_KINDS:
+                return None
+            rows = store.list_grants(conn, user_id)
+        finally:
+            conn.close()
+        for r in rows:
+            roles.check_grant_shape(r["scope"], r["project_id"], r["level"], r["source"])
+        return user["kind"], [roles.GrantRow(r["user_id"], r["scope"], r["project_id"], r["level"], r["source"])
+                              for r in rows]

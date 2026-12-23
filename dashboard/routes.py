@@ -19,14 +19,15 @@ handler. A handler returns a Reply whose model is exactly the endpoint's respons
 status is one it declares, at most RESPONSE_MAX bytes; anything else is a 500, so no response can
 leave outside the schema. Lists page (api_types.PageParams, page()).
 
-Which projects a principal may see is a hook (`visible_projects`, 5a's roles.visible_projects
-fills it); handlers ask Call.visible_projects() and filter by it.
+Which projects a principal may see is a hook (`visible_projects`, filled by dashboard.access from
+5a's users and grants); handlers ask Call.visible_projects() and filter by it.
 """
 from __future__ import annotations
 
 import json
 import logging
 import re
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, TypeVar
@@ -126,19 +127,13 @@ class Visibility:
 VisibleProjects = Callable[[Principal], Awaitable[Visibility]]
 
 
-async def no_grants(principal: Principal) -> Visibility:
-    """The visibility hook until 5a's grants exist: there is nothing to decide it from, so a handler
-    that asks fails (500, logged), never with a guessed default (D-235)."""
-    raise NotImplementedError("project visibility needs 5a's grants (roles.visible_projects)")
-
-
 @dataclass(frozen=True)
 class AppContext:
     public: PublicUrl
     db_path: str | None                 # None = store.DB_PATH
     schema: Mapping[str, Any]           # the OpenAPI document (codegen.openapi)
+    visible_projects: VisibleProjects
     sessions: SessionBackend = no_sessions
-    visible_projects: VisibleProjects = no_grants
 
 
 @dataclass(frozen=True)
@@ -361,9 +356,10 @@ def endpoint_app(ep: Endpoint, ctx: AppContext) -> Callable[[Request], Awaitable
             return await _dispatch(ep, ctx, request)
         except ApiError as e:
             return error_response(e)
-        except store.DBError as e:
+        except (store.DBError, sqlite3.DatabaseError) as e:  # sqlite3: a plain read (session, grants, ...)
             log.error("database error in %s: %s", ep.name, e)
-            return error_response(ApiError(503, "unavailable", "the database is unavailable", {"kind": e.kind}))
+            return error_response(ApiError(503, "unavailable", "the database is unavailable",
+                                           {"kind": store.as_db_error(e).kind}))
         except Exception:
             log.exception("internal error in %s", ep.name)
             return error_response(internal())

@@ -25,8 +25,8 @@ so a cross-site flood never even reaches the signing step.
 SessionStore is the app's SessionBackend (routes.py): each request's cookie is looked up (an
 unknown, ended, idle, expired or tampered/expired-pre-session is no session: refused at once, no
 grace), last_seen is written at most once a minute, and the user is resolved through the `roles`
-hook (5a's users and grants: person or machine, the highest role; until 5a no_roles fails, never a
-guessed role, D-235). login / rotate / logout are what W6's endpoints call. Lifetimes are the auth_*
+hook (dashboard.access over 5a's users and grants: person or machine, the highest role; an unknown or
+revoked user's session counts as no session). login / rotate / logout are what W6's endpoints call. Lifetimes are the auth_*
 settings (actions.AuthLifetimes); a login also prunes sessions past their end plus a short retention
 (actions.SESSION_PRUNE_RETENTION, finding 2 of the same review).
 """
@@ -48,6 +48,7 @@ from starlette.requests import Request
 
 import actions
 import store
+from dashboard.access import Access
 from dashboard.auth import factors as auth_factors
 from dashboard.routes import Principal, Session
 
@@ -64,12 +65,7 @@ PRESESSION_KEY_ENV = "AFCLAUDE_PRESESSION_KEY"   # optional override (base64, 32
 _presession_key_lock = threading.Lock()
 _presession_key: bytes | None = None
 
-Roles = Callable[[int], Awaitable[Principal]]
-
-
-async def no_roles(user_id: int) -> Principal:
-    """The roles hook until 5a's users and grants exist: there is nothing to decide a role from."""
-    raise NotImplementedError("a signed-in user's role needs 5a's users and grants (roles.principal)")
+Roles = Callable[[int], Awaitable[Principal | None]]      # None: this user may not be signed in
 
 
 def new_id() -> str:
@@ -172,9 +168,9 @@ def _factor_names(done: Sequence[str]) -> list[str]:
 class SessionStore:
     """The sessions of one database (`db_path`, None = store.DB_PATH)."""
 
-    def __init__(self, db_path: str | None, roles: Roles = no_roles) -> None:
+    def __init__(self, db_path: str | None, roles: Roles | None = None) -> None:
         self.db_path = db_path
-        self.roles = roles
+        self.roles = roles if roles is not None else Access(db_path).principal
 
     def _connect(self) -> sqlite3.Connection:
         return store.connect(self.db_path)
@@ -198,6 +194,8 @@ class SessionStore:
         principal: Principal | None = None
         if row["user_id"] is not None:
             principal = await self.roles(row["user_id"])
+            if principal is None:
+                return None
             if principal.user_id != row["user_id"]:
                 raise RuntimeError(f"the roles hook answered for user {principal.user_id}, not {row['user_id']}")
         return Session(id_sha256=row["id_sha256"], csrf_token=csrf_token(raw), principal=principal,

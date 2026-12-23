@@ -4,6 +4,7 @@ protects (login, sessions, roles, CSRF, the single write path through actions.py
 
   app.py        create_app(): routes from the endpoint table, the app shell, the error handlers
   routes.py     the endpoint table (the only list of API routes) and its dispatcher
+  access.py     the session user's role and visible projects (5a's users and grants, roles.py)
   security.py   headers and CSP, the Host check, the write guard (§9.8)
   errors.py     the one error shape (§8) and ApiError
   api_types.py  every request and response model (the API schema, D-209)
