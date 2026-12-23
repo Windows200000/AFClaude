@@ -1308,6 +1308,69 @@ class EndModes(EndModesWorld):
                 self.assertEqual([k for k, _ in self.kinds()], ["sprint_resume"])
                 self.assertEqual((self.row()["status"], len(self.alerts)), ("open", 1))
 
+    def test_an_unanswered_ping_of_the_wait_ends_no_sprint(self):
+        """D-415: given up with one alert, for good until the session has worked again; the checks go on."""
+        for mode in ("silent", "fail", "lost"):
+            with self.subTest(mode):
+                self.setUp()
+                self.fill("extra-reset")
+                self.run_until(at(60))
+                self.assertEqual([k for k, _ in self.kinds()], ["sprint_week_full"])
+                self.typed.clear()
+                self.mode = mode
+                n = len(self.reads)
+                self.run_until(at(180))
+                self.assertEqual([k for k, _ in self.kinds()], ["sprint_ping"] * sprint.TRIES)
+                self.assertEqual((self.row()["status"], len(self.alerts)), ("waiting_extra_reset", 1))
+                self.assertIn("was not kept warm", self.alerts[0][1])
+                self.assertFalse(failstop.paused(session=SID)["paused"])
+                self.assertGreater(len(self.reads) - n, 15)
+                self.mode, self.week = "reply", 2.0
+                self.run_until(at(190))
+                self.assertEqual((self.row()["status"], self.kinds()[-1][0]), ("open", "sprint_resume"))
+
+    def test_the_wait_alerts_once_for_both_messages(self):
+        self.fill("extra-reset")
+        self.mode = "silent"
+        self.run_until(at(75))
+        self.assertEqual(len(self.alerts), 1)
+        self.write(SID, "assistant", at(75))        # it works again by itself: the next ping counts anew
+        self.typed.clear()
+        self.run_until(at(180))
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_ping"] * sprint.TRIES)
+        self.assertEqual((self.row()["status"], len(self.alerts)), ("waiting_extra_reset", 1))
+
+    def test_a_ping_outside_the_wait_still_fails_the_sprint(self):
+        self.open()
+        self.mode = "silent"
+        self.run_until(at(100))
+        self.assertEqual((self.row()["status"], len(self.kinds())), ("failed", sprint.TRIES))
+        self.assertTrue(failstop.paused(session=SID)["paused"])
+
+    def test_a_sprints_end_is_a_clean_stop_of_its_run(self):
+        """What the session does after it is no run (D-224), nor one started in chat (D-417: chat_run.last reads this)."""
+        def stops():
+            return {k: v for k, v in (ka.load_state().get("run_stops") or {}).items()}
+        self.fill("week-full")
+        self.run_until(at(45))
+        end = ka.parse_ts(self.row()["ended_at"]).isoformat()
+        self.assertEqual(self.row()["status"], "ended")
+        self.assertEqual(stops(), {end: SID})
+        self.write(SID, "assistant", at(200))
+        self.assertIsNone(ka.run_active(SID, at(201)))
+        self.setUp()
+        self.open()
+        self.mode = "silent"
+        self.run_until(at(100))
+        self.assertEqual(list(stops()), [ka.parse_ts(self.row()["ended_at"]).isoformat()])      # a failed one too
+        self.setUp()
+        self.open(started=False)
+        conn = store.connect()
+        actions.perform(conn, "sprint.end", {"sprint_id": self.row()["id"], "reason": "x"}, actor="owner", via="cli")
+        conn.close()
+        self.run_until(at(5))
+        self.assertEqual(stops(), {})                # it never ran
+
     def test_checks_that_fail_end_the_sprint_after_three_tries(self):
         """D-415: 8 min apart, then failed, alert and pause."""
         self.fill("extra-reset")
