@@ -1,3 +1,6 @@
+FOLDED into the real kit files (docker/host-kit/, ka_resume.sh, host.py) by phase 5e E3 as kit version 14, on top of kit 13 (see
+docs/phase5e_plan.md E3). Kept as history of what X6 added (it names kit 12 -> 13): do not apply it.
+
 diff --git a/docker/host-kit/host_exec.py b/docker/host-kit/host_exec.py
 index 35842b3..8ca1fa4 100755
 --- a/docker/host-kit/host_exec.py

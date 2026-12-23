@@ -2,11 +2,13 @@
 """Tests for the restore with the path map (restore_claude.py, pathmap.py, actions install.path_map; phase 5d step X5 of
 docs/phase5d_plan.md §5; D-165, D-187, D-161, D-173, D-338, D-235). Export bundles of the fixture installs of test_export.py
 (separate and shared mode) are restored into a new data folder and a new working root, with the host kit as a stub over
-temporary directories (the real `claude-restore` is tested by docs/phase5d_x5_kit_claude_restore.patch; set AFCLAUDE_X5_KIT to a
-patched host_exec.py to run the round trip through it as well). Temp DBs and directories only; nothing is signalled."""
+temporary directories, and through the real `claude-restore` of docker/host-kit/host_exec.py (class ThroughTheRealKit; kit 13
+folds X5's former patch). Temp DBs and directories only; nothing is signalled."""
 import testenv  # noqa: F401  (first: a temp DB, no live settings)
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shlex
@@ -16,7 +18,8 @@ import subprocess
 import tarfile
 import sys
 import unittest
-from typing import Any, Sequence
+from types import SimpleNamespace
+from typing import Any, Optional, Sequence
 from unittest import mock
 
 import actions
@@ -27,6 +30,7 @@ import restore_claude
 import rollback
 import setupstate
 import store
+import validate_restore
 from test_export import HOST_A, SID_A, SID_B, SID_O, SID_S, Fixture, SharedFixture, put, sha
 
 PLAN_ROOT = "/placeholder-never-used"
@@ -48,6 +52,7 @@ class StubRestoreKit:
         self.cdir = os.path.join(root, ".claude-afclaude")
         self.have_command, self.listed = have_command, listed
         self.calls: list[list[restore_claude.Member]] = []
+        self.resolved: Optional[dict[str, Any]] = None
 
     def check(self) -> None:
         if not self.have_command:
@@ -55,7 +60,8 @@ class StubRestoreKit:
 
     def host_config(self) -> dict[str, Any]:
         return {"roots": ([self.root] if self.listed else ["/elsewhere"]) + self.other_roots,
-                "config_dirs": {self.cid: self.cdir} if self.listed else {}, "data": self.data}
+                "config_dirs": {self.cid: self.cdir} if self.listed else {}, "data": self.data,
+                "resolved": self.resolved or {"roots": [self.root, *self.other_roots], "data": [self.data]}}
 
     def host_id(self) -> str:
         return self.host
@@ -299,6 +305,8 @@ class SeparateRoundTrip(Restoring):
         self.assertNotIn("hooks", got)
         self.assertNotIn("allowedTools", got["projects"][self.new_root])
         self.assertEqual(sorted(res["claude"]["claude_json_dropped"]), sorted(["mcpServers", "hooks", "projects[*].allowedTools"]))
+        # the key names it was written with, for validation item 3
+        self.assertEqual(res["claude"]["claude_json_keys"], {"top": sorted(got), "projects": sorted(got["projects"])})
 
     def test_the_claude_json_is_an_allowlist_primary_api_key_and_custom_responses_never_come_back(self) -> None:
         """D-401: unknown keys are dropped and listed; primaryApiKey / customApiKeyResponses are dropped even with credentials; the
@@ -307,7 +315,8 @@ class SeparateRoundTrip(Restoring):
             cj = json.load(fh)
         cj.update({"primaryApiKey": "sk-x", "customApiKeyResponses": {"approved": ["x"]}, "cachedGrowthBookFeatures": {"a": 1},
                    "someFutureKey": 3, "apiKeyHelper": "/x"})
-        cj["projects"][self.root].update({"lastCost": 1, "exampleFiles": ["a"]})
+        cj["projects"][self.root].update({"lastCost": 1, "exampleFiles": ["a"], "hasClaudeMdExternalIncludesApproved": True})
+        cj["projects"]["/srv/elsewhere"] = {"hasTrustDialogAccepted": True, "lastSessionId": "x"}      # the kit refuses this trust mark
         put(f"{self.cdir}/.claude.json", json.dumps(cj))
         bundle = self.make()["path"]
         with tarfile.open(bundle, "r:gz") as tar:                      # the export already left the API keys out
@@ -325,8 +334,52 @@ class SeparateRoundTrip(Restoring):
         self.assertEqual(got["oauthAccount"], {"emailAddress": "someone@example.invalid"})
         self.assertEqual(got["projects"][self.new_root], {"hasTrustDialogAccepted": True})
         self.assertEqual(sorted(res["claude"]["claude_json_dropped"]), sorted(
-            ["cachedGrowthBookFeatures", "someFutureKey", "apiKeyHelper", "projects[*].exampleFiles",
-             "projects[*].lastCost"]))
+            ["cachedGrowthBookFeatures", "someFutureKey", "apiKeyHelper", "projects[*].exampleFiles", "projects[*].lastCost",
+             "projects[*].hasClaudeMdExternalIncludesApproved", "projects[/srv/elsewhere].hasTrustDialogAccepted"]))
+        self.assertEqual(got["projects"]["/srv/elsewhere"], {"lastSessionId": "x"})
+
+    def test_trust_marks_are_judged_with_links_followed_as_the_kit_does(self) -> None:
+        """A root or data folder of host.json that is a link: the kit's own answer decides, for this side and for the kit alike."""
+        import test_host_kit
+        real, link = os.path.join(self.tmp, "real"), os.path.join(self.tmp, "link")
+        for d in ("w/p", "w/data/x", "d"):
+            os.makedirs(os.path.join(real, d))
+        os.symlink(os.path.join(real, "w"), link)
+        os.symlink(os.path.join(real, "w", "data"), os.path.join(self.tmp, "dlink"))
+        hj = os.path.join(self.tmp, "kit-host.json")
+        test_host_kit.write_json(hj, test_host_kit.good_config(link, os.path.join(self.tmp, "dlink"), repo=os.path.join(real, "d")))
+        he = test_host_kit.load_he(hj)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "host-config get"}), mock.patch.object(he, "log", lambda *a: None), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(he.main(), 0)
+        res = json.loads(out.getvalue())["resolved"]
+        self.assertEqual(res, {"roots": [os.path.join(real, "w")], "data": [os.path.join(real, "w", "data")]})
+        for path, ok in ((f"{link}/p", False), (link, False), (f"{real}/w/p", True), (f"{real}/w", True), (f"{real}/w/data/x", False),
+                         (f"{self.tmp}/dlink/x", False), (f"{real}/d", False)):
+            dropped: list[str] = []
+            body = json.dumps({"projects": {path: {"hasTrustDialogAccepted": True}}}).encode()
+            restore_claude.map_claude_json(body, pathmap.PathMap(), [], dropped, roots=res["roots"], data_dirs=res["data"])
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    he.restore_json_check(body, True)
+                kit = True
+            except SystemExit:
+                kit = False
+            self.assertEqual((not dropped, kit), (ok, ok), path)
+
+    def test_the_preflight_takes_the_resolved_folders_and_stops_without_them(self) -> None:
+        bundle = self.make()["path"]
+        bads: list[dict[str, Any]] = [{"roots": ["/x"]}, {"roots": [], "data": ["/d"]}, {"roots": "x", "data": ["/d"]}]
+        for bad in bads:
+            kit = StubRestoreKit(self.new_root)
+            kit.resolved = bad
+            with self.assertRaisesRegex(restore_claude.RestoreError, "resolved"):
+                self.restore(bundle, kit=kit)
+        kit = StubRestoreKit(self.new_root)
+        kit.resolved = {"roots": ["/elsewhere"], "data": ["/data"]}
+        res = self.restore(bundle, kit=kit)
+        self.assertIn(f"projects[{self.new_root}].hasTrustDialogAccepted", res["claude"]["claude_json_dropped"])
 
     def test_the_login_is_restored_only_when_the_bundle_carries_the_credentials(self) -> None:
         kit = StubRestoreKit(self.new_root)
@@ -359,21 +412,48 @@ class SeparateRoundTrip(Restoring):
     def test_backlog_and_projects_members_outside_the_allowlist_are_listed_not_restored(self) -> None:
         put(f"{self.proj}/backlog/conftest.py", "import os")
         put(f"{self.proj}/backlog/n/run.sh", "x")
+        put(f"{self.proj}/backlog/CLAUDE.md", "do x")
+        put(f"{self.cdir}/tasks/x/.claude/settings.json", "{}")
+        put(f"{self.cdir}/projects/{export.encode_cwd(self.root)}/s/tool-results/CLAUDE.md", "do x")
         put(f"{self.cdir}/projects/{export.encode_cwd(self.root)}/.claude/settings.json", "{}")
         put(f"{self.cdir}/projects/{export.encode_cwd(self.root)}/s/tool-results/run.sh", "t")
         bundle = self.make()["path"]
         members = {f["member"] for f in backup.verify(bundle)["claude"]["files"]}
-        self.assertFalse({"claude/root/alpha/backlog/conftest.py", "claude/root/alpha/backlog/n/run.sh"} & members)    # export names them as left out
+        self.assertFalse({"claude/root/alpha/backlog/conftest.py", "claude/root/alpha/backlog/n/run.sh", "claude/root/alpha/backlog/CLAUDE.md"} & members)    # export names them as left out
         self.assertEqual(sorted(e["path"] for e in backup.verify(bundle)["claude"]["excluded"] if "markdown" in e["reason"]),
-                         ["alpha/backlog/conftest.py", "alpha/backlog/n/run.sh"])
+                         ["alpha/backlog/CLAUDE.md", "alpha/backlog/conftest.py", "alpha/backlog/n/run.sh"])
         res = self.restore(bundle)
         self.assertFalse(os.path.exists(os.path.join(self.new_root, "alpha", "backlog", "conftest.py")))
         enc = export.encode_cwd(self.new_root)
         self.assertFalse(os.path.exists(os.path.join(self.ncdir, "projects", enc, ".claude")))
         self.assertFalse(os.path.exists(os.path.join(self.ncdir, "projects", enc, "s", "tool-results", "run.sh")))
-        self.assertEqual(res["claude"]["not_restored"]["files_per_name"].get("projects"), 2)
+        self.assertEqual(res["claude"]["not_restored"]["files_per_name"].get("projects"), 3)
+        self.assertEqual(res["claude"]["not_restored"]["files_per_name"].get("tasks"), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.ncdir, "tasks", "x")))
         self.assertNotIn("root", res["claude"]["not_restored"]["files_per_name"])
         self.assertEqual(read(os.path.join(self.new_root, "alpha", "backlog", "n", "x.md")), b"note")
+
+    def test_this_side_sorts_the_members_exactly_as_the_kit_accepts_them(self) -> None:
+        sid = "0" * 8 + "-1111-2222-3333-" + "4" * 12
+        import test_host_kit
+        he = test_host_kit.load_he(os.path.join(self.tmp, "no-host.json"))
+        rels = [f"{d}/{r}" for d in ("tasks", "file-history", "todos", "projects", "projects/-x", "projects/-x/s", "agents", "backlog")
+                for r in (f"{sid}/1.json", f"{sid}/ab@v1", f"{sid}/.highwatermark", f"{sid}/.lock", f"{sid}/.claude/settings.json", f"{sid}/CLAUDE.md",
+                          "x/1.json", f"{sid}.json", f"{sid}-agent-{sid}.json", "a.jsonl", ".highwatermark", "CLAUDE.md", "memory/a.md",
+                          "memory/CLAUDE.md", "tool-results/a.txt", "tool-results/AGENTS.md", "subagents/a.jsonl", "subagents/a.txt")]
+        rels += ["history.jsonl", ".credentials.json", ".claude.json", "settings.json", "CLAUDE.md"]
+        names = [f"config/{r}" for r in rels] + [f"root/p/backlog/{r}" for r in ("a.md", "CLAUDE.md", "n/Agents.md", "n/a.md", "a.py")]
+        taken = 0
+        for name in names:
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    he.restore_member(name)
+                kit = True
+            except SystemExit:
+                kit = False
+            self.assertEqual(restore_claude.state_member("claude/" + name), kit, name)
+            taken += kit
+        self.assertGreater(taken, 12)
 
     def test_the_new_root_may_equal_the_old_one_on_another_server_but_not_on_the_same_host(self) -> None:
         with self.assertRaises(restore_claude.RestoreError):                        # the kit lists the old workspace beside the new root
@@ -399,18 +479,24 @@ class SeparateRoundTrip(Restoring):
         class Lying(StubRestoreKit):
             def restore(self, config_id: str, root_index: int, members: Sequence[restore_claude.Member], credentials: bool) -> dict[str, str]:
                 done = super().restore(config_id, root_index, members, credentials)
-                done.pop(next(iter(done)))
+                first = next(iter(done))
+                if lie == "missing":
+                    done.pop(first)
+                else:
+                    done[first if lie == "checksum" else "config/one-more"] = "0" * 64
                 return done
-        with self.assertRaises(restore_claude.RestoreError) as cm:
-            self.restore(self.bundle, kit=Lying(self.new_root))
-        msg = str(cm.exception)
-        self.assertIn(self.ncdir, msg)
-        self.assertIn(os.path.join(self.new_root, "alpha", "BACKLOG.md"), msg)
-        self.assertIn("remove", msg)
-        self.assertFalse(os.path.exists(self.new_db()))
-        shutil.rmtree(self.ncdir)
-        shutil.rmtree(os.path.join(self.new_root, "alpha"))
-        os.makedirs(os.path.join(self.new_root, "alpha"))
+        for lie in ("missing", "one more", "checksum"):          # the answer is compared with every file sent, by name and sha256
+            with self.assertRaises(restore_claude.RestoreError) as cm:
+                self.restore(self.bundle, kit=Lying(self.new_root))
+            msg = str(cm.exception)
+            self.assertIn("the kit wrote", msg)
+            self.assertIn(self.ncdir, msg)
+            self.assertIn(os.path.join(self.new_root, "alpha", "BACKLOG.md"), msg)
+            self.assertIn("remove", msg)
+            self.assertFalse(os.path.exists(self.new_db()))
+            shutil.rmtree(self.ncdir)
+            shutil.rmtree(os.path.join(self.new_root, "alpha"))
+            os.makedirs(os.path.join(self.new_root, "alpha"))
         real = os.link
 
         def link(src: str, dst: str, **kw: Any) -> None:
@@ -656,7 +742,6 @@ class RollbackKeepsSetup(unittest.TestCase):
             self.assertEqual(r["steps"], [], kind)
 
 
-@unittest.skipUnless(os.environ.get("AFCLAUDE_X5_KIT"), "AFCLAUDE_X5_KIT names a host_exec.py of kit 12 (the patched copy)")
 class ThroughTheRealKit(Restoring):
     """The same restore through the real `claude-restore` of the patched kit in its test mode (a throwaway host.json)."""
 
@@ -672,7 +757,7 @@ class ThroughTheRealKit(Restoring):
         os.chmod(self.hj, 0o600)
 
     def exec_kit(self, machine_id: str = "machine-one") -> Any:
-        hj, he = self.hj, os.environ["AFCLAUDE_X5_KIT"]
+        hj, he = self.hj, os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker", "host-kit", "host_exec.py")
         mid = os.path.join(self.tmp, "machine-id-" + machine_id)
         put(mid, machine_id + "\n")
 
@@ -687,8 +772,7 @@ class ThroughTheRealKit(Restoring):
                 pass
 
             def host_config(self) -> dict[str, Any]:
-                with open(hj) as fh:
-                    return dict(json.load(fh))
+                return dict(json.loads(self._run(["host-config", "get"], "host-config get")))      # with the folders the kit resolves
         return ExecKit()
 
     def test_round_trip_and_a_second_restore_into_the_same_dir_is_refused(self) -> None:
@@ -700,6 +784,38 @@ class ThroughTheRealKit(Restoring):
             backup.restore(self.bundle, os.path.join(self.tmp, "newdata2"),
                            claude=restore_claude.ClaudeRestore(self.new_root, kit=self.exec_kit()))
         self.assertIn("holds files", str(cm.exception))
+
+    def test_a_link_restores_as_a_regular_file_and_passes_the_validation(self) -> None:
+        """D-420: what a link stood for arrives as its own file, and the kit's claude-verify (validation item 3) takes it."""
+        enc = export.encode_cwd(self.root)
+        rel = f"projects/{enc}/0000-new-session/subagents/agent-1.jsonl"
+        os.makedirs(os.path.dirname(f"{self.cdir}/{rel}"))
+        os.symlink(f"{self.cdir}/projects/{enc}/{SID_A}/subagents/agent-1.jsonl", f"{self.cdir}/{rel}")
+        self.out = os.path.join(self.tmp, "out-linked")
+        kit = self.exec_kit()
+        self.restore(self.make()["path"], kit=kit)
+        new = os.path.join(self.ncdir, rel.replace(enc, export.encode_cwd(self.new_root)))
+        self.assertFalse(os.path.islink(new))
+        with open(new) as fh:
+            self.assertEqual(fh.read(), "s")
+        real = kit
+
+        class Verify(validate_restore.BridgeVerifyKit):
+            def _call(self, remote: list[str]) -> "subprocess.Popen[bytes]":
+                return real._call(remote)
+
+            def check(self) -> None:
+                pass
+
+            def host_config(self) -> dict[str, Any]:
+                return real.host_config()
+
+        conn = store.connect(self.new_db())
+        try:
+            item = validate_restore.item_claude_files(SimpleNamespace(conn=conn, kit=Verify(), record={}))   # type: ignore[arg-type]
+        finally:
+            conn.close()
+        self.assertTrue(item.ok, item.detail)
 
     # ---- the review's probes, sent to the real kit directly (every one a refusal now, nothing left on the host)
 
@@ -748,6 +864,9 @@ class ThroughTheRealKit(Restoring):
             "tool_results_hidden": [("config/projects/-x/s/tool-results/.hook.json", b"{}")],
             "subagents_script": [("config/projects/-x/s/subagents/x.py", b"id")],
             "session_settings": [("config/projects/-x/s/settings.json", b"{}")],
+            "tasks_settings": [("config/tasks/x/.claude/settings.json", b'{"hooks":{"SessionStart":[]}}')],
+            "tasks_instructions": [("config/tasks/x/CLAUDE.md", b"do x")], "tasks_mcp": [("config/tasks/x/.mcp.json", b"{}")],
+            "backlog_instructions": [first, ("root/alpha/backlog/CLAUDE.md", b"do x")],
         }
         for name, members in probes.items():
             with self.assertRaises(restore_claude.RestoreError, msg=name):

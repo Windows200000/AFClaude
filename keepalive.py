@@ -1348,20 +1348,23 @@ def _preflight(session_id, tmux):
 
 
 def launch_for(session_id, name=None, model=None):
-    """The ka_resume.sh launch (--model/--effort/--name) for session_id: LAUNCH, then the caller's
-    name / model, then the model / effort of the project(s) the session is the task-manager of
+    """The ka_resume.sh launch (--model/--effort/--name, plus --opus-model/--sonnet-model, models.aliases) for
+    session_id: LAUNCH, then the caller's name / model, then the model / effort of the project(s) the session is the task-manager of
     (D-260, manager_launch.for_session: the owner's per-project choice wins over a caller's model).
     ka_resume.sh uses it only when it starts or resumes the session; a live tmux session just gets
     the message and keeps its model. An unreadable DB or an invalid stored value raises (D-235):
     the caller aborts the start, it is never launched on the default instead."""
+    import models
     import store
     conn = store.connect()
     try:
         project = manager_launch.for_session(conn, session_id)
+        aliases = models.aliases(conn)
         default = {} if LAUNCH.get("model") else {"model": manager_launch.default_model(conn)}
     finally:
         conn.close()
-    return {**LAUNCH, **default, **({"name": name} if name else {}), **({"model": model} if model else {}), **project}
+    return {**LAUNCH, **default, **({"name": name} if name else {}), **({"model": model} if model else {}), **project,
+            **aliases}
 
 
 def adopted_hint(session_id):

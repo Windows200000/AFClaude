@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the `claude/` part of the export bundle (export.py, phase 5d step X4 of docs/phase5d_plan.md §5; D-165, D-174,
 D-161, D-181, D-235). The host kit is a stub over temporary directories (the real kit commands are tested with
-docs/phase5d_x4_kit_claude_export.patch): fixture config dirs in both modes, the AFClaude sessions of the shared dir
+test_host_kit_claude_export.py): fixture config dirs in both modes, the AFClaude sessions of the shared dir
 only (a foreign session in the same project dir stays out), every exclude, credentials on and off (the account block
 follows the tick), the purge cross-check (a planted unknown file, a path outside the dir), a file that changes under the
 read, a symlink, the manifest, verify, the guide, and a kit that lacks the commands. Temp DBs and directories only; no
@@ -71,6 +71,8 @@ class StubKit:
         return self.root if scope.kind == "root" else self.config
 
     def listing(self, scope: export.Scope, prefixes: Any = ()) -> export.Listing:
+        if scope.kind == "root" and not prefixes:                    # as the real kit (host_exec.export_list)
+            raise export.ExportError("claude-export list root failed on the host, rc 126: a root listing needs prefixes")
         base = self._base(scope)
         if scope.kind == "json":
             p = os.path.join(base, ".claude.json")
@@ -171,7 +173,7 @@ class Fixture(unittest.TestCase):
         put(f"{d}/settings.json", '{"cleanupPeriodDays": 90}')
         put(f"{d}/history.jsonl", '{"display":"a","project":"/x/one"}\n{"display":"b","project":"/x/two"}\n')
         put(f"{d}/hooks/guard.sh", "#!/bin/sh\n")
-        put(f"{d}/file-history/{SID_A}/f1", "h")
+        put(f"{d}/file-history/{SID_A}/00000000000000f1@v1", "h")
         put(f"{d}/plans/p.md", "an unknown state dir goes along by default")
         put(f"{d}/.credentials.json", '{"claudeAiOauth": {"accessToken": "secret"}}')
         put(f"{d}/.claude.json", json.dumps({**ACCOUNT, "hasCompletedOnboarding": True, "theme": "dark",
@@ -425,6 +427,70 @@ class Separate(Fixture):
             backup.create(os.path.join(self.tmp, "plain2"), self.db, kind="export")
 
 
+class Links(Fixture):
+    """D-420: a link that ends at a file inside the config dir's projects/ travels as that file; every other link stops the export."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.separate_dir()
+        self.enc = export.encode_cwd(self.root)
+        self.sub = f"{self.cdir}/projects/{self.enc}/{SID_A}/subagents"
+
+    def link(self, target: str, rel: str) -> str:
+        path = f"{self.cdir}/{rel}"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.symlink(target, path)
+        return rel
+
+    def test_a_link_to_a_transcript_in_the_config_dir_is_carried_as_its_content(self) -> None:
+        here, there = f"projects/{self.enc}/{SID_A}/subagents", f"projects/{self.enc}/0000-new-session/subagents"
+        near = self.link("agent-1.jsonl", f"{here}/agent-2.jsonl")                            # same folder, relative
+        far = self.link(f"{self.sub}/agent-1.jsonl", f"{there}/agent-1.jsonl")                # as Claude Code makes it after /clear
+        chain = self.link(f"../../{SID_A}/subagents/agent-2.jsonl", f"{there}/agent-2.jsonl")  # a link to a link
+        said: list[str] = []
+        r = self.make(echo=said.append)
+        mem, m = self.members(r["path"]), backup.verify(r["path"])
+        rows = {f["path"]: f for f in m["claude"]["files"]}
+        for rel in (near, far, chain):
+            self.assertEqual(mem[f"claude/config/{rel}"], b"s")
+            self.assertEqual((rows[rel]["sha256"], rows[rel]["size"]), (sha(b"s"), 1))
+        target = f"{here}/agent-1.jsonl"
+        for rel in (near, far, chain):
+            self.assertIn(f"Link copied as a regular file: {rel} -> {target}", said)
+
+    def test_a_link_that_leaves_projects_or_ends_at_no_file_stops_the_export(self) -> None:
+        here = f"projects/{self.enc}/{SID_A}/subagents"
+        self.link(f"../projects/{self.enc}/{SID_A}.jsonl", "cache/back")        # in an excluded dir: the way there leaves projects/
+        for target in ("/etc/passwd", "missing.jsonl", self.sub, "agent-1.jsonl/", "../../../../history.jsonl",
+                       "../../../../cache/back", "a.jsonl", f"{self.cdir}-other/projects/x.jsonl"):
+            with self.subTest(target=target):
+                rel = self.link(target, f"{here}/a.jsonl")
+                with self.assertRaises(export.ExportError) as cm:
+                    self.make()
+                self.assertIn(f"config/{rel} is a symlink to {target}", str(cm.exception))
+                os.unlink(f"{self.cdir}/{rel}")
+        self.link("b.jsonl", f"{here}/a.jsonl")                                  # a chain whose second link leaves
+        self.link("/etc/passwd", f"{here}/b.jsonl")
+        with self.assertRaisesRegex(export.ExportError, "a.jsonl is a symlink to b.jsonl"):
+            self.make()
+        self.assertEqual(os.listdir(self.out) if os.path.isdir(self.out) else [], [])
+
+    def test_an_unreadable_target_stops_the_export_naming_the_link(self) -> None:
+        here = f"projects/{self.enc}/{SID_A}/subagents"
+        self.link("agent-1.jsonl", f"{here}/agent-2.jsonl")
+        kit = self.kit()
+        real = kit.fetch
+
+        def unreadable(scope: export.Scope, paths: Any, dest: str) -> dict[str, export.Fetched]:
+            if f"{here}/agent-1.jsonl" in paths:
+                raise export.ExportError(f"claude-export: {here}/agent-1.jsonl: Permission denied")
+            return real(scope, paths, dest)
+
+        with mock.patch.object(kit, "fetch", side_effect=unreadable):
+            with self.assertRaisesRegex(export.ExportError, "Permission denied .the target of the link config/.*/agent-2.jsonl ->"):
+                self.make(kit=kit)
+
+
 class SharedLayout:
     """The shared default dir's fixture (a mixin: needs tmp, root, db, sql() and setting() of the class it is mixed into;
     test_move_claude.py builds the same layout under a move)."""
@@ -628,6 +694,35 @@ class Shared(SharedFixture):
             self.make(shared_selection=True, accept=digest, echo=lambda t: None)
         self.assertIn("escape", str(cm.exception))
 
+    def test_a_link_among_the_owners_own_sessions_does_not_stop_the_shared_export(self) -> None:
+        # Claude Code links a subagent's transcript into another session's folder itself; in a session that is not carried it says nothing
+        _text, digest = self.sel_text()
+        foreign = f"{self.cdir}/projects/-home-someone-else/{SID_A[:-1]}f/subagents"
+        os.makedirs(foreign)
+        os.symlink("/etc/passwd", f"{foreign}/agent-a1.jsonl")
+        os.symlink("/etc", f"{self.cdir}/projects/-linked-elsewhere")
+        self.make(shared_selection=True, accept=digest, echo=lambda t: None)
+
+    def test_a_link_in_a_carried_session_is_copied_and_listed_in_what_the_owner_confirms(self) -> None:
+        enc_proj = export.encode_cwd(self.proj)
+        put(f"{self.cdir}/projects/{enc_proj}/{SID_A}/subagents/agent-a1.jsonl", "sub")
+        put(f"{self.cdir}/projects/{enc_proj}/{SID_A}/subagents/agent-a2.jsonl", "two")
+        rel = f"projects/{enc_proj}/{SID_A}/subagents/agent-a2.jsonl"
+        os.unlink(f"{self.cdir}/{rel}")
+        os.symlink("agent-a1.jsonl", f"{self.cdir}/{rel}")
+        text, digest = self.sel_text()
+        self.assertIn(f"  {rel} -> projects/{enc_proj}/{SID_A}/subagents/agent-a1.jsonl", text)
+        r = self.make(shared_selection=True, accept=digest, echo=lambda t: None)
+        self.assertEqual(self.members(r["path"])[f"claude/config/{rel}"], b"sub")
+
+    def test_an_afclaude_project_dir_that_is_a_link_stops_the_export(self) -> None:
+        enc_proj = export.encode_cwd(self.proj)
+        _text, digest = self.sel_text()
+        os.rename(f"{self.cdir}/projects/{enc_proj}", f"{self.tmp}/moved-away")
+        os.symlink(f"{self.tmp}/moved-away", f"{self.cdir}/projects/{enc_proj}")
+        with self.assertRaisesRegex(export.ExportError, "symlink"):
+            self.make(shared_selection=True, accept=digest, echo=lambda t: None)
+
     # ---- phase 5e G2: the gitignored files AFClaude reads per project (project_docs.PROJECT_LOCAL_*) go along, in both modes
     def local_files(self) -> None:
         put(f"{self.proj}/BACKLOG.md", "future projects")
@@ -644,12 +739,13 @@ class Shared(SharedFixture):
         self.assertEqual(export.project_local_prefixes(export.gather_facts(store.connect(self.db))),
                          ["work/AFClaude/BACKLOG.md", "work/AFClaude/backlog"])
 
-    def test_local_files_the_kit_patch_names_the_same_lists(self) -> None:
+    def test_local_files_the_kit_names_the_same_lists(self) -> None:
         import project_docs
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs", "phase5e_e1_kit_project_local.patch")) as fh:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker", "host-kit", "host_exec.py")) as fh:
             text = fh.read()
         self.assertIn(f"PROJECT_LOCAL_FILES = {project_docs.PROJECT_LOCAL_FILES!r}".replace("'", '"'), text)
         self.assertIn(f"PROJECT_LOCAL_DIRS = {project_docs.PROJECT_LOCAL_DIRS!r}".replace("'", '"'), text)
+        self.assertIn(f"INSTRUCTION_FILES = {project_docs.INSTRUCTION_FILES!r}".replace("'", '"'), text)
 
     def test_local_files_shared_mode_carries_them(self) -> None:
         self.local_files()
@@ -752,6 +848,7 @@ class KitCalls(unittest.TestCase):
         with self.assertRaises(export.ExportError) as cm:
             export.BridgeKit._rc(126, b"host_exec: denied (claude-export: the default config dir is exported only while host.json says claude_config_mode shared)", "x")
         self.assertIn("--claude-config-mode shared", str(cm.exception))
+        self.assertIn("end date", str(cm.exception))
 
     def test_a_denied_call_names_the_reinstall(self) -> None:
         with self.assertRaises(export.KitUnavailable) as cm:

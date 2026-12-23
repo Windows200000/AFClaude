@@ -34,7 +34,7 @@ Phase 5b K4, two layouts (D-339), chosen by AFCLAUDE_LAYOUT (environment, else d
 Steps: 0) refuse within START_GUARD (30 min) before or after a scheduled session-window start
 (schedule.py): from phase 3a S5 on, a restart during a start is an alert + pause (D-257), and a
 start missed by the restart gap is one too; the refusal prints the next safe time.
-1) `runner.py drain()` (existing). 2) poll `docker top` for a sampler / usage-review /
+1) `runner.py drain()` (existing; a cut-over's first start of a container-written database has no runner container yet: nothing to drain). 2) poll `docker top` for a sampler / usage-review /
 unittest / claude process (any bridge call, including a plain usage read) still running in
 the runner container, bounded wait. 3) `docker compose -f docker/compose.yml up -d --build` (services: compose.services.yml and its overrides; without the mcp profile an old afclaude-mcp container is then stopped and removed, `drop_stale_mcp`) with
 AFCLAUDE_CODE_VERSION=$(git rev-parse --short HEAD) (as README and the AFClaude project's deploy_rule
@@ -72,6 +72,7 @@ import runner  # noqa: E402  (drain)
 import host  # noqa: E402  (the kit files and HOST_KIT_VERSION of the code being deployed)
 import schedule  # noqa: E402
 import store  # noqa: E402
+import identity  # noqa: E402
 
 NAME = "afclaude"                              # the container name prefix (AFCLAUDE_NAME, services layout), and the single container
 SERVICES = ("runner", "mcp", "web")           # container names: <prefix>-<service>
@@ -212,36 +213,51 @@ def container_runner(container: str, *args: str, limit: Optional[timedelta] = No
         return 124
 
 
+def container_exists(name: str, run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None) -> bool:
+    """Is there a container called `name`, running or not? False only when docker lists none; RuntimeError when docker
+    fails or times out (never read as "no such container", D-235)."""
+    argv = ["docker", "ps", "-a", "--filter", f"name=^{name}$", "--format", "{{.Names}}"]
+    try:
+        r = (run or subprocess.run)(argv, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(f"{' '.join(argv)}: {e}")
+    if r.returncode != 0:
+        raise RuntimeError(f"{' '.join(argv)} failed (rc {r.returncode}): {(r.stderr or r.stdout).strip()[:300]}")
+    return name in r.stdout.split()
+
+
 def drain(conn: Any, container: str, max_wait_minutes: Optional[float],
-          run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None) -> bool:
+          run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None, cutover: bool = False) -> bool:
     """Hold new session runs and wait until none runs (runner.drain). -> drained. Through the container once the
     database is marked writers=container (the host cannot write it), else as before on the host's connection."""
     if container_writes(conn):
         extra = [] if max_wait_minutes is None else ["--max-wait", str(max_wait_minutes)]
+        extra += ["--cutover"] if cutover else []
         wait = timedelta(minutes=max_wait_minutes) if max_wait_minutes is not None else runner.drain_span(conn)
         return container_runner(container, "drain", *extra, limit=wait + EXEC_MARGIN, run=run) == 0
-    return runner.drain(conn, timedelta(minutes=max_wait_minutes) if max_wait_minutes is not None else None) == 0
+    return runner.drain(conn, timedelta(minutes=max_wait_minutes) if max_wait_minutes is not None else None,
+                        claim=identity.CUTOVER if cutover else None) == 0
 
 
 def undrain(conn: Any, container: str,
-            run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None) -> bool:
+            run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None, cutover: bool = False) -> bool:
     """Lift the drain. -> False when the container's `afclaude runner undrain` failed (alerted here), else True."""
     if container_writes(conn):
-        rc = container_runner(container, "undrain", limit=UNDRAIN_EXEC_LIMIT, run=run)
+        rc = container_runner(container, "undrain", *(["--cutover"] if cutover else []), limit=UNDRAIN_EXEC_LIMIT, run=run)
         if rc != 0:     # a drain that stays holds the next session runs until it expires (D-257): loud, not silent
             alert("deploy: the drain could not be lifted", f"`afclaude runner undrain` in {container} exited {rc}: "
                   "run it by hand (docker exec ... afclaude runner undrain), else new session runs wait until the "
                   "drain expires")
         return rc == 0
-    runner.undrain(conn)
+    runner.undrain(conn, identity.CUTOVER if cutover else None)
     return True
 
 
-def lift_drain(conn: Any, container: str = CONTAINER) -> int:
+def lift_drain(conn: Any, container: str = CONTAINER, cutover: bool = False) -> int:
     """An aborted deploy lifts its drain at once (undrain): else it would hold the next
     session runs until the drain expires (the longest session-run timeout + 5 min), long enough
     to turn a start into a missed one (D-257). -> 1 (the deploy's exit code)."""
-    undrain(conn, container)
+    undrain(conn, container, cutover=cutover)
     print("drain lifted (no rebuild)")
     return 1
 
@@ -535,11 +551,12 @@ def installed_kit_answer(run: Callable[..., "subprocess.CompletedProcess[str]"] 
     return info
 
 
-def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer) -> bool:
+def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer, *, old_ok: bool = False) -> bool:
     """False (printed why) when the layout uses the host kit and the code being deployed has other kit files
     (docker/host-kit/host_exec.py, ka_resume.sh) or another HOST_KIT_VERSION than the installed kit: the new
     container's host check would fail at once and pause every start (K6, review:k6-fixes) until the owner
-    re-runs the install. Not in kit mode (the pre-kit compose.yml): True, nothing asked."""
+    re-runs the install. old_ok (a normal deploy, not a cut-over): the older kit the code still runs with (host.OLD_KITS)
+    passes, with a line that says so. Not in kit mode (the pre-kit compose.yml): True, nothing asked."""
     try:
         if not kit_mode(lay):
             return True
@@ -554,6 +571,10 @@ def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer) 
     mine = {"kit_version": host.HOST_KIT_VERSION, "files": host.kit_source_hashes()}
     theirs = {"kit_version": info.get("kit_version"), "files": info.get("files")}
     if mine == theirs:
+        return True
+    if old_ok and host.is_old_kit(theirs):
+        print(f"note: the installed host kit {theirs['kit_version']} is older than this code's {host.HOST_KIT_VERSION}; the code "
+              f"still runs with it, without what needs the new one. To get that: {INSTALL_HINT}.")
         return True
     if host.kit_is_newer(theirs["kit_version"]):
         fix = ("the installed kit is NEWER than this code: deploy the matching code (tools/deploy.py from the checkout "
@@ -674,6 +695,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--force", action="store_true",
                     help="rebuild even within 30 min of a session-window start or if draining or "
                          "clearing timed out (prints what was still running)")
+    ap.add_argument("--cutover", action="store_true",
+                    help="only for tools/cutover_5e.py: write the drain as runner:cutover, so it isn't use of the new install")
     args = ap.parse_args(argv)
 
     try:
@@ -689,20 +712,33 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     if not check_mcp_profile(lay):
         return 1
-    if not check_host_kit(lay):              # --force does not skip it either: the start would pause, not race
+    if not check_host_kit(lay, old_ok=True):              # --force does not skip it either: the start would pause, not race
         return 1
     if not check_start_guard(args.force):
         return 1
     conn = store.connect()
     try:
         rc_container = runner_container(lay)
-        drained = drain(conn, rc_container, args.max_wait_drain)
+        # A cut-over's first start of a database the container writes: no runner container exists yet, so there is nothing
+        # to drain and nothing to lift later (`docker exec` would only fail)
+        try:
+            first = args.cutover and container_writes(conn) and not container_exists(rc_container)
+        except RuntimeError as e:
+            alert("deploy: could not tell whether the runner container exists", f"{e}. Nothing was drained or rebuilt.")
+            return 1
+        if first:
+            print(f"no container {rc_container} yet: nothing to drain")
+        drained = first or drain(conn, rc_container, args.max_wait_drain, cutover=args.cutover)
+
+        def lift() -> int:
+            return 1 if first else lift_drain(conn, rc_container, args.cutover)
+
         cleared = wait_clear(timedelta(minutes=args.max_wait_clear), lister=lambda: container_processes(rc_container))
         if not (drained and cleared) and not args.force:
             print("deploy aborted: not drained/clear (see above); rerun with --force to rebuild anyway")
-            return lift_drain(conn, rc_container)
+            return lift()
         if not check_start_guard(args.force):  # again: the drain and the clear wait can be long
-            return lift_drain(conn, rc_container)
+            return lift()
     finally:
         conn.close()
 
@@ -713,11 +749,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if r.returncode != 0:
         alert("deploy: docker compose up failed", f"exit {r.returncode} ({lay} layout): the old containers may still be "
               "running; the drain was lifted. See the deploy's output.")
-        conn = store.connect()
-        try:
-            lift_drain(conn, runner_container(lay))   # no new runner boot will lift it (a failed build changes nothing)
-        finally:
-            conn.close()
+        if not first:
+            conn = store.connect()
+            try:
+                lift_drain(conn, runner_container(lay), args.cutover)   # no new runner boot will lift it (a failed build changes nothing)
+            finally:
+                conn.close()
         return r.returncode
     if lay == "single":
         cleanup_after_deploy()

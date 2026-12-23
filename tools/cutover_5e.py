@@ -61,6 +61,7 @@ from typing import Any, Callable, List, Mapping, Optional, Sequence
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import backup  # noqa: E402
 import bundle_crypt  # noqa: E402  (D-397: the password and its private file)
 import cutover_5b  # noqa: E402  (the read-only whitelist, atomic file writes and .env edits: one implementation)
 import deploy  # noqa: E402
@@ -86,6 +87,9 @@ RESTORE_RECORD = "restore-record.json"   # what setup returned, for validate --r
 PASSWORD_FILE = "move.pw"
 MOVE_DIR = "move"
 TMUX_SOCKET = "tmux.sock"
+# what marks a process as a Claude session's (identity.in_claude_session, and the agent id). The task-manager starts the driver, but neither it
+# nor anything it runs is that session: a write of its deploy would otherwise count as use of the new install and refuse the rollback
+SESSION_ENV = (identity.SESSION_VAR, identity.CLAUDE_VAR, identity.AGENT_VAR, identity.GUARD_VAR)
 TMUX_SESSION = "afclaude-cutover-5e"
 CONTAINER_RUN = "/cutover"             # where the run folder is mounted in a one-off container
 CONTAINER_DATA = "/app/data"
@@ -110,6 +114,7 @@ PHASES = ("preflight", "pause", "sessions_end", "move_file", "verify", "old_down
 REHEARSAL_PHASES = ("preflight", "move_file", "verify", "checkout", "setup", "validate_a", "login", "validate_b")
 FENCE_PHASE = "move_file"
 CREDENTIALS = ("carry", "none")        # X0's verdict, recorded with `plan --save` (§3.2: --no-credentials is D-174's untick)
+SHARED_MARGIN = timedelta(days=1)          # left of the kit's shared mode when a move starts (D-416)
 KIT_COMMANDS = ("kit-version", "host-config get")
 ENV_KEYS_NEW = ("AFCLAUDE_HOST_REPO", "AFCLAUDE_DATA", "AFCLAUDE_READERS", "AFCLAUDE_LAYOUT", "AFCLAUDE_SCHEDULER")
 PROBES = (          # (what, script, args, text its --help must show, the step that builds it): the REAL command is run
@@ -133,6 +138,8 @@ REHEARSAL_PROBES = (
      ("--with-claude", "--no-credentials", "--password-file", "--accept-selection", "--confirmed-selection"), "E6 prerequisite"),
     ("`afclaude validate --part b --resume-turn` (one real Haiku `--resume` of a copied task-manager transcript, rehearsal only)", "afclaude.py",
      ("validate", "--help"), ("--resume-turn",), "E6 prerequisite (X6)"),
+    ("`afclaude setup --answers FILE --accept-rehearsal` (restores the rehearsal's marked move file; refused without the flag)", "afclaude.py",
+     ("setup", "--help"), ("--accept-rehearsal",), "E6 prerequisite"),
 )
 
 
@@ -151,6 +158,10 @@ class CutoverError(RuntimeError):
     """A phase failed: the driver records it, alerts, pushes and stops (D-235)."""
 
 
+class UsedMeanwhile(CutoverError):
+    """A rollback found the new install used only after it had taken the new services down: the old copy stays closed."""
+
+
 def is_read_only(argv: List[str], env: Optional[Mapping[str, str]] = None) -> bool:
     """Whether a call only reads (all a dry-run may run): cutover_5b's docker/compose/`git rev-parse`, and here also `git status`,
     `for-each-ref`, `worktree list`, `remote get-url`, `claude auth status`, `tmux -S SOCK has-session`, and the installed host
@@ -165,7 +176,7 @@ def is_read_only(argv: List[str], env: Optional[Mapping[str, str]] = None) -> bo
     if len(argv) >= 3 and argv[-1] == "--help" and "--" not in argv and os.path.basename(argv[1]) in ("afclaude.py", "tasks.py", "backup.py") \
             and os.path.basename(argv[0]).startswith("python"):
         return True                                  # argparse prints its help and exits: the probe of a stubbed interface
-    if len(argv) == 3 and argv[1] == "-c" and os.path.basename(argv[0]).startswith("python") and is_reader_code(argv[2]):
+    if len(argv) == 4 and argv[1:3] == ["-I", "-c"] and os.path.basename(argv[0]).startswith("python") and is_reader_code(argv[3]):
         return True                                  # the probe of the start insert's reader: it imports keepalive and looks, nothing more
     if argv[:3] == ["claude", "auth", "status"]:
         return len(argv) == 3
@@ -260,7 +271,6 @@ class Cutover:
                  ask: Callable[[str], str] = input):
         if mode not in ("cutover", "rehearse"):
             raise ValueError(f"mode {mode!r}")
-        self.run = run
         self.apply = apply
         self.mode = mode
         self.out_fn = out
@@ -269,8 +279,10 @@ class Cutover:
         self.sleep = sleep
         self.clock = clock
         self.now = now
-        self.environ = dict(os.environ if environ is None else environ)
-        self.task_manager = task_manager if task_manager is not None else self.environ.get("CLAUDE_CODE_SESSION_ID")
+        self.caller_environ = dict(os.environ if environ is None else environ)    # who started this process (D-383)
+        self.environ = {k: v for k, v in self.caller_environ.items() if k not in SESSION_ENV}                 # what every command gets
+        self.run: Run = lambda argv, **kw: run(argv, **{"env": self.environ, **kw})
+        self.task_manager = task_manager if task_manager is not None else self.caller_environ.get(identity.SESSION_VAR)
         self.old = os.path.abspath(HERE if old_checkout is None else old_checkout)
         self.isatty = isatty
         self.ask = ask
@@ -423,7 +435,7 @@ class Cutover:
 
     def is_human_owner(self) -> bool:
         """D-383: only a human owner at a plain shell ends a fence (a Claude session, an agent or the runner never does)."""
-        return not identity.in_claude_session(self.environ)
+        return not identity.in_claude_session(self.caller_environ)
 
     def push(self, text: str) -> None:
         """A milestone to the owner in plain words (D-345). A failed push is noted, never swallowed and never a reason to stop a move
@@ -458,7 +470,7 @@ class Cutover:
             if not good:
                 missing.append(f"{what}: not available yet ({step})")
         try:
-            r = self.read([sys.executable, "-c", reader_code(self.old)], timeout=120)
+            r = self.read([sys.executable, "-I", "-c", reader_code(self.old)], timeout=120)
             reader = r.returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             reader = False
@@ -474,6 +486,14 @@ class Cutover:
 
     def projects(self) -> List[dict[str, Any]]:
         return list(self.facts.get("projects", []))
+
+    def cloned_projects(self) -> List[dict[str, Any]]:
+        """The projects as the run recorded them, with the commit each clone is made at (derive()'s list, all that rollback and clean have in
+        memory, names none)."""
+        rows = self.state.get("projects")
+        if not rows:
+            raise CutoverError(f"{self.run_path(STATE_FILE)} records no projects: the new checkouts cannot be compared with what the run cloned")
+        return list(rows)
 
     def aff_project(self) -> Optional[dict[str, Any]]:
         for p in self.projects():
@@ -567,7 +587,10 @@ class Cutover:
     def setup_argv(self) -> List[str]:
         """Setup ALONE does the restore (B7's restore, X5's claude-restore, X2's apply, the settle), one step, recorded so a re-run continues
         (X3b); it stops before it would start services, which the driver does."""
-        return ["afclaude.py", "setup", "--answers", f"{CONTAINER_RUN}/{SETUP_ANSWERS}", "--stop-before", "services", "--json"]
+        argv = ["afclaude.py", "setup", "--answers", f"{CONTAINER_RUN}/{SETUP_ANSWERS}", "--stop-before", "services", "--json"]
+        if self.mode == "rehearse":
+            argv.append("--accept-rehearsal")       # only here: a real cut-over must refuse a rehearsal's file
+        return argv
 
     def validate_argv(self, part: str) -> List[str]:
         """X6; the restore record setup returned goes in (kept as a file in the run folder), and a rehearsal's part b makes the one real
@@ -602,9 +625,16 @@ class Cutover:
                 "use any old path from your earlier context, and do not write to the old checkout.")
 
     def install_line(self) -> str:
-        return ("docker/install_host_bridge.sh " + f"--add-root {shlex.quote(self.new_root)} --add-data {shlex.quote(self.new_data)} "
-                f"--add-config-dir afc={shlex.quote(self.config_dir())}   (keeps the other keys, E3; add the --from and --bin you gave it "
-                "before; the roots then are the workspace folder and the new one, the data folders the old and the new)")
+        """The whole line to paste, from any folder: the installer takes --from, --bin and --claude from the install that is there."""
+        return (f"{shlex.quote(os.path.join(self.old, 'docker', 'install_host_bridge.sh'))} --data {shlex.quote(self.old_data())} --add-root {shlex.quote(self.new_root)} "
+                f"--add-data {shlex.quote(self.new_data)} --add-config-dir afc={shlex.quote(self.config_dir())} "
+                f"--add-repo {shlex.quote(self.new_checkout())} --claude-config-mode shared")
+
+    def narrow_line(self) -> str:
+        """The owner's line right after the move (D-416): the export of the default Claude folder closed, the old data folder and
+        checkout off the kit's list."""
+        return (f"{shlex.quote(os.path.join(self.new_checkout(), 'docker', 'install_host_bridge.sh'))} --data {shlex.quote(self.new_data)} "
+                f"--drop-data {shlex.quote(self.old_data())} --drop-repo {shlex.quote(self.old)} --claude-config-mode separate")
 
     # --- preflight ---------------------------------------------------------------------------------------------
 
@@ -730,6 +760,19 @@ class Cutover:
         else:
             self.ok("disk", f"{free / 1024 ** 3:.1f} GB free, peak about {PEAK_BYTES / 1024 ** 3:.0f} GB, not the system disk")
 
+    def shared_lack(self, conf: Mapping[str, Any]) -> List[str]:
+        """What keeps the move from reading the default Claude folder, in the kit's own words (it judges the end date, D-416): not
+        `shared`, or a date that has passed, is missing or broken; and a date the move could run into."""
+        state = conf.get("claude_config_shared")
+        what = "claude_config_mode shared (the move reads the default Claude folder)"
+        if not isinstance(state, dict) or state.get("open") is not True:
+            why = state.get("why") if isinstance(state, dict) else "the installed kit does not say whether it is open"
+            return [f"{what}: {why}"]
+        until = datetime.strptime(str(conf.get("claude_config_shared_until")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if until < datetime.now(timezone.utc) + SHARED_MARGIN:
+            return [f"{what} for long enough: it ends at {until:%Y-%m-%d %H:%M} UTC, the move wants {SHARED_MARGIN.days} day(s) left"]
+        return []
+
     def check_host_json(self) -> None:
         good, why = self.captured(self.kit_ok)
         (self.ok if good else self.fail)("host kit", why or "the installed kit is the one this code needs")
@@ -748,6 +791,10 @@ class Cutover:
             lack.append(f"data folder {self.new_data}")
         if self.config_dir() not in cdirs:
             lack.append(f"config dir {self.config_dir()}")
+        repos = [os.path.normpath(r) for r in [conf.get("repo"), *(conf.get("repos") or [])] if isinstance(r, str)]
+        if self.new_checkout() not in repos:
+            lack.append(f"checkout {self.new_checkout()} (repos)")
+        lack += self.shared_lack(conf)
         if os.path.normpath(self.old_data()) not in datas:
             lack.append(f"the old data folder {self.old_data()}")
         if lack:
@@ -891,7 +938,7 @@ class Cutover:
             self.fail("selection", "the owner's confirmed selection digest is not recorded: `plan --save --selection-digest D` (with --selection-file F "
                       "to let the current list grow by sessions of confirmed kinds, §3.2)")
         elif sel:
-            why = self.selection_problem(str(sel), str(digest), ans.get("credentials") if self.mode == "cutover" else None)
+            why = self.selection_problem(str(sel), str(digest), ans.get("credentials"))     # a rehearsal too: the cut-over would refuse it
             if why:
                 self.fail("selection", why)
         if self.mode == "rehearse" and ans.get("x0_login_copy") == "safe":
@@ -984,7 +1031,7 @@ class Cutover:
         for p in self.projects() or [{"slug": "<slug>", "remote": "<remote>", "branch": "<branch>"}]:
             self.cmd(["git", "clone", "--branch", p["branch"], p["remote"], os.path.join(self.new_root, p["slug"])])
         self.cmd(["git", "-C", self.new_checkout(), "config", "core.hooksPath", ".githooks"])
-        self.cmd([sys.executable, "-m", "venv", os.path.join(self.new_checkout(), ".venv")])
+        self.cmd([sys.executable, "-I", "-m", "venv", os.path.join(self.new_checkout(), ".venv")])
         self.out(f"    writes {self.new_env_file()} (the old one's lines, AFCLAUDE_DATA/AFCLAUDE_HOST_REPO/AFCLAUDE_READERS=bridge flipped) and "
                  f"{os.path.join(self.new_checkout(), 'quickview', '.env')} (AFCLAUDE_DATA)")
 
@@ -997,7 +1044,7 @@ class Cutover:
         self.cmd(*self.oneoff(True, self.validate_argv("a"), [self.run_mount("ro")]))
 
     def plan_services_up(self) -> None:
-        self.cmd([os.path.join(self.new_checkout(), ".venv", "bin", "python"), os.path.join(self.new_checkout(), "tools", "deploy.py")])
+        self.cmd([os.path.join(self.new_checkout(), ".venv", "bin", "python"), os.path.join(self.new_checkout(), "tools", "deploy.py"), "--cutover"])
         self.cmd(self.quickview_cmd(self.new_checkout(), "up", "-d"), {"AFCLAUDE_DATA": self.new_data})
 
     def plan_login(self) -> None:
@@ -1059,8 +1106,9 @@ class Cutover:
             if r.returncode == 0:
                 self.out(f"refused: the tmux session {TMUX_SESSION} on {self.run_path(TMUX_SOCKET)} exists (a run is going)")
                 return 1
-            cmd = [sys.executable, os.path.abspath(__file__), self.mode, "--apply", "--foreground", "--new-data", self.new_data,
-                   "--new-root", self.new_root, "--rundir", self.rundir]
+            # `env -u`: the tmux server may hold an environment of its own, not the one this client hands it
+            cmd = ["env", *[x for v in SESSION_ENV for x in ("-u", v)], sys.executable, os.path.abspath(__file__), self.mode, "--apply",
+                   "--foreground", "--new-data", self.new_data, "--new-root", self.new_root, "--rundir", self.rundir]
             if continue_run:
                 cmd.append("--continue-run")
             if self.task_manager:
@@ -1219,7 +1267,7 @@ class Cutover:
                 raise CutoverError(f"the clone of {p['name']} is at {got[:7]}, the old checkout was at {p['sha'][:7]}: push or fix the remote")
         co = self.new_checkout()
         self.step(["git", "-C", co, "config", "core.hooksPath", ".githooks"], "setting core.hooksPath", timeout=60)
-        self.step([sys.executable, "-m", "venv", os.path.join(co, ".venv")], "making the venv", timeout=VENV_LIMIT)
+        self.step([sys.executable, "-I", "-m", "venv", os.path.join(co, ".venv")], "making the venv", timeout=VENV_LIMIT)
         self.step([os.path.join(co, ".venv", "bin", "pip"), "install", "-q", "-r", os.path.join(co, "requirements-dev.txt"), "-r",
                    os.path.join(co, "requirements-dashboard.txt")], "installing the venv's requirements", timeout=VENV_LIMIT)
         self.write_env_files()
@@ -1374,7 +1422,7 @@ class Cutover:
 
     def do_services_up(self) -> None:
         co = self.new_checkout()
-        self.step([os.path.join(co, ".venv", "bin", "python"), os.path.join(co, "tools", "deploy.py")], "starting the new services (paused)",
+        self.step([os.path.join(co, ".venv", "bin", "python"), os.path.join(co, "tools", "deploy.py"), "--cutover"], "starting the new services (paused)",
                   timeout=BUILD_LIMIT, env=self.side_env(True), cwd=co)
         self.step(self.quickview_cmd(co, "up", "-d"), "starting the new quickview", timeout=STEP_LIMIT, env={"AFCLAUDE_DATA": self.new_data})
         self.wait_healthy()
@@ -1534,7 +1582,8 @@ class Cutover:
         try:
             if self.new_db_facts() is None:
                 return
-            argv, env = self.oneoff(True, ["tasks.py", "doc", "append", "--project", self.aff_name(), "alerts", f"- **{subject}**\n  {text[:1400]}"])
+            argv, env = self.oneoff(True, ["tasks.py", "doc", "append", "--cutover", "--project", self.aff_name(), "alerts",
+                                           f"- **{subject}**\n  {text[:1400]}"])
             self.step(argv, "writing the alert into the new install", timeout=STEP_LIMIT, env=env)
         except Exception as e:  # noqa: BLE001 - the push and the state file still carry it; said, not swallowed
             self.out(f"!! the alert could not be written into the new install: {type(e).__name__}: {e}")
@@ -1569,6 +1618,9 @@ class Cutover:
         self.out("Cut-over done: the new copy is ready and paused; the old copy stays closed.")
         for n in self.notes:
             self.out(f"  !! {n}")
+        self.out("  Right after you resumed the new copy (from then on there is no way back to the old one), run this once on the server. It ends "
+                 "the export of your default Claude folder (login, settings, memory notes) and AFClaude's access to the old folders; the "
+                 f"conversations stay readable for the dashboard:\n  {self.narrow_line()}")
         self.out(f"  Move file: {self.state.get('bundle')} (holds the login if carried: delete it after the first good night, plan §3.9)")
 
     # --- status, rollback, clean -------------------------------------------------------------------------------
@@ -1619,7 +1671,22 @@ class Cutover:
             why = f"it was restored again since the setup (install epoch {facts.get('install_epoch')}, the setup recorded {want})"
         elif facts.get("writes"):
             why = "it has writes since the restore: " + ", ".join(sorted(set(facts["writes"]))[:8])
+        elif facts.get("doc_imports"):
+            changed = self.changed_doc_folders()
+            if changed:
+                why = "doc files were changed in its folders and imported: " + ", ".join(changed)
         return why
+
+    def changed_doc_folders(self) -> List[str]:
+        """The new checkouts whose doc files are not the ones the clone made (another commit checked out, or a doc file edited, new or ignored).
+        An import from an unchanged checkout only took in what the old checkout has too: a rollback loses nothing. A folder git cannot read
+        raises (D-235)."""
+        changed: List[str] = []
+        for p in self.cloned_projects():
+            dest = os.path.join(self.new_root, str(p["slug"]))
+            if self.git_out(dest, "rev-parse", "HEAD") != p["sha"] or self.git_out(dest, "status", "--porcelain", "--ignored", "--", *DOC_FILES):
+                changed.append(str(p["slug"]))
+        return changed
 
     def latch_resumed(self, why: str) -> None:
         """Remember in the state file that the new install was found used, so a later restore on it (which resets the audit window) cannot make
@@ -1677,17 +1744,49 @@ class Cutover:
             return 1
         self.apply = True
         self.log_path = os.path.join(self.rundir, LOG_FILE)
+        self.unfence_started = False
         try:
             self.do_rollback()
+        except UsedMeanwhile as e:
+            self.alert("5e rollback refused", f"{e} Do not unfence the old copy; fix forward (`{self.cmd_line('cutover --apply --continue-run')}`) or "
+                       "move again.")
+            self.push("AFClaude was not rolled back: the new copy got new work while the rollback was asked for. The old copy stays closed; "
+                      "follow the alert.")
+            self.out(f"rollback refused: {e}")
+            return 1
         except BaseException as e:  # noqa: BLE001 - a failed rollback is the loudest alert there is (D-235)
-            self.alert("5e rollback failed", f"{type(e).__name__}: {e}. The old copy may still be fenced and the new one down: run the "
-                       f"steps of `{self.cmd_line('rollback')}` by hand (new services down, `backup.py unfence --new-server-not-running`, old services up).")
-            self.push(f"The rollback of AFClaude's move stopped: {e}. The old copy is probably still closed: follow the alert (it names the steps).")
+            if self.unfence_started:
+                self.alert("5e rollback failed", f"{type(e).__name__}: {e}. The old copy may still be fenced and the new one down: run the "
+                           f"steps of `{self.cmd_line('rollback')}` by hand (new services down, `backup.py unfence --new-server-not-running`, old "
+                           "services up).")
+                self.push(f"The rollback of AFClaude's move stopped: {e}. The old copy is probably still closed: follow the alert (it names the steps).")
+            else:                               # nothing checked for use after the new services went: never send anyone to unfence
+                self.alert("5e rollback failed", f"{type(e).__name__}: {e}. The old copy is still closed (its fence was not touched) and the new "
+                           f"services may be down. Fix the cause and run `{self.cmd_line('rollback')}` again: it checks again whether the new "
+                           "install was used. Do not unfence by hand.")
+                self.push(f"The rollback of AFClaude's move stopped: {e}. The old copy is still closed: follow the alert.")
             self.out(f"ROLLBACK FAILED: {e}")
             if isinstance(e, (KeyboardInterrupt, SystemExit)):
                 raise
             return 1
         return 0
+
+    def refuse_if_used_meanwhile(self) -> None:
+        """The new services are gone, the fence still holds: look once more whether the new install was used (an answer, a resume or a
+        message may have arrived since the check before the question). If so, start them again and refuse (UsedMeanwhile)."""
+        why = self.resumed_reason()
+        if not why:
+            return
+        self.latch_resumed(why)
+        try:
+            self.do_services_up()
+            up = "Its services were started again."
+        except (CutoverError, OSError, subprocess.SubprocessError) as e:
+            co = self.new_checkout()
+            up = (f"Its services could NOT be started again ({e}): start them with `{os.path.join(co, '.venv', 'bin', 'python')} "
+                  f"{os.path.join(co, 'tools', 'deploy.py')} --cutover`.")
+        raise UsedMeanwhile(f"the new install was used while the rollback was asked for ({why}): it has work the old copy lacks, so there "
+                            f"is no rollback and the old copy stays closed. {up}")
 
     def do_rollback(self) -> None:
         for c in self.new_services():
@@ -1696,6 +1795,8 @@ class Cutover:
         if os.path.isdir(self.new_checkout()):
             self.step(self.quickview_cmd(self.new_checkout(), "down"), "taking the new quickview down", timeout=STEP_LIMIT,
                       env={"AFCLAUDE_DATA": self.new_data})
+        self.refuse_if_used_meanwhile()
+        self.unfence_started = True
         argv, env = self.oneoff(False, ["backup.py", "unfence", "--new-server-not-running"])
         self.step(argv, "ending the move fence on the old database", timeout=STEP_LIMIT, env=env)
         self.step(self.compose(self.old, "up", "-d"), "starting the old services", timeout=BUILD_LIMIT, env=self.side_env(False))
@@ -1715,12 +1816,69 @@ class Cutover:
         self.push("AFClaude is back on its old copy and paused. Resume it when you are ready (tap resume on the quickview). The new folders "
                   "are kept for a look until the next attempt.")
 
+    def restored_files(self) -> dict[str, str]:
+        """{path: sha256} of what the restore wrote under the new root (meta.restore_files of the new database); empty without a database."""
+        import actions
+        db = os.path.join(self.new_data, deploy.DB_NAME)
+        if not os.path.exists(db):
+            return {}
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
+        try:
+            conn.row_factory = sqlite3.Row
+            files = actions.restore_files(conn)
+        finally:
+            conn.close()
+        return {os.path.join(self.new_root, n[len("root/"):]): sha for n, sha in files.items() if n.startswith("root/")}
+
+    def checkout_edits(self) -> List[str]:
+        """What the checkouts under the new root hold that deleting them would lose: another commit than the cloned one (checked out,
+        on a branch or stashed) and every `git status` entry, untracked files included. A file the restore wrote, still as it wrote it,
+        is not work (the move file and the old install have it); one changed since is, ignored by git or not. A checkout that cannot
+        be compared (no recorded commit, git failing) is named or raises: nothing is deleted unchecked (D-235)."""
+        cloned = {str(p["slug"]): str(p["sha"]) for p in (self.state or {}).get("projects") or []}
+        restored: Optional[dict[str, str]] = None              # read only once a checkout is there to compare
+        found: List[str] = []
+        for name in sorted(os.listdir(self.new_root)) if os.path.isdir(self.new_root) else []:
+            dest = os.path.join(self.new_root, name)
+            if os.path.islink(dest) or not os.path.isdir(dest) or (name not in cloned and not os.path.lexists(os.path.join(dest, ".git"))):
+                continue
+            if name not in cloned:
+                found.append(f"{dest}: a git checkout this run has no record of cloning")
+                continue
+
+            restored = self.restored_files() if restored is None else restored
+
+            def written_by_restore(path: str, restored: dict[str, str] = restored) -> bool:
+                return path in restored and os.path.isfile(path) and backup._sha256(path) == restored[path]
+
+            refs = self.git_out(dest, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/stash")
+            if self.git_out(dest, "rev-parse", "HEAD") != cloned[name] or any(r.split()[0] != cloned[name] for r in refs.splitlines()):
+                found.append(f"{dest}: a commit other than the cloned {cloned[name][:7]} (checked out, on a branch or stashed)")
+            r = self.read(["git", "-C", dest, "status", "--porcelain", "-z", "--untracked-files=all"], env={"GIT_OPTIONAL_LOCKS": "0"})
+            if r.returncode != 0:
+                raise CutoverError(f"git status in {dest} failed: {(r.stderr or r.stdout).strip()[:200]}")
+            entries = iter((r.stdout or "").split("\0"))
+            seen = set()
+            for e in entries:
+                if len(e) < 4:
+                    continue
+                path = os.path.join(dest, e[3:])
+                if "R" in e[:2] or "C" in e[:2]:
+                    next(entries, None)                        # the original name of a rename or copy
+                seen.add(path)
+                if not written_by_restore(path):
+                    found.append(f"{path} ({e[:2].strip()})")
+            found += [f"{p} (changed since the restore)" for p in sorted(restored)
+                      if p.startswith(dest + os.sep) and p not in seen and os.path.isfile(p) and not written_by_restore(p)]
+        return found
+
     def clean(self) -> int:
         """Empty the two target folders (D-396: AFClaude may empty them) before another attempt: only those two (assert_targets: not the old data
         folder, checkout or working root, nothing the run was not given), never while a run goes or a container of the new side runs, never
         once this run's state reached the fence and was not rolled back (a finished cut-over included: the new folders are then the install that
         will run, the old one is closed for good), never while the old database is fenced, and never after the new install was resumed or
-        used. A rolled-back run, or no cut-over at all, may be cleaned."""
+        used. A rolled-back run, or no cut-over at all, may be cleaned, unless a checkout under the new root holds work the deletion would
+        lose (checkout_edits)."""
         try:
             self.derive()
             self.state = self.load_state() or {}
@@ -1744,7 +1902,11 @@ class Cutover:
                     self.latch_resumed(why)
                 raise CutoverError(f"the new install was resumed or used ({why}): its folders hold live work and are not emptied by the driver")
             self.assert_targets()
-        except (CutoverError, OSError, sqlite3.Error) as e:
+            edits = self.checkout_edits()
+            if edits:
+                raise CutoverError("the new checkouts hold work that emptying the folders would lose: " + "; ".join(edits[:10])
+                                   + (f"; and {len(edits) - 10} more" if len(edits) > 10 else "") + ". Save it or remove it, then run clean again")
+        except (CutoverError, OSError, ValueError, sqlite3.Error) as e:
             self.out(f"clean refused: {e}")
             return 1
         self.out(f"would empty {self.new_root} and {self.new_data} (the data folder keeps bridge/)" if not self.apply else "emptying the target folders")
@@ -1766,7 +1928,9 @@ PHASE_TEXT = {
 # what a PAUSED install's runners write on their own (seen in the live audit log); anything else a runner writes (`run.open` by the hook,
 # `inbox.deliver`, `typed.record`, `handoff.consume`, `session.cleared`, `job.started`) is a trace of a session and counts as use
 UPKEEP_ACTIONS = frozenset({"prompt.defaults_sync", "prompt_var.migrate", "backup.record", "backup.prune", "log.prune", "runner.prune",
-                            "runner_state.save", "doc.append"})
+                            "runner_state.save", "doc.append", "backup.problem_set", "backup.problem_clear", "masterkey.check", "notice.post_once",
+                            "inbox.triage_hold"})
+DOC_FILES = ("PROGRESS.md", "GOALS.md", "EXCEPTIONS.md")     # what the runner's import reads from a project's folder (project_docs)
 AUDIT_PAUSES = ("automation.set", "automation.set_project")     # after = {"value": bool, ...} (install-wide), {"paused": bool, ...} (one project)
 
 
@@ -1777,7 +1941,9 @@ def db_facts(db: str) -> dict[str, Any]:
     contract: setup's writes after the restore are those only), the driver's (`start_insert.*`), a PAUSE (the real audit shape: `automation.set`
     after `{"value": true}`, `automation.set_project` after `{"paused": true}`: the runner pauses a failing install itself, D-235) and a runner's
     own upkeep (UPKEEP_ACTIONS by an actor `runner:*`: backups, prunes, prompt sync while the install sits paused; the traces of a session, such
-    as `run.open` by the hook, count: the owner can start one by hand in the new folder without a resume). A database that cannot be read is an error (D-235)."""
+    as `run.open` by the hook, count: the owner can start one by hand in the new folder without a resume). The runner's import of the doc files
+    (`doc.sync` by runner:import) is only reported (`doc_imports`): whether it took in new work depends on the files, which the caller looks at.
+    A database that cannot be read is an error (D-235)."""
     try:
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
     except sqlite3.Error as e:
@@ -1794,6 +1960,7 @@ def db_facts(db: str) -> dict[str, Any]:
             plan = setting("claude_plan")
             writes: List[str] = []
             resumed = False
+            doc_imports = 0
             row = conn.execute("SELECT value FROM meta WHERE key = 'restored_at'").fetchone()
             since = row[0] if row is not None and row[0] else ""      # no restore stamp: everything counts (the safe side)
             epoch_row = conn.execute("SELECT value FROM meta WHERE key = 'install_epoch'").fetchone()
@@ -1812,6 +1979,9 @@ def db_facts(db: str) -> dict[str, Any]:
                         continue
                 if str(actor).startswith("runner:") and action in UPKEEP_ACTIONS:
                     continue
+                if actor == "runner:import" and action == "doc.sync":
+                    doc_imports += 1
+                    continue
                 writes.append(action)
         except sqlite3.Error as e:
             raise CutoverError(f"{db} could not be read for the 'used' check ({type(e).__name__}: {e}): it is not taken for unused") from e
@@ -1823,7 +1993,7 @@ def db_facts(db: str) -> dict[str, Any]:
                 epoch = str(epoch_row[0])
         return {"working_root": setting("working_root"), "projects": projects, "task_managers": tms,
                 "paused": None if paused is None else bool(paused), "resumed": resumed, "install_epoch": epoch, "writes": writes,
-                "claude_plan": plan}
+                "doc_imports": doc_imports, "claude_plan": plan}
     finally:
         conn.close()
 
@@ -1898,7 +2068,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         d, w = derive_folders(str(c.facts["working_root"]))
         c.out(f"new data folder {c.new_data}\nnew working folder {c.new_root}\nclaude config dir {c.config_dir()}\nrun folder {c.rundir}")
         c.out(f"D-396 names {d} and {w}; the preflight needs the two folders you chose recorded: plan --save --new-data DIR --new-root DIR (D-187)")
-        c.out(f"the owner's install line (once, before the dress rehearsal):\n  {c.install_line()}")
+        c.out(f"the owner's install line (once, before the dress rehearsal; complete as it is, the rest is taken from the install that is there):\n  {c.install_line()}")
+        c.out("after it host.json lists the workspace folder and the new one, the old and the new data folder and checkout, and the container can read "
+              "your whole default Claude folder, login included: the move needs it. The conversations stay readable for the dashboard; the rest (login, settings, "
+              "memory notes) closes by itself 14 days after the install, or with the narrowing "
+              f"line right after the move: {c.narrow_line()}")
         c.out("answers recorded: " + json.dumps(c.answers(), sort_keys=True))
         c.out(f"disk: peak about {PEAK_BYTES / 1024 ** 3:.0f} GB on the volume of the new folders; the old folders stay untouched")
         return 0

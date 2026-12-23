@@ -4,15 +4,19 @@
 # every reply lands in the SAME transcript (no fork) and that the process has the
 # hook bypass env. Alerts via notify.py on failure. Exit 0 = PASS.
 # NOT a unit test: it starts a real Claude session and writes ~/.claude.json (trust entry).
-# Run it only on purpose: AFCLAUDE_E2E=1 ./test_e2e_tmux.sh
+# Run it only on purpose: AFCLAUDE_E2E=1 KA_TRUST_ROOT=<folder above this checkout> ./test_e2e_tmux.sh
 if [ "${AFCLAUDE_E2E:-}" != "1" ]; then
     echo "test_e2e_tmux.sh is a REAL end-to-end test (starts a Claude session, edits ~/.claude.json); set AFCLAUDE_E2E=1 to run it" >&2
     exit 2
 fi
 set -uo pipefail
 DIR="$(dirname "$(readlink -f "$0")")"
+# ka_resume.sh knows no default trust root (phase 5e E3): the caller names it, and the probe dir must lie inside it
+: "${KA_TRUST_ROOT:?set KA_TRUST_ROOT to a folder that holds the probe dir of this checkout}"
+export KA_TRUST_ROOT
 CWD="$DIR/probe"; mkdir -p "$CWD"
-SID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+# python3 -I: no module from the current folder; notify.py and remote_control.py run without it, they import this checkout's modules
+SID="$(python3 -I -c 'import uuid; print(uuid.uuid4())')"
 T="afc-e2e-test-${SID:0:8}"     # ka_resume.sh --tmux (3b S2: the caller names the tmux session)
 fail() { echo "FAIL: $*"; tmux kill-session -t "$T" 2>/dev/null; python3 "$DIR/notify.py" "e2e tmux test FAILED: $*" "session $SID"; exit 1; }
 cleanup() { tmux kill-session -t "$T" 2>/dev/null; }
@@ -22,7 +26,7 @@ wait_reply() {  # wait_reply <token> <seconds>
   local tok="$1" n="$2" f
   for _ in $(seq 1 "$n"); do
     f=$(ls ~/.claude/projects/*/"$SID".jsonl 2>/dev/null | head -1)
-    if [ -n "$f" ] && python3 - "$f" "$tok" <<'EOF'
+    if [ -n "$f" ] && python3 -I - "$f" "$tok" <<'EOF'
 import json, sys
 f, tok = sys.argv[1], sys.argv[2]
 for l in open(f):

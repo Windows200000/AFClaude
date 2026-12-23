@@ -64,7 +64,7 @@ begin() { STEP=$1; note ""; note "=== step $1: $2 ($(date -u +%FT%TZ))"; }
 # --- helpers -----------------------------------------------------------------------------------------------------
 # jget FILE a.b.c -> the JSON value (null/true/false/number/"text") at that path, "missing" when absent
 jget() {
-    python3 - "$1" "$2" <<'PY'
+    python3 -I - "$1" "$2" <<'PY'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))

@@ -76,6 +76,9 @@ BUILD_LOG = ("progress", "goals", "exceptions")      # the public build log: the
 # PROJECT_LOCAL_*, pinned equal by test_export); a new one is added here and nowhere else.
 PROJECT_LOCAL_FILES = ("BACKLOG.md",)
 PROJECT_LOCAL_DIRS = ("backlog",)
+# Names Claude Code reads as instructions wherever they lie, casefolded: never one of a project's local files, never restored (the
+# container could otherwise instruct the host's sessions); pinned equal to the kit's by test_export.
+INSTRUCTION_FILES = ("claude.md", "claude.local.md", "agents.md")
 IMPORT_ACTOR = "runner:import"
 CONFLICT_MARK = "docs_conflict_alerted:"      # meta key prefix (+ project/name): the --cron alert's episode
 NOTE_PAYLOAD_MAX = 64 * 1024                 # characters of a note kept in the fallback file

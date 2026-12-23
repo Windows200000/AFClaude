@@ -6,26 +6,33 @@ terminal, after a resume or by a non-owner (D-383). No test touches docker, git,
 is a stub that records argv and answers from a table."""
 import testenv  # noqa: F401  (first: the hermetic DB and data dirs)
 import contextlib
+import fcntl
 import io
 import json
 import os
+import shlex
 import shutil
+import signal
+import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Dict
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "tools"))
 import actions  # noqa: E402
+import backup  # noqa: E402
 import cutover_5e  # noqa: E402
 import store  # noqa: E402
 import deploy  # noqa: E402
 from cutover_5e import Cutover, CutoverError, RunLock, is_read_only  # noqa: E402
+import move  # noqa: E402
 
 SHA = "a" * 40
 VER = "aaaaaaa"
@@ -40,6 +47,12 @@ def has_tokens(cmd, needle):
     toks, want = cmd.split(" "), needle.split(" ")
     return any(all(t == w or t.endswith("/" + w) for t, w in zip(toks[i:i + len(want)], want))
                for i in range(len(toks) - len(want) + 1))
+
+
+def shared_open(days=10):
+    """What the kit's `host-config get` says of an open shared mode that ends in `days` (D-416)."""
+    until = datetime.now(timezone.utc) + timedelta(days=days)
+    return {"claude_config_shared_until": until.strftime("%Y-%m-%dT%H:%M:%SZ"), "claude_config_shared": {"open": True, "why": ""}}
 
 
 class Done:
@@ -104,7 +117,7 @@ class FakeRun:
             return Done(HEALTHY)
         if argv[:2] == ["docker", "ps"]:
             return Done(self.ps_out)
-        if len(argv) == 3 and argv[1] == "-c":
+        if len(argv) == 4 and argv[1:3] == ["-I", "-c"]:
             return Done("", 0 if self.t.reader_ok else 1)
         if argv[-1:] == ["--help"] and os.path.basename(argv[1]) in ("afclaude.py", "tasks.py", "backup.py"):
             return Done(self.t.help_text.get(" ".join(argv[2:]), ""), 0 if " ".join(argv[2:]) in self.t.help_text else 2)
@@ -160,7 +173,8 @@ class Base(unittest.TestCase):
         self.rundir = os.path.join(self.old_data, "cutover-5e")
         self.config_dir = os.path.join(self.new_root, ".claude-afclaude")
         self.host_json = {"roots": [self.ws, self.new_root], "data": self.old_data, "data_dirs": [self.new_data],
-                          "config_dirs": {"afc": self.config_dir}}
+                          "config_dirs": {"afc": self.config_dir}, "claude_config_mode": "shared", **shared_open(),
+                          "repos": [os.path.join(self.new_root, "AFClaude")]}
         self.alerts, self.pushes, self.lines, self.slept = [], [], [], []
         self.fenced = False
         self.new_running = []
@@ -218,7 +232,7 @@ class Base(unittest.TestCase):
     def summary(self, digest="0123456789abcdef", credentials=True):
         """A selection summary of the shape export.selection_summary writes (export.check_summary accepts it)."""
         return {"digest": digest, "mode": "shared", "credentials": credentials, "sessions": [], "project_dirs": [], "memory_dirs": [], "extras": [],
-                "foreign": {}}
+                "foreign": {}, "links": {}}
 
     def refused(self, needle, c=None):
         c = c or self.make()
@@ -249,7 +263,7 @@ class Base(unittest.TestCase):
                 return {"working_root": outer.ws, "paused": True, "task_managers": [], "projects": [dict(p) for p in outer.projects]}
 
             def new_db_facts(s):
-                return outer.new_facts
+                return super().new_db_facts() if outer.new_facts is None else outer.new_facts
 
             def guard_ok(s):
                 if not outer.guard:
@@ -297,10 +311,11 @@ class Base(unittest.TestCase):
             t[0] += sec
         kw.setdefault("push", lambda text: self.pushes.append(text) or "ok")
         kw.setdefault("old_checkout", self.old)
+        kw.setdefault("environ", {})
         c = C(run or self.run, apply=apply, mode=mode, new_root=self.new_root, new_data=self.new_data, rundir=self.rundir,
               out=self.lines.append, alert=lambda s, b: self.alerts.append((s, b)),
               sleep=sleep, clock=lambda: t[0], now=lambda: datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc),
-              environ={}, task_manager="tm-1", isatty=lambda: self.tty, ask=lambda p: self.said, **kw)
+              task_manager="tm-1", isatty=lambda: self.tty, ask=lambda p: self.said, **kw)
         return c
 
     def text(self):
@@ -342,10 +357,11 @@ class ReadOnlyTest(unittest.TestCase):
             self.assertFalse(is_read_only(argv, env), argv)
 
     def test_read_refuses_a_changing_command_and_the_runner_has_no_default(self):
-        c = Cutover(mock.Mock(), apply=False)
+        run = mock.Mock()
+        c = Cutover(run, apply=False)
         with self.assertRaises(ValueError):
             c.read(["git", "clone", "a", "b"])
-        c.run.assert_not_called()
+        run.assert_not_called()
         with self.assertRaises(TypeError):
             Cutover()
 
@@ -493,12 +509,27 @@ class PreflightTest(Base):
         self.refused("host kit")
 
     def test_host_json_must_list_every_new_folder_and_the_old_data(self):
-        for key, val in (("roots", [self.ws]), ("data_dirs", []), ("config_dirs", {}), ("data", "/elsewhere")):
+        for key, val in (("roots", [self.ws]), ("data_dirs", []), ("config_dirs", {}), ("data", "/elsewhere"),
+                         ("claude_config_shared", {"open": False, "why": "claude_config_mode shared ended"}), ("repos", [])):
             self.host_json = {"roots": [self.ws, self.new_root], "data": self.old_data, "data_dirs": [self.new_data],
-                              "config_dirs": {"afc": self.config_dir}}
+                              "config_dirs": {"afc": self.config_dir}, "claude_config_mode": "shared", **shared_open(),
+                              "repos": [os.path.join(self.new_root, "AFClaude")]}
             self.host_json[key] = val
             self.refused("host.json")
             self.problems_reset = True
+
+    def test_the_preflight_names_why_the_default_folder_is_closed(self):
+        """D-416: the kit judges the end date; its reason is shown, and a date the move could run into is refused too."""
+        base = dict(self.host_json)
+        for conf, why in (({**base, "claude_config_shared": {"open": False, "why": "claude_config_mode shared ended at X"}}, "shared ended at X"),
+                          ({k: v for k, v in base.items() if k != "claude_config_shared"}, "does not say"),
+                          ({**base, **shared_open(0.9)}, "for long enough")):
+            self.host_json = conf
+            c = self.make()
+            self.refused("host.json", c)
+            text = " ".join(c.problems)
+            self.assertIn(why, text)
+            self.assertIn("--claude-config-mode shared", text)              # with the line that sets a new date
 
     def test_the_default_host_conf_asks_the_kit_the_read_only_way(self):
         c = self.make()
@@ -539,16 +570,19 @@ class PreflightTest(Base):
         self.help_text["create --help"] = "--with-claude --no-credentials --password-file F --accept-selection D --confirmed-selection F"
         self.assertIn("--resume-turn", " ".join(probe("rehearse")))          # X6 part b's one-turn resume (E6)
         self.help_text["validate --help"] += " --resume-turn"
+        self.assertIn("--accept-rehearsal", " ".join(probe("rehearse")))      # setup restores the marked rehearsal file
+        self.help_text["setup --help"] += " --accept-rehearsal"
         self.assertEqual(probe("rehearse"), [])
         # M2: the start insert's reader is looked up by importing keepalive, not read from a help text
         self.reader_ok = False
         self.assertIn("start_insert_for", " ".join(probe()))
         self.assertIn("the start-insert step", " ".join(probe()))
         c = self.make()
-        self.assertTrue(is_read_only([sys.executable, "-c", cutover_5e.reader_code(self.old)]))
-        self.assertFalse(is_read_only([sys.executable, "-c", "import os; os.system('x')"]))
-        self.assertFalse(is_read_only([sys.executable, "-c", cutover_5e.reader_code("/x").replace("import keepalive", "import os; import keepalive")]))
-        self.assertFalse(is_read_only([sys.executable, "-c", "import sys; sys.path.insert(0, '/x'); import os; os.system('y')" + cutover_5e.READER_TAIL]))
+        self.assertTrue(is_read_only([sys.executable, "-I", "-c", cutover_5e.reader_code(self.old)]))
+        self.assertFalse(is_read_only([sys.executable, "-I", "-c", "import os; os.system('x')"]))
+        self.assertFalse(is_read_only([sys.executable, "-I", "-c", cutover_5e.reader_code("/x").replace("import keepalive", "import os; import keepalive")]))
+        self.assertFalse(is_read_only([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, '/x'); import os; os.system('y')" + cutover_5e.READER_TAIL]))
+        self.assertFalse(is_read_only([sys.executable, "-c", cutover_5e.reader_code(self.old)]))               # without -I the current folder could stand in
         self.assertFalse(is_read_only(["python3", "/r/tasks.py", "start-insert", "add", "--", "--help"]))     # review: `-- --help` is not a help probe
 
     def test_the_running_image_must_be_head_and_pushed(self):
@@ -630,6 +664,37 @@ class PreflightTest(Base):
         self.write_answers(selection_digest=None, selection_file=sel)       # a file without the confirmed digest proves nothing
         self.refused("digest is not recorded")
 
+    def test_a_rehearsal_refuses_a_selection_file_the_cutover_would_refuse(self):
+        sel = os.path.join(self.tmp, "sel.json")
+        with open(sel, "w") as fh:
+            json.dump(self.summary(credentials=False), fh)
+        self.write_answers(selection_digest="0123456789abcdef", selection_file=sel)       # the verdict is carry
+        self.refused("credentials choice", self.make(mode="rehearse"))
+
+    def test_the_rehearsals_move_file_call_is_one_backup_py_accepts(self):
+        """The real parser, no stub: every option the preflight probes for is in `create --help`, and the driver's own call parses."""
+        probe = cutover_5e.REHEARSAL_PROBES[0]
+        out = subprocess.run([sys.executable, os.path.join(cutover_5e.HERE, probe[1]), *probe[2]], capture_output=True, text=True).stdout
+        self.assertEqual([o for o in probe[3] if o not in out], [])
+        sel = os.path.join(self.tmp, "sel.json")
+        with open(sel, "w") as fh:
+            json.dump(self.summary(), fh)
+        for extra in ({"selection_file": sel}, {"selection_file": None}):
+            c = self.make(mode="rehearse")
+            c.state["answers"] = {"selection_digest": "0123456789abcdef", **extra}
+            with mock.patch.object(move, "rehearsal_file", return_value={}) as made, mock.patch.object(move, "confirmed_file", return_value={}), \
+                    mock.patch("sys.stdout", io.StringIO()):
+                self.assertEqual(backup.main(c.move_argv()[1:]), 0)
+            opts, with_archive = made.call_args[0][2], made.call_args[0][4]
+            self.assertEqual((opts.credentials, with_archive, opts.confirmed is None), (False, True, not extra["selection_file"]))
+
+    def test_only_the_rehearsals_setup_accepts_a_rehearsals_file(self):
+        self.assertEqual(self.make(mode="rehearse").setup_argv()[-1], "--accept-rehearsal")
+        self.assertNotIn("--accept-rehearsal", self.make().setup_argv())
+        probe = cutover_5e.REHEARSAL_PROBES[-1]
+        out = subprocess.run([sys.executable, os.path.join(cutover_5e.HERE, probe[1]), *probe[2]], capture_output=True, text=True).stdout
+        self.assertEqual([o for o in probe[3] if o not in out], [])
+
     def test_the_two_folders_must_be_chosen_and_recorded_not_defaulted(self):
         self.write_answers(new_data=None, new_root=None)
         c = self.make()
@@ -707,6 +772,7 @@ class ApplyTest(Base):
         for ph in cutover_5e.PHASES:
             self.assertEqual(st["phases"][ph]["status"], "done", ph)
         self.assertTrue(st["fenced"])
+        self.assertIn(f"--data {self.new_data} --drop-data {self.old_data} --drop-repo {self.old} --claude-config-mode separate", self.text())
 
     def test_every_phase_runs_through_the_one_runner_with_the_right_sides(self):
         self.apply()
@@ -722,6 +788,7 @@ class ApplyTest(Base):
         setup = [c for c in self.run.commands() if "afclaude.py setup" in c][0]
         self.assertIn(os.path.join(self.new_root, "AFClaude", "docker", "compose.services.yml"), setup)
         self.assertIn("--stop-before services --json", setup)
+        self.assertNotIn("--accept-rehearsal", setup)           # the real run refuses a rehearsal's file
         self.assertFalse([c for c in self.run.commands() if "backup.py restore" in c])         # setup alone restores
         env = [kw["env"] for a, kw in self.run.calls if "afclaude.py" in a and "setup" in a][0]
         self.assertEqual(env["AFCLAUDE_DATA"], self.new_data)
@@ -1336,6 +1403,349 @@ class DetachedTest(Base):
         b.release()
 
 
+SESSION_OF_THE_TASK_MANAGER = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "00000000-0000-4000-8000-000000000001",
+                               "AFCLAUDE_AGENT_ID": "a0000000000000001", "CLAUDE_GUARD_DISABLE": "1"}
+
+
+class UsedByTheDriverTest(Base):
+    """The rollback looks at a REAL database of the new install: what the driver itself writes there (its deploy's drain, its failure alert) and
+    what the runner's doc import takes in from the unchanged clones is not use; a person's or a session's write is."""
+
+    def setUp(self):
+        super().setUp()
+        self.ready()
+        self.new_facts = None                                   # no stub: the driver reads the database
+        self.db = os.path.join(self.new_data, deploy.DB_NAME)
+        self.run = DeployRun(self)
+
+    def make_new_db(self):
+        os.makedirs(self.new_data, exist_ok=True)
+        conn = store.connect(self.db, create=True)
+        self.addCleanup(conn.close)
+        actions.perform(conn, "project.add", {"name": "AFClaude", "path": os.path.join(self.new_root, "AFClaude")}, actor="cli", via="cli")
+        time.sleep(0.02)
+        store.set_meta(conn, "restored_at", store.now_iso())
+        store.set_meta(conn, "install_epoch", 3)
+        conn.commit()
+        time.sleep(0.02)
+        actions.perform(conn, "automation.set", {"paused": True, "reason": "restored"}, actor="cli", via="cli")
+
+    def on_oneoff(self, argv):
+        super().on_oneoff(argv)
+        if "afclaude.py" in argv and "setup" in argv:
+            self.make_new_db()
+        if "tasks.py" in argv and "append" in argv:            # the failure alert, by the real tasks.py on the new database
+            r = self.tasks(argv[argv.index("tasks.py") + 1:])
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def tasks(self, args, **env):
+        return subprocess.run([sys.executable, os.path.join(HERE, "tasks.py"), *args], capture_output=True, text=True,
+                              env={"PATH": os.environ["PATH"], "HOME": self.tmp, "AFCLAUDE_DATA": self.new_data, "AFCLAUDE_DB": self.db, **env})
+
+    def audit(self, action):
+        conn = store.connect(self.db)
+        try:
+            return [r[0] for r in conn.execute("SELECT actor FROM audit_log WHERE action = ? ORDER BY id", (action,))]
+        finally:
+            conn.close()
+
+    def go_failing_at(self, needle):
+        self.run.fail = lambda cmd: 1 if has_tokens(cmd, needle) else 0
+        c = self.make(apply=True)
+        self.assertEqual(c.go(foreground=True), 1, self.text())
+        self.run.fail = lambda cmd: 0
+        self.lines.clear()
+        return c
+
+    def test_a_failed_validation_can_be_rolled_back(self):
+        self.go_failing_at("validate --part a")
+        self.assertEqual(self.audit("doc.append"), ["runner:cutover"])
+        self.assertEqual(self.make().rollback(), 0, self.text())
+
+    def test_after_the_services_start_a_rollback_works_and_an_owner_write_stops_it(self):
+        self.go_failing_at("validate --part b")
+        self.assertEqual(self.audit("runner_state.save"), ["runner:cutover"])              # the deploy's drain, the real deploy.main
+        self.assertEqual(self.audit("doc.append"), ["runner:cutover"])
+        conn = store.connect(self.db)
+        self.addCleanup(conn.close)
+        actions.perform(conn, "doc.sync", {"project": "AFClaude", "name": "progress", "text": "- from the clone\n"},
+                        actor="runner:import", via="runner")
+        looks = self.make()
+        looks.derive()
+        looks.state = looks.load_state()
+        self.assertEqual(looks.resumed_reason(), "", self.text())
+        actions.perform(conn, "task.add", {"title": "the owner's", "project": "AFClaude"}, actor="cli", via="cli")
+        self.assertEqual(self.make().rollback(), 1)
+        self.assertIn("writes since the restore: task.add", self.text())
+
+    def test_a_rollback_after_the_services_start_takes_the_new_side_down_and_opens_the_old_one(self):
+        """services_up (the real deploy.main, docker stubbed) and then the whole rollback, in that order of commands."""
+        self.go_failing_at("validate --part b")
+        started = len(self.run.calls)
+        driver = self.make()
+        self.assertEqual(driver.rollback(), 0, self.text())
+        lines = [" ".join(argv) for argv, _kw in self.run.calls[started:]]
+        at = [next(n for n, ln in enumerate(lines) if all(w in ln.split() for w in words.split()))
+              for words in ("name=^afclaude-runner$", "down", "backup.py unfence --new-server-not-running", "up -d")]
+        self.assertEqual(at, sorted(at), lines)      # the new containers are looked for and removed, then the fence ends, then the old ones start
+        self.assertTrue(driver.state["rolled_back"])
+
+    def owner_writes_while_asked(self, prompt):
+        """The `type yes` question, with a task the owner adds in the new install while it waits."""
+        conn = store.connect(self.db)
+        try:
+            actions.perform(conn, "task.add", {"title": "the owner's", "project": "AFClaude"}, actor="cli", via="cli")
+        finally:
+            conn.close()
+        return "yes"
+
+    def rollback_with_use_after_the_question(self):
+        self.go_failing_at("validate --part b")
+        started = len(self.run.calls)
+        driver = self.make()
+        driver.ask = self.owner_writes_while_asked
+        self.assertEqual(driver.rollback(), 1, self.text())
+        return driver, [" ".join(argv) for argv, _kw in self.run.calls[started:]]
+
+    def test_use_that_arrives_while_the_rollback_asks_keeps_the_old_copy_closed(self):
+        driver, lines = self.rollback_with_use_after_the_question()
+        self.assertFalse([ln for ln in lines if "backup.py unfence" in ln], lines)
+        removed = next(n for n, ln in enumerate(lines) if "name=^afclaude-runner$" in ln)
+        self.assertTrue([ln for ln in lines[removed:] if ln.endswith("tools/deploy.py --cutover")], lines)     # the new side is put back
+        self.assertIn("task.add", self.state()["resumed"])
+        self.assertNotIn("rolled_back", self.state())
+        self.assertEqual(self.alerts[-1][0], "5e rollback refused")
+        self.assertIn("Do not unfence", self.alerts[-1][1])
+        self.assertIn("started again", self.alerts[-1][1])
+
+    def test_use_found_late_with_services_that_will_not_start_names_the_command(self):
+        def fail(cmd):
+            return 1 if self.alerts_expected and cmd.endswith("tools/deploy.py --cutover") else 0
+        self.alerts_expected = False
+        self.go_failing_at("validate --part b")
+        self.run.fail = fail
+        self.alerts_expected = True
+        driver = self.make()
+
+        driver.ask = self.owner_writes_while_asked
+        self.assertEqual(driver.rollback(), 1, self.text())
+        self.assertIn("could NOT be started again", self.alerts[-1][1])
+        self.assertIn("deploy.py --cutover", self.alerts[-1][1])
+        self.assertFalse([1 for argv, _kw in self.run.calls if "unfence" in argv])
+
+    def test_a_rollback_that_fails_before_the_fence_ends_never_says_to_unfence(self):
+        self.go_failing_at("validate --part b")
+        self.run.fail = lambda cmd: 1 if "quickview" in cmd and cmd.endswith(" down") else 0
+        self.alerts.clear()
+        self.assertEqual(self.make().rollback(), 1, self.text())
+        self.assertIn("Do not unfence", self.alerts[-1][1])
+        self.assertIn("again", self.alerts[-1][1])
+        self.assertNotIn("new services down, `backup.py unfence", self.alerts[-1][1])
+
+    def test_a_rollback_is_refused_from_a_claude_session(self):
+        for var in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_GUARD_DISABLE"):
+            self.assertFalse(Cutover(self.run, apply=False, environ={var: "1"}).is_human_owner(), var)
+        self.assertTrue(Cutover(self.run, apply=False, environ={"PATH": "/usr/bin"}).is_human_owner())
+
+    def test_the_tmux_start_hands_neither_the_server_nor_the_driver_the_session(self):
+        c = self.make(apply=True, environ=dict(SESSION_OF_THE_TASK_MANAGER, PATH="/usr/bin"))
+        self.assertEqual(c.go(foreground=False), 0, self.text())
+        argv, kw = next((a, kw) for a, kw in self.run.calls if "new-session" in a)
+        for var in SESSION_OF_THE_TASK_MANAGER:
+            self.assertNotIn(var, kw["env"])
+            self.assertIn(f"-u {var} ", argv[-1])
+        self.assertTrue(argv[-1].startswith("env -u "), argv[-1])
+        self.assertEqual(kw["env"]["PATH"], "/usr/bin")
+
+    def rollback_after_a_session_started_the_driver(self, fails):
+        """The driver runs with the task-manager's session variables and fails at the command `fails` picks; then the real rollback()."""
+        self.run.fail = lambda cmd: 1 if fails(cmd) else 0
+        c = self.make(apply=True, environ=dict(SESSION_OF_THE_TASK_MANAGER, PATH=os.environ["PATH"]))
+        self.assertEqual(c.go(foreground=True), 1, self.text())
+        self.run.fail = lambda cmd: 0
+        self.lines.clear()
+        self.assertTrue(c.state["fenced"], self.text())                            # the failure came after the fence
+        self.assertEqual(self.make().rollback(), 0, self.text())
+
+    def import_a_doc(self):
+        conn = store.connect(self.db)
+        self.addCleanup(conn.close)
+        actions.perform(conn, "doc.sync", {"project": "AFClaude", "name": "progress", "text": "- from the clone\n"},
+                        actor="runner:import", via="runner")
+
+    def test_rollback_and_clean_after_the_runner_imported_the_docs_of_an_unchanged_clone(self):
+        self.go_failing_at("validate --part b")
+        self.import_a_doc()
+        self.assertEqual(self.make().rollback(), 0, self.text())
+        self.fenced = False                                         # the unfence, which only the real command does
+        self.assertEqual(self.make(apply=True).clean(), 0, self.text())
+        self.assertEqual(os.listdir(self.new_root), [])
+
+    def test_an_owner_edit_of_an_imported_doc_is_a_clear_refusal_of_rollback_and_of_clean(self):
+        self.go_failing_at("validate --part b")
+        self.import_a_doc()
+        self.run.git["status"] = " M PROGRESS.md\n"
+        self.assertEqual(self.make().rollback(), 1)
+        self.assertIn("doc files were changed in its folders and imported: AFClaude", self.text())
+        self.run.git["status"] = ""
+        state = os.path.join(self.rundir, "state.json")
+        with open(state) as fh:
+            doc = json.load(fh)
+        del doc["resumed"]                                          # the latch of the refusal above: clean must look itself
+        doc["rolled_back"] = True
+        with open(state, "w") as fh:
+            json.dump(doc, fh)
+        self.fenced = False
+        self.run.git["status"] = " M PROGRESS.md\n"
+        self.lines.clear()
+        self.assertEqual(self.make(apply=True).clean(), 1)
+        self.assertIn("doc files were changed", self.text())
+        self.assertTrue(os.path.isdir(os.path.join(self.new_root, "AFClaude")))
+
+    def test_what_a_runner_writes_on_its_own_is_not_use_and_the_same_by_a_session_is(self):
+        """The real actions on the real database: the backup's banner, the key check, a model notice and a held triage."""
+        self.make_new_db()
+        conn = store.connect(self.db)
+        self.addCleanup(conn.close)
+        owner = {"actor": "owner", "via": "dashboard"}
+        project = conn.execute("SELECT id FROM projects WHERE name = 'AFClaude'").fetchone()[0]
+        conn.execute("UPDATE projects SET manager_session = ? WHERE id = ?", (SESSION_OF_THE_TASK_MANAGER["CLAUDE_CODE_SESSION_ID"], project))
+        conn.commit()
+        actions.perform(conn, "inbox.post", {"project": project, "text": "a message"}, **owner)
+        message = conn.execute("SELECT MAX(id) FROM inbox_messages").fetchone()[0]
+        before = len(cutover_5e.db_facts(self.db)["writes"])
+        for name, params, actor in (
+                ("backup.problem_set", {"source": "backup", "kind": "scheduled", "cause": "other", "subject": "s", "detail": "d"}, "runner:backup"),
+                ("backup.problem_clear", {"source": "backup"}, "runner:backup"),
+                ("masterkey.check", {"value": "a" * 64, "key_id": "k"}, "runner:masterkey"),
+                ("notice.post_once", {"title": "A newer model is in use", "text": "AFClaude now uses it.", "source": "models:x"}, "runner:models"),
+                ("inbox.triage_hold", {"message_id": message, "reason": "login expired", "retry_after": "2099-01-01T00:00:00Z"}, "runner:inbox")):
+            with self.subTest(name):
+                actions.perform(conn, name, params, actor=actor, via="runner")
+                self.assertIn(name, [r[0] for r in conn.execute("SELECT action FROM audit_log")])
+                self.assertEqual(cutover_5e.db_facts(self.db)["writes"][before:], [])
+        actions.perform(conn, "notice.post_once", {"title": "Another one", "text": "From a session.", "source": "models:y"}, **owner)
+        self.assertEqual(cutover_5e.db_facts(self.db)["writes"][before:], ["notice.post_once"])
+        for name in ("inbox.deliver", "driven.set", "driven.launched", "request.add", "request.wake", "request.start", "request.finish"):
+            self.assertNotIn(name, cutover_5e.UPKEEP_ACTIONS)
+
+    def test_a_database_only_the_container_writes_still_gets_its_first_start(self):
+        """The real deploy.main on a real DB marked writers=container, before any runner container exists."""
+        self.make_new_db()
+        conn = sqlite3.connect(self.db)
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (store.WRITERS_KEY, store.WRITERS_CONTAINER))
+        conn.commit()
+        conn.close()
+        calls = []
+        self.run.docker = lambda argv, **kw: calls.append(argv[1:3]) or Done("")        # `ps -a` lists nothing
+        self.assertEqual(self.run.deploy(["--cutover"]), 0, self.text())
+        self.assertNotIn("exec", [c[0] for c in calls])
+        self.assertIn(["ps", "-a"], calls)
+
+    def test_a_persons_alert_line_and_a_sessions_claim_count_as_use(self):
+        self.make_new_db()
+        self.assertEqual(self.make().resumed_reason(), "")
+        for extra, env in (([], {}), (["--cutover"], {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "00000000-0000-4000-8000-000000000001"})):
+            with self.subTest(extra=extra):
+                before = len(self.audit("doc.append"))
+                r = self.tasks(["doc", "append", *extra, "--project", "AFClaude", "alerts", "- a line"], **env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                actors = self.audit("doc.append")
+                self.assertEqual(len(actors), before + 1, r.stdout)
+                self.assertFalse(actors[-1].startswith("runner:"), actors)
+                self.assertIn("doc.append", self.make().resumed_reason())
+
+    def test_an_imported_edit_of_a_doc_file_in_the_new_folder_counts_as_use(self):
+        """Real git: the check is the clone's commit and `status` of the doc files, ignored ones too."""
+        self.make_new_db()
+        dest = os.path.join(self.new_root, "AFClaude")
+        os.makedirs(dest)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", dest, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], capture_output=True,
+                                  text=True, check=True).stdout.strip()
+        git("init", "-q")
+        for name, text in (("PROGRESS.md", "- one\n"), (".gitignore", "EXCEPTIONS.md\n"), ("code.py", "x = 1\n")):
+            with open(os.path.join(dest, name), "w") as fh:
+                fh.write(text)
+        git("add", "-A")
+        git("commit", "-qm", "one")
+        sha = git("rev-parse", "HEAD")
+        conn = store.connect(self.db)
+        self.addCleanup(conn.close)
+        actions.perform(conn, "doc.sync", {"project": "AFClaude", "name": "progress", "text": "- one\n"}, actor="runner:import", via="runner")
+
+        def why():
+            c = self.make(run=subprocess.run)
+            c.state = {"projects": [{"name": "AFClaude", "slug": "AFClaude", "sha": sha}]}
+            return c.resumed_reason()
+        self.assertEqual(why(), "")
+        with open(os.path.join(dest, "code.py"), "a") as fh:            # not a doc file
+            fh.write("y = 2\n")
+        self.assertEqual(why(), "")
+        for name in ("PROGRESS.md", "GOALS.md", "EXCEPTIONS.md"):        # edited, new, ignored
+            with self.subTest(name):
+                with open(os.path.join(dest, name), "a") as fh:
+                    fh.write("- by hand\n")
+                self.assertIn("doc files were changed", why())
+                if name == "PROGRESS.md":
+                    git("checkout", "--", name)
+                else:
+                    os.unlink(os.path.join(dest, name))
+                self.assertEqual(why(), "")
+        git("commit", "-qam", "two")
+        self.assertIn("doc files were changed", why())
+        shutil.rmtree(dest)
+        with self.assertRaises(CutoverError):
+            why()
+
+
+class DeployRun(FakeRun):
+    """The driver's commands with docker stubbed, but `tools/deploy.py` really run (in process) on the new database: only docker's edge and the
+    host's gates are stubs."""
+
+    def __call__(self, argv, **kw):
+        done = super().__call__(argv, **kw)
+        if done.returncode == 0 and any(a.endswith(os.path.join("tools", "deploy.py")) for a in argv):
+            return Done("", self.deploy([a for a in argv[2:]], kw.get("env")))
+        return done
+
+    def docker(self, argv, **kw):
+        return Done("")
+
+    def deploy(self, args, env=None):
+        t = self.t
+        environ = {k: v for k, v in os.environ.items() if k not in cutover_5e.SESSION_ENV}     # the test's own session is not the driver's
+        environ.update(env or {})                                                              # what the driver hands the command IS
+        environ["AFCLAUDE_DATA"] = t.new_data
+
+        def check_data():
+            store.DB_PATH = t.db
+            return t.db
+        gates = {"layout": "services", "check_scheduler_mode": True, "check_machine_host": True, "check_quickview_env": True,
+                 "check_old_container": True, "check_mcp_profile": True, "check_host_kit": True, "check_start_guard": True,
+                 "code_version": VER, "drop_stale_mcp": False, "wait_healthy": True, "cleanup_after_deploy": None, "container_processes": []}
+        with mock.patch.dict(os.environ, environ, clear=True), mock.patch.object(store, "DB_PATH", t.db), \
+                mock.patch.object(deploy, "check_data", check_data), mock.patch.object(deploy, "alert", lambda s, b: t.fail(f"{s}: {b}")), \
+                mock.patch.object(deploy.subprocess, "run", self.docker), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(deploy.runner, "wake", return_value=True), \
+                mock.patch.multiple(deploy, **{k: mock.DEFAULT for k in gates}) as mocks:
+            for k, v in gates.items():
+                mocks[k].return_value = v
+            return deploy.main(args)
+
+
+# one test per stage after the fence: what fails is a command of that stage
+STAGES = {"verify": lambda cmd: has_tokens(cmd, "backup.py verify"), "clone": lambda cmd: has_tokens(cmd, "git clone"),
+          "setup": lambda cmd: has_tokens(cmd, "afclaude.py setup"), "validate_a": lambda cmd: has_tokens(cmd, "validate --part a"),
+          "deploy": lambda cmd: has_tokens(cmd, "deploy.py --cutover"),
+          "quickview": lambda cmd: "AFClaude-work/AFClaude/quickview/docker-compose.yml" in cmd and cmd.endswith(" up -d"),
+          "validate_b": lambda cmd: has_tokens(cmd, "validate --part b"), "start_insert": lambda cmd: has_tokens(cmd, "start-insert add")}
+for _stage, _fails in STAGES.items():
+    setattr(UsedByTheDriverTest, f"test_a_session_started_run_that_fails_at_{_stage}_can_be_rolled_back",
+            lambda self, fails=_fails: self.rollback_after_a_session_started_the_driver(fails))
+
+
 class RollbackTest(Base):
     def setUp(self):
         super().setUp()
@@ -1493,6 +1903,99 @@ class StatusAndCleanTest(Base):
         self.assertEqual(self.make(apply=True).clean(), 0)
         self.assertEqual(os.listdir(self.new_data), ["bridge"])
         self.assertEqual(os.listdir(self.new_root), [])
+
+    def checkout_with_a_restored_file(self) -> tuple[str, str]:
+        """A real clone under the new root, the state that records it, and a new database whose restore wrote one untracked file
+        (BACKLOG.md is not ignored in this project) and one ignored file."""
+        dest = os.path.join(self.new_root, "proj")
+        os.makedirs(dest)
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-C", dest, "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        for name, text in ((".gitignore", "local.md\n"), ("code.py", "x = 1\n")):
+            with open(os.path.join(dest, name), "w") as fh:
+                fh.write(text)
+        git("add", "-A")
+        git("commit", "-qm", "one")
+        files = {}
+        for name in ("BACKLOG.md", "local.md"):
+            with open(os.path.join(dest, name), "w") as fh:
+                fh.write(f"restored {name}\n")
+            files[f"root/proj/{name}"] = backup._sha256(os.path.join(dest, name))
+        with open(os.path.join(self.rundir, "state.json"), "w") as fh:
+            json.dump({"mode": "cutover", "rolled_back": True, "phases": {},
+                       "projects": [{"name": "Proj", "slug": "proj", "sha": git("rev-parse", "HEAD")}]}, fh)
+        os.makedirs(self.new_data, exist_ok=True)
+        conn = sqlite3.connect(os.path.join(self.new_data, "afclaude.db"))
+        conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO meta VALUES ('restore_files', ?)", (json.dumps(files),))
+        conn.commit()
+        conn.close()
+        return dest, git("rev-parse", "HEAD")
+
+    def clean_with_real_git(self) -> int:
+        c = self.make(apply=True)
+        c.read = lambda argv, **kw: (subprocess.run(argv, capture_output=True, text=True) if argv[:2] == ["git", "-C"]
+                                     else Cutover.read(c, argv, **kw))
+        c.resumed_reason = lambda: ""                          # the fixture's database holds only what the restore wrote
+        return c.clean()
+
+    def test_clean_takes_a_checkout_as_the_clone_and_the_restore_left_it(self):
+        self.checkout_with_a_restored_file()
+        self.assertEqual(self.clean_with_real_git(), 0, self.text())
+        self.assertEqual(os.listdir(self.new_root), [])
+
+    def test_clean_keeps_a_checkout_that_holds_work(self):
+        def write(dest: str, name: str, text: str) -> None:
+            with open(os.path.join(dest, name), "a") as fh:
+                fh.write(text)
+
+        def commit(dest: str, *before: str) -> None:
+            for args in (before, ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "mine")):
+                if args:
+                    subprocess.run(["git", "-C", dest, *args], check=True, capture_output=True)
+
+        def stash(dest: str) -> None:
+            write(dest, "code.py", "y = 2\n")
+            subprocess.run(["git", "-C", dest, "-c", "user.name=t", "-c", "user.email=t@t", "stash"], check=True, capture_output=True)
+
+        def side_branch(dest: str) -> None:
+            write(dest, "code.py", "y = 2\n")
+            commit(dest, "checkout", "-qb", "side")
+            subprocess.run(["git", "-C", dest, "checkout", "-q", "main"], check=True, capture_output=True)
+
+        def committed(dest: str) -> None:
+            write(dest, "code.py", "y = 2\n")
+            commit(dest)
+
+        cases: Dict[str, tuple[Callable[[str], None], str]] = {
+            "an edited file": (lambda d: write(d, "code.py", "y = 2\n"), "code.py (M)"),
+            "a new file": (lambda d: write(d, "notes.txt", "mine\n"), "notes.txt (??)"),
+            "a restored file edited": (lambda d: write(d, "BACKLOG.md", "mine\n"), "BACKLOG.md"),
+            "an ignored restored file edited": (lambda d: write(d, "local.md", "mine\n"), "local.md (changed since the restore)"),
+            "a commit": (committed, "a commit other than the cloned"),
+            "a commit on another branch": (side_branch, "a commit other than the cloned"),
+            "a stash": (stash, "a commit other than the cloned"),
+        }
+        for what, (change, told) in cases.items():
+            with self.subTest(what):
+                shutil.rmtree(self.new_root, ignore_errors=True)
+                shutil.rmtree(self.new_data, ignore_errors=True)
+                dest, _ = self.checkout_with_a_restored_file()
+                change(dest)
+                self.lines.clear()
+                self.assertEqual(self.clean_with_real_git(), 1, self.text())
+                self.assertIn(told, self.text())
+                self.assertTrue(os.path.isfile(os.path.join(dest, "code.py")))
+                self.assertTrue(os.path.exists(os.path.join(self.new_data, "afclaude.db")))
+
+    def test_clean_keeps_a_checkout_the_run_has_no_record_of(self):
+        os.makedirs(os.path.join(self.new_root, "mine", ".git"))
+        self.assertEqual(self.make(apply=True).clean(), 1)
+        self.assertIn("no record of cloning", self.text())
+        self.assertTrue(os.path.isdir(os.path.join(self.new_root, "mine")))
 
     def test_clean_refuses_any_folder_that_is_not_one_of_the_two_targets(self):
         for what in (self.old_data, self.old, self.ws, os.path.join(self.tmp, "home"), self.tmp, os.path.join(self.ws, "x")):
@@ -1849,6 +2352,19 @@ class MainTest(Base):
         self.assertIn("AFClaude-data", text)
         self.assertIn("--add-data", text)
         self.assertIn("--add-config-dir afc=", text)
+        self.assertIn(f"--data {self.old_data} ", text)
+        self.assertIn("--claude-config-mode shared", text)
+        self.assertIn("--add-repo ", text)
+        line = next(x for x in text.splitlines() if "install_host_bridge.sh" in x)
+        self.assertEqual(os.path.dirname(shlex.split(line)[0]), os.path.join(cutover_5e.HERE, "docker"))      # runs from any folder
+        self.assertTrue(line.endswith("--claude-config-mode shared"), line)                 # nothing but the command
+        for opt in ("--from", "--bin", "--claude ", "--root "):                             # the installer takes them from the install
+            self.assertNotIn(opt, line)
+        self.assertIn("login included", text)                                               # what shared mode opens, and for how long (D-416)
+        self.assertIn("14 days", text)
+        narrow = shlex.split(next(x for x in text.splitlines() if x.endswith("--claude-config-mode separate")).split("right after the move: ")[1])
+        self.assertEqual(narrow[1:], ["--data", text.split("new data folder ")[1].splitlines()[0], "--drop-data", self.old_data, "--drop-repo", cutover_5e.HERE, "--claude-config-mode",
+                                      "separate"])
         with open(os.path.join(self.old_data, "cutover-5e", "answers.json")) as fh:
             self.assertEqual(json.load(fh), {"claude_plan": "team", "credentials": "none", "selection_digest": "dd"})
 
@@ -1926,6 +2442,87 @@ class MainTest(Base):
                 mock.patch("subprocess.Popen", side_effect=AssertionError("a real command")), \
                 mock.patch("os.system", side_effect=AssertionError("a real command")):
             self.assertEqual(self.make(apply=True).go(foreground=True), 0, self.text())
+
+
+REHEARSE = os.environ.get("AFCLAUDE_REHEARSE_5E")
+
+
+@unittest.skipUnless(REHEARSE, "R1 on throwaway folders: opt-in, AFCLAUDE_REHEARSE_5E=<a private scratch folder> (docs/phase5e_plan.md E5)")
+class Rehearsal(unittest.TestCase):
+    """R1 (E5): the steps of the cut-over from this checkout's commit on a copy of the live install, read only on the live side (rehearsal_testkit
+    has the stage and its limits). The scratch folder (mode 700, off the system disk) holds `tools/bin/litestream`; the run's own folder in it is
+    deleted when the run ends, pass or fail; `report.json` (counts, sizes, times) stays. AFCLAUDE_REHEARSE_KEEP_SELECTION=1 also leaves the
+    selection's list in `selection/` for the owner (private)."""
+
+    def setUp(self):
+        import rehearsal_testkit as kit
+        self.kit = kit
+        self.scratch = os.path.realpath(REHEARSE)
+        st = os.stat(self.scratch)
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o700, "the scratch folder must be private")
+        self.assertNotEqual(st.st_dev, os.stat("/").st_dev, "not on the system disk")
+        self.assertGreater(shutil.disk_usage(self.scratch).free, kit.FREE_FLOOR, "too little space for a run")
+        self.litestream = os.path.join(self.scratch, "tools", "bin", "litestream")
+        self.assertTrue(os.access(self.litestream, os.X_OK), self.litestream)
+        self.assertEqual(self.git("status", "--porcelain"), "", "a rehearsal is of a commit: commit first")
+        common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        self.checkout = os.path.dirname(common)                       # the live checkout this worktree belongs to
+        self.assertNotEqual(self.checkout, HERE, "run it from a worktree, never from the live checkout")
+        lock = open(os.path.join(self.scratch, "r1.lock"), "w")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)               # one run at a time: a leftover below is a killed run's, never a running one's
+        for name in os.listdir(self.scratch):
+            if name.startswith("r1-"):
+                self.wipe(os.path.join(self.scratch, name))
+        term = signal.signal(signal.SIGTERM, lambda *_a: sys.exit("terminated"))      # so the run folder goes then too
+        self.addCleanup(signal.signal, signal.SIGTERM, term)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", HERE, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def live(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AFCLAUDE_")}
+        r = subprocess.run([sys.executable, os.path.join(HERE, "rehearsal_testkit.py"), "live", self.checkout], capture_output=True, text=True,
+                           env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def wipe(self, run):
+        subprocess.run(["chmod", "-R", "u+rwX", run], capture_output=True)      # overlay's work folder has mode 000
+        shutil.rmtree(run)
+
+    def test_r1(self):
+        before = self.live()
+        run = tempfile.mkdtemp(prefix="r1-", dir=self.scratch)
+        self.addCleanup(self.wipe, run)
+        for name in ("app", "old"):
+            subprocess.run(["git", "clone", "-q", "--no-hardlinks", HERE, os.path.join(run, name)], check=True)
+            subprocess.run(["git", "-C", os.path.join(run, name), "checkout", "-q", "-B", "r1", self.git("rev-parse", "HEAD")], check=True)
+        os.mkdir(os.path.join(run, "venv"))
+        home = os.path.expanduser("~")
+        env = {"HOME": home, "USER": os.path.basename(home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+               "PATH": os.path.dirname(self.litestream) + ":/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
+        with open(os.path.join(run, "inner.log"), "w+", encoding="utf-8") as log:
+            r = subprocess.run(["unshare", "-Urpfm", "--net", "--mount-proc", "/usr/bin/python3.12", os.path.join(HERE, "rehearsal_testkit.py"),
+                                "inner", run, self.checkout, self.litestream], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            log.seek(0)
+            tail = log.read()[-3000:]
+        try:
+            with open(os.path.join(run, "report.json"), encoding="utf-8") as fh:
+                report = json.load(fh)
+        except FileNotFoundError:
+            report = {"passed": False, "error": "no report"}
+        after = self.live()
+        report["live_unchanged"] = before == after
+        report["live_changed"] = sorted(k for k in before if before[k] != after[k])
+        self.kit.write_private(os.path.join(self.scratch, "report.json"), json.dumps(report, indent=1, sort_keys=True))
+        if os.environ.get("AFCLAUDE_REHEARSE_KEEP_SELECTION") and os.path.exists(os.path.join(run, "private.json")):
+            keep = os.path.join(self.scratch, "selection")
+            os.makedirs(keep, mode=0o700, exist_ok=True)
+            with open(os.path.join(run, "private.json"), encoding="utf-8") as fh:
+                self.kit.write_private(os.path.join(keep, "selection.json"), fh.read())
+        self.assertEqual(r.returncode, 0, f"{report.get('error')}\n{tail}")
+        self.assertEqual([k for k in report["live_changed"] if k not in self.kit.LIVE_ON_ITS_OWN], [])
 
 
 if __name__ == "__main__":

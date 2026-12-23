@@ -40,19 +40,26 @@ whitelist. So every host call is mapped onto one of those shapes here:
                                            switch's mirror, txsource.py; kit version 6)
   subagent-meta ID PATH                   (one subagent's agent-<id>.meta.json, parsed, <= 64 KB; usage_report's
                                            labels in bridge mode; kit version 8)
+  ka_resume.sh ... --config-dir DIR       (the session's CLAUDE_CONFIG_DIR, only a dir host.json's config_dirs
+                                           lists; phase 5d X1, kit version 9)
+  ka_resume.sh ... --opus-model ID --sonnet-model ID      (what those aliases mean in the session, D-408; kit version 14)
+  --repo DIR <one of REPO_COMMANDS>       (kit version 14: which of the kit's checkouts; an older kit gets the call
+                                           without both, for_kit())
   claude-config apply|auth-status ID      (AFClaude's own config dir: the spec on stdin writes the template files and
                                            key-level merges, claudehome.py; the login state of that dir; phase 5d X2, kit
-                                           version 9 (docs/phase5d_x2_kit_config_dir.patch))
+                                           version 9)
   claude auth status | claude doctor | tmux-check | df | clock       (the host checks; kit version 2)
 
 Anything else raises ValueError instead of being sent: it would be denied anyway.
 Settings (env, set by docker/compose.yml): AFCLAUDE_BRIDGE_HOST, AFCLAUDE_BRIDGE_USER,
 AFCLAUDE_BRIDGE_KEY, AFCLAUDE_BRIDGE_KNOWN_HOSTS.
 
-The export's kit commands (phase 5d X4, kit version 10: docs/phase5d_x4_kit_claude_export.patch; export.py reads the Claude
+The export's kit commands (phase 5d X4, kit version 10; export.py reads the Claude
 files with them):
-  claude-export list|tar SCOPE ID ... | version   (SCOPE config|json: ID a config id; root: ID the index of host.json's roots)
+  claude-export list|tar SCOPE ID ... | version | host-id   (SCOPE config|json: ID a config id; root: ID the index of host.json's roots)
   claude-purge-dry-run ID PATH            (`claude purge --dry-run` of one project path in a config dir, read-only)
+  claude-verify ID INDEX              (read-only: a JSON {member: sha256} on stdin, which restored files are missing or differ, phase 5d X6)
+  claude-restore ID INDEX [credentials]   (the mapped Claude part of a restore as a tar on stdin: AFClaude's new config dir and the projects' BACKLOG.md / backlog/, phase 5d X5)
 
 The code runs from /app in the image, so a path the HOST must understand (the project of "this
 checkout", the cwd of a launch, a path in a message to a session) is never the code's own directory:
@@ -91,6 +98,15 @@ LEGACY_HEADS = frozenset(("ka_resume.sh", "claude", "kill-claude", "tmux-has", "
 # the kit files `kit-version` hashes (host_exec.py's KIT_FILES: installed name, and where this code has the file)
 KIT_FILES = (("host_exec.py", os.path.join("docker", "host-kit", "host_exec.py")), ("ka_resume.sh", "ka_resume.sh"),
              ("afclaude", os.path.join("docker", "host-kit", "afclaude_host.py")))
+# The older kit this code still runs with until the owner has installed the current one (the pattern of D-341): exactly these
+# files. check_host and tools/deploy.py accept it, for_kit() leaves out what it does not know; everything that needs a
+# newer kit command still says so. Drop the entry once no install runs it.
+OLD_KITS = {"8": {"host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a652a724e2943e4a39e9b",  # public-check: allow (sha256 pin)
+                  "ka_resume.sh": "5e1d35b7abc508288e439ba97d6009549700a8da71af72c7eeddd2c4e49328af",  # public-check: allow (sha256 pin)
+                  "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
+NEW_ARGS_KIT = 14                                      # the first installed kit that knows `--repo` and MODEL_OPTIONS
+MODEL_OPTIONS = ("--opus-model", "--sonnet-model")     # ka_resume.sh: what the aliases mean in the session (D-408)
+KA_FLAGS = ("--new", "--no-remote-control", "--no-tools")      # ka_resume.sh's options without a value
 # rc_send (docs/rc_server_mode.md §4.1, §8; D-288). Kept identical in docker/host_exec.py (it runs
 # alone as the SSH forced command; test_host.py compares them).
 RC_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")   # a thread's registry `name` (dir + 2 hex)
@@ -106,7 +122,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
                   "Afterwards reply with the tool's result word for word.\nBEGIN\n{text}\nEND")
 # The host kit this code was written for (docker/host_exec.py's HOST_KIT_VERSION; test_host_kit.py compares
 # them): a kit with another version is the first host check's fail, "re-run the host kit install".
-HOST_KIT_VERSION = "8"
+HOST_KIT_VERSION = "14"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
 _snapshot = {"at": 0.0, "data": None}
@@ -292,12 +308,17 @@ def bridge_argv(argv):
     if head == "subagent-meta" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and META_PATH.match(rest[1]) \
             and not {".", ".."} & set(rest[1].split("/")):
         return argv
-    if head == "claude-export" and (rest == ["version"] or (
+    if head == "claude-export" and (rest in (["version"], ["host-id"]) or (
             len(rest) >= 3 and rest[0] in ("list", "tar") and rest[1] in EXPORT_SCOPE and EXPORT_SCOPE[rest[1]].match(rest[2])
             and (rest[0] == "list" or len(rest) == 3) and all(_export_prefix(x) for x in rest[3:]))):
         return argv
     if head == "claude-config" and len(rest) == 2 and rest[0] in ("apply", "auth-status") and CONFIG_ID.match(rest[1]):
         return argv                       # apply: the spec on stdin (claudehome.py, phase 5d X2, kit version 9)
+    if head == "claude-verify" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and DIGITS.match(rest[1]):
+        return argv                       # the {member: sha256} object on stdin (validate_restore.py, phase 5d X6, kit version 14)
+    if head == "claude-restore" and len(rest) in (2, 3) and CONFIG_ID.match(rest[0]) and DIGITS.match(rest[1]) \
+            and rest[2:] in ([], ["credentials"]):
+        return argv                       # the mapped members as a tar on stdin (restore_claude.py, phase 5d X5, kit version 12)
     if head == "claude-purge-dry-run" and len(rest) == 2 and CONFIG_ID.match(rest[0]) and rest[1].startswith("/") \
             and "\0" not in rest[1] and not {".", ".."} & set(rest[1].split("/")):
         return argv
@@ -307,11 +328,49 @@ def bridge_argv(argv):
     raise ValueError(f"no host_exec.py shape for {shlex.join(argv)[:200]!r}")
 
 
+REPO_COMMANDS = ("append-note", "doc-files", "df", "ka_resume.sh")      # the kit commands that work on an AFClaude checkout
+
+
+def repo_prefixed(remote):
+    """`remote` (a kit shape) with `--repo <AFCLAUDE_HOST_REPO>` in front when the command works on a checkout (D-406): the kit
+    then uses that checkout, and only if host.json lists it (`repo` or `repos`), instead of always its first one."""
+    return ["--repo", repo_dir(), *remote] if remote and remote[0] in REPO_COMMANDS else remote
+
+
+def is_old_kit(info):
+    """Is this kit-version answer the older kit this code still runs with (OLD_KITS: version and every file)?"""
+    return info is not None and info["kit_version"] in OLD_KITS and OLD_KITS[info["kit_version"]] == info.get("files")
+
+
+def for_kit(remote, info):
+    """`remote` (a kit shape of REPO_COMMANDS) as the installed kit takes it. `info` is its kit-version answer (None = the
+    pre-kit bridge). From NEW_ARGS_KIT on with the `--repo` prefix; an older one denies `--repo` and MODEL_OPTIONS, and a
+    session start must not fail for them: it gets the call as before they existed (it works on its one checkout, which
+    check_host compares; the session's subagents then follow the project's settings.json)."""
+    version = info["kit_version"] if info else ""
+    if version.isdigit() and int(version) >= NEW_ARGS_KIT:
+        return repo_prefixed(remote)
+    if remote[0] != "ka_resume.sh":
+        return remote
+    out, i = [remote[0]], 1
+    while i < len(remote):
+        n = 1 if remote[i] in KA_FLAGS else 2
+        if remote[i] not in MODEL_OPTIONS:
+            out += remote[i:i + n]
+        i += n
+    if len(out) != len(remote):
+        print(f"host kit {version or 'not installed'}: the session's subagent models are not set (needs kit {NEW_ARGS_KIT}, "
+              "docker/install_host_bridge.sh)", file=sys.stderr)
+    return out
+
+
 def run_on_host(argv, input=None, cwd=None, env=None, timeout=None, multiplex=True):
     """subprocess.run(argv, capture_output=True, text=True) on the host.
     Returns a CompletedProcess (stdout/stderr are str). In the container `cwd` and
     `env` are ignored: host_exec.py runs every command with its own fixed env/cwd; multiplex=False: the ssh
-    call does not go over the shared master socket (ssh_argv). On the host a
+    call does not go over the shared master socket (ssh_argv). A command of REPO_COMMANDS first asks the kit's version,
+    within the same timeout: what is sent depends on it (for_kit). When that question fails, its result is the call's
+    (nothing else was sent). On the host a
     one-shot `claude -p` gets `--setting-sources user` like the bridge's (docker/host_exec.py): no
     project or local .claude/settings.json (hooks) of its cwd is ever loaded."""
     if not in_container():
@@ -320,6 +379,13 @@ def run_on_host(argv, input=None, cwd=None, env=None, timeout=None, multiplex=Tr
         return subprocess.run(argv, input=input, cwd=cwd, env=env, capture_output=True, text=True,
                               timeout=timeout)
     remote = bridge_argv(argv)
+    if remote[0] in REPO_COMMANDS:
+        end = None if timeout is None else time.monotonic() + timeout
+        asked = _ask_kit(30 if timeout is None else min(30, timeout), multiplex)
+        if asked.returncode != 0 and not _no_kit(asked):
+            return subprocess.CompletedProcess(argv, asked.returncode, asked.stdout, asked.stderr)
+        remote = for_kit(remote, _kit_answer(asked))
+        timeout = None if end is None else max(1.0, end - time.monotonic())
     r = subprocess.run(ssh_argv(remote, multiplex), input=input, capture_output=True, text=True, timeout=timeout,
                        stdin=subprocess.DEVNULL if input is None else None)
     if r.returncode == 126 and "not whitelisted" in r.stderr:
@@ -345,15 +411,18 @@ def kit_is_newer(installed, expected=None):
     return isinstance(installed, str) and installed.isdigit() and expected.isdigit() and int(installed) > int(expected)
 
 
-def kit_info(timeout=30):
-    """The installed kit's `kit-version` answer ({kit_version, whitelist_hash, commands, config_format}) over
-    the bridge, or None when the bridge is the one from before the host kit (it denies the command as
-    "not whitelisted", rc 126: no kit installed yet, a state the callers report). Raises HostKitError when
-    the call fails otherwise (bridge down; a kit whose host.json is missing or malformed refuses it too)
-    or the answer is not that JSON."""
-    r = subprocess.run(ssh_argv(bridge_argv(["kit-version"])), capture_output=True, text=True, timeout=timeout,
-                       stdin=subprocess.DEVNULL)
-    if r.returncode == 126 and "not whitelisted" in r.stderr:
+def _ask_kit(timeout, multiplex=True):
+    return subprocess.run(ssh_argv(bridge_argv(["kit-version"]), multiplex), capture_output=True, text=True, timeout=timeout,
+                          stdin=subprocess.DEVNULL)
+
+
+def _no_kit(r):
+    return r.returncode == 126 and "not whitelisted" in r.stderr
+
+
+def _kit_answer(r):
+    """kit_info()'s value from the answered call `r`."""
+    if _no_kit(r):
         return None
     if r.returncode != 0:
         raise HostKitError(f"kit-version failed (rc {r.returncode}): {(r.stderr or r.stdout).strip()[:300]!r}; "
@@ -369,15 +438,25 @@ def kit_info(timeout=30):
     return info
 
 
-def check_kit(timeout=30):
-    """kit_info(), or HostKitError when its version is not HOST_KIT_VERSION (naming both). None: no kit
+def kit_info(timeout=30):
+    """The installed kit's `kit-version` answer ({kit_version, whitelist_hash, commands, config_format}) over
+    the bridge, or None when the bridge is the one from before the host kit (it denies the command as
+    "not whitelisted", rc 126: no kit installed yet, a state the callers report). Raises HostKitError when
+    the call fails otherwise (bridge down; a kit whose host.json is missing or malformed refuses it too)
+    or the answer is not that JSON."""
+    return _kit_answer(_ask_kit(timeout))
+
+
+def check_kit(timeout=30, old_ok=False):
+    """kit_info(), or HostKitError when its version is not HOST_KIT_VERSION (naming both); old_ok: the older kit of
+    OLD_KITS passes too. None: no kit
     installed yet (the legacy bridge answers): the first host check reports that, it is not an error here."""
     info = kit_info(timeout)
     if info is not None and kit_is_newer(info["kit_version"]):
         raise HostKitTooNew(f"host kit version {info['kit_version']!r} is newer than this code's {HOST_KIT_VERSION!r}: "
                             "deploy the matching code (tools/deploy.py from the checkout that has that kit version); "
                             "do not re-run the install from this older checkout")
-    if info is not None and info["kit_version"] != HOST_KIT_VERSION:
+    if info is not None and info["kit_version"] != HOST_KIT_VERSION and not (old_ok and is_old_kit(info)):
         raise HostKitError(f"host kit version {info['kit_version']!r}, this code needs {HOST_KIT_VERSION!r}: "
                            "re-run the host kit install (docker/install_host_bridge.sh)")
     return info
@@ -411,22 +490,23 @@ def check_host(timeout=30):
     """The bridge half of the host check (D-164), run by a runner job or the dashboard, never at import or
     per request: kit_info(), and for an installed kit its version (HOST_KIT_VERSION), the sha256 of each kit
     file against this code's own copies (a ka_resume.sh or argument-shape change without a version bump
-    shows here) and host.json's `repo` against repo_dir() (AFCLAUDE_HOST_REPO). Any difference raises
+    shows here; the older kit of OLD_KITS passes, is_old_kit tells) and repo_dir() (AFCLAUDE_HOST_REPO) against host.json's `repo` / `repos`. Any difference raises
     HostKitError: the caller alerts and pauses (D-235, D-257). -> the kit info, or None while no kit is
     installed yet (the pre-kit bridge)."""
-    info = check_kit(timeout)
+    info = check_kit(timeout, old_ok=True)
     if info is None:
         return None
-    mine = kit_source_hashes()
+    mine = info.get("files") if is_old_kit(info) else kit_source_hashes()
     theirs = info.get("files")
     if theirs != mine:
         raise HostKitError(f"the installed host kit {info['kit_version']!r} has other files than this code "
                            f"(kit {theirs!r}, here {mine!r}): re-run the host kit install "
                            "(docker/install_host_bridge.sh), and bump HOST_KIT_VERSION if the files changed")
-    repo = host_config(timeout).get("repo")
-    if not isinstance(repo, str) or os.path.normpath(repo) != repo_dir():
-        raise HostKitError(f"host.json's repo is {repo!r} but AFCLAUDE_HOST_REPO is {repo_dir()!r}: fix docker/.env "
-                           "or re-run the host kit install with the right checkout")
+    conf = host_config(timeout)
+    listed = [r for r in [conf.get("repo"), *(conf.get("repos") or [])] if isinstance(r, str)]
+    if not listed or repo_dir() not in [os.path.normpath(r) for r in listed]:
+        raise HostKitError(f"host.json's repo/repos are {listed!r} but AFCLAUDE_HOST_REPO is {repo_dir()!r}: fix docker/.env "
+                           "or re-run the host kit install with the right checkout (--add-repo)")
     return info
 
 

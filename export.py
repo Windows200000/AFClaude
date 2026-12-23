@@ -8,8 +8,8 @@ continue on another server: members `claude/config/...` (the Claude config dir's
 root's), the manifest's `claude` section (mode, old config dir, old root, credentials yes/no, Claude Code version,
 every file with sha256 / size / mtime, what was left out and why, the live-transcript note) and GUIDE.md, generated
 from the manifest. Nothing is exported by hand and nothing is a local file besides the bundle (D-181): the files are
-read from the host through the kit (`claude-export`, `claude-purge-dry-run`: docs/phase5d_x4_kit_claude_export.patch,
-kit version 10), staged in a private directory next to the bundle and removed again.
+read from the host through the kit (`claude-export`, `claude-purge-dry-run`: kit version 10),
+staged in a private directory next to the bundle and removed again.
 
   separate mode  the whole config dir (<root>/.claude-afclaude) minus EXCLUDES (each with its reason), plus the root's
                  CLAUDE.md. New state files a later Claude Code adds go along by default.
@@ -104,7 +104,7 @@ class SelectionPending(ExportError):
 
 
 class KitUnavailable(ExportError):
-    """The host kit lacks the export commands (an older kit than docs/phase5d_x4_kit_claude_export.patch)."""
+    """The host kit lacks the export commands (an older kit than version 10)."""
 
 
 # ------------------------------------------------------------------ what is left out (separate mode), each with its reason
@@ -140,6 +140,7 @@ EXCLUDES: tuple[Exclude, ...] = (
 FOREIGN_REASON = "not AFClaude's: a session of another user of the shared config dir (shared mode)"
 HOST_ID_RE = re.compile(r"^[0-9a-f]{64}\Z")
 UNTICKED_REASON = "credentials unticked (--no-credentials, D-174)"
+LOGIN_MEMBER = "claude/config/" + CREDENTIALS_FILE
 
 
 def exclusion(rel: str) -> Optional[str]:
@@ -217,8 +218,8 @@ class BridgeKit:
             text = err.decode("utf-8", "replace").strip()[:300]
             if rc == 126 and "not whitelisted" in text:
                 raise KitUnavailable(f"{KIT_MISSING}: {what}")
-            hint = (" (a shared-mode export needs host.json's claude_config_mode shared: run "
-                    "`docker/install_host_bridge.sh --root DIR --claude-config-mode shared` again on the host)"
+            hint = (" (a shared-mode export needs host.json's claude_config_mode shared with an end date that has not passed: run "
+                    "`docker/install_host_bridge.sh --claude-config-mode shared` again on the host)"
                     if "claude_config_mode" in text else "")
             raise ExportError(f"{what} failed on the host, rc {rc}: {text}{hint}")
 
@@ -489,12 +490,22 @@ class Selection:
     json_paths: list[str] = field(default_factory=list)              # af_paths + the cwds of included sessions (not the root)
     trust_paths: list[str] = field(default_factory=list)             # the root, when an included session runs in it: only its TRUST_KEYS
     claimed: set[str] = field(default_factory=set)                   # config-relative files the selection (or a rule) accounts for
+    links: dict[str, str] = field(default_factory=dict)              # config-relative link -> the file whose content is carried as it
 
-    def digest(self) -> str:
-        body = {"mode": self.mode, "credentials": self.credentials, "items": sorted(i.member for i in self.items),
+    def linked(self) -> dict[str, str]:
+        """The links that are carried (as a regular file with their target's content): {link: target}."""
+        return {i.path: self.links[i.path] for i in self.items if i.scope.kind == "config" and i.path in self.links}
+
+    def digest(self, login_too: bool = False) -> str:
+        """The list's digest, what the owner confirms. login_too (a list made without the login): the digest the same list has
+        with it, for the comparison that sets the login aside (move.ClaudeOpts.login_aside)."""
+        members = [i.member for i in self.items]
+        if login_too and any(x["path"] == CREDENTIALS_FILE and x["reason"] == UNTICKED_REASON for x in self.excluded):
+            members.append(LOGIN_MEMBER)
+        body = {"mode": self.mode, "credentials": self.credentials or login_too, "items": sorted(members),
                 "sessions": [(s.session_id, s.included, s.project_dir) for s in self.sessions],
                 "project_dirs": self.project_dirs, "foreign": self.foreign, "memory": self.memory_dirs,
-                "owner_memory": self.owner_memory}
+                "owner_memory": self.owner_memory, "links": self.linked()}      # a link pointed elsewhere is another list
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
 
     def listing_text(self) -> str:
@@ -515,6 +526,9 @@ class Selection:
                         and not i.member.endswith("/memory") and "/memory/" not in i.member)
         out.append("Settings, hooks, CLAUDE.md and the .claude.json subset:")
         out += [f"  {m}" for m in extras] or ["  none"]
+        if self.linked():
+            out.append("Links, each copied as a regular file with the content of its target:")
+            out += [f"  {a} -> {b}" for a, b in sorted(self.linked().items())]
         out.append(f"Credentials: {'INCLUDED (the login of this Claude account goes into the bundle)' if self.credentials else 'left out'}")
         return "\n".join(out)
 
@@ -533,6 +547,51 @@ def _refuse_link(scope_name: str, e: Entry) -> ExportError:
                        "can't be carried as a file (remove it, or put its content there), the export stops (D-235)")
 
 
+LINK_HOPS = 40                # a longer chain of links is a loop
+
+
+def resolve_link(config: Listing, link: Entry) -> Entry:
+    """The regular file under the config dir's projects/ that `link` resolves to, hop by hop and component by component on the
+    listing; anything else (outside, dangling, a directory, a loop) stops the export (D-235). Only that file's own path is asked
+    of the kit, which follows no link when it opens it, so a swap after this check reads nothing else."""
+    at = {e.path: e for e in config.entries}
+    base = config.base.rstrip("/") + "/"
+    cur = link
+    for _hop in range(LINK_HOPS):
+        target = cur.link or ""
+        if target.startswith("/"):
+            if not target.startswith(base):
+                break
+            parts, rest = [], target[len(base):].split("/")
+        else:
+            parts, rest = cur.path.split("/")[:-1], target.split("/")
+        for n, part in enumerate(rest):
+            if part == "..":
+                if not parts:
+                    return _refuse_target(link)
+                parts.pop()
+            elif part not in ("", "."):
+                parts.append(part)
+                if n < len(rest) - 1 and ((d := at.get("/".join(parts))) is None or d.kind != "d"):
+                    return _refuse_target(link)      # a link or a file in the way: not followed
+        path = "/".join(parts)
+        nxt = at.get(path)
+        if nxt is None or not path.startswith("projects/") or exclusion(path) is not None or rest[-1] in ("", ".", ".."):
+            break
+        if nxt.kind == "f":
+            return nxt
+        if nxt.kind != "l":
+            break
+        cur = nxt
+    return _refuse_target(link)
+
+
+def _refuse_target(link: Entry) -> Entry:
+    raise ExportError(f"config/{link.path} is a symlink to {link.link}: a link is carried (as a copy of the file) only when it ends "
+                      "at a regular file inside the config dir's projects/ folder (remove it, or put the content there), the export "
+                      "stops (D-235)")
+
+
 def select_separate(config: Listing, root: Listing, credentials: bool, config_id: str, root_id: str,
                     local: Sequence[str] = ()) -> Selection:
     """The whole config dir minus EXCLUDES (and, unticked, the credentials), plus the root's CLAUDE.md. `.claude.json` is read
@@ -549,7 +608,9 @@ def select_separate(config: Listing, root: Listing, credentials: bool, config_id
             _top_excluded(sel, e.path, why)
             sel.claimed.add(e.path)
             continue
-        if e.kind != "f":
+        if e.kind == "l":
+            sel.links[e.path] = resolve_link(config, e).path
+        elif e.kind != "f":
             raise _refuse_link("config", e)
         sel.items.append(Item(f"claude/config/{e.path}", cscope, e.path))
         sel.claimed.add(e.path)
@@ -580,11 +641,18 @@ def project_local_prefixes(facts: Facts) -> list[str]:
 
 
 LOCAL_FILE_SUFFIX = ".md"
-LOCAL_REASON = "not a markdown note: a project's backlog carries *.md only (a conftest.py there would be run by the host's pytest, D-401)"
+LOCAL_REASON = ("not a markdown note: a project's backlog carries *.md only (a conftest.py there would be run by the host's pytest, "
+                "D-401), and no CLAUDE.md or AGENTS.md (a session on the host would follow it)")
+
+
+def local_file_ok(path: str) -> bool:
+    """A file of a project's backlog that travels: a `*.md` that is no instruction file (the kit's project_local_file_ok)."""
+    import project_docs
+    return path.endswith(LOCAL_FILE_SUFFIX) and path.split("/")[-1].casefold() not in project_docs.INSTRUCTION_FILES
 
 
 def project_local_items(root: Listing, prefixes: Sequence[str], rscope: Scope, sel: Selection) -> list[Item]:
-    """The Items of the root listing that lie at or below a project_local_prefixes path (`*.md` files only, D-401: the kit lists
+    """The Items of the root listing that lie at or below a project_local_prefixes path (local_file_ok, D-401: the kit lists
     no other; one that comes anyway is named in `excluded`; a link or special file there stops the export, as everywhere else)."""
     out: list[Item] = []
     for e in sorted(root.entries, key=lambda x: x.path):
@@ -592,7 +660,7 @@ def project_local_items(root: Listing, prefixes: Sequence[str], rscope: Scope, s
             continue
         if e.kind != "f":
             raise _refuse_link("root", e)
-        if not e.path.endswith(LOCAL_FILE_SUFFIX):
+        if not local_file_ok(e.path):
             _top_excluded(sel, e.path, LOCAL_REASON)
             continue
         out.append(Item(f"claude/root/{e.path}", rscope, e.path))
@@ -625,19 +693,30 @@ def ours_paths(facts: Facts, sessions: Sequence[SessionRef]) -> list[str]:
     return sorted(p for p in paths if p != facts.root)
 
 
+def _link_carried(rel: str, chosen: set[str], dirs: set[str], paths: set[str]) -> bool:
+    """Shared mode: is this link or special file of the config dir where a carried file would be (a chosen session's, or in a
+    project dir of AFClaude's)? A link that is such a dir itself counts too: what lies behind it is not listed."""
+    parts, sid = rel.split("/"), session_of(rel)
+    if sid is not None:
+        return sid in chosen
+    if len(parts) < 2:
+        return False
+    if parts[0] in ("file-history", "tasks"):
+        return parts[1] in chosen
+    return parts[0] == "projects" and (parts[1] in dirs or any(dir_matches(parts[1], p) for p in paths))
+
+
 def select_shared(config: Listing, root: Listing, facts: Facts, credentials: bool, config_id: str,
                   root_id: str, claude_json: dict[str, Any], local: Sequence[str] = ()) -> Selection:
     """Per AFClaude session and project dir out of the shared default dir (design §11.2/§11.5)."""
     sel = Selection(workroot.MODE_SHARED, credentials, sessions=[SessionRef(**s.__dict__) for s in facts.sessions])
     cscope, rscope = Scope("config", config_id), Scope("root", root_id)
-    for e in config.entries:
-        if e.kind in ("l", "o") and exclusion(e.path) is None and (session_of(e.path) is not None
-                                                                   or e.path.startswith(("projects/", "file-history/", "tasks/"))):
-            raise _refuse_link("config", e)
     files = {e.path: e for e in config.entries if e.kind == "f"}
-    present = sorted({rel.split("/")[1] for rel in files if rel.startswith("projects/") and rel.count("/") >= 2})
+    links = [e for e in config.entries if e.kind in ("l", "o") and exclusion(e.path) is None]
+    names = [*files, *(e.path for e in links)]       # a transcript that is a link still names its session and project dir
+    present = sorted({rel.split("/")[1] for rel in names if rel.startswith("projects/") and rel.count("/") >= 2})
     by_sid: dict[str, str] = {}                      # session id -> its project dir
-    for rel in files:
+    for rel in names:
         m = _PROJECT_FILE.match(rel)
         if m and rel.endswith(".jsonl") and m.group(2) == m.group(2).split("/")[0] \
                 and SESSION_ID.match(m.group(2)[:-6]):
@@ -654,6 +733,14 @@ def select_shared(config: Listing, root: Listing, facts: Facts, credentials: boo
             dirs.add(s.project_dir)
     sel.project_dirs, sel.memory_dirs = sorted(dirs), memory_dirs
     chosen = {s.session_id for s in sel.sessions if s.included}
+    for e in links:                # only a link that stands for something carried: the owner's other sessions are none of AFClaude's
+        if not _link_carried(e.path, chosen, dirs, {*sel.af_paths, *cwds}):
+            continue
+        if e.kind != "l":
+            raise _refuse_link("config", e)
+        t = resolve_link(config, e)
+        sel.links[e.path] = t.path
+        files[e.path] = Entry(e.path, "f", t.size, t.mtime)
     for rel in sorted(files):
         m = _PROJECT_FILE.match(rel)
         sid = session_of(rel)
@@ -955,17 +1042,24 @@ def choose(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool) -> 
     return Chosen(facts, cscope, rscope, cid, config, claude_json, jfetch, sel, stage)
 
 
+def config_bytes(config: Listing, sel: Selection) -> int:
+    """What the config dir's selected files take in the bundle (a link takes its target's size)."""
+    sizes, linked = {e.path: e.size for e in config.files()}, sel.linked()
+    return sum(sizes.get(linked.get(i.path, i.path), 0) for i in sel.items if i.scope.kind == "config")
+
+
 def selection_summary(sel: Selection) -> dict[str, Any]:
     """What the owner confirmed, in a form that can be compared later (the move's superset rule, 5e E2): per session its
-    id, kind, whether it is carried and its project dir, the project and memory dirs, and the files that belong to no
-    session (settings, hooks, CLAUDE.md, the .claude.json subset, the history, the root's files)."""
+    id, kind, whether it is carried and its project dir, the project and memory dirs, the files that belong to no
+    session (settings, hooks, CLAUDE.md, the .claude.json subset, the history, the root's files) and the carried links with
+    the file each resolves to."""
     extras = sorted(i.member for i in sel.items if "/projects/" not in i.member and "/file-history/" not in i.member
                     and "/tasks/" not in i.member)
     return {"digest": sel.digest(), "mode": sel.mode, "credentials": sel.credentials,
             "sessions": [{"session_id": s.session_id, "kind": s.kind, "included": s.included, "project_dir": s.project_dir}
                          for s in sorted(sel.sessions, key=lambda s: s.session_id)],
             "project_dirs": sorted(sel.project_dirs), "memory_dirs": sorted(sel.memory_dirs), "extras": extras,
-            "foreign": {d: sorted(v) for d, v in sorted(sel.foreign.items())}}
+            "foreign": {d: sorted(v) for d, v in sorted(sel.foreign.items())}, "links": dict(sorted(sel.linked().items()))}
 
 
 SUMMARY_LISTS = ("sessions", "project_dirs", "memory_dirs", "extras")
@@ -973,7 +1067,7 @@ SUMMARY_LISTS = ("sessions", "project_dirs", "memory_dirs", "extras")
 
 def check_summary(s: Any) -> dict[str, Any]:
     """A confirmed selection summary read from a file: the shape selection_summary writes (a 16-hex digest, the mode, the
-    credentials choice, the lists and the foreign map), checked BEFORE the fence so that nothing odd reaches the audit row
+    credentials choice, the lists, the foreign map and the links), checked BEFORE the fence so that nothing odd reaches the audit row
     of a finished move. -> the summary; ExportError otherwise."""
     if not isinstance(s, dict):
         raise ExportError("the confirmed selection is not a selection summary (a JSON object)")
@@ -992,7 +1086,28 @@ def check_summary(s: Any) -> dict[str, Any]:
     f = s.get("foreign")
     if not isinstance(f, dict) or not all(isinstance(v, list) and all(isinstance(i, str) for i in v) for v in f.values()):
         raise ExportError("the confirmed selection's foreign must map project dirs to session ids")
+    links = s.get("links")
+    if not isinstance(links, dict) or not all(isinstance(v, str) for v in links.values()):
+        raise ExportError("the confirmed selection's links must map each link to its file (a list confirmed without them is "
+                          "confirmed again)")
     return s
+
+
+def without_login(summary: dict[str, Any]) -> dict[str, Any]:
+    """A selection summary with the login set aside (the credentials choice and the login file): for a rehearsal, which never
+    carries a login, against a list confirmed with one."""
+    return {**summary, "credentials": False, "extras": [m for m in summary["extras"] if m != LOGIN_MEMBER]}
+
+
+def _carried_target(target: str, summary: dict[str, Any]) -> bool:
+    """Shared mode: is this link's target a file the selection `summary` carries under its own name (a carried session's, or an
+    AFClaude memory dir's)?"""
+    parts = target.split("/")
+    if len(parts) < 3 or parts[0] != "projects" or parts[1] not in summary["project_dirs"]:
+        return False
+    if parts[2] == "memory" and len(parts) > 3:
+        return parts[1] in summary["memory_dirs"]
+    return session_of(target) in {s["session_id"] for s in summary["sessions"] if s["included"]}
 
 
 def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> list[str]:
@@ -1000,7 +1115,8 @@ def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> lis
     confirmed only by AFClaude sessions of a confirmed kind, in a confirmed project dir, started since. -> the problems
     (empty: accepted). No new project dir, nothing the owner confirmed missing or changed in kind, no other file, no
     session that is not AFClaude's in those dirs that the owner did not see (it is never carried, but it is news), the
-    same credentials choice."""
+    same credentials choice. A confirmed link is still there and resolves to the same file; a new link only to a file that
+    is carried anyway (a link's content is what its target holds: any other target was never confirmed)."""
     try:
         problems: list[str] = []
         if (confirmed["mode"], confirmed["credentials"]) != (current["mode"], current["credentials"]):
@@ -1025,6 +1141,12 @@ def compare_selection(confirmed: dict[str, Any], current: dict[str, Any]) -> lis
             new_ids = sorted(set(ids) - set(confirmed["foreign"].get(d, [])))
             if new_ids:
                 problems.append(f"a session that is not AFClaude's appeared in {d}: {new_ids[0]}")
+        for link, target in sorted(confirmed["links"].items()):
+            if current["links"].get(link) != target:
+                problems.append(f"the confirmed link {link} is gone or resolves to another file")
+        for link, target in sorted(current["links"].items()):
+            if link not in confirmed["links"] and not _carried_target(target, current):
+                problems.append(f"the new link {link} brings {target}, which is not carried as itself")
         for key, what in (("project_dirs", "project dirs"), ("memory_dirs", "memory dirs"), ("extras", "settings, hook and root files")):
             added, gone = sorted(set(current[key]) - set(confirmed[key])), sorted(set(confirmed[key]) - set(current[key]))
             if added:
@@ -1076,7 +1198,10 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
         raise ExportError("the export does not carry everything `claude purge --dry-run` would delete (the export "
                           f"is extended, nothing is moved by hand): {'; '.join(sorted(set(problems))[:5])}"
                           + (f" (+{len(set(problems)) - 5} more)" if len(set(problems)) > 5 else ""))
-    need = sum(e.size for e in config.files() if e.path in {i.path for i in sel.items if i.scope.kind == "config"})
+    linked = sel.linked()
+    need = config_bytes(config, sel)
+    for link, target in sorted(linked.items()):
+        echo(f"Link copied as a regular file: {link} -> {target}")
     free = shutil.disk_usage(out_dir).free
     if free < need * SPACE_FACTOR:
         import backup
@@ -1084,10 +1209,23 @@ def build_part(kit: Kit, conn: sqlite3.Connection, work: str, credentials: bool,
                                     f"{int(need * SPACE_FACTOR) // CHUNK} MB and {out_dir} has {free // CHUNK} MB free")
     fetched: dict[str, Fetched] = {}
     for scope in (cscope, rscope):
-        paths = sorted(i.path for i in sel.items if i.scope == scope)
+        paths = sorted({linked.get(i.path, i.path) if scope == cscope else i.path for i in sel.items if i.scope == scope})
         if paths:
-            for p, f in kit.fetch(scope, paths, os.path.join(stage, scope.kind)).items():
+            try:
+                got = kit.fetch(scope, paths, os.path.join(stage, scope.kind))
+            except ExportError as e:
+                named = [f"config/{a} -> {b}" for a, b in sorted(linked.items()) if scope == cscope and b in str(e)]
+                if not named:
+                    raise
+                raise type(e)(f"{e} (the target of the link {', '.join(named)})") from e
+            for p, f in got.items():
                 fetched[f"{'config' if scope.kind == 'config' else 'root'}/{p}"] = f
+    for n, (link, target) in enumerate(sorted(linked.items())):     # its own staged file, as if the kit had sent the link's path
+        t = fetched[f"config/{target}"]
+        local = os.path.join(stage, f"link-{n:05d}")
+        with open(t.local, "rb") as src, os.fdopen(os.open(local, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+            shutil.copyfileobj(src, out)
+        fetched[f"config/{link}"] = Fetched(local, t.sha256, t.size, t.mtime)
     for it in sel.items:
         if it.transform == "history":
             f = fetched[it.member[len("claude/"):]]
