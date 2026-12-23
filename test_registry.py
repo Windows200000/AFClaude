@@ -90,6 +90,19 @@ class Registry(Base):
         with self.assertRaisesRegex(ValueError, "run-now work beta"):
             ka.start_session()
 
+    def test_a_lost_task_manager_is_an_error(self):
+        actions.perform(self.conn, "driven.set", {"session_id": SID_A, "kind": "task-manager", "tmux": "afc-alpha-1",
+                                                  "project": "alpha"}, actor="runner:keepalive", via="runner")
+        for n in ("alpha", "beta"):
+            store.update_project(self.conn, n, manager_session="")
+        self.conn.commit()
+        for call in (ka.registry_sessions, ka.start_session, lambda: ka.runner_pass("watch")):
+            with self.assertRaisesRegex(RuntimeError, "'alpha' has lost its task-manager session"):
+                call()
+        actions.perform(self.conn, "driven.set", {"session_id": SID_A, "ended_at": store.now_iso()},
+                        actor="runner:keepalive", via="runner")       # taken back (_take_back): not lost
+        self.assertEqual(ka.registry_sessions(), [])
+
     def test_a_registry_session_must_be_a_full_uuid(self):
         store.update_project(self.conn, "gamma", manager_session="00000000")
         self.conn.commit()

@@ -120,6 +120,7 @@ class ComposeShape(unittest.TestCase):
             self.assertIn("      - /app/data/bridge:ro,", block)
         self.assertNotIn("AFCLAUDE_SERVICE", service_block(text, "afclaude-runner"))
 
+    def test_health_checks_and_the_start_order(self):
         text = read("docker/compose.services.yml")
         self.assertIn('test: ["CMD", "python3", "mcp_service.py", "health"]', text)
         self.assertIn('test: ["CMD", "python3", "web.py", "health"]', text)

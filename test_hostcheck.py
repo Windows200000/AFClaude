@@ -954,6 +954,7 @@ class Surfaces(Base):
         with mock.patch.dict(os.environ, {"AFCLAUDE_SERVICE": "mcp"}), redirect_stdout(StringIO()):
             self.assertEqual(hostcheck.main(["status"]), 0)        # reading the stored results is fine there
 
+    def test_cli_through_the_afclaude_command(self):
         import afclaude
         py = sys.executable
         self.assertEqual(afclaude.resolve(["host", "check", "e2e"]), [py, os.path.join(HERE, "hostcheck.py"), "check", "e2e"])

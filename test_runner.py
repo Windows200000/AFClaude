@@ -465,20 +465,28 @@ class BeforeSetup(Base):
         self.assertIsNone(runner.status(self.conn, self.now)["setup"])
         self.assertEqual(self.fails, [])              # nothing waited for is a failure or a missed start
 
-    def test_the_legacy_root_and_a_restored_set_up_install_do_not_wait(self):
+    def test_the_legacy_root_and_a_restored_install_do_not_wait(self):
         r = self.runner(owns=self.OWNS)
         self.assertTrue(r.setup_waiting())
         self.record()
         self.assertFalse(r.setup_waiting())
-        with store.transaction(self.conn):            # a restore or move: a new epoch drops the record
-            store.set_meta(self.conn, "install_epoch", actions.install_epoch(self.conn) + 1)
-        self.assertEqual(actions.setup_state(self.conn)["steps"], {})
-        self.assertFalse(r.setup_waiting())
-        self.record(upto="host_checks")               # its setup runs again on the new host side
+        self.record(upto="host_checks")
         self.assertTrue(r.setup_waiting())
         with store.transaction(self.conn):
             store.put_setting(self.conn, "working_root_origin", "legacy", "owner")
         self.assertFalse(r.setup_waiting())
+        with store.transaction(self.conn):            # a move of a legacy install into a new root (5e): no setup record yet
+            store.set_meta(self.conn, "install_epoch", actions.install_epoch(self.conn) + 1)
+            store.set_meta(self.conn, "restored_from", "{}")
+            store.put_setting(self.conn, "working_root_origin", "restore", "owner")
+        self.assertEqual(actions.setup_state(self.conn)["steps"], {})
+        self.assertFalse(r.setup_waiting())
+        self.record(upto="provision")                 # what the driver leaves: login ... finish are the owner's, maybe after the resume
+        self.assertFalse(r.setup_waiting())
+        r.boot()
+        self.now += 60 * MIN
+        self.assertIn("sampler", self.planned(r))
+        self.assertIsNone(runner.status(self.conn, self.now)["setup"])
 
     def test_a_setup_record_that_cannot_be_read_alerts_once_and_holds_the_jobs(self):
         with store.transaction(self.conn):

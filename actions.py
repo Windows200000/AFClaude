@@ -2019,13 +2019,14 @@ def setup_state(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def setup_pending(conn: sqlite3.Connection) -> Optional[str]:
-    """setupstate.pending for this database (the runner's check before it starts a job): the next step of a setup never
-    finished, else None. A damaged record or an invalid working_root_origin is a ValueError (D-235)."""
+    """setupstate.pending for this database (the runner's check before it starts a job): the next step of a new install's
+    setup never finished, else None (always None for a restored or moved install). A damaged record or an invalid
+    working_root_origin is a ValueError (D-235)."""
     origin, source = effective_setting(conn, "working_root_origin")
     if source.startswith("invalid"):
         raise ValueError(f"the saved setting working_root_origin is {source}")
     return setupstate.pending(store.get_meta(conn, setupstate.META_KEY), store.get_meta(conn, "install_id"),
-                              install_epoch(conn), origin)
+                              install_epoch(conn), origin, store.get_meta(conn, "restored_from") is not None)
 
 
 @action("install.setup_step", "install")

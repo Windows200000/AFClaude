@@ -597,9 +597,9 @@ class Runner:
             self.log(msg)
 
     def setup_waiting(self) -> bool:
-        """Whether the jobs outside BEFORE_SETUP wait: the setup was never finished (actions.setup_pending; looked up
-        each pass, so they start without a restart once it is). A state that can't be read is a failure (alert + pause,
-        once) and they wait too."""
+        """Whether the jobs outside BEFORE_SETUP wait: a new install's setup was never finished (actions.setup_pending:
+        never a restored or moved install; looked up each pass, so they start without a restart once it is). A state
+        that can't be read is a failure (alert + pause, once) and they wait too."""
         try:
             step = actions.setup_pending(self.conn)
         except ValueError as e:
