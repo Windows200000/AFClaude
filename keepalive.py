@@ -3050,7 +3050,14 @@ def _start_session(sid, pre, stall, reason, st, args, key, night):
         # (run-now runs while automation is paused, D-282: it never checked the pause before the lock either)
         if not stall.get("run_now") and automation_paused(f"{sid[:8]} ({reason}, after the compaction lock)", sid):
             return "paused"
-        # a sprint may have been opened while this start waited for the lock (a run-now is the owner's own start)
+        # a sprint may have been opened while this start waited for the lock (a run-now is the owner's own start;
+        # an agent's proposal wake is a run-now too, but waits for the sprint, D-405/D-422: run_now maps "sprint")
+        wake = stall.get("proposal_wake")
+        if wake and (hold := sprint_hold(_now(), sid)):
+            st["handled"][key] = {"at": _now().isoformat(), "result": SPRINT_SKIP, "session": sid, "why": hold[0]}
+            save_state(st)
+            log(f"start {key}: {hold[0]}")
+            return None
         held = None if stall.get("run_now") else skip_for_sprint(sid, key, _now(), st,
                                                                  getattr(args, "arm", False), "start")
         if held:
@@ -6025,6 +6032,30 @@ def _sprint_line(row, r, now):
                               sprint_id=row["id"], waiting=row["status"] == "waiting_extra_reset")
 
 
+def sprint_decide_lines(usage, now):
+    """--decide's lines while a sprint is open (sprint plan §3.3): whose sprint it is and its status line, else
+    nothing. A display: what can't be read is said so."""
+    import actions
+    import sprint
+    import store
+    if not actions.SPRINT_READY:
+        return []
+    try:
+        conn = store.connect()
+        try:
+            row = store.retrying(lambda: store.open_sprint(conn), conn)
+            if row is None:
+                return []
+            name = store.retrying(lambda: store.get_project(conn, int(row["project_id"])), conn)["name"]
+        finally:
+            conn.close()
+        line = _sprint_line(row, sprint.reading_from_usage(usage or {}, now), now)
+    except Exception as e:   # noqa: BLE001 - shown as what it is, --decide never pauses
+        return [f"sprint line NOT READ ({type(e).__name__}: {str(e)[:200]})"]
+    return [f"open sprint of {name}: for its task-manager the sprint's stop and end replace the budget above (D-403)",
+            line]
+
+
 def sprint_send(row, sid, act, r, now, plan, args, sending):
     """Send the act's message (under the lock): the start and the resume as an ordinary start (_fire_start: the held
     inbox messages, the notes, its `handled` record under the act's key), the rest as a line of its own. sending(message)
@@ -6919,6 +6950,8 @@ def main():
         d = budget_eval(u, now, display=True)
         print((d["go"], d["reason"]))
         print(d["text"])
+        for line in sprint_decide_lines(u, now):
+            print(line)
         if d.get("postpone") and d.get("recheck_at"):
             print(f"postponed: recheck {berlin(d['recheck_at'])}")
         w = (u or {}).get("weekly") or {}

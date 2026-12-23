@@ -96,9 +96,13 @@ def _sprint_going(row, name):
     return f"a sprint of {name} is going, it keeps the work going by itself"
 
 
-def work_on_now(conn, req, now, why=None, rule="D-153"):
+SPRINT_WAITS = "a sprint is going: an agent's proposal waits until it is over"
+
+
+def work_on_now(conn, req, now, why=None, rule="D-153", proposal_wake=False):
     """-> (outcome, detail, session id). See the module doc. why / rule: what the start says it is
-    (proposal_review's own words)."""
+    (proposal_review's own words); proposal_wake: the start
+    yields to a sprint opened while it waits for the session's lock."""
     pid = int(req["target"])
     tm, no = _target(conn, req)
     if tm is None:
@@ -114,7 +118,8 @@ def work_on_now(conn, req, now, why=None, rule="D-153"):
              "budget": "run-now: no budget gate (D-153)",
              "project": {"project_id": pid, "name": tm["name"], "why": why},
              # right before it is typed: a start refused before that leaves an ended sprint its end message
-             "sending": lambda msg: ka.drop_ended_sprint(ka.current_session(tm["session"]))}
+             "sending": lambda msg: ka.drop_ended_sprint(ka.current_session(tm["session"])),
+             "proposal_wake": proposal_wake}
     st = ka.load_state()
     if getattr(st, "unavailable", False):
         raise RuntimeError("the keepalive state could not be read from the database")
@@ -140,6 +145,8 @@ def work_on_now(conn, req, now, why=None, rule="D-153"):
     sid = h.get("session") if h.get("session") not in (None, "-") else sid
     if res == "continued-in-place":
         return "started", ka.tmux_name(sid), sid
+    if res == ka.SPRINT_SKIP:      # only a proposal wake: a sprint opened while it waited for the lock
+        return "refused", SPRINT_WAITS, sid
     if res == "preflight-failed" and h.get("held"):
         ka.log(f"request #{req['id']}: the owner holds the session {sid[:8]} ({(h.get('problems') or ['?'])[0]})")
         return "refused", f"the session of {tm['name']} is open or in use somewhere: close it there, or go on in it", sid
@@ -173,9 +180,9 @@ def proposal_review(conn, req, now):
     held = ka.sprint_hold(now, tm and tm["session"])
     if held is not None:
         ka.log(f"request #{req['id']}: {held[0]}")
-        return "refused", "a sprint is going: an agent's proposal waits until it is over", None
+        return "refused", SPRINT_WAITS, None
     return work_on_now(conn, req, now, why=f"proposal review request #{req['id']} (an agent's proposal)",
-                       rule="D-194/D-186")
+                       rule="D-194/D-186", proposal_wake=True)
 
 
 def sprint_start(conn, req, now):
