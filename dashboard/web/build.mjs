@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Builds dashboard/web for production (docs/phase6a_plan.md §3.8): one hashed JS bundle, the small
-// theme script that runs ahead of it (src/themeBoot.ts, D-443) and one hashed CSS file under dist/assets/ (immutable, security.py's cache rule), and dist/index.html
-// from the template with no inline script or style (the CSP forbids both). Needs the pinned
-// Node (tools/node.py); run through `npm run build` or test_dashboard_web.py.
+// theme script that runs ahead of it (src/themeBoot.ts, D-443) and one hashed CSS file under
+// dist/assets/ (immutable, security.py's cache rule), and dist/index.html from the template with no
+// inline script or style (the CSP forbids both). Needs the pinned Node (tools/node.py); run through
+// `npm run build` or test_dashboard_web.py.
 //
 // `--preview` (npm run build:preview, docs/phase6a_plan.md §3.9, D-211) builds the owner preview
 // instead: entry point src/preview/main.ts (wired to a mock transport, never the real

@@ -151,15 +151,23 @@ const TYPICAL: HomeData = {
       threads: [
         PRINTING,
         {
+          id: "th-beds",
+          needsYou: false,
+          quiet: false,
+          messages: [{ from: "you", text: "Let me move beds by dragging them", at: ago(3 * HOURS), noted: true }],
+        },
+        {
+          id: "th-cards",
+          needsYou: false,
+          quiet: false,
+          messages: [{ from: "you", text: "Bigger text on the plant cards", at: ago(50), noted: true }],
+        },
+        {
           id: "th-calendar",
           needsYou: false,
           quiet: false,
           messages: [{ from: "you", text: "Could the sowing reminders also go to my calendar?", at: ago(12) }],
         },
-      ],
-      queued: [
-        { id: "i1", text: "Let me move beds by dragging them", at: ago(3 * HOURS) },
-        { id: "i2", text: "Bigger text on the plant cards", at: ago(50) },
       ],
     },
     {
@@ -193,7 +201,6 @@ const TYPICAL: HomeData = {
           ],
         },
       ],
-      queued: [],
     },
     {
       id: "bikes",
@@ -207,6 +214,12 @@ const TYPICAL: HomeData = {
       ],
       threads: [
         {
+          id: "th-yearly",
+          needsYou: false,
+          quiet: false,
+          messages: [{ from: "you", text: "Add a yearly total to the overview", at: ago(1 * DAYS), noted: true }],
+        },
+        {
           id: "th-total",
           needsYou: false,
           quiet: false,
@@ -218,7 +231,6 @@ const TYPICAL: HomeData = {
           }],
         },
       ],
-      queued: [{ id: "i3", text: "Add a yearly total to the overview", at: ago(1 * DAYS) }],
     },
   ],
   past: [
@@ -250,7 +262,6 @@ const QUIET: HomeData = {
     ...project,
     tasks: project.tasks.filter((task) => task.state !== "blocked"),
     threads: project.threads.filter((thread) => thread.id === "th-sort"),
-    queued: [],
   })),
 };
 
@@ -309,7 +320,7 @@ const EDITOR: HomeData = {
   past: TYPICAL.past.filter((item) => item.project !== "Bike log"),
   // may write in one of the two, only read the other
   projects: TYPICAL.projects.filter((project) => project.id !== "bikes")
-    .map((project) => project.id === "garden" ? project : { ...project, canWrite: false, threads: [], queued: [] }),
+    .map((project) => project.id === "garden" ? project : { ...project, canWrite: false, threads: [] }),
   lineup: TYPICAL.lineup.filter((item) => item.project !== "Bike log"),
   questions: TYPICAL.questions.filter((question) => question.project !== "bikes"),
 };
@@ -317,7 +328,7 @@ const EDITOR: HomeData = {
 const GUEST: HomeData = {
   ...EDITOR,
   role: "viewer",
-  projects: EDITOR.projects.map((project) => ({ ...project, canWrite: false, threads: [], queued: [] })),
+  projects: EDITOR.projects.map((project) => ({ ...project, canWrite: false, threads: [] })),
 };
 
 export function sample(scenario: Scenario): HomeData {

@@ -41,14 +41,16 @@ export function Bubbles(props: { readonly messages: readonly Message[]; readonly
   readonly onRetry?: () => void }) {
   const unanswered = firstUnanswered(props.messages);
   return h("div", { className: "bubbles" }, props.messages.map((message, index) => {
-    const waiting = message.from === "you" && index >= unanswered;
+    const open = message.from === "you" && index >= unanswered;
+    // a message kept for the next run waits for no reply, so it is not yellow (D-378, D-444)
+    const noted = message.noted === true && message.failed !== true && message.heldUntil === undefined;
     let className = `bubble bubble--${message.from}`;
-    if (waiting) className += message.failed === true ? " bubble--failed" : " bubble--waiting";
+    if (open && !noted) className += message.failed === true ? " bubble--failed" : " bubble--waiting";
     return h("div", { key: index, className }, [
       h("p", null, message.text),
       h("span", { className: "bubble-meta" }, [
-        waiting ? h(MessageState, { message, clock: props.clock }) : null,
-        waiting && message.failed === true && props.onRetry !== undefined
+        open ? h(MessageState, { message, clock: props.clock }) : null,
+        open && message.failed === true && props.onRetry !== undefined
           ? h("button", { type: "button", className: "link-button", onClick: props.onRetry }, "Try again")
           : null,
         h(Age, { at: message.at, clock: props.clock }),
@@ -99,7 +101,8 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
       ])
       : null,
     h(Bubbles, { messages: thread.messages, clock, onRetry: () => actions.retry(project.id, thread.id) }),
-    project.canWrite
+    // an answered message keeps its own reply field (D-324); anything new goes into the project's one box (D-444)
+    project.canWrite && answered
       ? h(Field, {
         placeholder: waiting ? "Follow up" : "Reply",
         button: "Send",

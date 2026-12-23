@@ -22,7 +22,7 @@ function env(path = "/"): NavigationEnv {
 
 const nothing = (): void => {};
 const NO_ACTIONS: HomeActions = {
-  answer: nothing, decide: nothing, dismissNotice: nothing, replyNotice: nothing, ask: nothing, instruct: nothing,
+  answer: nothing, decide: nothing, dismissNotice: nothing, replyNotice: nothing, send: nothing,
   followUp: nothing, dismissThread: nothing, retry: nothing, reload: nothing,
 };
 
@@ -110,7 +110,7 @@ test("a normal day shows what needs the owner, the usage, the plan and the proje
   const html = page("typical");
   for (const text of ["Needs your input", "Blocking", "How should the plant list be grouped?", "By sowing month",
     "Confirm a change", "Replies waiting for you", "Notices", "Session", "Week", "Holding until", "Up next",
-    "Garden planner", "Current", "New task", "Ask anything…", "Waiting for a reply", "Held until", "queued", "Past"]) {
+    "Garden planner", "Current", "Message…", "Waiting for a reply", "Held until", "✓ Noted", "Past"]) {
     assert.ok(html.includes(text), `missing: ${text}`);
   }
   assert.ok(!html.includes("Nothing needs you."));
@@ -118,6 +118,24 @@ test("a normal day shows what needs the owner, the usage, the plan and the proje
   const questions = all(parse(html)).filter((element) => classes(element).includes("question"));
   assert.equal(questions.length, 2);
   assert.equal(html.match(/placeholder="Your answer"/g)?.length, 2, "one answer field per question");
+});
+
+test("each project has one message box, and only an answered message one of its own (D-444)", () => {
+  const data = sample("typical");
+  const projects = all(parse(page("typical"))).filter((element) => classes(element).includes("project"));
+  assert.equal(projects.length, data.projects.length);
+  for (const [index, project] of projects.entries()) {
+    const answered = data.projects[index]?.threads.filter((thread) => !thread.needsYou && !thread.quiet
+      && thread.messages.some((message) => message.from === "assistant")).length ?? 0;
+    const fields = all(project).filter((element) => element.tag === "textarea");
+    assert.equal(fields.length, 1 + answered, data.projects[index]?.name);
+    assert.equal(fields.at(-1)?.attributes["aria-label"], `Message to ${data.projects[index]?.name}`);
+  }
+  // a message kept for later waits for no reply, so it is not yellow (D-378)
+  for (const bubble of all(parse(page("typical"))).filter((element) => textOf(element).includes("✓ Noted")
+    && classes(element).includes("bubble"))) {
+    assert.ok(!classes(bubble).includes("bubble--waiting"), textOf(bubble));
+  }
 });
 
 test("with nothing waiting the page says so and shows no notices", () => {
@@ -172,7 +190,7 @@ test("someone who helps on two projects answers only where they may write, and c
 test("a guest reads and can't write", () => {
   const html = page("guest");
   assert.ok(html.includes("Open questions"));
-  for (const text of ["Your answer", "New task", "Ask anything", "Keep as it is", "Follow up", ">Dismiss<",
+  for (const text of ["Your answer", "Message…", "Keep as it is", "Follow up", ">Dismiss<",
     "Pause AFClaude", "Resume AFClaude", "<textarea"]) {
     assert.ok(!html.includes(text), `a guest must not see: ${text}`);
   }

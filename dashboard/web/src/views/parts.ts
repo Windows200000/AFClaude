@@ -56,7 +56,10 @@ export interface FieldProps {
   /** Controlled use (the answer box, fed by the option buttons); else the field keeps its own. */
   readonly value?: string;
   readonly onValue?: (value: string) => void;
-  readonly tip?: ComponentChildren;
+  /** What a screen reader calls the field, where the placeholder alone does not say. */
+  readonly label?: string;
+  /** Shown beside the send button. */
+  readonly hint?: ComponentChildren;
 }
 
 /** A text field that grows with its text, with its send button. Enter sends on a keyboard. */
@@ -84,7 +87,7 @@ export function Field(props: FieldProps) {
       rows: 1,
       value,
       placeholder: props.placeholder,
-      "aria-label": props.placeholder,
+      "aria-label": props.label ?? props.placeholder,
       onInput: (event: Event) => {
         if (event.target instanceof HTMLTextAreaElement) set(event.target.value);
       },
@@ -95,6 +98,7 @@ export function Field(props: FieldProps) {
         }
       },
     }),
+    props.hint ?? null,
     h("button", { type: "submit", className: "button button--send", disabled: value.trim() === "" }, props.button),
   ]);
 }

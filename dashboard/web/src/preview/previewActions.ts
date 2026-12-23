@@ -7,8 +7,7 @@ export type PreviewAction =
   | { readonly kind: "decide"; readonly id: string; readonly accept: boolean }
   | { readonly kind: "dismissNotice"; readonly id: string }
   | { readonly kind: "replyNotice"; readonly id: string; readonly text: string }
-  | { readonly kind: "ask"; readonly project: string; readonly text: string }
-  | { readonly kind: "instruct"; readonly project: string; readonly text: string }
+  | { readonly kind: "send"; readonly project: string; readonly text: string }
   | { readonly kind: "followUp"; readonly project: string; readonly thread: string; readonly text: string }
   | { readonly kind: "dismissThread"; readonly project: string; readonly thread: string }
   | { readonly kind: "retry"; readonly project: string; readonly thread: string }
@@ -67,21 +66,20 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
         notices: data.notices.map((notice) => notice.id !== action.id ? notice
           : { ...notice, replies: [...notice.replies, mine(data, action.text)] }),
       };
-    case "ask":
+    case "send": {
+      // a stand-in for the server's message sorting (D-444): a question waits for its reply, anything else
+      // is kept for the next run
+      const message = mine(data, action.text);
       return inProject(data, action.project, (project) => ({
         ...project,
         threads: [...project.threads, {
           id: `new-${project.threads.length}-${data.past.length}`,
           needsYou: false,
           quiet: false,
-          messages: [mine(data, action.text)],
+          messages: [action.text.endsWith("?") ? message : { ...message, noted: true }],
         }],
       }));
-    case "instruct":
-      return inProject(data, action.project, (project) => ({
-        ...project,
-        queued: [...project.queued, { id: `new-${project.queued.length}`, text: action.text, at: data.now }],
-      }));
+    }
     case "followUp":
       return inThread(data, action.project, action.thread, (thread) => ({
         ...thread,

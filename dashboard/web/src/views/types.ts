@@ -58,12 +58,6 @@ export interface Thread {
   readonly quiet: boolean;
 }
 
-export interface Queued {
-  readonly id: string;
-  readonly text: string;
-  readonly at: string;
-}
-
 export type TaskState = "blocked" | "doing" | "next" | "later";
 
 export interface Task {
@@ -78,8 +72,7 @@ export interface Project {
   readonly current: boolean;
   readonly tasks: readonly Task[];
   readonly threads: readonly Thread[];
-  readonly queued: readonly Queued[];
-  /** The reader may send messages and instructions here. */
+  /** The reader may send messages here. */
   readonly canWrite: boolean;
 }
 
@@ -204,8 +197,8 @@ export interface HomeActions {
   decide(proposalId: string, accept: boolean): void;
   dismissNotice(noticeId: string): void;
   replyNotice(noticeId: string, text: string): void;
-  ask(projectId: string, text: string): void;
-  instruct(projectId: string, text: string): void;
+  /** A message to a project (D-444): the server's sorting decides when it is taken up. */
+  send(projectId: string, text: string): void;
   followUp(projectId: string, threadId: string, text: string): void;
   dismissThread(projectId: string, threadId: string): void;
   retry(projectId: string, threadId: string): void;

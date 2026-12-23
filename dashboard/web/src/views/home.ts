@@ -44,29 +44,7 @@ function Tasks(props: { readonly tasks: readonly Task[] }) {
   ]);
 }
 
-/** The queued instructions, folded to one line; opened, they lie over what is above (D-250). */
-function Queued(props: { readonly project: Project; readonly clock: Clock }) {
-  const [open, setOpen] = useState(false);
-  const { queued } = props.project;
-  if (queued.length === 0) return null;
-  return h("div", { className: "queued" }, [
-    open
-      ? h("ul", { className: "queued-list" }, queued.map((item) => h("li", { key: item.id }, [
-        h("span", null, item.text),
-        h(Age, { at: item.at, clock: props.clock }),
-      ])))
-      : null,
-    h(Tooltip, {
-      short: "Waiting to be picked up.",
-      verbose: "New tasks you sent that the next piece of work on this project takes in.",
-      control: true,
-      children: h("button", { type: "button", className: "link-button", "aria-expanded": open ? "true" : "false",
-        onClick: () => setOpen((value) => !value) }, `${queued.length} queued ${open ? "▾" : "▴"}`),
-    }),
-  ]);
-}
-
-/** Beside "Ask" when the cache is cold, so sending would read the whole chat again (D-237). */
+/** Beside "Send" when the cache is cold, so sending would read the whole chat again (D-237). */
 function RereadHint(props: { readonly data: HomeData }) {
   const cache = props.data.owner?.cache ?? null;
   if (cache === null || cacheMinutes(cache, props.data.now) > 0) return null;
@@ -98,31 +76,17 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
       ? null
       : h("div", { className: "threads" }, threads.map((thread) =>
         h(ThreadCard, { key: thread.id, project, thread, clock, actions }))),
+    // one box per project (D-444): the person just writes, the message sorting decides whether it is answered
+    // now or waits for the next run
     project.canWrite
-      ? h("div", { className: "inputs" }, [
-        h(Queued, { project, clock }),
-        h("div", { className: "input input--task" }, [
-          h(Tooltip, {
-            short: "Something to do. It joins the task list.",
-            verbose: "It is picked up when work on this project next starts. No reply comes right away.",
-            children: h("span", { className: "input-label" }, "New task"),
-          }),
-          h(Field, { placeholder: "Do this…", button: "Add", onSend: (text) => actions.instruct(project.id, text) }),
-        ]),
-        h("div", { className: "input input--ask" }, [
-          h("span", { className: "input-head" }, [
-            h(Tooltip, {
-              short: "A question. You get a reply here.",
-              verbose: "It goes to the Claude that runs this project, which answers right away. While it waits, your "
-                + "message is yellow.",
-              children: h("span", { className: "input-label" }, "Ask"),
-            }),
-            // the cache figures are the current project's (one task-manager chat per project)
-            project.current ? h(RereadHint, { data }) : null,
-          ]),
-          h(Field, { placeholder: "Ask anything…", button: "Send", onSend: (text) => actions.ask(project.id, text) }),
-        ]),
-      ])
+      ? h(Field, {
+        placeholder: "Message…",
+        label: `Message to ${project.name}`,
+        button: "Send",
+        // the cache figures are the current project's (one task-manager chat per project)
+        hint: project.current ? h(RereadHint, { data }) : null,
+        onSend: (text) => actions.send(project.id, text),
+      })
       : null,
   ]);
 }
@@ -134,7 +98,7 @@ function Projects(props: { readonly data: HomeData; readonly actions: HomeAction
     h(Heading, {
       text: "Projects",
       tip: "Your projects and their most important tasks.",
-      verbose: "Each has two boxes: one to hand it something to do, one to ask a question.",
+      verbose: "Write to a project in its box: a question is answered right away, the rest waits for its next run.",
     }),
     data.projects.length === 0 ? h("p", { className: "empty" }, "No projects yet.") : null,
     ...data.projects.map((project) => h(ProjectBlock, { key: project.id, project, data, clock, actions })),
