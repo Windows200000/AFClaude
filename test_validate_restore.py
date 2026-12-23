@@ -83,7 +83,7 @@ class StubProbes(vr.Probes):
         self.turn: tuple[bool, str] = (True, "a Haiku session started in tmux, replied and was killed")
         self.turns: list[tuple[str, str, str]] = []
 
-    def host_checks(self, conn: Any, names: list[str]) -> list[hostcheck.Outcome]:
+    def host_checks(self, conn: Any, names: list[str], *, restore_validation: bool = False) -> list[hostcheck.Outcome]:
         return [outcome(n, *self.checks.get(n, ("ok", "fine"))) for n in names]
 
     def dispatcher_dry_run(self, conn: Any) -> str:

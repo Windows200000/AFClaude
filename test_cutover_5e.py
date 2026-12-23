@@ -562,6 +562,10 @@ class PreflightTest(Base):
     def test_all_good(self):
         self.assertTrue(self.make().preflight(), self.text())
 
+    def test_without_the_images_python_the_move_is_refused(self):
+        with mock.patch.object(cutover_5e.shutil, "which", lambda name: None if name == "python3.12" else f"/usr/bin/{name}"):
+            self.refused("no python3.12 on PATH")
+
     def test_without_the_mcp_profile_the_move_is_refused(self):
         self.mcp_profile = False
         self.refused("COMPOSE_PROFILES=mcp")
@@ -1020,7 +1024,8 @@ class ApplyTest(Base):
         t = "\n".join(self.run.commands())
         self.assertIn(f"git clone --branch main ssh://remote/proj.git {os.path.join(self.new_root, 'Other')}", t)
         self.assertIn(f"git -C {os.path.join(self.new_root, 'AFClaude')} config core.hooksPath .githooks", t)
-        self.assertIn("-m venv " + os.path.join(self.new_root, "AFClaude", ".venv"), t)
+        # made with the image's Python, not the driver's own interpreter (the server's `python3` is older)
+        self.assertIn(f"{shutil.which('python3.12')} -I -m venv " + os.path.join(self.new_root, "AFClaude", ".venv"), t)
         co = os.path.join(self.new_root, "AFClaude")
         self.assertIn(f"{co}/.venv/bin/python {co}/tools/sync_venv.py", t)
 
