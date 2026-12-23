@@ -52,7 +52,7 @@ PARAMS = FLOOR   # what new hashes use; raise it here (never below FLOOR), old h
 
 
 class PasswordRuleError(ValueError):
-    """The password breaks the rule; `code` is `too_short` or `too_long` (the API's message)."""
+    """The password breaks the rule; `code` is `too_short`, `too_long` or `bad_character` (the API's message)."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -81,6 +81,8 @@ def normalize(password: str) -> str:
 def check_rule(password: str) -> None:
     """Raise PasswordRuleError unless the (normalised) password has 12–128 characters."""
     n = len(normalize(password))
+    if any("\ud800" <= c <= "\udfff" for c in password):         # half a character (JSON can carry one): not encodable
+        raise PasswordRuleError("bad_character", "The password contains an invalid character.")
     if n < MIN_LENGTH:
         raise PasswordRuleError("too_short", f"The password needs at least {MIN_LENGTH} characters.")
     if n > MAX_LENGTH:
@@ -126,7 +128,7 @@ def verify_password(password: str, phc: str) -> bool:
     must keep working if the rule changes)."""
     parse(phc)
     try:
-        Argon2id.verify_phc_encoded(normalize(password).encode("utf-8"), phc)
+        Argon2id.verify_phc_encoded(normalize(password).encode("utf-8", "surrogatepass"), phc)
     except InvalidKey:
         return False
     return True

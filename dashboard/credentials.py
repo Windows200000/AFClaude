@@ -11,6 +11,7 @@ have run in the process (the services do at start). Who may do which of these, a
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import secrets
 import sqlite3
 import time
@@ -41,7 +42,9 @@ def _active_person(conn: sqlite3.Connection, user_id: int) -> store.Row | None:
 
 
 def find_login(conn: sqlite3.Connection, username: str) -> store.Row | None:
-    """The login of an active person by name (any case), or None."""
+    """The login of an active person by name (any case), or None: also for anything that can't be a name."""
+    if not actions.USERNAME_RE.match(username):
+        return None
     login = store.find_person_login(conn, username)
     return login if login and _active_person(conn, login["user_id"]) else None
 
@@ -206,11 +209,20 @@ def list_sessions(conn: sqlite3.Connection, user_id: int, current: str | None = 
 def account_key(username: str) -> str:
     """The rate limit's key of a login name, known or not (keyed by the master key: what was typed into the
     name field can't be searched for in a DB copy)."""
-    return masterkey.mac(FAILURE_PURPOSE, b"account\0" + username.lower().encode("utf-8"))
+    return masterkey.mac(FAILURE_PURPOSE, b"account\0" + username.lower().encode("utf-8", "surrogatepass"))
 
 
 def address_key(address: str) -> str:
-    return masterkey.mac(FAILURE_PURPOSE, b"address\0" + address.encode("utf-8"))
+    """The rate limit's key of a client address: an IPv6 one counts as its /64 (one client owns all of it), an
+    IPv4 one written as IPv6 as itself."""
+    try:
+        ip = ipaddress.ip_address(address.partition("%")[0])
+    except ValueError:
+        name = address              # not an address (a test client, a socket path): its own key
+    else:
+        v4 = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) else ip
+        name = str(v4) if v4 is not None else str(ipaddress.ip_network((int(ip), 64), strict=False))
+    return masterkey.mac(FAILURE_PURPOSE, b"address\0" + name.encode("utf-8", "surrogatepass"))
 
 
 def record_failure(conn: sqlite3.Connection, username: str, address: str) -> None:

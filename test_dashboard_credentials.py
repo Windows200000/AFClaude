@@ -26,6 +26,7 @@ sys.path.insert(0, HERE)
 import testenv  # noqa: E402,F401  (temp DB first)
 import actions  # noqa: E402
 import permissions  # noqa: E402
+import roles  # noqa: E402
 import store  # noqa: E402
 
 _MISSING = [m for m in ("cryptography", "starlette") if importlib.util.find_spec(m) is None]
@@ -132,7 +133,7 @@ class Secrets(Case):
         with mock.patch.object(actions, "_perform", side_effect=sqlite3.DatabaseError("database disk image is bad")), \
                 mock.patch.object(store, "report_db_error", side_effect=lambda e, **kw: seen.append(kw["params"])):
             for name, params in (("auth.set_password", {"phc": "SECRET-phc", "keep": "SECRET-keep"}),
-                                 ("auth.set_totp", {"sealed": "SECRET-sealed"}),
+                                 ("auth.set_totp", {"sealed": "SECRET-sealed", "step": 1}),
                                  ("auth.set_recovery_codes", {"sealed_pepper": "SECRET-p", "hashes": ["SECRET-h"]}),
                                  ("auth.remember_device", {"token_sha256": "SECRET-t"})):
                 with self.assertRaises(store.DBError):
@@ -143,11 +144,43 @@ class Secrets(Case):
         self.assertNotIn("SECRET", json.dumps(seen))
         self.assertEqual(seen[0], {"user_id": self.a, "phc": "(secret)", "keep": "(secret)"})
 
+    def test_every_hash_and_sealed_param_is_secret_and_never_a_proposal(self):
+        """By name, over all actions: a new one with such a param has to declare it or be named here."""
+        harmless = {("install.moved", "sha256"), ("backup.record", "sha256"), ("backup.prune", "keep"),
+                    ("decision.seed", "keep"), ("machine.seen", "token_id"), ("typed.record", "text_sha256")}
+        looks = re.compile(r"sha256|hash|phc|sealed|pepper|token|csrf|secret|password|^keep$|^keys$|^replaces$")
+        missing = [(name, p) for name, spec in actions.ACTIONS.items() for p in sorted(spec.params)
+                   if looks.search(p) and p not in spec.secret and (name, p) not in harmless]
+        self.assertEqual(missing, [])
+        for name, spec in actions.ACTIONS.items():
+            if spec.secret:
+                self.assertLessEqual(set(spec.secret), spec.params, name)
+                self.assertEqual(permissions.MATRIX[name].agent, "refuse", name)
+
+    def test_session_setup_and_machine_hashes_stay_out_of_the_db_error_record(self):
+        seen = []
+        with mock.patch.object(actions, "_perform", side_effect=sqlite3.DatabaseError("database disk image is bad")), \
+                mock.patch.object(store, "report_db_error", side_effect=lambda e, **kw: seen.append(kw["params"])):
+            for name, params in (
+                    ("auth.session_login", {"user_id": 1, "id_sha256": "SECRET", "csrf_sha256": "SECRET",
+                                            "factors": ["password"], "replaces": "SECRET"}),
+                    ("auth.session_rotate", {"id_sha256": "SECRET", "new_id_sha256": "SECRET",
+                                             "new_csrf_sha256": "SECRET"}),
+                    ("auth.session_logout", {"id_sha256": "SECRET"}),
+                    ("setup.mint_code", {"kind": "reset", "user_id": 1, "code_hash": "SECRET", "ttl_hours": 1}),
+                    ("machine.code", {"code_sha256": "SECRET"}),
+                    ("machine.register", {"code_sha256": "SECRET", "token_sha256": "SECRET", "hostname": "box"})):
+                with self.assertRaises(store.DBError):
+                    self.do(name, **params)
+        self.assertEqual(len(seen), 6)
+        self.assertNotIn("SECRET", json.dumps(seen))
+
     def test_plaintext_is_refused_and_errors_do_not_echo_it(self):
         for name, params in (("auth.set_password", {"phc": PW}),
-                             ("auth.set_totp", {"sealed": "JBSWY3DPEHPK3PXP"}),
+                             ("auth.set_totp", {"sealed": "JBSWY3DPEHPK3PXP", "step": 987654}),
                              ("auth.set_recovery_codes", {"sealed_pepper": "pepper-in-clear", "hashes": ["x"] * 10}),
-                             ("auth.remember_device", {"token_sha256": "raw-device-token"})):
+                             ("auth.remember_device", {"token_sha256": "raw-device-token"}),
+                             ("auth.set_password", {"phc": "SECRET", "keep": "not-a-hash"})):
             with self.assertRaises(ValueError) as c:
                 self.as_user(self.a, name, **params)
             for value in params.values():
@@ -206,6 +239,10 @@ class Password(Case):
 
 
 class OneTime(Case):
+    def test_a_new_authenticator_needs_the_step_that_confirmed_it(self):
+        with self.assertRaisesRegex(ValueError, "step"):       # else the confirming code would work once more
+            self.as_user(self.a, "auth.set_totp", sealed=credentials.seal_seed(self.a, totp.new_seed()))
+
     def test_totp_step_once_and_only_forward(self):
         seed, _ = self.enrol(self.a)
         code = totp.code_at(seed, totp.step_at(NOW))
@@ -336,9 +373,42 @@ class Account(Case):
                 self.person("Other", name)
         with self.assertRaises(sqlite3.IntegrityError):
             store.add_person_login(self.conn, 999, "aNN", None)
-        for bad in ("", " x", "a b", "änn", "-x", "a" * 65, None):
+        for bad in ("", " x", "a b", "änn", "-x", "a" * 65, "ann\n", "new\n", None):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 self.person("Other", bad)
+
+    def test_a_name_that_cannot_exist_is_an_unknown_one(self):
+        for typed in ("ann\n", " ann", "\ud800", "x" * 100_000, "\0"):
+            self.assertIsNone(credentials.find_login(self.conn, typed), repr(typed[:9]))
+            credentials.record_failure(self.conn, typed, "192.0.2.1")
+        self.assertEqual(credentials.find_login(self.conn, "ANN")["user_id"], self.a)
+
+    def test_a_password_with_half_a_character(self):
+        credentials.set_password(self.conn, self.a, PW)
+        self.assertFalse(credentials.check_password(self.conn, self.a, PW + "\ud800"))
+        self.assertFalse(credentials.check_password(self.conn, None, PW + "\ud800"))
+        with self.assertRaises(passwords.PasswordRuleError) as c:
+            credentials.set_password(self.conn, self.a, PW + "\ud800")
+        self.assertEqual(c.exception.code, "bad_character")
+
+    def test_one_client_is_one_address(self):
+        key = credentials.address_key
+        self.assertEqual(key("2001:db8:1:2::1"), key("2001:db8:1:2:ffff::9"))
+        self.assertNotEqual(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"))
+        self.assertEqual(key("::ffff:192.0.2.1"), key("192.0.2.1"))
+        self.assertNotEqual(key("192.0.2.1"), key("192.0.2.2"))
+        self.assertNotEqual(key("testclient"), key("other"))
+
+    def test_failed_logins_write_one_audit_row_an_hour(self):
+        start = datetime.now(timezone.utc)
+        for minutes in (0, 1, 30, 61):
+            with mock.patch.object(store, "_utcnow", lambda m=minutes: start + timedelta(minutes=m)), \
+                    mock.patch.object(store, "now_iso", lambda m=minutes: store.iso_ms(start + timedelta(minutes=m))):
+                for i in range(5):
+                    credentials.record_failure(self.conn, f"name{i}", f"192.0.2.{i}")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM auth_failures").fetchone()[0], 40)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM audit_log WHERE action='auth.record_failure'"
+                                           ).fetchone()[0], 2)
 
     def test_display_zone(self):
         self.as_user(self.a, "user.set_display_tz", tz="Asia/Tokyo")
@@ -412,9 +482,10 @@ class Who(Case):
         params = {"user.create_person": {"label": "x", "username": "x"},
                   "user.set_display_tz": {**base, "tz": "UTC"},
                   "auth.record_failure": {"keys": [h("k")]}}
+        self.session(self.a, 1)
         actors = [f"machine:{machine}", "agent:s1", "task-manager:s2", "dispatcher", "runner:x", f"user:{self.b}",
                   "mcp", "setup"]
-        for name in NEW_ACTIONS:
+        for name in (*NEW_ACTIONS, "auth.session_revoke"):
             p = params.get(name, {**base, **{k: 1 for k in actions.ACTIONS[name].required - {"user_id"}}})
             for actor in actors:
                 with self.assertRaises(actions.Forbidden, msg=(name, actor)):
@@ -425,13 +496,37 @@ class Who(Case):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 3)
         for table in ("credentials", "recovery_codes", "remembered_devices", "auth_failures"):
             self.assertEqual(self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0, table)
+        self.assertEqual(self.open_sessions(self.a), {h("s1")})
+
+    def test_an_actor_string_names_its_own_kind_only(self):
+        machine = store.add_user(self.conn, "machine", "box", "cli")["id"]
+        for uid, scope in ((machine, "owner"), (self.a, "owner")):
+            self.do("grant.set", user_id=uid, scope=scope)
+        for actor, uid in ((f"user:{machine}", machine), (f"machine:{self.a}", self.a)):     # an owner's row, the wrong kind
+            self.assertFalse(permissions.who_is(self.conn, actor).active)
+            for name, p in (("auth.session_login", {"user_id": uid, "id_sha256": h("x"), "csrf_sha256": h("y"),
+                                                    "factors": ["password"]}),
+                            ("user.create_person", {"label": "x", "username": "x"}),
+                            ("auth.session_revoke", {"user_id": self.b})):
+                with self.assertRaises(actions.Forbidden, msg=(actor, name)):
+                    self.do(name, actor=actor, **p)
+        for actor in ("login\n", "cli\n", f"user:{self.a}\n", f"machine:{machine}\n", "agent:s1\n"):
+            with self.assertRaisesRegex(ValueError, "bad actor"):
+                self.do("auth.record_failure", actor=actor, keys=[h("k")])
+            self.assertEqual(roles.parse_actor(actor).kind, "other")
 
     def test_an_autonomous_session_on_the_cli_changes_no_factor(self):
         with mock.patch.object(actions, "decision_autonomous", return_value=True):
             for name, p in (("user.create_person", {"label": "x", "username": "x"}),
                             ("auth.clear_factors", {"user_id": self.a}),
                             ("auth.set_password", {"user_id": self.a, "phc": "x"}),
-                            ("auth.set_totp", {"user_id": self.a, "sealed": "x"}),
+                            ("auth.set_totp", {"user_id": self.a, "sealed": "x", "step": 1}),
+                            ("auth.use_totp_step", {"user_id": self.a, "step": 1, "credential_id": 1, "version": 1}),
+                            ("auth.use_recovery_code", {"user_id": self.a, "code_id": 1}),
+                            ("auth.forget_devices", {"user_id": self.a}),
+                            ("auth.session_revoke", {"user_id": self.a}),
+                            ("setup.mint_code", {"kind": "reset", "user_id": self.a, "code_hash": h("c"), "ttl_hours": 1}),
+                            ("user.set_display_tz", {"user_id": self.a, "tz": "UTC"}),
                             ("auth.remember_device", {"user_id": self.a, "token_sha256": "x"})):
                 with self.assertRaisesRegex(actions.Forbidden, "autonomous", msg=name):
                     self.do(name, **p)
@@ -468,7 +563,11 @@ class Backup(Case):
             self.assertEqual(masterkey.open(credentials.TOTP_PURPOSE,
                                             store.get_credential(conn, self.a, "totp")["secret"], str(self.a)), seed)
             self.assertTrue(credentials.use_recovery_code(conn, self.a, codes[0]))
+            # the copy still held them open: whoever was signed out since the backup must not be back in
             self.assertIsNotNone(store.get_remembered_device(conn, h(token)))
+            self.assertFalse(credentials.device_remembered(conn, self.a, token))
+            self.assertEqual(store.open_auth_sessions(conn, self.a), [])
+            self.assertEqual(store.get_auth_session(conn, sid)["end_reason"], "revoked")
         finally:
             conn.close()
 

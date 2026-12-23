@@ -132,7 +132,10 @@ def who_is(conn: sqlite3.Connection, actor: str, session: Optional[str] = None) 
         u = store.get_user(conn, p.user_id)
         grants = tuple(roles.GrantRow(g["user_id"], g["scope"], g["project_id"], g["level"], g["source"])
                        for g in store.list_grants(conn, p.user_id))
-        return Who(kind, actor, session, p.user_id, u is not None and u["revoked_at"] is None, grants)
+        # the actor's kind must be the row's: user:<id> of a machine's row is nobody (a machine has no login)
+        active = (u is not None and u["revoked_at"] is None
+                  and u["kind"] == ("machine" if p.kind == "machine" else "person"))
+        return Who(kind, actor, session, p.user_id, active, grants)
     sid = p.session or session
     if kind in ("task-manager", "agent") and sid and sid != "unknown":
         fam = tuple(store.session_family(conn, sid))
