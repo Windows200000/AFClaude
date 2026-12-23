@@ -22,12 +22,13 @@ from unittest import mock
 import testenv  # noqa: F401  (hermetic DB/config; before any AFClaude module)
 import actions
 import decisions as dec
+import host  # noqa: E402
 import store
 import tasks
 from testenv import SID
 
 OWNER_WORDS = "keep the titles short, always"
-MCP = dict(actor=f"mcp:{SID}", via="mcp", autonomous=True)
+MCP = dict(actor=f"task-manager:{SID}", via="mcp", autonomous=True)
 
 
 class Env(unittest.TestCase):
@@ -55,6 +56,12 @@ class Env(unittest.TestCase):
         store.update_project(self.conn, name, manager_session=sid)
         self.conn.commit()
         return sid
+
+    def task_manager(self, sid):
+        """AFClaude's project (matched by this repository's path) with `sid` as its task-manager."""
+        p = store.add_project(self.conn, "AFClaude", None, host.repo_dir())
+        store.update_project(self.conn, p["id"], manager_session=sid)
+        self.conn.commit()
 
     def owner_entry(self, title="Short titles", **kw):
         return self.do("decision.add", title=title, topics=["lists"], author="owner", words=OWNER_WORDS,
@@ -146,6 +153,7 @@ class Decide(Env):
 
     def test_an_active_task_manager_entry_needs_no_question(self):
         """D-322: the task-manager's own entry is active at once; no question, nothing to confirm or drop."""
+        self.task_manager(SID)
         p = self.do("decision.add", title="Mine", topics=["lists"], author="task-manager", summary="Mine.")
         self.assertEqual(p["state"], "active")
         self.assertIsNone(self.question_of(p["id"]))
@@ -190,7 +198,7 @@ class Decide(Env):
         q = self.question_of(p["id"])
         v = p["version"]
         with self.assertRaises(actions.Forbidden):                               # MCP
-            self.do("question.decide", task_id=q["id"], choice="approve", decision_version=v, actor="mcp:abc",
+            self.do("question.decide", task_id=q["id"], choice="approve", decision_version=v, actor=f"task-manager:{SID}",
                     via="mcp")
         with self.assertRaises(actions.Forbidden):                               # an autonomous session's CLI
             self.do("question.decide", task_id=q["id"], choice="approve", decision_version=v, autonomous=True)
@@ -259,11 +267,12 @@ class Invariant(Env):
             self.assertIsNone(self.question_of(p["id"]))
 
     def test_a_confirm_from_chat_evidence_closes_it(self):
+        self.task_manager(SID)
         p = self.proposal()
         q = self.question_of(p["id"])
         store.add_inbox(self.conn, f"Yes, {p['id']} is fine.", SID, "owner")
         self.conn.commit()
-        r = self.do("decision.confirm", decision=p["id"], **MCP)
+        r = self.do("decision.confirm", decision=p["id"], autonomous=True, session=SID)     # not a task-manager's
         self.assertEqual((r["state"], r["question"]), ("active", q["id"]))
         self.assertEqual(self.task(q["id"])["status"], "cancelled")
         self.assertIsNotNone(self.entry(p["id"])["confirmed_at"])
@@ -277,11 +286,12 @@ class Invariant(Env):
         self.assertEqual(self.task(q_old["id"])["status"], "cancelled")
 
     def test_task_answer_and_hand_closing_refuse_a_decision_question(self):
+        self.task_manager(SID)
         p = self.proposal()
         q = self.question_of(p["id"])
         for call in (lambda: self.do("task.answer", task_id=q["id"], answer="yes"),
                      lambda: self.do("task.answer", task_id=q["id"], answer="yes", actor="owner", via="dashboard"),
-                     lambda: self.do("task.answer", task_id=q["id"], answer="yes", actor="mcp:abc", via="mcp")):
+                     lambda: self.do("task.answer", task_id=q["id"], answer="yes", actor=f"task-manager:{SID}", via="mcp")):
             with self.assertRaisesRegex(ValueError, f"asks about decision {p['id']}"):
                 call()
         with self.assertRaises(actions.Forbidden):
@@ -343,6 +353,7 @@ class Invariant(Env):
 
 class Protection(Env):
     def test_a_confirmed_task_manager_entry_is_protected_like_an_owners(self):
+        self.task_manager(SID)
         p = self.proposal(title="Mine")
         self.do("decision.edit", decision=p["id"], summary="Still mine.", **MCP)          # unconfirmed: fine
         self.do("decision.confirm", decision=p["id"])                                      # the owner
@@ -383,9 +394,9 @@ class Plain(Env):
                 self.do("task.ask", question="q", options=bad)
 
     def test_a_plain_answer_closes_it_through_question_answer_not_task_answer(self):
-        self.manager()
-        t = self.do("task.ask", question="Which one?", options=["a", "b"])
-        for kw in (dict(), dict(actor="owner", via="dashboard"), dict(actor="mcp:abc", via="mcp")):
+        self.manager(sid=SID)                                    # the task-manager of the question's project
+        t = self.do("task.ask", question="Which one?", options=["a", "b"], project="Mgr")
+        for kw in (dict(), dict(actor="owner", via="dashboard"), dict(actor=f"task-manager:{SID}", via="mcp")):
             with self.assertRaisesRegex(ValueError, "question for the owner.*question.answer.*question.close"):
                 self.do("task.answer", task_id=t["id"], answer="b", **kw)
         self.assertEqual(self.task(t["id"])["status"], "blocked")
@@ -459,7 +470,7 @@ class Cli(Env):
         with mock.patch.dict(os.environ, {"CLAUDE_GUARD_DISABLE": "1"}):       # a session AFClaude launched
             code, _, err = self.cli("answer", str(t["id"]), "a")
         self.assertEqual(code, 1)
-        self.assertIn("owner's", err)
+        self.assertIn("question.answer is not an agent's", err)
         self.assertEqual(self.task(t["id"])["status"], "blocked")
         env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_GUARD_DISABLE", "CLAUDE_CODE_SESSION_ID")}
         with mock.patch.dict(os.environ, env, clear=True):

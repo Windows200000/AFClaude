@@ -331,6 +331,9 @@ class SetupFlowCase(DbCase):
 @unittest.skipIf(SKIP, SKIP)
 class ResetAuthCase(DbCase):
     def test_ends_sessions_clears_factors_and_mints_one_fresh_code(self):
+        self.conn.execute("INSERT INTO users(id, kind, label, created_at, created_by) "     # the matrix asks that a
+                          "VALUES (7, 'person', 'login', ?, 'owner')", (store.now_iso(),))     # session's user exists
+        self.conn.commit()
         self.registry = FakeRegistry()
         self.registry.owner = {"id": 7}
         self.act("auth.session_login", {"user_id": 7, "id_sha256": h(1), "csrf_sha256": h("c1"),

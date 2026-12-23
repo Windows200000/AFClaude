@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for phase 5a A4 part 1 (docs/phase5a_plan.md §3.7, §5 A4): agent proposals and their review. Temp DBs only.
 
-  direct     an agent's approved direct writes (D-185) apply, in shadow and with roles_enforce=on, and store nothing
+  direct     an agent's approved direct writes (D-185) apply, and store nothing
   capture    every other agent write is stored as a proposal: `on` applies nothing and raises Proposed; `shadow`
              applies it under the old rule and records a decided shadow row; a replayed key stores one proposal
   review     approve / edit / reject / postpone through perform (via `proposal`, audit origin), who may review,
@@ -37,13 +37,12 @@ class Proposals(Base):
         self.conn.execute("DELETE FROM agent_proposals")       # the matrix tests' fixture row
         self.conn.commit()
 
-    def go_on(self):
-        """roles_enforce=on (D-330: this host's machine user must hold an owner grant first)."""
+    def host_owner(self):
+        """This host's machine user holds an owner grant (D-330)."""
         code = roles.new_registration_code()
         self.cli("machine.code", code_sha256=roles.code_sha256(code))
         r = actions.register_machine(self.conn, code, socket.gethostname(), actor="cli", via="cli")
         self.cli("grant.set", user_id=r["user_id"], scope="owner")
-        self.cli("setting.set", key="roles_enforce", value="on")
 
     def as_agent(self, name, /, **params):
         return actions.perform(self.conn, name, params, actor=self.agent, via="mcp", autonomous=True)
@@ -86,7 +85,7 @@ class Direct(Proposals):
         self.assertEqual(self.direct_writes(), [])
 
     def test_direct_writes_apply_with_enforcement_on_and_store_nothing(self):
-        self.go_on()
+        self.host_owner()
         self.assertEqual(self.direct_writes(), [])
 
 
@@ -117,7 +116,7 @@ class Capture(Proposals):
                 c.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0])
 
     def test_on_stores_a_proposal_and_applies_nothing(self):
-        self.go_on()
+        self.host_owner()
         for name, p in self.WRITES:
             p = self.fill(name, p)
             before = self.snapshot()
@@ -135,7 +134,7 @@ class Capture(Proposals):
 
     def test_nothing_applies_while_the_task_manager_is_down(self):
         """No timeout, no sweep: the proposal waits whether or not anyone reviews (§3.7)."""
-        self.go_on()
+        self.host_owner()
         self.cli("project.edit", project=self.A, manager_session=None)       # no task-manager session at all
         pid = self.propose(task_id=self.task, title="while away")
         self.assertEqual(store.get_proposal(self.conn, pid)["status"], "proposed")
@@ -143,14 +142,14 @@ class Capture(Proposals):
         self.assertEqual(self.title(), "t")
 
     def test_an_agent_without_a_project_is_refused_not_proposed(self):
-        self.go_on()
+        self.host_owner()
         with self.assertRaises(actions.Forbidden):
             actions.perform(self.conn, "task.add", {"title": "x", "project": "beta"}, actor=self.agent, via="mcp",
                             autonomous=True)
         self.assertEqual(self.rows(), [])
 
     def test_a_replayed_key_stores_one_proposal(self):
-        self.go_on()
+        self.host_owner()
         for _ in range(2):
             with self.assertRaises(actions.Proposed) as e:
                 actions.perform(self.conn, "task.add", {"title": "k", "project": "alpha"}, actor=self.agent,
@@ -158,27 +157,8 @@ class Capture(Proposals):
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(e.exception.proposal_id, self.rows()[0]["id"])
 
-    def test_shadow_applies_and_records_a_decided_shadow_row(self):
-        r = self.as_agent("task.edit", task_id=self.task, title="in shadow")["title"]
-        self.assertEqual((r, self.title()), ("in shadow", "in shadow"))        # the old rule let it through
-        (row,) = self.rows()
-        self.assertEqual((row["action"], row["shadow"], row["status"], row["reviewer"]),
-                         ("task.edit", True, "approved", "shadow"))
-        self.assertEqual(store.list_proposals(self.conn, open_only=True), [])  # never pending
-        self.assertEqual(store.list_proposals(self.conn), [])                  # hidden unless asked for
-        shadow = self.conn.execute("SELECT outcome, action FROM roles_shadow").fetchall()
-        self.assertEqual([tuple(s) for s in shadow], [("proposal", "task.edit")])  # A3's log is unchanged
-        with self.assertRaises(actions.Conflict) as e:
-            self.cli("proposal.review", proposal_id=row["id"], decision="approve")
-        self.assertIn("shadow", str(e.exception))
-
-    def test_shadow_that_the_old_rule_refuses_stores_nothing(self):
-        with self.assertRaises(actions.Forbidden):
-            self.as_agent("prompt_var.set", project="alpha", name="v", value="x")      # owner_only today
-        self.assertEqual(self.rows(), [])
-
     def test_a_proposal_links_to_the_agents_open_run(self):
-        self.go_on()
+        self.host_owner()
         run = self.conn.execute("INSERT INTO agent_runs(project_id, session_id, kind, started_at) "
                                 "VALUES (?, ?, 'session', '2026-11-07T00:00:00.000Z')", (self.A, self.sess["AG"])).lastrowid
         self.conn.commit()
@@ -196,7 +176,7 @@ class Capture(Proposals):
 class Review(Proposals):
     def setUp(self):
         super().setUp()
-        self.go_on()
+        self.host_owner()
         self.pid = self.propose(task_id=self.task, title="proposed title")
 
     def review(self, decision, who="tm", pid=None, **kw):
@@ -300,7 +280,7 @@ class Entries(Proposals):
         return rc, out.getvalue(), err.getvalue()
 
     def test_tasks_py_lists_shows_and_reviews(self):
-        self.go_on()
+        self.host_owner()
         pid = self.propose(task_id=self.task, title="via cli")
         rc, out, _ = self.run_cli("proposals")
         self.assertEqual(rc, 0)
@@ -339,29 +319,13 @@ class Entries(Proposals):
 
 
 class ReviewGuards(Proposals):
-    """Opus review of part 1: owner_only holds on the approval path, an agent never reviews, every audit row
+    """Opus review of part 1: an agent never reviews, every audit row
     of an applied proposal names it."""
 
-    def test_in_shadow_approving_cannot_get_an_owner_only_write_through_for_an_autonomous_reviewer(self):
-        """Shadow: the old owner_only rule holds on the approval path (A7: with `on` the matrix alone decides, see
-        the next test)."""
-        params = {"project": self.A, "name": "project_notes", "value": "from the agent"}
-        with self.assertRaises(actions.Forbidden):                  # the autonomous task-manager is refused directly
-            self.as_tm("prompt_var.set", **params)
-        pid = store.add_proposal(self.conn, self.A, None, self.agent, "prompt_var.set", params, None, "pv")["id"]
-        self.conn.commit()
-        with self.assertRaisesRegex(actions.Forbidden, "autonomous"):
-            self.as_tm("proposal.review", proposal_id=pid, decision="approve")
-        self.assertEqual(store.get_proposal(self.conn, pid)["status"], "proposed")      # rolled back, still open
-        # the owner (a human, not autonomous) may approve it
-        actions.perform(self.conn, "proposal.review", {"proposal_id": pid, "decision": "approve"}, actor="cli",
-                        via="cli")
-        self.assertEqual(store.get_proposal(self.conn, pid)["status"], "approved")
-
-    def test_with_on_the_matrix_decides_alone_for_the_task_manager_and_its_reviews_d283_d197(self):
-        """A7: prompt variables are a project write the matrix gives the task-manager (D-197): direct and as the
-        reviewer of an agent's proposal; the old owner_only rule is not consulted any more."""
-        self.go_on()
+    def test_the_matrix_decides_alone_for_the_task_manager_and_its_reviews_d283_d197(self):
+        """Prompt variables are a project write the matrix gives the task-manager (D-197): direct and as the
+        reviewer of an agent's proposal."""
+        self.host_owner()
         params = {"project": self.A, "name": "project_notes", "value": "from the agent"}
         pid = self.propose("prompt_var.set", **params)
         self.as_tm("proposal.review", proposal_id=pid, decision="approve")
@@ -370,16 +334,16 @@ class ReviewGuards(Proposals):
         with self.assertRaises(actions.Forbidden):                  # what the matrix refuses stays refused
             self.as_tm("setting.set", key="session_hours", value=3.0)
 
-    def test_an_agent_cannot_review_even_in_shadow(self):
+    def test_an_agent_cannot_review(self):
         pid = store.add_proposal(self.conn, self.A, None, self.agent, "task.edit", {"task_id": self.task}, None, "x").get("id")
         self.conn.commit()
         for decision, kw in (("reject", {"note": "mine"}), ("postpone", {})):
-            with self.assertRaisesRegex(actions.Forbidden, "agent doesn't review"):
+            with self.assertRaisesRegex(actions.Forbidden, "proposal.review is not an agent's"):
                 self.as_agent("proposal.review", proposal_id=pid, decision=decision, **kw)
         self.assertEqual(store.get_proposal(self.conn, pid)["status"], "proposed")
 
     def test_every_audit_row_of_an_applied_proposal_carries_the_origin(self):
-        self.go_on()
+        self.host_owner()
         pid = self.propose("task.edit", task_id=self.task, title="via proposal")
         last = self.conn.execute("SELECT MAX(id) FROM audit_log").fetchone()[0]
         self.as_tm("proposal.review", proposal_id=pid, decision="approve")
@@ -392,7 +356,7 @@ class ReviewGuards(Proposals):
             store.add_audit(conn, ctx.actor, ctx.via, "extra.row", "task", 1, None, {"x": 1}, session=ctx.actor_session)
             return actions.Result({}, 1, None, None, changed=False)
         pid2 = self.propose("task.edit", task_id=self.task, title="again")
-        with mock.patch.dict(actions.ACTIONS, {"task.edit": actions.Spec("task.edit", twice, "task", False)}):
+        with mock.patch.dict(actions.ACTIONS, {"task.edit": actions.Spec("task.edit", twice, "task")}):
             self.as_tm("proposal.review", proposal_id=pid2, decision="approve")
         extra = self.conn.execute("SELECT origin FROM audit_log WHERE action='extra.row'").fetchone()
         self.assertEqual(json.loads(extra["origin"]), {"proposal": pid2, "agent": self.agent})

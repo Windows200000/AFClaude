@@ -352,8 +352,7 @@ def step_machine(env: Env) -> dict[str, Any]:
         return a == "done"
     done: bool = _answer(env, "Registered? [done/later]: ", check, "the machine registration")
     if not done:
-        env.out("Not registered yet: run the line above before roles are turned on (roles_enforce stays refused until a machine "
-                "user with an owner grant exists).")
+        env.out("Not registered yet: run the line above later. Until then this host's own sessions act as the owner (`cli`).")
     return {"registered": done, "deferred": not done}
 
 

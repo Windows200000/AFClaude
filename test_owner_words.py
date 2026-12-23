@@ -18,6 +18,7 @@ from unittest import mock
 
 import testenv  # noqa: F401  (hermetic DB/config; before any AFClaude module)
 import actions
+import host  # noqa: E402
 import keepalive
 import owner_words
 import prompts
@@ -66,6 +67,12 @@ class Env(unittest.TestCase):
                       mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": SID}, clear=False)):
             patch.start()
             self.addCleanup(patch.stop)
+
+    def managed(self, session):
+        """`session` is AFClaude's task-manager, the only autonomous caller who may record a decision."""
+        row = store.get_project(self.conn, "AFClaude") or store.add_project(self.conn, "AFClaude", None, host.repo_dir())
+        store.update_project(self.conn, row["id"], manager_session=session)
+        self.conn.commit()
 
     def tearDown(self):
         self.conn.close()
@@ -338,12 +345,14 @@ class Write(Env):
 
     def test_the_mcp_actor_s_session_is_the_one_searched(self):
         self.inbox("the exact words")
-        r = self.do("decision.add", title="T", topics=["t"], author="owner", words="the exact words", actor=f"mcp:{SID}",
+        self.managed(SID)
+        r = self.do("decision.add", title="T", topics=["t"], author="owner", words="the exact words", actor=f"task-manager:{SID}",
                     via="mcp", autonomous=True)                                          # no `session` parameter
         self.assertEqual(r["evidence"].split(":")[0], "inbox")
+        self.managed(OTHER)
         with self.assertRaisesRegex(actions.Forbidden, "no stored|none of the owner's messages"):
             self.do("decision.add", title="T", topics=["t"], author="owner", words="the exact words",
-                    actor=f"mcp:{OTHER}", via="mcp", autonomous=True)
+                    actor=f"task-manager:{OTHER}", via="mcp", autonomous=True)
 
     def test_an_autonomous_session_without_evidence_is_refused_and_nothing_is_written(self):
         self.inbox("something else entirely")
@@ -383,7 +392,7 @@ class Write(Env):
 
     def test_confirm_by_an_autonomous_session_needs_a_message_naming_the_id(self):
         p = self.propose()["id"]
-        kw = dict(actor=f"mcp:{SID}", via="mcp", autonomous=True)
+        kw = dict(actor="cli", via="cli", session=SID, autonomous=True)
         with self.assertRaisesRegex(actions.Forbidden, "needs a message of the owner"):
             self.do("decision.confirm", decision=p, **kw)
         self.inbox(f"please confirm {p[:-1]}x and D-9{p[-1]}")                              # not the id
@@ -400,7 +409,7 @@ class Write(Env):
         p = self.propose()["id"]
         self.assertEqual(p, "D-002")                                                  # D-001: the owner's it changes
         with self.assertRaisesRegex(actions.Forbidden, "none of the owner's messages"):
-            self.do("decision.confirm", decision=p, actor=f"mcp:{SID}", via="mcp", autonomous=True)
+            self.do("decision.confirm", decision=p, actor="cli", via="cli", session=SID, autonomous=True)
 
     def test_a_message_older_than_the_last_edit_does_not_confirm_the_proposal(self):
         p = self.propose()["id"]
@@ -408,10 +417,10 @@ class Write(Env):
         self.conn.execute("UPDATE decisions SET updated_at = ? WHERE id = ?", ("2999-01-01T00:00:00.000Z", p))
         self.conn.commit()                                     # edited after the owner's message (as decision.edit does)
         with self.assertRaisesRegex(actions.Forbidden, "none of the owner's messages"):
-            self.do("decision.confirm", decision=p, actor=f"mcp:{SID}", via="mcp", autonomous=True)
+            self.do("decision.confirm", decision=p, actor="cli", via="cli", session=SID, autonomous=True)
         self.conn.execute("UPDATE inbox_messages SET created_at = ? WHERE id = ?", ("2999-06-01T00:00:00.000Z", n))
         self.conn.commit()                                     # the owner says it again, after the edit
-        self.assertEqual(self.do("decision.confirm", decision=p, actor=f"mcp:{SID}", via="mcp",
+        self.assertEqual(self.do("decision.confirm", decision=p, actor="cli", via="cli", session=SID,
                                  autonomous=True)["evidence"], f"inbox:{n}")
 
     def test_several_messages_naming_the_id_need_from(self):
@@ -419,8 +428,8 @@ class Write(Env):
         self.inbox(f"{p} once")
         b = self.inbox(f"{p} twice")
         with self.assertRaisesRegex(actions.Forbidden, "2 owner messages"):
-            self.do("decision.confirm", decision=p, actor=f"mcp:{SID}", via="mcp", autonomous=True)
-        r = self.do("decision.confirm", decision=p, actor=f"mcp:{SID}", via="mcp", autonomous=True, ref=f"inbox:{b}")
+            self.do("decision.confirm", decision=p, actor="cli", via="cli", session=SID, autonomous=True)
+        r = self.do("decision.confirm", decision=p, actor="cli", via="cli", session=SID, autonomous=True, ref=f"inbox:{b}")
         self.assertEqual(r["evidence"], f"inbox:{b}")
 
     def test_the_owner_confirms_without_a_message_and_a_confirmed_one_is_a_noop(self):
@@ -482,6 +491,7 @@ class Cli(Env):
     UNATTENDED = {"CLAUDE_GUARD_DISABLE": "1"}
 
     def test_an_unattended_cli_records_against_an_owner_message(self):
+        self.managed(SID)
         n = self.inbox("alphabetical betaversions gammaradiate")
         add = ["add", "--title", "Said", "--topic", "t", "--author", "owner"]
         code, _, err = self.cli(*add, "--words", "never ever said", env=self.UNATTENDED)
@@ -508,9 +518,8 @@ class Cli(Env):
         self.cli("add", "--title", "Rewording", "--topic", "t", "--author", "task-manager", "--supersedes", "D-001")
         code, _, err = self.cli("confirm", "D-002", env=self.UNATTENDED)
         self.assertEqual(code, 1)
-        self.assertIn("needs a message of the owner", err)
-        self.inbox("go ahead with D-002")
-        code, out, _ = self.cli("confirm", "D-002", env=self.UNATTENDED)
+        self.assertIn("decision.confirm is not an agent's", err)
+        code, out, _ = self.cli("confirm", "D-002")
         self.assertEqual(code, 0)
         self.assertIn("replaced (deleted, in the audit log): D-001", out)
         self.assertIsNone(store.get_decision_entry(store.connect(self.db), "D-001"))

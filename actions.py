@@ -124,7 +124,7 @@ class Forbidden(ValueError):
 
 
 class RoleRefusal(Forbidden):
-    """The permission matrix refused a write under `roles_enforce=on` (phase 5a A7). `perform` records it after
+    """The permission matrix refused a write (phase 5a A7). `perform` records it after
     the rolled-back transaction: an audit row and, once per actor and action per hour, an alert."""
     def __init__(self, message: str, verdict: "permissions.Verdict") -> None:
         super().__init__(message)
@@ -132,7 +132,7 @@ class RoleRefusal(Forbidden):
 
 
 class Proposed(Exception):
-    """An agent's write was stored as a proposal instead of applied (`roles_enforce=on`, phase 5a A4): nothing
+    """An agent's write was stored as a proposal instead of applied (phase 5a A4): nothing
     was changed. Raised by perform() once its transaction has committed; the entry points (MCP tools, tasks.py)
     show `message` as the call's answer, not as a failure. Not a ValueError: the error handlers don't take it."""
     MARK = "__proposed__"
@@ -225,8 +225,8 @@ _T = TypeVar("_T")
 
 
 class Spec:
-    def __init__(self, name: str, fn: ActionFn, target_type: str, owner_only: bool) -> None:
-        self.name, self.fn, self.target_type, self.owner_only = name, fn, target_type, owner_only
+    def __init__(self, name: str, fn: ActionFn, target_type: str) -> None:
+        self.name, self.fn, self.target_type = name, fn, target_type
         sig = inspect.signature(fn)
         ps = list(sig.parameters.values())[2:]                      # after (conn, ctx)
         self.params = {p.name for p in ps if p.kind is p.POSITIONAL_OR_KEYWORD}
@@ -238,12 +238,12 @@ class Spec:
 ACTIONS: dict[str, Spec] = {}
 
 
-def action(name: str, target_type: str, owner_only: bool = False,
+def action(name: str, target_type: str,
            extra: Optional[Iterable[str]] = None) -> Callable[[_A], _A]:
     """Register fn(conn, ctx, **params) -> Result as action `name`. extra: the names
     a **fields parameter accepts."""
     def deco(fn: _A) -> _A:
-        spec = Spec(name, fn, target_type, owner_only)
+        spec = Spec(name, fn, target_type)
         spec.extra_names = tuple(extra or ())
         ACTIONS[name] = spec
         return fn
@@ -292,25 +292,16 @@ def _db_path(conn: sqlite3.Connection) -> str | None:
 
 def _perform(conn: sqlite3.Connection, spec: Spec, name: str, params: Mapping[str, Any], ctx: Ctx,
              request_sha: str) -> Any:
-    """One try of perform(): the action, its audit row and idempotency key in one transaction. A verdict of the
-    permission matrix that is not `allowed` is logged in shadow mode once the transaction is over (committed or
-    rolled back: the shadow row must outlive the old rule's refusal). A diagnostic that fails is an error the
-    caller gets and the owner is alerted to (D-235), saying whether the action itself went through."""
-    seen: list[permissions.Verdict] = []
+    """One try of perform(): the action, its audit row and idempotency key in one transaction. A refusal (the
+    matrix's, or the action's own check) is recorded once that transaction has rolled back."""
     try:
-        res = _perform_tx(conn, spec, name, params, ctx, request_sha, seen)
-    except BaseException as e:
-        if isinstance(e, RolesFailure):
-            roles_report(e)           # the roles setting was unusable inside the transaction: nothing was written
-        if isinstance(e, RoleRefusal):
-            _refusal_after(conn, ctx, spec, name, params, e.verdict.reason, e.verdict.projects, e)
-        elif isinstance(e, Forbidden) and _enforcing_after(conn, e):
-            _refusal_after(conn, ctx, spec, name, params, str(e), (), e)   # an action's own check, also `on` (L2)
-        if seen:
-            _shadow_after(conn, ctx, name, seen[0], f"the action was NOT carried out ({type(e).__name__}: {e})", e)
+        res = _perform_tx(conn, spec, name, params, ctx, request_sha)
+    except RoleRefusal as e:
+        _refusal_after(conn, ctx, spec, name, params, e.verdict.reason, e.verdict.projects, e)
         raise
-    if seen:
-        _shadow_after(conn, ctx, name, seen[0], "the action itself WAS carried out and is committed", None)
+    except Forbidden as e:
+        _refusal_after(conn, ctx, spec, name, params, str(e), (), e)   # an action's own check (L2)
+        raise
     if isinstance(res, Proposed):
         if res.notice is not None:
             import runner     # A5: the inbox job delivers the notice (or wakes the task-manager) at once
@@ -320,7 +311,7 @@ def _perform(conn: sqlite3.Connection, spec: Spec, name: str, params: Mapping[st
 
 
 def _perform_tx(conn: sqlite3.Connection, spec: Spec, name: str, params: Mapping[str, Any], ctx: Ctx,
-                request_sha: str, seen: list[permissions.Verdict]) -> Any:
+                request_sha: str) -> Any:
     actor, via, key = ctx.actor, ctx.via, ctx.key
     with store.transaction(conn, store.DECISION_TABLES if spec.target_type == "decision" else ()):
         if key is not None:
@@ -337,37 +328,24 @@ def _perform_tx(conn: sqlite3.Connection, spec: Spec, name: str, params: Mapping
             raise                     # the DB error path (retry / escalate), not a verdict
         except Exception as e:        # noqa: BLE001 - a crashing check is a refusal with its reason, never silent
             verdict = permissions.Verdict("refused", f"the permission check itself failed ({type(e).__name__}: {e})")
+        if verdict.outcome == "refused":
+            raise RoleRefusal(f"{name} refused for {actor}: {verdict.reason}", verdict)
         if verdict.outcome != "allowed":
-            try:
-                mode = roles_mode(conn, report=False)     # reported after the transaction (the pause needs the lock)
-            except RolesFailure:
-                if not _repairs_roles_setting(name, params):
-                    raise
-                mode = "on"           # the owner's repair of the setting itself: only what the matrix allows
-            if mode == "on":
-                if verdict.outcome != "proposal":
-                    raise RoleRefusal(f"{name} refused for {actor}: {verdict.reason}", verdict)
-                # An agent's write in its project: stored for the task-manager, nothing applied (D-182, D-188).
-                # Proposals need no one to be up: the row waits (nothing is applied by timeout, §3.7).
-                prop = _capture_proposal(conn, ctx, name, params, verdict, shadow=False)
-                done = Proposed(prop["id"], prop["project_id"], prop["summary"])
-                notice = _proposal_notice(conn, ctx, prop)      # A5: a separate session's proposal (§3.8)
-                done.notice = None if notice is None else int(notice["id"])
-                if key is not None:
-                    store.prune_idempotency(conn, store._utcnow() - IDEMPOTENCY_TTL)
-                    store.put_idempotency(conn, key, actor, name, request_sha, done.stored())
-                return done
-            seen.append(verdict)
-        if spec.owner_only and is_autonomous(conn, ctx) and not _matrix_decides(conn):
-            raise Forbidden(_OWNER_ONLY_MSG.format(name=name, via=via))
+            # An agent's write in its project: stored for the task-manager, nothing applied (D-182, D-188).
+            # Proposals need no one to be up: the row waits (nothing is applied by timeout, §3.7).
+            prop = _capture_proposal(conn, ctx, name, params, verdict)
+            done = Proposed(prop["id"], prop["project_id"], prop["summary"])
+            notice = _proposal_notice(conn, ctx, prop)      # A5: a separate session's proposal (§3.8)
+            done.notice = None if notice is None else int(notice["id"])
+            if key is not None:
+                store.prune_idempotency(conn, store._utcnow() - IDEMPOTENCY_TTL)
+                store.put_idempotency(conn, key, actor, name, request_sha, done.stored())
+            return done
         res = spec.fn(conn, ctx, **params)
         if not res.is_noop():
             before, after = res.audit_pair()
             store.add_audit(conn, actor, via, name, spec.target_type, res.target_id, before, after, key,
                             session=ctx.actor_session)
-            if seen and seen[0].outcome == "proposal":
-                # Shadow: the write went on under the old rule; the record is what the run summary lists (§3.8).
-                _capture_proposal(conn, ctx, name, params, seen[0], shadow=True)
         if key is not None:
             store.prune_idempotency(conn, store._utcnow() - IDEMPOTENCY_TTL)
             store.put_idempotency(conn, key, actor, name, request_sha, res.result)
@@ -377,15 +355,14 @@ def _perform_tx(conn: sqlite3.Connection, spec: Spec, name: str, params: Mapping
 # ---------------------------------------------------------------- proposals (phase 5a A4)
 
 def _capture_proposal(conn: sqlite3.Connection, ctx: Ctx, name: str, params: Mapping[str, Any],
-                      verdict: permissions.Verdict, *, shadow: bool) -> store.Row:
-    """Store an agent's write as a proposal (inside perform's transaction). `shadow`: the write was applied
-    already under the old rule (roles_enforce=shadow): the row is recorded as decided, reviewer `shadow`, so it
-    never waits for a review; the run summary lists it as applied. Linked to the agent's open run, if any."""
+                      verdict: permissions.Verdict) -> store.Row:
+    """Store an agent's write as a proposal (inside perform's transaction), linked to the agent's open run, if
+    any."""
     pid = next((p for p in verdict.projects if p is not None), None)
     sid = ctx.actor_session
     agent_id = ctx.actor.split(":", 2)[2] if ctx.actor.startswith("agent:") and ctx.actor.count(":") == 2 else None
     return store.add_proposal(conn, pid, store.open_run(conn, sid, agent_id), ctx.actor, name, dict(params),
-                              proposals.version_seen(params), proposals.summarize(name, params), shadow=shadow)
+                              proposals.version_seen(params), proposals.summarize(name, params))
 
 
 def _proposal_notice(conn: sqlite3.Connection, ctx: Ctx, prop: store.Row) -> store.Row | None:
@@ -393,12 +370,11 @@ def _proposal_notice(conn: sqlite3.Connection, ctx: Ctx, prop: store.Row) -> sto
     subagents) leaves a short notice for the project's task-manager in the inbox, in the proposal's own
     transaction (no audit row: like the proposal row, the notice is part of the capture). The runner's inbox
     job delivers it at the task-manager's next idle point, or, when no run of it is going, wakes it with a
-    `proposal_review` request (inbox_worker.proposal_wake). Never for a shadow row (the caller is the `on` path)
-    nor for a subagent of the task-manager itself (A0's hooks bring that run's summary into its context).
+    `proposal_review` request (inbox_worker.proposal_wake). Never for a subagent of the task-manager itself (A0's hooks bring that run's summary into its context).
     None: no notice (that subagent case, a proposal without a project, or a project whose task-manager session
     does not exist yet: it starts the driven sessions, so none can propose before it; the proposal_alert tick
     still reminds the owner)."""
-    if prop["shadow"] or prop["project_id"] is None:
+    if prop["project_id"] is None:
         return None
     tm = store._project_row(conn, prop["project_id"])["manager_session"]
     if not tm:
@@ -431,7 +407,7 @@ def proposal_review(conn: sqlite3.Connection, ctx: Ctx, proposal_id: Any, decisi
         raise store.NotFound(f"no proposal P-{proposal_id}")
     if row["status"] not in store.PROPOSAL_OPEN:
         raise Conflict(f"P-{proposal_id} is already {row['status']}"
-                       + (" (applied under roles_enforce=shadow)" if row["shadow"] else ""), current=row)
+                       + (" (applied in the shadow week)" if row["shadow"] else ""), current=row)
     if decision in ("approve", "reject", "postpone") and payload is not None:
         raise ValueError("payload is for `edit` only")
     if decision == "edit" and (not isinstance(payload, dict) or not payload):
@@ -552,9 +528,7 @@ def overdue_proposal_alert(conn: sqlite3.Connection, now: datetime) -> tuple[str
 def _apply_proposed(conn: sqlite3.Connection, ctx: Ctx, row: Mapping[str, Any], params: dict[str, Any]) -> Any:
     """Run a proposal's action as the reviewer with via `proposal` and an audit origin (inside the review's
     transaction: any failure, a stale version included, rolls the whole review back). The reviewer's rights are
-    checked by the matrix, and the old owner_only rule applies to an autonomous reviewer as it does to its
-    direct write (the autonomous task-manager can't get prompt_var.set through approving a proposal either).
-    Every audit row the action writes carries the origin, secondary ones included."""
+    checked by the matrix, as its direct write would be. Every audit row the action writes carries the origin, secondary ones included."""
     name = str(row["action"])
     spec = ACTIONS.get(name)
     if spec is None:
@@ -565,9 +539,6 @@ def _apply_proposed(conn: sqlite3.Connection, ctx: Ctx, row: Mapping[str, Any], 
     v = permissions.check(conn, name, params, ctx.actor, ctx.actor_session)
     if v.outcome != "allowed":
         raise Forbidden(f"P-{row['id']}: {name} refused for {ctx.actor} as the reviewer: {v.reason}")
-    if spec.owner_only and is_autonomous(conn, ctx) and not _matrix_decides(conn):
-        raise Forbidden(f"P-{row['id']}: {name} is not allowed for an autonomous AFClaude session, as a reviewer "
-                        "neither (the owner decides sessions, rules, settings and prompts)")
     inner = Ctx(ctx.actor, "proposal", None, ctx.autonomous, ctx.actor_session)
     origin = {"proposal": row["id"], "agent": row["actor"]}
     with store.applying_proposal(origin):      # the action's own secondary audit rows name the proposal too
@@ -579,17 +550,16 @@ def _apply_proposed(conn: sqlite3.Connection, ctx: Ctx, row: Mapping[str, Any], 
     return res.result
 
 
-# ---------------------------------------------------------------- roles in shadow (phase 5a A3)
+# ---------------------------------------------------------------- roles (phase 5a A3, A7)
 
 roles_log = logging.getLogger("afclaude.roles")
-_roles_logged: dict[tuple[str, str, str], str] = {}      # (actor, action, outcome) -> the hour last logged
-SHADOW_BUSY_MS = int(store.BUSY_TIMEOUT * 1000)  # a shadow insert waits for the write lock like any store write (one try, D-235)
+_roles_logged: dict[str, str] = {}      # a failure's subject -> the hour it was last reported
 ROLES_COMPONENT = "roles"  # failstop's component for the roles failures (actor runner:roles)
 
 
 class RolesFailure(ValueError):
-    """The roles machinery can't do its job: an unusable saved roles_enforce, a shadow row that could not be
-    written, a read filter that crashed (D-235: abort and tell the owner, no degraded fallback). `subject` is
+    """The roles machinery can't do its job: a refusal that could not be audited or alerted, a read filter that
+    crashed (D-235: abort and tell the owner, no degraded fallback). `subject` is
     stable (failstop's dedupe key), `detail` the specifics, `note` what became of the call itself."""
     def __init__(self, subject: str, detail: str, note: str = "") -> None:
         super().__init__(f"{subject}: {detail}" + (f" ({note})" if note else ""))
@@ -597,20 +567,12 @@ class RolesFailure(ValueError):
         self.reported = False
 
 
-def _hour_gate(key: tuple[str, str, str]) -> bool:
-    """True the first time per key and hour in this process."""
+def _hour_gate(subject: str) -> bool:
+    """True the first time per subject and hour in this process."""
     hour = store.now_iso()[:13]
-    if _roles_logged.get(key) == hour:
+    if _roles_logged.get(subject) == hour:
         return False
-    _roles_logged[key] = hour
-    return True
-
-
-def _roles_once(key: tuple[str, str, str], level: int, msg: str, *args: Any) -> bool:
-    """One roles log line per key and hour (a looping caller must not flood the log). -> whether it was written."""
-    if not _hour_gate(key):
-        return False
-    roles_log.log(level, msg, *args)
+    _roles_logged[subject] = hour
     return True
 
 
@@ -621,70 +583,22 @@ def roles_report(err: RolesFailure) -> None:
     if err.reported:
         return
     err.reported = True
-    if not _hour_gate(("", "roles_fail", err.subject)):
+    if not _hour_gate(err.subject):
         return
     failstop.fail(ROLES_COMPONENT, err.subject, err.detail + (f"\n{err.note}" if err.note else ""),
                   log=lambda line: roles_log.error("%s", line))
 
 
-def roles_mode_problem(conn: sqlite3.Connection) -> str | None:
-    """Why the saved roles_enforce value can't be used (an unknown value, or `on` while no machine user of this
-    host holds an owner grant any more, D-330), else None."""
-    try:
-        SETTINGS["roles_enforce"].check(get_setting(conn, "roles_enforce"), conn)
-    except ValueError as e:
-        return str(e)
-    return None
-
-
-def roles_mode(conn: sqlite3.Connection, *, report: bool = True) -> str:
-    """The roles_enforce setting in effect: `shadow` (the default) or `on` (refuses). The saved value is checked
-    again on every call: an unknown value, or an `on` whose precondition no longer holds (D-330), raises
-    RolesFailure (D-235: no fallback to shadow), reported to the owner (alert + automation pause, once per cause)
-    unless report=False (the caller reports after its transaction). The owner repairs it by writing a valid
-    value (setting.set / setting.reset of roles_enforce, `tasks.py roles mode --set`), which perform lets
-    through while this fails, for an actor the matrix allows."""
-    problem = roles_mode_problem(conn)
-    if problem is not None:
-        err = RolesFailure("the saved roles_enforce setting can't be used", problem,
-                           "fix: `python3 tasks.py roles mode --set shadow`")
-        if report:
-            roles_report(err)
-        raise err
-    return str(get_setting(conn, "roles_enforce"))
-
-
-def _repairs_roles_setting(name: str, params: Mapping[str, Any]) -> bool:
-    return name in ("setting.set", "setting.reset") and params.get("key") == "roles_enforce"
-
-
-def _matrix_decides(conn: sqlite3.Connection) -> bool:
-    """A7: with `roles_enforce=on` the permission matrix decides alone; the old owner_only / is_autonomous rule (kept
-    for `shadow`, A8 removes it) applies only in shadow. An unusable setting raises RolesFailure (D-235), reported
-    by `_perform` like any other."""
-    return roles_mode(conn, report=False) == "on"
-
-
-_OWNER_ONLY_MSG = ("{name} is not allowed for an autonomous AFClaude session via {via} "
-                   "(the owner decides sessions, rules, settings and prompts)")
-
-
-def require_allowed(conn: sqlite3.Connection, name: str, params: Mapping[str, Any], actor: str, *,
-                    via: str = "cli", autonomous: bool = False, session: str | None = None) -> None:
+def require_allowed(conn: sqlite3.Connection, name: str, params: Mapping[str, Any], actor: str) -> None:
     """Refuse before anything changes when perform would refuse `actor` the action `name`: for a caller that changes
-    something else first (move.py's fence) and must not be refused afterwards. With `roles_enforce=on` the permission
-    matrix decides (RoleRefusal); in shadow the old owner_only / is_autonomous rule does, as in perform (Forbidden;
-    `via`, `autonomous` and `session` are what the caller will pass to perform). Reads only; it does not run the
-    action and writes no refusal row (the caller's refusal is its own error)."""
-    spec = ACTIONS.get(name)
-    if spec is None:
+    something else first (move.py's fence) and must not be refused afterwards. The permission matrix decides
+    (RoleRefusal). Reads only; it does not run the action and writes no refusal row (the caller's refusal is its
+    own error)."""
+    if name not in ACTIONS:
         raise ValueError(f"unknown action {name!r}")
-    if roles_mode(conn, report=False) == "on":
-        verdict = permissions.check(conn, name, dict(params), actor, None)
-        if verdict.outcome != "allowed":
-            raise RoleRefusal(f"{name} refused for {actor}: {verdict.reason}", verdict)
-    elif spec.owner_only and is_autonomous(conn, Ctx(actor, via, None, autonomous, session)):
-        raise Forbidden(_OWNER_ONLY_MSG.format(name=name, via=via))
+    verdict = permissions.check(conn, name, dict(params), actor, None)
+    if verdict.outcome != "allowed":
+        raise RoleRefusal(f"{name} refused for {actor}: {verdict.reason}", verdict)
 
 
 REFUSAL_ALERT_EVERY = timedelta(hours=1)       # one refusal alert per actor kind, action and project in this time
@@ -692,16 +606,6 @@ REFUSAL_AUDIT_ONLY = ("user", "machine", "host")      # a person's refusal: the 
 _TARGET_KEYS = ("task_id", "decision", "proposal_id", "message_id", "rule_id", "request_id", "notice_id", "user_id",
                 "project", "session_id", "key", "name", "id")
 NO_TARGET = "n/a"                                     # the audit row's target when the params name none
-
-
-def _enforcing_after(conn: sqlite3.Connection, cause: BaseException) -> bool:
-    """Is `roles_enforce` `on`, asked after a plain Forbidden left the transaction? An unusable setting is a
-    RolesFailure (D-235), reported, chained to the refusal."""
-    try:
-        return roles_mode(conn, report=False) == "on"
-    except RolesFailure as failure:
-        roles_report(failure)
-        raise failure from cause
 
 
 def _refusal_target(spec: Spec, params: Mapping[str, Any]) -> str:
@@ -724,7 +628,7 @@ def _refusal_key(ctx: Ctx, kind: str, name: str, projects: Sequence[int | None])
 
 def _refusal_after(conn: sqlite3.Connection, ctx: Ctx, spec: Spec, name: str, params: Mapping[str, Any], reason: str,
                    projects: Sequence[int | None], refusal: Forbidden) -> None:
-    """`roles_enforce=on`: a refused write (the matrix's verdict, or the action's own check) leaves an audit row
+    """A refused write (the matrix's verdict, or the action's own check) leaves an audit row
     (`action`=<name>, `after`={"refused": reason, "key": ...}) written in its own transaction (the write's was
     rolled back) and, for an agent, task-manager or runner, an entry in the alerts doc (no push: the refused call
     is not held up; the run summary lists REFUSED). One alert per key (_refusal_key) and hour, read from the audit
@@ -763,83 +667,19 @@ def _refusal_after(conn: sqlite3.Connection, ctx: Ctx, spec: Spec, name: str, pa
         raise failure from refusal
 
 
-def roles_shadow_add(conn: sqlite3.Connection, *, actor: str, session: str | None, via: str, action: str,
-                     outcome: str, reason: str, project_id: int | None = None) -> None:
-    """One shadow-log row (the list `tasks.py roles shadow` prints; no audit row, like app_log). A single try
-    under a short busy timeout, no retry and no DB-error escalation: a diagnostic never waits for the write
-    lock; a failure raises to roles_shadow_log."""
-    day = store._utcnow().astimezone(ZoneInfo("Europe/Berlin")).strftime("%Y-%m-%d")
-    old = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
-    conn.execute(f"PRAGMA busy_timeout={SHADOW_BUSY_MS}")
-    try:
-        with store.transaction(conn):
-            store.add_roles_shadow(conn, day, actor, session, via, action, outcome, reason[:500], project_id)
-    finally:
-        conn.execute(f"PRAGMA busy_timeout={old}")
-
-
-def roles_shadow_log(conn: sqlite3.Connection, ctx: Ctx, name: str, v: permissions.Verdict, *,
-                     project_id: int | None = None, note: str = "") -> None:
-    """Shadow mode: a would-be refusal or proposal goes to the shadow table and a warning in the process log
-    (once per actor, action and outcome and hour, so a looping caller doesn't flood it; a `read:*` hit also
-    writes one row per key and hour only, the first, so listings don't take the write lock on every call).
-    Never waits for the lock; a row that can't be written raises RolesFailure (D-235), `note` says what became
-    of the call it describes."""
-    k = (ctx.actor, name, v.outcome)
-    if name.startswith("read:") and _roles_logged.get(k) == store.now_iso()[:13]:
-        return
-    pid = project_id if project_id is not None else next((p for p in v.projects if p is not None), None)
-    _roles_once(k, logging.WARNING, "roles (shadow): %s by %s would be %s: %s", name, ctx.actor, v.outcome,
-                v.reason)
-    try:
-        roles_shadow_add(conn, actor=ctx.actor, session=ctx.actor_session, via=ctx.via, action=name,
-                         outcome=v.outcome, reason=v.reason, project_id=pid)
-    except Exception as e:   # noqa: BLE001 - re-raised as RolesFailure: the caller gets an error, the owner an alert
-        raise RolesFailure("the shadow log could not be written",
-                           f"{name} by {ctx.actor}: {type(e).__name__}: {e}", note) from e
-
-
-def _shadow_after(conn: sqlite3.Connection, ctx: Ctx, name: str, v: permissions.Verdict, note: str,
-                  cause: BaseException | None) -> None:
-    """The shadow row of a write, after its transaction (it must outlive the old rule's refusal). If it can't be
-    written the owner is alerted (the alert says what became of the action) and the caller gets the error,
-    instead of the action's outcome: the action has been committed (or refused) already, which `note` states."""
-    try:
-        roles_shadow_log(conn, ctx, name, v, note=note)
-    except RolesFailure as f:
-        roles_report(f)
-        raise f from cause
-
-
-def read_filter(conn: sqlite3.Connection, actor: str, session: str | None, via: str, what: str,
-                rows: Iterable[_T], project_of: Callable[[_T], int | None], *, public_global: bool = False) -> list[_T]:
+def read_filter(conn: sqlite3.Connection, actor: str, session: str | None, what: str, rows: Iterable[_T],
+                project_of: Callable[[_T], int | None], *, public_global: bool = False) -> list[_T]:
     """A listing narrowed to what the caller may see (plan §3.4: a machine user sees its projects only, an agent
-    its project, a viewer reads questions). Shadow mode returns every row and logs what it would have hidden
-    (one shadow row per actor, listing and hour); `on` returns the narrowed list. `project_of(row)`: the row's
-    project, None = global (owner only, or public with public_global: install-wide decisions). A filter that
-    fails (a crash, an unusable setting, a shadow row that can't be written) raises RolesFailure and alerts the
+    its project, a viewer reads questions). `project_of(row)`: the row's project, None = global (owner only, or
+    public with public_global: install-wide decisions). A filter that fails raises RolesFailure and alerts the
     owner (D-235): the listing is not returned unfiltered; database errors take the DB error path."""
     rows = list(rows)
     try:
         visible = permissions.visible_projects(conn, actor, session)
         if visible is None:
             return rows
-        shown = [(public_global and project_of(r) is None) or project_of(r) in visible for r in rows]
-        keep = [r for r, ok in zip(rows, shown) if ok]
-        if len(keep) == len(rows):
-            return rows
-        if roles_mode(conn, report=False) == "on":
-            return keep
-        hidden = sorted({p for r, ok in zip(rows, shown) if not ok for p in [project_of(r)] if p is not None})
-        verdict = permissions.Verdict(
-            "filtered", f"would hide {len(rows) - len(keep)} of {len(rows)} rows" +
-            (f" (projects {hidden})" if hidden else " (global rows)"))
-        roles_shadow_log(conn, Ctx(actor, via, None, False, session), f"read:{what}", verdict,
-                         project_id=hidden[0] if hidden else None, note="the listing was not returned")
-        return rows
-    except RolesFailure as f:
-        roles_report(f)
-        raise
+        return [r for r in rows
+                if (public_global and project_of(r) is None) or project_of(r) in visible]
     except (sqlite3.Error, store.DBError):
         raise
     except Exception as e:   # noqa: BLE001 - re-raised as RolesFailure (D-235)
@@ -898,20 +738,15 @@ def autonomous_sessions(conn: sqlite3.Connection) -> set[str]:
     return ids
 
 
-def is_autonomous(conn: sqlite3.Connection, ctx: Ctx) -> bool:
-    """Only MCP writes are checked (the CLI and the dashboard are the owner's)."""
-    if ctx.via != "mcp":
-        return False
-    return ctx.autonomous or (ctx.session is not None and ctx.session in autonomous_sessions(conn))
-
-
 def decision_autonomous(conn: sqlite3.Connection, ctx: Ctx) -> bool:
-    """An autonomous AFClaude session writing decisions, through MCP (is_autonomous) or through the CLI
-    (tasks.py decision ...; the caller says so: ctx.autonomous, set from CLAUDE_GUARD_DISABLE=1, which
-    every session AFClaude launches carries, or from a session id the registry knows). The CLI is
-    otherwise the owner's (is_autonomous), but a task-manager working through Bash must not confirm its
-    own proposal or change an owner's entry, D-104, D-285."""
-    return ctx.autonomous or is_autonomous(conn, ctx)
+    """Is this an autonomous AFClaude session writing? The caller says so (ctx.autonomous, set from
+    CLAUDE_GUARD_DISABLE=1, which every session AFClaude launches carries, or from a session id the registry
+    knows), or an MCP call comes from a session the registry knows. Used by the actions' own safeguards, which the
+    role matrix does not replace: a task-manager working through Bash must not confirm its own proposal or change
+    an owner's entry (D-104, D-285), nor hand out roles or machine credentials."""
+    if ctx.autonomous:
+        return True
+    return ctx.via == "mcp" and ctx.session is not None and ctx.session in autonomous_sessions(conn)
 
 
 # ---------------------------------------------------------------- tasks
@@ -961,9 +796,9 @@ def task_move(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, stage: Any, vers
 
 @action("task.block", "task")
 def task_block(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, question: Any, version: Any = None) -> Result:
-    """With roles enforced, an agent's block is held back from the human inbox until its task-manager forwards it
-    (task.forward, §3.7); in shadow it goes to the inbox as before (the old rule's behaviour)."""
-    by = ctx.actor if ctx.actor.startswith("agent:") and roles_mode(conn, report=False) == "on" else None
+    """An agent's block is held back from the human inbox until its task-manager forwards it (task.forward,
+    §3.7)."""
+    by = ctx.actor if ctx.actor.startswith("agent:") else None
     return _task_change(conn, task_id, version, lambda: store.block_task(conn, task_id, question, by))
 
 
@@ -1103,7 +938,7 @@ def project_priority(conn: sqlite3.Connection, ctx: Ctx, project: Any, priority:
                   changed=bool(r["changed"]))
 
 
-@action("project.delete", "project", owner_only=True)
+@action("project.delete", "project")
 def project_delete(conn: sqlite3.Connection, ctx: Ctx, project: Any, reason: Any, version: Any = None) -> Result:
     """Delete a project that has nothing attached (D-323: the workspace folder never gets a task-manager;
     a project made by mistake goes). Refused, not cascaded, while it has stages, a task-manager session or
@@ -1117,7 +952,7 @@ def project_delete(conn: sqlite3.Connection, ctx: Ctx, project: Any, reason: Any
                   dict(before), {"deleted": True, "reason": why}, changed=True)
 
 
-@action("project.manager_launch", "project", owner_only=True)
+@action("project.manager_launch", "project")
 def project_manager_launch(conn: sqlite3.Connection, ctx: Ctx, project: Any, model: Any = None, effort: Any = None,
                            version: Any = None) -> Result:
     """The model / effort the project's task-manager session starts or resumes with (D-260,
@@ -1144,7 +979,7 @@ def project_manager_launch(conn: sqlite3.Connection, ctx: Ctx, project: Any, mod
 
 # ---------------------------------------------------------------- stalled sessions and rules
 
-@action("session.decide", "session", owner_only=True)
+@action("session.decide", "session")
 def session_decide(conn: sqlite3.Connection, ctx: Ctx, session_id: Any, decision: Any, note: Any = None,
                    stall_ref: Any = None, version: Any = None) -> Result:
     """continue / ignore for the session's CURRENT stall. stall_ref (what the caller
@@ -1161,14 +996,14 @@ def session_decide(conn: sqlite3.Connection, ctx: Ctx, session_id: Any, decision
     return Result(after, session_id, before, after)
 
 
-@action("session.clear", "session", owner_only=True)
+@action("session.clear", "session")
 def session_clear(conn: sqlite3.Connection, ctx: Ctx, session_id: Any) -> Result:
     before = store.get_decision(conn, session_id)
     cleared = store.clear_decision(conn, session_id)
     return Result({"session_id": session_id, "cleared": cleared}, session_id, before, None, changed=cleared)
 
 
-@action("rule.add", "rule", owner_only=True)
+@action("rule.add", "rule")
 def rule_add(conn: sqlite3.Connection, ctx: Ctx, scope: Any, match: Any, decision: Any, note: Any = None) -> Result:
     """Standing rule; the same scope+match again replaces the old one (store.add_rule)."""
     old: store.Row | None = None
@@ -1181,7 +1016,7 @@ def rule_add(conn: sqlite3.Connection, ctx: Ctx, scope: Any, match: Any, decisio
     return Result(r, r["id"], old, r, changed=changed)
 
 
-@action("rule.remove", "rule", owner_only=True)
+@action("rule.remove", "rule")
 def rule_remove(conn: sqlite3.Connection, ctx: Ctx, rule_id: Any, version: Any = None) -> Result:
     r = conn.execute("SELECT * FROM standing_rules WHERE id=?", (store._position(rule_id, "rule id"),)).fetchone()
     if r is None:
@@ -1365,26 +1200,12 @@ def _whole(lo: int, hi: int) -> Callable[[Any, Optional[sqlite3.Connection]], in
     return check
 
 
-ROLES_ENFORCE = ("shadow", "on")
-
-
-def _roles_enforce(v: Any, conn: sqlite3.Connection | None = None) -> str:
-    """roles_enforce: shadow | on; `on` only once this host's own machine user holds an owner grant (D-330:
-    until then the owner's sessions act as `cli`, so enforcing would lock them out or rest on advisory identity)."""
-    import identity                      # identity imports this module
-    mode = _choice(ROLES_ENFORCE)(v, conn)
-    if mode == "on" and (conn is None or not store.host_owner_machine(conn, identity.host_name())):
-        raise ValueError("roles_enforce can't be `on` yet: register this host's machine user and grant it the "
-                         "owner role first (D-330, phase 5a A7)")
-    return mode
-
-
 class Setting:
     """One registry entry (§7.4): the code default (D-169: shipped with the code, never read
     from a file), the check (validates and normalizes a value; a ValueError says why), a
     one-line explanation (D-075), its section, the type the UI renders, whether it belongs to
     the few important settings shown up front (D-075), and the range / choices of a number or
-    an enum. Every setting is owner-only to change (setting.set, actions with owner_only)."""
+    an enum. Every setting is owner-only to change (setting.set; permissions.MATRIX)."""
     def __init__(self, default: Any, check: SettingCheck, doc: str, *, section: str, kind: str,
                  important: bool = False, bounds: tuple[float, float] | None = None,
                  choices: tuple[str, ...] | None = None, readonly: bool = False) -> None:
@@ -1786,11 +1607,6 @@ SETTINGS: dict[str, Setting] = {
     # decided after this many hours
     "proposal_alert_hours": _num(24, 1, 720, "Hours an agent proposal may wait for the task-manager's review "
                                              "before the owner is alerted (once per proposal)", "automation"),
-    "roles_enforce": Setting("shadow", _roles_enforce,
-                             "Roles (phase 5a): \"shadow\" logs what the permission matrix would refuse or turn "
-                             "into a proposal and changes nothing; \"on\" enforces it. \"on\" is refused until "
-                             "this host has a machine user with an owner grant (D-330); removed with 5a's cut-over",
-                             section="auth", kind="enum", choices=ROLES_ENFORCE),
     "claude_plan": Setting(CLAUDE_PLAN_UNSET, _choice(CLAUDE_PLANS),
                            "The owner's Claude subscription plan, asked once at first startup (D-229); "
                            "\"unset\" until the wizard's step is done (it must get a real choice, never "
@@ -1922,19 +1738,19 @@ def _write_setting(conn: sqlite3.Connection, ctx: Ctx, key: str, value: Any, ver
     return Result(_setting_view(conn, key), key, {"value": old}, {"value": value})
 
 
-@action("setting.set", "setting", owner_only=True)
+@action("setting.set", "setting")
 def setting_set(conn: sqlite3.Connection, ctx: Ctx, key: Any, value: Any, version: Any = None) -> Result:
     if value is None:
         raise ValueError("value must not be null (use setting.reset)")
     return _write_setting(conn, ctx, key, value, version)
 
 
-@action("setting.reset", "setting", owner_only=True)
+@action("setting.reset", "setting")
 def setting_reset(conn: sqlite3.Connection, ctx: Ctx, key: Any, version: Any = None) -> Result:
     return _write_setting(conn, ctx, key, None, version)
 
 
-@action("setting.import", "setting", owner_only=True)
+@action("setting.import", "setting")
 def setting_import(conn: sqlite3.Connection, ctx: Ctx, source: Any, values: Any, notes: Any = None) -> Result:
     """The one-time import of the file tunables (phase 2a, D-146; afclaude_config does it on
     first use, actor runner:import). values {setting key: value} from the file `source`;
@@ -1981,7 +1797,7 @@ def setting_import(conn: sqlite3.Connection, ctx: Ctx, source: Any, values: Any,
     return Result(result, src, before, after, changed=changed)
 
 
-@action("automation.set", "setting", owner_only=True)
+@action("automation.set", "setting")
 def automation_set(conn: sqlite3.Connection, ctx: Ctx, paused: Any, reason: Any = None, force: Any = False) -> Result:
     """Pause / resume every runner (idempotent). Running sessions keep running. A pause records
     `reason` (why: a runner's failure, D-234/D-235; None keeps the current one); a resume clears
@@ -2024,7 +1840,7 @@ def automation_set(conn: sqlite3.Connection, ctx: Ctx, paused: Any, reason: Any 
     return Result(view, "automation_paused", {"value": old["automation_paused"], "reason": old["automation_paused_reason"]}, after)
 
 
-@action("automation.set_project", "project", owner_only=True)
+@action("automation.set_project", "project")
 def automation_set_project(conn: sqlite3.Connection, ctx: Ctx, project: Any, paused: Any, reason: Any = None) -> Result:
     """Pause / resume one project's automation (D-244; idempotent): its runner checks hold while it
     is set, on top of the install-wide automation.set. project: id, name or directory. A pause
@@ -2081,7 +1897,7 @@ def _restore_source(source: Any) -> dict[str, Any]:
     return dict(source)
 
 
-@action("install.stamp", "install", owner_only=True)
+@action("install.stamp", "install")
 def install_stamp(conn: sqlite3.Connection, ctx: Ctx) -> Result:
     """Give a database that predates the install marker its meta.install_id (store.init stamps one
     only on a brand-new database; backup.py refuses to bundle a database without one). A one-off:
@@ -2098,7 +1914,7 @@ def install_stamp(conn: sqlite3.Connection, ctx: Ctx) -> Result:
 LEGACY_ROOT_KEYS = ("working_root", "claude_config_mode", "working_root_origin")
 
 
-@action("install.legacy_root", "install", owner_only=True)
+@action("install.legacy_root", "install")
 def install_legacy_root(conn: sqlite3.Connection, ctx: Ctx, root: Any) -> Result:
     """The deploy step of phase 5d X1 (docs/phase5d_plan.md §0): record this install's current launch root (what
     ka_resume.sh and the host kit's root name today) as its working root, so D-187's "no default" is met by an
@@ -2168,7 +1984,7 @@ def _claude_config_record(rec: Any) -> dict[str, Any]:
     return dict(rec)
 
 
-@action("install.claude_config", "install", owner_only=True)
+@action("install.claude_config", "install")
 def install_claude_config(conn: sqlite3.Connection, ctx: Ctx, record: Any) -> Result:
     """Record what the provisioning of AFClaude's own Claude config dir applied (claudehome.py, phase 5d X2, D-296): the
     spec's checksum, every file's sha256 and each copied guard hook with its source path, checksum and copy time, in
@@ -2188,7 +2004,7 @@ def setup_state(conn: sqlite3.Connection) -> dict[str, Any]:
                             install_epoch(conn))
 
 
-@action("install.setup_step", "install", owner_only=True)
+@action("install.setup_step", "install")
 def install_setup_step(conn: sqlite3.Connection, ctx: Ctx, step: Any, detail: Any = None) -> Result:
     """Record one step of the setup as done (docs/phase5d_plan.md §3.3; the CLI and the wizard call it after the work
     of the step): refused when the step is unknown, already done, or one before it is not done (no skipping ahead,
@@ -2212,7 +2028,7 @@ def install_setup_step(conn: sqlite3.Connection, ctx: Ctx, step: Any, detail: An
                   {"next": setupstate.next_step(before)}, {"next": nxt, "detail": detail})
 
 
-@action("install.working_root", "install", owner_only=True)
+@action("install.working_root", "install")
 def install_working_root(conn: sqlite3.Connection, ctx: Ctx, root: Any, origin: Any) -> Result:
     """The working root the setup chose (phase 5d X3, D-187): working_root = `root` with working_root_origin `setup` (a new
     install) or `restore` (the restore branch asked for it). The root passes the setting's checks; one that is already
@@ -2236,7 +2052,7 @@ def install_working_root(conn: sqlite3.Connection, ctx: Ctx, root: Any, origin: 
 SETUP_SETTINGS = ("claude_plan", "window_tz", "claude_config_mode")      # what `afclaude setup --answers` may set (phase 5d X3b)
 
 
-@action("install.setup_setting", "install", owner_only=True)
+@action("install.setup_setting", "install")
 def install_setup_setting(conn: sqlite3.Connection, ctx: Ctx, key: Any, value: Any) -> Result:
     """A setting the setup's answers file names (the Claude plan, the time zone, the config mode's own row; `afclaude setup --answers`, phase 5d X3b), written
     under an `install.*` audit action because the cut-over driver counts every other action after a restore as work a rollback would
@@ -2270,7 +2086,7 @@ def restore_record(conn: sqlite3.Connection) -> dict[str, Any] | None:
     return rec
 
 
-@action("install.path_map", "install", owner_only=True)
+@action("install.path_map", "install")
 def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any, new_root: Any, new_config_dir: Any,
                      claude: Any = None, same_host: Any = True, files: Any = None) -> Result:
     """The DB side of a restore into a new working root (phase 5d X5, docs/phase5d_plan.md §3.5; D-187, D-165): `map`
@@ -2425,7 +2241,7 @@ def validation_pending(conn: sqlite3.Connection) -> str | None:
     return "the post-restore validation did not pass: " + "; ".join(names)
 
 
-@action("install.validation", "install", owner_only=True)
+@action("install.validation", "install")
 def install_validation(conn: sqlite3.Connection, ctx: Ctx, part: Any, ok: Any, items: Any) -> Result:
     """Record one part of the post-restore validation (validate_restore.py, phase 5d X6; the runner records part c at the first
     continue): `items` is [{item, name, ok, detail}], `ok` must be true exactly when every item is. Belongs to the restore record
@@ -2466,7 +2282,7 @@ def masterkey_check(conn: sqlite3.Connection, ctx: Ctx, value: str, key_id: str)
     return Result({"key_id": key_id}, key_id, {"check": have}, {"check": value}, changed=have is None)
 
 
-@action("writers.set", "install", owner_only=True)
+@action("writers.set", "install")
 def writers_set(conn: sqlite3.Connection, ctx: Ctx, value: Any) -> Result:
     """Set meta.writers (K5 part 2b, D-344): `container` = only the container's processes write the
     database (store.connect refuses every other process's writes, reads go on), `host` = any process
@@ -2483,7 +2299,7 @@ def writers_set(conn: sqlite3.Connection, ctx: Ctx, value: Any) -> Result:
     return Result({"writers": value}, value, {"writers": have}, {"writers": value}, changed=have != value)
 
 
-@action("models.forget", "models", owner_only=True)
+@action("models.forget", "models")
 def models_forget(conn: sqlite3.Connection, ctx: Ctx, family: Any) -> Result:
     """The way back from an adopted Claude model that was withdrawn or does not work (D-408, models.py): `family`
     (opus|sonnet|haiku) returns to the version before it, or the built-in one, and the forgotten id is never
@@ -2500,7 +2316,7 @@ def models_forget(conn: sqlite3.Connection, ctx: Ctx, family: Any) -> Result:
     return Result({"family": family, "forgotten": old, "model": new}, family, {"model": old}, {"model": new})
 
 
-@action("install.restored", "install", owner_only=True)
+@action("install.restored", "install")
 def install_restored(conn: sqlite3.Connection, ctx: Ctx, source: Any, live_host: Any = None) -> Result:
     """Mark this (just restored) database as a restore of `source` (backup.py restore, design
     §11.3): install_epoch + 1, meta.restored_from / restored_at, and, when restore_starts_paused
@@ -2558,7 +2374,7 @@ MOVED_META = ("moved_at", "moved_bundle", "moved_bundle_sha256", "moved_undo_his
 MOVE_UNDO_HISTORY = ("take", "leave")
 
 
-@action("install.moved", "install", owner_only=True)
+@action("install.moved", "install")
 def install_moved(conn: sqlite3.Connection, ctx: Ctx, bundle: Any, sha256: Any, undo_history: Any,
                   sessions_confirmed: Any = None, session_check: Any = "checked", selection: Any = None) -> Result:
     """Record on the OLD database that this install moved to another server (move.py, phase 5c B6, D-379): meta.moved_at,
@@ -2592,7 +2408,7 @@ def install_moved(conn: sqlite3.Connection, ctx: Ctx, bundle: Any, sha256: Any, 
     return Result({"moved_at": at, "bundle": bundle}, bundle, {k: None for k in audited}, audited)
 
 
-@action("install.unfenced", "install", owner_only=True)
+@action("install.unfenced", "install")
 def install_unfenced(conn: sqlite3.Connection, ctx: Ctx) -> Result:
     """The owner ended a move fence (`backup.py unfence --new-server-not-running`, move.py): the moved_* meta of
     install.moved is cleared, the audit row keeps which bundle it was. Automation stays paused (the owner resumes after
@@ -2609,7 +2425,7 @@ def install_unfenced(conn: sqlite3.Connection, ctx: Ctx) -> Result:
 # daily job's path may only INSERT a verified bundle's row (backup.record: it holds no update or delete: the
 # table's triggers refuse those for every connection) and read; deleting past retention is backup.prune, which
 # the job's separate, more-privileged actor runs after the new bundle verified. Each refuses the other's actor
-# here, whatever roles_enforce says; the host owner's hand run (cli | owner) may do both.
+# here as well as in the matrix; the host owner's hand run (cli | owner) may do both.
 BACKUP_RECORD_ACTOR = "runner:backup"
 BACKUP_PRUNE_ACTOR = "runner:backup_prune"
 BACKUP_FILE_RE = re.compile(r"^afclaude-backup-[0-9a-f]{8}-[0-9]{8}T[0-9]{9}Z\.tar\.gz$")
@@ -2740,7 +2556,7 @@ def _fresh_group(days: Mapping[str, Any]) -> str:
     return f"g{i}"
 
 
-@action("window.set", "setting", owner_only=True)
+@action("window.set", "setting")
 def window_set(conn: sqlite3.Connection, ctx: Ctx, day: Any, start: Any, n: Any = None, mode: Any = "linked",
                group: Any = None, version: Any = None) -> Result:
     """Edit the per-weekday windows (§4.2.1, F4). start None = no window ("off").
@@ -2833,7 +2649,7 @@ def prompt_text(conn: sqlite3.Connection, name: str) -> str:
     return prompts.text(name[:-3], conn)
 
 
-@action("prompt.set", "prompt", owner_only=True)
+@action("prompt.set", "prompt")
 def prompt_set(conn: sqlite3.Connection, ctx: Ctx, name: Any, body: Any, version: Any = None) -> Result:
     default = check_prompt(name, body)
     row = store.get_prompt_override(conn, name)
@@ -2852,7 +2668,7 @@ def prompt_set(conn: sqlite3.Connection, ctx: Ctx, name: Any, body: Any, version
     return Result(r, name, {"body": old}, {"body": body})
 
 
-@action("prompt.reset", "prompt", owner_only=True)
+@action("prompt.reset", "prompt")
 def prompt_reset(conn: sqlite3.Connection, ctx: Ctx, name: Any, version: Any = None) -> Result:
     prompt_default(name)
     row = store.get_prompt_override(conn, name)
@@ -2971,7 +2787,7 @@ def _prompt_var_audit(project: store.Row, row: Mapping[str, Any] | None) -> dict
     return None if row is None else {"project": project["name"], "name": row["name"], "value": row["value"]}
 
 
-@action("prompt_var.set", "prompt_var", owner_only=True)
+@action("prompt_var.set", "prompt_var")
 def prompt_var_set(conn: sqlite3.Connection, ctx: Ctx, project: Any, name: Any, value: Any,
                    version: Any = None) -> Result:
     prompts.check_var(name, value)
@@ -2985,7 +2801,7 @@ def prompt_var_set(conn: sqlite3.Connection, ctx: Ctx, project: Any, name: Any, 
     return Result(after, target, _prompt_var_audit(p, row), _prompt_var_audit(p, after))
 
 
-@action("prompt_var.reset", "prompt_var", owner_only=True)
+@action("prompt_var.reset", "prompt_var")
 def prompt_var_reset(conn: sqlite3.Connection, ctx: Ctx, project: Any, name: Any, version: Any = None) -> Result:
     """Back to the variable's declared default (value NULL; the row and its version stay)."""
     prompts.check_var(name)
@@ -2999,7 +2815,7 @@ def prompt_var_reset(conn: sqlite3.Connection, ctx: Ctx, project: Any, name: Any
     return Result(after, target, _prompt_var_audit(p, row), _prompt_var_audit(p, after))
 
 
-@action("prompt_var.migrate", "prompt_var", owner_only=True)
+@action("prompt_var.migrate", "prompt_var")
 def prompt_var_migrate(conn: sqlite3.Connection, ctx: Ctx) -> Result:
     """The migrate step (prompts.py migrate): the seeds of the project at this checkout
     (prompts.CHECKOUT_SEED), each only where that project never had a row for it, so a value
@@ -3035,14 +2851,14 @@ REQUEST_FINISH = {"refused": ("open",), "failed": ("open", "started")}   # outco
 
 
 def may_request(conn: sqlite3.Connection, ctx: Ctx, kind: str, target: str | None) -> None:
-    """Who may request a run-now (D-184/D-190): today the owner only (request.add is owner_only: the
-    CLI and an MCP call of the owner's own session act as the owner; an autonomous session is refused
-    before this). The hook for phase 5a's roles (a manager for their project: a forced run past the
+    """Who may request a run-now (D-184/D-190): today the owner only (request.add is owner-only: the
+    CLI and an MCP call of the owner's own session act as the owner; the permission matrix refuses an
+    autonomous session before this). The hook for phase 5a's roles (a manager for their project: a forced run past the
     usage; an editor never); raises Forbidden."""
     return None
 
 
-@action("request.add", "request", owner_only=True)
+@action("request.add", "request")
 def request_add(conn: sqlite3.Connection, ctx: Ctx, kind: Any, target: Any = None, mode: Any = None,
                 stop_pct: Any = None, reason: Any = None) -> Result:
     """Queue continue_now (target = a stalled session id), review_now (no target) or work_on_now
@@ -3165,7 +2981,7 @@ def request_finish(conn: sqlite3.Connection, ctx: Ctx, request_id: Any, status: 
 # docs/sprint_plan.md §2: a sprint is a stored row (store.SPRINTS_SCHEMA), at most one open per install; the owner's
 # start / stop come in as requests (request.add: sprint_start / sprint_stop) and the runner's request job writes the
 # row through these actions (run_now.py; S2 adds the job that acts on it). Owner-only like run-now: an autonomous
-# MCP caller is refused (owner_only), and the permission matrix gives them to the runner alone.
+# MCP caller is refused, and the permission matrix gives them to the runner alone.
 
 def _sprint_mode(conn: sqlite3.Connection | None, mode: Any) -> str:
     """The owner-facing mode (week-full | extra-reset); None = the setting sprint_end_mode."""
@@ -3205,7 +3021,7 @@ def _sprint(conn: sqlite3.Connection, sprint_id: Any) -> store.Row:
     return r
 
 
-@action("sprint.start", "sprint", owner_only=True)
+@action("sprint.start", "sprint")
 def sprint_start(conn: sqlite3.Connection, ctx: Ctx, project: Any, mode: Any = None, session_id: Any = None,
                  stop_pct: Any = None, weekly_reset_at: Any = None) -> Result:
     """Open a sprint for `project` (name or id): mode (week-full | extra-reset, default the setting), the
@@ -3225,7 +3041,7 @@ def sprint_start(conn: sqlite3.Connection, ctx: Ctx, project: Any, mode: Any = N
     return Result(row, row["id"], None, row)
 
 
-@action("sprint.update", "sprint", owner_only=True)
+@action("sprint.update", "sprint")
 def sprint_update(conn: sqlite3.Connection, ctx: Ctx, sprint_id: Any, status: Any = None, session_id: Any = None,
                   weekly_reset_at: Any = None, extra_reset_at: Any = None) -> Result:
     """Change an open sprint (a field left out stays): status (open | waiting_extra_reset), session_id (the /clear
@@ -3249,7 +3065,7 @@ def sprint_update(conn: sqlite3.Connection, ctx: Ctx, sprint_id: Any, status: An
     return Result(after, after["id"], before, after, changed=after != before)
 
 
-@action("sprint.end", "sprint", owner_only=True)
+@action("sprint.end", "sprint")
 def sprint_end(conn: sqlite3.Connection, ctx: Ctx, sprint_id: Any, reason: Any, failed: Any = False) -> Result:
     """Close an open sprint with its reason (status ended, or failed when `failed`, D-235). The runner's step, not
     for MCP callers."""
@@ -3513,7 +3329,7 @@ def start_insert_pending(conn: sqlite3.Connection, session_id: str) -> list[tupl
     return sorted(out, key=lambda p: str(p[1]["created_at"]))
 
 
-@action("start_insert.set", "start_insert", owner_only=True)
+@action("start_insert.set", "start_insert")
 def start_insert_set(conn: sqlite3.Connection, ctx: Ctx, session_id: Any, text: Any, source: Any) -> Result:
     """Write (or replace) the session's one-time start insert, unconsumed. -> the record with its session_id.
     The audit row names the text by size and sha256 (the record is its only copy, as the inbox's)."""
@@ -3650,7 +3466,7 @@ def _notice_quote(n: Mapping[str, Any]) -> str:
     return json.dumps({"title": n["title"], "text": n["text"]}, ensure_ascii=False)
 
 
-@action("inbox.post", "inbox", owner_only=True)
+@action("inbox.post", "inbox")
 def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = None, project: Any = None,
                parent: Any = None, notice: Any = None) -> Result:
     """A message from the owner to a task-manager, pending until the triage sorts it. The target is a
@@ -3819,7 +3635,7 @@ def inbox_fail(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, error: Any) 
     return _inbox_change(before, after)
 
 
-@action("inbox.retry", "inbox", owner_only=True)
+@action("inbox.retry", "inbox")
 def inbox_retry(conn: sqlite3.Connection, ctx: Ctx, message_id: Any) -> Result:
     """The owner retries a failed message: pending again (triaged again if it has no verdict yet,
     otherwise delivered or noted per its verdict). The old error stays in the audit row. A message
@@ -3868,7 +3684,7 @@ def _unshown_replies(rows: list[store.Row], seen: int | None) -> bool:
     return seen is not None and sum(len(store.inbox_replies(m)) for m in rows) > seen
 
 
-@action("inbox.dismiss", "inbox", owner_only=True)
+@action("inbox.dismiss", "inbox")
 def inbox_dismiss(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, seen: Any = None) -> Result:
     """The owner dismisses an answered thread (its first message, even a failed one; a reply on a follow-up answers it too, D-377): it leaves the dashboard (D-304, D-324) until
     a follow-up, or a reply to one, comes after. `seen`: how many replies the dismissed card showed (as
@@ -3968,7 +3784,7 @@ def notice_post_once(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, 
     return Result({"posted": True, "notice": n}, n["id"], None, n)
 
 
-@action("notice.dismiss", "notice", owner_only=True)
+@action("notice.dismiss", "notice")
 def notice_dismiss(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any, seen: Any = None) -> Result:
     """The owner dismisses a notice: it leaves the dashboard (D-306). Its reply thread (D-409) goes with it to the
     past items when it is answered and nothing in it waits; else it stays as a thread card in the message area, so
@@ -4973,7 +4789,7 @@ def _answer_message(conn: sqlite3.Connection, ctx: Ctx, t: Mapping[str, Any], te
     return m
 
 
-@action("question.answer", "task", owner_only=True)
+@action("question.answer", "task")
 def question_answer(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, answer: Any = None, option: Any = None) -> Result:
     """The owner answers a plain question (no decision behind it; the dashboard's answer box or an option
     button, D-300): the answer is stored on the question (it is done) and as an inbox message from the owner
@@ -5010,7 +4826,7 @@ def question_answer(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, answer: An
     return Result({**after, "inbox": m["id"]}, task_id, t, after)
 
 
-@action("question.decide", "task", owner_only=True)
+@action("question.decide", "task")
 def question_decide(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, choice: Any, decision_version: Any,
                     text: Any = None, note: Any = None, title: Any = None) -> Result:
     """The owner decides a decision question (one that asks about a proposal, a task-manager entry that changes
@@ -5577,7 +5393,7 @@ def _check_grantor(conn: sqlite3.Connection, ctx: Ctx, scope: str, project_id: i
 
 def _refuse_autonomous(conn: sqlite3.Connection, ctx: Ctx, what: str) -> None:
     """Grants and machine credentials are a person's to hand out: an autonomous AFClaude session is refused
-    through the CLI as well as MCP (is_autonomous checks MCP only), as decision_autonomous does for decisions;
+    through the CLI as well as MCP, as decision_autonomous does for decisions;
     otherwise a launched session could mint itself an owner credential (machine code, register, grant)."""
     if decision_autonomous(conn, ctx):
         raise Forbidden(f"{what} is not allowed for an autonomous AFClaude session (the owner hands out roles and "
@@ -5607,7 +5423,7 @@ def _owner_alert(conn: sqlite3.Connection, ctx: Ctx, user: Mapping[str, Any], ho
                     "An owner can do everything, including granting it on (D-172)."}
 
 
-@action("grant.set", "grant", owner_only=True)
+@action("grant.set", "grant")
 def grant_set(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, scope: Any, project: Any = None, level: Any = None,
               version: Any = None) -> Result:
     """Give a user the owner role (`scope` owner: no project, no level) or a level on one project (viewer |
@@ -5634,7 +5450,7 @@ def grant_set(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, scope: Any, proj
                   {**row, "user": user["label"], "grant": _grant_text(conn, row)})
 
 
-@action("grant.remove", "grant", owner_only=True)
+@action("grant.remove", "grant")
 def grant_remove(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, scope: Any, project: Any = None,
                  version: Any = None) -> Result:
     """Take a manual grant away (the owner role, or the user's grant on one project). A grant that
@@ -5658,7 +5474,7 @@ def grant_remove(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, scope: Any, p
     return Result({**old, "removed": True}, old["id"], dict(old), {"removed": True})
 
 
-@action("grant.sync_groups", "grant", owner_only=True)
+@action("grant.sync_groups", "grant")
 def grant_sync_groups(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, groups: Any, provider: Any,
                       group_map: Any) -> Result:
     """The OIDC login's group claims -> the user's `oidc:<group>` grants (6b calls this at every login):
@@ -5724,29 +5540,29 @@ def _revoke(conn: sqlite3.Connection, user: store.Row, version: Any) -> Result:
                   {**after, "revoked_tokens": tokens, "ended_sessions": ended})
 
 
-@action("user.rename", "user", owner_only=True)
+@action("user.rename", "user")
 def user_rename(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, label: Any, version: Any = None) -> Result:
     return _rename(conn, _user(conn, user_id), label, version)
 
 
-@action("user.revoke", "user", owner_only=True)
+@action("user.revoke", "user")
 def user_revoke(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, version: Any = None) -> Result:
     _refuse_autonomous(conn, ctx, "user.revoke")
     return _revoke(conn, _user(conn, user_id), version)
 
 
-@action("machine.rename", "user", owner_only=True)
+@action("machine.rename", "user")
 def machine_rename(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, label: Any, version: Any = None) -> Result:
     return _rename(conn, _user(conn, user_id, kind="machine"), label, version)
 
 
-@action("machine.revoke", "user", owner_only=True)
+@action("machine.revoke", "user")
 def machine_revoke(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, version: Any = None) -> Result:
     _refuse_autonomous(conn, ctx, "machine.revoke")
     return _revoke(conn, _user(conn, user_id, kind="machine"), version)
 
 
-@action("machine.code", "machine_registration", owner_only=True)
+@action("machine.code", "machine_registration")
 def machine_code(conn: sqlite3.Connection, ctx: Ctx, code_sha256: Any, user_id: Any = None,
                  ttl_minutes: Any = roles.CODE_TTL_MINUTES) -> Result:
     """A one-time registration code, already hashed by the caller (roles.new_registration_code() makes it,

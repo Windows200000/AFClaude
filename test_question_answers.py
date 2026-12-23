@@ -225,7 +225,7 @@ class Endpoints(Base):
         q = self.ask("Which way?", title="Nightly run")
         self.post(q["id"], "answer", {"answer": "Daily"})
         m = self.messages()[0]
-        self.do("inbox.reply", message_id=m["id"], answer="Done: daily.", actor="mcp:" + SID, via="mcp",
+        self.do("inbox.reply", message_id=m["id"], answer="Done: daily.", actor="task-manager:" + SID, via="mcp",
                 autonomous=True)
         v = inbox.view(self.conn)
         (th,) = v["threads"]
@@ -314,8 +314,7 @@ class Decisions(Base):
         p = self.proposal()
         q = self.question_of(p["id"])
         seen = p["version"]
-        self.do("decision.edit", decision=p["id"], summary="Reworded once more.", actor="mcp:" + SID, via="mcp",
-                autonomous=True)
+        self.do("decision.edit", decision=p["id"], summary="Reworded once more.")
         n = len(self.audit())
         st, r = self.post(q["id"], "decide", {"choice": "approve", "version": seen, "note": "ok"})
         self.assertEqual(st, 409)
@@ -405,10 +404,10 @@ class Decisions(Base):
         dq = self.question_of(p["id"])
         for via, auto in (("mcp", False), ("mcp", True), ("cli", True)):
             with self.assertRaises(actions.Forbidden):
-                self.do("question.answer", task_id=q["id"], answer="a", actor=f"mcp:{SID}", via=via, autonomous=auto)
+                self.do("question.answer", task_id=q["id"], answer="a", actor=f"task-manager:{SID}", via=via, autonomous=auto)
             with self.assertRaises(actions.Forbidden):
                 self.do("question.decide", task_id=dq["id"], choice="approve", decision_version=p["version"],
-                        actor=f"mcp:{SID}", via=via, autonomous=auto)
+                        actor=f"task-manager:{SID}", via=via, autonomous=auto)
         self.assertEqual((self.messages(), store.get_task(self.conn, q["id"])["status"]), ([], "blocked"))
         # a decision question has no typed answer, a plain one no choice
         with self.assertRaisesRegex(ValueError, "question.decide"):

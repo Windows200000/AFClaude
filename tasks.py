@@ -66,7 +66,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py proposals [--project P] [--all | --status S] [--shadow] [--show ID]   agents' proposals for the
                                            task-manager (phase 5a A4, D-182): the open ones (proposed +
                                            postponed); --all: every one incl. the decided; --shadow: also the
-                                           ones recorded while roles_enforce=shadow (already applied)
+                                           shadow week's old records (already applied)
     tasks.py runs [--project P] [--open] [--show ID]   agent runs (subagents, driven sessions) with their summaries
                                            (phase 5a A4, §3.8: every write of the run, direct ones too)
     tasks.py run-hook start|stop|deliver   the SubagentStart / SubagentStop hook (JSON payload on stdin): opens
@@ -177,7 +177,6 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Mapping
-from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -377,57 +376,22 @@ def act(conn, action, /, **params):
 
 
 def visible(conn, what, rows, project_of, public_global=False):
-    """A listing as this process's principal may see it (actions.read_filter: shadow mode logs what it would
-    hide and shows everything, phase 5a A3)."""
+    """A listing as this process's principal may see it (actions.read_filter, phase 5a A3)."""
     w = who(conn)
-    return actions.read_filter(conn, w.actor, w.session, "cli", what, rows, project_of, public_global=public_global)
+    return actions.read_filter(conn, w.actor, w.session, what, rows, project_of, public_global=public_global)
 
 
-def roles_on_wait(conn):
-    """`roles mode --set on` within ROLES_ON_AFTER of this host's machine user registering: refused (the matrix has
-    not seen the machine principal in shadow yet, review A7 M2). No machine user at all: the setting's own check
-    says so."""
-    host = identity.host_name()
-    if not store.host_owner_machine(conn, host):
-        return
-    cutoff = store.iso_ms(store._utcnow() - ROLES_ON_AFTER)
-    if not store.host_owner_machine(conn, host, issued_before=cutoff):
-        raise ValueError(f"this host's machine user registered less than {ROLES_ON_AFTER.total_seconds() // 3600:g} h "
-                         "ago: stay in shadow for at least one night, check `python3 tasks.py roles shadow --since "
-                         "<day of registration>` for `machine:` rows (what the matrix would refuse the owner's "
-                         "sessions), then set `on`")
-
-
-def run_roles(conn, args):
-    """Phase 5a A3: the shadow log of the permission matrix (setting roles_enforce): what it would have refused,
-    turned into a proposal or hidden from a listing, grouped for the daily list the task-manager reviews."""
-    if args.roles_cmd == "mode":
-        if args.set_mode == "on":
-            roles_on_wait(conn)
-        if args.set_mode:
-            act(conn, "setting.set", key="roles_enforce", value=args.set_mode)   # perform lets this repair through
-        problem = actions.roles_mode_problem(conn)
-        mode = None if problem else actions.roles_mode(conn)
-        if args.json:
-            return print(json.dumps({"roles_enforce": mode, "problem": problem}))
-        return print(f"roles_enforce: {mode}" if mode else
-                     f"roles_enforce: UNUSABLE\nPROBLEM: the saved value can't be used (every write the matrix "
-                     f"would not allow fails until it is repaired: `python3 tasks.py roles mode --set shadow`): "
-                     f"{problem}")
-    day = args.day or (None if args.since else datetime.now(ZoneInfo("Europe/Berlin")).strftime("%Y-%m-%d"))
-    rows = store.roles_shadow_list(conn, day, args.since)
+def run_roles(args):
+    """`roles mode`: the role rules are always enforced (permissions.py, phase 5a A8). Kept because the standing
+    rules and notes name it."""
     if args.json:
-        return dump(rows)
-    if not rows:
-        return print("nothing the matrix would have refused" + (f" on {day}" if day else ""))
-    for r in rows:
-        print(f"{r['day']}  {r['n']:>4}x  {r['outcome']:<8} {r['action']:<24} {r['actor']}  {r['reason']}")
-    return None
+        return print(json.dumps({"roles_enforce": "on", "problem": None}))
+    return print("roles_enforce: on")
 
 
 def print_proposal(p, names, full=False):
     """One proposal: a line, and with `full` its payload (the exact params the approval would apply)."""
-    mark = " [applied under shadow]" if p["shadow"] else ""
+    mark = " [applied in the shadow week]" if p["shadow"] else ""
     print(f"P-{p['id']:<4} {p['status']:<9} {names.get(p['project_id'], '-'):<14} {p['actor']}  {p['summary']}{mark}")
     if full:
         print(f"       proposed {berlin(p['created_at'])}" + (f", {p['status']} by {p['reviewer']}: {p['note'] or ''}"
@@ -664,9 +628,6 @@ def write_machine_file(path, rec, replace=True):
         raise
 
 
-ROLES_ON_AFTER = timedelta(hours=20)     # `roles mode --set on` waits this long after the host's machine user registered
-
-
 def _undo_registration(conn, r, why):
     """register-host failed after the machine user was registered: revoke it (its token with it), so the owner
     re-runs the command; when even that fails, say exactly what is left and how to finish by hand."""
@@ -689,7 +650,6 @@ def register_host(conn, args):
     is full control, D-290), inside the container (the token belongs to the host: K2), when this host has a
     machine user already (a lost token is re-issued with `machine code --user ID`), or when the token file
     can't be written (checked before the code is spent)."""
-    import socket
     import roles
     env = os.environ
     if host_mod.in_container():
@@ -723,11 +683,7 @@ def register_host(conn, args):
         _undo_registration(conn, r, f"the token file {path} could not be written ({type(e).__name__}: {e})")
     out = {"user_id": r["user_id"], "label": r["label"], "token_id": r["token_id"], "file": path, "owner": True}
     done = (f"machine {r['user_id']} ({r['label']}) registered for this host and granted the owner role; "
-            f"token written to {path}\nSessions that start from now on act as machine:{r['user_id']} (owner). "
-            "Next: stay in shadow for at least one night (the matrix has never seen this principal), then check "
-            "`python3 tasks.py roles shadow --since <day of registration>` for `machine:` rows and only then "
-            f"`python3 tasks.py roles mode --set on` (it refuses within {ROLES_ON_AFTER.total_seconds() // 3600:g} h "
-            "of the registration).")
+            f"token written to {path}\nSessions that start from now on act as machine:{r['user_id']} (owner).")
     try:
         deliver(g)
     except ValueError as e:      # everything else is done: say so
@@ -1265,7 +1221,7 @@ def run(conn, args):
     elif c == "grant":
         return run_grant(conn, args) or 0
     elif c == "roles":
-        return run_roles(conn, args) or 0
+        return run_roles(args) or 0
     elif c in ("proposals", "review"):
         return run_proposals(conn, args) or 0
     elif c == "runs":
@@ -1978,7 +1934,7 @@ def parser():
     p.add_argument("--project", help="name or directory (default: every project you may see)")
     p.add_argument("--all", action="store_true", help="every proposal, the decided ones too")
     p.add_argument("--status", choices=("proposed", "approved", "edited", "rejected", "postponed"))
-    p.add_argument("--shadow", action="store_true", help="also those recorded while roles_enforce=shadow")
+    p.add_argument("--shadow", action="store_true", help="also the shadow week's old records (already applied)")
     p.add_argument("--show", type=int, metavar="ID", help="one proposal with its payload")
     p = sub.add_parser("review", parents=[js], help="decide an agent's proposal (D-188): approve | edit | reject | "
                                                     "postpone")
@@ -2000,15 +1956,9 @@ def parser():
                                                      "(the task-manager's step)")
     p.add_argument("id", type=int)
 
-    p = sub.add_parser("roles", help="the permission matrix in shadow mode (phase 5a A3): shadow | mode")
+    p = sub.add_parser("roles", help="the role rules (permissions.py): mode (they are always on)")
     rs = p.add_subparsers(dest="roles_cmd", required=True)
-    q = rs.add_parser("shadow", parents=[js], help="what the matrix would have refused, made a proposal or "
-                      "hidden (today's list; --day, --since for others)")
-    q.add_argument("--day", help="YYYY-MM-DD (Berlin), default today")
-    q.add_argument("--since", help="every day from YYYY-MM-DD on")
-    q = rs.add_parser("mode", parents=[js], help="the roles_enforce setting (--set: write it, the repair of an "
-                      "unusable saved value)")
-    q.add_argument("--set", dest="set_mode", choices=("shadow", "on"), help="save this value (setting.set)")
+    rs.add_parser("mode", parents=[js], help="answers roles_enforce: on")
     return ap
 
 

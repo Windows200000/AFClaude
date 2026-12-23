@@ -348,23 +348,6 @@ class ThreeServicesTest(unittest.TestCase):
         with mock.patch.object(deploy, "mcp_enabled", return_value=True):
             self.assertEqual(deploy.container_names("x"), ["x-runner", "x-mcp", "x-web"])
 
-    def test_the_mcp_profile_is_refused_while_roles_are_not_on(self):
-        with mock.patch.object(deploy, "mcp_enabled", return_value=False):
-            self.assertTrue(deploy.check_mcp_profile("services", mode=lambda: self.fail("no read without the profile")))
-        with mock.patch.object(deploy, "mcp_enabled", return_value=True):
-            self.assertTrue(deploy.check_mcp_profile("single", mode=lambda: self.fail("single layout: no mcp service")))
-            self.assertTrue(deploy.check_mcp_profile("services", mode=lambda: "on"))
-            with mock.patch("builtins.print") as out:
-                self.assertFalse(deploy.check_mcp_profile("services", mode=lambda: "shadow"))
-            self.assertIn("roles_enforce is 'shadow'", out.call_args[0][0])
-            self.assertIn("Nothing was drained", out.call_args[0][0])
-            import actions
-            def broken():
-                raise actions.RolesFailure("the saved roles_enforce setting can't be used", "bad", "fix")
-            with mock.patch("builtins.print") as out:
-                self.assertFalse(deploy.check_mcp_profile("services", mode=broken))
-            self.assertIn("unusable", out.call_args[0][0])
-
     def test_check_quickview_env_needs_the_same_data_folder_as_docker_env(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d, mock.patch("builtins.print") as out:
@@ -585,7 +568,7 @@ class MainFlowTest(unittest.TestCase):
 
     layout = "services"
 
-    def _main(self, argv=(), compose_rc=0, healthy=True, profiles="", roles="on", prune_rc=0):
+    def _main(self, argv=(), compose_rc=0, healthy=True, profiles="", prune_rc=0):
         events = []
         runs = []
         self.stale = []
@@ -604,7 +587,6 @@ class MainFlowTest(unittest.TestCase):
              mock.patch.object(deploy, "check_old_container", return_value=True), \
              mock.patch.object(deploy, "check_start_guard", return_value=True), \
              mock.patch.object(deploy, "env_value", side_effect=lambda name, *a, **k: profiles if name == "COMPOSE_PROFILES" else ""), \
-             mock.patch("actions.roles_mode", return_value=roles), \
              mock.patch.object(deploy, "alert", side_effect=lambda s, b: events.append(("alert", s))), \
              mock.patch.object(deploy, "drop_stale_mcp", side_effect=lambda lay, **k: self.stale.append(lay) or False), \
              mock.patch.object(deploy, "code_version", return_value="abc1234"), \
@@ -643,12 +625,6 @@ class MainFlowTest(unittest.TestCase):
         rc, events, _ = self._main(profiles="mcp")
         self.assertEqual(rc, 0)
         self.assertIn(("health", ("afclaude-runner", "afclaude-mcp", "afclaude-web")), events)
-
-    def test_the_mcp_profile_with_roles_in_shadow_refuses_before_the_drain(self):
-        if self.layout != "services":
-            self.skipTest("the single layout has no mcp service")
-        rc, events, runs = self._main(profiles="mcp", roles="shadow")
-        self.assertEqual((rc, events, runs), (1, [], []))
 
     def test_unhealthy_after_the_recreate_is_exit_1_and_alerted(self):
         rc, events, _ = self._main(healthy=False)

@@ -1028,7 +1028,7 @@ def audit_section(db: str, since: str, until: str | None) -> str:
         raise ManifestError(f"audit_log in {db}: {e}") from e
     finally:
         conn.close()
-    writes = [r for r in rows if not r["refused"]]       # a refused write (roles_enforce=on) changed nothing
+    writes = [r for r in rows if not r["refused"]]       # a refused write changed nothing
     head = f"audit_log {lo} .. {until and hi or 'now'}: {len(writes)} rows"
     if len(writes) != len(rows):
         head += f" (+{len(rows) - len(writes)} refused writes, not counted)"

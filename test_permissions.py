@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Tests for phase 5a A3 (docs/phase5a_plan.md §3.4, §5 A3): the permission matrix (permissions.py) and its shadow
-mode in actions.perform. Temp DBs only.
+"""Tests for phase 5a A3/A8 (docs/phase5a_plan.md §3.4, §5): the permission matrix (permissions.py) as
+actions.perform applies it. Temp DBs only.
 
   the matrix      every action x every principal (host owner, owner, manager, editor, viewer, none, machine with and
                   without a grant, task-manager of the project / of another / of AFClaude, agent, runner) gives
                   allowed / proposal / refused as the plan's classes say; an action with no entry fails
   rules           viewers read questions but can't answer; only managers and owners force; managers can't touch
                   global settings or the project rank; agents' direct writes and proposals; D-283's pause clear
-  shadow          nothing new is refused or proposed: the same writes give the same results, audit rows and errors
-                  with the matrix patched away; every would-be refusal is a roles_shadow row and a warning
-  guard           roles_enforce=on is refused until this host's machine user holds an owner grant (D-330)
-  reads           read_filter shows everything in shadow (logging what it would hide), narrows with `on`
+  always          perform does what the matrix says; nothing an autonomous caller was refused before A8 opened up;
+                  what an older DB still holds (the roles_enforce row, roles_shadow) changes nothing
+  around          ways past the matrix: an unknown or oddly written target, another project's session named next to an
+                  own project, a crashing check, a reused idempotency key
+  reads           read_filter narrows a listing to what the caller may see
 
     python3 -m unittest test_permissions
 """
@@ -18,7 +19,6 @@ import contextlib
 import io
 import json
 import os
-import socket
 import sqlite3
 import sys
 import tempfile
@@ -31,9 +31,7 @@ sys.path.insert(0, HERE)
 import testenv  # noqa: E402,F401  (temp DB first)
 import actions  # noqa: E402
 import failstop  # noqa: E402
-import identity  # noqa: E402
 import permissions  # noqa: E402
-import roles  # noqa: E402
 import store  # noqa: E402
 import tasks  # noqa: E402
 
@@ -221,7 +219,7 @@ class Rules(Base):
         for name in ("task.answer", "question.answer", "question.decide"):
             self.assertEqual(self.outcome(name, "viewer", task_id=q), "refused")
             self.assertEqual(self.outcome(name, "editor", task_id=q), "allowed")
-        seen = actions.read_filter(self.conn, self.actor["viewer"], None, "cli", "tasks",
+        seen = actions.read_filter(self.conn, self.actor["viewer"], None, "tasks",
                                    store.list_tasks(self.conn, kind=store.QUESTION_KIND), lambda t: t["project_id"])
         self.assertEqual([t["id"] for t in seen], [q])
         vis = permissions.visible_projects(self.conn, self.actor["viewer"])
@@ -539,308 +537,216 @@ class Rules(Base):
             self.assertIsNone(permissions.afclaude_project_id(self.conn))
 
 
-class Shadow(Base):
-    def shadow_rows(self):
-        return [dict(r) for r in self.conn.execute("SELECT * FROM roles_shadow ORDER BY id")]
+# The actions the pre-matrix rule kept from every autonomous caller (actions.py `owner_only`, removed in phase 5a
+# A8): an agent may still do none of them (prompt variables: propose only), and a task-manager exactly these.
+FORMER_OWNER_ONLY = (
+    "project.delete project.manager_launch session.decide session.clear rule.add rule.remove setting.set "
+    "setting.reset setting.import automation.set automation.set_project install.stamp install.legacy_root "
+    "install.claude_config install.setup_step install.working_root install.setup_setting install.path_map "
+    "install.validation writers.set models.forget install.restored install.moved install.unfenced window.set "
+    "prompt.set prompt.reset prompt_var.set prompt_var.reset prompt_var.migrate request.add sprint.start "
+    "sprint.update sprint.end start_insert.set inbox.post inbox.retry inbox.dismiss notice.dismiss "
+    "question.answer question.decide grant.set grant.remove grant.sync_groups user.rename user.revoke "
+    "machine.rename machine.revoke machine.code "
+).split()
+TASK_MANAGER_MAY = {
+    "tm_own": {"automation.set_project", "prompt_var.set", "prompt_var.reset"},                  # D-335, D-197
+    "tm_other": set(),
+    "tm_afclaude": set(("automation.set install.stamp install.legacy_root install.claude_config install.restored "  # D-283
+                        "install.moved models.forget prompt_var.migrate setting.import start_insert.set "
+                        "writers.set").split()),
+}
 
-    def test_a_refused_write_goes_on_and_is_logged(self):
-        m = self.users["machine_ungranted"]
-        with self.assertLogs("afclaude.roles", "WARNING") as lg:
-            r = actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": 4.0},
-                                actor=f"machine:{m}", via="mcp")
-        self.assertEqual(r["value"], 4.0)                                        # the write happened
-        rows = self.shadow_rows()
-        self.assertEqual([(x["action"], x["outcome"], x["actor"]) for x in rows],
-                         [("setting.set", "refused", f"machine:{m}")])
-        self.assertIn("would be refused", lg.output[0])
-        self.assertEqual(actions.get_setting(self.conn, "session_hours"), 4.0)
 
-    def test_an_agent_write_that_would_be_a_proposal_is_applied(self):
-        r = actions.perform(self.conn, "task.add", {"title": "from an agent", "project": "alpha"},
-                            actor=self.actor["agent"], via="mcp", autonomous=True)
-        self.assertEqual(r["title"], "from an agent")
-        self.assertEqual([x["outcome"] for x in self.shadow_rows()], ["proposal"])
+class Always(Base):
+    """Phase 5a A8: the matrix always applies (no roles_enforce setting, no shadow mode, no older second rule)."""
 
-    def test_the_old_rule_still_refuses_and_the_shadow_row_stays(self):
-        with self.assertRaises(actions.Forbidden) as e, self.assertLogs("afclaude.roles", "WARNING"):
-            actions.perform(self.conn, "rule.add", {"scope": "project", "match": "/x", "decision": "ignore"},
-                            actor=self.actor["agent"], via="mcp", autonomous=True)
-        self.assertIn("not allowed for an autonomous", str(e.exception))
-        self.assertEqual([x["action"] for x in self.shadow_rows()], ["rule.add"])    # outlived the rollback
-        self.assertEqual(store.list_rules(self.conn), [])
+    def test_perform_does_exactly_what_the_matrix_says_for_every_action_and_principal(self):
+        ran = []
 
-    def test_a_crashing_check_never_fails_a_shadow_write_and_is_logged(self):
-        with mock.patch.object(permissions, "check", side_effect=KeyError("boom")), \
-                self.assertLogs("afclaude.roles", "WARNING") as lg:
-            r = self.cli("task.add", title="still written", project="alpha")
-        self.assertEqual(r["title"], "still written")
-        self.assertIn("check itself failed", lg.output[0])
-        self.assertEqual([x["outcome"] for x in self.shadow_rows()], ["refused"])
+        def stub(c, ctx, **kw):
+            ran.append(1)
+            return actions.Result(None, None, None, None, changed=False)
 
-    def test_allowed_writes_leave_no_shadow_row(self):
-        self.cli("task.add", title="x", project="alpha")
-        actions.perform(self.conn, "task.add", {"title": "y", "project": "alpha"}, actor=self.actor["editor"],
-                        via="mcp")
-        self.assertEqual(self.shadow_rows(), [])
-
-    def test_a_replayed_idempotency_key_is_not_checked_again(self):
-        kw = dict(actor=self.actor["machine_ungranted"], via="mcp", key="replay-key-1")
-        actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": 3.0}, **kw)
-        actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": 3.0}, **kw)
-        self.assertEqual(len(self.shadow_rows()), 1)
-
-    def test_the_warning_is_once_per_actor_action_and_hour(self):
-        actions._roles_logged.clear()
-        m = f"machine:{self.users['machine_ungranted']}"
-        with self.assertLogs("afclaude.roles", "WARNING") as lg:
-            for v in (3.0, 4.0, 5.0):
-                actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": v}, actor=m, via="mcp")
-        self.assertEqual(len(lg.output), 1)
-        self.assertEqual(len(self.shadow_rows()), 3)             # the table keeps every one
-
-    def test_a_failing_shadow_insert_is_an_error_and_an_alert_saying_the_write_went_through(self):
-        m = f"machine:{self.users['machine_ungranted']}"
-        with mock.patch.object(actions, "roles_shadow_add", side_effect=RuntimeError("boom")), \
-                mock.patch.object(failstop, "fail") as fail:
-            with self.assertRaises(actions.RolesFailure) as e:
-                actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": 2.0}, actor=m, via="mcp")
-        self.assertIn("WAS carried out", str(e.exception))
-        self.assertIn("boom", str(e.exception))
-        self.assertEqual(actions.get_setting(self.conn, "session_hours"), 2.0)      # the write is committed
-        fail.assert_called_once()
-        self.assertEqual(fail.call_args.args[:2], ("roles", "the shadow log could not be written"))
-        self.assertIn("WAS carried out and is committed", fail.call_args.args[2])
-
-    def test_a_failing_shadow_insert_after_a_refusal_says_the_action_was_not_carried_out(self):
-        actions._roles_logged.clear()
-        m = f"machine:{self.users['machine_ungranted']}"
-        with mock.patch.object(actions, "roles_shadow_add", side_effect=RuntimeError("boom")), \
-                mock.patch.object(failstop, "fail") as fail:
-            with self.assertRaises(actions.RolesFailure) as e:
-                actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": -5.0}, actor=m, via="mcp")
-        self.assertIsInstance(e.exception.__cause__, ValueError)                   # the old rule's own error, chained
-        self.assertIn("NOT carried out", fail.call_args.args[2])
-
-    def test_the_failure_alert_goes_through_failstop_once_per_cause(self):
-        """Real failstop: pause set (actor runner:roles), one alert, the same cause not alerted again."""
-        actions._roles_logged.clear()
-        m = f"machine:{self.users['machine_ungranted']}"
-        alerts = []
-        with mock.patch.object(actions, "roles_shadow_add", side_effect=RuntimeError("boom")), \
-                mock.patch.object(failstop, "_notify", side_effect=lambda s, b: alerts.append((s, b))), \
-                mock.patch.object(failstop, "_stderr_log"), \
-                mock.patch.object(failstop, "_current", return_value={"paused": False}), \
-                mock.patch.object(failstop, "_set_pause", return_value=None) as pause, \
-                self.assertLogs("afclaude.roles", "ERROR"):
-            for v in (3.0, 4.0, 5.0):
-                with self.assertRaises(actions.RolesFailure):
-                    actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": v}, actor=m, via="mcp")
-        self.assertEqual(len(alerts), 1)
-        self.assertIn("the shadow log could not be written", alerts[0][0])
-        self.assertIn("WAS carried out", alerts[0][1])
-        pause.assert_called_once()                                   # the install-wide pause, reason names the cause
-        self.assertEqual(pause.call_args.args[0], "roles")
-        self.assertIn("the shadow log could not be written", pause.call_args.args[1])
-
-    def test_no_write_changes_outcome_with_the_matrix_patched_away(self):
-        """The same scenarios with and without the matrix: equal results, errors and audit rows."""
-        agent, m = self.actor["agent"], f"machine:{self.users['machine_ungranted']}"
-        scenarios = [("task.add", {"title": "a", "project": "alpha"}, agent, True),
-                     ("task.add", {"title": "b", "project": "beta"}, agent, True),
-                     ("rule.add", {"scope": "project", "match": "/x", "decision": "ignore"}, agent, True),
-                     ("setting.set", {"key": "session_hours", "value": 4.0}, m, False),
-                     ("project.move", {"project": "beta", "rank": 1}, self.actor["editor"], False),
-                     ("task.update", {"task_id": self.task, "note": "n"}, self.actor["viewer"], False),
-                     ("doc.append", {"project": "alpha", "name": "progress", "text": "x\n"}, agent, True),
-                     ("task.finish", {"task_id": 424242}, self.actor["tm_other"], False),
-                     ("decision.add", {"title": "z", "topics": ["x"], "author": "task-manager"}, agent, True)]
-
-        def run(patched):
-            out = []
-            ctx = mock.patch.object(permissions, "check", return_value=permissions.Verdict("allowed", "x")) \
-                if patched else contextlib.nullcontext()
-            with ctx, contextlib.redirect_stderr(io.StringIO()):
-                for name, params, actor, auto in scenarios:
+        for spec in actions.ACTIONS.values():
+            patch = mock.patch.object(spec, "fn", stub)
+            patch.start()
+            self.addCleanup(patch.stop)
+        bad = []
+        with mock.patch.object(actions, "_refusal_after"):          # the audit row and alert: tested elsewhere
+            for name, spec in sorted(actions.ACTIONS.items()):
+                allowed = spec.params | (set(spec.extra_names) if spec.extra else set())
+                params = {k: v for k, v in self.params.get(name, {}).items() if k in allowed}
+                params = {**{k: "x" for k in spec.required if k not in params}, **params}
+                for who in ORDER:
+                    want = permissions.check(self.conn, name, params, self.actor[who]).outcome
+                    before = len(ran)
                     try:
-                        r = actions.perform(self.conn, name, params, actor=actor, via="mcp", autonomous=auto)
-                        out.append(("ok", json.dumps(r, sort_keys=True, default=str)))
-                    except Exception as e:  # noqa: BLE001 - the comparison is the point
-                        out.append((type(e).__name__, str(e)))
-            return out
+                        actions.perform(self.conn, name, params, actor=self.actor[who], via="mcp",
+                                        autonomous=who.startswith("tm_") or who == "agent")
+                        got = "allowed" if len(ran) > before else "nothing ran"
+                    except actions.Proposed:
+                        got = "proposal"
+                    except actions.RoleRefusal:
+                        got = "refused"
+                    if got != want or (got != "allowed" and len(ran) > before):
+                        bad.append(f"{name} by {who}: {got} (matrix: {want})")
+        self.assertEqual(bad, [], "\n".join(bad))
 
-        def audit():
-            return [(r["actor"], r["action"], r["target_id"], r["before"], r["after"])
-                    for r in reversed(store.audit_log(self.conn, limit=1000))]
+    def test_no_autonomous_caller_gained_anything_from_the_old_owner_only_rule_going(self):
+        self.assertLessEqual(set(FORMER_OWNER_ONLY), set(actions.ACTIONS))
+        for name in FORMER_OWNER_ONLY:
+            over = [{}] + ([{"paused": True}] if name.startswith("automation.") else [])
+            for params in over:                                         # a pause clear, then a pause
+                got = self.outcome(name, "agent", **params)
+                self.assertEqual(got, "proposal" if name in ("prompt_var.set", "prompt_var.reset") else "refused",
+                                 name)
+            for who, may in TASK_MANAGER_MAY.items():
+                self.assertEqual(self.outcome(name, who), "allowed" if name in may else "refused", f"{name} {who}")
+        for name in ("automation.set", "automation.set_project"):       # a task-manager never pauses past D-335
+            self.assertEqual(self.outcome(name, "tm_other", paused=True), "refused", name)
+        self.assertEqual(self.outcome("automation.set", "tm_afclaude", paused=True), "refused")
 
-        before = len(audit())
-        with_matrix = run(False)
-        a1 = audit()[before:]
-        self.tearDown()
-        self.setUp()
-        before = len(audit())
-        without = run(True)
-        a2 = audit()[before:]
-        scrub = lambda xs: json.dumps(xs, default=str).replace(  # noqa: E731 - ids/times differ per DB
-            "T", "").replace("Z", "")
-        self.assertEqual([x[0] for x in with_matrix], [x[0] for x in without])
-        self.assertEqual([x[1] for x in with_matrix if x[0] != "ok"], [x[1] for x in without if x[0] != "ok"])
-        self.assertEqual([(a[0], a[1]) for a in a1], [(a[0], a[1]) for a in a2])
-        self.assertTrue(any(x[0] != "ok" for x in with_matrix) and any(x[0] == "ok" for x in with_matrix))
-        self.assertEqual(len(scrub(a1)), len(scrub(a2)))
+    def test_a_stored_roles_enforce_row_and_shadow_table_change_nothing(self):
+        """An existing DB, backup or bundle from before A8 carries the setting's row and the roles_shadow table."""
+        self.conn.execute("CREATE TABLE IF NOT EXISTS roles_shadow (id INTEGER PRIMARY KEY, actor TEXT)")
+        self.conn.execute("INSERT INTO roles_shadow(actor) VALUES ('old')")
+        for value in ("shadow", "on", "maybe"):
+            with self.subTest(value):
+                store.put_setting(self.conn, "roles_enforce", value, "cli")
+                self.conn.commit()
+                conn = store.connect(self.db)
+                self.addCleanup(conn.close)
+                self.assertNotIn("roles_enforce", actions.settings(conn))
+                self.assertRaises(ValueError, actions.get_setting, conn, "roles_enforce")
+                self.cli("setting.set", key="session_hours", value=4.0)
+                self.cli("setting.reset", key="session_hours")
+                with mock.patch.object(failstop, "fail"), self.assertRaises(actions.RoleRefusal):
+                    actions.perform(conn, "setting.set", {"key": "session_hours", "value": 3.0},
+                                    actor=self.actor["machine_ungranted"], via="mcp")
+        self.assertEqual(self.conn.execute("SELECT actor FROM roles_shadow").fetchone()[0], "old")
 
-    def test_shadow_list_groups_by_day_actor_action_outcome_reason(self):
-        m = f"machine:{self.users['machine_ungranted']}"
-        with self.assertLogs("afclaude.roles", "WARNING"):
-            for v in (3.0, 4.0):
-                actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": v}, actor=m, via="mcp")
-            actions.perform(self.conn, "task.add", {"title": "p", "project": "alpha"}, actor=self.actor["agent"],
-                            via="mcp", autonomous=True)
-        rows = store.roles_shadow_list(self.conn)
-        by = {(r["action"], r["outcome"]): r["n"] for r in rows}
-        self.assertEqual(by, {("setting.set", "refused"): 2, ("task.add", "proposal"): 1})
-        today = rows[0]["day"]
-        self.assertEqual(len(store.roles_shadow_list(self.conn, day=today)), 2)
-        self.assertEqual(store.roles_shadow_list(self.conn, day="2000-01-01"), [])
-
-    def test_the_cli_prints_the_daily_list(self):
-        m = f"machine:{self.users['machine_ungranted']}"
-        with self.assertLogs("afclaude.roles", "WARNING"):
-            actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": 4.0}, actor=m, via="mcp")
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(tasks.main(["--db", self.db, "roles", "shadow"]), 0)
-        self.assertIn("setting.set", out.getvalue())
-        self.assertIn("refused", out.getvalue())
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            tasks.main(["--db", self.db, "roles", "mode"])
-        self.assertIn("shadow", out.getvalue())
-
-
-class Guard(Base):
-    def register_host_machine(self, owner=True, revoke=False):
-        code = roles.new_registration_code()
-        self.cli("machine.code", code_sha256=roles.code_sha256(code))
-        r = actions.register_machine(self.conn, code, socket.gethostname(), actor="cli", via="cli")
-        if owner:
-            self.cli("grant.set", user_id=r["user_id"], scope="owner")
-        if revoke:
-            self.cli("machine.revoke", user_id=r["user_id"])
-        return r
-
-    def test_on_is_refused_until_the_host_has_a_machine_owner(self):
-        with self.assertRaises(ValueError) as e:
-            self.cli("setting.set", key="roles_enforce", value="on")
-        self.assertIn("D-330", str(e.exception))
-        self.assertEqual(actions.roles_mode(self.conn), "shadow")
-        self.register_host_machine(owner=False)                    # a machine without the owner grant: still no
-        with self.assertRaises(ValueError):
-            self.cli("setting.set", key="roles_enforce", value="on")
-
-    def test_a_machine_owner_of_another_host_does_not_count(self):
-        code = roles.new_registration_code()
-        self.cli("machine.code", code_sha256=roles.code_sha256(code))
-        r = actions.register_machine(self.conn, code, "some-other-host", actor="cli", via="cli")
-        self.cli("grant.set", user_id=r["user_id"], scope="owner")
-        with self.assertRaises(ValueError):
-            self.cli("setting.set", key="roles_enforce", value="on")
-
-    def test_a_revoked_host_machine_does_not_count(self):
-        self.register_host_machine(revoke=True)
-        with self.assertRaises(ValueError):
-            self.cli("setting.set", key="roles_enforce", value="on")
-
-    def test_with_a_host_machine_owner_on_is_allowed_and_refuses(self):
-        r = self.register_host_machine()
-        self.cli("setting.set", key="roles_enforce", value="on")
-        self.assertEqual(actions.roles_mode(self.conn), "on")
-        with self.assertRaises(actions.Forbidden) as e:
-            actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": 4.0},
-                            actor=self.actor["machine_ungranted"], via="mcp")
-        self.assertIn("refused", str(e.exception))
-        with self.assertRaises(actions.Proposed) as e:                     # A4: stored, not refused
-            actions.perform(self.conn, "task.add", {"title": "x", "project": "alpha"}, actor=self.actor["agent"],
-                            via="mcp", autonomous=True)
-        self.assertIn("proposed as P-", str(e.exception))
-        actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": 4.0},
-                        actor=f"machine:{r['user_id']}", via="mcp")                       # the owner machine: fine
-        self.assertEqual(actions.get_setting(self.conn, "session_hours"), 4.0)
-
-    def test_on_makes_an_identity_conflict_a_refusal(self):
-        self.register_host_machine()
-        self.cli("setting.set", key="roles_enforce", value="on")
-        self.assertRaises(identity.IdentityConflict, identity.conflict, "x", self.conn)
-        self.cli("setting.set", key="roles_enforce", value="shadow")
-        with self.assertLogs("afclaude.identity", "WARNING"):
-            identity.conflict("x again", self.conn)
-
-    def bad_mode(self, how):
-        """An unusable saved roles_enforce: an unknown value, or `on` after the host's machine owner went away."""
-        if how == "unknown":
-            store.put_setting(self.conn, "roles_enforce", "maybe", "test")
-            self.conn.commit()
-            return "maybe"
-        r = self.register_host_machine()
-        self.cli("setting.set", key="roles_enforce", value="on")
-        self.cli("machine.revoke", user_id=r["user_id"])
-        return "D-330"
-
-    def test_an_unusable_saved_mode_raises_and_alerts_once_per_cause(self):
-        for how in ("unknown", "gone"):
-            with self.subTest(how):
-                self.setUp()
-                needle = self.bad_mode(how)
-                with mock.patch.object(failstop, "fail") as fail, self.assertRaises(actions.RolesFailure) as e:
-                    actions.roles_mode(self.conn)
-                self.assertIn(needle, str(e.exception))
-                with mock.patch.object(failstop, "fail") as fail2, self.assertRaises(actions.RolesFailure):
-                    actions.roles_mode(self.conn)                 # the same cause again: raised, not alerted again
-                fail.assert_called_once()
-                self.assertEqual(fail.call_args.args[:2], ("roles", "the saved roles_enforce setting can't be used"))
-                self.assertIn(needle, fail.call_args.args[2])
-                fail2.assert_not_called()
-                self.assertIn(needle, actions.roles_mode_problem(self.conn))
-
-    def test_a_write_the_matrix_would_not_allow_fails_while_the_mode_is_unusable(self):
-        self.bad_mode("unknown")
-        with mock.patch.object(failstop, "fail") as fail, self.assertRaises(actions.RolesFailure):
-            actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": 4.0},
-                            actor=self.actor["machine_ungranted"], via="mcp")
-        fail.assert_called_once()                                  # reported after the transaction
-        self.assertNotEqual(actions.get_setting(self.conn, "session_hours"), 4.0)
-        self.cli("setting.set", key="session_hours", value=3.0)    # an allowed write does not consult the mode
-        self.assertEqual(actions.get_setting(self.conn, "session_hours"), 3.0)
-
-    def test_the_owner_can_repair_an_unusable_mode_but_only_as_the_matrix_allows(self):
-        for how in ("unknown", "gone"):
-            with self.subTest(how):
-                self.setUp()
-                self.bad_mode(how)
-                with mock.patch.object(failstop, "fail"):
-                    with self.assertRaises(actions.Forbidden):    # a machine user the matrix refuses: no repair
-                        actions.perform(self.conn, "setting.set", {"key": "roles_enforce", "value": "shadow"},
-                                        actor=self.actor["machine_ungranted"], via="mcp")
-                    self.cli("setting.set", key="roles_enforce", value="shadow")        # the owner repairs it
-                self.assertEqual(actions.roles_mode(self.conn), "shadow")
-                self.assertIsNone(actions.roles_mode_problem(self.conn))
-        self.setUp()
-        self.bad_mode("unknown")
-        with mock.patch.object(failstop, "fail"):
-            self.cli("setting.reset", key="roles_enforce")                              # reset repairs it too
-        self.assertEqual(actions.roles_mode(self.conn), "shadow")
-
-    def test_roles_mode_cli_shows_the_problem_and_repairs(self):
-        self.bad_mode("unknown")
-        def run(*a):
+    def test_roles_mode_still_answers_on(self):
+        for argv, want in ((["roles", "mode"], "roles_enforce: on"),
+                           (["roles", "mode", "--json"], '"roles_enforce": "on"')):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                tasks.main(["--db", self.db, "roles", "mode", *a])
-            return out.getvalue()
-        self.assertIn("UNUSABLE", run())
-        self.assertIn("maybe", run())
-        self.assertIsNone(json.loads(run("--json"))["roles_enforce"])
-        self.assertIn("roles_enforce: shadow", run("--set", "shadow"))
-        self.assertEqual(json.loads(run("--json")), {"roles_enforce": "shadow", "problem": None})
+                tasks.main(["--db", self.db, *argv])
+            self.assertIn(want, out.getvalue())
+
+
+class Around(Base):
+    """Ways around the matrix (5a A8 review): a target it can't find, a crashing check, a replayed key."""
+
+    # required fields with a value their action takes, so that only the target can stop the write
+    FILL = {"title": "pwned", "text": "pwned text", "answer": "yes", "question": "why?", "note": "n", "reason": "r",
+            "body": "b", "content": "c", "words": "one two three", "name": "progress", "topics": ["x"], "add": ["x"],
+            "keywords": ["x"], "priority": "low", "position": 1, "decision": "reject", "action": "dismiss",
+            "author": "task-manager", "session": "aaaaaaaa-0000-4000-8000-0000000000ff", "status": "done",
+            "direction": "up", "to": 1, "result": "r", "value": "v", "option": 0, "choice": 0}
+    TARGETS = ("task_id", "decision", "notice_id", "notice", "message_id", "proposal_id", "project", "target")
+
+    def content(self):
+        """Every table but what a refusal itself writes (its audit row and alert)."""
+        skip = {"audit_log", "app_log", "docs", "doc_versions", "idempotency_keys", "alerts", "sqlite_sequence", "meta"}
+        names = [r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+        return {n: [tuple(r) for r in self.conn.execute(f'SELECT * FROM "{n}"')] for n in names if n not in skip}
+
+    def test_a_target_the_matrix_cannot_find_never_lets_a_write_through(self):
+        """check() lets `target not found` pass because the action refuses it: it must, for every form SQLite or
+        int() would still match to the real row ('5', 5.0, ' 5', '#5')."""
+        ran, tried = [], 0
+        base = self.content()
+        for name, spec in sorted(actions.ACTIONS.items()):
+            perm = permissions.MATRIX[name]
+            if perm.credential or perm.scope == "global":
+                continue
+            allowed = spec.params | (set(spec.extra_names) if spec.extra else set())
+            good = {**{k: self.FILL.get(k, "x") for k in spec.required}, **self.params.get(name, {})}
+            for key in [k for k in self.TARGETS if k in good and k in allowed]:
+                v = good[key]
+                pid = {"alpha": self.A}.get(v, v)
+                odd = [str(pid), f" {pid}", f"#{pid}", f"{pid}.0", [pid], {"id": pid}, True, b"5", 2**70, "%", "alpha ",
+                       " alpha", "ALPHA"]
+                if isinstance(pid, int):
+                    odd += [float(pid), -pid]
+                for bad in odd:
+                    for who in ("none", "machine_ungranted", "viewer", "tm_other", "agent"):
+                        params = {k: x for k, x in {**good, key: bad}.items() if k in allowed}
+                        if self.verdict(name, params, who) == "proposal":
+                            continue
+                        tried += 1
+                        with mock.patch.object(actions, "_refusal_after"), contextlib.suppress(
+                                ValueError, TypeError, OverflowError, sqlite3.InterfaceError, sqlite3.ProgrammingError,
+                                store.NotFound, actions.Forbidden, actions.Conflict, store.DBError):
+                            actions.perform(self.conn, name, params, actor=self.actor[who], via="mcp")
+                            ran.append(f"{name} {key}={bad!r} by {who}")
+        self.assertGreater(tried, 500)
+        self.assertEqual(ran, [], "\n".join(ran))
+        self.assertEqual(self.content(), base)
+
+    def verdict(self, name, params, who):
+        try:
+            return permissions.check(self.conn, name, params, self.actor[who]).outcome
+        except Exception:                                            # noqa: BLE001 - perform makes it a refusal
+            return "crash"
+
+    def test_a_reference_is_read_as_the_action_reads_it(self):
+        """The text "1" names a project, never project 1: it must not create one (or write to one called so)."""
+        n = self.conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+        for name, f in (("task.add", {"title": "x"}), ("task.ask", {"question": "x?"}), ("task.edit", {"task_id": self.task})):
+            for who in ("manager", "editor", "machine_granted", "tm_own", "agent"):
+                with self.subTest(name, who=who):
+                    self.assertEqual(self.outcome(name, who, project=str(self.A), **f), "refused")
+        # out of its project (None and "" are the same: a task of no project is global, §0)
+        for who in ("manager", "editor", "tm_own", "agent"):
+            for none in (None, "", " "):
+                self.assertEqual(self.outcome("task.edit", who, project=none, title="x"), "refused", (who, none))
+        self.assertEqual(self.outcome("task.edit", "owner", project=None), "allowed")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0], n)
+
+    def test_another_projects_session_is_not_reached_through_a_project_of_ones_own(self):
+        """A follow-up, a hand-off and a task-manager session are held to the project whose session they reach."""
+        theirs = self.cli("inbox.post", text="hi", project="beta")["id"]
+        for who in ("manager", "editor", "machine_granted"):
+            self.assertEqual(permissions.check(self.conn, "inbox.post", {"text": "x", "parent": theirs},
+                                               self.actor[who]).outcome, "refused", who)
+            self.assertEqual(permissions.check(self.conn, "inbox.post", {"text": "x", "parent": self.msg},
+                                               self.actor[who]).outcome, "allowed", who)
+            for sid in (self.sess["B"], f" {self.sess['B']} "):
+                self.assertEqual(self.outcome("handoff.write", who, project="alpha", session_id=sid, body={}), "refused", who)
+            self.assertEqual(self.outcome("handoff.write", who, project="alpha", session_id=self.sess["A"], body={}),
+                             "allowed", who)
+        for who in ("manager", "tm_own"):
+            self.assertEqual(self.outcome("project.edit", who, manager_session=self.sess["B"]), "refused", who)
+            self.assertEqual(self.outcome("project.edit", who, manager_session=self.sess["AG"]), "allowed", who)
+            self.assertEqual(self.outcome("project.edit", who, manager_session=""), "allowed", who)
+        self.cli("project.edit", project="alpha", manager_session=self.sess["B"])    # the owner may share a session
+        self.assertEqual(self.outcome("inbox.post", "editor", project=None, session_id=self.sess["B"]), "refused")
+        self.assertEqual(permissions.check(self.conn, "inbox.dismiss", {"message_id": theirs},
+                                           self.actor["editor"]).outcome, "refused")
+
+    def test_a_crashing_check_refuses_and_is_alerted(self):
+        for who in ("owner", "tm_own", "agent", "runner"):
+            actions._roles_logged.clear()
+            with self.subTest(who), mock.patch.object(permissions, "check", side_effect=RuntimeError("boom")), \
+                    mock.patch.object(actions, "_refusal_after") as after, \
+                    self.assertRaises(actions.RoleRefusal) as e:
+                actions.perform(self.conn, "task.edit", {"task_id": self.task, "title": "no"}, actor=self.actor[who],
+                                via="mcp")
+            self.assertIn("the permission check itself failed (RuntimeError: boom)", str(e.exception))
+            after.assert_called_once()
+        self.assertEqual(store.get_task(self.conn, self.task)["title"], "t")
+        self.assertEqual(store.list_proposals(self.conn, open_only=True), store.list_proposals(self.conn)[:1])
+
+    def test_an_idempotency_key_never_hands_its_answer_to_another_actor(self):
+        req = {"title": "keyed", "project": "alpha"}
+        got = actions.perform(self.conn, "task.add", req, actor=self.actor["editor"], via="mcp", key="k" * 12)
+        again = actions.perform(self.conn, "task.add", req, actor=self.actor["editor"], via="mcp", key="k" * 12)
+        self.assertEqual(got["id"], again["id"])
+        for who in ("host", "none", "machine_ungranted", "tm_own", "agent"):
+            with self.subTest(who), self.assertRaises(actions.Conflict):
+                actions.perform(self.conn, "task.add", req, actor=self.actor[who], via="mcp", key="k" * 12)
 
 
 class Reads(Base):
@@ -848,54 +754,40 @@ class Reads(Base):
         return store.list_tasks(self.conn, status=None)
 
     def filtered(self, who, rows=None):
-        return actions.read_filter(self.conn, self.actor[who], None, "mcp", "tasks",
+        return actions.read_filter(self.conn, self.actor[who], None, "tasks",
                                    self.rows() if rows is None else rows, lambda t: t["project_id"])
 
-    def test_shadow_shows_everything_and_logs_what_it_would_hide(self):
+    def test_a_listing_is_narrowed_to_what_the_caller_may_see(self):
         self.cli("task.add", title="b-task", project="beta")
         self.cli("task.add", title="loose")
-        all_rows = self.rows()
-        self.assertEqual(len(self.filtered("machine_ungranted", all_rows)), len(all_rows))
-        self.assertEqual(len(self.filtered("editor", all_rows)), len(all_rows))
-        got = [(r["actor"], r["action"], r["outcome"]) for r in self.conn.execute("SELECT * FROM roles_shadow")]
-        self.assertEqual(got, [(self.actor["machine_ungranted"], "read:tasks", "filtered"),
-                               (self.actor["editor"], "read:tasks", "filtered")])
-
-    def test_on_narrows_the_listing(self):
-        self.cli("task.add", title="b-task", project="beta")
-        self.cli("task.add", title="loose")
-        with mock.patch.object(actions, "roles_mode", return_value="on"):
-            ids = lambda who: {t["title"] for t in self.filtered(who)}  # noqa: E731
-            self.assertEqual(ids("editor"), {"t"})
-            self.assertEqual(ids("machine_ungranted"), set())
-            self.assertEqual(ids("tm_other"), {"b-task"})
-            self.assertEqual(ids("agent"), {"t"})
-            self.assertEqual(ids("owner"), {"t", "b-task", "loose"})
-            self.assertEqual(ids("host"), {"t", "b-task", "loose"})
-            self.assertEqual(ids("runner"), {"t", "b-task", "loose"})
+        ids = lambda who: {t["title"] for t in self.filtered(who)}  # noqa: E731
+        self.assertEqual(ids("editor"), {"t"})
+        self.assertEqual(ids("machine_ungranted"), set())
+        self.assertEqual(ids("tm_other"), {"b-task"})
+        self.assertEqual(ids("agent"), {"t"})
+        self.assertEqual(ids("owner"), {"t", "b-task", "loose"})
+        self.assertEqual(ids("host"), {"t", "b-task", "loose"})
+        self.assertEqual(ids("runner"), {"t", "b-task", "loose"})
 
     def test_install_wide_decisions_stay_public(self):
         d = self.cli("decision.add", title="wide", topics=["x"], author="task-manager")["id"]
         rows = store.find_decision_entries(self.conn, ["x"], None)
-        with mock.patch.object(actions, "roles_mode", return_value="on"):
-            got = actions.read_filter(self.conn, self.actor["machine_ungranted"], None, "mcp", "decisions", rows,
-                                      lambda x: x.get("project_id"), public_global=True)
+        got = actions.read_filter(self.conn, self.actor["machine_ungranted"], None, "decisions", rows,
+                                  lambda x: x.get("project_id"), public_global=True)
         self.assertEqual([x["id"] for x in got], [d])
 
     def test_a_failing_filter_is_an_error_and_an_alert_not_an_unfiltered_listing(self):
         rows = self.rows()
         actions._roles_logged.clear()
-        for mode in ("shadow", "on"):
-            with mock.patch.object(actions, "roles_mode", return_value=mode), \
-                    mock.patch.object(permissions, "visible_projects", side_effect=RuntimeError("boom")), \
-                    mock.patch.object(failstop, "fail") as fail:
-                with self.assertRaises(actions.RolesFailure) as e:
-                    self.filtered("editor", rows)
-                with self.assertRaises(actions.RolesFailure):
-                    self.filtered("editor", rows)
-            self.assertIn("boom", str(e.exception))
-            self.assertIn("not returned", str(e.exception))
-            self.assertEqual(fail.call_count, 1 if mode == "shadow" else 0)    # once an hour per cause
+        with mock.patch.object(permissions, "visible_projects", side_effect=RuntimeError("boom")), \
+                mock.patch.object(failstop, "fail") as fail:
+            with self.assertRaises(actions.RolesFailure) as e:
+                self.filtered("editor", rows)
+            with self.assertRaises(actions.RolesFailure):
+                self.filtered("editor", rows)
+        self.assertIn("boom", str(e.exception))
+        self.assertIn("not returned", str(e.exception))
+        self.assertEqual(fail.call_count, 1)                               # once an hour per cause
         with mock.patch.object(permissions, "visible_projects", side_effect=sqlite3.OperationalError("locked")), \
                 mock.patch.object(failstop, "fail") as fail:
             with self.assertRaises(sqlite3.OperationalError):             # the DB error path, not a roles failure
@@ -906,55 +798,8 @@ class Reads(Base):
         rows = self.rows()
         actions._roles_logged.clear()
         with mock.patch.object(failstop, "fail") as fail, self.assertRaises(actions.RolesFailure):
-            actions.read_filter(self.conn, self.actor["editor"], None, "mcp", "tasks", rows, lambda t: t["nope"])
+            actions.read_filter(self.conn, self.actor["editor"], None, "tasks", rows, lambda t: t["nope"])
         self.assertEqual(fail.call_args.args[:2], ("roles", "the read filter failed"))
-
-    def test_an_unusable_mode_fails_a_listing_that_would_hide_rows(self):
-        self.cli("task.add", title="b-task", project="beta")
-        rows = self.rows()
-        store.put_setting(self.conn, "roles_enforce", "maybe", "test")
-        self.conn.commit()
-        actions._roles_logged.clear()
-        with mock.patch.object(failstop, "fail") as fail, self.assertRaises(actions.RolesFailure):
-            self.filtered("editor", rows)
-        self.assertEqual(fail.call_args.args[:2], ("roles", "the saved roles_enforce setting can't be used"))
-        self.assertEqual(self.filtered("owner", rows), rows)           # nothing to hide: the mode isn't consulted
-
-    def test_a_read_hit_writes_one_row_per_actor_listing_and_hour(self):
-        self.cli("task.add", title="b-task", project="beta")
-        rows = self.rows()
-        for _ in range(3):
-            self.filtered("editor", rows)
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM roles_shadow").fetchone()[0], 1)
-        self.filtered("viewer", rows)                                # another actor: its own first hit
-        with mock.patch.object(store, "now_iso", return_value="2999-01-01T00:00:00.000Z"):
-            self.filtered("editor", rows)                            # the next hour
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM roles_shadow").fetchone()[0], 3)
-
-    def test_a_read_hit_never_retries_or_waits_for_the_write_lock(self):
-        import time
-        self.cli("task.add", title="b-task", project="beta")
-        rows = self.rows()
-        actions._roles_logged.clear()
-        other = store.connect(self.db)
-        other.execute("BEGIN IMMEDIATE")                             # somebody holds the write lock
-        try:
-            with mock.patch.object(store, "retrying", side_effect=AssertionError("retried")), \
-                    mock.patch.object(actions, "SHADOW_BUSY_MS", 50), \
-                    mock.patch.object(failstop, "fail") as fail:
-                t0 = time.monotonic()
-                with self.assertRaises(actions.RolesFailure) as e:
-                    self.filtered("editor", rows)
-                took = time.monotonic() - t0
-        finally:
-            other.rollback()
-            other.close()
-        self.assertLess(took, 3)
-        self.assertIn("locked", str(e.exception))
-        self.assertIn("not returned", str(e.exception))
-        fail.assert_called_once()
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM roles_shadow").fetchone()[0], 0)
-        self.assertEqual(self.conn.execute("PRAGMA busy_timeout").fetchone()[0], store.BUSY_TIMEOUT * 1000)
 
     def test_a_revoked_user_sees_nothing(self):
         self.cli("user.revoke", user_id=self.users["editor"])

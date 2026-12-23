@@ -54,7 +54,7 @@ class Notices(Env):
         n = self.do("notice.post", title="Night run done", text="All 4 stages finished.\nNo errors.", project="Proj")
         self.assertEqual((n["title"], n["text"], n["project_name"], n["created_by"], n["dismissed_at"]),
                          ("Night run done", "All 4 stages finished.\nNo errors.", "Proj", "cli", None))
-        m = self.do("notice.post", title="Plain", text="not about a project", actor="mcp:x", via="mcp")
+        m = self.do("notice.post", title="Plain", text="not about a project", actor="cli", via="mcp")
         self.assertIsNone(m["project_id"])
         self.assertEqual([x["id"] for x in store.list_notices(self.conn)], [n["id"], m["id"]])
         d = self.do("notice.dismiss", actor="owner", via="dashboard", notice_id=n["id"])
@@ -102,7 +102,11 @@ class Notices(Env):
         with self.assertRaises(actions.Forbidden):
             actions.perform(self.conn, "notice.dismiss", {"notice_id": n["id"]}, actor="mcp", via="mcp",
                             autonomous=True)
-        self.do("notice.post", title="the task-manager may post", text="x", actor="mcp", via="mcp")
+        tm = "aaaaaaaa-0000-4000-8000-000000000001"
+        store.update_project(self.conn, self.p["id"], manager_session=tm)
+        self.conn.commit()
+        self.do("notice.post", title="the task-manager may post", text="x", project="Proj", actor="task-manager:" + tm,
+                via="mcp")
 
     def test_post_once_per_source(self):
         """D-382: a runner's notice once per source; an existing one, shown or dismissed, stays as it is."""
