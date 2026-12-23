@@ -313,7 +313,7 @@ JOBS: dict[str, Job] = {j.name: j for j in (
 )}
 # The jobs that work on the database and the data folder only: they run before the setup is finished. Every other job
 # (a new one included) waits until then (actions.setup_pending), which is no failure.
-BEFORE_SETUP = frozenset(("docs_import", "prune_logs", "prune_runs", "backup", "wal_check", "status_snapshot",
+BEFORE_SETUP = frozenset(("prune_logs", "prune_runs", "backup", "wal_check", "status_snapshot",
                           "proposal_alert"))
 
 
