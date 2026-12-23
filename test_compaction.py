@@ -826,6 +826,35 @@ class RunStartedInChat(Env):
         ka.mark_run_stopped(SID, datetime.now(UTC))
         self.assertEqual(ka.load_state()["pace_notes"], {})
 
+    def test_a_pace_not_told_before_the_windows_end_becomes_the_next_windows(self):
+        """A worker works on over the session reset and reports after it: the next prompt still tells a pace."""
+        self.watch()
+        before = ka.load_state()["pace_notes"][SID]
+        later = self.reset + timedelta(minutes=1)
+        self.watch(later)                                                    # the cache is still the old window's
+        self.assertEqual(ka.load_state()["pace_notes"][SID], before)
+        self.usage["session"]["resets_at"] = end = self.reset + timedelta(hours=5)
+        self.watch(later)
+        note = ka.load_state()["pace_notes"][SID]
+        self.assertEqual(note["until"], end.isoformat())
+        for part in (f"since {ka._day_hm(self.asked, later)} (started in chat by the owner; D-417)", f"which ends at {ka._hm(end)}"):
+            self.assertIn(part, note["text"])
+        st = ka.load_state()                                                 # told: nothing comes back
+        st["pace_notes"].pop(SID)
+        ka.save_state(st)
+        self.watch(later)
+        self.assertEqual(ka.load_state()["pace_notes"], {})
+
+    def test_an_old_pace_is_not_renewed_for_a_start(self):
+        self.watch()
+        st, later = ka.load_state(), self.reset + timedelta(minutes=1)
+        st["handled"]["window-start-x"] = {"at": self.reset.isoformat(), "result": "continued-in-place", "session": SID,
+                                           "reason": "GO"}
+        ka.save_state(st)
+        self.usage["session"]["resets_at"] = self.reset + timedelta(hours=5)
+        self.watch(later)
+        self.assertEqual(ka.load_state()["pace_notes"][SID]["until"], self.reset.isoformat())
+
     def test_no_run_is_noted_without_its_pace(self):
         """The text can't be built: an error (watch_tick: fail_stop), nothing is half written."""
         with mock.patch.object(ka, "run_pace_text", side_effect=ValueError("no pace")), self.assertRaises(ValueError):
@@ -1036,6 +1065,44 @@ class RunStartedInChat(Env):
                 self.assertEqual(rec["status"], "compacted", rec.get("error"))
                 self.assertEqual(self.fire_kw[-1]["prompt"], after)
                 self.assertIn("Set the timers again" if case == "open" else "don't start any work", self.sent[-1][1])
+
+    def waiting_chat(self, *entries, **state):
+        self.write([owner(self.ago(80), "owner: start the export at 22:00")] + list(entries)
+                   + [assistant(self.ago(51), ctx=156_000)])
+        for f in (self.path, os.path.join(self.path[:-len(".jsonl")], "subagents", "agent-a3.jsonl")):
+            os.utime(f, (self.ago(51).timestamp(),) * 2)
+        ka.save_state(dict({"handled": {}, "fires": {}}, **state))
+
+    def test_the_work_a_waiting_chat_starts_after_its_clear_is_a_run(self):
+        """The order moved on with the hand-off: when the timer set again starts the work, the session is in a run
+        without a new message of the owner."""
+        self.waiting_chat(self.timer(55))
+        d, rec = self.compact()
+        self.assertEqual((rec["status"], rec.get("waiting"), self.fire_kw[-1]["prompt"]),
+                         ("compacted", True, "compact_after_waiting"), d.reason)
+        now = datetime.now(UTC)
+        npath = os.path.join(os.path.dirname(self.path), NEW + ".jsonl")
+
+        def at(minutes, e):
+            return dict(e, timestamp=(now + timedelta(minutes=minutes)).isoformat(), sessionId=NEW)
+        chat = [at(1, owner(now, "[keep-alive] go on")), at(2, self.timer(0, "t2")), at(30, self.report(0, "t2")),
+                at(31, self.launch(0, "a9"))]
+        with open(npath, "w") as fh:
+            fh.write("".join(json.dumps(e) + "\n" for e in chat))
+        later = now + timedelta(minutes=32)
+        os.utime(npath, (later.timestamp(),) * 2)
+        ka.note_chat_run(NEW, later, ka.load_state())
+        (r,) = [v for v in ka.load_state()["handled"].values() if v.get("kind") == "chat"]
+        self.assertEqual((r["at"], r["session"], r["reason"]),
+                         (chat[2]["timestamp"], NEW, "ordered in chat by the owner before the last /clear"))
+        self.assertIsNotNone(ka.run_active(NEW, later))
+
+    def test_a_stopped_runs_late_timer_is_nothing_the_owner_ordered(self):
+        """A late report's turn set a timer after --run-stopped: the /clear says that nothing goes on."""
+        self.waiting_chat(self.report(56, "a1"), self.timer(55), run_stops={self.ago(60).isoformat(): SID})
+        d, rec = self.compact()
+        self.assertEqual((rec["status"], rec.get("waiting"), self.fire_kw[-1]["prompt"]), ("compacted", None, "compact_after"))
+        self.assertEqual(d.trigger, "idle")
 
     def test_an_old_fired_run_is_not_brought_back_by_a_plain_chat(self):
         """A fired run that never got its --run-stopped; the owner asks something, and that turn leaves a background

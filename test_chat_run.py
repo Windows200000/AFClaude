@@ -55,6 +55,12 @@ def worker(at, tid="w1"):
             "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "u" + tid, "content": "ok"}]}}
 
 
+def resumed(at, tid="w1"):
+    """A finished worker woken again by a message."""
+    return dict(worker(at, tid), toolUseResult={"success": True, "message": f"Resuming agent {tid[:7]}",
+                                                "resumedAgentId": tid, "revivedAgentId": tid})
+
+
 def timer(at, tid="b1"):
     use = {"type": "assistant", "timestamp": m(at).isoformat(), "message": {"role": "assistant", "content": [
         {"type": "tool_use", "id": "u" + tid, "name": "Bash", "input": {"command": "sleep 2400"}}]}}
@@ -69,11 +75,12 @@ def stop(at, tid):
 
 
 class Detect(unittest.TestCase):
-    def run_at(self, now, *entries, fires=(), stops=(), limits=(), newest=None):
+    def run_at(self, now, *entries, fires=(), stops=(), limits=(), waited=(), newest=None):
         flat = [x for e in entries for x in (e if isinstance(e, list) else [e])]
         flat = [e for e in flat if e["timestamp"] <= m(now).isoformat()]        # the transcript as it is then
         work = run_metrics.main_work(flat, datetime.min.replace(tzinfo=UTC), m(now))
-        before = cr.last([m(t) for t in fires], [m(t) for t in stops], [m(t) for t in limits], m(now), L)
+        before = cr.last([m(t) for t in fires], [m(t) for t in stops], [m(t) for t in limits], m(now), L,
+                         [m(t) for t in waited])
         return cr.detect(work, m(now), before, m(now if newest is None else newest), IDLE, L)
 
     def test_a_reports_turn_that_launches_new_work_is_a_run_from_the_owners_message(self):
@@ -133,6 +140,30 @@ class Detect(unittest.TestCase):
         for fires in ([], [-60]):
             self.assertIsNone(self.run_at(30, keepalive(1), worker(2), report(20), worker(21, "w2"),
                                           fires=fires, stops=[0]))
+
+    def test_work_ordered_before_a_waiting_chats_clear_is_a_run_when_it_starts(self):
+        """"Start the export at 22:00", then an idle /clear: the timer set again after it starts the work, and the
+        owner has nothing to write any more. A limit in between changes nothing; a later stop does."""
+        chat = [keepalive(1), timer(2), report(30, "b1"), worker(31)]
+        want = cr.ChatRun(m(30), cr.BY_OWNER_WAITED)
+        self.assertIsNone(self.run_at(29, *chat, stops=[0], waited=[0]))
+        self.assertEqual(self.run_at(32, *chat, stops=[0], waited=[0]), want)
+        self.assertEqual(self.run_at(32, *chat, stops=[-40, 0], waited=[0], fires=[-90], limits=[10]), want)
+        self.assertIsNone(self.run_at(32, *chat, stops=[0]))                                # any other /clear
+        self.assertIsNone(self.run_at(32, *chat, stops=[0, 20], waited=[0]))
+        self.assertIsNone(self.run_at(32, *chat, stops=[0], waited=[0], fires=[20]))         # that run is going
+        self.assertEqual(self.run_at(32, *chat, stops=[0], waited=[0], fires=[5], limits=[10]),
+                         cr.ChatRun(m(30), cr.WENT_ON))                                       # it went on after a limit
+
+    def test_a_worker_woken_again_is_open_work(self):
+        """SendMessage to a finished worker: open until it reports once more (its first report ended the launch)."""
+        chat = [owner(0), worker(2), report(8), resumed(9)]
+        self.assertEqual(self.run_at(10, *chat), cr.ChatRun(m(0), cr.BY_OWNER))
+        work = run_metrics.main_work(chat + [report(40)], T, m(60))
+        self.assertEqual([t[:2] for t in work["tasks"]], [(m(2), m(8)), (m(9), m(40))])
+        work = run_metrics.main_work([worker(2), worker(3), resumed(9)], T, m(60))            # one launch, told twice
+        self.assertEqual([t[:2] for t in work["tasks"]], [(m(2), None), (m(9), None)])
+        self.assertTrue(cr.waits(run_metrics.main_work(chat, T, m(60)), m(60), L, m(300)))
 
     def test_an_open_run_gets_no_second_record(self):
         chat = [owner(5), worker(6), report(8), worker(9, "w2")]

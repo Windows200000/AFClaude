@@ -1557,6 +1557,13 @@ def run_marks(chain, st):
     return tuple([t for t in ts if t] for ts in (fired, stops, hits, comps))
 
 
+def waiting_clears(chain, st):
+    """The /clears of run_marks' last list that hit a chat waiting for work the owner had ordered (chat_waits;
+    _compact_now marks the record): what that work starts later needs no new message of the owner (chat_run.last)."""
+    return [usage_stale.ts(v["at"]) for v in (st.get("compactions") or {}).values()
+            if isinstance(v, dict) and v.get("waiting") and v.get("session") in chain]
+
+
 def newest_write(files):
     """The last write to any of these transcripts, None without one. A subagent's file can vanish at any moment
     (Claude Code's cleanup): it counts as not there; any other error raises."""
@@ -1772,13 +1779,14 @@ def note_chat_run(sid, now, st):
     chat, or a run went on past its 5 h cap or a limit): chat_run.detect decides, and the run gets the
     `handled` record a start would have written, kind "chat". From then on it is a run for every
     reader (run_active: the mid-run /clear, the dashboard, run-now, chaining, the usage readings). Nothing
-    is typed: the pace and the window's end (run_pace_text) wait in "pace_notes" for the session's next prompt, whose
-    hook tells them once (hooks/delegation_reminder.py pace_notice). No fire is counted (st["fires"]: the night's cap; usage_model's and pacing's fire_times
-    leave the kind out); run_metrics books it as a run, kind "chat". While a sprint runs (from its answered start message on) none is written: its work
-    is the sprint's, whose start and resume write records of their own. Decided from the state as it is in
-    the DB, and checked again right before the write (a start or a stop may have come meanwhile; a later
-    start is newer and wins anyway); the key comes from the transcript, so a second look writes nothing
-    new. An idle chat costs no transcript read. A failure raises (watch_tick: fail_stop). -> the record's
+    is typed: the pace and the window's end (run_pace_text) wait in "pace_notes" for the session's next
+    prompt, whose hook tells them once (hooks/delegation_reminder.py pace_notice). No fire is counted
+    (st["fires"]: the night's cap; usage_model's and pacing's fire_times leave the kind out); run_metrics
+    books it as a run, kind "chat". While a sprint runs (from its answered start message on) none is
+    written: its work is the sprint's, whose start and resume write records of their own. Decided from the
+    state as it is in the DB, and checked again right before the write (a start or a stop may have come
+    meanwhile; a later start is newer and wins anyway); the key comes from the transcript, so a second look
+    writes nothing new. An idle chat costs no transcript read. A failure raises (watch_tick: fail_stop). -> the record's
     key, None: no new run."""
     import chat_run
     import inbox_worker
@@ -1787,9 +1795,12 @@ def note_chat_run(sid, now, st):
     length = afclaude_config.SESSION_LENGTH
 
     def before(state):
-        fired, stops, hits, comps = run_marks(session_chain(sid, state), state)
-        return chat_run.last(fired, stops + comps, hits, now, length)
+        chain = session_chain(sid, state)
+        fired, stops, hits, comps = run_marks(chain, state)
+        return chat_run.last(fired, stops + comps, hits, now, length, waiting_clears(chain, state))
     known = before(disk)
+    if known.open:
+        renew_pace_note(sid, disk, now)
     path = transcript_path(sid)
     if known.open or not path or stall_info(last_turn_message(path)):
         return None
@@ -1817,11 +1828,9 @@ def note_chat_run(sid, now, st):
     handled[key] = {"at": run.at.isoformat(), "result": RUN_RESULTS[0], "kind": chat_run.KIND, "prompt": chat_run.KIND,
                     "session": sid, "reason": run.reason, "noted_at": now.isoformat(), "usage": _fire_usage(),
                     "run_end": (reset if reset and reset > now else run.at + length).isoformat()}
-    run_end = parse_ts(handled[key]["run_end"])
-    text = load_prompt("chat_run_pace").format(started=_day_hm(run.at, now), reason=run.reason,
-                                               pace=run_pace_text(sid, {"run_end": run_end}, now, usage))
     notes = {s: n for s, n in (disk.get("pace_notes") or {}).items() if parse_ts(n["until"]) > now}
-    disk["pace_notes"] = dict(notes, **{sid: {"text": text, "until": run_end.isoformat()}})
+    disk["pace_notes"] = dict(notes, **{sid: _pace_note(sid, run.at, run.reason, parse_ts(handled[key]["run_end"]),
+                                                        now, usage)})
     if not save_state(disk):
         return None                                      # alerted (§7.8); the next pass writes it
     st.setdefault("handled", {})[key] = handled[key]
@@ -1829,6 +1838,28 @@ def note_chat_run(sid, now, st):
     progress_note(f"{sid[:8]} is in a run since {berlin(run.at)}: {run.reason} (no start of the keep-alive's; it "
                   "counts as one from here on, D-417)", repo=session_progress(sid)["repo"])
     return key
+
+
+def _pace_note(sid, at, reason, run_end, now, usage):
+    """The "pace_notes" row of a run started in chat: what the prompt hook tells the session, void from run_end on."""
+    return {"text": load_prompt("chat_run_pace").format(
+        started=_day_hm(at, now), reason=reason, pace=run_pace_text(sid, {"run_end": run_end}, now, usage)),
+        "until": run_end.isoformat()}
+
+
+def renew_pace_note(sid, disk, now):
+    """The session window ended before the session's next prompt told the pace of its open chat run (a worker
+    worked on over the reset): the note becomes the live window's, as soon as the usage cache knows its end."""
+    import chat_run
+    note = (disk.get("pace_notes") or {}).get(sid)
+    if note is None or parse_ts(note["until"]) > now:
+        return
+    at, rec = latest_run_record(sid, disk, now)
+    usage = usage_cache_checked()
+    reset = ((usage or {}).get("session") or {}).get("resets_at")
+    if chat_run.is_chat(rec) and reset and reset > now:
+        disk["pace_notes"][sid] = _pace_note(sid, at, rec["reason"], reset, now, usage)
+        save_state(disk)                                 # a failed write is alerted (§7.8); the next pass tries again
 
 
 WAKE_SLACK = timedelta(seconds=1)     # wake this long after a due time (resets_at jitters by ms)
@@ -5012,13 +5043,19 @@ def run_waits(sid, path, st, now):
 def chat_waits(sid, path, st, now):
     """D-417: no run is going, but the session has something open for later (a timer set in chat, nothing else yet):
     the message after its /clear must not say that nothing goes on (compact_after_waiting.md). What was set before a
-    clean stop or an earlier /clear doesn't count: a keep-warm timer left over from a stopped run. (`now`: the check's
-    time, so the /clear about to come, recorded with it, is no earlier one.)"""
+    clean stop or an earlier /clear doesn't count: a keep-warm timer left over from a stopped run; nor does what the
+    session set since by itself, without a message of the owner (a late report's turn), unless it was waiting at that
+    /clear already. (`now`: the check's time, so the /clear about to come, recorded with it, is no earlier one.)"""
     import chat_run
     import run_metrics
-    _, stops, _, comps = run_marks(session_chain(sid, st), st)
-    since = max([t for t in stops + comps if t < now], default=datetime.min.replace(tzinfo=UTC))
-    return chat_run.waits(run_metrics.main_work(iter_entries(path), since, now), now, afclaude_config.SESSION_LENGTH, now)
+    chain = session_chain(sid, st)
+    _, stops, _, comps = run_marks(chain, st)
+    since = max([t for t in stops + comps if t < now], default=None)
+    work = run_metrics.main_work(iter_entries(path), since or datetime.min.replace(tzinfo=UTC), now)
+    if since is not None and since not in waiting_clears(chain, st) \
+            and not any(t > since and k in chat_run.OWNER for t, k in work["turns"]):
+        return False
+    return chat_run.waits(work, now, afclaude_config.SESSION_LENGTH, now)
 
 
 def run_ended(sid, sc, st, now):
@@ -5397,6 +5434,8 @@ def _compact_now(sid, path, d, rec, head):
             cwd = launch_cwd(None, sid, path)   # 5e: the row's (mapped) cwd, which fire() writes back onto the row
             run = mid_run_text(sid, rec["threshold"], datetime.now(UTC)) if d.trigger == "mid-run" else None
             waiting = run is None and chat_waits(sid, path, load_state(), rec["at"])     # before the save stops them
+            if waiting:
+                rec["waiting"] = True      # stored from before_follow on: waiting_clears
             after = ("compact_after_waiting" if waiting else "compact_after" if run is None else
                      "compact_after_run" if "budget" in run else "compact_after_chat_run")   # D-417: no budget
 

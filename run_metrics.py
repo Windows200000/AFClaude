@@ -659,7 +659,8 @@ def session_activity(session_id, lo, hi, projects_dir=None):
 def main_work(entries, lo, hi):
     """D-310: the background workers of a main transcript and its prompts. A worker = a launch
     (a tool result with a backgroundTaskId: a background command; status async_launched: a
-    background subagent or workflow, its agentId / taskId) in [lo, hi], finished at its first
+    background subagent or workflow, its agentId / taskId; resumedAgentId: a finished subagent woken
+    again by a message, a launch of its own) in [lo, hi], finished at its first
     completion notice (a <task-notification> naming its task id, also the one Claude Code sends
     for orphaned tasks on a resume; a subagent's <agent-message> hand-back; a TaskStop / KillShell
     of it), each launch marked if the latest prompt before it was the owner's
@@ -673,7 +674,7 @@ def main_work(entries, lo, hi):
     import chat_run
     import compact_timing as ct
     import owner_words
-    launched, done, prompts, owner, timers, turns = {}, {}, [], False, {}, []
+    launched, done, prompts, owner, timers, turns = {}, {}, [], False, {}, []      # launched: {id: [launch, ...]}
     for e in entries:
         if not isinstance(e, dict) or e.get("isSidechain"):
             continue
@@ -699,12 +700,15 @@ def main_work(entries, lo, hi):
             res = e.get("toolUseResult")
             if isinstance(res, dict) and lo <= t <= hi:
                 tid = res.get("backgroundTaskId") or (
-                    (res.get("agentId") or res.get("taskId")) if res.get("status") == "async_launched" else None)
+                    (res.get("agentId") or res.get("taskId")) if res.get("status") == "async_launched"
+                    else res.get("resumedAgentId"))
                 if isinstance(tid, str) and tid:
                     content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
                     use = next((c.get("tool_use_id") for c in content if isinstance(c, dict)
                                 and c.get("type") == "tool_result"), None) if isinstance(content, list) else None
-                    launched.setdefault(tid, (t, owner, bool(res.get("backgroundTaskId")) and timers.get(use, False)))
+                    if tid not in launched or res.get("resumedAgentId"):
+                        launched.setdefault(tid, []).append(
+                            (t, owner, bool(res.get("backgroundTaskId")) and timers.get(use, False)))
         elif kind == "assistant":
             content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
             for c in content if isinstance(content, list) else ():
@@ -720,8 +724,9 @@ def main_work(entries, lo, hi):
             for tid in _TASK_ID.findall(text) + _AGENT_MSG.findall(text):
                 done.setdefault(tid, []).append(t)
     tasks = []
-    for tid, (t, own, timer) in launched.items():
-        tasks.append((t, min((f for f in done.get(tid, ()) if f >= t), default=None), own, timer))
+    for tid, launches in launched.items():
+        for t, own, timer in launches:
+            tasks.append((t, min((f for f in done.get(tid, ()) if f >= t), default=None), own, timer))
     return {"tasks": sorted(tasks), "prompts": sorted(prompts), "turns": sorted(turns)}
 
 
@@ -763,8 +768,8 @@ def update(now=None, out_path=None, state_paths=None, samples_path=None, watch_p
     """Recompute every run whose row is missing or not final yet, keep the final rows untouched,
     rewrite the runs file (only if something changed). A run ends at the next one of its own session
     (session_successors) at the latest; runs of different sessions may overlap. Where that next run was
-    started by the owner in chat (by_owner, D-417), the row also has "forecast_work_end": the work's end as if
-    the chat had not become a run (pacing.fired_rows). -> all rows, oldest first."""
+    started by the owner in chat (by_owner, D-417), the row also has "forecast_end" and "forecast_work_end": the
+    run's and its work's end as if the chat had not become a run (pacing.fired_rows). -> all rows, oldest first."""
     now = now or datetime.now(UTC)
     out_path = out_path or RUNS_FILE
     if session is None:
@@ -821,7 +826,8 @@ def update(now=None, out_path=None, state_paths=None, samples_path=None, watch_p
         row = compute_run(run, readings, acts, hits, now=now, next_fire=nxt, stops=own, work=work)
         if own_nxt != nxt:
             alone = compute_run(run, readings, acts, hits, now=now, next_fire=own_nxt, stops=own, work=work)
-            row.update(forecast_work_end=alone["work_end"], final=row["final"] and alone["final"])    # pacing.fired_rows
+            row.update(forecast_end=alone["end"], forecast_work_end=alone["work_end"],      # pacing.fired_rows
+                       final=row["final"] and alone["final"])
         rows[run["run_id"]] = row
     ordered = [rows[r["run_id"]] for r in runs if r["run_id"] in rows]
     ordered += [r for k, r in rows.items() if k not in {x["run_id"] for x in runs}]   # never drop a row

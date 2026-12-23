@@ -463,9 +463,9 @@ def fired_rows(runs):
     is fitted on and scored against. Booked and shown, such a run is a run like any other
     (cycle_split); in the forecast it stays part of the owner's chats, so the nights go on leaving
     room for work ordered in chat (D-325; docs/chat_run_plan.md §4.1). A run AFClaude started goes on to the
-    end of its own work here (its forecast_work_end, run_metrics.update), also where the booked row ends at the
-    run the owner started meanwhile."""
-    return [dict(r, work_end=r["forecast_work_end"]) if _dict(r).get("forecast_work_end") else r
+    end of its own work here (its forecast_end and forecast_work_end, run_metrics.update), also where the booked
+    row ends at the run the owner started meanwhile."""
+    return [dict(r, end=r.get("forecast_end") or r.get("end"), work_end=r["forecast_work_end"]) if _dict(r).get("forecast_work_end") else r
             for r in runs or () if not _dict(r).get("by_owner")]
 
 

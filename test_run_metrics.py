@@ -437,14 +437,15 @@ class ChatRunAfterAFiredOne(unittest.TestCase):
     def at(self, minutes):
         return self.T + timedelta(minutes=minutes)
 
-    def book(self, chat=None, stop=None, worker=235):
-        """The fired run of session A at 08:00, stopped after `stop` min; the owner's run at 09:00 in session `chat`.
+    def book(self, chat=None, stop=None, worker=235, other=None):
+        """The fired run of session A at 08:00, stopped after `stop` min; the owner's run at 09:00 in session `chat`;
+        `other`: the tokens of the owner's other use in each sample.
         -> (the rows, the forecast's user and design part, the booked run and design part)."""
         import chat_run
         import limit_ratio
         import pacing as pm
         own = {"tokens": {"claude-sonnet-5": {"out": 100, "think": 0}}}
-        samples = [{"at": self.at(15 * i).isoformat(), "activity": {"own": own if i else {}, "other": {}},
+        samples = [{"at": self.at(15 * i).isoformat(), "activity": {"own": own if i else {}, "other": other or {}},
                     "usage": {"weekly": {"percent": 2.0 * i, "resets_at": self.RESET.isoformat()}}} for i in range(17)]
         handled = {"window-start-a": {"at": self.T.isoformat(), "result": "continued-in-place", "session": self.A}}
         if chat:
@@ -478,6 +479,15 @@ class ChatRunAfterAFiredOne(unittest.TestCase):
                 self.assertEqual((user, design), (0.0, 0.0))
                 self.assertEqual((run, booked), (32.0, 0.0))                     # of 32 %: nothing counted twice
                 self.assertTrue(all(r["final"] for r in rows))
+
+    def test_the_owners_other_use_beside_it_counts_as_without_the_chat(self):
+        """The booked row ends at the owner's run; in the forecast the fired run itself goes on to its own end, not
+        only its workers (whose tail is split with the owner's other use)."""
+        other = {"tokens": {"claude-sonnet-5": {"out": 100, "think": 0}}}
+        alone = self.book(other=other)[1:3]
+        rows, *got = self.book(other=other, chat=self.A)
+        self.assertEqual((rows[0]["end_reason"], rows[0]["forecast_end"]), ("next-run", rm.iso(self.at(240))))
+        self.assertEqual(tuple(got[:2]), alone)
 
     def test_the_booked_rows(self):
         (fired, chat), *_ = self.book(chat=self.A, stop=50)
