@@ -1,0 +1,157 @@
+// The sign-in, setup and account screens (docs/phase6a_plan.md §3.4, §3.5): every state renders,
+// password managers and screen readers get what they need, and nothing typed is kept anywhere.
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { h, type VNode } from "preact";
+import render from "preact-render-to-string";
+import { AccountDemo, sampleAccount, SetupDemo, SignInDemo } from "../preview/previewAuth.ts";
+import type { NavigationEnv } from "../router.ts";
+import { PreviewApp } from "../preview/previewApp.ts";
+import { Account, type AccountActions, type AccountData } from "./account.ts";
+import { NoAccess, RecoveryCodes, SecondStep, Setup, SignIn, TimeZonePopup, zones, type SetupState }
+  from "./auth.ts";
+import type { Failure } from "./forms.ts";
+
+const nothing = (): void => {};
+const NOW = "2027-03-17T15:40:00+01:00";
+const FAILURES: readonly Failure[] = [{ kind: "wrong" }, { kind: "locked", minutes: 15 }, { kind: "expired" },
+  { kind: "away" }];
+
+const signIn = (error: Failure | null = null): string => render(h(SignIn, { error, onSignIn: nothing }));
+const second = (props: { error?: Failure; rememberDays?: number; recovery?: boolean } = {}): string =>
+  render(h(SecondStep, { rememberDays: 7, onCode: nothing, onStartOver: nothing, ...props }));
+const setup = (state: SetupState): string =>
+  render(h(Setup, { state, onAccount: nothing, onCode: nothing, onDone: nothing }));
+const APP = { qr: null, secret: "ABCDEFGHJKMN" };
+const SETUP_STATES: readonly SetupState[] = [{ step: "checking" }, { step: "dead" },
+  { step: "account", reset: false }, { step: "account", name: "sam", reset: true }, { step: "app", app: APP },
+  { step: "codes", codes: ["AAAA-BBBB-CCCC-DDDD"] }];
+const ACTIONS: AccountActions = { changePassword: nothing, replaceApp: nothing, confirmApp: nothing,
+  newCodes: nothing, codesSaved: nothing, signOut: nothing, endSession: nothing, forgetDevice: nothing,
+  timeZone: nothing };
+const account = (more: Partial<AccountData> = {}): string =>
+  render(h(Account, { data: { ...sampleAccount("owner", NOW, "Europe/Berlin"), ...more }, actions: ACTIONS }));
+
+/** The attributes of every input, in document order. */
+const inputs = (html: string): Record<string, string>[] => [...html.matchAll(/<input([^>]*)>/g)].map((match) =>
+  Object.fromEntries([...(match[1] ?? "").matchAll(/([\w-]+)(?:="([^"]*)")?/g)]
+    .map((pair) => [(pair[1] ?? "").toLowerCase(), pair[2] ?? ""])));
+const fields = (html: string): [string | undefined, string | undefined, string | undefined][] =>
+  inputs(html).filter((input) => input["type"] !== "checkbox")
+    .map((input) => [input["name"], input["type"], input["autocomplete"]]);
+/** What the tab key walks through: the fields and buttons as they stand in the page. */
+const tabOrder = (html: string): string[] =>
+  [...html.matchAll(/<(input|button|select)\b([^>]*)>([^<]*)/g)]
+    .filter((match) => !(match[2] ?? "").includes('tabindex="-1"'))
+    .map((match) => match[1] === "button" ? (match[3] ?? "") : /name="([^"]*)"/.exec(match[2] ?? "")?.[1] ?? "");
+
+test("sign-in: fields a password manager fills, in tab order, in a form that never uses the address", () => {
+  const html = signIn();
+  assert.deepEqual(fields(html), [["username", "text", "username"], ["password", "password", "current-password"]]);
+  assert.deepEqual(tabOrder(html), ["username", "password", "Sign in"]);
+  assert.ok(html.includes('method="post"'));
+  assert.ok(!html.includes('role="alert"'));
+  for (const id of inputs(html).map((input) => input["id"])) assert.ok(html.includes(`for="${id}"`));
+});
+
+test("sign-in: each failure is said, and a wrong one never says which part", () => {
+  assert.ok(signIn({ kind: "wrong" }).includes('role="alert">Name or password is wrong.<'));
+  assert.ok(signIn({ kind: "locked", minutes: 15 }).includes("Try again in 15 minutes."));
+  assert.ok(signIn({ kind: "away" }).includes("Can&#39;t reach AFClaude") || signIn({ kind: "away" })
+    .includes("Can't reach AFClaude"));
+  assert.equal(new Set(FAILURES.map((error) => signIn(error))).size, FAILURES.length);
+});
+
+test("second step: a one-time code or a recovery code, and remembering the device unless that is off", () => {
+  const html = second();
+  assert.deepEqual(fields(html), [["code", "text", "one-time-code"]]);
+  assert.equal(inputs(html)[0]?.["inputmode"], "numeric");
+  assert.ok(html.includes("Skip this here for 7 days"));
+  assert.deepEqual(tabOrder(html), ["code", "remember", "Continue", "Use a recovery code", "Start over"]);
+  assert.ok(!second({ rememberDays: 0 }).includes("checkbox"));
+  const recovery = second({ recovery: true });
+  assert.deepEqual(fields(recovery), [["code", "text", "off"]]);
+  assert.ok(recovery.includes("Use the authenticator app"));
+  for (const error of FAILURES) assert.ok(second({ error }).includes('role="alert"'), error.kind);
+});
+
+test("setup: every step renders, a used or old link offers no form", () => {
+  for (const state of SETUP_STATES) assert.ok(setup(state).includes("<h1>"), state.step);
+  const dead = setup({ step: "dead" });
+  assert.ok(dead.includes("no longer works") && !dead.includes("<input"));
+  const first = setup({ step: "account", reset: false });
+  assert.deepEqual(fields(first), [["username", "text", "username"], ["password", "password", "new-password"]]);
+  assert.equal(inputs(first)[1]?.["minlength"], "12");
+  assert.deepEqual(tabOrder(first), ["username", "password", "Show password", "Next"]);
+  const reset = setup({ step: "account", name: "sam", reset: true });
+  assert.ok(reset.includes("New sign-in") && inputs(reset)[0]?.["readonly"] !== undefined);
+  assert.ok(setup({ step: "account", reset: false, error: { kind: "refused", message: "Too common." } })
+    .includes('role="alert">Too common.<'));
+  assert.ok(setup({ step: "account", reset: false, error: { kind: "away" } }).includes('role="alert"'));
+  const app = setup({ step: "app", app: APP });
+  assert.ok(app.includes("ABCD EFGH JKMN") && app.includes('aria-label="QR code"'));
+  assert.deepEqual(fields(app), [["code", "text", "one-time-code"]]);
+  assert.ok(setup({ step: "app", app: { ...APP, qr: "data:image/png;base64,AAAA" } }).includes('alt="QR code"'));
+});
+
+test("recovery codes: all listed, and going on needs the saved tick", () => {
+  const html = render(h(RecoveryCodes, { codes: ["AAAA", "BBBB"], onDone: nothing }));
+  assert.ok(html.includes("AAAA") && html.includes("BBBB") && html.includes("I saved them"));
+  assert.ok(/<button[^>]*disabled[^>]*>Done</.test(html));
+});
+
+test("account: every part, its failures, and the devices' buttons named", () => {
+  const html = account();
+  assert.deepEqual(fields(html), [["username", "text", "username"], ["current", "password", "current-password"],
+    ["password", "password", "new-password"]]);
+  for (const text of ["Owner", "Sign out", "Replace", "9 left", "This one", 'aria-label="Sign out Safari on iPhone"',
+    'aria-label="Forget Chrome on Windows"', "Europe/Berlin"]) {
+    assert.ok(html.includes(text), `missing: ${text}`);
+  }
+  assert.ok(account({ password: "changed" }).includes("Password changed."));
+  assert.ok(account({ password: { kind: "wrong" } }).includes("The current password is wrong."));
+  assert.ok(account({ app: { app: APP, error: { kind: "wrong" } } }).includes("That code is wrong."));
+  assert.ok(account({ newCodes: ["AAAA"] }).includes("I saved them"));
+  assert.ok(account({ sessions: [], remembered: [] }).includes("Every device is asked for a code."));
+});
+
+test("no access yet names who is signed in; the zone popup offers the browser's zone first", () => {
+  assert.ok(render(h(NoAccess, { name: "sam", onSignOut: nothing })).includes("signed in as sam"));
+  const popup = (owner: boolean, browser = "America/Lima"): string => render(h(TimeZonePopup,
+    { browser, current: "Europe/Berlin", owner, onSave: nothing, onKeep: nothing }));
+  assert.ok(/<option[^>]*selected[^>]*>America\/Lima</.test(popup(false)));
+  assert.ok(popup(false).includes("Keep Europe/Berlin") && !popup(false).includes("run hours"));
+  assert.ok(popup(true).includes("run hours"));
+  assert.ok(!popup(false, "Europe/Berlin").includes("Keep "));
+  assert.ok(zones("UTC", "Europe/Berlin").includes("UTC"));
+});
+
+test("the preview shows each screen by its address", () => {
+  const at = (path: string): string => {
+    const env: NavigationEnv = { pathname: () => path, pushState: nothing, replaceState: nothing,
+      onPopState: () => nothing };
+    return render(h(PreviewApp, { env }));
+  };
+  assert.ok(at("/login").includes("<h1>Sign in</h1>") && !at("/login").includes("topbar"));
+  assert.ok(at("/setup").includes("Step 1 of 3"));
+  assert.ok(at("/account").includes("Recovery codes") && at("/account").includes("topbar"));
+  const demo = (node: VNode<never>): string => render(node);
+  assert.ok(demo(h(SignInDemo, { answer: "works", onSignedIn: nothing }) as VNode<never>).includes("Sign in"));
+  assert.ok(demo(h(SetupDemo, { answer: "dead", onDone: nothing }) as VNode<never>).includes("no longer works"));
+  assert.ok(demo(h(AccountDemo, { answer: "works", role: "editor", now: NOW, timeZone: "Europe/Berlin",
+    onSignOut: nothing, onTimeZone: nothing }) as VNode<never>).includes("Editor"));
+});
+
+test("nothing typed or handed out is kept: no web storage, cookie, log or address anywhere", () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const files = readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
+  assert.ok(files.includes(join("views", "auth.ts")));
+  for (const name of files) {
+    const source = readFileSync(join(root, name), "utf8");
+    assert.ok(!/\b(localStorage|sessionStorage|indexedDB|document\.cookie|console\.)/.test(source), name);
+  }
+});

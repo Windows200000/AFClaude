@@ -1230,6 +1230,244 @@ h3 {
   font-size: 13px;
 }
 
+/* ---- sign-in, setup and account ------------------------------------------- */
+
+input,
+select {
+  accent-color: var(--accent);
+}
+
+.bare {
+  display: flex;
+  justify-content: center;
+  padding: 2rem 1rem;
+}
+
+.auth {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  width: 100%;
+  max-width: 22rem;
+  height: max-content;
+  padding: 1.25rem;
+}
+
+.auth h1 {
+  font-size: 20px;
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 700;
+}
+
+.auth-step {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.auth-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+}
+
+.form,
+.app-step,
+.codes,
+.new-password {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.new-password {
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+
+.new-password .entry {
+  align-self: stretch;
+}
+
+.entry {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.entry input,
+.entry select {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  /* under 16px a phone zooms into the field */
+  font-size: 16px;
+}
+
+.entry input:read-only {
+  color: var(--muted);
+}
+
+.entry-hint {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.form-error {
+  color: var(--status-error);
+  font-weight: 600;
+}
+
+.form-done {
+  color: var(--status-ok);
+  font-weight: 600;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 32px;
+}
+
+.check input {
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+/* dark on white in both themes, so a phone can read it */
+.qr {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 11rem;
+  height: 11rem;
+  border: 2px dashed #5d5d72;
+  border-radius: var(--radius);
+  background: #fff;
+  color: #16161f;
+}
+
+img.qr {
+  border: 0;
+}
+
+.secret {
+  text-align: center;
+  user-select: all;
+}
+
+.code-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+  gap: 0.25rem 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  text-align: center;
+  /* one tap takes all of them */
+  user-select: all;
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  width: min(24rem, calc(100% - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.dialog:not([open]) {
+  display: none;
+}
+
+.dialog h2 {
+  font-size: 18px;
+}
+
+.dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.account {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 34rem;
+}
+
+.account h2 {
+  margin-bottom: 0.5rem;
+  font-size: 15px;
+}
+
+.account .button {
+  align-self: flex-start;
+}
+
+.account-you,
+.account-row,
+.devices li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.account-row {
+  justify-content: space-between;
+}
+
+.devices li {
+  min-height: 44px;
+}
+
+.device-name {
+  flex: 1;
+  min-width: 8rem;
+}
+
+.device-age {
+  color: var(--muted);
+}
+
+/* ---- the preview's own line ----------------------------------------------- */
+
+.preview-banner nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.25rem;
+}
+
+.preview-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.4rem;
+}
+
+.preview-link[aria-current="page"] {
+  font-weight: 700;
+  text-decoration: none;
+}
+
 /* ---- wide screens --------------------------------------------------------- */
 
 @media (min-width: 1080px) {
@@ -1259,7 +1497,12 @@ h3 {
   .nav-link,
   .pill,
   .subnav-link,
-  .field textarea {
+  .field textarea,
+  .entry input,
+  .entry select,
+  .preview-banner select,
+  .preview-link,
+  .check {
     min-height: 44px;
   }
 

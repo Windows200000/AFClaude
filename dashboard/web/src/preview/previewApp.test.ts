@@ -46,8 +46,12 @@ test("a link reloaded on its own shows its view, and links point into the fragme
 });
 
 test("the banner says the data is made up and offers every state", () => {
-  const html = render(h(PreviewBanner, { scenario: "typical", onChange: () => {} }));
+  const html = render(h(PreviewBanner, { view: "inbox", linkTo: (path) => `#${path}`,
+    choice: { value: "typical", options: SCENARIOS, onChange: () => {} } }));
   assert.ok(html.includes("made-up data"));
+  for (const path of ["#/", "#/login", "#/setup", "#/account"]) {
+    assert.ok(html.includes(`href="${path}"`), `no link to ${path}`);
+  }
   for (const { label } of SCENARIOS) {
     assert.ok(html.includes(label), `missing state: ${label}`);
   }

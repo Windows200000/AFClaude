@@ -54,6 +54,8 @@ export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
   account: "Account",
   audit: "History",
   host: "Server",
+  login: "Sign in",
+  setup: "Set up",
 };
 
 const VIEW_TIPS: Readonly<Record<KnownView, string>> = {
@@ -70,6 +72,8 @@ const VIEW_TIPS: Readonly<Record<KnownView, string>> = {
   account: "Your sign-in",
   audit: "Who changed what",
   host: "Checks of the server it runs on",
+  login: "Sign in",
+  setup: "Set up",
 };
 
 /** The main menu, and the phone's tab bar. */
@@ -92,6 +96,9 @@ const RESTRICTED: Partial<Record<ViewName, readonly Role[]>> = {
   host: ["owner"],
   settings: ["owner", "manager"],
 };
+
+/** Shown without the app's frame, so no menu leads to them. */
+export const BARE_PAGES: readonly ViewName[] = ["login", "setup"];
 
 export function mayOpen(role: Role | null, name: ViewName): boolean {
   const roles = RESTRICTED[name];
@@ -217,8 +224,16 @@ function SettingsNav(props: { readonly nav: LinkContext }) {
   })));
 }
 
-function ViewOutlet(props: { readonly nav: LinkContext; readonly home: ComponentChildren }) {
+function ViewOutlet(props: { readonly nav: LinkContext; readonly home: ComponentChildren;
+  readonly account: ComponentChildren }) {
   const { view } = props.nav;
+  if (view === "account" && props.account !== undefined) {
+    return h("main", { className: "view", "data-view": view }, [
+      h("h1", null, VIEW_LABELS.settings),
+      h(SettingsNav, { nav: props.nav }),
+      props.account,
+    ]);
+  }
   if (view === "inbox" && props.home !== undefined) {
     return h("main", { className: "view view--home", "data-view": view }, props.home);
   }
@@ -243,6 +258,10 @@ export interface ShellProps {
   readonly state?: ShellState;
   /** The Home view; without it Home is a placeholder too. */
   readonly home?: ComponentChildren;
+  readonly account?: ComponentChildren;
+  /** The pages shown without the app's frame: nobody is signed in on them. */
+  readonly login?: ComponentChildren;
+  readonly setup?: ComponentChildren;
   readonly onTogglePause?: () => void;
 }
 
@@ -268,6 +287,11 @@ export function Shell(props: ShellProps) {
       };
     },
   };
+  // BARE_PAGES: nobody is signed in there, so no menu and nothing of the install
+  if (view === "login" || view === "setup") {
+    return h("main", { className: "bare", "data-view": view },
+      props[view] ?? h("p", { className: "empty" }, "This page isn't ready yet."));
+  }
   return h("div", { className: "shell" }, [
     state.backupFailing === null || state.role !== "owner" ? null : h("div", { className: "banner banner--backup", role: "alert" }, [
       h("strong", null, "Backup is failing"),
@@ -275,6 +299,7 @@ export function Shell(props: ShellProps) {
         + "again."),
     ]),
     h(TopBar, { state, nav, onTogglePause: props.onTogglePause }),
-    h("div", { className: "frame" }, [h(Nav, { nav }), h(ViewOutlet, { nav, home: props.home })]),
+    h("div", { className: "frame" }, [h(Nav, { nav }),
+      h(ViewOutlet, { nav, home: props.home, account: props.account })]),
   ]);
 }
