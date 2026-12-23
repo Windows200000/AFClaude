@@ -839,6 +839,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   var qDraft = {};     // typed answers / notes by field key, kept over a repaint (a poll must not eat them)
   var cardOpen = {};   // D-324: the owner's open / closed choice for a card in the message area, kept over a repaint
   var optNote = {};    // D-440: why a suggested answer was refused, by thread, kept over the repaint that shows the newer reply
+  var tapQuiet = 0;    // an answer moves the cards: the second tap of a double one must not give another answer
   // how many replies a card shows, sent with Dismiss: a reply it did not show stays in view (D-409)
   function replyCount(rows) {
     return rows.reduce(function (a, r) { return a + (r.replies || []).length; }, 0);
@@ -1023,7 +1024,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   // there are); what is typed in the box stays
   document.addEventListener("click", function (ev) {
     var b = ev.target.closest && ev.target.closest("button[data-ropt]");
-    if (!b) return;
+    if (!b || ev.detail > 1 || Date.now() < tapQuiet) return;
     var id = Number(b.getAttribute("data-ropt")), item = b.closest(".thr, .card, .ntc"),
       note = item && item.querySelector(".thr-end .t"), btns = b.parentNode.querySelectorAll("button"),
       all = threads.concat(notices.map(function (n) { return n.thread; }).filter(Boolean)),
@@ -1035,6 +1036,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     if (note) note.textContent = "";
     api("", { text: t.options[Number(b.getAttribute("data-i"))], parent: id, option: true,
       seen: Number(b.getAttribute("data-seen")) }).then(function (m) {
+      tapQuiet = Date.now() + 1000;
       var done = function (x) {
         if (!x || x.id !== id) return x;
         var c = JSON.parse(JSON.stringify(x));
@@ -1050,6 +1052,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       }), questions, threadErr);
       pollMessages(true);
     }).catch(function (e) {
+      tapQuiet = Date.now() + 1000;
       lock(false);
       var stale = /no longer offered/.test(e.message), why = "Not sent: " + (stale ?
         "this answer is no longer offered. Read the newest reply in this thread, then answer." : e.message);
@@ -1092,7 +1095,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     if (!b) return;
     var id = Number(b.getAttribute("data-q")), act = b.getAttribute("data-qact"), item = b.closest(".qst"),
       q = questions.filter(function (x) { return x.id === id; })[0];
-    if (!q) return;
+    if (!q || ev.detail > 1 || Date.now() < tapQuiet) return;
     if (act === "edit-open") {            // the edit box opens, starting from the entry's summary
       if (qDraft["e" + id] == null) qDraft["e" + id] = q.decision.summary || "";
       item.classList.add("editing");
@@ -1119,10 +1122,12 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     Array.prototype.forEach.call(item.querySelectorAll("button"), function (x) { x.disabled = true; });
     var msg = item.querySelector(".q-acts .t");
     qapi(id, path, body).then(function (r) {
+      tapQuiet = Date.now() + 1000;
       delete qDraft["a" + id]; delete qDraft["e" + id]; delete qDraft["n" + id];
       setThreads(threads, notices, questions.filter(function (x) { return x.id !== id; }), threadErr);   // gone at once (D-102)
       pollMessages(!!(r && r.inbox && path === "answer"));     // an answer is a message on its way: look often
     }).catch(function (e) {
+      tapQuiet = Date.now() + 1000;
       Array.prototype.forEach.call(item.querySelectorAll("button"), function (x) { x.disabled = false; });
       if (msg) msg.textContent = "Not saved: " + e.message;
       if (/changed since|answered or closed|no longer/.test(e.message)) pollMessages(false);   // stale: the page reloads

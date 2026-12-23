@@ -2021,6 +2021,9 @@ class Quickview(DB):
         self.assertIn("esc(o) + \"</button>\"", buttons)
         self.assertIn("data-seen=\"' + replyCount(t.rows)", buttons)
         self.assertNotIn("threadItem", page)                                  # one card model, no second thread list
+        # an answer moves the next card under the finger: both kinds of answer button ignore the second tap
+        self.assertEqual(page.count("ev.detail > 1 || Date.now() < tapQuiet"), 2)
+        self.assertEqual(page.count("tapQuiet = Date.now() + 1000;"), 4)     # on success and on refusal, each
         for s in ("box.notices", "data-notice", '"/notice/"', "n.title", "n.text"):   # D-306: notices
             self.assertIn(s, page, s)
         for s in ("m.verdict_reason", "m.hold", "msg-list", "noted for the next session"):   # D-246: no thread list, no labels
