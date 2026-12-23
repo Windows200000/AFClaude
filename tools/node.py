@@ -24,13 +24,17 @@ import tarfile
 import urllib.request
 from dataclasses import dataclass
 
-NODE_VERSION = "24.22.1"   # Active LTS "Krypton" as of 2026-10-25; bump deliberately, with a new pin
+NODE_VERSION = "24.24.0"   # LTS "Krypton", security release of 2026-12-07; bump deliberately, with a new pin
 # SHA-256 of the official tarball for each supported platform, copied from the signed
 # https://nodejs.org/dist/v{NODE_VERSION}/SHASUMS256.txt (fetched over TLS from nodejs.org and
-# checked against its .sig before pinning here) -- never recomputed from a download at run time.
+# checked against its .sig with the Node release team's keys, github.com/nodejs/release-keys,
+# before pinning here) -- never recomputed from a download at run time.
 PINNED_SHA256 = {
-    "linux-arm64": "dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e",  # public-check: allow (a published checksum, not a secret)
+    "linux-arm64": "1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31",  # public-check: allow (a published checksum, not a secret)
+    "linux-x64": "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",  # public-check: allow (a published checksum, not a secret)
 }
+# platform.machine() -> the platform name in nodejs.org's file names
+MACHINES = {"aarch64": "linux-arm64", "arm64": "linux-arm64", "x86_64": "linux-x64", "amd64": "linux-x64"}
 DIST_URL = "https://nodejs.org/dist/v{version}/node-v{version}-{platform}.tar.xz"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE_DIR = os.path.join(ROOT, "dashboard", "web", ".node")   # gitignored
@@ -61,10 +65,11 @@ def host_platform() -> str:
     system = platform.system()
     machine = platform.machine()
     if system != "Linux":
-        raise NodeSetupError(f"no pinned Node build for {system} (D-292: linux arm64 only so far)")
-    if machine in ("aarch64", "arm64"):
-        return "linux-arm64"
-    raise NodeSetupError(f"no pinned Node build for machine {machine!r} (D-292: linux arm64 only so far)")
+        raise NodeSetupError(f"no pinned Node build for {system} (D-292: linux arm64 and x86_64 only)")
+    plat = MACHINES.get(machine.lower())
+    if plat is None:
+        raise NodeSetupError(f"no pinned Node build for machine {machine!r} (D-292: linux arm64 and x86_64 only)")
+    return plat
 
 
 def _sha256(path: str) -> str:
