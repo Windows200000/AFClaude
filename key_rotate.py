@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     db = args.db or store.current_db()
     try:
         out = rotate(db, identity.cli_actor(db))
-    except (RotateError, masterkey.MasterKeyError, actions.Forbidden, store.DBError) as e:
+    except (RotateError, masterkey.MasterKeyError, store.DBError, ValueError) as e:     # ValueError: a refused write
         print(f"afclaude key rotate: {e}", file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error) as e:

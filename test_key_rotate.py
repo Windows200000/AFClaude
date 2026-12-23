@@ -482,20 +482,32 @@ class BeforeTheRotation(Case):
         self.assertEqual(self.filekey(new), self.filekey())
         self.assert_login_works(new)
 
-    def test_a_rollback_across_the_rotation_is_refused(self):
+    def staged_rollback(self, rotate_first):
+        """rollback.prepare on the database as it is before a rotation: (facts, work folder)."""
         before = os.path.join(self.tmp, "before.db")
         backup.snapshot(self.db, before)
-        key_rotate.rotate(self.db, "cli")
+        if rotate_first:
+            key_rotate.rotate(self.db, "cli")
         at = datetime(2026, 12, 5, tzinfo=timezone.utc)
         picked = rollback.Pick(os.path.join(self.dir, "wal-archive"), at, at, at, False, None)
         work = os.path.join(self.tmp, "work")
         os.makedirs(work)
         with mock.patch.object(rollback, "pick", return_value=picked), \
                 mock.patch.object(wal_archive, "restore_to", lambda archive, out, at=None: shutil.copy(before, out)):
-            with self.assertRaisesRegex(rollback.RollbackError, "another master key.*bundle made before"):
-                rollback.prepare(self.db, at, work)
+            return rollback.prepare(self.db, at, work), work
+
+    def test_a_rollback_across_the_rotation_is_refused(self):
+        with self.assertRaisesRegex(rollback.RollbackError, "another master key.*bundle made before"):
+            self.staged_rollback(rotate_first=True)
         self.assert_consistent(self.filekey())
 
+    def test_a_rotation_between_a_rollback_s_checks_and_its_swap_is_caught(self):
+        facts, work = self.staged_rollback(rotate_first=False)
+        key_rotate.rotate(self.db, "cli")
+        with self.assertRaisesRegex(rollback.RollbackError, "another master key"):
+            rollback._maintenance(self.db, self.dir, work, facts, 0, "cli")
+        self.assert_consistent(self.filekey())
+        self.assert_login_works()
 
 if __name__ == "__main__":
     unittest.main()
