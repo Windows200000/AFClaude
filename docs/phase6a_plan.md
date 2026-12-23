@@ -253,15 +253,17 @@ Found when S2's screens and S6's login API were put on one branch; nothing is co
 - `me.time_zone` is the run windows' zone (`routes.py:527-535`), not the person's display zone, and nothing says whether the person has chosen one yet (`web/views/auth.ts:247`, popup once per person). No endpoint sets it.
 
 **Sign-in: change the screens or the client (S8)**
-- Code kinds are `app` / `recovery` on the screen (`web/views/auth.ts:58,76`), `totp` / `recovery_code` in the API (`api_types.py:80,91`); `remember` is `remember_device`, `rememberDays` is `remember_days`. Use the API's names.
-- The second step has no prop for the owed `second_factors`, so it always starts with the app code and always offers a recovery code (`web/views/auth.ts:52-93`). With no codes left, trying one counts as a failed sign-in.
-- "No second sign-in step" (403) has no state: `SignInProps.error` is a `Failure` without the server's sentence (`web/views/forms.ts:11-15`, `web/views/auth.ts:28`). Add `refused`, as `SetupError` has.
-- An expired code step is 401 (`login.py:249-250`, `routes.py:580`) or, once the token itself ran out, 403. Both are `expired`; "Start over" must call `me` again for a new pre-session. The same after sign-out (`LogoutResponse` carries no token) and when the sign-in page stayed open past the pre-session's life: on the 403, call `me` and send once more.
-- 429 carries `details.retry_after_s` (`login.py:155`); the screen wants `minutes` (`web/views/forms.ts:13`): round up. `forms.ts:27` then says "1 minutes".
-- Wrong name, password or code is 422 `validation` (`login.py:236,275`), and so is an over-long field (`api_types.py:85-92`: name 64, password 512, code 64). The inputs have no `maxLength` (`web/views/forms.ts:98-117`); with it, 422 can safely mean `wrong`.
-- 503 `unavailable` (busy, database) and a network error are `away`. A proxy's 502 or 504 page is not JSON and becomes `internal` (`web/api/client.ts:73-76`): map those statuses to `unavailable`. `internal` (500), 413 and an unexplained 403 have no screen state (`web/views/forms.ts:11-15`): add a general one.
-- `health`'s 503 has no `error` body, so `send` would throw on it (`routes.py:520`, `web/api/client.ts:78-80`): fix the client before anything calls it.
-- The code field's pattern lets 7 digits and 6 spaces through (`web/views/forms.ts:136`); the server refuses them and counts the try (`auth/totp.py:47-50`).
+- [x] Code kinds are `app` / `recovery` on the screen (`web/views/auth.ts:58,76`), `totp` / `recovery_code` in the API (`api_types.py:80,91`); `remember` is `remember_device`, `rememberDays` is `remember_days`. Use the API's names.
+- [x] The second step has no prop for the owed `second_factors`, so it always starts with the app code and always offers a recovery code (`web/views/auth.ts:52-93`). With no codes left, trying one counts as a failed sign-in.
+- [x] "No second sign-in step" (403) has no state: `SignInProps.error` is a `Failure` without the server's sentence (`web/views/forms.ts:11-15`, `web/views/auth.ts:28`). Add `refused`, as `SetupError` has.
+- [x] An expired code step is 401 (`login.py:249-250`, `routes.py:580`) or, once the token itself ran out, 403. Both are `expired`; "Start over" must call `me` again for a new pre-session. The same after sign-out (`LogoutResponse` carries no token) and when the sign-in page stayed open past the pre-session's life: on the 403, call `me` and send once more.
+- [x] 429 carries `details.retry_after_s` (`login.py:155`); the screen wants `minutes` (`web/views/forms.ts:13`): round up. `forms.ts:27` then says "1 minutes".
+- [x] Wrong name, password or code is 422 `validation` (`login.py:236,275`), and so is an over-long field (`api_types.py:85-92`: name 64, password 512, code 64). The inputs have no `maxLength` (`web/views/forms.ts:98-117`); with it, 422 can safely mean `wrong`.
+- [x] 503 `unavailable` (busy, database) and a network error are `away`. A proxy's 502 or 504 page is not JSON and becomes `internal` (`web/api/client.ts:73-76`): map those statuses to `unavailable`. `internal` (500), 413 and an unexplained 403 have no screen state (`web/views/forms.ts:11-15`): add a general one.
+- [x] `health`'s 503 has no `error` body, so `send` would throw on it (`routes.py:520`, `web/api/client.ts:78-80`): fix the client before anything calls it.
+- [x] The code field's pattern lets 7 digits and 6 spaces through (`web/views/forms.ts:136`); the server refuses them and counts the try (`auth/totp.py:47-50`).
+
+Done on the client side (`web/session.ts`, `web/app.ts`). A 403 is read by `details.reason` (`no_second_factor` shows the server's sentence; `no_session`, `csrf_token` or none asks `me` again and sends once more), so until the server sends the reason (S7), "no second sign-in step" shows the general error. "No access yet" no longer names who is signed in (`me` has no name, above): put it back when it has one.
 
 **Account page: decide in S7b**
 - No endpoints yet. `Device` wants a string `id`, `label`, `lastUsed`, `current` (`web/views/account.ts:10-15`). Sessions give a number id, `last_seen_at` and a raw `user_agent` (`credentials.py:229-237`); remembered devices give only `created_at`, `expires_at`, `user_agent` (`credentials.py:223-226`), so there is no last use and no `current`. Screen: show "added" for them (no new column). Server: the label from the user agent.
