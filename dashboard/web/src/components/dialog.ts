@@ -16,6 +16,8 @@ export function Dialog(props: DialogProps) {
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (dialog !== null && !dialog.open) dialog.showModal();
+    // only close() hands the focus back; taking the element away doesn't
+    return () => dialog?.close();
   }, []);
   return h("dialog", {
     ref,

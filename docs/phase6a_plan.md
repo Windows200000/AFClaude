@@ -126,7 +126,8 @@ The names W0–W11 in code comments, the README and the 6b/6c plans mean the old
 | **S5** | roles and visibility hooks | 30–40 | Sonnet | **yes** | – | `dashboard/access.py` (new), `app.py`, the two stubs in `sessions.py` / `routes.py` | **now** |
 | **S6** | login, second factor, logout | 70–80 | Sonnet | **yes** | S4, S5 | `dashboard/routes.py`, `api_types.py`, `sessions.py`, `dashboard/auth/`, `masterkey.py`, one setting in `actions.py` | build now; see below |
 | **S7** | setup link, first owner, reset | 70–80 | Sonnet | **yes** | S6, S3 (segno) | `dashboard/setup.py`, `routes.py`, `api_types.py`, `tools/afclaude_admin.py`, `afclaude.py`; `setup_steps.py` | build now; **merge after the move** |
-| **S8** | connect the screens to the API | 60–70 | Sonnet | **yes** | S2, S7 | `dashboard/web/src/`; `me` in `routes.py` | after S7 |
+| **S7b** | account page endpoints | 50–60 | Sonnet | **yes** | S7 (S4 provides the actions) | `dashboard/routes.py`, `api_types.py`, `dashboard/auth/` | after S7, before S8 |
+| **S8** | connect the screens to the API | 60–70 | Sonnet | **yes** | S2, S7b | `dashboard/web/src/`; `me` in `routes.py` | after S7b |
 | **S9** | image, web service | 60–70 | Sonnet | **yes** | S3, S8 | `docker/*`, `.dockerignore`, `web.py` | **after the move** |
 | **S10** | machine registration over the API | 40–50 | Sonnet | **yes** | S6 | `dashboard/routes.py`, `api_types.py`, `tasks.py` | after S7 (same files) |
 | **S11** | master-key rotation | 50–60 | Sonnet | **yes** | S4 | `masterkey.py`, `afclaude.py`, `actions.py` | **after the move** |
@@ -135,7 +136,7 @@ The names W0–W11 in code comments, the README and the 6b/6c plans mean the old
 - **Models:** Sonnet builds everything, Opus does the reviews (D-307). S4, S6 and S7 are the ones to give to Opus if a first Sonnet attempt needs rework.
 - **Reviews (D-411):** every step gets one review; the marked ones get a second, independent one that tries to break it. Gate 8a (with D-215's skill) is separate and later.
 - **Can start right now, side by side:** S1, S3 and S5 share no file. S4 joins as soon as 5a's cleanup branch is merged.
-- **Then:** S2 beside S4 / S6 (TypeScript only against Python only). S6 → S7 → S8 is one chain, because each regenerates `schema.json` and `types.gen.ts`. S10 runs after S7 in that chain, beside S9 or S11.
+- **Then:** S2 beside S4 / S6 (TypeScript only against Python only). S6 → S7 → S7b → S8 is one chain, because each regenerates `schema.json` and `types.gen.ts`. S10 runs after S7 in that chain, beside S9 or S11.
 - **One branch at a time on `store.py` / `actions.py`:** S4, then S6's setting, then S11. They also wait for any other open branch on those files.
 - **While 5e waits for the owner:** S1, S2, S3 and S5 may be merged and used; nothing the runner, the MCP server or the move does depends on them. S4 (tables only, the move bundle carries the whole DB) and S6 don't change behaviour either. But a merge of `store.py` or `actions.py` is live on the host at once and changes the code the move was rehearsed with, so the task-manager merges S4 and S6 either before a fresh rehearsal or after the move, never between a passed rehearsal and the cut-over.
 - **Must wait for the move:** S7 (edits the setup the move runs), S9 (image, compose), S11 (the master key travels in the bundle).
@@ -183,8 +184,13 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 - **Done when:** link → registration → login works end to end in the test client on a fresh DB and on a copy of a migrated one.
 - **Risk:** it edits `setup_steps.py`, which the move uses. That is why it merges after the move.
 
+**S7b: account page endpoints. Extra security review.** D-150, D-162, D-179, D-235.
+- **Build:** what S2's account page asks for, for the signed-in person only, on S4's actions: change the password (the current one is asked for), replace the authenticator app (the old one stays until the new one's first code is confirmed), new recovery codes, list and end their own sessions, list and forget their remembered devices. Changing a factor ends the other sessions and remembered devices. How they re-authenticate before replacing the app or making new codes is decided in this step (design §9 step-up); S2's screens don't ask yet.
+- **Tests:** another person's session or device can't be listed or ended; a wrong current password changes nothing and counts toward the lockout; an unconfirmed new app leaves the old one working; the old recovery codes stop working; no secret or code appears in a log or audit row.
+- **Done when:** each action of the account page works against `create_app()` in the test client, with real rows.
+
 **S8: connect the screens. Extra security review.** D-148, D-173, D-211, D-293.
-- **Build:** S2's callbacks on the typed client; `me` returns the name and display zone; a 401 anywhere leads to sign-in and back; the token is read from the fragment and removed from the address bar at once; the time-zone popup once per person: it sets their display zone, and for an owner also the run windows' time zone.
+- **Build:** S2's callbacks on the typed client; `me` returns the name and display zone; a 401 anywhere leads to sign-in and back; the token is read from the fragment and removed from the address bar at once; the time-zone popup once per person: it sets their display zone, and for an owner also the run windows' time zone. The passkey offer of D-293 is not part of this step: 6b adds it to these screens.
 - **Tests:** each flow against the mock transport, including expiry in the middle of a login; no redirect to a foreign address after sign-in; codes and seeds leave memory when the screen closes.
 - **Done when:** the real build, served by `create_app()` on localhost in a test, goes from link to Home. Preview republished.
 

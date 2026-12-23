@@ -293,11 +293,12 @@ export function Shell(props: ShellProps) {
       props[view] ?? h("p", { className: "empty" }, "This page isn't ready yet."));
   }
   return h("div", { className: "shell" }, [
-    state.backupFailing === null || state.role !== "owner" ? null : h("div", { className: "banner banner--backup", role: "alert" }, [
-      h("strong", null, "Backup is failing"),
-      h("span", null, `No new safety copy for ${state.backupFailing}. Your data is only on this server until it works `
-        + "again."),
-    ]),
+    state.backupFailing === null || state.role !== "owner" ? null
+      : h("div", { className: "banner banner--backup", role: "alert" }, [
+        h("strong", null, "Backup is failing"),
+        h("span", null, `No new safety copy for ${state.backupFailing}. Your data is only on this server until it works `
+          + "again."),
+      ]),
     h(TopBar, { state, nav, onTogglePause: props.onTogglePause }),
     h("div", { className: "frame" }, [h(Nav, { nav }),
       h(ViewOutlet, { nav, home: props.home, account: props.account })]),

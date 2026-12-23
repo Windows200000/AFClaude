@@ -24,12 +24,13 @@ const signIn = (error: Failure | null = null): string => render(h(SignIn, { erro
 const second = (props: { error?: Failure; rememberDays?: number; recovery?: boolean } = {}): string =>
   render(h(SecondStep, { rememberDays: 7, onCode: nothing, onStartOver: nothing, ...props }));
 const setup = (state: SetupState): string =>
-  render(h(Setup, { state, onAccount: nothing, onCode: nothing, onDone: nothing }));
+  render(h(Setup, { state, onAccount: nothing, onCode: nothing, onRetry: nothing, onStartOver: nothing,
+    onDone: nothing }));
 const APP = { qr: null, secret: "ABCDEFGHJKMN" };
 const SETUP_STATES: readonly SetupState[] = [{ step: "checking" }, { step: "dead" },
   { step: "account", reset: false }, { step: "account", name: "sam", reset: true }, { step: "app", app: APP },
   { step: "codes", codes: ["AAAA-BBBB-CCCC-DDDD"] }];
-const ACTIONS: AccountActions = { changePassword: nothing, replaceApp: nothing, confirmApp: nothing,
+const ACTIONS: AccountActions = { changePassword: nothing, replaceApp: nothing, confirmApp: nothing, cancelApp: nothing,
   newCodes: nothing, codesSaved: nothing, signOut: nothing, endSession: nothing, forgetDevice: nothing,
   timeZone: nothing };
 const account = (more: Partial<AccountData> = {}): string =>
@@ -69,7 +70,7 @@ test("second step: a one-time code or a recovery code, and remembering the devic
   const html = second();
   assert.deepEqual(fields(html), [["code", "text", "one-time-code"]]);
   assert.equal(inputs(html)[0]?.["inputmode"], "numeric");
-  assert.ok(html.includes("Skip this here for 7 days"));
+  assert.ok(html.includes("Skip the code here for 7 days"));
   assert.deepEqual(tabOrder(html), ["code", "remember", "Continue", "Use a recovery code", "Start over"]);
   assert.ok(!second({ rememberDays: 0 }).includes("checkbox"));
   const recovery = second({ recovery: true });
@@ -79,7 +80,7 @@ test("second step: a one-time code or a recovery code, and remembering the devic
 });
 
 test("setup: every step renders, a used or old link offers no form", () => {
-  for (const state of SETUP_STATES) assert.ok(setup(state).includes("<h1>"), state.step);
+  for (const state of SETUP_STATES) assert.ok(/<h1[ >]/.test(setup(state)), state.step);
   const dead = setup({ step: "dead" });
   assert.ok(dead.includes("no longer works") && !dead.includes("<input"));
   const first = setup({ step: "account", reset: false });
@@ -111,7 +112,7 @@ test("account: every part, its failures, and the devices' buttons named", () => 
     'aria-label="Forget Chrome on Windows"', "Europe/Berlin"]) {
     assert.ok(html.includes(text), `missing: ${text}`);
   }
-  assert.ok(account({ password: "changed" }).includes("Password changed."));
+  assert.ok(account({ password: { kind: "changed" } }).includes("Password changed."));
   assert.ok(account({ password: { kind: "wrong" } }).includes("The current password is wrong."));
   assert.ok(account({ app: { app: APP, error: { kind: "wrong" } } }).includes("That code is wrong."));
   assert.ok(account({ newCodes: ["AAAA"] }).includes("I saved them"));
@@ -135,7 +136,7 @@ test("the preview shows each screen by its address", () => {
       onPopState: () => nothing };
     return render(h(PreviewApp, { env }));
   };
-  assert.ok(at("/login").includes("<h1>Sign in</h1>") && !at("/login").includes("topbar"));
+  assert.ok(at("/login").includes(">Sign in</h1>") && !at("/login").includes("topbar"));
   assert.ok(at("/setup").includes("Step 1 of 3"));
   assert.ok(at("/account").includes("Recovery codes") && at("/account").includes("topbar"));
   const demo = (node: VNode<never>): string => render(node);

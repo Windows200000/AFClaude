@@ -1,7 +1,8 @@
 // The form pieces of the sign-in, setup and account screens. Inputs are uncontrolled: what is
-// typed (passwords, one-time codes) stays in the form until it is sent and is kept nowhere else.
+// typed (passwords, one-time codes) stays in the form, is emptied once the answer to it arrives and is
+// kept nowhere else.
 import { h, type ComponentChildren } from "preact";
-import { useId, useState } from "preact/hooks";
+import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 
 /** The password rule the server enforces (dashboard/auth/passwords.py). */
 export const MIN_PASSWORD = 12;
@@ -13,6 +14,13 @@ export type Failure =
   | { readonly kind: "expired" }
   | { readonly kind: "away" };
 
+/** What came back for what a form sent. A new object each time, so that the same refusal twice is
+ * noticed twice. A refusal of a name or password carries the server's own sentence. */
+export type Reply =
+  | Failure
+  | { readonly kind: "refused"; readonly message: string }
+  | { readonly kind: "changed" };
+
 export function failureText(failure: Failure, wrong: string): string {
   switch (failure.kind) {
     case "wrong": return wrong;
@@ -22,22 +30,47 @@ export function failureText(failure: Failure, wrong: string): string {
   }
 }
 
-export function ErrorText(props: { readonly text: string | null }) {
-  return props.text === null ? null : h("p", { className: "form-error", role: "alert" }, props.text);
+/** The error of a step. `of` is the answer it came from: a new one puts in a new element, so a screen
+ * reader says it again even when the words are the same. */
+export function ErrorText(props: { readonly text: string | null; readonly of?: object | null }) {
+  const seen = useRef<{ of: object | null; count: number }>({ of: null, count: 0 });
+  const of = props.of ?? null;
+  if (of !== seen.current.of) seen.current = { of, count: seen.current.count + 1 };
+  return props.text === null ? null
+    : h("p", { key: seen.current.count, className: "form-error", role: "alert" }, props.text);
 }
 
 export type FormValues = (name: string) => string;
 
+const SECRETS: readonly string[] = ["password", "current", "code"];
+
+/** Empties the passwords and codes an answer has used up, and after a refusal goes to the first of
+ * them. A server that couldn't be reached used nothing: what was typed stays for another try. */
+function clearSecrets(form: HTMLFormElement, reply: Reply): void {
+  if (reply.kind === "away") return;
+  const used = [...form.querySelectorAll("input")].filter((input) => SECRETS.includes(input.name));
+  for (const input of used) input.value = "";
+  if (reply.kind !== "changed") used[0]?.focus();
+}
+
 /** A form that is only ever sent by script. `post` keeps what was typed out of the address bar
  * even if the script failed. */
 export function Form(props: { readonly onSend: (value: FormValues) => void; readonly children: ComponentChildren;
-  readonly label?: string }) {
+  readonly label?: string; readonly answer?: Reply | null | undefined; readonly busy?: boolean | undefined }) {
+  const ref = useRef<HTMLFormElement | null>(null);
+  const answer = props.answer ?? null;
+  useLayoutEffect(() => {
+    if (ref.current !== null && answer !== null) clearSecrets(ref.current, answer);
+  }, [answer]);
   return h("form", {
+    ref,
     className: "form",
     method: "post",
     "aria-label": props.label,
     onSubmit: (event: Event) => {
       event.preventDefault();
+      // still waiting for the last one: a second press or Enter sends nothing
+      if (props.busy === true) return;
       const form = event.currentTarget;
       if (!(form instanceof HTMLFormElement)) return;
       const data = new FormData(form);
@@ -117,6 +150,22 @@ export function Check(props: { readonly name: string; readonly label: string;
   ]);
 }
 
-export function Submit(props: { readonly text: string; readonly busy?: boolean }) {
-  return h("button", { type: "submit", className: "button", disabled: props.busy === true }, props.text);
+/** A button that waits while something is being sent. It stays focusable (`disabled` would drop the
+ * keyboard focus to the page) and does nothing meanwhile. */
+export function Button(props: { readonly text: string; readonly onClick: () => void; readonly busy?: boolean | undefined;
+  readonly quiet?: boolean; readonly label?: string }) {
+  return h("button", {
+    type: "button",
+    className: props.quiet === false ? "button" : "button button--quiet",
+    "aria-label": props.label,
+    "aria-disabled": props.busy === true ? "true" : undefined,
+    onClick: () => {
+      if (props.busy !== true) props.onClick();
+    },
+  }, props.text);
+}
+
+export function Submit(props: { readonly text: string; readonly busy?: boolean | undefined }) {
+  return h("button", { type: "submit", className: "button",
+    "aria-disabled": props.busy === true ? "true" : undefined }, props.text);
 }

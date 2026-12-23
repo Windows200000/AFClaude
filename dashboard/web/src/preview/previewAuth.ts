@@ -10,8 +10,10 @@ import type { Role } from "../views/types.ts";
 
 export const SIGN_IN_ANSWERS = [
   { id: "works", label: "It works" },
-  { id: "wrong", label: "Wrong password or code" },
+  { id: "wrong", label: "Wrong password" },
+  { id: "wrong_code", label: "Wrong code" },
   { id: "locked", label: "Too many tries" },
+  { id: "expired", label: "Code step took too long" },
   { id: "away", label: "Server away" },
   { id: "no_access", label: "No access yet" },
 ] as const;
@@ -19,8 +21,10 @@ export const SIGN_IN_ANSWERS = [
 export const SETUP_ANSWERS = [
   { id: "new", label: "First set-up" },
   { id: "reset", label: "New sign-in for someone" },
+  { id: "wrong_code", label: "Wrong code" },
   { id: "dead", label: "Old or used link" },
-  { id: "away", label: "Server away" },
+  { id: "away", label: "Server away on Next" },
+  { id: "offline", label: "Server away at first" },
 ] as const;
 
 export const ACCOUNT_ANSWERS = [
@@ -60,7 +64,8 @@ export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn
       error,
       onStartOver: startOver,
       onCode: () => {
-        const failed = failure(props.answer);
+        const failed: Failure | null = props.answer === "wrong_code" ? { kind: "wrong" }
+          : props.answer === "expired" ? { kind: "expired" } : null;
         if (failed !== null) setError(failed);
         else if (props.answer === "no_access") setStep("no_access");
         else props.onSignedIn();
@@ -71,7 +76,7 @@ export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn
     error,
     onSignIn: (typed) => {
       setName(typed);
-      // a wrong code is only told at the second step
+      // what goes wrong with the code is only told at the second step
       const failed = failure(props.answer);
       setError(failed);
       if (failed === null) setStep("code");
@@ -82,13 +87,17 @@ export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn
 export function SetupDemo(props: { readonly answer: Answer; readonly onDone: () => void }) {
   const account: SetupState = props.answer === "reset"
     ? { step: "account", name: "sam", reset: true } : { step: "account", reset: false };
-  const [state, setState] = useState<SetupState>(props.answer === "dead" ? { step: "dead" } : account);
-  const away = props.answer === "away";
+  const offline = (): SetupState => ({ step: "checking", error: { kind: "away" } });
+  const [state, setState] = useState<SetupState>(props.answer === "dead" ? { step: "dead" }
+    : props.answer === "offline" ? offline() : account);
   return h(Setup, {
     state,
-    onAccount: () => setState(away && state.step === "account"
+    onAccount: () => setState(props.answer === "away" && state.step === "account"
       ? { ...state, error: { kind: "away" } } : { step: "app", app: APP }),
-    onCode: () => setState({ step: "codes", codes: CODES }),
+    onCode: () => setState(props.answer === "wrong_code"
+      ? { step: "app", app: APP, error: { kind: "wrong" } } : { step: "codes", codes: CODES }),
+    onRetry: () => setState(offline()),
+    onStartOver: () => setState(account),
     onDone: props.onDone,
   });
 }
@@ -117,28 +126,37 @@ export function AccountDemo(props: { readonly answer: Answer; readonly role: Rol
   const [data, setData] = useState(() => sampleAccount(props.role, props.now, props.timeZone));
   const failed = failure(props.answer);
   const change = (next: Partial<AccountData>): void => setData((current) => ({ ...current, ...next }));
-  /** Drops a finished step's part, which `exactOptionalPropertyTypes` won't let be set to nothing. */
-  const drop = (part: "app" | "newCodes", next: Partial<AccountData> = {}): void => setData((current) => {
+  /** A change made with a button: with the server away it fails and says so. */
+  const press = (done: () => void): void => {
+    if (props.answer === "away") change({ problem: { kind: "away" } });
+    else {
+      drop("problem");
+      done();
+    }
+  };
+  /** Drops a part, which `exactOptionalPropertyTypes` won't let be set to nothing. */
+  const drop = (part: "app" | "newCodes" | "problem", next: Partial<AccountData> = {}): void => setData((current) => {
     const rest: Record<string, unknown> = { ...current, ...next };
     delete rest[part];
     return rest as unknown as AccountData;
   });
   const actions: AccountActions = {
-    changePassword: () => change({ password: failed ?? "changed" }),
-    replaceApp: () => change({ app: { app: APP } }),
+    changePassword: () => change({ password: failed ?? { kind: "changed" } }),
+    replaceApp: () => press(() => change({ app: { app: APP } })),
     confirmApp: () => {
       if (failed === null) drop("app", { appSince: props.now });
       else change({ app: { app: APP, error: failed } });
     },
-    newCodes: () => change({ newCodes: CODES }),
+    cancelApp: () => drop("app"),
+    newCodes: () => press(() => change({ newCodes: CODES })),
     codesSaved: () => drop("newCodes", { codesLeft: CODES.length }),
-    signOut: props.onSignOut,
-    endSession: (id) => change({ sessions: data.sessions.filter((item) => item.id !== id) }),
-    forgetDevice: (id) => change({ remembered: data.remembered.filter((item) => item.id !== id) }),
-    timeZone: (zone) => {
+    signOut: () => press(props.onSignOut),
+    endSession: (id) => press(() => change({ sessions: data.sessions.filter((item) => item.id !== id) })),
+    forgetDevice: (id) => press(() => change({ remembered: data.remembered.filter((item) => item.id !== id) })),
+    timeZone: (zone) => press(() => {
       change({ timeZone: zone });
       props.onTimeZone(zone);
-    },
+    }),
   };
   return h(Account, { data, actions });
 }

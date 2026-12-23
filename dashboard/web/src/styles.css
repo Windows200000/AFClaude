@@ -474,7 +474,8 @@ h3 {
   font-size: 14px;
 }
 
-.button:disabled {
+.button:disabled,
+.button[aria-disabled="true"] {
   border-color: var(--border);
   background: var(--surface-2);
   color: var(--muted);
@@ -1421,6 +1422,29 @@ img.qr {
 
 .account .button {
   align-self: flex-start;
+}
+
+/* only the headings a step change moves to */
+.auth h1:focus {
+  outline: none;
+}
+
+.account-problem {
+  position: sticky;
+  /* under the top bar */
+  top: 62px;
+  z-index: 2;
+}
+
+.account-problem:empty {
+  display: none;
+}
+
+.account-problem .form-error {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--status-error);
+  border-radius: var(--radius);
+  background: var(--surface);
 }
 
 .account-you,
