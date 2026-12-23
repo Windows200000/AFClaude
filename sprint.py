@@ -273,7 +273,8 @@ class Record:
     `full_until` / `full_at`: the meters are used up until then, known since; `started`: the start message was
     answered; `sent`: when the usage was read for the last message that was answered; `last`: the newest usage reading
     the end rules have seen; `lifted`: when the usage was last reset before its time (what was known of a limit before
-    that is void); `told`: the week-full message is done with."""
+    that is void); `told`: the week-full message is done with; `unwarmed`: the key of the ping that was given up while
+    the sprint waits for the extra reset (D-415): none more until the session has done something again."""
     window: Optional[datetime] = None
     full_until: Optional[datetime] = None
     full_at: Optional[datetime] = None
@@ -282,6 +283,7 @@ class Record:
     last: Optional[Reading] = None
     lifted: Optional[datetime] = None
     told: bool = False
+    unwarmed: Optional[str] = None
 
 
 def _minute(t: datetime) -> datetime:
@@ -418,7 +420,7 @@ def _next_waiting(key: str, started_at: datetime, rec: Record, seen: Seen, now: 
     if not rec.told:
         return Act("week_full", f"{key}:w", now)
     ping = Act("ping", f"{key}:p:{_stamp(last)}", last + keepwarm)
-    return ping if ping.at <= check.at else check
+    return ping if ping.at <= check.at and ping.key != rec.unwarmed else check
 
 
 def next_end(sprint_id: int, ended_at: datetime, rec: Record, seen: Seen, now: datetime
