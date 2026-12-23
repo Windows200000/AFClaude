@@ -222,7 +222,7 @@ class FakeSessions:
 class Base(unittest.TestCase):
     endpoints = TEST_ENDPOINTS
     signed_in = False
-    visible = None          # a visibility hook to inject (5a's roles fill it later)
+    visible = None          # a visibility hook to inject (default: dashboard.access)
 
     def setUp(self):
         self.dist = tempfile.mkdtemp(prefix="afc-dist-")
@@ -521,9 +521,14 @@ class Paging(Base):
 class VisibilityHook(Base):
     signed_in = True
 
-    def test_without_5a_a_handler_asking_fails_loudly(self):
-        with self.assertLogs("afclaude.web", "ERROR"):
-            self.assertError(self.c.get("/api/v1/test/visible"), 500, "internal")
+    def test_the_default_hook_reads_the_grants(self):
+        """dashboard.access over the app's database: a user it doesn't know sees nothing, and a database
+        error is a 503, never "no projects" (the real rows: test_dashboard_sessions)."""
+        with mock.patch.object(store, "get_user", return_value=None):
+            self.assertEqual(self.c.get("/api/v1/test/visible").json(), {"all_projects": False, "ids": []})
+        with mock.patch.object(store, "get_user", side_effect=sqlite3.OperationalError("database is locked")), \
+                self.assertLogs("afclaude.web", "ERROR"):
+            self.assertError(self.c.get("/api/v1/test/visible"), 503, "unavailable")
 
     def test_injected_hook(self):
         async def hook(principal):

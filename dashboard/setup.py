@@ -6,10 +6,9 @@ carrying a one-time token instead of a typed code, so whoever opens the link is 
 whoever wins the browser race. This module is still built as the first cut (P10 isn't merged yet) and
 is exactly the mechanism P10 replaces; its single-transaction claim is the race guard P10 keeps.
 
-Two things need 5a's users/grants table, not built yet (as dashboard/sessions.py's `no_roles` and
-dashboard/routes.py's `no_grants`): actually writing the first owner's row, and asking whether one
-already exists. Both are the `OwnerRegistry` hook below (`no_owner_registry` raises NotImplementedError
-until 5a wires a real one, D-235: never a guessed "no owner yet"). The setup code's own table
+Two things aren't wired to 5a's users/grants tables here yet: actually writing the first owner's row,
+and asking whether one already exists. Both are the `OwnerRegistry` hook below (`no_owner_registry` raises NotImplementedError
+until a real one is wired, D-235: never a guessed "no owner yet"). The setup code's own table
 (store.setup_codes), its single-use claim and the one-transaction race guard are real now and fully
 tested with a fake registry; `admin reset-auth`'s session and code handling is real the same way, its
 `clear_factors` call (the `credentials` / `recovery_codes` tables, W6's plan, not built either) is
@@ -144,8 +143,8 @@ class OwnerRegistry(Protocol):
 
 
 class NoOwnerRegistry:
-    """The registry until 5a's users and grants exist: there is nothing to decide any of this from
-    (sessions.py's no_roles, routes.py's no_grants: fail loudly, D-235, never a guessed answer)."""
+    """The registry until the setup flow is wired to 5a's users and grants: it fails loudly
+    (D-235), never a guessed answer."""
     def has_owner(self, conn: sqlite3.Connection) -> bool:
         raise NotImplementedError("whether an owner exists needs 5a's users table")
 

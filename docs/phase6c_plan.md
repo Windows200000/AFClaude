@@ -93,6 +93,13 @@ Both Python packages are new direct dependencies, pinned with hashes next to 6a 
 | `host` | `/api/v1/host` | F13 | owner | each check: status, last run, fix hint |
 | `request` | `/api/v1/requests/{id}` | polling | the requester; viewers of the target project | the request's state and result |
 
+**Project checks (from 6a S5; `phase6a_plan.md` §3.3).** The session role is only the highest over all projects; every endpoint above that is "per project" or "any grant" checks the projects itself (`Call.require_project`, `Call.visible_projects`, `Endpoint.project`).
+- An item addressed by id resolves its project first (`Endpoint.project` as a resolver, or `require_project` in the handler): an item of a project without a grant is a 404, like an unknown id.
+- A row that belongs to no project is owner-only; stalled sessions are owner-only.
+- The usage split, the planner and the thresholds are absent from the response for non-owners (not just hidden by the page).
+- Viewers see questions without the right to answer them.
+- The role matrix of every per-project endpoint has the case "viewer on A, manager on B".
+
 ### 3.2 Parameters (R0)
 `Endpoint.params: type[Model] | None` is one model for the path and query parameters (`extra="forbid"`; strings coerced to int/bool only here). It is validated before the handler (422 with field paths), and a repeated key is refused. Codegen emits OpenAPI `parameters`, and the TS client function takes a typed params object. An endpoint without `params` still refuses every query parameter, as in 6a.
 

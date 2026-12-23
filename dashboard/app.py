@@ -26,9 +26,10 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
 from dashboard import codegen
+from dashboard.access import Access
 from dashboard.errors import ApiError, error_response, internal
 from dashboard.routes import (ENDPOINTS, AppContext, Endpoint, SessionBackend, VisibleProjects, check_table,
-                              endpoint_app, no_grants)
+                              endpoint_app)
 from dashboard.security import PublicUrl, SecurityMiddleware
 
 log = logging.getLogger("afclaude.web")
@@ -36,10 +37,10 @@ ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 
 def create_app(public_url: str, static_dir: str, sessions: SessionBackend, *, db_path: str | None = None,
-               endpoints: Sequence[Endpoint] = ENDPOINTS, visible_projects: VisibleProjects = no_grants) -> ASGIApp:
+               endpoints: Sequence[Endpoint] = ENDPOINTS, visible_projects: VisibleProjects | None = None) -> ASGIApp:
     """The app (`sessions`: dashboard.sessions.SessionStore, or routes.no_sessions in the skeleton's
-    tests; `visible_projects`: which projects a principal may see, 5a's roles; until then
-    tests inject it, routes.no_grants). Refuses to start (raises) on a bad public URL, a broken endpoint table or a
+    tests; `visible_projects`: which projects a principal may see, default dashboard.access over
+    `db_path`, tests may inject another). Refuses to start (raises) on a bad public URL, a broken endpoint table or a
     missing frontend build: an app that would answer wrongly never comes up (D-235)."""
     public = PublicUrl.parse(public_url)
     table = tuple(endpoints)
@@ -52,7 +53,7 @@ def create_app(public_url: str, static_dir: str, sessions: SessionBackend, *, db
     with open(index_path, "rb") as fh:
         shell_html = fh.read()
     ctx = AppContext(public=public, db_path=db_path, schema=codegen.openapi(table), sessions=sessions,
-                     visible_projects=visible_projects)
+                     visible_projects=visible_projects or Access(db_path).visible_projects)
     known = [(compile_path(ep.path)[0], ep.method) for ep in table]
 
     async def shell(request: Request) -> Response:
