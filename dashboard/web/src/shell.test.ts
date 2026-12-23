@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
 import { ROUTES, type NavigationEnv } from "./router.ts";
-import { PLACEHOLDER_STATE, Shell, VIEW_LABELS } from "./shell.ts";
+import { PLACEHOLDER_STATE, SETTINGS_PAGES, Shell, VIEW_LABELS } from "./shell.ts";
 import { isVerboseTooltips, setVerboseTooltips, Tooltip } from "./components/tooltip.ts";
 
 function fakeEnv(path = "/"): NavigationEnv {
@@ -15,17 +15,45 @@ function fakeEnv(path = "/"): NavigationEnv {
   };
 }
 
-test("the shell renders one nav link per page, by its plain name", () => {
-  const html = render(h(Shell, { env: fakeEnv("/") }));
+/** The links of one navigation, as [path, whether it is marked]. */
+function links(html: string, label: string): [string, string | null][] {
+  const nav = new RegExp(`<nav[^>]*aria-label="${label}"[^>]*>(.*?)</nav>`).exec(html)?.[1] ?? "";
+  return [...nav.matchAll(/<a ([^>]*)>/g)].map((match) => [
+    /href="([^"]*)"/.exec(match[1] ?? "")?.[1] ?? "",
+    /aria-current="([^"]*)"/.exec(match[1] ?? "")?.[1] ?? null,
+  ]);
+}
+
+test("the menu holds the main pages, the others sit under Settings", () => {
+  const home = render(h(Shell, { env: fakeEnv("/") }));
+  assert.deepEqual(links(home, "Pages").map(([path]) => path),
+    ["/", "/queue", "/stalled", "/decisions", "/docs", "/settings"]);
+  assert.deepEqual(links(home, "Settings pages"), []);
+  assert.ok(!home.includes(">More<"));
+  // every route is reachable from one of the two
+  const settings = render(h(Shell, { env: fakeEnv("/settings") }));
+  const reachable = [...links(settings, "Pages"), ...links(settings, "Settings pages")].map(([path]) => path);
   for (const route of ROUTES) {
-    assert.ok(html.includes(`>${VIEW_LABELS[route.name]}<`), `missing nav link for ${route.name}`);
+    assert.ok(reachable.includes(route.path), `no link to ${route.name}`);
+  }
+});
+
+test("a page under Settings marks Settings and itself", () => {
+  for (const route of ROUTES.filter((entry) => SETTINGS_PAGES.includes(entry.name))) {
+    const html = render(h(Shell, { env: fakeEnv(route.path) }));
+    assert.deepEqual(links(html, "Pages").filter(([, current]) => current !== null),
+      [["/settings", route.name === "settings" ? "page" : "true"]], route.name);
+    assert.deepEqual(links(html, "Settings pages").filter(([, current]) => current !== null),
+      [[route.path, "page"]], route.name);
+    assert.ok(html.includes("<h1>Settings</h1>"));
+    if (route.name !== "settings") assert.ok(html.includes(`>${VIEW_LABELS[route.name]}<`));
   }
 });
 
 test("without data the top bar shows no value, no switch and no count", () => {
   const html = render(h(Shell, { env: fakeEnv("/") }));
   assert.equal(PLACEHOLDER_STATE.ready, false);
-  for (const text of ["Tonight", 'class="pill', 'class="badge"']) {
+  for (const text of ['class="pill', 'class="badge"']) {
     assert.ok(!html.includes(text), `must not show: ${text}`);
   }
 });

@@ -12,8 +12,9 @@ import type { CacheStatus, ContextStatus, HomeData, HostStatus, Meter, OwnerStat
 const MINUTE_MS = 60_000;
 /** The prompt cache is about to run out. */
 const CACHE_SOON_MIN = 10;
-/** Share of the session a re-read may cost before it is amber, then red. */
-const REREAD_WARN = 1.5;
+/** Share of the session a re-read may cost before it is amber, then red. Provisional: the next usage
+ * review sets the final limits. */
+const REREAD_WARN = 2.5;
 const REREAD_ERROR = 4;
 /** The host checks run hourly; older results no longer say how the server is now. */
 const HOST_STALE_MS = 150 * MINUTE_MS;
@@ -28,10 +29,10 @@ export function rereadLevel(percent: number): StatusLevel {
   return percent >= REREAD_WARN ? "warn" : "ok";
 }
 
-function contextLevel(context: ContextStatus): StatusLevel {
-  const used = context.tokens / context.threshold;
-  if (used >= 1) return "error";
-  return used >= 0.7 ? "warn" : "ok";
+/** Red at the threshold, amber from 5/6 of it (125k of 150k). Whole numbers, so the edge is exact. */
+export function contextLevel(context: ContextStatus): StatusLevel {
+  if (context.tokens >= context.threshold) return "error";
+  return context.tokens * 6 >= context.threshold * 5 ? "warn" : "ok";
 }
 
 const kTokens = (tokens: number): string => `${Math.round(tokens / 1000)}k`;
@@ -39,7 +40,8 @@ const percentText = (value: number): string => `${value.toFixed(1)}%`;
 const lines = (...parts: readonly (string | null)[]): string => parts.filter((part) => part !== null).join("\n");
 
 interface TileProps {
-  readonly caption: string;
+  /** Left out where the value says it all. */
+  readonly caption?: string;
   readonly value: ComponentChildren;
   /** Colours the value; amber and red also edge the tile, unless `quiet`. */
   readonly level?: StatusLevel;
@@ -59,7 +61,7 @@ function Tile(props: TileProps) {
     verbose: lines(props.tip, props.more),
     className: ["tile", edged ? `tile--${level}` : "", props.className ?? ""].filter((name) => name !== "").join(" "),
     children: [
-      h("span", { className: "tile-caption" }, props.caption),
+      props.caption === undefined ? null : h("span", { className: "tile-caption" }, props.caption),
       h("span", { className: level === undefined ? "tile-value" : `tile-value ${statusClass(level)}` }, props.value),
       props.extra ?? null,
     ],
@@ -160,11 +162,13 @@ function Holding(props: { readonly data: HomeData; readonly clock: Clock }) {
       expected === null ? null : `With your usual use: ${formatFull(expected, clock.timeZone)}.`,
     );
   }
+  const until = holding.kind === "until";
   return h(Tile, {
-    caption: holding.kind === "until" ? "Holding until" : "Now",
+    // with no time to show, the one word stands alone in the middle
+    ...(until ? { caption: "Holding until" } : {}),
     value,
     ...(level === undefined ? {} : { level }),
-    className: "tile--wide",
+    className: until ? "tile--wide" : "tile--wide tile--word",
     tip,
     more: "It starts by itself. At the start of each 5-hour session inside your hours it checks whether a full session "
       + "fits without using up your week.",
@@ -249,6 +253,27 @@ function HostChecks(props: { readonly host: HostStatus | null; readonly clock: C
   });
 }
 
+/** AFClaude's share of this week's usage as a ring, the rest the owner's. D-297 allows no charts beyond
+ * the two usage lines; this one is the owner's exception, so the figures stay in the tooltip and label. */
+function Donut(props: { readonly share: number }) {
+  const { share } = props;
+  // a small gap between the two parts, none when one of them is the whole ring
+  const gap = share > 0 && share < 100 ? 2 : 0;
+  const arc = (name: string, from: number, size: number) => size === 0 ? null : h("circle", {
+    className: name,
+    cx: "18",
+    cy: "18",
+    r: "14",
+    pathLength: "100",
+    "stroke-dasharray": `${Math.max(size - gap, 0.5)} ${100 - Math.max(size - gap, 0.5)}`,
+    "stroke-dashoffset": String(-from),
+    transform: "rotate(-90 18 18)",
+  });
+  return h("svg", { className: "donut", viewBox: "0 0 36 36", role: "img",
+    "aria-label": `AFClaude ${share}%, you ${100 - share}%` },
+  [arc("donut-afclaude", 0, share), arc("donut-you", share, 100 - share)]);
+}
+
 function Split(props: { readonly owner: OwnerStatus }) {
   const { split } = props.owner;
   const total = split === null ? 0 : split.afclaudePoints + split.ownPoints;
@@ -256,13 +281,10 @@ function Split(props: { readonly owner: OwnerStatus }) {
   const share = split === null || total === 0 ? null : Math.round((split.afclaudePoints / total) * 100);
   return h(Tile, {
     caption: "AFClaude / you",
-    value: share === null ? "–" : [
-      h("span", { className: "tile-own" }, String(share)),
-      h("span", { className: "tile-slash" }, "/"),
-      h("span", null, String(100 - share)),
-    ],
+    value: share === null ? "–" : h(Donut, { share }),
     tip: split === null ? "Could not be read." : lines(
-      "Share of this week's usage so far, in percent.",
+      "This week's usage so far:",
+      share === null ? null : `AFClaude (purple) ${share}%, you (grey) ${100 - share}%.`,
       `AFClaude ${split.afclaudePoints} points, you ${split.ownPoints} points.`,
     ),
     more: "Counted from usage readings every 15 minutes. AFClaude's runs and design chats count as its own, the rest "

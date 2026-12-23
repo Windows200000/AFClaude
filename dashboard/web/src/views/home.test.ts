@@ -117,7 +117,7 @@ test("until the data is there no value is shown as if it were current", () => {
   for (const [scenario, expected] of [["loading", "Loading"], ["offline", "Can&#39;t reach AFClaude"]] as const) {
     const html = page(scenario);
     assert.ok(html.includes(expected) || html.includes(expected.replace("&#39;", "'")), `${scenario}: ${expected}`);
-    for (const text of ["Tonight", "Holding until", "Needs your input", "Nothing needs you", "~78%",
+    for (const text of ["Holding until", "Needs your input", "Nothing needs you", "~78%",
       'class="tile', 'class="pill']) {
       assert.ok(!html.includes(text), `${scenario} must not show: ${text}`);
     }

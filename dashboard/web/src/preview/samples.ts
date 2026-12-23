@@ -51,7 +51,6 @@ const TYPICAL: HomeData = {
   paused: null,
   runner: "idle",
   problems: [],
-  topbar: { window: { from: "23", to: "09", runs: 2 } },
   questions: [
     {
       id: "q-group",
@@ -243,7 +242,7 @@ const QUIET: HomeData = {
     fill: { toFullMs: 2 * 60 * 60_000, lastRun: { at: ago(11 * HOURS), from: 3, to: 96 },
       topUpAt: "2027-03-17T15:50:00+01:00" },
     cache: { expiresAt: "2027-03-17T15:48:00+01:00", rereadSession: 1.2, rereadWeek: 0.1 },
-    context: { tokens: 118_000, threshold: 150_000, breakEven: 140_000 },
+    context: { tokens: 128_000, threshold: 150_000, breakEven: 140_000 },
   },
   phases: TYPICAL.phases,
   projects: TYPICAL.projects.map((project) => ({

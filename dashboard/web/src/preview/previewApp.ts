@@ -34,7 +34,6 @@ export function shellState(data: HomeData): ShellState {
   const backup = data.problems.find((problem) => problem.kind === "backup");
   const ready = data.load === "ok";
   return {
-    ...data.topbar,
     ready,
     paused: data.paused !== null,
     runner: data.runner,

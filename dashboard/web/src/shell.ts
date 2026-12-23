@@ -1,7 +1,7 @@
 // The app shell: the frame around every view (docs/phase6a_plan.md §3.8, design §3/§3.1): top bar
-// (automation, runner dot, tonight's window, inbox badge, "?"), navigation
-// (a side list on a wide screen, a bottom tab bar on a phone) and the failed-backup banner above
-// everything (D-350). A function of its props; real data is 6c's. Built with Preact's `h()`
+// (automation, runner dot, inbox badge, "?"), navigation
+// (a side list on a wide screen, a bottom tab bar on a phone; the less used pages sit under Settings,
+// D-075) and the failed-backup banner above everything (D-350). A function of its props; real data is 6c's. Built with Preact's `h()`
 // directly (no JSX/.tsx).
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
@@ -9,9 +9,8 @@ import { Icon, type IconName } from "./components/icons.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
 import { statusClass, type StatusLevel } from "./theme.ts";
-import type { TopBarData } from "./views/types.ts";
 
-export interface ShellState extends TopBarData {
+export interface ShellState {
   /** The data is there. Until then the bar shows no values, so none can be mistaken for current ones. */
   readonly ready: boolean;
   readonly paused: boolean;
@@ -28,7 +27,6 @@ export const PLACEHOLDER_STATE: ShellState = {
   ready: false,
   paused: false,
   runner: "idle",
-  window: null,
   inboxCount: 0,
   canPause: false,
   backupFailing: null,
@@ -69,43 +67,28 @@ const VIEW_TIPS: Readonly<Record<KnownView, string>> = {
   host: "Checks of the server it runs on",
 };
 
-const VIEW_ICONS: Readonly<Record<KnownView, IconName>> = {
+/** The main menu, and the phone's tab bar. */
+const MAIN_PAGES = ["inbox", "queue", "stalled", "decisions", "docs", "settings"] as const;
+
+/** The pages under Settings, most used first (D-075). Their routes stay their own. */
+export const SETTINGS_PAGES: readonly KnownView[] = [
+  "settings", "window", "status", "account", "prompts", "driven", "host", "audit",
+];
+
+const PAGE_ICONS: Readonly<Record<(typeof MAIN_PAGES)[number], IconName>> = {
   inbox: "home",
-  stalled: "stuck",
   queue: "queue",
-  window: "schedule",
-  status: "status",
-  driven: "sessions",
+  stalled: "stuck",
   decisions: "rules",
-  prompts: "prompts",
   docs: "docs",
   settings: "settings",
-  account: "account",
-  audit: "history",
-  host: "server",
 };
-
-/** The phone's tab bar; every other view sits behind "More". */
-const TABS: ReadonlySet<KnownView> = new Set<KnownView>(["inbox", "queue", "window", "status"]);
 
 const RUNNER: Readonly<Record<ShellState["runner"], { level: StatusLevel; label: string; short: string }>> = {
   working: { level: "ok", label: "working", short: "Working right now." },
   idle: { level: "ok", label: "idle", short: "Watching. Not working right now." },
   problem: { level: "error", label: "problem", short: "Something is wrong." },
 };
-
-function Stat(props: { readonly caption: string; readonly value: ComponentChildren; readonly short: string;
-  readonly verbose: string; readonly className: string }) {
-  return h(Tooltip, {
-    short: props.short,
-    verbose: props.verbose,
-    className: `stat ${props.className}`,
-    children: [
-      h("span", { className: "stat-caption" }, props.caption),
-      h("span", { className: "stat-value" }, props.value),
-    ],
-  });
-}
 
 function Automation(props: { readonly state: ShellState; readonly onTogglePause: (() => void) | undefined }) {
   const { state } = props;
@@ -145,7 +128,6 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
   readonly onTogglePause: (() => void) | undefined }) {
   const { state, nav } = props;
   const runner = RUNNER[state.runner];
-  const hours = state.window;
   return h("header", { className: "topbar" }, [
     h(Tooltip, {
       short: runner.short,
@@ -159,20 +141,7 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
       ],
     }),
     state.ready ? h(Automation, { state, onTogglePause: props.onTogglePause }) : null,
-    h("div", { className: "topbar-stats" }, !state.ready ? [] : [
-      h(Stat, {
-        caption: "Tonight",
-        value: hours === null ? "off" : [
-          `${hours.from}–${hours.to}`,
-          h("span", { className: "stat-extra" }, ` · ${hours.runs}×5h`),
-        ],
-        short: hours === null ? "No work tonight."
-          : `AFClaude works from ${hours.from}:00 to ${hours.to}:00 tonight: ${hours.runs} sessions of 5 hours.`,
-        verbose: "Claude's usage comes in 5-hour sessions. These are the ones AFClaude may use tonight; you set the "
-          + "hours for each weekday.",
-        className: "stat--hours",
-      }),
-    ]),
+    h("span", { className: "spacer" }),
     h(Tooltip, {
       short: !state.ready ? "Not loaded yet."
         : state.inboxCount === 0 ? "Nothing is waiting for you." : `${state.inboxCount} waiting for you.`,
@@ -190,48 +159,46 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
 
 function Nav(props: { readonly nav: LinkContext }) {
   const { nav } = props;
-  const [more, setMore] = useState(false);
-  useEffect(() => setMore(false), [nav.view]);
-  const entry = (route: RouteEntry) => h(Tooltip, {
-    key: route.name,
-    short: VIEW_TIPS[route.name],
+  const inSettings = SETTINGS_PAGES.some((name) => name === nav.view);
+  return h("nav", { className: "nav", "aria-label": "Pages" }, MAIN_PAGES.map((name) => h(Tooltip, {
+    key: name,
+    short: VIEW_TIPS[name],
     control: true,
-    className: TABS.has(route.name) ? "nav-item" : "nav-item nav-item--more",
+    className: "nav-item",
     children: h("a", {
       className: "nav-link",
-      "aria-current": nav.view === route.name ? "page" : undefined,
-      ...nav.link(route.name),
-    }, [h(Icon, { name: VIEW_ICONS[route.name] }), h("span", null, VIEW_LABELS[route.name])]),
-  });
-  const moreActive = nav.view !== "not_found" && !TABS.has(nav.view);
-  return h("nav", { className: more ? "nav nav--open" : "nav", "aria-label": "Pages" }, [
-    ...ROUTES.map(entry),
-    h(Tooltip, {
-      short: "All other pages",
-      control: true,
-      className: "nav-item nav-more-button",
-      children: h("button", {
-        type: "button",
-        className: "nav-link",
-        "aria-expanded": more ? "true" : "false",
-        "data-active": moreActive ? "true" : undefined,
-        onClick: () => setMore((value) => !value),
-      }, [h(Icon, { name: "more" }), h("span", null, "More")]),
-    }),
-  ]);
+      // Settings stays marked while one of its pages is open
+      "aria-current": nav.view === name ? "page" : name === "settings" && inSettings ? "true" : undefined,
+      ...nav.link(name),
+    }, [h(Icon, { name: PAGE_ICONS[name] }), h("span", null, VIEW_LABELS[name])]),
+  })));
 }
 
-function ViewOutlet(props: { readonly view: ViewName; readonly home: ComponentChildren }) {
-  const { view } = props;
+/** The pages under Settings, as a row of links on each of them. */
+function SettingsNav(props: { readonly nav: LinkContext }) {
+  const { nav } = props;
+  return h("nav", { className: "subnav", "aria-label": "Settings pages" }, SETTINGS_PAGES.map((name) => h(Tooltip, {
+    key: name,
+    short: VIEW_TIPS[name],
+    control: true,
+    children: h("a", { className: "subnav-link", "aria-current": nav.view === name ? "page" : undefined,
+      ...nav.link(name) }, name === "settings" ? "General" : VIEW_LABELS[name]),
+  })));
+}
+
+function ViewOutlet(props: { readonly nav: LinkContext; readonly home: ComponentChildren }) {
+  const { view } = props.nav;
   if (view === "inbox" && props.home !== undefined) {
     return h("main", { className: "view view--home", "data-view": view }, props.home);
   }
   if (view === "not_found") {
     return h("main", { className: "view", "data-view": view }, h("p", { className: "empty" }, "No such page."));
   }
+  const inSettings = SETTINGS_PAGES.includes(view);
   // every other view is a placeholder route until 6c and phase 7 build it
   return h("main", { className: "view", "data-view": view }, [
-    h("h1", null, VIEW_LABELS[view]),
+    h("h1", null, VIEW_LABELS[inSettings ? "settings" : view]),
+    inSettings ? h(SettingsNav, { nav: props.nav }) : null,
     h("p", { className: "empty" }, "This page isn't ready yet."),
   ]);
 }
@@ -272,6 +239,6 @@ export function Shell(props: ShellProps) {
         + "again."),
     ]),
     h(TopBar, { state, nav, onTogglePause: props.onTogglePause }),
-    h("div", { className: "frame" }, [h(Nav, { nav }), h(ViewOutlet, { view, home: props.home })]),
+    h("div", { className: "frame" }, [h(Nav, { nav }), h(ViewOutlet, { nav, home: props.home })]),
   ]);
 }

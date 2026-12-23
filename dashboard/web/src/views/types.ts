@@ -113,11 +113,6 @@ export interface PastItem {
   readonly at: string;
 }
 
-export interface TopBarData {
-  /** Tonight's working hours, or null when the night is off. */
-  readonly window: { readonly from: string; readonly to: string; readonly runs: number } | null;
-}
-
 /** The task-manager's chat: its size, the size it is reset at, the size a reset pays off from. */
 export interface ContextStatus {
   readonly tokens: number;
@@ -181,7 +176,6 @@ export interface HomeData {
   readonly paused: { readonly since: string; readonly reason: string } | null;
   readonly runner: "working" | "idle" | "problem";
   readonly problems: readonly Problem[];
-  readonly topbar: TopBarData;
   readonly questions: readonly Question[];
   readonly proposals: readonly Proposal[];
   readonly notices: readonly Notice[];
