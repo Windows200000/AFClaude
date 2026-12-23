@@ -75,9 +75,10 @@ PROGRESS_BUSY_NOTE = "AFClaude: update the progress first; its details are left 
 LOCAL_PREFIXES = ("/", "!", "#")    # a slash command, bash mode, a memory note: no model turn (D-235: never marked unseen)
 INBOX_ACTOR = "runner:hook"        # the harness's hook, not the agent (as tasks.py run-hook)
 # D-441: the harness's two ways to hand over a subagent's report. The hand-back message comes with its first line when
-# it starts a turn and without it mid-turn; the notification that only points at that message is not a second report
-HANDBACK = re.compile(r'\s*(?:Another Claude session sent a message:\s*)?(?:<agent-message from="[^"]*">\s*)?'
-                      r'\[Subagent hand-back\]')
+# it starts a turn and without it mid-turn, and the harness's own notes stand indented above its header; the
+# notification that only points at that message is not a second report
+HANDBACK = re.compile(r'\s*(?:Another Claude session sent a message[^\n]*:\s*)?(?:<agent-message from="[^"]*">\n'
+                      r'(?:(?:[ \t][^\n]*)?\n)*)?\[Subagent hand-back\]')
 NOTIFICATION = re.compile(r"<task-notification>(.*?)(?:</task-notification>|\Z)", re.S)
 AGENT_SUMMARY = re.compile(r'<summary>Agent "')
 POINTS_AT_HANDBACK = "<result>This agent's report was delivered to you as a message"
