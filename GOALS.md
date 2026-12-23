@@ -7,8 +7,8 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 3. [~] Phase 5a, users and roles: live; the clean-up of the old switch is in review, then 5a is done
 4. [~] Phase 5b, containers: live; the last clean-up comes after the move
 5. [x] Phase 5c, backups: done
-6. [~] Phase 5d, export of the Claude data: built; waits for the test whether a copied login works (running)
-7. [~] Phase 5e, move into AFClaude's own folder: list confirmed, move tool reviewed; next two clean practice runs in a row
+6. [~] Phase 5d, export of the Claude data: built and tested; a login cannot be copied, so the owner signs in once after the move
+7. [~] Phase 5e, move into its own folder: list confirmed, tool reviewed, being adapted to the login result; then two clean practice runs
 8. [ ] The move itself: between Thu 24.12. 18:00 and Mon 28.12. 06:00, as early as possible
 9. [~] UI, phase 6a, the new dashboard's first pages: first preview and login groundwork built; paused until phase 5 is finished
 10. [ ] UI, phases 6b, 6c: passkeys and sign-in with other accounts, then the pages to read everything
