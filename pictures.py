@@ -17,6 +17,9 @@ from typing import Any, Mapping
 MAX_BYTES = 2 * 1024 * 1024        # per picture, as handed in
 MAX_COUNT = 6                      # per question, notice or reply
 CAPTION_MAX = 200
+# a browser unpacks about 4 bytes a pixel, however small the file: a crafted one would stall the owner's phone
+MAX_SIDE = 32767
+MAX_PIXELS = 40_000_000
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 # PNG chunks kept: what the image needs to look the same (colour, transparency, size, animation); text, time,
 # EXIF and private chunks go
@@ -41,6 +44,13 @@ def sniff(data: bytes) -> str:
     raise PictureError("not a png, jpeg or webp picture (checked by content)")
 
 
+def _size(width: int, height: int) -> None:
+    """The picture's size as its own header says it."""
+    if not (0 < width <= MAX_SIDE and 0 < height <= MAX_SIDE and width * height <= MAX_PIXELS):
+        raise PictureError(f"size {width}x{height} is not accepted (at most {MAX_SIDE} a side and "
+                           f"{MAX_PIXELS // 1_000_000} megapixels)")
+
+
 def _png(data: bytes) -> bytes:
     out, at, seen = [PNG_SIG], len(PNG_SIG), []
     while at < len(data):
@@ -49,6 +59,10 @@ def _png(data: bytes) -> bytes:
         if len(head) < 8 or end > len(data):
             raise PictureError("broken png: a chunk runs past the end")
         kind = head[4:]
+        if kind == b"IHDR":
+            if end - at != 25:
+                raise PictureError("broken png: header chunk of the wrong size")
+            _size(int.from_bytes(data[at + 8:at + 12], "big"), int.from_bytes(data[at + 12:at + 16], "big"))
         if kind in PNG_KEEP:
             out.append(data[at:end])
             seen.append(kind)
@@ -106,7 +120,7 @@ def _scan_end(data: bytes, at: int) -> int:
 
 
 def _jpeg(data: bytes) -> bytes:
-    out, at, orientation, scanned = [], 2, 1, False
+    out, at, orientation, scanned, framed = [], 2, 1, False, False
     while True:
         if at + 1 >= len(data) or data[at] != 0xff:
             raise PictureError("broken jpeg: a marker is missing")
@@ -124,9 +138,16 @@ def _jpeg(data: bytes) -> bytes:
         body = data[at + 4:end]
         if marker == 0xe1 and body.startswith(b"Exif\0\0"):
             orientation = _orientation(body)
-        # kept: every coding segment, JFIF (APP0), a colour profile (APP2) and Adobe's colour flag (APP14)
-        keep = (marker != 0xfe and not 0xe0 <= marker <= 0xef) or marker in (0xe0, 0xee) or (
-            marker == 0xe2 and body.startswith(b"ICC_PROFILE\0"))
+        if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):     # start of frame: the size
+            if len(body) < 5:
+                raise PictureError("broken jpeg: frame header too short")
+            _size(int.from_bytes(body[3:5], "big"), int.from_bytes(body[1:3], "big"))
+            framed = True
+        # kept: every coding segment, JFIF (APP0; not JFXX, which can hold another jpeg), a colour profile (APP2)
+        # and Adobe's colour flag (APP14)
+        keep = (marker != 0xfe and not 0xe0 <= marker <= 0xef) or (
+            marker == 0xe0 and body.startswith(b"JFIF\0")) or (
+            marker == 0xe2 and body.startswith(b"ICC_PROFILE\0")) or (marker == 0xee and body.startswith(b"Adobe"))
         if keep:
             out.append(data[at:end])
         if marker == 0xda:
@@ -135,12 +156,25 @@ def _jpeg(data: bytes) -> bytes:
             out.append(data[end:stop])
             end = stop
         at = end
-    if not scanned:
+    if not (framed and scanned):
         raise PictureError("broken jpeg: no image data")
     if orientation != 1:
         first = 1 if out and out[0][1] == 0xe0 else 0
         out.insert(first, _orientation_segment(orientation))
     return b"\xff\xd8" + b"".join(out) + b"\xff\xd9"
+
+
+def _webp_size(kind: bytes, body: bytes) -> None:
+    """Check the size in a VP8X (canvas), VP8 (lossy) or VP8L (lossless) chunk's header."""
+    if kind == b"VP8X" and len(body) >= 10:
+        _size(1 + int.from_bytes(body[4:7], "little"), 1 + int.from_bytes(body[7:10], "little"))
+    elif kind == b"VP8 " and len(body) >= 10 and body[3:6] == b"\x9d\x01\x2a":
+        _size(int.from_bytes(body[6:8], "little") & 0x3fff, int.from_bytes(body[8:10], "little") & 0x3fff)
+    elif kind == b"VP8L" and len(body) >= 5 and body[0] == 0x2f:
+        bits = int.from_bytes(body[1:5], "little")
+        _size(1 + (bits & 0x3fff), 1 + (bits >> 14 & 0x3fff))
+    else:
+        raise PictureError("broken webp: an image header can't be read")
 
 
 def _webp(data: bytes) -> bytes:
@@ -153,7 +187,9 @@ def _webp(data: bytes) -> bytes:
         if at + 8 + n > size:
             raise PictureError("broken webp: a chunk runs past the end")
         body = data[at + 8:at + 8 + n]
-        if kind == b"VP8X" and body:
+        if kind in (b"VP8X", b"VP8 ", b"VP8L"):
+            _webp_size(kind, body)
+        if kind == b"VP8X":
             body = bytes([body[0] & ~WEBP_EXIF_XMP]) + body[1:]
         if kind in WEBP_KEEP:
             out.append(kind + n.to_bytes(4, "little") + body + b"\0" * (n % 2))

@@ -19,6 +19,7 @@ import inbox  # noqa: E402
 import pictures  # noqa: E402
 import store  # noqa: E402
 import test_inbox as ti  # noqa: E402  (its DB, Served and CLI bases)
+import test_proposals as tp  # noqa: E402  (its roles base)
 import tools.node as node_tool  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,8 +30,8 @@ def chunk(kind, body):
     return len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
 
 
-def png(*extra, tail=b""):
-    head = struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)
+def png(*extra, tail=b"", size=(1, 1)):
+    head = struct.pack(">IIBBBBB", *size, 8, 0, 0, 0, 0)
     return (pictures.PNG_SIG + chunk(b"IHDR", head) + b"".join(extra) + chunk(b"IDAT", zlib.compress(b"\0\0")) +
             chunk(b"IEND", b"") + tail)
 
@@ -44,14 +45,30 @@ def exif(orientation):
             b"\0\0\0\0\0\0secret-gps")
 
 
-def jpeg(*extra, tail=b""):
-    return (b"\xff\xd8" + seg(0xe0, b"JFIF\0") + b"".join(extra) + seg(0xdb, b"q") + seg(0xda, b"s") +
+def frame(width=1, height=1):
+    return seg(0xc0, b"\x08" + struct.pack(">HH", height, width) + b"\x01\x01\x11\0")
+
+
+def jpeg(*extra, tail=b"", size=(1, 1)):
+    return (b"\xff\xd8" + seg(0xe0, b"JFIF\0") + b"".join(extra) + seg(0xdb, b"q") + frame(*size) + seg(0xda, b"s") +
             b"data\xff\x00\xff\xd0more" + b"\xff\xd9" + tail)
 
 
 def webp(*chunks):
     body = b"WEBP" + b"".join(k + len(v).to_bytes(4, "little") + v + b"\0" * (len(v) % 2) for k, v in chunks)
     return b"RIFF" + len(body).to_bytes(4, "little") + body
+
+
+def vp8(width=1, height=1):
+    return (b"VP8 ", b"\0\0\0\x9d\x01\x2a" + struct.pack("<HH", width, height))
+
+
+def vp8l(width, height):
+    return (b"VP8L", b"\x2f" + ((width - 1) | (height - 1) << 14).to_bytes(4, "little"))
+
+
+def vp8x(flags=0, width=1, height=1):
+    return (b"VP8X", bytes([flags, 0, 0, 0]) + (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little"))
 
 
 def item(data=None, caption=None):
@@ -69,7 +86,7 @@ class Checks(unittest.TestCase):
 
     def test_content_decides_the_type(self):
         self.assertEqual([p["mime"] for p in pictures.prepare(
-            [item(png()), item(jpeg()), item(webp((b"VP8 ", b"abc")))])], ["image/png", "image/jpeg", "image/webp"])
+            [item(png()), item(jpeg()), item(webp(vp8()))])], ["image/png", "image/jpeg", "image/webp"])
         for data in (b"GIF89a....", b"<svg onload=alert(1)>", b"<html>", b"", b"RIFF\0\0\0\0WAVE"):
             self.refused([item(data)], "not a png, jpeg or webp")
 
@@ -102,10 +119,25 @@ class Checks(unittest.TestCase):
             self.refused([item(bad)], "broken jpeg")
 
     def test_webp_metadata_goes(self):
-        dirty = webp((b"VP8X", b"\x0c" + b"\0" * 9), (b"VP8 ", b"abc"), (b"EXIF", b"secret"), (b"XMP ", b"secret"))
-        self.assertEqual(clean(dirty + b"secret"), webp((b"VP8X", b"\0" * 10), (b"VP8 ", b"abc")))
-        for bad in (webp((b"EXIF", b"x")), webp((b"VP8 ", b"abc"))[:-2]):
+        dirty = webp(vp8x(0x0c), vp8(), (b"EXIF", b"secret"), (b"XMP ", b"secret"))
+        self.assertEqual(clean(dirty + b"secret"), webp(vp8x(), vp8()))
+        for bad in (webp((b"EXIF", b"x")), webp(vp8())[:-2], webp((b"VP8 ", b"abc")), webp((b"VP8X", b""), vp8())):
             self.refused([item(bad)], "broken webp")
+
+    def test_huge_dimensions_are_refused(self):
+        side, wide = pictures.MAX_SIDE, 8000
+        for make in (lambda w, h: png(size=(w, h)), lambda w, h: jpeg(size=(w, h)),
+                     lambda w, h: webp(vp8(w, h)), lambda w, h: webp(vp8l(w, h)),
+                     lambda w, h: webp(vp8x(width=w, height=h), vp8())):
+            self.assertEqual(len(pictures.prepare([item(make(wide, 5000))])), 1)       # 40 megapixels
+            self.refused([item(make(wide, 5001))], "is not accepted")
+        for data in (png(size=(side + 1, 1)), png(size=(0, 1)), jpeg(size=(side + 1, 1)), jpeg(size=(1, 0))):
+            self.refused([item(data)], "is not accepted")
+        self.refused([item(jpeg().replace(frame(), b""))], "no image data")
+
+    def test_jpeg_keeps_only_the_known_app_segments(self):
+        dirty = jpeg(seg(0xe0, b"JFXX\0\x10secret"), seg(0xee, b"secret"), seg(0xe2, b"MPF\0secret"))
+        self.assertEqual(clean(dirty), jpeg())
 
     def test_from_file(self):
         with tempfile.TemporaryDirectory() as d:
@@ -197,12 +229,57 @@ class Stored(ti.DB):
         self.assertEqual((removed, self.count()), (0, 2))                # just closed
         self.assertEqual((self.age(), self.count()), (2, 0))
 
+    def test_prune_keeps_a_thread_that_came_back(self):
+        m = self.post("Show me")
+        self.act("inbox.reply", message_id=m["id"], answer="Here.", pictures=[item()])
+        self.act("inbox.dismiss", message_id=m["id"])
+        more = actions.perform(self.conn, "inbox.post", {"text": "And now?", "parent": m["id"]}, actor="owner",
+                               via="dashboard")
+
+        def back():        # all of it years old; the follow-up and its replies came after the dismissal
+            with store.transaction(self.conn):
+                self.conn.execute("UPDATE inbox_messages SET created_at='2000-01-01T00:00:00Z', answered_at="
+                                  "CASE WHEN answered_at IS NULL THEN NULL ELSE '2000-01-01T00:00:00Z' END")
+                self.conn.execute("UPDATE inbox_messages SET dismissed_at='1999-01-01T00:00:00Z' WHERE id=?",
+                                  (m["id"],))
+            return actions.perform(self.conn, "picture.prune", {}, actor="runner:retention", via="runner")["removed"]
+
+        self.assertEqual(back(), 0)                                      # waiting for its reply
+        self.assertEqual([t["id"] for t in inbox.view(self.conn)["threads"]], [m["id"]])
+        self.act("inbox.reply", message_id=more["id"], answer="Yes.")
+        self.assertEqual(back(), 0)                                      # replied, not dismissed again
+        self.act("inbox.dismiss", message_id=m["id"])
+        self.assertEqual(self.age(), 1)
+
     def test_prune_waits_for_the_thread(self):
         m = self.post("Show me")
         self.act("inbox.reply", message_id=m["id"], answer="Here.", pictures=[item()])
         self.assertEqual(self.age(), 0)                                  # the thread card is still shown
         self.act("inbox.dismiss", message_id=m["id"])
         self.assertEqual(self.age(), 1)
+
+
+class Roles(tp.Proposals):
+    """Who may attach: an agent's write that becomes a proposal can't carry pictures; nothing is left behind."""
+
+    def rows_of(self, table):
+        return self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+    def test_refused_when_it_would_be_a_proposal(self):
+        self.go_on()
+        before = [self.rows_of(t) for t in ("tasks", "agent_proposals", "pictures")]
+        with self.assertRaisesRegex(actions.Forbidden, "can't carry pictures"):
+            self.as_agent("task.ask", question="Which?", project="alpha", pictures=[item()])
+        self.assertEqual([self.rows_of(t) for t in ("tasks", "agent_proposals", "pictures")], before)
+        log = json.dumps([tuple(r) for r in self.conn.execute("SELECT * FROM audit_log")], default=str)
+        self.assertNotIn(item()["data"], log)
+
+    def test_the_shadow_record_holds_no_bytes(self):
+        self.as_agent("task.ask", question="Which?", project="alpha", pictures=[item(caption="A")])
+        kept = json.dumps([tuple(r) for r in self.conn.execute("SELECT * FROM agent_proposals")], default=str)
+        self.assertIn("sha256", kept)
+        self.assertNotIn(item()["data"], kept)
+        self.assertEqual(self.rows_of("pictures"), 1)
 
 
 class Route(ti.Served):

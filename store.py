@@ -5385,16 +5385,20 @@ _THREAD_ANSWERED = ("(r.status='answered' OR EXISTS (SELECT 1 FROM inbox_message
                     "AND a.answered_at IS NOT NULL))")
 
 
+# the root r has a thread card (inbox_threads; picture.prune keeps the pictures of one)
+_THREAD_SHOWN = (f"(({_THREAD_ANSWERED} AND (r.dismissed_at IS NULL "
+                 "OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
+                 "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)))) "
+                 f"OR (NOT {_THREAD_ANSWERED} AND EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id)))")
+
+
 def inbox_threads(conn: sqlite3.Connection, limit: int = 200) -> list[list[Row]]:
     """The threads the owner can see (D-324, D-377), oldest first: each is its first message (no parent) followed by
     its follow-ups, in id order. The thread is answered (the first message or a follow-up has a reply), or its first
     message still waits for its reply and the owner followed it up already (a message that waits has no card until
     then). A dismissed thread is out until a follow-up or a reply to one came after the dismissal (inbox_revived)."""
     roots = conn.execute(
-        f"SELECT * FROM inbox_messages r WHERE r.parent_id IS NULL AND (({_THREAD_ANSWERED} AND (r.dismissed_at IS NULL "
-        "OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
-        "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)))) "
-        f"OR (NOT {_THREAD_ANSWERED} AND EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id))) "
+        f"SELECT * FROM inbox_messages r WHERE r.parent_id IS NULL AND {_THREAD_SHOWN} "
         f"ORDER BY r.id DESC LIMIT {int(limit)}").fetchall()
     kids: dict[int, list[Row]] = {}
     if roots:
@@ -5470,8 +5474,8 @@ def expired_pictures(conn: sqlite3.Connection, cutoff: str) -> list[int]:
     """The pictures whose owner has been closed since before `cutoff` (now_iso format): a notice dismissed, a
     thread dismissed and quiet since, a question done or cancelled; kept while a thread about it is still shown
     (D-304, D-409). A picture whose owner row is gone counts as expired."""
-    # a thread (root r) still shown, or active since the cutoff
-    live = (f"((r.dismissed_at IS NULL AND {_THREAD_ANSWERED}) OR r.dismissed_at >= :cut OR r.created_at >= :cut "
+    # a thread (root r) still shown (a dismissed one can have come back), or active since the cutoff
+    live = (f"({_THREAD_SHOWN} OR r.dismissed_at >= :cut OR r.created_at >= :cut "
             "OR r.answered_at >= :cut OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
             "(c.created_at >= :cut OR c.answered_at >= :cut)))")
     notice = ("EXISTS (SELECT 1 FROM notices n WHERE n.id={} AND "

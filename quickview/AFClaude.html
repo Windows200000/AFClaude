@@ -403,7 +403,9 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     return '<div class="pics">' + pics.map(function (p, i) {
       var label = p.caption || (pics.length > 1 ? "Picture " + (i + 1) : "");
       return '<figure><button type="button" class="pic" data-pic="' + Number(p.id) + '" data-caption="' + esc(label) +
-        '" aria-label="Open ' + esc(label || "picture") + ' large"><img src="' + picSrc(p.id) + '" alt="' + esc(label) +
+        '" aria-label="Open ' + esc(label || "picture") + ' large">' +
+        // lazy: a picture in a closed past item or question is fetched only once it is opened
+        '<img loading="lazy" decoding="async" src="' + picSrc(p.id) + '" alt="' + esc(label) +
         '"></button>' + (label ? "<figcaption>" + esc(label) + "</figcaption>" : "") + "</figure>";
     }).join("") + "</div>";
   }
