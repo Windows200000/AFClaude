@@ -417,7 +417,7 @@ def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally
         if last_nl < 0:
             continue
         offsets[path] = off + last_nl + 1
-        a = agg.setdefault(sid, {"tokens": {}, "assistant_turns": 0, "human_prompts": 0,
+        a = agg.setdefault(sid, {"tokens": {}, "assistant_turns": 0, "human_prompts": 0, "auto_prompts": 0,
                                  "limit_hits": 0, "subagent_turns": 0, "last_ts": None})
         entries = []
         for line in chunk[:last_nl].splitlines():
@@ -465,9 +465,10 @@ def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally
                 txt = text_of(c)
                 if txt and not txt.lstrip().startswith(("<local-command", "<command-", "<system-reminder", "<task-notification")) \
                         and not (isinstance(c, list) and any(x.get("type") == "tool_result" for x in c if isinstance(x, dict))):
-                    a["human_prompts"] += 1
                     if e.get("uuid") and e["uuid"] in typed_auto:
-                        continue        # AFClaude typed it: not one of the owner's prompts for Haiku (D-131, §3.1)
+                        a["auto_prompts"] += 1
+                        continue        # AFClaude typed it: not one of the owner's prompts, nor for Haiku (D-131, §3.1)
+                    a["human_prompts"] += 1
                     prompts = meta.setdefault("prompts", [])
                     gaps = meta.setdefault("gaps", [])
                     if prompts:
@@ -504,9 +505,9 @@ def summarize(agg, sessions):
     for sid, a in agg.items():
         bucket = out["own" if sessions.get(sid, {}).get("own") else "other"]
         bucket.setdefault("sessions_active", 0)
-        if a["assistant_turns"] or a["subagent_turns"] or a["human_prompts"]:
+        if a["assistant_turns"] or a["subagent_turns"] or a["human_prompts"] or a["auto_prompts"]:
             bucket["sessions_active"] += 1
-        for k in ("assistant_turns", "subagent_turns", "human_prompts", "limit_hits"):
+        for k in ("assistant_turns", "subagent_turns", "human_prompts", "auto_prompts", "limit_hits"):
             bucket[k] = bucket.get(k, 0) + a[k]
         for model, tk in a["tokens"].items():
             bt = bucket.setdefault("tokens", {}).setdefault(model, {})

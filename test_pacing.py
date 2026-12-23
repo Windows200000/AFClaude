@@ -839,6 +839,13 @@ class Predictor(unittest.TestCase):
         rows[1]["activity"]["own"]["human_prompts"] = 1
         rows[2]["activity"]["own"]["human_prompts"] = 1
         self.assertEqual(pm.autonomous_spans(rows, [f]), [(f, Z("2026-10-01T12:30:00Z"))])
+        # what AFClaude typed is counted apart: the fire's message there hides no prompt of the owner's beside it
+        rows[2]["activity"]["own"]["human_prompts"] = 0
+        rows[1]["activity"]["own"].update(human_prompts=0, auto_prompts=2)          # the start and a queued notice
+        self.assertEqual(pm.autonomous_spans(rows, [f]), [(f, Z("2026-10-01T12:45:00Z"))])
+        rows[1]["activity"]["own"].update(human_prompts=1, auto_prompts=1)
+        self.assertEqual(pm.autonomous_spans(rows, [f]), [(f, Z("2026-10-01T12:15:00Z"))])
+        rows[1]["activity"]["own"].update(human_prompts=1, auto_prompts=0)
         # rows without activity data (sampler scan failed) do not end a span
         rows[3]["activity"] = None
         rows[4]["activity"]["own"] = {"assistant_turns": 2}

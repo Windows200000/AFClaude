@@ -494,7 +494,26 @@ class Main(unittest.TestCase):
         self.assertEqual(self.pcts(), (round(self.pct(100), 4), round(self.pct(200), 4)))
         meta = runner_state.load("sampler", us.STATE)["sessions"][self.SA]
         self.assertEqual([p["text"] for p in meta["prompts"]], ["one question"])     # Haiku's; AFClaude's typed one isn't
-        self.assertEqual(json.loads(self.rows()[-1])["activity"]["own"]["human_prompts"], 2)
+        own = json.loads(self.rows()[-1])["activity"]["own"]
+        self.assertEqual((own["human_prompts"], own["auto_prompts"]), (1, 1))
+
+    def test_a_queued_notice_of_afclaudes_is_no_human_prompt(self):
+        """It would end a fired run's span in the forecast (pacing.autonomous_spans) and count as the owner's activity."""
+        import json
+        import store
+        import usage_split
+        self.chat_setup()
+        notice = "[AFClaude] a worker of this project proposed something: look at it"
+        conn = store.connect()
+        try:
+            with store.transaction(conn):
+                store.add_typed_message(conn, self.SA, "auto", "task_manager", "proposal_notice", usage_split.text_hash(notice), "inbox")
+        finally:
+            conn.close()
+        self.add(self.reply_at(2, 100), self.queued_at(5, notice), self.reply_at(6, 200))
+        self.pcts()
+        own = json.loads(self.rows()[-1])["activity"]["own"]
+        self.assertEqual((own["human_prompts"], own["auto_prompts"]), (0, 1))
 
     def at_(self, sec):
         from datetime import timedelta
