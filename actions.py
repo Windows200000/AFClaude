@@ -1686,11 +1686,13 @@ LAUNCH_SETTINGS = ("working_root", "working_root_origin", "claude_config_mode", 
 
 
 def launch_plan(conn: sqlite3.Connection, kind: str | None, cwd: str | None, *, row_config_dir: str | None = None,
-                bridge_readers: bool = True) -> workroot.LaunchPlan:
+                bridge_readers: bool = True, restore_validation: bool = False) -> workroot.LaunchPlan:
     """Where a launch runs (workroot.launch_plan) from this database's settings: the working root, the Claude config
     dir and the cwd. Every launch asks (keepalive.fire, the host check's end-to-end session): WorkingRootUnset
     while no root is chosen, WorkingRootError for any other launch that does not add up, and for a saved
-    setting that fails its own check (never the code default in its place, D-235)."""
+    setting that fails its own check (never the code default in its place, D-235). `restore_validation`: only for the
+    test session of validation part B item 7, which the setup gate lets through before the setup is finished
+    (setupstate.gate)."""
     values: dict[str, Any] = {}
     for k in LAUNCH_SETTINGS:
         v, source = effective_setting(conn, k)
@@ -1700,7 +1702,7 @@ def launch_plan(conn: sqlite3.Connection, kind: str | None, cwd: str | None, *, 
     place = workroot.launch_plan(values, kind, cwd, row_config_dir=row_config_dir, bridge_readers=bridge_readers)
     if values["working_root_origin"] == workroot.ORIGIN_LEGACY:
         return place                    # an install that predates the setup: no record read, so a damaged one can't block it
-    why = setupstate.gate(setup_state(conn), values["working_root_origin"])
+    why = setupstate.gate(setup_state(conn), values["working_root_origin"], restore_validation=restore_validation)
     if why is not None:                 # phase 5d X3: a new or restored install starts nothing before its setup is done
         raise workroot.SetupUnfinished(why)
     return place

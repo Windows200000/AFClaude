@@ -75,6 +75,7 @@ import host  # noqa: E402  (the oldest kit the move runs with)
 import identity  # noqa: E402
 import plans  # noqa: E402  (D-229: the Claude plan's names)
 import schedule  # noqa: E402
+import sync_venv  # noqa: E402  (the Python version the new venv needs)
 import throwaway_login  # noqa: E402  (the rehearsal's borrowed login)
 import workroot  # noqa: E402
 
@@ -770,6 +771,7 @@ class Cutover:
         if self.apply and not self.continuing:
             self.recover_login()
         self.check_interfaces()
+        self.check_python()
         if self.continuing:
             # a run that failed after the fence: the old side is down and the target folders hold what was made, so only what still
             # matters is checked again; the rest is the state file's
@@ -798,6 +800,20 @@ class Cutover:
         self.check_answers()
         self.check_rehearsal()
         return not self.problems
+
+    def venv_python(self) -> str:
+        """The interpreter the new checkout's venv is made with: the image's version (sync_venv.PYTHON), never the one this driver
+        happens to run under (the server's `python3` is older, and sync_venv refuses its venv)."""
+        base = shutil.which(sync_venv.PYTHON)
+        if base is None:
+            raise CutoverError(f"no {sync_venv.PYTHON} on PATH: the new checkout's venv needs it (install it, or put it on PATH)")
+        return base
+
+    def check_python(self) -> None:
+        try:
+            self.ok("python for the new venv", self.venv_python())
+        except CutoverError as e:
+            self.fail("python", str(e))
 
     def check_paths(self) -> None:
         """The new folders are absolute and outside everything of the old install (the old working folder, checkout and data folder, whose
@@ -1205,7 +1221,7 @@ class Cutover:
         for p in self.projects() or [{"slug": "<slug>", "remote": "<remote>", "branch": "<branch>"}]:
             self.cmd(["git", "clone", "--branch", p["branch"], p["remote"], os.path.join(self.new_root, p["slug"])])
         self.cmd(["git", "-C", self.new_checkout(), "config", "core.hooksPath", ".githooks"])
-        self.cmd([sys.executable, "-I", "-m", "venv", os.path.join(self.new_checkout(), ".venv")])
+        self.cmd([shutil.which(sync_venv.PYTHON) or sync_venv.PYTHON, "-I", "-m", "venv", os.path.join(self.new_checkout(), ".venv")])
         self.out(f"    writes {self.new_env_file()} (the old one's lines, AFCLAUDE_DATA/AFCLAUDE_HOST_REPO/AFCLAUDE_READERS=bridge flipped) and "
                  f"{os.path.join(self.new_checkout(), 'quickview', '.env')} (AFCLAUDE_DATA)")
 
@@ -1476,7 +1492,7 @@ class Cutover:
                 raise CutoverError(f"the clone of {p['name']} is at {got[:7]}, the old checkout was at {p['sha'][:7]}: push or fix the remote")
         co = self.new_checkout()
         self.step(["git", "-C", co, "config", "core.hooksPath", ".githooks"], "setting core.hooksPath", timeout=60)
-        self.step([sys.executable, "-I", "-m", "venv", os.path.join(co, ".venv")], "making the venv", timeout=VENV_LIMIT)
+        self.step([self.venv_python(), "-I", "-m", "venv", os.path.join(co, ".venv")], "making the venv", timeout=VENV_LIMIT)
         self.step([os.path.join(co, ".venv", "bin", "python"), os.path.join(co, "tools", "sync_venv.py")],
                   "installing the venv's requirements", timeout=VENV_LIMIT)
         self.write_env_files()
