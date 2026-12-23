@@ -5449,8 +5449,8 @@ def _compact_now(sid, path, d, rec, head):
 # attempt, or one with no reply, is a counted one (sprint.TRIES, on record before the message is typed): then the
 # sprint fails: row -> failed, alert, the project paused (D-235/D-282); the week-full message is only given up, with an
 # alert. While paused nothing is sent; an open sprint
-# goes on once the pause is cleared. No open sprint: one DB read per tick, nothing else (none while
-# actions.SPRINT_READY is off: then an open row is not driven either).
+# goes on once the pause is cleared. No open sprint: short DB reads where one is asked for (each tick, each start,
+# each message that waits), nothing else (none while actions.SPRINT_READY is off: then an open row is not driven either).
 # The end of a sprint (§3.6, D-404): every live reading of the job goes through the end rules (_sprint_rules, on the
 # reading before it, part "last"), and what they decide goes into the row at once; the session's message about it is
 # planned from the row and the record at the next tick, so a restart in between loses nothing. A usage cache that

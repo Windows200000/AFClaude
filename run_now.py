@@ -29,7 +29,7 @@ requester sees, D-154/D-256):
                 sprint job (keepalive.plan_sprint_act) sends the start message once the task-manager is idle, then keeps
                 it warm. A start is refused while a sprint is open, automation is paused (install-wide or the project's:
                 unlike a run-now, a sprint is long-running automation, D-405), the project has no task-manager session,
-                the week is at its target already, and until S4 is built (actions.SPRINT_READY). It reads the usage
+                the week is at its target already, or sprint mode is off (actions.SPRINT_READY). It reads the usage
                 live and stores the week's normal reset in the row (the end rules, S3, need it).
 Refused (it can't run now) is not a failure. What a request says to its requester is in plain words, without ids or
 internals (D-263: the owner reads it on the dashboard); the technical side goes to the log. A failure alerts AND pauses automation (D-282, for now:

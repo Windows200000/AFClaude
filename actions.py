@@ -3025,9 +3025,9 @@ REQUEST_KINDS = ("continue_now", "review_now", "work_on_now", "proposal_review",
 # sprint mode S1 (docs/sprint_plan.md §3.1; D-403): sprint_start / sprint_stop (target = a project) queue an owner's
 # sprint start / stop; the runner's request job handles them (run_now.py)
 SPRINT_REQUESTS = ("sprint_start", "sprint_stop")
-# Off until docs/sprint_plan.md S4 (the gate skips the other starts) is merged: request.add
-# and sprint.start refuse a sprint start, so no sprint can be open on a live install. S4 sets it to True.
-SPRINT_READY = False
+# The switch of the whole mode. False: request.add and sprint.start refuse a sprint start, and the keep-alive drives no
+# open row and reads none (keepalive's sprint section).
+SPRINT_READY = True
 # phase 5a A5 (D-194): proposal_review (target = a project) wakes a task-manager for an agent's proposal; only
 # the runner files it (request.wake, from the inbox job), at most one open per project
 REQUEST_STATUSES = ("open", "started", "refused", "failed", "done", "cancelled")   # done, cancelled: legacy

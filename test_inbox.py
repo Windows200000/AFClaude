@@ -1734,12 +1734,12 @@ class SprintEndpoint(Served):
         store.add_project(self.conn, "Sprinter")
         self.conn.commit()
         body = {"action": "start", "project": "Sprinter", "mode": "extra-reset"}
-        st, out = self.call("POST", self.PATH, body)               # SPRINT_READY is off
+        with mock.patch.object(actions, "SPRINT_READY", False):
+            st, out = self.call("POST", self.PATH, body)
         self.assertEqual(st, 409)
         self.assertIn("can't be started yet", out["error"])
         self.assertFalse(self.wake.is_set())
-        with mock.patch.object(actions, "SPRINT_READY", True):
-            st, out = self.call("POST", self.PATH, body)
+        st, out = self.call("POST", self.PATH, body)
         self.assertEqual((st, out["status"]), (202, "open"))
         self.assertTrue(self.wake.is_set())
         st, stop = self.call("POST", self.PATH, {"action": "stop", "project": "Sprinter"})

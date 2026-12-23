@@ -203,6 +203,24 @@ class OtherStarts(Gate):
             ka._start_session(OTHER, None, {"run_now": True}, "r", ka.load_state(), ARM, "k-now", None)
         self.assertEqual(self.fired, [(OTHER, "k-now")])
 
+    def test_without_any_sprint_every_start_runs_as_with_the_mode_off(self):
+        """Sprint mode is on, the sprints table is empty; an error reading it starts nothing (D-171, D-235)."""
+        def outcome(name):
+            ka.save_state({"handled": {}, "fires": {}})
+            self.fired = []
+            _, got = getattr(self, name)(SID)
+            return got, self.fired, sorted(ka.load_state()["handled"])
+        for name in self.STARTS:
+            with self.subTest(start=name):
+                with mock.patch.object(actions, "SPRINT_READY", False):
+                    off = outcome(name)
+                self.assertEqual(outcome(name), off)
+        self.assertEqual((ka.sprint_hold(self.now, SID), ka.sprint_held(self.now, SID), ka.driven_sprint(SID)), (None, (None,), None))
+        self.assertIsNone(ka.plan_sprint_act(SID, self.now))
+        with mock.patch.object(store, "open_sprint", side_effect=ValueError("unreadable")), self.assertRaises(ValueError):
+            outcome("backstop")
+        self.assertEqual(self.fired, [])
+
     def test_sprint_mode_off_reads_nothing(self):
         self.open()
         with mock.patch.object(actions, "SPRINT_READY", False), \

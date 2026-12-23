@@ -39,7 +39,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         testenv.fresh_db(self)
         self.addCleanup(testenv.unpause)
-        ready = mock.patch.object(actions, "SPRINT_READY", True)      # off by default until S4 (Guard)
+        ready = mock.patch.object(actions, "SPRINT_READY", True)      # on by default too (Guard)
         ready.start()
         self.addCleanup(ready.stop)
         self.conn = store.connect()
@@ -206,10 +206,10 @@ class Guard(Base):
         self.assertEqual(refusal(target="alpha"),
                          "a sprint of alpha is waiting for your extra reset: only one sprint at a time")
 
-    def test_the_shipped_code_has_it_off(self):
+    def test_the_shipped_code_has_it_on(self):
         out = subprocess.run([sys.executable, "-c", "import actions; print(actions.SPRINT_READY)"], cwd=HERE,
                              capture_output=True, text=True, timeout=60)
-        self.assertEqual(out.stdout.strip(), "False", out.stderr)
+        self.assertEqual(out.stdout.strip(), "True", out.stderr)
 
 
 class Requests(Base):
