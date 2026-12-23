@@ -5468,8 +5468,8 @@ def get_picture(conn: sqlite3.Connection, picture_id: int) -> tuple[str, bytes] 
 
 def expired_pictures(conn: sqlite3.Connection, cutoff: str) -> list[int]:
     """The pictures whose owner has been closed since before `cutoff` (now_iso format): a notice dismissed, a
-    thread dismissed and quiet since, a question done or cancelled whose answer's thread (D-304) is not shown any
-    more either. A picture whose owner row is gone counts as expired."""
+    thread dismissed and quiet since, a question done or cancelled; kept while a thread about it is still shown
+    (D-304, D-409). A picture whose owner row is gone counts as expired."""
     # a thread (root r) still shown, or active since the cutoff
     live = (f"((r.dismissed_at IS NULL AND {_THREAD_ANSWERED}) OR r.dismissed_at >= :cut OR r.created_at >= :cut "
             "OR r.answered_at >= :cut OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
@@ -5481,10 +5481,11 @@ def expired_pictures(conn: sqlite3.Connection, cutoff: str) -> list[int]:
         "(p.task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=p.task_id AND "
         "(t.status NOT IN ('done', 'cancelled') OR COALESCE(t.done_at, t.answered_at, t.updated_at) >= :cut)) "
         f"AND NOT EXISTS (SELECT 1 FROM inbox_messages r WHERE r.question_id=p.task_id AND {live})) "
-        f"OR (p.notice_id IS NOT NULL AND NOT {notice.format('p.notice_id')}) "
+        f"OR (p.notice_id IS NOT NULL AND NOT {notice.format('p.notice_id')} "
+        f"AND NOT EXISTS (SELECT 1 FROM inbox_messages r WHERE r.notice_id=p.notice_id AND {live})) "
         "OR (p.inbox_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inbox_messages m JOIN inbox_messages r "
         "ON r.id=COALESCE(m.parent_id, m.id) WHERE m.id=p.inbox_id AND CASE WHEN r.notice_id IS NULL "
-        f"THEN {live} ELSE {notice.format('r.notice_id')} END)) "
+        f"THEN {live} ELSE {notice.format('r.notice_id')} OR {live} END)) "
         "ORDER BY p.id", {"cut": cutoff}).fetchall()
     return [r["id"] for r in rows]
 
