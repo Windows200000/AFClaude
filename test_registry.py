@@ -73,16 +73,22 @@ class Registry(Base):
             self.pause_project("beta", False)
             self.assertEqual(runner_jobs._argv(h, "k")[1:3], ["--session", SID_B])
 
-    def test_no_task_manager_at_all_is_an_error(self):
+    def test_no_task_manager_yet_is_quiet_where_nothing_was_asked(self):
         for n in ("alpha", "beta"):
             store.update_project(self.conn, n, manager_session="")
         self.conn.commit()
         with self.assertRaisesRegex(ValueError, "no project has a task-manager session"):
-            store.start_manager(self.conn)
-        with self.assertRaisesRegex(ValueError, "no project has a task-manager session"):
+            store.start_manager(self.conn)            # a caller that asks for one still gets the error
+        self.assertEqual(ka.registry_sessions(), [])
+        for job in ("watch", "run_readings"):
+            res = ka.runner_pass(job)
+            self.assertEqual((res["status"], res["note"], res["next_due"]), ("ok", ka.NO_TASK_MANAGER, None))
+        self.assertIsNone(ka.start_session())         # no open stage either: nothing to start
+        self.assertIsNone(runner_jobs._argv(runner_jobs.HANDLERS["window_start"], "k"))
+        store.add_task(self.conn, "stage", project="beta")   # open work and nobody to start it: not quiet
+        self.conn.commit()
+        with self.assertRaisesRegex(ValueError, "run-now work beta"):
             ka.start_session()
-        with self.assertRaisesRegex(RuntimeError, "no project has a task-manager session"):
-            ka.runner_pass("watch")                   # an error (the runner alerts + pauses), not a quiet no-op
 
     def test_a_registry_session_must_be_a_full_uuid(self):
         store.update_project(self.conn, "gamma", manager_session="00000000")
