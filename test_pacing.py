@@ -858,7 +858,11 @@ class Predictor(unittest.TestCase):
             with open(p, "w") as fh:
                 json.dump({"handled": {"a": {"at": "2026-10-01T12:00:00Z", "result": "continued-in-place"},
                                        "b": {"at": "2026-10-01T13:00:00Z", "result": "dry-run"},
-                                       "c": {"at": "2026-10-01T14:00:00Z", "result": "sprint"}}}, fh)
+                                       "c": {"at": "2026-10-01T14:00:00Z", "result": "sprint"},
+                                       "d": {"at": "2026-10-01T15:00:00Z", "result": "start-failed"},
+                                       "e": {"at": "2026-10-01T16:00:00Z", "result": "no-project"},
+                                       "f": {"at": "2026-10-01T17:00:00Z", "result": "cwd-error"},
+                                       "g": {"at": "2026-10-01T18:00:00Z", "result": "name-error"}}}, fh)
             self.assertEqual(pm.fire_times([(p, "handled", "at"), (p + "x", "handled", "at")]),
                              [Z("2026-10-01T12:00:00Z")])
 

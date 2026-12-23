@@ -263,6 +263,29 @@ class ContinueAndReview(Base):
         self.assertEqual(row["status"], "started")
         self.assertEqual(self.result(row)["tmux"], "afc-stall-x-dddd")
 
+    def test_continue_now_refusals_are_plain_words(self):
+        """D-345 / D-263: the owner reads the reason in the request list: no setting keys, ISO times or result codes."""
+        h = {"at": "2026-12-20T13:05:00Z", "result": "launched"}
+        self.assertIn("already continued this session after this limit on 20.12. at 14:05",
+                      dispatcher.refused_handled(h))
+        tried = dispatcher.refused_handled({**h, "result": "launch-error"})
+        self.assertIn("tried to continue", tried)
+        self.assertNotIn("launch-error", tried)
+        self.assertIn("after this limit and", dispatcher.refused_handled({"result": "name-error"}))
+        self.assertIn("leave alone", dispatcher.refused_excluded(self.conn, STALLED))
+        with mock.patch.object(store, "get_driven_session", lambda conn, sid: {"kind": "review"}):
+            self.assertIn("itself", dispatcher.refused_excluded(self.conn, STALLED))
+        stall = {"session_id": STALLED, "stall_uuid": "u1", "title": "x"}
+        with mock.patch.object(dispatcher, "LOCK_FILE", os.path.join(self.dir, "d.lock")), \
+                mock.patch.object(dispatcher.stalled, "scan", lambda conn: None), \
+                mock.patch.object(dispatcher, "load_state", lambda: {"handled": {"u1": h}, "sessions": {},
+                                                                     "alerted": {}, "rc_held": {}, "starts": {}}), \
+                mock.patch.object(store, "stalled_decisions", lambda conn: [stall]):
+            r = store.add_request(self.conn, "cli", "continue_now", STALLED)
+            self.conn.commit()
+            row, _ = self.decide(r)
+        self.assertEqual((row["status"], self.result(row)["reason"]), ("refused", dispatcher.refused_handled(h)))
+
     def test_an_rc_thread_continue_is_delivered_not_started(self):
         """D-288: a message into a live rc thread starts no tmux session: the request says what was done."""
         with mock.patch.object(dispatcher, "LOCK_FILE", os.path.join(self.dir, "d.lock")), \

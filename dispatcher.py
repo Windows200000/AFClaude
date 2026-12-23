@@ -193,6 +193,30 @@ def excluded_sessions(cfg, conn):
     return ex
 
 
+# a `handled` result after which the continue did go out (every other one: tried, not done or not confirmed)
+CONTINUED = ("launched", "rc-delivered", "continued-in-place")
+
+
+def refused_excluded(conn, sid):
+    """Why continue_now refuses a session of excluded_sessions, in words for the owner (D-345, D-263)."""
+    row = store.get_driven_session(conn, sid)
+    if any(p.get("manager_session") == sid for p in store.list_projects(conn)) or (row and row["kind"] != "stall"):
+        return "AFClaude started or runs this session itself, so it does not continue it after a limit"
+    return ("this session is on the list of sessions AFClaude must leave alone (exclude_sessions in the "
+            "dispatcher's settings file)")
+
+
+def refused_handled(h):
+    """Why continue_now refuses a stall that has a `handled` record, in words for the owner (D-345, D-263)."""
+    at = store.parse_iso(h.get("at"))
+    when = f" on {at.astimezone(ka.BERLIN):%d.%m. at %H:%M}" if at else ""
+    if h.get("result") in CONTINUED:
+        return (f"AFClaude already continued this session after this limit{when} and does that once per limit; "
+                "to go on, open the session and type 'continue'")
+    return (f"AFClaude already tried to continue this session after this limit{when} and it did not work (or could "
+            "not be confirmed). It does not try again for the same limit: open the session and type 'continue'")
+
+
 def managed_projects(conn):
     """{manager session id: project} for projects with a manager_session."""
     return {p["manager_session"]: p for p in store.list_projects(conn) if p.get("manager_session")}
@@ -766,11 +790,14 @@ def continue_now(conn, sid, now, request_id):
                                "this session works an AFClaude task: it isn't continued after a limit")
         excluded = excluded_sessions(cfg, conn)
         if sid in excluded:
-            return "refused", f"excluded: {excluded[sid]}"
+            log(f"run-now request #{request_id}: continue_now {sid[:8]}: refused (excluded: {excluded[sid]})")
+            return "refused", refused_excluded(conn, sid)
         key = row.get("stall_uuid") or row.get("stalled_since")
         h = st["handled"].get(key)
         if h:
-            return "refused", f"this stall was already continued at {h.get('at')} ({h.get('result')})"
+            log(f"run-now request #{request_id}: continue_now {sid[:8]}: refused (already handled at {h.get('at')}: "
+                f"{h.get('result')})")
+            return "refused", refused_handled(h)
         ka.TAKE_OVER_IDLE = bool(cfg["take_over_idle"])
         outcome = p.continue_stalled(row, key)
         if outcome[0] in ("started", "delivered") and isinstance(st["handled"].get(key), dict):

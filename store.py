@@ -2052,8 +2052,10 @@ def start_fence_watch(component: str, db: str | None = None, poll: float = FENCE
             time.sleep(poll)
             f = fence_blocks(db)
             if f is not None:
-                log(f"{component}: {fence_message(f)}; exiting ({fence_exit_code(f)})")
-                exit_fn(fence_exit_code(f))
+                try:
+                    log(f"{component}: {fence_message(f)}; exiting ({fence_exit_code(f)})")
+                finally:    # a log that fails (no reader on the output) must not leave the process on the old file
+                    exit_fn(fence_exit_code(f))
                 return
     t = threading.Thread(target=watch, name=f"{component}-fence-watch", daemon=True)
     t.start()

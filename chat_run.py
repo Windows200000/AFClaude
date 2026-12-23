@@ -68,6 +68,15 @@ def is_chat(rec: Any) -> bool:
     return isinstance(rec, dict) and rec.get("kind") == KIND
 
 
+# `handled` results for which AFClaude typed no start message: no start was made
+NOT_TYPED = ("dry-run", "preflight-failed", "sprint", "start-failed", "no-project", "cwd-error", "name-error")
+
+
+def no_fire(rec: Any) -> bool:
+    """A `handled` record that is no fire (pacing's and usage_model's fire_times): nothing was typed."""
+    return is_chat(rec) or rec.get("result") in NOT_TYPED
+
+
 def owner_start(key: str, rec: Any, session: str) -> Optional[datetime]:
     """The time of the owner's message in `session`'s transcript that started this run, or None (no run
     started in chat, one that went on by itself or was first seen a session length late, or one noted in

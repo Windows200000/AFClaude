@@ -161,7 +161,8 @@ class Packaging(unittest.TestCase):
         if shutil.which("docker") is None:
             self.skipTest("no docker")
         r = subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", os.path.join(HERE, "docker", "compose.services.yml"), "config"],
-                           env=clean_env(AFCLAUDE_HOST_NAME="test-host"), capture_output=True, text=True, timeout=60, cwd=HERE)
+                           env=clean_env(AFCLAUDE_HOST_NAME="test-host", AFCLAUDE_HOST_REPO="/nonexistent/repo", AFCLAUDE_BRIDGE_USER="nobody",
+                                         HOST_HOME="/nonexistent/home"), capture_output=True, text=True, timeout=60, cwd=HERE)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("AFCLAUDE_DATA is not set", r.stderr)
 

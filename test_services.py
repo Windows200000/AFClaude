@@ -32,6 +32,9 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COMPOSE = os.path.join(HERE, "docker", "compose.services.yml")
+# what compose.services.yml requires besides AFCLAUDE_DATA (throwaway values: nothing reaches a host account)
+REQUIRED = {"AFCLAUDE_HOST_NAME": "test-host", "AFCLAUDE_HOST_REPO": "/nonexistent/repo", "AFCLAUDE_BRIDGE_USER": "nobody",
+            "HOST_HOME": "/nonexistent/home"}
 
 
 def read(rel):
@@ -63,19 +66,50 @@ class ComposeShape(unittest.TestCase):
         for name in self.SERVICES[1:]:
             self.assertIn("pull_policy: never", service_block(text, name))
 
-    def test_only_afclaude_data_and_the_machine_host_are_required_and_the_data_message_has_no_colon(self):
+    def test_the_required_variables_and_the_data_message_has_no_colon(self):
         text = read("docker/compose.services.yml")
         required = re.findall(r"\$\{(\w+):\?([^}]*)\}", text)
-        self.assertEqual([r[0] for r in required], ["AFCLAUDE_DATA", "AFCLAUDE_HOST_NAME"])
+        self.assertEqual(list(dict.fromkeys(r[0] for r in required)),
+                         ["AFCLAUDE_DATA", "AFCLAUDE_HOST_REPO", "AFCLAUDE_BRIDGE_USER", "AFCLAUDE_HOST_NAME", "HOST_HOME"])
         # the host's name reaches runner, web and mcp through the shared environment (identity.host_name, D-330)
         env_block = re.search(r"(?ms)^  environment: &env\n(.*?)^  \w", text).group(1)
         self.assertIn("AFCLAUDE_HOST_NAME: ${AFCLAUDE_HOST_NAME:?", env_block)
         self.assertNotIn(":", required[0][1], "a colon in a short-syntax volume's message breaks compose's parser (K0)")
         self.assertIn("AFCLAUDE_DATA is not set", required[0][1])
-        # the others are optional with their defaults; nothing machine-specific is in the base file
-        self.assertNotIn("HOST_HOME", text)
-        self.assertNotIn("AFCLAUDE_HOST_REPO", re.sub(r"(?m)^\s*#.*$", "", text))
+        # the repo and the account reach every service (mcp's tools look up this install's project by the repo path)
+        self.assertIn("AFCLAUDE_HOST_REPO: ${AFCLAUDE_HOST_REPO:?", env_block)
+        self.assertIn("AFCLAUDE_BRIDGE_USER: ${AFCLAUDE_BRIDGE_USER:?", env_block)
+        # no fixed subnet in the base file (compose.subnet.yml pins one)
         self.assertNotIn("ipam", text)
+        runner = service_block(text, "afclaude-runner")                  # the bridge's host key check, the sessions' home
+        self.assertIn("/etc/ssh/ssh_host_ed25519_key.pub:/run/host_ssh/ssh_host_ed25519_key.pub:ro", runner)
+        self.assertIn("HOME: ${HOST_HOME:?", runner)
+
+    def test_the_base_file_alone_resolves_with_what_a_new_install_needs(self):
+        if not shutil.which("docker"):
+            self.skipTest("no docker")
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")}
+        base = ["docker", "compose", "--env-file", "/dev/null", "--profile", "mcp", "-f", COMPOSE, "-f",
+                os.path.join(HERE, "docker", "compose.subnet.yml"), "config", "--format", "json"]
+        need = dict(REQUIRED, AFCLAUDE_DATA="/nonexistent/data")
+        r = subprocess.run(base, capture_output=True, text=True, timeout=60, env=dict(env, **need))
+        if r.returncode != 0 and "unknown" in r.stderr:
+            self.skipTest("no docker compose")
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        services = json.loads(r.stdout)["services"]
+        for name in self.SERVICES:
+            got = services[name]["environment"]
+            self.assertEqual((got["AFCLAUDE_HOST_REPO"], got["AFCLAUDE_BRIDGE_USER"]), ("/nonexistent/repo", "nobody"), name)
+        runner = services["afclaude-runner"]
+        self.assertEqual(runner["environment"]["HOME"], "/nonexistent/home")
+        self.assertEqual(sorted(v["target"] for v in runner["volumes"]), ["/app/data", "/run/host_ssh/ssh_host_ed25519_key.pub"])
+        self.assertEqual(sorted(v["target"] for v in services["afclaude-web"]["volumes"] if v["type"] == "bind"),
+                         ["/app/data", "/run/secrets/afclaude_quickview.key"])
+        for missing in ("AFCLAUDE_HOST_REPO", "AFCLAUDE_BRIDGE_USER", "HOST_HOME"):
+            r = subprocess.run(base, capture_output=True, text=True, timeout=60,
+                               env=dict(env, **{k: v for k, v in need.items() if k != missing}))
+            self.assertNotEqual(r.returncode, 0, missing)
+            self.assertIn(missing, r.stderr)
 
     def test_health_checks_and_the_start_order(self):
         text = read("docker/compose.services.yml")
@@ -90,8 +124,10 @@ class ComposeShape(unittest.TestCase):
 
     def test_the_host_specific_mounts_are_in_the_transitional_override_only(self):
         override = read("docker/compose.host-mounts.yml")
-        for needle in ("/host/repo:ro", ".claude/projects", ".claude/sessions", "afclaude_quickview.key"):
+        for needle in ("/host/repo:ro", ".claude/projects", ".claude/sessions"):
             self.assertIn(needle, override)
+        self.assertIn("/run/secrets/afclaude_quickview.key:ro",          # the web service does not start without it
+                      service_block(read("docker/compose.services.yml"), "afclaude-web"))
         self.assertIn("pins", read("docker/compose.subnet.yml") + "pins")      # the file exists
         self.assertIn("172.28.0.0/24", read("docker/compose.subnet.yml"))
 
@@ -144,8 +180,7 @@ class McpProfile(unittest.TestCase):
         if not shutil.which("docker"):
             self.skipTest("no docker")
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")}
-        env["AFCLAUDE_DATA"] = "/tmp/afclaude-profile-check"
-        env["AFCLAUDE_HOST_NAME"] = "test-host"
+        env.update(REQUIRED, AFCLAUDE_DATA="/tmp/afclaude-profile-check")
         base = ["docker", "compose", "--env-file", "/dev/null", "-f", COMPOSE]
         plain = subprocess.run(base + ["config", "--services"], capture_output=True, text=True, timeout=60, env=env)
         if plain.returncode != 0 and "unknown" in plain.stderr:
@@ -274,7 +309,7 @@ class ThreeServicesInContainers(unittest.TestCase):
                      f"      - {cls.keyfile}:/run/secrets/afclaude_quickview.key:ro\n")
         cls.env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")}
         cls.env.update(AFCLAUDE_DATA=cls.data, AFCLAUDE_CODE_VERSION=cls.tag, AFCLAUDE_NAME=cls.project,
-                       AFCLAUDE_HOST_NAME="test-host")
+                       **dict(REQUIRED, HOST_HOME=cls.override_dir))
         cls.started = False
         require_files(cls.keyfile)
         # an initialised database: nothing creates one implicitly (D-163)
@@ -402,7 +437,7 @@ class ThreeServicesInContainers(unittest.TestCase):
             self.assertFalse([m for m in info["Mounts"] if "docker.sock" in m["Source"]], svc)
             self.assertEqual(sorted(m["Destination"] for m in info["Mounts"]
                                     if m["Destination"] not in ("/run/secrets/afclaude_quickview.key", "/app/data/bridge")),
-                             ["/app/data"], svc)
+                             ["/app/data"] + (["/run/host_ssh/ssh_host_ed25519_key.pub"] if svc == "runner" else []), svc)
 
     def test_web_and_mcp_cannot_read_the_bridge_key_but_the_runner_can(self):
         """D-339 (review k4a M3): an empty tmpfs over <data>/bridge in the services that face a network."""
