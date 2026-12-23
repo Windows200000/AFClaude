@@ -70,7 +70,7 @@ ROLLBACK_KEEP = timedelta(days=7)
 OLD_CONTAINER = deploy.CONTAINER
 COMPOSE_SINGLE = os.path.join(HERE, "docker", "compose.single.yml")
 DEFAULT_OVERRIDES = "compose.host-mounts.yml,compose.subnet.yml"
-HOST_KEYS = ("AFCLAUDE_HOST_REPO", "HOST_HOME", "AFCLAUDE_BRIDGE_USER")     # docker/.env, needed by compose.host-mounts.yml
+HOST_KEYS = ("AFCLAUDE_HOST_REPO", "HOST_HOME", "AFCLAUDE_BRIDGE_USER")     # docker/.env, required by the compose files
 BRIDGE_KEY = os.path.join("bridge", "host_bridge_ed25519")
 MCP_LINE = "claude mcp add --scope user afclaude -- afclaude mcp stdio"
 BUILD_LIMIT = 1800       # seconds for the image build
