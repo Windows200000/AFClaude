@@ -93,9 +93,9 @@ pre code { background: none; padding: 0; }
 .sess:last-child { border-bottom: none; }
 .sess .id { font-family: ui-monospace, monospace; font-size: 13px; }
 /* D-365: the past items (answered questions, dismissed threads, decisions): the last section, collapsed, plain text */
-#s-past { padding: 10px 20px; }
-#s-past > details { border-top: none; padding: 0; }
-#s-past > details > summary { color: #9ca3af; font-weight: 400; }
+#s-past, #s-refused { padding: 10px 20px; }
+#s-past > details, #s-refused > details { border-top: none; padding: 0; }
+#s-past > details > summary, #s-refused > details > summary { color: #9ca3af; font-weight: 400; }
 #past details { padding: 6px 0; }
 #past details > summary { font-size: 13px; font-weight: 400; }
 #past .pp { margin: 4px 0 4px 14px; font-size: 13px; }
@@ -294,6 +294,12 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     <div id="docs"></div>
     <h3 class="sub">Prompts</h3>
     <div id="prompts"></div>
+  </section>
+  <section id="s-refused">
+    <details>
+      <summary id="refused-head">Refused permission requests</summary>
+      <div id="refused"></div>
+    </details>
   </section>
   <section id="s-past">
     <details id="past-box">
@@ -1185,6 +1191,19 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     }).join("") || '<p class="mut">No run-now requests (tasks.py run-now work PROJECT | continue SESSION | review).</p>';
   }
 
+  function renderRefused(s) {   // D-425: what would have opened a permission prompt in a run, by cause
+    var r = s.refused || {};
+    $("refused-head").innerHTML = "Refused permission requests" + (r.error ? ' <span class="bad">can\'t be read</span>' :
+      r.total ? " (" + (r.open ? esc(r.open) + " not solved yet" : "all solved") + ")" : " (none)");
+    if (r.error) { $("refused").innerHTML = '<p class="bad">' + esc(r.error) + "</p>"; return; }
+    $("refused").innerHTML = '<p class="mut">Things Claude wanted to do in a run that need your permission. AFClaude said no, so the run went on. ' +
+      "The task-manager looks for a way to do each without asking.</p>" + (r.causes || []).map(function (c) {
+      return '<div class="sess">' + esc(c.cause) + " · " + esc(c.count) + (c.count === 1 ? " time" : " times") + " · " +
+        (c.solved ? '<span class="mut">solved</span>' : "<b>not solved yet</b>") + ' <span class="mut">' + (c.project ? esc(c.project) + ", " : "") +
+        "last " + esc(c.last_berlin || "–") + (c.note ? " · " + esc(c.note) : "") + "</span></div>";
+    }).join("");
+  }
+
   function renderCron(s) {
     $("cron").innerHTML = (s.cron || []).map(function (c) {
       var who = '<span class="mut">' + esc(c.owner || "cron") + "</span> ";
@@ -1258,7 +1277,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       var ageMin = (Date.now() - new Date(s.generated_at).getTime()) / 60000;
       $("updated").textContent = "exported " + berlin(s.generated_at) + (ageMin > 10 ? " (" + Math.round(ageMin) + " min ago, export stale?)" : "");
       $("updated").className = "meta" + (ageMin > 10 ? " stale" : "");
-      renderPageVersion(s); renderBackup(s); renderPaused(s); renderUsage(s); renderContext(s); renderPhases(s); renderGoals(s); renderDecision(s); renderInput(s); renderSprint(s); renderRequests(s); renderCron(s);
+      renderPageVersion(s); renderBackup(s); renderPaused(s); renderUsage(s); renderContext(s); renderPhases(s); renderGoals(s); renderDecision(s); renderInput(s); renderSprint(s); renderRequests(s); renderRefused(s); renderCron(s);
       if ($("past-box").open) loadPast();
       docList($("docs"), s.docs, "title");
       docList($("prompts"), s.prompts, "name");

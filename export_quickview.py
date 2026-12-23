@@ -495,6 +495,26 @@ def requests_block():
         return {"error": f"{type(e).__name__}: {str(e)[:300]}"}
 
 
+REFUSED_SHOWN = 30           # refused_block: the causes listed (open ones first)
+
+
+def refused_block():
+    """D-425: what AFClaude refused because it would have opened a permission prompt in a run, by cause: how often, when
+    last, solved or not, with the task-manager's note. No commands or full paths. A display path like requests_block."""
+    try:
+        conn = store.connect()
+        try:
+            rows = store.list_refusal_causes(conn)
+        finally:
+            conn.close()
+        return {"open": sum(r["state"] == "open" for r in rows), "total": len(rows),
+                "causes": [{"cause": r["cause"], "project": r["project_name"], "count": r["count"], "solved": r["state"] == "solved",
+                            "note": r["note"], "last_berlin": bstr(store.parse_iso(r["last_at"])) if r["last_at"] else None}
+                           for r in rows[:REFUSED_SHOWN]]}
+    except Exception as e:  # noqa: BLE001 - shown on the page, never breaks the export
+        return {"error": f"{type(e).__name__}: {str(e)[:300]}"}
+
+
 def automation_block():
     """The automation pause (D-234/D-235) for the page's banner: a runner sets it on any failure;
     no run starts until the owner clears it. Strict read (a DB that can't be read = paused).
@@ -1285,6 +1305,7 @@ def main():
         "needs_input": needs_input(),
         "inbox": inbox_block(),
         "requests": requests_block(),
+        "refused": refused_block(),
         "sprint": sprint_block(now),
         "cron": cron_entries(),
         "docs": docs,

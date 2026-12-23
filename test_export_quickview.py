@@ -297,6 +297,37 @@ class NoticeReplyPage(unittest.TestCase):
         self.assertIn('notice: "Notice"', page)
 
 
+class RefusedCard(unittest.TestCase):
+    """D-425: the refused permission requests on the page: by cause, collapsed, without the command itself."""
+
+    def test_the_block_and_the_card(self):
+        conn = store.connect(testenv.fresh_db(self))
+        self.addCleanup(conn.close)
+        self.assertEqual(qv.refused_block(), {"open": 0, "total": 0, "causes": []})
+        project = store.add_project(conn, "Notes")["id"]
+        for i, cause in enumerate(("read a file in /x", "read a file in /x", "search the web")):
+            store.add_refusal(conn, {"uid": str(i), "at": f"2026-12-23T0{i}:00:00+00:00", "cause": cause, "tool": "Read",
+                                     "wanted": "/x/private.png"}, project, "cli")
+        solved = next(c for c in store.list_refusal_causes(conn) if c["cause"] == "search the web")
+        store.set_refusal_cause(conn, solved["id"], "solved", "a rule allows it now", "cli")
+        conn.commit()
+        got = qv.refused_block()
+        self.assertEqual((got["open"], got["total"]), (1, 2))
+        self.assertEqual([(c["cause"], c["project"], c["count"], c["solved"], c["note"]) for c in got["causes"]],
+                         [("read a file in /x", "Notes", 2, False, None), ("search the web", "Notes", 1, True, "a rule allows it now")])
+        self.assertNotIn("private.png", json.dumps(got))
+        with mock.patch.object(store, "list_refusal_causes", side_effect=RuntimeError("locked")):
+            self.assertEqual(qv.refused_block(), {"error": "RuntimeError: locked"})
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "quickview", "AFClaude.html")) as fh:
+            page = fh.read()
+        section = page[page.index('<section id="s-refused">'):page.index('<section id="s-past">')]
+        self.assertIn("<details>", section)                                  # collapsed
+        card = page[page.index("function renderRefused(s)"):page.index("function renderCron(s)")]
+        for part in ("esc(c.cause)", "esc(c.note)", "esc(c.project)", "not solved yet"):
+            self.assertIn(part, card)
+        self.assertIn("renderRefused(s);", page)
+
+
 class PreviewBlock(unittest.TestCase):
     """D-211/D-306: the preview build's publish state (tools/build_preview.py), read-only and
     never raising -- the function export_quickview.py's main() shows in status.json."""
