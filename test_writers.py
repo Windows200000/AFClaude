@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402,F401  (hermetic env; before the AFClaude imports)
 import actions  # noqa: E402
 import host  # noqa: E402
+import host  # noqa: E402
 import store  # noqa: E402
 import tasks  # noqa: E402
 
@@ -376,6 +377,11 @@ class Rollback(Marked):
 
     def test_the_rollback_is_audited_under_the_callers_identity_not_a_literal_cli(self):
         import identity
+        conn = store.connect(self.db)                    # that session is AFClaude's task-manager: it may (D-344)
+        store.update_project(conn, store.add_project(conn, "AFClaude", None, host.repo_dir())["id"],
+                             manager_session="aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa")
+        conn.commit()
+        conn.close()
         self.mark()
         who = mock.Mock(actor="task-manager:aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa")
         with mock.patch.object(identity, "cli_identity", return_value=who):

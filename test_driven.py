@@ -177,7 +177,8 @@ class DrivenSet(Base):
         self.assertNotIn(STALL, ids)
         with self.assertRaises(actions.Forbidden):
             self.do("rule.add", actor="mcp:" + REV, via="mcp", scope="project", match="/x", decision="ignore")
-        self.do("rule.add", actor="mcp:" + STALL, via="mcp", scope="project", match="/x", decision="ignore")
+        self.do("rule.add", actor="cli", via="mcp",          # the owner's own session (D-336)
+                 scope="project", match="/x", decision="ignore")
 
 
 # ---------------------------------------------------------------- requests (run-now)
@@ -198,7 +199,7 @@ class Requests(Base):
             self.do("request.add", kind="work_on_now")
         with self.assertRaises(actions.Forbidden):                   # owner-only: not an autonomous session
             self.do("request.add", actor="mcp:" + TM, via="mcp", kind="work_on_now", target="AFClaude")
-        self.assertEqual(len(self.audit(target_type="request")), 2)
+        self.assertEqual(len(self.audit(target_type="request")), 3)     # the two adds and the refusal's row
 
     def test_states(self):
         self.project("AFClaude", TM)
@@ -232,7 +233,8 @@ class Requests(Base):
             with self.assertRaises(actions.Forbidden):
                 self.do(name, actor="mcp:" + TM, via="mcp", **params)
         self.assertEqual([x["action"] for x in self.audit(target_type="request")],
-                         ["request.add", "request.add", "request.start", "request.finish", "request.finish"])
+                         ["request.add", "request.add", "request.start", "request.finish", "request.finish",
+                          "request.start", "request.finish"])                  # the last two: the refusals' rows
         # a finished one no longer blocks a new request for the same target
         self.assertNotEqual(self.do("request.add", kind="work_on_now", target="AFClaude")["id"], a["id"])
 

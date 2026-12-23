@@ -22,8 +22,7 @@ HTTP is for remote hosts only: this host's sessions use the wrapper (stdio), whi
 sessions task-manager / agent (D-198) and tokenless ones the host owner (D-330); over HTTP a token is required and
 the holder is always a machine user.
 
-A bind other than loopback is refused unless `roles_enforce` is `on` (`check_bind`, called by mcp_service.serve): in
-shadow mode every valid token would write like the host owner (D-235: no quiet exposure). The serve process also
+The serve process
 refuses a tool call with no authenticated machine (`require_remote`): its own env is not a caller's identity.
 """
 from __future__ import annotations
@@ -144,15 +143,6 @@ def auth_settings(url: str) -> AuthSettings:
     Authorization header set does not go on to OAuth (K0). `validate_token_resource` is off: the verifier owns
     the token."""
     return AuthSettings(issuer_url=url, resource_server_url=url, validate_token_resource=False)  # type: ignore[arg-type]  # pydantic coerces the str to AnyHttpUrl
-
-
-def check_bind(host: str, mode: str) -> None:
-    """Refuse a non-loopback bind unless roles are enforced (`mode` is the roles_enforce setting): in shadow mode a
-    valid token writes like the host owner, so the port must not be reachable beyond this machine (M1)."""
-    if host not in LOOPBACK and mode != "on":
-        raise Refused(f"refusing to listen on {host}: roles_enforce is {mode!r}, not 'on', so every machine token "
-                      "would write like the host owner; bind to 127.0.0.1 (a tunnel) or set roles_enforce on first "
-                      "(tasks.py roles ...)")
 
 
 def check_stdio_env(env: Mapping[str, str]) -> None:

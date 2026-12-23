@@ -141,9 +141,6 @@ class Base(unittest.TestCase):
                 if not outer.kit:
                     print("the host kit is not installed")
                 return outer.kit
-
-            def mcp_ok(s):
-                return True
         return C(self.docker, apply, rollback=rollback, out=self.lines.append,
                  alert=lambda s, b: self.alerts.append((s, b)), sleep=lambda s: None, clock=lambda: 0.0,
                  now=lambda: datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc), environ={})

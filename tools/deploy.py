@@ -28,8 +28,7 @@ Phase 5b K4, two layouts (D-339), chosen by AFCLAUDE_LAYOUT (environment, else d
     docker/.env): file names in docker/, comma-separated (compose.host-mounts.yml, compose.subnet.yml). After the
     recreate the script waits for all three health checks (a bounded wait; an unhealthy or exited service fails
     the deploy with its last health output, alerted). afclaude-mcp is in the compose profile `mcp` (K5 part 2a): it
-    is neither started nor waited for unless COMPOSE_PROFILES (environment, else docker/.env) names `mcp`, and then
-    only with roles_enforce `on` (its 0.0.0.0 bind refuses to start otherwise: the deploy refuses first, D-343).
+    is neither started nor waited for unless COMPOSE_PROFILES (environment, else docker/.env) names `mcp`.
 
 Steps: 0) refuse within START_GUARD (30 min) before or after a scheduled session-window start
 (schedule.py): from phase 3a S5 on, a restart during a start is an alert + pause (D-257), and a
@@ -398,32 +397,6 @@ def drop_stale_mcp(lay: str, run: Optional[Callable[..., "subprocess.CompletedPr
     return remove_container(f"{name_prefix()}-mcp", run=run)
 
 
-def check_mcp_profile(lay: str, mode: Optional[Callable[[], str]] = None) -> bool:
-    """False (printed why) when the services layout enables the `mcp` profile while roles_enforce is not `on`: the
-    service binds 0.0.0.0 and would exit 78 at once (mcp_http.check_bind, D-343), so the deploy would end in a failed
-    health wait after the drain. Needs check_data() first (it points store.DB_PATH at the mounted database)."""
-    if lay != "services" or not mcp_enabled():
-        return True
-    import actions
-
-    def read() -> str:
-        conn = store.connect()
-        try:
-            return actions.roles_mode(conn, report=False)
-        finally:
-            conn.close()
-    try:
-        current = (mode or read)()
-    except actions.RolesFailure as e:
-        current = f"unusable ({e})"
-    if current == "on":
-        return True
-    print(f"deploy refused: COMPOSE_PROFILES enables the mcp service (it listens on 0.0.0.0), but roles_enforce is "
-          f"{current!r}, not 'on': it would exit 78 at start. Set roles on first (tasks.py roles mode --set on) or drop "
-          "the mcp profile from COMPOSE_PROFILES. Nothing was drained.")
-    return False
-
-
 def check_data() -> Optional[str]:
     """The data directory the containers will mount (AFCLAUDE_DATA, no default: D-180/D-187) must be set and hold
     the database; the drain goes through that database, so store.DB_PATH is pointed at it. -> the database's path,
@@ -709,8 +682,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not check_machine_host():
         return 1
     if lay == "services" and (check_data() is None or not check_quickview_env() or not check_old_container()):
-        return 1
-    if not check_mcp_profile(lay):
         return 1
     if not check_host_kit(lay, old_ok=True):              # --force does not skip it either: the start would pause, not race
         return 1

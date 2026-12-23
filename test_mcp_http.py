@@ -68,6 +68,7 @@ class Base(unittest.TestCase):
         actions.perform(self.conn, "machine.code", {"code_sha256": roles.code_sha256(code)}, actor="cli", via="cli")
         r = actions.register_machine(self.conn, code, "host-a", actor="cli", via="cli")
         self.user_id, self.token, self.token_id = r["user_id"], r["token"], r["token_id"]
+        actions.perform(self.conn, "grant.set", {"user_id": self.user_id, "scope": "owner"}, actor="cli", via="cli")
         config = os.path.join(t, "afclaude.json")
         with open(config, "w") as fh:
             json.dump({"manager_session": TM}, fh)
@@ -84,6 +85,15 @@ class Base(unittest.TestCase):
 
     def audit(self, action):
         return [r for r in store.audit_log(self.conn, limit=100) if r["action"] == action]
+
+    def caller(self, answer):
+        """Who the server took the caller of an add_task for: the write's audit row, or, when the role matrix refused
+        it (a driven session outside every project), the actor its refusal names."""
+        if " refused for " in answer:
+            actor = answer.split(" refused for ", 1)[1].split(": ", 1)[0]
+            return {"actor": actor, "session": actor.split(":")[1]}
+        t = json.loads(answer)
+        return next(r for r in self.audit("task.add") if r["target_id"] == str(t["id"]))
 
 
 @unittest.skipIf(bool(SKIP), SKIP)
@@ -174,13 +184,7 @@ class Http(Base):
             self.assertEqual(self.status(token="garbage", host=f"host-{i}").status_code, 401)
         self.assertEqual(len(self.audit("machine.token_refused")), 1)
 
-    def test_a_bind_beyond_loopback_needs_roles_on_and_a_bad_public_url_does_not_stop_stdio(self):
-        with self.assertRaises(mcp_http.Refused) as cm:
-            mcp_http.check_bind("0.0.0.0", "shadow")
-        self.assertIn("roles_enforce", str(cm.exception))
-        mcp_http.check_bind("0.0.0.0", "on")
-        for host in ("127.0.0.1", "localhost", "::1"):
-            mcp_http.check_bind(host, "shadow")
+    def test_a_bad_public_url_does_not_stop_stdio(self):
         env = dict(os.environ, AFCLAUDE_PUBLIC_URL="not a url")
         r = subprocess.run([sys.executable, "-c", "import mcp_server"], cwd=HERE, env=env, capture_output=True, text=True,
                            timeout=60)
@@ -253,20 +257,15 @@ class Http(Base):
     def test_the_stamp_gives_the_session_but_never_an_afclaude_session(self):
         t = self.call("afclaude_add_task", {"title": "s1", "project": "P", "_afc": {"session": NEW}})
         self.assertEqual((self.task_row(t)["actor"], self.task_row(t)["session"]), (f"machine:{self.user_id}", NEW))
-        # a stamp naming the task-manager's or a driven session: ignored (shadow mode), the caller stays the machine
-        for sid in (TM, DRV):
-            t = self.call("afclaude_add_task", {"title": "s2", "project": "P", "_afc": {"session": sid}})
-            row = self.task_row(t)
-            self.assertEqual((row["actor"], row["session"]), (f"machine:{self.user_id}", None), sid)
 
-    def test_a_stamp_naming_an_afclaude_session_is_refused_once_roles_are_enforced(self):
-        with mock.patch("identity.ENFORCE_CONFLICTS", True):
+    def test_a_stamp_naming_an_afclaude_session_is_refused(self):
+        for sid in (TM, DRV):
             async def go():
                 async with self.client() as c:
-                    return await c.call_tool("afclaude_add_task", {"title": "x", "project": "P", "_afc": {"session": TM}})
+                    return await c.call_tool("afclaude_add_task", {"title": "x", "project": "P", "_afc": {"session": sid}})
             res = asyncio.run(go())
-        self.assertTrue(res.is_error)
-        self.assertEqual(self.audit("task.add"), [])
+            self.assertTrue(res.is_error, sid)
+        self.assertNotIn("x", [t["title"] for t in store.list_tasks(self.conn)])
 
     def test_the_server_processs_own_env_never_counts_for_a_remote_caller(self):
         os.environ.update(CLAUDE_GUARD_DISABLE="1", CLAUDE_CODE_SESSION_ID=TM, CLAUDECODE="1",
@@ -314,11 +313,10 @@ class Stdio(Base):
         async def go():
             async with Client(self.params(**env), mode="legacy", read_timeout_seconds=30) as c:
                 tools = (await c.list_tools()).tools
-                t = json.loads((await c.call_tool("afclaude_add_task", {"title": "stdio", "project": "P"})).content[0].text)
-                return tools, t
-        tools, t = asyncio.run(go())
+                return tools, (await c.call_tool("afclaude_add_task", {"title": "stdio", "project": "P"})).content[0].text
+        tools, answer = asyncio.run(go())
         self.assertTrue(tools)
-        return next(r for r in self.audit("task.add") if r["target_id"] == str(t["id"]))
+        return self.caller(answer)
 
     def test_a_session_with_a_token_acts_as_the_machine_user_with_its_host_name(self):
         row = self.add(AFCLAUDE_MACHINE_TOKEN=self.token, CLAUDE_CODE_SESSION_ID=OWN, CLAUDECODE="1",
@@ -375,6 +373,7 @@ os.execve({sys.executable!r}, [{sys.executable!r}, {os.path.join(HERE, "afclaude
         actions.perform(self.conn, "machine.code", {"code_sha256": roles.code_sha256(code)}, actor="cli", via="cli")
         r = actions.register_machine(self.conn, code, socket.gethostname(), actor="cli", via="cli")
         self.machine_user = r["user_id"]
+        actions.perform(self.conn, "grant.set", {"user_id": self.machine_user, "scope": "owner"}, actor="cli", via="cli")
         self.file = os.path.join(self.tmp.name, "machine.json")
         with open(os.open(self.file, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
             json.dump({"token": r["token"]}, fh)
@@ -388,9 +387,8 @@ os.execve({sys.executable!r}, [{sys.executable!r}, {os.path.join(HERE, "afclaude
 
         async def go():
             async with Client(params, mode="legacy", read_timeout_seconds=30) as c:
-                return json.loads((await c.call_tool("afclaude_add_task", {"title": "w", "project": "P"})).content[0].text)
-        t = asyncio.run(go())
-        return next(r for r in self.audit("task.add") if r["target_id"] == str(t["id"]))
+                return (await c.call_tool("afclaude_add_task", {"title": "w", "project": "P"})).content[0].text
+        return self.caller(asyncio.run(go()))
 
     def test_a_session_resolves_as_the_machine_user_with_its_session_id(self):
         row = self.add(CLAUDE_CODE_SESSION_ID=OWN, CLAUDECODE="1")

@@ -23,6 +23,7 @@ sys.path.insert(0, HERE)
 import testenv  # noqa: E402,F401  (before any AFClaude module: runner_state.guard_tests)
 import actions  # noqa: E402
 import afclaude_config  # noqa: E402
+import host  # noqa: E402
 import store  # noqa: E402
 
 # The MCP SDK lives in the .venv (Python >= 3.10); under another interpreter every test here is
@@ -273,7 +274,7 @@ class Projects(Env):
                 asyncio.run(ms.afclaude_project("launch", name="A", **kw))
         os.environ["CLAUDE_GUARD_DISABLE"] = "1"                  # an autonomous session may not set it
         try:
-            with self.assertRaisesRegex(ToolError, "not allowed for an autonomous"):
+            with self.assertRaisesRegex(ToolError, "is not an agent's"):
                 asyncio.run(ms.afclaude_project("launch", name="A", effort="low"))
         finally:
             os.environ.pop("CLAUDE_GUARD_DISABLE", None)
@@ -585,7 +586,7 @@ class Notices(Env):
             tid = store.add_task(c, "t1", None, "Proj", "high")["id"]
             hook = {"actor": "runner:hook", "via": "runner"}
             actions.perform(c, "run.open", {"session": CALLER, "agent_id": "sub1"}, **hook)
-            actions.perform(c, "task.edit", {"task_id": tid, "title": "by a subagent"}, actor=f"agent:{CALLER}:sub1",
+            actions.perform(c, "task.start", {"task_id": tid, "session": CALLER}, actor=f"agent:{CALLER}:sub1",
                             via="mcp", autonomous=True, session=CALLER)
             actions.perform(c, "run.close", {"session": CALLER, "agent_id": "sub1"}, **hook)
         finally:
@@ -716,6 +717,9 @@ class Decisions(Env):
         conn = store.connect(self.db)
         try:
             n = store.add_inbox(conn, "Decided: a verbatim quote of the owner", sid, "owner")["id"]
+            store.update_project(conn, store.add_project(conn, "AFClaude", None, host.repo_dir())["id"],
+                                 manager_session=sid)
+            conn.commit()
         finally:
             conn.close()
         with mock.patch.dict(os.environ, {"CLAUDE_GUARD_DISABLE": "1", "CLAUDE_CODE_SESSION_ID": sid}):

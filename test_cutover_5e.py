@@ -1822,7 +1822,7 @@ class DeployRun(FakeRun):
             store.DB_PATH = t.db
             return t.db
         gates = {"layout": "services", "check_scheduler_mode": True, "check_machine_host": True, "check_quickview_env": True,
-                 "check_old_container": True, "check_mcp_profile": True, "check_host_kit": True, "check_start_guard": True,
+                 "check_old_container": True, "check_host_kit": True, "check_start_guard": True,
                  "code_version": VER, "drop_stale_mcp": False, "wait_healthy": True, "cleanup_after_deploy": None, "container_processes": []}
         with mock.patch.dict(os.environ, environ, clear=True), mock.patch.object(store, "DB_PATH", t.db), \
                 mock.patch.object(deploy, "check_data", check_data), mock.patch.object(deploy, "alert", lambda s, b: t.fail(f"{s}: {b}")), \

@@ -50,18 +50,19 @@ class Delivery(Proposals):
         return actions.perform(self.conn, name, params, actor="runner:hook", via="runner")
 
     def sub_write(self, agent, name="task.edit", /, **params):
-        """A subagent of the task-manager writes: applied under shadow, or stored as a proposal once enforced."""
+        """A subagent of the task-manager writes: applied if the matrix lets an agent do it, else a proposal."""
         return actions.perform(self.conn, name, params, actor=f"agent:{self.tm_session}:{agent}", via="mcp",
                                autonomous=True, session=self.tm_session)
 
     def finished_run(self, agent="sub1", propose=False):
-        """A subagent run that wrote one task field, closed. -> the run row."""
+        """A subagent run that started one task (or proposed an edit), closed. -> the run row."""
         self.hook("run.open", session=self.tm_session, agent_id=agent)
         if propose:
             with self.assertRaises(actions.Proposed):
                 self.sub_write(agent, task_id=self.task, title="proposed")
         else:
-            self.sub_write(agent, task_id=self.task, title=f"by {agent}")
+            task = self.cli("task.add", title=f"by {agent}", project="alpha")["id"]
+            self.sub_write(agent, "task.start", task_id=task, session=self.tm_session)
         return self.hook("run.close", session=self.tm_session, agent_id=agent, reason="SubagentStop")
 
     def payload(self, agent, status=None, **over):
@@ -77,7 +78,7 @@ class Delivery(Proposals):
 
 class Hook(Delivery):
     def test_a_foreground_summary_reaches_the_context_once(self):
-        self.go_on()
+        self.host_owner()
         run = self.finished_run(propose=True)
         self.assertIsNone(self.delivered(run["id"]))
         context, note = self.agent_hook(self.payload("sub1"))
@@ -89,15 +90,15 @@ class Hook(Delivery):
         self.assertEqual(self.agent_hook(self.payload("sub1"))[0], "")                      # once
         self.assertEqual(delivery.notice(self.conn, self.tm_id), "")                        # no second path either
 
-    def test_direct_writes_are_in_a_foreground_summary_in_shadow(self):
+    def test_direct_writes_are_in_a_foreground_summary(self):
         run = self.finished_run()
         context, _ = self.agent_hook(self.payload("sub1"))
         self.assertIn(f"Run {run['id']}: 1 write(s)", context)
-        self.assertIn("task.edit task#", context)
+        self.assertIn("task.start task#", context)
         self.assertNotIn("pending", context)
 
     def test_a_background_launch_gives_only_the_pending_count(self):
-        self.go_on()
+        self.host_owner()
         self.hook("run.open", session=self.tm_session, agent_id="bg1")                       # the launch: still open
         self.assertEqual(self.agent_hook(self.payload("bg1", "async_launched"))[0], "")      # nothing pending: nothing
         self.finished_run("earlier", propose=True)
@@ -149,7 +150,7 @@ class Hook(Delivery):
 
 class Notice(Delivery):
     def test_a_finished_background_run_is_noticed_once_by_its_task_manager_only(self):
-        self.go_on()
+        self.host_owner()
         self.hook("run.open", session=self.tm_session, agent_id="bg1")
         self.assertEqual(delivery.notice(self.conn, self.tm_id), "")                         # still running
         self.hook("run.close", session=self.tm_session, agent_id="bg1")                      # an empty run: silent
@@ -181,7 +182,7 @@ class Notice(Delivery):
         self.assertEqual(self.agent_hook(self.payload("sub1"))[0], "")                       # and not twice
 
     def test_tasks_py_says_it_once_on_stderr_and_keeps_stdout_clean(self):
-        self.go_on()
+        self.host_owner()
         self.finished_run("bg1", propose=True)
         env = {"CLAUDE_CODE_SESSION_ID": self.tm_session, "CLAUDECODE": "1"}
 
@@ -498,7 +499,7 @@ class Postponed(Delivery):
     def test_the_continue_prompt_names_postponed_proposals_only_when_there_are_any(self):
         self.assertIsNone(delivery.postponed_insert(self.conn, self.A))
         self.assertNotIn("postponed", self.continue_prompt())
-        self.go_on()
+        self.host_owner()
         pid = self.propose("task.edit", task_id=self.task, title="later")
         self.assertIsNone(delivery.postponed_insert(self.conn, self.A))                      # proposed, not postponed
         self.as_tm("proposal.review", proposal_id=pid, decision="postpone")

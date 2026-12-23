@@ -17,10 +17,11 @@ import unittest
 import testenv  # noqa: F401  (hermetic DB/config; before any AFClaude module)
 import actions
 import decisions as dec
+import host  # noqa: E402
 import store
 from testenv import SID
 
-MCP = dict(actor=f"mcp:{SID}", via="mcp", autonomous=True)
+MCP = dict(actor=f"task-manager:{SID}", via="mcp", autonomous=True)
 
 
 class Migration(unittest.TestCase):
@@ -30,6 +31,9 @@ class Migration(unittest.TestCase):
         self.conn = store.connect(self.db, create=True)
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.addCleanup(self.conn.close)
+        project = store.add_project(self.conn, "AFClaude", None, host.repo_dir())    # SID is its task-manager
+        store.update_project(self.conn, project["id"], manager_session=SID)
+        self.conn.commit()
         self.owner = self.entry("owner", "active", title="Owner's own", words="the owner said so")
         self.owner2 = self.entry("owner", "active", title="Owner's other", words="the owner said more")
         # what the store held before D-322: unconfirmed active entries and proposals, each with its question

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for phase 5a A7 (docs/phase5a_plan.md §5 A7): the cut-over to enforcement. With `roles_enforce=on` the
-permission matrix decides alone (the old owner_only / is_autonomous rule is not consulted), a refusal leaves an
-audit row and, once per actor and action per hour, an alert; with `shadow` nothing changes (the old rule, no
-refusal rows, no alerts). Also the host owner's registration command (`tasks.py machine register-host`).
-Temp DBs only; notify and failstop are patched.
+"""Tests for phase 5a A7/A8 (docs/phase5a_plan.md §5): what a refusal of the permission matrix leaves behind (an
+audit row and, once per actor and action per hour, an alert), and the host owner's registration command
+(`tasks.py machine register-host`). Temp DBs only; notify and failstop are patched.
 
     python3 -m unittest test_enforce
 """
@@ -40,12 +38,11 @@ class Enforcing(Base):
         self.addCleanup(n.stop)
         self.m = f"machine:{self.users['machine_ungranted']}"
 
-    def go_on(self):
+    def host_owner(self):
         code = roles.new_registration_code()
         self.cli("machine.code", code_sha256=roles.code_sha256(code))
         r = actions.register_machine(self.conn, code, socket.gethostname(), actor="cli", via="cli")
         self.cli("grant.set", user_id=r["user_id"], scope="owner")
-        self.cli("setting.set", key="roles_enforce", value="on")
         self.alerts.clear()                       # the owner-grant alert is not what these tests count
         return f"machine:{r['user_id']}"
 
@@ -63,9 +60,8 @@ class Enforcing(Base):
 
 
 class ContainerHostname(Enforcing):
-    """Inside a container socket.gethostname() is the container id: the D-330 precondition (a machine user of this host
-    holds an owner grant) must use identity.host_name(), AFCLAUDE_MACHINE_HOST when set, or `on` would raise RolesFailure
-    on every verdict instead of refusing."""
+    """Inside a container socket.gethostname() is the container id: identity.host_name() is the host's name,
+    AFCLAUDE_MACHINE_HOST when set."""
     CONTAINER = "3f2a9c1b7d4e"
 
     def in_container(self, host_var, var=identity.HOST_NAME_VAR):
@@ -77,33 +73,6 @@ class ContainerHostname(Enforcing):
                   mock.patch("socket.gethostname", return_value=self.CONTAINER)):
             p.start()
             self.addCleanup(p.stop)
-
-    def test_with_the_hosts_name_set_on_holds_and_a_refused_action_is_refused(self):
-        self.go_on()
-        self.in_container("<real>")
-        self.assertEqual(actions.roles_mode(self.conn, report=False), "on")
-        self.assertEqual(actions._roles_enforce("on", self.conn), "on")
-        self.assertIsInstance(self.refuse(), actions.RoleRefusal)         # a refusal, not a RolesFailure
-        with self.assertRaises(ValueError) as e:                          # the wait finds this host's machine user (just registered)
-            tasks.roles_on_wait(self.conn)
-        self.assertIn("registered less than", str(e.exception))
-
-    def test_the_wrappers_variable_works_too_and_wins(self):
-        self.go_on()
-        self.in_container("<real>", identity.HOST_VAR)
-        self.assertEqual(actions.roles_mode(self.conn, report=False), "on")
-        with mock.patch.dict(os.environ, {identity.HOST_NAME_VAR: "other"}):
-            self.assertEqual(identity.host_name(), os.environ[identity.HOST_VAR])
-
-    def test_without_it_the_precondition_fails_as_before(self):
-        self.go_on()
-        for value in (None, ""):                                          # unset and empty are the same
-            with self.subTest(value=value):
-                self.in_container(value)
-                with self.assertRaises(actions.RolesFailure):
-                    actions.roles_mode(self.conn, report=False)
-                with self.assertRaises(ValueError):
-                    actions._roles_enforce("on", self.conn)
 
     def test_the_host_name_helper(self):
         self.in_container(None)
@@ -120,7 +89,7 @@ class Refusals(Enforcing):
         return self.actor["agent"] + f":a{n}"
 
     def test_a_refusal_is_a_forbidden_with_an_audit_row_and_an_alert(self):
-        self.go_on()
+        self.host_owner()
         before = actions.get_setting(self.conn, "session_hours")
         e = self.refuse(actor=self.sub(1), session=self.sess["AG"])
         self.assertIsInstance(e, actions.Forbidden)               # the entry points' handlers take it as before
@@ -136,20 +105,20 @@ class Refusals(Enforcing):
 
     def test_the_alert_never_pushes_inside_the_refused_call(self):
         """M1: the entry goes to the alerts doc; a headless push would hold the refused call for minutes."""
-        self.go_on()
+        self.host_owner()
         with mock.patch("notify.notify") as n, mock.patch("notify.push", side_effect=AssertionError("pushed")):
             self.refuse(actor=self.sub(1), session=self.sess["AG"])
         self.assertEqual(n.call_args.kwargs, {"do_push": False})
 
     def test_a_person_gets_the_audit_row_only(self):
-        self.go_on()
+        self.host_owner()
         for who in (self.m, self.actor["viewer"]):
             self.refuse(actor=who)
             self.assertEqual(len(self.refused_rows(who)), 1)
         self.assertEqual(self.alerts, [])
 
     def test_one_alert_per_actor_kind_action_and_hour_but_every_refusal_is_audited(self):
-        self.go_on()
+        self.host_owner()
         for n in (1, 2, 3):                                         # three subagents of one session: one alert
             self.refuse(actor=self.sub(n), session=self.sess["AG"])
         self.assertEqual((len(self.refused_rows()), len(self.alerts)), (3, 1))
@@ -167,21 +136,21 @@ class Refusals(Enforcing):
         self.assertEqual(len(self.alerts), 4)
 
     def test_another_agent_session_is_another_key_without_a_project(self):
-        self.go_on()
+        self.host_owner()
         self.refuse(actor=self.sub(1), session=self.sess["AG"])
         self.refuse(actor="agent:other-session:a1", session="other-session")
         self.assertEqual(len(self.alerts), 2)
 
     def test_the_alert_dedupe_holds_across_processes(self):
         """It reads the audit log, not process memory: a fresh process (cleared hour gate) stays quiet."""
-        self.go_on()
+        self.host_owner()
         self.refuse(actor=self.sub(1), session=self.sess["AG"])
         actions._roles_logged.clear()
         self.refuse(actor=self.sub(2), session=self.sess["AG"])
         self.assertEqual(len(self.alerts), 1)
 
     def test_a_task_managers_and_agents_refusals_are_audited_too(self):
-        self.go_on()
+        self.host_owner()
         tm = self.actor["tm_own"]
         with self.assertRaises(actions.RoleRefusal):
             self.mcp("setting.set", tm, key="session_hours", value=4.0)
@@ -192,7 +161,7 @@ class Refusals(Enforcing):
         self.assertEqual(len(self.refused_rows(agent)), 1)
 
     def test_the_target_is_the_one_the_params_name_else_a_marker(self):
-        self.go_on()
+        self.host_owner()
         with self.assertRaises(actions.RoleRefusal):
             self.mcp("setting.set", self.sub(1), self.sess["AG"], key="session_hours", value=4.0)
         with self.assertRaises(actions.Forbidden):
@@ -202,9 +171,9 @@ class Refusals(Enforcing):
         self.assertEqual(rows["prompt.defaults_sync"]["target_id"], actions.NO_TARGET)
         self.assertNotIn("None", proposals._write_line(rows["prompt.defaults_sync"])["line"])
 
-    def test_an_actions_own_check_is_audited_under_on(self):
+    def test_an_actions_own_check_is_audited(self):
         """L2: _refuse_autonomous / the reviewer path / ... are not matrix verdicts, but a refusal all the same."""
-        owner = self.go_on()
+        owner = self.host_owner()
         with self.assertRaises(actions.Forbidden) as e:             # the matrix allows the owner, the action says CLI only
             self.mcp("decision.activate_own", owner, dry_run=True, owner_entries=[])
         self.assertNotIsInstance(e.exception, actions.RoleRefusal)
@@ -212,13 +181,9 @@ class Refusals(Enforcing):
         self.assertEqual(len(rows), 1)
         self.assertIn("CLI only", rows[0]["after"]["refused"])
         self.assertEqual(self.alerts, [])                           # a person: the audit row only
-        actions.perform(self.conn, "setting.set", {"key": "roles_enforce", "value": "shadow"}, actor=owner, via="cli")
-        with self.assertRaises(actions.Forbidden):                  # shadow: no refusal row, as before
-            self.mcp("decision.activate_own", owner, dry_run=True, owner_entries=[])
-        self.assertEqual(len(self.refused_rows(owner, "decision.activate_own")), 1)
 
-    def test_the_reviewer_path_refusal_is_audited_and_alerted_under_on(self):
-        self.go_on()
+    def test_the_reviewer_path_refusal_is_audited_and_alerted(self):
+        self.host_owner()
         prop = store.add_proposal(self.conn, self.A, None, self.actor["agent"], "setting.set",
                                   {"key": "session_hours", "value": 4.0}, None, "set")
         self.conn.commit()
@@ -231,20 +196,20 @@ class Refusals(Enforcing):
         self.assertEqual(len(self.alerts), 1)
 
     def test_a_proposal_is_no_refusal(self):
-        self.go_on()
+        self.host_owner()
         with self.assertRaises(actions.Proposed):
             self.mcp("task.add", self.actor["agent"], title="x", project="alpha")
         self.assertEqual(self.refused_rows(), [])
         self.assertEqual(self.alerts, [])
 
     def test_allowed_writes_leave_no_refusal(self):
-        owner = self.go_on()
+        owner = self.host_owner()
         self.mcp("setting.set", owner, key="session_hours", value=4.0)
         self.mcp("task.add", self.actor["manager"], title="x", project="alpha")
         self.assertEqual((self.refused_rows(), self.alerts), ([], []))
 
     def test_the_run_summary_lists_a_refusal_as_refused_but_not_as_a_write(self):
-        self.go_on()
+        self.host_owner()
         self.refuse(actor=self.sub(1), session=self.sess["AG"])
         row = self.refused_rows()[0]
         self.assertIn("REFUSED", proposals._write_line(row)["line"])
@@ -255,7 +220,7 @@ class Refusals(Enforcing):
         self.assertIn("1 refused", proposals.summary_text(s))
 
     def test_a_failing_audit_write_is_an_error_and_an_alert(self):
-        self.go_on()
+        self.host_owner()
         with mock.patch.object(store, "add_audit", side_effect=RuntimeError("boom")), \
                 mock.patch.object(failstop, "fail") as fail:
             with self.assertRaises(actions.RolesFailure) as e:
@@ -265,7 +230,7 @@ class Refusals(Enforcing):
         self.assertEqual(fail.call_args.args[:2], ("roles", "a refusal could not be audited"))
 
     def test_a_failing_alert_is_an_error_and_an_alert_but_the_row_stays(self):
-        self.go_on()
+        self.host_owner()
         with mock.patch("notify.notify", side_effect=RuntimeError("no push")), \
                 mock.patch.object(failstop, "fail") as fail:
             with self.assertRaises(actions.RolesFailure) as e:
@@ -275,46 +240,12 @@ class Refusals(Enforcing):
         self.assertEqual(fail.call_args.args[:2], ("roles", "a refusal alert could not be sent"))
 
 
-class MatrixDecidesAlone(Enforcing):
-    """Under `on` the old owner_only / is_autonomous rule is not consulted; under shadow it still is."""
-
-    def pause(self):
+class TaskManagerPause(Enforcing):
+    def test_the_task_managers_pause_clear_is_allowed_through_mcp(self):
+        self.host_owner()
         self.cli("automation.set_project", project="alpha", paused=True, reason="r")
-
-    def test_the_task_managers_pause_clear_is_allowed_through_mcp_under_on(self):
-        self.go_on()
-        self.pause()
         self.mcp("automation.set_project", self.actor["tm_own"], project="alpha", paused=False)   # D-283
         self.assertFalse(store.get_project_pause(self.conn, self.A)["paused"])
-
-    def test_the_old_rule_still_refuses_the_same_call_in_shadow(self):
-        self.pause()
-        with self.assertRaises(actions.Forbidden) as e, self.assertLogs("afclaude.roles", "WARNING"):
-            self.mcp("automation.set_project", self.actor["tm_own"], project="alpha", paused=False)
-        self.assertNotIsInstance(e.exception, actions.RoleRefusal)
-        self.assertIn("autonomous", str(e.exception))
-
-
-class ShadowIsUnchanged(Enforcing):
-    def test_no_refusal_row_no_alert_no_new_rule_in_shadow(self):
-        with mock.patch.object(actions, "_refusal_after", side_effect=AssertionError("called in shadow")), \
-                self.assertLogs("afclaude.roles", "WARNING"):
-            for who in (self.m, self.actor["viewer"]):                      # would be refused: applied, as before
-                actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": 4.0}, actor=who, via="mcp")
-            with self.assertRaises(actions.Forbidden) as e:               # the old rule's own refusal, as before
-                actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": 5.0},
-                                actor=self.actor["tm_own"], via="mcp", autonomous=True)
-            self.assertNotIsInstance(e.exception, actions.RoleRefusal)
-        self.assertEqual((self.refused_rows(), self.alerts), ([], []))
-
-    def test_matrix_decides_is_not_asked_unless_the_old_rule_would_refuse(self):
-        with mock.patch.object(actions, "_matrix_decides", side_effect=AssertionError("asked")):
-            self.cli("setting.set", key="session_hours", value=4.0)                          # the host owner
-            self.mcp("task.add", self.actor["manager"], title="x", project="alpha")           # not autonomous
-        with mock.patch.object(actions, "_matrix_decides", return_value=False) as asked:
-            with self.assertRaises(actions.Forbidden), self.assertLogs("afclaude.roles", "WARNING"):
-                self.mcp("setting.set", self.actor["tm_own"], key="session_hours", value=5.0)
-        asked.assert_called_once()                                  # only for an autonomous caller of an owner_only action
 
 
 class HostRegistration(Base):
@@ -342,14 +273,9 @@ class HostRegistration(Base):
                 rc = e.code
         return rc, out.getvalue(), err.getvalue()
 
-    def main(self, *argv):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                rc = tasks.main(["--db", self.db, *argv])
-            except SystemExit as e:
-                rc = e.code
-        return rc, out.getvalue(), err.getvalue()
+    def host_owner_registered(self):
+        return any("owner" in [g["scope"] for g in store.list_grants(self.conn, u)]
+                   for u in store.host_machine_users(self.conn, socket.gethostname()))
 
     def nothing_left(self):
         self.assertEqual(store.host_machine_users(self.conn, socket.gethostname()), [])
@@ -362,14 +288,14 @@ class HostRegistration(Base):
         with open(self.file) as fh:
             rec = json.load(fh)
         self.assertEqual(oct(os.stat(self.file).st_mode & 0o777), "0o600")
-        self.assertTrue(store.host_owner_machine(self.conn, socket.gethostname()))
+        self.assertTrue(self.host_owner_registered())
         user = store.get_user(self.conn, rec["user_id"])
         self.assertEqual(user["kind"], "machine")
         self.assertEqual([g["scope"] for g in store.list_grants(self.conn, rec["user_id"])], ["owner"])
         # the token now identifies the owner's sessions as that machine user
         w = identity.resolve(self.conn, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-1"}, token_file=self.file)
         self.assertEqual(w.actor, f"machine:{rec['user_id']}")
-        self.assertIn("roles mode --set on", out)
+        self.assertIn("act as machine:", out)
 
     def test_an_existing_group_writable_directory_is_fixed_so_the_token_is_not_ignored(self):
         os.chmod(self.tmp.name, 0o775)                                     # a umask 002 host's ~/.config/afclaude
@@ -486,7 +412,7 @@ class HostRegistration(Base):
             rc, out, err = self.run_cmd()
         self.assertNotEqual(rc, 0)
         self.assertIn("registration itself is complete", err + out)
-        self.assertTrue(store.host_owner_machine(self.conn, socket.gethostname()))
+        self.assertTrue(self.host_owner_registered())
         self.assertTrue(os.path.exists(self.file))
 
     def test_the_token_file_is_never_overwritten_by_a_second_writer(self):
@@ -497,23 +423,6 @@ class HostRegistration(Base):
             self.assertEqual(json.load(fh), {"token": "first"})
         self.assertEqual(oct(os.stat(self.file).st_mode & 0o777), "0o600")
         self.assertEqual([p for p in os.listdir(self.tmp.name) if p.endswith(".tmp")], [])
-
-    def test_roles_on_waits_a_night_after_the_registration(self):
-        self.assertEqual(self.run_cmd()[0], 0)
-        rc, out, err = self.main("roles", "mode", "--set", "on")
-        self.assertNotEqual(rc, 0)
-        self.assertIn("less than 20 h", err + out)
-        self.assertIn("roles shadow --since", err + out)
-        self.assertEqual(actions.get_setting(self.conn, "roles_enforce"), "shadow")
-        with mock.patch.object(store, "_utcnow", return_value=store._utcnow() + timedelta(hours=21)):
-            rc, out, err = self.main("roles", "mode", "--set", "on")
-        self.assertEqual(rc, 0, err + out)
-        self.assertEqual(actions.get_setting(self.conn, "roles_enforce"), "on")
-
-    def test_roles_on_without_a_machine_user_keeps_the_settings_own_message(self):
-        rc, out, err = self.main("roles", "mode", "--set", "on")
-        self.assertNotEqual(rc, 0)
-        self.assertIn("register this host's machine user", err + out)
 
     def test_a_blocked_token_file_is_refused_before_a_code_is_spent(self):
         open(self.file, "w").close()

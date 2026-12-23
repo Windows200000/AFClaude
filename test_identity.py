@@ -278,12 +278,10 @@ class Table(Base):
         self.assertEqual((w.actor, w.session), (f"machine:{uid}", None))
         w = self.resolve({}, transport="mcp", machine=who, stamp={"session": OWN, "agent": "a1"})
         self.assertEqual((w.actor, w.agent_id), (f"machine:{uid}", "a1"))     # D-336: a subagent is its parent's principal
-        # a stamp naming a session AFClaude knows is ignored in shadow mode (never makes a remote caller a task-manager)
+        # a stamp naming a session AFClaude knows is refused (never makes a remote caller a task-manager)
         for sid in (TM, DRV):
-            w = self.resolve({}, transport="mcp", machine=who, stamp={"session": sid})
-            self.assertEqual((w.actor, w.session), (f"machine:{uid}", None), sid)
-        with mock.patch("identity.ENFORCE_CONFLICTS", True), self.assertRaises(identity.IdentityConflict):
-            self.resolve({}, transport="mcp", machine=who, stamp={"session": TM})
+            with self.assertRaises(identity.IdentityConflict):
+                self.resolve({}, transport="mcp", machine=who, stamp={"session": sid})
 
 
 class Clear(Base):
@@ -307,18 +305,10 @@ class Clear(Base):
         # a stamp outside the chain of a session AFClaude drives is ignored: the process's own chain wins
         w = self.resolve(env(TM), transport="mcp", stamp={"session": OTHER})
         self.assertEqual((w.actor, w.source), (f"task-manager:{NEW}", "env"))
-        # one naming another AFClaude session: A2's shadow mode logs it once and goes on under the env id
+        # one naming another AFClaude session is an error
         for other in (TM2, DRV):
-            identity._noted.clear()
-            with self.assertLogs("afclaude.identity", "WARNING") as logs:
-                w = self.resolve(env(OWN), transport="mcp", stamp={"session": other})
-            self.assertEqual((w.actor, w.session, w.source), ("cli", OWN, "env"))
-            self.assertIn("shadow mode", logs.output[0])
-        # roles enforced (A3): the same claim is an error
-        with mock.patch.object(identity, "ENFORCE_CONFLICTS", True):
-            for other in (TM2, DRV):
-                with self.assertRaises(identity.IdentityConflict):
-                    self.resolve(env(OWN), transport="mcp", stamp={"session": other})
+            with self.assertRaises(identity.IdentityConflict):
+                self.resolve(env(OWN), transport="mcp", stamp={"session": other})
 
     def test_an_interactive_sessions_clear_is_taken_from_the_stamp(self):
         """The store follows only driven sessions' /clears: here neither id is known."""
@@ -329,28 +319,18 @@ class Clear(Base):
         self.assertEqual((w.actor, w.session), (f"machine:{uid}", NEW))
 
     def test_a_stamp_alone_never_elevates(self):
-        """No session id in the server's env: a stamp naming a task-manager / a driven session is ignored
-        (logged once), so a self-written stamp cannot make a caller one."""
+        """No session id in the server's env: a stamp naming a task-manager / a driven session is refused,
+        so a self-written stamp cannot make a caller one."""
         for sid in (TM, DRV):
-            identity._noted.clear()
-            with self.assertLogs("afclaude.identity", "WARNING") as logs:
-                w = self.resolve({}, transport="mcp", stamp={"session": sid})
-            self.assertEqual((w.actor, w.autonomous, w.session, w.source), ("cli", False, None, "none"), sid)
-            self.assertIn("names none", logs.output[0])
-        with mock.patch.object(identity, "ENFORCE_CONFLICTS", True), self.assertRaises(identity.IdentityConflict):
-            self.resolve({}, transport="mcp", stamp={"session": TM})
+            with self.assertRaises(identity.IdentityConflict):
+                self.resolve({}, transport="mcp", stamp={"session": sid})
         # a session AFClaude does not know is taken (an interactive session's own id)
         w = self.resolve({}, transport="mcp", stamp={"session": OWN})
         self.assertEqual((w.actor, w.session, w.source), ("cli", OWN, "stamp"))
 
-    def test_a_malformed_stamp_is_dropped_in_shadow_and_refused_when_enforced(self):
-        stamps = ("x", {"session": "a b"}, {"session": 5}, {"session": OWN, "agent": "a;b"})
-        for stamp in stamps:
-            identity._noted.clear()
-            with self.assertLogs("afclaude.identity", "WARNING"):
-                w = self.resolve(env(OWN), transport="mcp", stamp=stamp)
-            self.assertEqual((w.actor, w.session, w.source), ("cli", OWN, "env"), stamp)
-            with mock.patch.object(identity, "ENFORCE_CONFLICTS", True), self.assertRaises(identity.IdentityConflict):
+    def test_a_malformed_stamp_is_refused(self):
+        for stamp in ("x", {"session": "a b"}, {"session": 5}, {"session": OWN, "agent": "a;b"}):
+            with self.assertRaises(identity.IdentityConflict, msg=stamp):
                 self.resolve(env(OWN), transport="mcp", stamp=stamp)
 
     def test_an_old_id_of_a_driven_chain_resolves_to_its_newest(self):
@@ -370,13 +350,17 @@ class Audit(Base):
         return list(reversed(store.audit_log(self.conn, limit=50)))
 
     def test_the_session_column(self):
-        p = lambda actor, **kw: actions.perform(self.conn, "task.add", {"title": "t"}, actor=actor, via="mcp", **kw)  # noqa: E731
+        """Every row names the session, a refusal's too (not every one of these callers may write an alert)."""
+        def p(actor, via="mcp", **kw):
+            with contextlib.suppress(actions.Forbidden, actions.Proposed):
+                actions.perform(self.conn, "doc.append", {"name": "alerts", "text": "- t", "project": "P"}, actor=actor,
+                                via=via, **kw)
         p(f"task-manager:{TM}")
         p(f"agent:{TM}:a1")
         p("agent:unknown")
         p("machine:3", session=OWN)
-        actions.perform(self.conn, "task.add", {"title": "t"}, actor="cli", via="cli")
-        got = [(r["actor"], r["session"]) for r in self.rows() if r["action"] == "task.add"]
+        p("cli", via="cli")
+        got = [(r["actor"], r["session"]) for r in self.rows() if r["action"] == "doc.append"]
         self.assertEqual(got, [(f"task-manager:{TM}", TM), (f"agent:{TM}:a1", TM), ("agent:unknown", None),
                                ("machine:3", OWN), ("cli", None)])
 
@@ -387,15 +371,11 @@ class Audit(Base):
         self.assertEqual(actions.Ctx(f"agent:{TM}", "cli").actor_session, TM)   # but the audit row names it
         self.assertEqual(actions.Ctx(f"mcp:{TM}", "cli").session, TM)           # the old form as before
 
-    def test_the_old_rule_still_applies_to_an_autonomous_caller(self):
-        """A2 refuses nothing new: an owner-only action is still refused for a task-manager / agent via MCP."""
-        for actor in (f"task-manager:{TM}", f"agent:{DRV}"):
+    def test_an_autonomous_caller_cannot_change_a_setting(self):
+        for actor in (f"task-manager:{TM}", f"agent:{DRV}", "agent:" + OWN):
             with self.assertRaises(actions.Forbidden):
-                actions.perform(self.conn, "setting.set", {"key": "stall_verify_minutes", "value": 20},
+                actions.perform(self.conn, "setting.set", {"key": "session_hours", "value": 3.0},
                                 actor=actor, via="mcp")
-        actions.perform(self.conn, "setting.set", {"key": "stall_verify_minutes", "value": 20},
-                        actor="agent:" + OWN, via="mcp")       # an interactive session: as before
-
 
 class Cli(Base):
     def run_cli(self, *argv, **e):
@@ -426,21 +406,20 @@ class Cli(Base):
         self.run_cli("add", "from its subagent", "--project", "P", CLAUDECODE="1", CLAUDE_CODE_SESSION_ID=TM,
                      AFCLAUDE_AGENT_ID="a1")
         self.assertEqual(self.audit_of("task.add"),
-                         [("cli", None), (f"task-manager:{TM}", TM), (f"agent:{TM}:a1", TM)])
+                         [("cli", None), (f"task-manager:{TM}", TM)])           # a subagent's add is a proposal
+        self.assertEqual([p["actor"] for p in store.list_proposals(self.conn)], [f"agent:{TM}:a1"])
+        self.assertEqual([t["title"] for t in store.list_tasks(self.conn)],
+                         ["from a shell", "from the task-manager"])
 
-    def test_a_conflicting_claim_is_logged_in_shadow_and_an_error_when_enforced(self):
+    def test_a_conflicting_claim_is_an_error(self):
         with mock.patch.dict(os.environ, {"AFCLAUDE_AGENT_ID": "a b", "CLAUDECODE": "1",
                                           "CLAUDE_CODE_SESSION_ID": TM}):
             tasks._WHO = None
-            with self.assertLogs("afclaude.identity", "WARNING") as logs:     # shadow: the call goes on, as its session
-                self.assertEqual(tasks.main(["--db", self.db, "add", "x", "--project", "P"]), 0)
-            self.assertIn("not an agent id", logs.output[0])
-            self.assertEqual(self.audit_of("task.add"), [(f"task-manager:{TM}", TM)])
-            tasks._WHO = None
             err = io.StringIO()
-            with mock.patch.object(identity, "ENFORCE_CONFLICTS", True), contextlib.redirect_stderr(err):
-                self.assertEqual(tasks.main(["--db", self.db, "add", "x"]), 1)
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(tasks.main(["--db", self.db, "add", "x", "--project", "P"]), 1)
             self.assertIn("not an agent id", err.getvalue())
+            self.assertEqual(self.audit_of("task.add"), [])
 
 
 class Hook(unittest.TestCase):

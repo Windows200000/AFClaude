@@ -479,8 +479,8 @@ def hold(conn: Any, m: dict[str, Any], why: str, now: datetime) -> str:
 # ---------------------------------------------------------------- proposal notices (phase 5a A5)
 #
 # A proposal from a separate session (a driven agent session, not a subagent of the task-manager) leaves a
-# notice in the inbox (actions._proposal_notice, origin "proposal", verdict "now" at once, never for a shadow
-# row). While a keep-alive run of the task-manager is going it is delivered like an owner's "now" message (the
+# notice in the inbox (actions._proposal_notice, origin "proposal", verdict "now" at once).
+# While a keep-alive run of the task-manager is going it is delivered like an owner's "now" message (the
 # same checks: lock, compaction flow, usage limit, preflight, owner typing; typed in, Claude Code takes it at
 # its next stop). Otherwise the task-manager is woken through the run-now path (D-194): a `proposal_review`
 # request (request.wake, at most one open per project), run at once by the runner's request job with the

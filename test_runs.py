@@ -2,7 +2,7 @@
 """Tests for phase 5a A4 part 2 (docs/phase5a_plan.md §3.8, §5 A4): agent runs, their summaries, the proposal alert
 tick and the agent-blocked task held back from the inbox. Temp DBs only.
 
-  summary    every write of the run is listed, direct ones included; proposals pending / shadow
+  summary    every write of the run is listed, direct ones included; proposals pending
   runs       run.open / run.close, the SubagentStart/Stop hook CLI, driven.set's session runs, /clear moves a run
   alert      the proposal_alert tick fires once after proposal_alert_hours, not at every tick
   blocked    a task an agent blocked stays out of the inbox until its task-manager forwards it
@@ -51,7 +51,7 @@ class Summary(Runs):
         return t
 
     def test_the_summary_lists_every_write_of_the_run_direct_ones_too(self):
-        self.go_on()
+        self.host_owner()
         run = self.hook("run.open", session=self.ag, kind="session")
         self.agent_session()
         pid = self.propose("task.edit", task_id=self.task, title="other")
@@ -74,16 +74,8 @@ class Summary(Runs):
         self.agent_session()
         self.assertEqual(self.run_of(before["id"])["summary"]["write_count"], 0)
 
-    def test_shadow_mode_lists_the_applied_write_as_a_would_be_proposal(self):
-        self.hook("run.open", session=self.ag, kind="session")
-        self.as_agent("task.edit", task_id=self.task, title="shadowed")        # applied under the old rule
-        self.assertEqual(self.title(), "shadowed")
-        s = self.hook("run.close", session=self.ag)["summary"]
-        self.assertEqual((s["write_count"], len(s["shadow"]), s["pending"]), (1, 1, []))
-        self.assertIn("applied under shadow", proposals.summary_text(s))
-
     def test_a_subagents_run_is_its_own(self):
-        self.go_on()
+        self.host_owner()
         sub = f"{self.agent}:sub1"
         run = self.hook("run.open", session=self.ag, agent_id="sub1")
         self.assertEqual((run["kind"], run["project_id"]), ("subagent", self.A))
@@ -240,7 +232,7 @@ class RunRows(Runs):
 
 class Alert(Runs):
     def test_the_tick_fires_once_after_proposal_alert_hours_not_again(self):
-        self.go_on()
+        self.host_owner()
         now = store._utcnow()
         self.propose("task.edit", task_id=self.task, title="late")
         sent = []
@@ -264,7 +256,7 @@ class Alert(Runs):
         self.assertEqual(self.title(), "t")                      # the alert changes nothing: no timeout applies
 
     def test_a_failed_notify_leaves_the_proposals_marked_and_raises(self):
-        self.go_on()
+        self.host_owner()
         now = store._utcnow()
         self.propose("task.edit", task_id=self.task, title="late")
         real_connect = store.connect
@@ -277,7 +269,7 @@ class Alert(Runs):
         self.assertEqual(notify.call_count, 1)
 
     def test_a_decided_or_shadow_proposal_never_alerts_and_the_hours_are_a_setting(self):
-        self.go_on()
+        self.host_owner()
         pid = self.propose("task.edit", task_id=self.task, title="late")
         self.as_tm("proposal.review", proposal_id=pid, decision="reject", note="no")
         late = store._utcnow() + timedelta(hours=100)
@@ -298,7 +290,7 @@ class Blocked(Runs):
         return [t["id"] for t in store.pending_user_input(self.conn)["blocked_tasks"]]
 
     def test_an_agent_blocked_task_stays_out_of_the_inbox_until_forwarded(self):
-        self.go_on()
+        self.host_owner()
         t = self.own_task()
         self.as_agent("task.block", task_id=t, question="which one?")
         self.assertEqual(store.get_task(self.conn, t)["blocked_by"], self.agent)
@@ -316,17 +308,12 @@ class Blocked(Runs):
         self.assertEqual((store.get_task(self.conn, t)["blocked_by"], self.inbox()), (None, [t]))
 
     def test_a_human_or_task_manager_block_goes_straight_to_the_inbox(self):
-        self.go_on()
+        self.host_owner()
         t = self.cli("task.add", title="h", project="alpha")["id"]
         self.cli("task.block", task_id=t, question="q?")
         self.assertEqual(self.inbox(), [t])
         with self.assertRaisesRegex(store.InvalidTransition, "not blocked by an agent"):
             self.as_tm("task.forward", task_id=t)
-
-    def test_in_shadow_the_agents_block_reaches_the_inbox_as_before(self):
-        t = self.own_task()
-        self.as_agent("task.block", task_id=t, question="which one?")
-        self.assertEqual((store.get_task(self.conn, t)["blocked_by"], self.inbox()), (None, [t]))
 
 
 if __name__ == "__main__":

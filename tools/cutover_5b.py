@@ -24,7 +24,6 @@ Preflight (both modes; a failed one is exit 1 and in --apply nothing is touched)
   - the old container is running and its baked code version (/app/CODE_VERSION) is this checkout's HEAD (else run
     `python3 tools/deploy.py` first: a rollback must start the same code, schema and host kit), `docker/compose.single.yml`
     (the rollback file) exists, no `afclaude-runner|mcp|web` container exists yet, and the target compose config validates;
-  - the mcp profile (COMPOSE_PROFILES) only with roles_enforce on (deploy.check_mcp_profile).
 Steps (--apply): tag the image the RUNNING old container uses as `afclaude-manager:pre-k7` (kept one week; an older
 pre-k7 is re-tagged) -> build the services image (the old
 container still runs) -> drain the runner (through the container, deploy.drain) -> wait until it is quiet -> start guard
@@ -295,9 +294,6 @@ class Cutover:
     def kit_ok(self) -> bool:
         return deploy.check_host_kit("services")
 
-    def mcp_ok(self) -> bool:
-        return deploy.check_mcp_profile("services")
-
     def writers_container(self) -> bool:
         conn = store.connect()
         try:
@@ -316,8 +312,6 @@ class Cutover:
             self.check_images()
             self.check_code_version()
             self.check_compose()
-            good, why = self.captured(self.mcp_ok)
-            (self.ok if good else self.fail)("mcp profile / roles", why or ("roles on" if deploy.mcp_enabled() else "mcp profile off"))
         good, why = self.captured(self.kit_ok)
         (self.ok if good else self.fail)("host kit", why or "the installed kit is the one this code needs")
         if not os.path.isfile(COMPOSE_SINGLE):
@@ -521,9 +515,9 @@ class Cutover:
         self.out("  9. clean up the unused docker leftovers (D-354): dangling images and build cache not used for a week")
         for argv in deploy.PRUNE_COMMANDS:
             self.act(list(argv), timeout=deploy.PRUNE_LIMIT)
-        self.out("  10. then (owner, once; with the mcp profile on and roles enforced): switch the MCP registration to the container"
+        self.out("  10. then (owner, once; with the mcp profile on): switch the MCP registration to the container"
                  if deploy.mcp_enabled() else
-                 "  10. later (owner, once, after roles are on and COMPOSE_PROFILES=mcp is set): switch the MCP registration")
+                 "  10. later (owner, once, after COMPOSE_PROFILES=mcp is set): switch the MCP registration")
         self.out(f"    $ {MCP_LINE}")
         self.out("  Rollback (automatic after a failure past step 4, unless --no-rollback; by hand:)")
         for line in self.rollback_commands():
@@ -732,7 +726,7 @@ class Cutover:
             self.out("  - switch the interactive MCP registration to the container (once; needs the afclaude wrapper of host kit 7):")
             self.out(f"      {MCP_LINE}")
         else:
-            self.out("  - the MCP registration comes later: roles on (tasks.py roles mode --set on), COMPOSE_PROFILES=mcp in docker/.env, "
+            self.out("  - the MCP registration comes later: COMPOSE_PROFILES=mcp in docker/.env, "
                      "`python3 tools/deploy.py`; then, once:")
             self.out(f"      {MCP_LINE}")
         self.out(f"  - the old image stays tagged {ROLLBACK_TAG} until {until} (rollback week); when the cut-over is accepted, in this order:")

@@ -78,7 +78,7 @@ INSTRUCTIONS = (
     "(and their subagents, D-336) count as the owner. An agent's write beyond its own task, hand-off and alerts is stored as a proposal for "
     "its project's task-manager and answers {\"proposed\": true, \"proposal_id\": N, \"status\": \"proposed\", "
     "\"message\": \"proposed as P-N, waiting for the task-manager's review (nothing was changed): ...\"}: not an "
-    "error (while `tasks.py roles mode` says shadow, the write still applies).")
+    "error.")
 
 # The identity hook's stamp on the call being served (identity_hook.py adds `_afc` to the arguments of every
 # afclaude call; the SDK would drop the unknown argument before a tool runs, so call_tool takes it out first).
@@ -216,10 +216,9 @@ def actor(conn: sqlite3.Connection | None = None) -> str:
 
 def visible(conn: sqlite3.Connection, what: str, rows: Iterable[Any], project_of: Callable[[Any], int | None],
             public_global: bool = False) -> list[Any]:
-    """A listing as the caller's principal may see it (actions.read_filter: while roles_enforce is `shadow` it
-    shows everything and logs what it would hide, phase 5a A3)."""
+    """A listing as the caller's principal may see it (actions.read_filter, phase 5a A3)."""
     w = who(conn)
-    return actions.read_filter(conn, w.actor, w.session, "mcp", what, rows, project_of, public_global=public_global)
+    return actions.read_filter(conn, w.actor, w.session, what, rows, project_of, public_global=public_global)
 
 
 def act(conn: sqlite3.Connection, action: str, /, **params: Any) -> Any:
@@ -869,7 +868,7 @@ def proposal_brief(p: Mapping[str, Any], names: Mapping[int, str], full: bool = 
                  "summary": p["summary"], "status": p["status"], "proposed": bt(p["created_at"]),
                  "decided": bt(p["decided_at"]), "reviewer": p["reviewer"], "note": p["note"],
                  "version_seen": p["version_seen"], "run": p["run_id"],
-                 "shadow": "applied under roles_enforce=shadow" if p["shadow"] else None})
+                 "shadow": "applied in the shadow week" if p["shadow"] else None})
     if full:
         d["payload"] = p["payload"]
     return d
