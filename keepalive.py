@@ -6453,8 +6453,7 @@ def _fillup_plan_any(sid, now):
 
 def watch_tick(sid, now, args):
     """The runner's `watch` job: the detection (watch_pass) and the plan steps of the last stretch,
-    the postponed / planned start, the fill-up and an open sprint (their acts stored, store_act), and the look
-    for a call that stands still (permission_prompt.py). Each part's
+    the postponed / planned start, the fill-up and an open sprint (their acts stored, store_act). Each part's
     failure is reported as the watcher reports it (fail_stop) and the others still run. -> the
     result, next_due: the next last-stretch slot start, the fill-up's prefetch or recheck time."""
     st = load_state()
@@ -6471,11 +6470,6 @@ def watch_tick(sid, now, args):
         store_act("last_stretch", sid, p and p["key"], p and now, now, hold=True)
     except Exception as e:   # noqa: BLE001
         fail_stop(f"watcher pass failed: {type(e).__name__}", str(e)[:500])
-    try:
-        import permission_prompt
-        permission_prompt.watch_open_calls(sid, now)     # D-423: a call nobody answers: a notice for the owner
-    except Exception as e:   # noqa: BLE001
-        fail_stop(f"open-call check failed: {type(e).__name__}", str(e)[:500])
     try:
         plan_deferred_act(sid, now, st)
     except Exception as e:   # noqa: BLE001
@@ -6632,7 +6626,23 @@ def long_running_tick(now, args):
     return {"note": f"long-running: {', '.join(hits)} alerted" if hits else ""}
 
 
-TICKS = {"watch": watch_tick, "compaction_check": compaction_check_tick, "run_readings": run_readings_tick}
+def prompt_watch_tick(sid, now, args):
+    """The runner's `prompt_watch` job (D-423, D-424): a session standing still on a prompt (permission_prompt.py's
+    second net). Each look's failure is reported, the other still runs."""
+    import permission_prompt
+    note = ""
+    try:
+        note = permission_prompt.watch_pane(sid, now)
+    except Exception as e:   # noqa: BLE001 - an error (D-234/D-235)
+        fail_stop(f"look for an open prompt failed: {type(e).__name__}", str(e)[:500])
+    try:
+        permission_prompt.watch_open_calls(sid, now)
+    except Exception as e:   # noqa: BLE001
+        fail_stop(f"open-call check failed: {type(e).__name__}", str(e)[:500])
+    return {"status": "ok", "note": note}
+
+
+TICKS = {"prompt_watch": prompt_watch_tick, "watch": watch_tick, "compaction_check": compaction_check_tick, "run_readings": run_readings_tick}
 TICK_ONCE = {"compaction_check": long_running_tick}   # once per tick, after its task-managers' passes
 
 

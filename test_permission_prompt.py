@@ -170,7 +170,7 @@ class Settings(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (1, ""))
 
 
-class OpenCalls(Base):
+class Notices(Base):
     def notices(self):
         conn = store.connect()
         try:
@@ -188,6 +188,8 @@ class OpenCalls(Base):
         finally:
             conn.close()
 
+
+class OpenCalls(Notices):
     def look(self):
         return pp.watch_open_calls(SID, self.now)
 
@@ -199,7 +201,7 @@ class OpenCalls(Base):
         n, = self.notices()
         self.assertEqual(n["source"], "open-call:u1")
         self.assertIn("do several things at once", n["text"])
-        self.assertEqual(self.alerts, [])
+        self.assertEqual(len(self.alerts), 1)                                # the push, once
 
     def test_no_notice_for_ordinary_waits(self):
         for name, more in {
@@ -242,12 +244,144 @@ class OpenCalls(Base):
 
     def test_the_watch_job_looks_and_a_failure_stops_loudly(self):
         self.talk(call(self.ago(20), "u1"))
-        testenv.runner_pass(ka, "watch", now=self.now, session=SID)
+        testenv.runner_pass(ka, "prompt_watch", now=self.now, session=SID)
         self.assertEqual(len(self.notices()), 1)
         with mock.patch.object(pp, "watch_open_calls", side_effect=ValueError("boom")), \
                 mock.patch.object(ka, "fail_stop") as stop:
-            testenv.runner_pass(ka, "watch", now=self.now, session=SID)
+            testenv.runner_pass(ka, "prompt_watch", now=self.now, session=SID)
         self.assertIn("open-call check failed", " ".join(str(c) for c in stop.call_args_list))
+
+
+ASKS = "\x1b[1m● Read(/x/a.png)\x1b[0m\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend\n"
+SERVER = " New MCP server found in .mcp.json: x\n ❯ 1. Use this MCP server\n   2. Continue without\n\n Enter to confirm · Esc to reject\n"
+MENU = " Which one?\n ❯ 1. This\n   2. That\n\n Enter to select · ↑/↓ to navigate · Esc to cancel\n"
+RULE = "─" * 40
+BOX = f"● done\n{RULE}\n❯ \n{RULE}\n  ? for shortcuts\n"
+
+
+class Terminal(Notices):
+    """D-424: the look at the terminal: one Escape, then the message to go on; never outside a run."""
+
+    def setUp(self):
+        super().setUp()
+        self.pane, self.kit, self.sent, self.calls, self.slept = ASKS, {"refused": "permission", "why": ""}, [], [], []
+        self.waits, self.after = [], entry("user", self.now, message={"role": "user", "content": pp.INTERRUPTED + " for tool use]"})
+        self.logged = []
+
+        def host_call(argv, **kw):
+            self.calls.append(argv[0] if argv[0] == "tmux-refuse" else argv[1])
+            out = self.pane.pop(0) if isinstance(self.pane, list) else self.pane
+            if argv[0] == "tmux-refuse":
+                if isinstance(self.kit, Exception):
+                    raise self.kit
+                self.write_more(self.after)
+                return subprocess.CompletedProcess(argv, 0, json.dumps(self.kit), "")
+            return subprocess.CompletedProcess(argv, 0 if out is not None else 1, out or "", "")
+
+        def idle(sid, now, send):
+            if self.waits:
+                return self.waits.pop(0), now
+            return None, send("send-keys", lambda again=False: None)
+        for target, name, new in ((ka.host, "run_on_host", host_call), (ka, "send_to_idle", idle), (ka, "tmux_name", lambda s: "afc-x"),
+                                  (ka, "launch_cwd", lambda *a: "/p"), (pp.time, "sleep", self.slept.append),
+                                  (ka, "fire", lambda sid, cwd, text, plan, **kw: self.sent.append((plan, kw["prompt"], text)) or (0, "", "")),
+                                  (permission_log, "record", lambda payload, now: self.logged.append(payload))):
+            p = mock.patch.object(target, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+        self.fired(30)
+        self.asked = [call(self.ago(2), "u1"), call(self.ago(2), "u2", "Bash")]
+        self.talk(*self.asked)
+        self.silent()
+
+    def silent(self, seconds=120):
+        t = self.now.timestamp() - seconds
+        os.utime(self.path, (t, t))
+
+    def write_more(self, *more):
+        with open(self.path, "a") as fh:
+            fh.write("".join(json.dumps(e) + "\n" for e in more))
+
+    def look(self):
+        return pp.watch_pane(SID, self.now)
+
+    def test_the_prompt_is_refused_and_the_session_told_to_go_on(self):
+        self.waits = ["a turn is running"]
+        self.assertEqual(self.look(), "refused a permission prompt")
+        self.assertEqual(self.calls, ["capture-pane", "capture-pane", "tmux-refuse"])
+        self.assertEqual([s[:2] for s in self.sent], [("send-keys", "prompt_refused")])
+        n, = self.notices()
+        self.assertIn("said no and the work goes on", n["text"])
+        self.assertEqual(len(self.alerts), 1)
+        self.assertEqual([(p["tool_name"], p["session_id"]) for p in self.logged], [("Read", SID)])
+
+    def test_a_session_that_goes_on_by_itself_gets_no_message(self):
+        self.after = assistant(self.now)
+        self.assertEqual(self.look(), "refused a permission prompt")
+        self.assertEqual(self.sent, [])
+
+    def test_nothing_is_done_when(self):
+        def case(name, **kw):
+            with self.subTest(name):
+                self.calls.clear()
+                for k, v in kw.items():
+                    setattr(self, k, v)
+                self.assertEqual(self.look(), "")
+                self.assertEqual((self.sent, self.notices(), self.alerts), ([], [], []))
+        case("the box is there", pane=BOX)
+        case("tmux session gone", pane=None)
+        case("somebody chooses", pane=[ASKS, ASKS.replace("❯ 1. Yes", "  1. Yes").replace("  2. No", "❯ 2. No")])
+        self.assertNotIn("tmux-refuse", self.calls)
+        case("the owner is at the terminal", pane=ASKS, kit={"refused": None, "why": "in use"})
+        self.silent(5)
+        case("the session just wrote")
+        self.assertEqual(self.calls, [])
+        self.silent()
+        with mock.patch.object(pp, "unattended", return_value=False):
+            case("no run")
+        self.assertEqual(self.calls, [])
+
+    def test_an_older_kit_or_another_menu_gets_a_notice_after_three_minutes(self):
+        for n, (pane, kit) in enumerate(((ASKS, ka.host.HostKitError("no such command")), (MENU, None))):
+            self.pane, self.kit = pane, kit
+            self.talk(*self.asked)
+            self.silent()
+            self.assertEqual((self.look(), len(self.notices())), ("", n))    # two minutes
+            self.talk(call(self.ago(4), "u" + str(len(pane))))
+            self.silent()
+            self.assertIn("got a notice", self.look())
+        self.assertEqual((len(self.notices()), len(self.alerts), self.sent), (2, 2, []))
+
+    def test_the_question_about_a_tool_server_at_a_start(self):
+        os.remove(self.path)
+        self.pane, self.kit = SERVER, {"refused": "server", "why": ""}
+        with mock.patch.object(self, "write_more"):
+            self.assertEqual(self.look(), "refused a server prompt")
+            self.kit = ka.host.HostKitError("no such command")
+            self.assertIn("the owner got a notice", self.look())
+            self.look()
+        self.assertEqual((len(self.notices()), self.sent), (2, []))
+
+    def test_a_session_left_standing_is_said_loudly(self):
+        with mock.patch.object(ka, "fire", return_value=(1, "", "no such session")), mock.patch.object(ka, "fail_stop") as stop:
+            testenv.runner_pass(ka, "prompt_watch", now=self.now, session=SID)
+        self.assertIn("could not tell the session to go on", self.notices()[0]["text"])
+        self.assertIn("look for an open prompt failed", str(stop.call_args_list))
+
+    def test_a_session_somebody_keeps_busy_is_given_up(self):
+        self.waits = ["the owner types"]
+        with mock.patch.object(pp, "GO_ON_WITHIN", -1.0):
+            self.assertIn("not told to go on: the owner types", self.look())
+        self.assertIn("could not tell", self.notices()[0]["text"])
+
+    def test_the_notices_are_plain_words(self):
+        import actions
+        for name in ("Finances", "my_project_x"):
+            for goes_on in (True, False):
+                for tool in (*pp.WANTED, None):
+                    got = pp.refused_notice(tool if tool is None else pp.OpenCall("u", tool, self.now), name, False, goes_on)
+                    self.assertEqual(actions.notice_unreadable(*got), [], (name, tool))
+            self.assertEqual(actions.notice_unreadable(*pp.server_open_notice(name)), [])
 
 
 class Dialog(unittest.TestCase):

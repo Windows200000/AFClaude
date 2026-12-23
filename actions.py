@@ -1687,6 +1687,9 @@ SETTINGS: dict[str, Setting] = {
     "runner_timeout_watch": _num(12, 0.5, 720, "Runner: minutes a keep-alive watch pass (limit detection, the "
                                  "plans of the last stretch, the postponed starts and the fill-up) may take "
                                  "before it is killed and fails (D-234)", "automation"),
+    "runner_timeout_prompt_watch": _num(25, 0.5, 720, "Runner: minutes the look for a session standing still on a "
+                                        "permission prompt (D-424) may take before it is killed and fails (D-234)",
+                                        "automation"),
     "runner_timeout_run_readings": _num(10, 0.5, 720, "Runner: minutes a run reading (the usage during a run, "
                                         "D-207) may take before it is killed and fails (D-234)", "automation"),
     "runner_timeout_compaction_check": _num(15, 0.5, 720, "Runner: minutes the compaction check (D-238, and the "

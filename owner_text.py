@@ -119,6 +119,11 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
      "One of AFClaude's planned jobs has an invalid time or setting, so it was not run."),
     (r"^AFCLAUDE_LAYOUT is not valid", "AFClaude's setup on the server is not valid, so it could not start."),
     (r"^the master key is not usable", "AFClaude can't unlock its stored secrets, so it could not start."),
+    (r"^a session stood still on a question",
+     "A Claude session stood still on a question in its terminal. Your dashboard says what it was about and whether "
+     "it goes on."),
+    (r"^(?:look for an open prompt|open-call check) failed", "AFClaude couldn't check whether a Claude session is stuck on a "
+     "question in its terminal."),
     # crashes and failed regular passes
     (r"(?:web service|inbox API) was not running|web service crashed",
      "The service behind your message box and dashboard had stopped."),
@@ -217,6 +222,8 @@ JOBS = {
     "window_start": "the planned start of a work session",
     "at": "a scheduled one-off job",
     "watch": "the watch over running sessions",
+    "prompt_watch": "the look for sessions stuck on a question",
+    "refusals_import": "the record of refused permission questions",
     "run_readings": "the usage readings during a run",
     "compaction_check": "the check whether a long session needs tidying up",
     "last_stretch": "the last work session before your usage resets",

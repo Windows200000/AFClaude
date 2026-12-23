@@ -14,9 +14,13 @@ question about opening a file outside the project held a run for seven hours. Tw
    crashes or times out is denied by Claude Code itself (`"onFailure": "block"` in the settings). A question to the owner
    and a plan's approval come through the same hook; the Elicitation hook does the same for a tool server's form.
    Every refusal is logged afterwards (permission_log.py, D-425).
-2. `watch_open_calls`, part of the keep-alive's `watch` job (once a minute): a call of the task-manager or one of
-   its running subagents with no answer for LONG_CALL becomes a notice on the dashboard, once per call. It covers
-   what the hook can't: a chat not yet a run, a prompt no hook sees, a hanging tool. Nothing is typed.
+2. The runner's `prompt_watch` job (keepalive.prompt_watch_tick, once a minute per task-manager), for what no hook sees
+   (the question about a new tool server at a session's start, a session started without the hook):
+   `watch_pane` looks at the terminal of a quiet session in a run. A permission prompt or that question gets one Escape, only from
+   the host kit's `tmux-refuse`, which checks the pane and the terminal's use itself right before the key; then the
+   session is told to go on. Any other menu, or a kit that can't refuse yet: a notice after STUCK. `watch_open_calls` reads only the
+   transcripts: a call without an answer for LONG_CALL becomes a notice too, also outside a run (a chat not yet a run, a
+   hanging tool). Each notice comes once, with a push.
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple, Optional
@@ -43,6 +48,10 @@ FAILED = ("AFClaude refused this call: it would have opened a permission prompt,
 # subagents answer at once, so no ordinary call is open this long: over all transcripts of this project up to 23.12.
 # the longest answered call of a session took 10-12 min, apart from the one that hung on a prompt.
 LONG_CALL = timedelta(minutes=15)
+STUCK = timedelta(minutes=3)              # with a menu open in the terminal: a notice this soon
+LOOK_AGAIN, QUIET, SETTLE = 20.0, 30.0, 35.0    # seconds: between two looks; no transcript write for; after the Escape
+GO_ON_WITHIN = 300.0                      # seconds to get the message that it goes on into the session
+INTERRUPTED = "[Request interrupted by user"    # the transcript's note after an Escape into a prompt of the session's own
 WAITS_FOR_SUBAGENT = ("Agent", "Task")    # open as long as a foreground subagent works; its own calls are looked at
 SOURCE = "open-call:"
 WANTED = {"Bash": "run a command", "Read": "open a file", "Write": "write a file", "Edit": "change a file",
@@ -155,14 +164,16 @@ class OpenCall(NamedTuple):
     id: str            # the tool_use id
     tool: str          # "" with several open: which of them asks isn't in the transcript
     since: datetime    # the transcript's last message: the call, or the answer of one that ran next to it
+    first: str = ""    # with several open: the first one's tool, the likeliest to ask (they are asked in order)
+    input: dict[str, Any] = {}    # ... and what it wanted
 
 
-def open_call(entries: Iterable[Any], now: datetime) -> Optional[OpenCall]:
-    """The first call of a transcript without an answer, when nothing was said for LONG_CALL, else None. Other
+def open_call(entries: Iterable[Any], now: datetime, quiet: timedelta = LONG_CALL) -> Optional[OpenCall]:
+    """The first call of a transcript without an answer, when nothing was said for `quiet`, else None. Other
     lines (a queued message, a notice only written to the transcript) are no sign of life; a prompt after the call
     means the session goes on (a call cut off by a restart never gets its answer)."""
     ka = _keepalive()
-    calls: dict[str, str] = {}
+    calls: dict[str, dict[str, Any]] = {}
     last: Optional[datetime] = None
     for e in entries:
         if not isinstance(e, dict) or e.get("type") not in ("user", "assistant") or ka.transcript_only(e):
@@ -178,19 +189,24 @@ def open_call(entries: Iterable[Any], now: datetime) -> Optional[OpenCall]:
             calls.clear()
         for i in answered:
             calls.pop(str(i), None)
-        calls.update({str(b.get("id")): str(b.get("name")) for b in blocks if b.get("type") == "tool_use"})
-    waiting = [(i, tool) for i, tool in calls.items() if tool not in WAITS_FOR_SUBAGENT]
-    if not waiting or last is None or now - last < LONG_CALL:
+        calls.update({str(b.get("id")): b for b in blocks if b.get("type") == "tool_use"})
+    waiting = [(i, str(b.get("name")), b.get("input")) for i, b in calls.items() if b.get("name") not in WAITS_FOR_SUBAGENT]
+    if not waiting or last is None or now - last < quiet:
         return None
-    return OpenCall(waiting[0][0], waiting[0][1] if len(waiting) == 1 else "", last)
+    i, tool, given = waiting[0]
+    return OpenCall(i, tool if len(waiting) == 1 else "", last, tool, given if isinstance(given, dict) else {})
+
+
+def _who(project: str, subagent: bool) -> str:
+    import actions
+    name = "one of your projects" if actions.notice_unreadable(project, "") else f"the project {project}"
+    return f"A helper of the Claude session that runs {name}" if subagent else f"The Claude session that runs {name}"
 
 
 def notice(call: OpenCall, project: str, subagent: bool) -> tuple[str, str]:
     """The owner's notice (D-345/D-347: plain words) -> (title, text)."""
-    import actions
-    name = "one of your projects" if actions.notice_unreadable(project, "") else f"the project {project}"
     since = call.since.astimezone(_keepalive().BERLIN).strftime("%d.%m. %H:%M")
-    who = f"A helper of the Claude session that runs {name}" if subagent else f"The Claude session that runs {name}"
+    who = _who(project, subagent)
     return ("Claude is standing still and probably waits for your answer in its terminal",
             f"{who} has not moved since {since}. It wanted to {WANTED.get(call.tool, 'use a tool')} and "
             "got no answer. Most likely a permission question is open in its terminal, and the work stands still until "
@@ -198,7 +214,45 @@ def notice(call: OpenCall, project: str, subagent: bool) -> tuple[str, str]:
             "If you see no question there, the step itself hangs: stop it with the Escape key and tell Claude to go on.")
 
 
-def _open_calls(conn: sqlite3.Connection, project: int, session: str, now: datetime) -> list[tuple[OpenCall, bool]]:
+def refused_notice(call: Optional[OpenCall], project: str, subagent: bool, goes_on: bool) -> tuple[str, str]:
+    """The owner's notice after an Escape; no call: the question about a new tool server at a session's start."""
+    who = _who(project, subagent)
+    if call is None:
+        return ("AFClaude said no to a new tool server so that Claude could start",
+                f"{who} stood still at its start: it asked whether it may use a tool server that the project's folder brings "
+                "along. Nobody was there to answer, so AFClaude said no and the session went on without that server.\n\n"
+                "If you want it, open a Claude session in the project's folder yourself and allow it there once.")
+    since = call.since.astimezone(_keepalive().BERLIN).strftime("%d.%m. %H:%M")
+    text = (f"{who} stood still on a permission question from {since} on. It wanted to {WANTED.get(call.tool, 'use a tool')}. "
+            "Nobody was there to answer, so AFClaude said no")
+    if goes_on:
+        return ("Claude was stuck on a permission question, AFClaude said no and it goes on",
+                f"{text} and the work goes on without that step.\n\nIf Claude should be able to do this in future, tell the "
+                "task-manager: it can suggest a permanent permission.")
+    return ("Claude stands still after a permission question",
+            f"{text}, but could not tell the session to go on.\n\nOpen the session (in the terminal or in the Claude app) and "
+            "tell it to go on without that step.")
+
+
+def server_open_notice(project: str) -> tuple[str, str]:
+    return ("Claude is standing still at its start and waits for your answer in its terminal",
+            f"{_who(project, False)} asks whether it may use a new tool server that the project's folder brings along. The "
+            "work starts only after somebody answers.\n\nOpen the session in the terminal and answer the question.")
+
+
+def _tell(conn: sqlite3.Connection, session: str, title: str, text: str, source: str, line: str) -> bool:
+    """A notice, once per source, with a push and a log line. -> posted now."""
+    import actions
+    ka = _keepalive()
+    got = actions.perform(conn, "notice.post_once", {"title": title, "text": text, "source": source},
+                          actor="runner:keepalive", via="runner")
+    if got["posted"]:
+        ka.alert(f"a session stood still on a question: {session[:8]}", line)
+    return bool(got["posted"])
+
+
+def _open_calls(conn: sqlite3.Connection, project: int, session: str, now: datetime,
+                quiet: timedelta = LONG_CALL) -> list[tuple[OpenCall, bool]]:
     """The long open calls of the session and of its subagents whose run is still open (the SubagentStop hook closes
     a run; a stopped subagent's transcript can end with an open call for good) -> [(call, a subagent's)]."""
     import store
@@ -206,14 +260,14 @@ def _open_calls(conn: sqlite3.Connection, project: int, session: str, now: datet
     path = ka.transcript_path(session)
     if not path:
         return []
-    own = open_call(ka.iter_entries(path), now)
+    own = open_call(ka.iter_entries(path), now, quiet)
     found = [(own, False)] if own else []
     running = {r["agent_id"] for r in store.list_agent_runs(conn, project_id=project, open_only=True) if r["agent_id"]}
     for f in ka.chain_subagent_files(path, ka.session_chain(session)) if running else ():
         if os.path.basename(f)[len("agent-"):-len(".jsonl")] not in running:
             continue
         try:
-            call = open_call(ka.iter_entries(f), now)
+            call = open_call(ka.iter_entries(f), now, quiet)
         except FileNotFoundError:                      # Claude Code's cleanup took it meanwhile
             continue
         if call:
@@ -221,11 +275,10 @@ def _open_calls(conn: sqlite3.Connection, project: int, session: str, now: datet
     return found
 
 
-def watch_open_calls(session: str, now: datetime) -> int:
-    """The keep-alive's look at a task-manager's open calls: a notice for each long one, once per call. It doesn't ask
+def watch_open_calls(session: str, now: datetime, quiet: timedelta = LONG_CALL) -> int:
+    """A notice for each call of a task-manager open for `quiet`, once per call. It doesn't ask
     whether a run is on: a chat the owner left before it counted as a run stands still just the same. A failure
-    raises (watch_tick: fail_stop). -> how many notices were posted now."""
-    import actions
+    raises (prompt_watch_tick: fail_stop). -> how many notices were posted now."""
     import store
     ka = _keepalive()
     conn = store.connect()
@@ -234,15 +287,130 @@ def watch_open_calls(session: str, now: datetime) -> int:
         if project is None:
             return 0
         posted = 0
-        for call, subagent in _open_calls(conn, project["id"], session, now):
+        for call, subagent in _open_calls(conn, project["id"], session, now, quiet):
             title, text = notice(call, project["name"], subagent)
-            got = actions.perform(conn, "notice.post_once", {"title": title, "text": text, "source": SOURCE + call.id},
-                                  actor="runner:keepalive", via="runner")
-            if got["posted"]:
-                posted += 1
-                ka.log(f"{session[:8]}: a {call.tool or 'tool'} call{' of a subagent' if subagent else ''} is open since "
-                              f"{ka.berlin(call.since)}, the owner got a notice (D-423)")
+            posted += _tell(conn, session, title, text, SOURCE + call.id,
+                            f"a {call.tool or 'tool'} call{' of a subagent' if subagent else ''} is open since "
+                            f"{ka.berlin(call.since)}; nothing was typed (D-423)")
         return posted
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- the terminal
+
+def _pane(name: str) -> Optional[str]:
+    """The pane of the tmux session `name` with its colours; None: it doesn't run. A failed call raises."""
+    import host
+    run: Any = host.run_on_host                        # not typed
+    r = run(["tmux", "capture-pane", "-e", "-p", "-t", f"={name}:"], timeout=30)
+    if r.returncode == 0:
+        return str(r.stdout)
+    if not _keepalive().tmux_has(name):
+        return None
+    raise RuntimeError(f"tmux capture-pane {name} failed rc={r.returncode}: {(r.stderr or '').strip()[:200]}")
+
+
+def _shown(pane: Optional[str]) -> list[str]:
+    """The pane's last lines as plain text: the same twice = nobody is choosing and nothing moves."""
+    return [ln.strip() for ln in _keepalive()._plain(pane or "").split("\n") if ln.strip()][-15:]
+
+
+def _refuse(name: str) -> Optional[str]:
+    """The kit's `tmux-refuse`: what it refused, or None when it left the pane alone (in use, or no prompt there any
+    more). host.HostKitError: the installed kit can't do it yet."""
+    import host
+    run: Any = host.run_on_host                        # not typed
+    r = run(["tmux-refuse", name], timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError(f"tmux-refuse {name} failed rc={r.returncode}: {(r.stderr or '').strip()[:200]}")
+    refused = json.loads(r.stdout)["refused"]
+    return str(refused) if refused else None
+
+
+def _go_on(session: str) -> str:
+    """After the Escape: tell the session to go on, unless it does so by itself (a subagent's prompt doesn't stop the
+    session's own turn). send_to_idle's checks decide when nobody else types. -> "" or why it could not be told."""
+    ka = _keepalive()
+    end = time.monotonic() + GO_ON_WITHIN
+
+    def send(plan: str, check: Any) -> None:
+        if plan != "send-keys":
+            raise RuntimeError(f"the session is not live in its terminal any more (plan {plan})")
+        cwd = ka.launch_cwd(None, session, ka.transcript_path(session))
+        text = ka.session_message("prompt_refused", repo=cwd or None, hooked=ka.rules_hooked(cwd))
+        check(again=True)
+        rc, _, err = ka.fire(session, cwd, text, "send-keys", driver="auto", prompt="prompt_refused")
+        if rc != 0:
+            raise RuntimeError(f"the message was not typed: rc={rc} {str(err).strip()[:200]}")
+
+    while True:
+        time.sleep(SETTLE)
+        last = ka.last_turn_message(ka.transcript_path(session))
+        if not last or last.get("type") != "user" or not ka.message_text(last).lstrip().startswith(INTERRUPTED):
+            return ""
+        why, _ = ka.send_to_idle(session, ka._now(), send)
+        if why is None:
+            return ""
+        if time.monotonic() >= end:
+            return str(why)
+
+
+def watch_pane(session: str, now: datetime) -> str:
+    """The look at a task-manager's terminal (net 2 of the head comment), only while nobody is there to answer
+    (`unattended`) or the session has no transcript yet (it was just started and got no message). A failure raises, after the owner's
+    notice when the session is left standing. -> what was done, "" when there was nothing to do."""
+    import host
+    import permission_log
+    import store
+    ka = _keepalive()
+    path = ka.transcript_path(session)
+    if path and (now.timestamp() - ka.file_mtime(path) < QUIET or not unattended(session, now)):
+        return ""
+    try:
+        name = ka.tmux_name(session)
+    except ka.NoTmuxName:
+        return ""
+    pane = _pane(name)
+    kind = refusable_dialog(ka._plain(pane or ""))
+    if pane is None or (kind is None and ka.pane_input(pane)[0] != "dialog"):
+        return ""
+    time.sleep(LOOK_AGAIN)
+    if _shown(_pane(name)) != _shown(pane):
+        return ""
+    conn = store.connect()
+    try:
+        project = store.session_project(conn, session)
+        calls = _open_calls(conn, project["id"], session, now, timedelta(0)) if project else []
+        if project is None or (kind is None and not calls):     # a menu the session doesn't wait for (/model left open)
+            return ""
+        refused = None
+        if kind:
+            try:
+                refused = _refuse(name)
+            except host.HostKitError as e:
+                ka.log(f"{session[:8]}: a {kind} prompt is open and can't be refused from here: {e}")
+                if kind == "server":
+                    _tell(conn, session, *server_open_notice(project["name"]), f"{SOURCE}{session}:server",
+                          "the question about a new tool server is open and the host kit can't refuse it yet; nothing was typed")
+                    return "the question about a new tool server is open, the owner got a notice"
+                kind = None
+            if kind and refused is None:
+                return ""
+        if refused is None:
+            return "a menu is open, the owner got a notice" if watch_open_calls(session, now, STUCK) else ""
+        call, subagent = calls[0] if refused == "permission" and calls else (OpenCall(f"{session}:{now:%Y%m%dT%H%M}", "", now), False)
+        given = {"tool_name": call.first or call.tool or "?", "tool_input": call.input} if refused == "permission" \
+            else {"tool_name": "a new tool server of the project's folder", "tool_input": {}}
+        why = "the message was not sent"
+        try:
+            permission_log.record({**given, "session_id": session, "cwd": ka.launch_cwd(None, session, path)}, now)
+            why = _go_on(session) if refused == "permission" else ""
+        finally:                                                  # also when it failed: the owner hears of it
+            title, text = refused_notice(call if refused == "permission" else None, project["name"], subagent, not why)
+            _tell(conn, session, title, text, SOURCE + call.id,
+                  f"a {refused} prompt was refused with Escape (D-424); " + (why or "the session goes on"))
+        return f"refused a {refused} prompt" + (f"; not told to go on: {why}" if why else "")
     finally:
         conn.close()
 

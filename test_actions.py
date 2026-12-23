@@ -672,7 +672,7 @@ class SettingActions(Base):
                           "host_disk_warn_gb": 5.0, "host_disk_fail_gb": 1.0,
                           "runner_timeout_usage_review": 30.0, "runner_timeout_at": 30.0,
                           "runner_timeout_window_start": 95.0,
-                          "runner_timeout_watch": 12.0, "runner_timeout_run_readings": 10.0,
+                          "runner_timeout_watch": 12.0, "runner_timeout_run_readings": 10.0, "runner_timeout_prompt_watch": 25.0,
                           "runner_timeout_compaction_check": 15.0, "runner_timeout_last_stretch": 90.0,
                           "runner_timeout_deferred_start": 95.0, "runner_timeout_fillup": 90.0,
                           "runner_timeout_sprint": 90.0,
