@@ -193,7 +193,10 @@ class Lifecycle(Base):
 
     def test_an_agent_taking_up_a_finishing_stage_keeps_its_assignment(self):
         import actions
-        t = store.add_task(self.conn, "x", project="/p")["id"]
+        task = store.add_task(self.conn, "x", project="/p")
+        t = task["id"]
+        store.upsert_driven_session(self.conn, SID, kind="task", project_id=task["project_id"])   # the agent's project
+        self.conn.commit()
         store.start_task(self.conn, t, SID)
         store.finishing_task(self.conn, t, "a night")
         r = actions.perform(self.conn, "task.update", {"task_id": t, "status": "in_progress", "session": SID2},

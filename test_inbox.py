@@ -85,7 +85,8 @@ class DB(unittest.TestCase):
         return actions.perform(self.conn, "inbox.post", {"text": text, "session_id": sid}, actor=actor, via=via)
 
     def run_(self, name, **params):
-        return actions.perform(self.conn, name, params, actor="runner:inbox", via="runner")
+        actor, via = ("cli", "cli") if name == "inbox.reply" else ("runner:inbox", "runner")    # no runner replies
+        return actions.perform(self.conn, name, params, actor=actor, via=via)
 
     def row(self, mid):
         return store.get_inbox(self.conn, mid)

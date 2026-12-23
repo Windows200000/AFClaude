@@ -130,8 +130,8 @@ class ComposeShape(unittest.TestCase):
 
 
 class McpProfile(unittest.TestCase):
-    """K5 part 2a: afclaude-mcp binds 0.0.0.0 and exits 78 while roles_enforce is not `on` (D-343), so a normal start
-    (tools/deploy.py, a plain `up`) must not start it: it is in the compose profile `mcp`."""
+    """K5 part 2a: a normal start (tools/deploy.py, a plain `up`) must not start afclaude-mcp: it is in the compose
+    profile `mcp`."""
 
     def test_only_the_mcp_service_has_the_profile(self):
         text = read("docker/compose.services.yml")
@@ -267,8 +267,7 @@ class ThreeServicesInContainers(unittest.TestCase):
         with open(cls.override, "w") as fh:
             fh.write("services:\n"
                      f"  afclaude-runner:\n    healthcheck: {hc}\n"
-                     # loopback: the default bind (0.0.0.0) starts only once roles are on (D-343); this test does not
-                     # set up roles
+                     # loopback: the test needs no more than that
                      f"  afclaude-mcp:\n    healthcheck: {hc}\n    environment:\n      AFCLAUDE_MCP_HOST: 127.0.0.1\n"
                      f"  afclaude-web:\n    healthcheck: {hc}\n    volumes:\n"
                      f"      - {cls.keyfile}:/run/secrets/afclaude_quickview.key:ro\n")
@@ -475,14 +474,6 @@ class ThreeServicesInContainers(unittest.TestCase):
             self.assertEqual(r.returncode, 78, (svc, r.stdout, r.stderr))
             self.assertIn("master key", r.stderr)
         self.assertEqual(os.stat(os.path.join(self.data, "master.key")).st_mode & 0o777, 0o600)    # nothing replaced
-
-    def test_the_mcp_service_on_all_interfaces_refuses_to_start_while_roles_are_shadow(self):
-        """The D-343 deploy gate: the compose default bind (0.0.0.0, no AFCLAUDE_MCP_HOST here) is refused with exit 78
-        until roles_enforce is on; the override above binds loopback only so that the running service can start."""
-        r = self.run_image("mcp")
-        self.assertEqual(r.returncode, 78, (r.stdout, r.stderr))
-        self.assertIn("0.0.0.0", r.stderr)
-        self.assertIn("roles_enforce", r.stderr)
 
     def test_the_recreate_keeps_the_key_and_the_data(self):
         def key_bytes():

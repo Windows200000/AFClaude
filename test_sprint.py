@@ -161,7 +161,7 @@ class Actions(Base):
         self.assertIsNone(store.open_sprint(self.conn))
 
     def test_an_autonomous_caller_is_refused_and_the_rows_are_the_runners(self):
-        for who in (dict(actor="mcp:" + SID_A, autonomous=True), dict(actor="mcp", autonomous=True)):   # noqa
+        for who in (dict(actor="agent:" + SID_A, autonomous=True), dict(actor="agent:unknown", autonomous=True)):   # noqa
             for name, params in (("sprint.start", {"project": "alpha"}),
                                  ("request.add", {"kind": "sprint_start", "target": "alpha"}),
                                  ("request.add", {"kind": "sprint_stop", "target": "alpha"})):
@@ -171,7 +171,7 @@ class Actions(Base):
         self.assertEqual(store.list_requests(self.conn), [])
         # MCP callers never write the row, whoever they are (the runner's step)
         with self.assertRaisesRegex(actions.Forbidden, "runner's step"):
-            self.do("sprint.start", via="mcp", actor="mcp", project="alpha")
+            self.do("sprint.start", via="mcp", actor="cli", project="alpha")
 
 
 class Guard(Base):
