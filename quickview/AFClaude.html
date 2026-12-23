@@ -1121,6 +1121,13 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   // D-403/D-404: the Sprint card. Stop while a sprint runs; Start only once one can be started (s.sprint.can_start),
   // else the card stays hidden. The request goes through the inbox endpoint (inbox_api.py), the runner does the rest.
   var sprintNote = null, sprintOpen = null;
+  // what became of the card's last request, once the export's request list (s.requests) knows it
+  function sprintOutcome(s) {
+    var q = sprintNote && ((s.requests || {}).requests || []).filter(function (x) { return x.id === sprintNote.id; })[0];
+    if (!q || q.status === "open") return;
+    sprintNote.bad = q.status === "refused" || q.status === "failed";
+    sprintNote.text = (q.status === "refused" ? "Refused" : q.status === "failed" ? "Failed" : "Done") + (q.reason ? ": " + q.reason : ".");
+  }
   function renderSprint(s) {
     var b = s.sprint || {}, sp = b.open, h = "", names = b.projects || [];
     var had = $("sprint-project"), pick = had ? [had.value, $("sprint-mode").value] : [names[0], b.mode];
@@ -1134,9 +1141,11 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
         '</select> <select id="sprint-mode" aria-label="End">' + opt("week-full", "Until your week is full", pick[1]) +
         opt("extra-reset", "Also after your extra reset", pick[1]) + '</select> <button type="button" data-sprint="start">Start sprint</button>';
     }
-    if (sprintNote && sprintNote.open !== !!sp) sprintNote = null;   // the page caught up with what was asked for
-    $("sprint-box").hidden = !h;
-    $("sprint").innerHTML = h + (h && sprintNote ? '<div class="mut">' + esc(sprintNote.text) + "</div>" : "");
+    sprintOutcome(s);
+    if (sprintNote && !sprintNote.bad && sprintNote.open !== !!sp) sprintNote = null;   // the page caught up with what was asked for
+    $("sprint-box").hidden = !h && !(sprintNote && sprintNote.bad);
+    $("sprint").innerHTML = h + (sprintNote ? '<div id="sprint-note" class="' + (sprintNote.bad ? "bad" : "mut") + '">' +
+      esc(sprintNote.text) + "</div>" : "");
   }
   $("sprint").addEventListener("click", function (ev) {
     var btn = ev.target.closest("button[data-sprint]");
@@ -1151,15 +1160,16 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       if (!window.confirm("Stop the sprint?")) return;
     }
     btn.disabled = true;
-    var say = function (text) {
-      sprintNote = { text: text, open: body.action === "stop" };
-      var d = document.createElement("div");
-      d.className = "mut";
-      d.textContent = text;
-      $("sprint").appendChild(d);
+    var say = function (note) {   // one note, replaced by the next
+      sprintNote = note;
+      note.open = body.action === "stop";
+      var d = $("sprint-note");
+      if (!d) { d = document.createElement("div"); d.id = "sprint-note"; $("sprint").appendChild(d); }
+      d.className = note.bad ? "bad" : "mut";
+      d.textContent = note.text;
     };
-    api("/sprint", body).then(function () { say("Sent. The page shows it after its next update."); })
-      .catch(function (e) { btn.disabled = false; say(e.message); });
+    api("/sprint", body).then(function (r) { say({ id: r.id, text: "Sent. The page shows the outcome after its next update." }); })
+      .catch(function (e) { btn.disabled = false; say({ bad: true, text: e.message }); });
   });
 
   var REQUEST_WORDS = {sprint_start: "start a sprint", sprint_stop: "stop the sprint"};

@@ -455,6 +455,49 @@ class SprintSpan(unittest.TestCase):
         self.assertIn("sprint", seen[1].sources)
 
 
+class SprintProject(unittest.TestCase):
+    """S5 review M1 (D-403, D-422): the sprint's windows serve only its own project's stages."""
+
+    def stages(self):
+        return [se.Stage(1, "other first", "Other", "pending", 2.0), se.Stage(2, "own", "Sprinter", "pending", 2.0),
+                se.Stage(3, "own, nothing left", "Sprinter", "pending", 0.0)]
+
+    def eta(self, **kw):
+        g = gate(0.0, w=10.0, **kw)
+        return {s["id"]: s for s in se.predict(self.stages(), g, NOW)["stages"]}
+
+    def test_another_projects_stage_waits_for_the_normal_plan(self):
+        normal = self.eta()
+        sprint = self.eta(sprint_target=99.0, sprint_project="Sprinter")
+        self.assertLess(sprint[2]["done_at"], sprint[1]["done_at"])           # behind it in order, served first
+        self.assertLess(sprint[2]["done_at"], normal[2]["done_at"])
+        self.assertGreaterEqual(sprint[1]["done_at"], normal[1]["done_at"])   # none of the sprint's windows
+        self.assertEqual(sprint[3]["eta_days"], 0.0)
+        self.assertEqual(sprint[2]["cum_sessions"], 4.0)
+
+    def test_without_a_stage_of_its_project_the_sprint_shortens_nothing(self):
+        normal = self.eta()
+        sprint = self.eta(sprint_target=99.0, sprint_project="Nobody")
+        for i in (1, 2):
+            self.assertGreaterEqual(sprint[i]["done_at"], normal[i]["done_at"])
+
+    def test_gather_names_the_project_and_drops_the_sprint_while_it_is_paused(self):
+        testenv.fresh_db(self)
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        pid = store.add_project(conn, "Sprinter")["id"]
+        store.add_sprint(conn, pid, "week_full", "owner")
+        conn.commit()
+        seen = []
+        with mock.patch.object(se, "predict", side_effect=lambda stages, g, *a, **kw: seen.append(g)), \
+                mock.patch.object(se, "design_sessions", return_value=[]):
+            se.gather(conn, None, NOW, runs_path=os.devnull)
+            store.put_project_pause(conn, pid, True, "test")
+            conn.commit()
+            se.gather(conn, None, NOW, runs_path=os.devnull)
+        self.assertEqual([(g.sprint_target, g.sprint_project) for g in seen], [(99.0, "Sprinter"), (None, None)])
+
+
 class StoreAndDashboard(unittest.TestCase):
     def setUp(self):
         self.conn = store.connect(store.DB_PATH)

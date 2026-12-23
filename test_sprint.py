@@ -188,6 +188,24 @@ class Guard(Base):
         self.assertEqual(store.get_request(self.conn, stale["id"])["status"], "refused")
         self.assertIsNone(store.open_sprint(self.conn))
 
+    def test_the_refusals_are_in_plain_words(self):
+        """S5 review M3 (D-263): the owner reads them on the page: no ids, status words, JSON or plan references."""
+        def refusal(**params):
+            with self.assertRaises(store.InvalidTransition) as e:
+                self.do("request.add", kind="sprint_start", **params)
+            return str(e.exception)
+        with mock.patch.object(actions, "SPRINT_READY", False):
+            self.assertEqual(refusal(target="gamma"), "sprint mode can't be started yet")
+        queued = self.do("request.add", kind="sprint_start", target="gamma", mode="week-full")
+        self.assertEqual(refusal(target="gamma", mode="extra-reset"),
+                         f"a sprint start for this project is already queued with other choices (request "
+                         f"#{queued['id']}): it was not changed, wait until it is handled")
+        row = self.do("sprint.start", project="alpha", mode="week-full")
+        self.assertEqual(refusal(target="alpha"), "a sprint of alpha is going: only one sprint at a time")
+        self.do("sprint.update", sprint_id=row["id"], status="waiting_extra_reset")
+        self.assertEqual(refusal(target="alpha"),
+                         "a sprint of alpha is waiting for your extra reset: only one sprint at a time")
+
     def test_the_shipped_code_has_it_off(self):
         out = subprocess.run([sys.executable, "-c", "import actions; print(actions.SPRINT_READY)"], cwd=HERE,
                              capture_output=True, text=True, timeout=60)

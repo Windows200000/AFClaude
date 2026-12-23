@@ -1749,7 +1749,8 @@ class SprintEndpoint(Served):
                          ("sprint_start", "extra-reset", "owner"))
         self.assertEqual(rows[stop["id"]]["kind"], "sprint_stop")
         for bad, code in ((dict(body, action="go"), 400), (dict(body, stop=1), 400),
-                          ({"action": "stop", "project": "nope"}, 404), ({"action": "stop"}, 400)):
+                          ({"action": "stop", "project": "nope"}, 404), ({"action": "stop"}, 400),
+                          ({"action": "stop", "project": 10 ** 30}, 400), ({"action": "stop", "project": 1}, 400)):
             with self.subTest(bad=bad):
                 self.assertEqual(self.call("POST", self.PATH, bad)[0], code)
         self.assertEqual(self.call("GET", self.PATH)[0], 405)

@@ -868,15 +868,18 @@ def runner_state(now):
 
 
 # the planned act by its key's tag (sprint.next_act: "sprint:<id>[:<tag>...]", no tag = the start)
-SPRINT_ACTS = {"": "start", "s": "start", "r": "resume", "p": "keep-warm", "c": "usage check", "w": "final message"}
+SPRINT_ACTS = {"": "start", "s": "start", "r": "resume", "p": "keep-warm", "c": "usage check", "w": "week-full message",
+               "e": "end message"}
+SPRINT_OVERDUE = timedelta(minutes=5)        # past this an act is not "now": the page says since when it was due
 SPRINT_MODES = {"week_full": "until your week is full",
                 "extra_reset": "until your week is full, then once more after your extra reset"}
 
 
 def _sprint_time(at, now):
-    """14:42, or with the day when it isn't today (Berlin)."""
+    """14:42, with the day when it isn't today and the date when a week or more away (Berlin)."""
     t = at.astimezone(ka.BERLIN)
-    return t.strftime("%H:%M" if t.date() == now.astimezone(ka.BERLIN).date() else "%a %H:%M")
+    days = abs((t.date() - now.astimezone(ka.BERLIN).date()).days)
+    return t.strftime("%H:%M" if days == 0 else "%a %H:%M" if days < 7 else "%a %d %b %H:%M")
 
 
 def _sprint_next(row, act, paused, now):
@@ -886,13 +889,16 @@ def _sprint_next(row, act, paused, now):
         return "paused", None
     tag = (act["key"].split(":") + [""])[2] if act else None
     at = ka.parse_ts(act["at"]) if act else None
-    if waiting:        # the 5-minute usage reads are no news; the keep-warm is
-        keep = f", keep-warm {_sprint_time(at, now)}" if tag == "p" else ""
-        return "waiting for your extra reset" + keep, at if keep else None
-    if act is None:    # nothing to send: a turn is running (or the runner has not planned the next act yet)
-        return "working", None
-    what = SPRINT_ACTS[tag]
-    return (f"{what} now", at) if at <= now else (f"{what} {_sprint_time(at, now)}", at)
+    if act is None:    # nothing stored: a turn is running, or the runner has not planned the next act (yet)
+        return ("waiting for your extra reset" if waiting else "working or about to plan its next step"), None
+    if waiting and tag != "p":        # the 5-minute usage reads are no news; the keep-warm is
+        return "waiting for your extra reset", None
+    what = SPRINT_ACTS.get(tag, "a step this page doesn't know")
+    if at > now:
+        text = f"{what} {_sprint_time(at, now)}"
+    else:
+        text = f"{what} now" if now - at <= SPRINT_OVERDUE else f"{what} overdue since {_sprint_time(at, now)}"
+    return (f"waiting for your extra reset, {text}" if waiting else text), at
 
 
 def sprint_view(now):
@@ -918,7 +924,10 @@ def sprint_view(now):
     paused = bool(ps["install"]["paused"]) or any(p["name"] == name for p in ps["projects"])
     text, at = _sprint_next(row, act, paused, now)
     reset = ka.parse_ts(row["weekly_reset_at"])
-    reset = f"the weekly reset {_sprint_time(reset, now)}" if reset else "the weekly reset"
+    if reset:
+        reset = f"the weekly reset{'' if reset > now else ', which was due'} {_sprint_time(reset, now)}"
+    else:
+        reset = "the weekly reset"
     mode, end = SPRINT_MODES[row["mode"]], f"ends when your week is {target:g}% full, or at {reset}"
     if row["mode"] == "extra_reset":
         if row["extra_reset_at"]:

@@ -1036,7 +1036,10 @@ class SprintTile(unittest.TestCase):
                               (f"sprint:{i}:r:1", past, "resume now"), (f"sprint:{i}", past, "start now"),
                               (f"sprint:{i}:s:1", "2026-10-06T07:01:00+00:00", "start Tue 09:01"),
                               (f"sprint:{i}:c:1", later, "usage check 14:42"),
-                              (f"sprint:{i + 1}:p:1", later, "working")):      # an earlier sprint's act is none
+                              (f"sprint:{i}:w", later, "week-full message 14:42"), (f"sprint:{i}:e", later, "end message 14:42"),
+                              (f"sprint:{i}:zz:1", later, "a step this page doesn't know 14:42"),
+                              (f"sprint:{i}:p:1", "2026-10-05T07:00:00+00:00", "keep-warm overdue since 09:00"),
+                              (f"sprint:{i + 1}:p:1", later, "working or about to plan its next step")):  # an earlier sprint's
             self.plan(key, at)
             v = qv.sprint_view(self.NOW)
             self.assertEqual((v["next"], v["project"], v["mode"]), (text, "Sprinter", "until your week is full"), key)
@@ -1056,6 +1059,16 @@ class SprintTile(unittest.TestCase):
         v = qv.sprint_view(self.NOW)
         self.assertEqual(v["mode"], "filling your week again after the extra reset")
         self.assertTrue(v["end"].startswith("ends when your week is 99% full"), v["end"])
+
+    def test_times_that_would_read_as_another_day(self):
+        """S5 review L3: a reset a week away has its date, a passed one says it was due."""
+        self.sprint()
+        self.conn.execute("UPDATE sprints SET weekly_reset_at='2026-10-12T07:00:00+00:00'")     # Mon, a week ahead
+        self.conn.commit()
+        self.assertIn("at the weekly reset Mon 12 Oct 09:00", qv.sprint_view(self.NOW)["end"])
+        self.conn.execute("UPDATE sprints SET weekly_reset_at='2026-10-05T07:00:00+00:00'")
+        self.conn.commit()
+        self.assertIn("at the weekly reset, which was due 09:00", qv.sprint_view(self.NOW)["end"])
 
     def test_paused(self):
         i = self.sprint()["id"]
@@ -1097,14 +1110,15 @@ class SprintTile(unittest.TestCase):
             self.assertEqual((b["can_start"], b["projects"], b["mode"]), (True, ["Sprinter"], "week-full"))
             self.sprint()
             b = qv.sprint_block(self.NOW)
-        self.assertEqual((b["open"]["project"], b["open"]["next"]), ("Sprinter", "working"))
+        self.assertEqual((b["open"]["project"], b["open"]["next"]), ("Sprinter", "working or about to plan its next step"))
         self.assertNotIn("projects", b)
         json.dumps(b)
         with mock.patch.object(qv, "sprint_view", side_effect=RuntimeError("x")):
             self.assertIn("RuntimeError", qv.sprint_block(self.NOW)["error"])
         with open(PAGE_FILE) as fh:
             html = fh.read()
-        for s in ('<section id="sprint-box" hidden>', 'api("/sprint", body)', "renderSprint(s);", 'data-sprint="stop"'):
+        for s in ('<section id="sprint-box" hidden>', 'api("/sprint", body)', "renderSprint(s);", 'data-sprint="stop"',
+                  "id: r.id", "x.id === sprintNote.id", 'q.status === "refused"', 'id="sprint-note"'):   # S5 review M2
             self.assertIn(s, html)
 
     def test_tile(self):

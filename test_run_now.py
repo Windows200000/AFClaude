@@ -337,7 +337,8 @@ class ContinueAndReview(Base):
             self.conn.commit()
             row, _ = self.decide(r)
         self.assertEqual(row["status"], "refused")
-        self.assertIn("run-now work", self.result(row)["reason"])
+        self.assertRegex(self.result(row)["reason"], r"^this is the task-manager of .+: it isn't continued after a "
+                                                     r"limit, ask for a run-now of the project instead$")
 
     def test_review_now_without_the_quota_gate(self):
         def run_once(st, now, which, extra=None, record=None, sid=None):

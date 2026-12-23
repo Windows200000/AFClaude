@@ -178,7 +178,9 @@ def sprint_request(conn: Any, body: dict[str, Any], wake: Waker) -> tuple[int, o
     action = body.get("action")
     if action not in ("start", "stop"):
         raise HTTPError(400, 'action must be "start" or "stop"')
-    params: dict[str, Any] = {"kind": f"sprint_{action}", "target": body.get("project")}
+    if not isinstance(body.get("project"), str):      # the name; a number past the DB's range would be its error
+        raise HTTPError(400, "project must be the project's name")
+    params: dict[str, Any] = {"kind": f"sprint_{action}", "target": body["project"]}
     if "mode" in body:
         params["mode"] = body["mode"]
     r = actions.perform(conn, "request.add", params, actor=ACTOR, via=VIA)

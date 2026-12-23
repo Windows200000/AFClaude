@@ -3080,15 +3080,15 @@ def request_add(conn: sqlite3.Connection, ctx: Ctx, kind: Any, target: Any = Non
     open_ = store.open_request(conn, kind, target)
     if open_:
         if kind == "sprint_start" and json.loads(open_["params"] or "{}") != params:
-            raise store.InvalidTransition(f"a sprint start for this project is already queued (request #{open_['id']}, "
-                                          f"{open_['params']}): not changed to {json.dumps(params)}; wait for it")
+            raise store.InvalidTransition(f"a sprint start for this project is already queued with other choices "
+                                          f"(request #{open_['id']}): it was not changed, wait until it is handled")
         return Result(open_, open_["id"], open_, open_, changed=False)
     if kind == "sprint_start":
         _sprint_ready()
-    if kind == "sprint_start" and store.open_sprint(conn) is not None:
-        cur = store.open_sprint(conn) or {}
-        raise store.InvalidTransition(f"sprint #{cur.get('id')} is already {cur.get('status')} "
-                                      f"({cur.get('mode')}): one sprint at a time")
+    if kind == "sprint_start":
+        cur = store.open_sprint(conn)
+        if cur is not None:
+            raise store.InvalidTransition(_sprint_taken(conn, cur))
     r = store.add_request(conn, ctx.actor, kind, target, params)
     return Result(r, r["id"], None, r)
 
@@ -3177,8 +3177,14 @@ def _sprint_mode(conn: sqlite3.Connection | None, mode: Any) -> str:
 def _sprint_ready() -> None:
     """Refuse a sprint start while SPRINT_READY is off (InvalidTransition)."""
     if not SPRINT_READY:
-        raise store.InvalidTransition("sprint mode can't be started yet: the gate that holds the other starts back "
-                                      "is not built (docs/sprint_plan.md S4)")
+        raise store.InvalidTransition("sprint mode can't be started yet")
+
+
+def _sprint_taken(conn: sqlite3.Connection, cur: store.Row) -> str:
+    """Why no second sprint opens beside the open one `cur`, in plain words (D-263: the owner reads it)."""
+    p = store.get_project(conn, int(cur["project_id"]))
+    doing = "waiting for your extra reset" if cur["status"] == "waiting_extra_reset" else "going"
+    return f"a sprint of {p['name'] if p else 'another project'} is {doing}: only one sprint at a time"
 
 
 def _sprint_stop_pct(value: Any) -> float | None:
@@ -3214,7 +3220,7 @@ def sprint_start(conn: sqlite3.Connection, ctx: Ctx, project: Any, mode: Any = N
     reset = None if weekly_reset_at is None else store._text(weekly_reset_at, "weekly_reset_at", required=True)
     cur = store.open_sprint(conn)
     if cur is not None:
-        raise store.InvalidTransition(f"sprint #{cur['id']} is already {cur['status']}: one sprint at a time")
+        raise store.InvalidTransition(_sprint_taken(conn, cur))
     row = store.add_sprint(conn, int(p["id"]), m, ctx.actor, sid, stop, reset)
     return Result(row, row["id"], None, row)
 

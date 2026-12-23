@@ -145,6 +145,7 @@ class Gate:
     design_week: float = 0.0
     design_forecast: Optional[Forecast] = None
     sprint_target: Optional[float] = None      # an open sprint: the weekly % it runs this week up to (D-403)
+    sprint_project: Optional[str] = None       # its project: the "sprint" slots serve only that one's stages
 
 
 @dataclass(frozen=True)
@@ -365,6 +366,20 @@ def _r(x: Optional[float], k: int = 2) -> Optional[float]:
     return round(x, k) if x is not None else None
 
 
+def _pour(slots: Sequence[Slot], left: list[float], need: float, own: bool, session: timedelta) -> Optional[datetime]:
+    """Take `need` sessions out of the earliest capacity `left` that serves the stage (an open sprint's slots: its own
+    project's stages only, `own`). -> when the stage is done, None: not within the slots."""
+    for i, s in enumerate(slots):
+        x = min(left[i], need) if own or s.kind != "sprint" else 0.0
+        if x <= EPS:
+            continue
+        left[i] -= x
+        need -= x
+        if need <= EPS:
+            return s.at + (s.sessions - left[i]) * session
+    return None
+
+
 def predict(stages: Sequence[Stage], g: Gate, now: datetime, default: Optional[float] = None,
             default_info: str = "", max_weeks: int = MAX_WEEKS, share: float = 1.0,
             share_info: str = "") -> dict[str, Any]:
@@ -408,12 +423,15 @@ def predict(stages: Sequence[Stage], g: Gate, now: datetime, default: Optional[f
     else:
         out.update(status="unknown", reason="weekly usage unknown or stale (no reset time)")
     cum, used, i = 0.0, 0.0, 0
+    left = [sl.sessions for sl in slots]        # for _pour (an open sprint)
     for s, x, src in req:
         cum += x
         done: Optional[datetime] = None
         if not unknown:
-            if cum <= EPS:
+            if cum <= EPS or (g.sprint_project is not None and x <= EPS):
                 done = now
+            elif g.sprint_project is not None:      # not every slot serves every stage (D-403)
+                done = _pour(slots, left, x, s.project == g.sprint_project, g.sched.session)
             else:
                 while i < len(slots) and used + slots[i].sessions < cum - EPS:
                     used += slots[i].sessions
@@ -703,10 +721,14 @@ def gather(conn: sqlite3.Connection, usage: Optional[Mapping[str, Any]], now: Op
     except Exception:   # noqa: BLE001 - no run history: the fallback
         runs = []
     g = gate_inputs(usage, now)
-    if store.open_sprint(conn) is not None:
+    sp = store.open_sprint(conn)
+    # while its project is paused the sprint doesn't act and holds nothing back (D-422): the normal plan then
+    if sp is not None and not (store.get_project_pause(conn, int(sp["project_id"])) or {}).get("paused"):
         target = float(afclaude_config.last_stretch_target())
-        g = replace(g, sprint_target=target, sources={**g.sources, "sprint":
-                    f"a sprint is open: every session window back to back until the week is at {target:g}%"})
+        name = str((store.get_project(conn, int(sp["project_id"])) or {})["name"])
+        g = replace(g, sprint_target=target, sprint_project=name, sources={**g.sources, "sprint":
+                    f"a sprint of {name} is open: every session window back to back until the week is at "
+                    f"{target:g}%, for its stages only"})
     default, n = history_default([(a, b) for _, a, b in done_stages(conn)], runs + design_sessions(g.ratio, run_ends=True))
     info = (f"median of {n} measured finished stages (runs + design chats, D-264)" if default is not None else
             f"{n} measured finished stage(s) < {MIN_HISTORY}: fallback {FALLBACK_SESSIONS:g} session/stage")
