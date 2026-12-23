@@ -1036,6 +1036,7 @@ class ApplyTest(Base):
         self.apply()
         self.assertGreaterEqual(len(self.pushes), 3)
         self.assertIn("resume", self.pushes[-1])
+        self.assertIn("docker exec -it afclaude-runner afclaude setup", self.pushes[-1])      # the steps after `--stop-before services`
         self.assertTrue(all(len(p) < 600 for p in self.pushes))
 
     def test_a_push_that_fails_is_noted_not_swallowed_and_does_not_stop_the_move(self):
@@ -1894,12 +1895,18 @@ class UsedByTheDriverTest(Base):
         conn.commit()
         actions.perform(conn, "inbox.post", {"project": project, "text": "a message"}, **owner)
         message = conn.execute("SELECT MAX(id) FROM inbox_messages").fetchone()[0]
+        actions.perform(conn, "refusal.import", {"rows": [{"uid": "u1", "at": "2026-01-01T00:00:00+00:00", "session": "", "tool": "Bash",
+                                                           "wanted": "x", "cause": "hook", "reason": "", "cwd": ""}]},
+                        actor="runner:refusals_import", via="runner")
+        self.assertIn("refusal.import", cutover_5e.db_facts(self.db)["writes"])         # a session was refused a call: use
+        refusal = conn.execute("SELECT MAX(id) FROM permission_refusals").fetchone()[0]
         before = len(cutover_5e.db_facts(self.db)["writes"])
         for name, params, actor in (
                 ("backup.problem_set", {"source": "backup", "kind": "scheduled", "cause": "other", "subject": "s", "detail": "d"}, "runner:backup"),
                 ("backup.problem_clear", {"source": "backup"}, "runner:backup"),
                 ("masterkey.check", {"value": "a" * 64, "key_id": "k"}, "runner:masterkey"),
                 ("notice.post_once", {"title": "A newer model is in use", "text": "AFClaude now uses it.", "source": "models:x"}, "runner:models"),
+                ("refusal.followed", {"rows": [{"id": refusal, "did_next": None}]}, "runner:refusals_import"),
                 ("inbox.triage_hold", {"message_id": message, "reason": "login expired", "retry_after": "2099-01-01T00:00:00Z"}, "runner:inbox")):
             with self.subTest(name):
                 actions.perform(conn, name, params, actor=actor, via="runner")

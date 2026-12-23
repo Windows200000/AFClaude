@@ -317,6 +317,12 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("request", 90, requests=True, on_interrupt="fail", session=True,
         what="run-now requests (action_requests: work_on_now, continue_now, review_now, sprint_start, sprint_stop; run_now.py)"),
 )}
+# The jobs that work on the database and the data folder only: they run before the setup is finished. Every other job
+# (a new one included) waits until then (actions.setup_pending), which is no failure.
+BEFORE_SETUP = frozenset(("prune_logs", "prune_runs", "backup", "wal_check", "status_snapshot",
+                          "proposal_alert"))
+
+
 def _inbox_pending(conn: Any, now: datetime) -> bool:
     import inbox_worker
     return bool(inbox_worker.pending(conn, now))
@@ -590,6 +596,22 @@ class Runner:
             self.logged.add(reason)
             self.log(msg)
 
+    def setup_waiting(self) -> bool:
+        """Whether the jobs outside BEFORE_SETUP wait: a new install's setup was never finished (actions.setup_pending:
+        never a restored or moved install; looked up each pass, so they start without a restart once it is). A state
+        that can't be read is a failure (alert + pause, once) and they wait too."""
+        try:
+            step = actions.setup_pending(self.conn)
+        except ValueError as e:
+            if "setup:unreadable" not in self.logged:
+                self.logged.add("setup:unreadable")
+                self.fail("the setup state cannot be read", str(e))
+            return True
+        if step is not None:
+            self.once(f"setup:{step}", f"waiting for the setup (next step: {step}): only "
+                      f"{', '.join(sorted(BEFORE_SETUP))} run until it is finished")
+        return step is not None
+
     def job_set(self, name: str, **fields: Any) -> None:
         actions.runner_job_set(self.conn, name, actor=actions.RUNNER_ACTOR, via=VIA, **fields)
 
@@ -712,8 +734,15 @@ class Runner:
     def plan(self, now: datetime) -> list[Due]:
         """The runs due at `now` (owned jobs only); advances what is skipped (an overrun tick)."""
         out: list[Due] = []
+        waiting = self.setup_waiting()
         for name in sorted(self.owns):
             job = self.jobs[name]
+            if waiting and name not in BEFORE_SETUP:
+                if job.window_start:
+                    self.ws_anchor = now            # a start before the setup's end is not a missed one
+                if self._next_due(name) is not None:
+                    self.job_set(name, next_due=None)
+                continue
             if job.window_start:
                 d = self._plan_window_start(job, now)
                 if d is not None:
@@ -756,7 +785,8 @@ class Runner:
         keep: list[tuple[str, str]] = []
         for name, key in self.reruns:
             job = self.jobs[name]
-            if job.slot(key) in self.tasks or any(job.slot(key) == d.job.slot(d.key) for d in out):
+            if (waiting and name not in BEFORE_SETUP) or job.slot(key) in self.tasks \
+                    or any(job.slot(key) == d.job.slot(d.key) for d in out):
                 keep.append((name, key))
             else:
                 out.append(Due(job, key, rerun=True))
@@ -1400,7 +1430,14 @@ def status(conn: Any, now: Optional[datetime] = None) -> dict[str, Any]:
                 continue
             if act is not None:
                 plans.append({"act": key, "project": t["name"], "run": act[0], "at": _iso(act[1])})
-    return {"heartbeat_at": _iso(beat) if beat else None, "task_managers": tms, "plans": plans,
+    setup: Optional[dict[str, Any]] = None
+    try:
+        step = actions.setup_pending(conn)
+        if step is not None:
+            setup = {"next_step": step, "waiting": [n for n in JOBS if n in RUNNER_OWNS and n not in BEFORE_SETUP]}
+    except ValueError as e:
+        setup = {"error": str(e)[:200]}
+    return {"heartbeat_at": _iso(beat) if beat else None, "task_managers": tms, "plans": plans, "setup": setup,
             "heartbeat_age_s": round((now - beat).total_seconds()) if beat else None,
             "boot": st.get("boot"), "clean_exit": st.get("clean_exit"), "drain": actions.runner_drain(conn),
             "jobs": jobs, "running": store.running_runs(conn),
@@ -1414,6 +1451,12 @@ def print_status(s: dict[str, Any]) -> None:
     b = s["boot"] or {}
     print(f"boot: {str(b.get('boot_id', '-'))[:8]} pid {b.get('pid', '-')} since {b.get('started_at', '-')}; "
           f"clean exit: {s['clean_exit']}; drain: {s['drain']['until'] if s['drain'] else 'none'}")
+    setup = s["setup"]
+    if setup and "error" in setup:
+        print(f"setup: ERROR {setup['error']}")
+    elif setup:
+        print(f"setup: not finished (next step: {setup['next_step']}); waiting for it, not failing: "
+              f"{', '.join(setup['waiting'])}")
     for j in s["jobs"]:
         print(f"  {j['job']:<13} {j['owner'] or '-':<6} next {j['next_due'] or '-':<24} "
               f"last {j['last_status'] or '-':<9} ok {j['last_ok_at'] or '-':<21} fails {j['consecutive_failures']}")

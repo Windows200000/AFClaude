@@ -36,6 +36,7 @@ import runner  # noqa: E402
 import runner_jobs  # noqa: E402
 import runner_state  # noqa: E402
 import schedule  # noqa: E402
+import setupstate  # noqa: E402
 import store  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -420,6 +421,86 @@ class Runs(Base):
 
 # ---------------------------------------------------------------- the loop: wake, coalescing, stop
 
+class BeforeSetup(Base):
+    """A fresh install: the jobs that need a set-up install wait for the setup, which is no failure (D-187)."""
+    OWNS = {"sampler", "window_start", "request", "prune_logs", "status_snapshot"}
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(actions, "setup_pending", testenv.real_setup_pending)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def record(self, upto="finish"):
+        rec = setupstate.empty(store.get_meta(self.conn, "install_id"), actions.install_epoch(self.conn))
+        for step in setupstate.STEPS[:setupstate.STEPS.index(upto) + 1]:
+            rec = setupstate.add_step(rec, step, {"mode": "new"}, "2026-10-19T20:00:00Z")
+        with store.transaction(self.conn):
+            store.set_meta(self.conn, setupstate.META_KEY, json.dumps(rec))
+
+    def planned(self, r):
+        return sorted(d.job.name for d in r.plan(self.now))
+
+    def test_jobs_wait_and_start_once_the_setup_is_finished_without_a_restart(self):
+        r = self.runner(owns=self.OWNS)
+        r.boot()
+        self.record(upto="login")                     # begun, not finished
+        self.now += 24 * 60 * MIN                     # session-window starts passed meanwhile
+        r.plan(self.now)
+        self.now += 60 * MIN
+        self.assertEqual(self.planned(r), ["prune_logs", "status_snapshot"])
+        self.assertIsNone(self.next_due("sampler"))
+        self.assertGreater(r.sleep_for(self.now), -1)
+        st = runner.status(self.conn, self.now)
+        self.assertEqual(st["setup"], {"next_step": "trust", "waiting": [n for n in runner.JOBS if n in runner.RUNNER_OWNS
+                                                                       and n not in runner.BEFORE_SETUP]})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            runner.print_status(st)
+        self.assertIn("setup: not finished (next step: trust); waiting for it, not failing: ", out.getvalue())
+        self.record()
+        r.plan(self.now)                              # the held ticks get their next one
+        self.now += 15 * MIN
+        self.assertIn("sampler", self.planned(r))
+        self.assertIsNone(runner.status(self.conn, self.now)["setup"])
+        self.assertEqual(self.fails, [])              # nothing waited for is a failure or a missed start
+
+    def test_the_legacy_root_and_a_restored_install_do_not_wait(self):
+        r = self.runner(owns=self.OWNS)
+        self.assertTrue(r.setup_waiting())
+        self.record()
+        self.assertFalse(r.setup_waiting())
+        self.record(upto="host_checks")
+        self.assertTrue(r.setup_waiting())
+        with store.transaction(self.conn):
+            store.put_setting(self.conn, "working_root_origin", "legacy", "owner")
+        self.assertFalse(r.setup_waiting())
+        with store.transaction(self.conn):            # a move of a legacy install into a new root (5e): no setup record yet
+            store.set_meta(self.conn, "install_epoch", actions.install_epoch(self.conn) + 1)
+            store.set_meta(self.conn, "restored_from", "{}")
+            store.put_setting(self.conn, "working_root_origin", "restore", "owner")
+        self.assertEqual(actions.setup_state(self.conn)["steps"], {})
+        self.assertFalse(r.setup_waiting())
+        self.record(upto="provision")                 # what the driver leaves: login ... finish are the owner's, maybe after the resume
+        self.assertFalse(r.setup_waiting())
+        r.boot()
+        self.now += 60 * MIN
+        self.assertIn("sampler", self.planned(r))
+        self.assertIsNone(runner.status(self.conn, self.now)["setup"])
+
+    def test_a_setup_record_that_cannot_be_read_alerts_once_and_holds_the_jobs(self):
+        with store.transaction(self.conn):
+            store.set_meta(self.conn, setupstate.META_KEY, "{broken")
+        r = self.runner(owns=self.OWNS)
+        r.boot()
+        for _ in range(2):
+            self.now += 60 * MIN
+            self.assertNotIn("sampler", self.planned(r))
+        self.assertEqual(self.subjects(), ["the setup state cannot be read"])
+        self.assertTrue(self.fails[0][3])             # pauses
+        self.assertIn("not a setup record", runner.status(self.conn, self.now)["setup"]["error"])
+
+
 class Loop(Base):
     async def wait_for(self, cond, timeout=5.0):
         t = time.monotonic()
@@ -662,7 +743,8 @@ class Process(unittest.TestCase):
             os.unlink(runner.sock_path())
         with open(shim, "w", encoding="utf-8") as fh:
             fh.write(f"import sys\nsys.path.insert(0, {HERE!r})\n" + PRELUDE
-                     + "import runner; runner.RUNNER_OWNS = frozenset()\n" + extra
+                     + "import runner; runner.RUNNER_OWNS = frozenset()\n"
+                     + "runner.actions.setup_pending = lambda conn: None\n" + extra      # as testenv: set up
                      + "sys.exit(runner.main(sys.argv[1:]))\n")
         p = subprocess.Popen([sys.executable, "-u", shim, "serve"], cwd=HERE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, env=dict(os.environ, KEEPALIVE_PROJECTS_DIR=d))

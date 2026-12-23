@@ -92,6 +92,9 @@ services:
     <<: *service
     pull_policy: never               # the image is the runner's build
     container_name: ${AFCLAUDE_NAME:-afclaude}-mcp
+    environment:
+      <<: *env
+      AFCLAUDE_SERVICE: mcp             # no bridge here: `afclaude host check` refuses (hostcheck.py)
     profiles: [mcp]                  # not started by a plain `up` (see the header); COMPOSE_PROFILES=mcp enables it
     command: ["mcp"]
     # the runner migrates the schema first: this service starts once it is healthy
@@ -114,6 +117,9 @@ services:
     <<: *service
     pull_policy: never
     container_name: ${AFCLAUDE_NAME:-afclaude}-web
+    environment:
+      <<: *env
+      AFCLAUDE_SERVICE: web             # no bridge here: `afclaude host check` refuses (hostcheck.py)
     command: ["web"]
     volumes:
       - *data

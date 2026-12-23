@@ -6810,19 +6810,31 @@ def run_act(job, run, sid, now, args):
     return {"status": "ok", "note": note}
 
 
+def _task_managers(conn):
+    """store.manager_sessions, for a caller that is quiet when there is none: a project whose live driven_sessions row
+    still names its task-manager's tmux session, but which has lost the session itself, raises then (D-235)."""
+    import store
+    tms = store.retrying(lambda: store.manager_sessions(conn), conn)
+    if not tms:
+        lost = [t for t in store.retrying(lambda: store.task_managers(conn), conn) if t["tmux"] and not t["session"]]
+        if lost:
+            raise RuntimeError(f"project {lost[0]['name']!r} has lost its task-manager session (projects.manager_session is "
+                               f"empty, its tmux session {lost[0]['tmux']} is still recorded): set it again with "
+                               "`python3 tasks.py project edit PROJECT --manager SESSION`")
+    return tms
+
+
 def registry_sessions():
     """The task-managers the per-session runner jobs act on (store.manager_sessions, rank order; a
-    project with no session yet is skipped, D-281): [{session, name, paused, ...}]. None at all
-    raises: the tick or act fails (the runner alerts + pauses, D-235) instead of doing nothing."""
+    project with no session yet is skipped, D-281): [{session, name, paused, ...}]. None at all (a
+    fresh install: no project, or none started yet) is [], nothing to do, not an error; a lost one
+    raises (_task_managers)."""
     import store
     conn = store.connect()
     try:
-        tms = store.retrying(lambda: store.manager_sessions(conn), conn)
+        tms = _task_managers(conn)
     finally:
         conn.close()
-    if not tms:
-        raise RuntimeError("no project has a task-manager session (projects.manager_session): the keep-alive "
-                           "passes have no session to act on")
     for t in tms:
         if not re.fullmatch(SESSION_RE, str(t["session"])):
             raise RuntimeError(f"project {t['name']!r}: its task-manager session must be the FULL session UUID, "
@@ -6832,11 +6844,19 @@ def registry_sessions():
 
 def start_session():
     """The session a session-window start is anchored on (store.start_manager: the registry's first
-    unpaused task-manager); the project it continues is picked at the fire (pick_start, 3b S4). A
-    registry without one raises."""
+    unpaused task-manager); the project it continues is picked at the fire (pick_start, 3b S4).
+    None: there is no task-manager yet and no project with open stages, so nothing to start. Open
+    stages but no task-manager at all raises: the start can't create the first session itself; so
+    does a lost one (_task_managers)."""
     import store
     conn = store.connect()
     try:
+        if not _task_managers(conn):
+            ready = store.retrying(lambda: store.pick_project(conn), conn)["candidates"]
+            if not ready:
+                return None
+            raise ValueError(f"no project has a task-manager session (projects.manager_session), but {ready[0]['name']!r} "
+                             f"has open stages: start it once with `python3 tasks.py run-now work {ready[0]['name']}`")
         return str(store.retrying(lambda: store.start_manager(conn), conn)["session"])
     finally:
         conn.close()
@@ -6898,7 +6918,8 @@ def runner_pass(job, key=None):
                           if ((doc.get("acts") or {}).get(act_name(job, t["session"])) or {}).get("run") == key), None)
         now = _now()
         if job in TICKS:
-            return run_tick(job, tms, now)
+            res = run_tick(job, tms, now)
+            return res if tms else dict(res, note="; ".join(filter(None, (NO_TASK_MANAGER, res["note"]))))
         if owner is None:
             note = f"{job} {key}: not run, its plan changed since (no task-manager has it planned)"
             log(note)
@@ -6907,6 +6928,8 @@ def runner_pass(job, key=None):
     finally:
         memo_save(doc, before)
 
+
+NO_TASK_MANAGER = "nothing to do yet: no project has a task-manager"
 
 RETIRED_NOW = ("retired (phase 3b S5): run things now with `python3 tasks.py run-now work PROJECT` (continue a "
                "project's task-manager now, D-153), `run-now continue SESSION` or `run-now review`")

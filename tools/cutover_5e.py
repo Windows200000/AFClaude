@@ -1220,7 +1220,8 @@ class Cutover:
         self.cmd(*self.oneoff(True, self.start_insert_argv("<task-manager session>"), [self.run_mount("ro")]))
 
     def plan_ready(self) -> None:
-        self.out("    push: ready, resume (one tap on the quickview or `automation resume`); the runner's next start resumes the task-manager")
+        self.out(f"    push: ready, finish the setup (`{SETUP_REST}`: the steps the answers file can't give), resume (one tap on "
+                 "the quickview or `automation resume`); the runner's next start resumes the task-manager")
 
     # --- running the phases ------------------------------------------------------------------------------------
 
@@ -1763,9 +1764,10 @@ class Cutover:
         self.state["continue_line"] = line
 
     def do_ready(self) -> None:
-        self.push("AFClaude's new copy is ready and paused. When you are ready, tap resume on the quickview (or run `python3 tasks.py "
-                  f"automation resume` in {self.new_checkout()}). The old copy stays closed; if you want the old one back before you resume, "
-                  f"run `{self.cmd_line('rollback')}` at a terminal.")
+        self.push(f"AFClaude's new copy is ready and paused. 1) Finish its setup at a terminal: `{SETUP_REST}` (a few questions; without it "
+                  "no session starts). 2) Tap resume on the quickview (or run `python3 tasks.py "
+                  f"automation resume` in {self.new_checkout()}). To get the old copy back instead, run "
+                  f"`{self.cmd_line('rollback')}` at a terminal before both steps.")
 
     # --- failure and the end --------------------------------------------------------------------------------------
 
@@ -1866,6 +1868,7 @@ class Cutover:
         self.state["finished"] = True
         self.save_state()
         self.out("Cut-over done: the new copy is ready and paused; the old copy stays closed.")
+        self.out(f"  Before the resume, finish the new copy's setup (no session starts until then): {SETUP_REST}")
         for n in self.notes:
             self.out(f"  !! {n}")
         self.out("  Right after you resumed the new copy (from then on there is no way back to the old one), run this once on the server. It ends "
@@ -2222,11 +2225,15 @@ PHASE_TEXT = {
 }
 
 
+# the setup's steps after --stop-before services (login, trust, machine, time zone, finish) ask the owner; the launch gate refuses every session
+# until `finish` is recorded. In the runner container: the only one with the host bridge
+SETUP_REST = "docker exec -it afclaude-runner afclaude setup"
+
 # what a PAUSED install's runners write on their own (seen in the live audit log); anything else a runner writes (`run.open` by the hook,
 # `inbox.deliver`, `typed.record`, `handoff.consume`, `session.cleared`, `job.started`) is a trace of a session and counts as use
 UPKEEP_ACTIONS = frozenset({"prompt.defaults_sync", "prompt_var.migrate", "backup.record", "backup.prune", "log.prune", "runner.prune",
                             "runner_state.save", "doc.append", "backup.problem_set", "backup.problem_clear", "masterkey.check", "notice.post_once",
-                            "inbox.triage_hold"})
+                            "inbox.triage_hold", "refusal.followed"})    # refusal.import is a session's trace: it counts
 DOC_FILES = ("PROGRESS.md", "GOALS.md", "EXCEPTIONS.md")     # what the runner's import reads from a project's folder (project_docs)
 AUDIT_PAUSES = ("automation.set", "automation.set_project")     # after = {"value": bool, ...} (install-wide), {"paused": bool, ...} (one project)
 

@@ -260,7 +260,15 @@ def cron_import(db_path: Optional[str] = None, repo: Optional[str] = None,
     """The scheduled import (the runner's docs_import job): import_all, then a one-line summary (only when
     something happened; an all-quiet run prints nothing, so the log stays small). A conflict
     alerts the owner once per episode per doc (notify.py; the episode ends when the doc imports
-    cleanly again). -> (exit code, the line or "")."""
+    cleanly again). A new install with no project yet has nothing to import into: quiet.
+    -> (exit code, the line or "")."""
+    if project is None:
+        conn = store.connect(db_path)
+        try:
+            if not store.list_projects(conn):
+                return 0, ""
+        finally:
+            conn.close()
     r = import_all(db_path, repo, reviews_dir, project)
     t = r["totals"]
     conflicts = {n: d.get("error", "") for n, d in r["docs"].items() if d["outcome"] == "conflict"}

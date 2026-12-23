@@ -576,10 +576,14 @@ def _lock(name: str) -> Optional[int]:
     return fd
 
 
-def _argv(h: Handler, key: Optional[str] = None) -> list[str]:
+def _argv(h: Handler, key: Optional[str] = None) -> Optional[list[str]]:
+    """The handler's command line. None: it needs a task-manager and there is nothing to start yet
+    (keepalive.start_session)."""
     session = ""
-    if "{session}" in h.args:     # the registry's task-manager for this start (a registry without one raises)
+    if "{session}" in h.args:     # the registry's task-manager for this start
         session = importlib.import_module("keepalive").start_session()
+        if session is None:
+            return None
     if "{key}" in h.args and not key:
         raise RuntimeError(f"{h.script}: this job needs --key (its run's key)")
     subst = {"{session}": session, "{key}": key or ""}
@@ -624,13 +628,17 @@ def run(job: str, key: Optional[str] = None) -> int:
             code = 0
         elif h is not None:
             argv = _argv(h, key)
-            saved = sys.argv
-            sys.argv = argv
-            try:
-                runpy.run_path(argv[0], run_name="__main__")
+            if argv is None:
+                note, status = importlib.import_module("keepalive").NO_TASK_MANAGER, "skipped"
                 code = 0
-            finally:
-                sys.argv = saved
+            else:
+                saved = sys.argv
+                sys.argv = argv
+                try:
+                    runpy.run_path(argv[0], run_name="__main__")
+                    code = 0
+                finally:
+                    sys.argv = saved
         else:
             note = FUNCTIONS[job][1]()
             code = 0
