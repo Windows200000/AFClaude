@@ -176,7 +176,7 @@ AFClaude keeps long-running Claude Code sessions going while nobody is at the ke
 
 ## New install
 
-The order for a fresh checkout. Step 1 has been rehearsed on a throwaway folder, without containers; steps 2 to 5 have not been run end to end on a new host.
+The order for a fresh checkout. Step 1 has been rehearsed on a throwaway folder; the containers of step 5 have been started on throwaway folders without a host kit (both healthy, the setup stops at the host checks); the kit install and the rest of the setup have not been run end to end on a new host.
 
 Needed on the host: Linux with Docker and compose, Python 3.9 or later, tmux, Claude Code, and an sshd that listens on the `docker0` address. The containers run as UID 1000, so the account that owns the data folder must be UID 1000.
 

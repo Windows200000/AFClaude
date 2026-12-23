@@ -25,8 +25,8 @@
 #   AFCLAUDE_CODE_VERSION=$(git rev-parse --short HEAD) docker compose -f docker/compose.services.yml -f docker/compose.subnet.yml up -d --build
 # compose.subnet.yml pins the network's subnet, which the kit's authorized_keys `from=` must contain (or pass the install your
 # network's with --from). With AFCLAUDE_READERS=mount (the default) also add `-f docker/compose.host-mounts.yml`: the
-# transcript and repo mounts those readers need; AFCLAUDE_READERS=bridge needs none. `tools/deploy.py` (which takes the
-# overrides from AFCLAUDE_COMPOSE_OVERRIDES)
+# transcript and repo mounts those readers need; AFCLAUDE_READERS=bridge needs none. The file HOST_HOME/.config/afclaude/
+# quickview.key must exist (README, New install). `tools/deploy.py` (which takes the overrides from AFCLAUDE_COMPOSE_OVERRIDES)
 # does all of this (drain, wait quiet, recreate the three services, wait for three health checks).
 # No docker socket, no privileges, no published ports. The data directory is mounted at /app/data, where the code
 # looks for it; the services refuse to start when nothing is mounted there (service.py). The web and MCP services
@@ -116,6 +116,10 @@ services:
     pull_policy: never
     container_name: ${AFCLAUDE_NAME:-afclaude}-web
     command: ["web"]
+    volumes:
+      - *data
+      # the quickview key: the inbox API does not start without it (inbox_api.py, D-150/D-241); README, New install, creates it
+      - ${HOST_HOME:?}/.config/afclaude/quickview.key:/run/secrets/afclaude_quickview.key:ro
     depends_on:
       afclaude-runner:
         condition: service_healthy

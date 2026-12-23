@@ -69,7 +69,7 @@ class ComposeShape(unittest.TestCase):
     def test_the_required_variables_and_the_data_message_has_no_colon(self):
         text = read("docker/compose.services.yml")
         required = re.findall(r"\$\{(\w+):\?([^}]*)\}", text)
-        self.assertEqual([r[0] for r in required],
+        self.assertEqual(list(dict.fromkeys(r[0] for r in required)),
                          ["AFCLAUDE_DATA", "AFCLAUDE_HOST_REPO", "AFCLAUDE_BRIDGE_USER", "AFCLAUDE_HOST_NAME", "HOST_HOME"])
         # the host's name reaches runner, web and mcp through the shared environment (identity.host_name, D-330)
         env_block = re.search(r"(?ms)^  environment: &env\n(.*?)^  \w", text).group(1)
@@ -103,6 +103,8 @@ class ComposeShape(unittest.TestCase):
         runner = services["afclaude-runner"]
         self.assertEqual(runner["environment"]["HOME"], "/nonexistent/home")
         self.assertEqual(sorted(v["target"] for v in runner["volumes"]), ["/app/data", "/run/host_ssh/ssh_host_ed25519_key.pub"])
+        self.assertEqual(sorted(v["target"] for v in services["afclaude-web"]["volumes"] if v["type"] == "bind"),
+                         ["/app/data", "/run/secrets/afclaude_quickview.key"])
         for missing in ("AFCLAUDE_HOST_REPO", "AFCLAUDE_BRIDGE_USER", "HOST_HOME"):
             r = subprocess.run(base, capture_output=True, text=True, timeout=60,
                                env=dict(env, **{k: v for k, v in need.items() if k != missing}))
@@ -122,8 +124,10 @@ class ComposeShape(unittest.TestCase):
 
     def test_the_host_specific_mounts_are_in_the_transitional_override_only(self):
         override = read("docker/compose.host-mounts.yml")
-        for needle in ("/host/repo:ro", ".claude/projects", ".claude/sessions", "afclaude_quickview.key"):
+        for needle in ("/host/repo:ro", ".claude/projects", ".claude/sessions"):
             self.assertIn(needle, override)
+        self.assertIn("/run/secrets/afclaude_quickview.key:ro",          # the web service does not start without it
+                      service_block(read("docker/compose.services.yml"), "afclaude-web"))
         self.assertIn("pins", read("docker/compose.subnet.yml") + "pins")      # the file exists
         self.assertIn("172.28.0.0/24", read("docker/compose.subnet.yml"))
 
