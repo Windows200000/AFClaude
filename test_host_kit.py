@@ -60,8 +60,8 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "ka_resume.sh": "80f940efbbab8de342404e4e7f034eff7d0e7425a52e0a8c890561b607d50539",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
                 # 15 = 14 + the refusing hooks in every start and tmux-refuse (D-424)
-                "15": {"whitelist": "0e1b2e96076914bb", "host_exec.py": "8d8ade708d253f55a0b1c873163a68d0bb39494900cd3803f72ce16f3297d4af",  # public-check: allow (sha256 pin)
-                       "ka_resume.sh": "e6e5be7caf115c3af5bd2b033a99d7851c8c6282675f60f66380104aadc1dc93",  # public-check: allow (sha256 pin)
+                "15": {"whitelist": "0e1b2e96076914bb", "host_exec.py": "eccba8d53de8615d19855d191c78ecb870a23022e89a6857a4930c6e9e041c3e",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "6b034c7c4964a372ad8bee82f5bb9f68c7a016e191afbf01555ffc04ed1874f4",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
@@ -2169,13 +2169,13 @@ class KitReads(TempDir):
     SERVER = ("New MCP server found in this project: notes\n\n ❯ 1. Use this MCP server\n   2. Continue without it\n\n"
               "{} to confirm · {}\n")
 
-    def refuse(self, pane, clients="", rc=0):
+    def refuse(self, pane, clients="", rc=0, mode="0\n"):
         """tmux_refuse with a stubbed tmux: what it printed and every tmux call it made."""
         calls, out = [], io.StringIO()
 
         def run(argv, **kw):
             calls.append(argv[1:])
-            text = {"list-clients": clients, "capture-pane": pane, "send-keys": ""}[argv[1]]
+            text = {"list-clients": clients, "display-message": mode, "capture-pane": pane, "send-keys": ""}[argv[1]]
             return subprocess.CompletedProcess(argv, rc if argv[1] == "capture-pane" else 0, text, "boom")
         with mock.patch.object(self.he.subprocess, "run", run), mock.patch("sys.stdout", out), mock.patch("sys.stderr"):
             code = self.he.tmux_refuse("afc-00000000")
@@ -2186,8 +2186,56 @@ class KitReads(TempDir):
                            (self.SERVER.format("enter", "esc to reject"), "server")):
             code, said, calls = self.refuse(pane, clients=f"{int(time.time()) - 3600}\n")
             self.assertEqual((code, said), (0, {"refused": kind, "why": ""}))
-            self.assertEqual([c[0] for c in calls], ["list-clients", "capture-pane", "send-keys"])   # the look is the last thing before
+            self.assertEqual([c[0] for c in calls], ["list-clients", "display-message", "capture-pane", "send-keys"])   # the look is the last thing before
             self.assertEqual(calls[-1], ["send-keys", "-t", "=afc-00000000:", "Escape"])
+
+    def test_a_pane_in_scroll_mode_leaves_it_first(self):
+        code, said, calls = self.refuse(self.PROMPT, mode="1\n")
+        self.assertEqual((code, said), (0, {"refused": "permission", "why": ""}))
+        self.assertEqual([c[3:] for c in calls if c[0] == "send-keys"], [["-X", "cancel"], ["Escape"]])
+        code, said, calls = self.refuse("$ ", mode="1\n")                         # no prompt: the scrolling stays
+        self.assertNotIn("send-keys", [c[0] for c in calls])
+
+    @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
+    def test_the_real_tmux_survives_scroll_mode(self):
+        """tmux 2.7 crashes, with every session on it, on a key into a pane in scroll mode while nobody is attached. A tmux
+        server of its own (-S): the wrapper is the only tmux both callers find."""
+        tmp = tempfile.TemporaryDirectory(dir="/tmp")                               # a socket's path must be short
+        self.addCleanup(tmp.cleanup)
+        d = tmp.name
+        with open(os.path.join(d, "tmux"), "w") as fh:
+            fh.write(f"#!/bin/sh\nunset TMUX\nexec {shutil.which('tmux')} -S {d}/s -f /dev/null \"$@\"\n")
+        os.chmod(os.path.join(d, "tmux"), 0o755)
+        with open(os.path.join(d, "pane"), "w") as fh:
+            fh.write(self.PROMPT.rstrip() + "\n")
+        env = dict(self.he.ENV, PATH=d + ":/usr/bin:/bin", HOME=d, KA_TRUST_ROOT=d)
+
+        def tmux(*a):
+            return subprocess.run([os.path.join(d, "tmux"), *a], env=env, capture_output=True, text=True, timeout=30)
+
+        def scrolled():
+            self.assertEqual(tmux("copy-mode", "-t", "=afc-t:").returncode, 0)
+            self.assertEqual(tmux("display-message", "-p", "-t", "=afc-t:", "#{pane_in_mode}").stdout.strip(), "1")
+
+        def shows(text):
+            for _ in range(50):
+                if text in tmux("capture-pane", "-p", "-t", "=afc-t:").stdout:
+                    return True
+                time.sleep(0.1)
+            return False
+        self.addCleanup(tmux, "kill-server")
+        self.assertEqual(tmux("new-session", "-d", "-s", "afc-t", f"cat {d}/pane; stty raw -echo; exec cat -v").returncode, 0)
+        self.assertTrue(shows("Esc to cancel"))
+        scrolled()
+        with mock.patch.object(self.he, "ENV", env), mock.patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(self.he.tmux_refuse("afc-t"), 0)
+        self.assertEqual(json.loads(out.getvalue())["refused"], "permission")
+        self.assertTrue(shows("^["))
+        scrolled()
+        r = subprocess.run(["bash", os.path.join(HERE, "ka_resume.sh"), "--session", SID, "--tmux", "afc-t", "--message", "go on quietly",
+                            "--model", "haiku", "--cwd", d], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(shows("go on quietly"))
 
     def test_tmux_refuse_types_nothing_into_anything_else(self):
         box = "\n──────\n❯ \n──────\n  auto mode on · esc to interrupt\n"

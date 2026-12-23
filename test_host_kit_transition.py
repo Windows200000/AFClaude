@@ -16,16 +16,20 @@ from unittest import mock
 
 import testenv  # noqa: F401  (must be first: temp dirs + temp DB)
 
+import claudehome
+import export
 import host
 import hostcheck
 import keepalive
 import models
+import restore_claude
 import store
 import test_host_kit as thk
+import validate_restore
 from test_host_kit import HERE, SID, write_json
 from tools import deploy
 
-OLD_COMMIT = "8a0ecca"       # kit version 8 as installed
+OLD_COMMITS = {"8": "8a0ecca", "14": "6e2ae10"}       # the kit versions of host.OLD_KITS as installed
 OLD_SOURCES = {"host_exec.py": "docker/host-kit/host_exec.py", "ka_resume.sh": "ka_resume.sh",
                "afclaude": "docker/host-kit/afclaude_host.py"}
 NEW_SOURCES = {n: os.path.join(HERE, p) for n, p in OLD_SOURCES.items()}
@@ -37,8 +41,8 @@ print("started")
 """
 
 
-def old_file(name):
-    r = subprocess.run(["git", "-C", HERE, "show", f"{OLD_COMMIT}:{OLD_SOURCES[name]}"], capture_output=True, timeout=60)
+def old_file(name, version="8"):
+    r = subprocess.run(["git", "-C", HERE, "show", f"{OLD_COMMITS[version]}:{OLD_SOURCES[name]}"], capture_output=True, timeout=60)
     return r.stdout if r.returncode == 0 else None
 
 
@@ -46,7 +50,7 @@ HAVE_OLD = old_file("host_exec.py") is not None         # a shallow clone or the
 
 
 class Bridge(thk.TempDir):
-    """self.kit("8"|"14") puts that kit behind the fake ssh; self.on() is the container's environment."""
+    """self.kit("8"|"14"|"15") puts that kit behind the fake ssh; self.on() is the container's environment."""
 
     def setUp(self):
         super().setUp()
@@ -62,8 +66,8 @@ class Bridge(thk.TempDir):
         shutil.rmtree(self.dir, True)
         os.mkdir(self.dir)
         for name in OLD_SOURCES:
-            if version == "8":
-                body = old_file(name)
+            if version == "8" or genuine:
+                body = old_file(name, version)
             else:
                 with open(NEW_SOURCES[name], "rb") as fh:
                     body = fh.read()
@@ -180,9 +184,42 @@ class OldKitNewCode(Bridge):
             self.assertFalse(deploy.check_host_kit("services", answer, old_ok=True))
 
 
+class Kit14(Bridge):
+    """The owner installed kit 14 for the move (D-406): the move, the export, the restore and their checks run with it."""
+    CHECKS = (export.BridgeKit, claudehome.BridgeConfigKit, restore_claude.BridgeRestoreKit, validate_restore.BridgeVerifyKit)
+
+    def test_the_real_kit_14_passes_every_check_of_the_move(self):
+        self.kit("14", genuine=True)
+        with self.on():
+            self.assertEqual(host.check_kit(old_ok=True, oldest=host.NEW_ARGS_KIT)["kit_version"], "14")
+            self.assertEqual(hostcheck.check_kit(hostcheck.Ctx(None)).status, "warn")
+            for kit in self.CHECKS:
+                kit().check()
+
+    def test_an_older_kit_does_not(self):
+        self.kit("8", genuine=True)
+        with self.on():
+            for kit in self.CHECKS:
+                with self.assertRaisesRegex(RuntimeError, "host kit version '8'", msg=str(kit)):
+                    kit().check()
+
+    def test_from_kit_14_on(self):
+        files = {"host_exec.py": "a"}
+        mine = {"kit_version": host.HOST_KIT_VERSION, "files": host.kit_source_hashes()}
+        cases = [({"kit_version": "13", "files": files}, False), ({"kit_version": "14", "files": files}, False),
+                 ({"kit_version": "14", "files": host.OLD_KITS["14"]}, True), (mine, True)]
+        with mock.patch.dict(host.OLD_KITS, {"13": files}), mock.patch.object(deploy, "kit_mode", return_value=True):
+            for info, good in cases:
+                with redirect_stdout(StringIO()) as out:
+                    self.assertIs(deploy.check_host_kit("services", lambda: info, old_ok=True, oldest=host.NEW_ARGS_KIT), good, info)
+                self.assertEqual("note:" in out.getvalue(), good and info is not mine)
+            with redirect_stdout(StringIO()):              # a normal deploy takes any kit of OLD_KITS
+                self.assertTrue(deploy.check_host_kit("services", lambda: cases[0][0], old_ok=True))
+
+
 class NewKit(Bridge):
     def test_new_code_names_the_checkout_and_the_models(self):
-        self.kit("14")
+        self.kit("15")
         r, got, err = self.launch("--new")
         self.assertEqual((r.returncode, err), (0, ""), r.stderr)
         conn = store.connect()

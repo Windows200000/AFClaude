@@ -18,7 +18,7 @@ question about opening a file outside the project held a run for seven hours. Tw
    (the question about a new tool server at a session's start, a session started without the hook):
    `watch_pane` looks at the terminal of a quiet session in a run. A permission prompt or that question gets one Escape, only from
    the host kit's `tmux-refuse`, which checks the pane and the terminal's use itself right before the key; then the
-   session is told to go on. Any other menu, or a kit that can't refuse yet: a notice after STUCK. `watch_open_calls` reads only the
+   session is told to go on; a prompt still open after it gets no second Escape but a notice. Any other menu, or a kit that can't refuse yet: a notice after STUCK. `watch_open_calls` reads only the
    transcripts: a call without an answer for LONG_CALL becomes a notice too, also outside a run (a chat not yet a run, a
    hanging tool). Each notice comes once, with a push.
 """
@@ -50,6 +50,7 @@ FAILED = ("AFClaude refused this call: it would have opened a permission prompt,
 LONG_CALL = timedelta(minutes=15)
 STUCK = timedelta(minutes=3)              # with a menu open in the terminal: a notice this soon
 LOOK_AGAIN, QUIET, SETTLE = 20.0, 30.0, 35.0    # seconds: between two looks; no transcript write for; after the Escape
+STILL_OPEN = 5.0                          # seconds after the Escape: a prompt still there didn't take it
 GO_ON_WITHIN = 300.0                      # seconds to get the message that it goes on into the session
 INTERRUPTED = "[Request interrupted by user"    # the transcript's note after an Escape into a prompt of the session's own
 WAITS_FOR_SUBAGENT = ("Agent", "Task")    # open as long as a foreground subagent works; its own calls are looked at
@@ -234,6 +235,14 @@ def refused_notice(call: Optional[OpenCall], project: str, subagent: bool, goes_
             "tell it to go on without that step.")
 
 
+def still_open_notice(project: str, subagent: bool) -> tuple[str, str]:
+    """The Escape changed nothing: it is not typed again, only the owner can answer."""
+    return ("Claude is standing still on a question that AFClaude could not answer",
+            f"{_who(project, subagent)} stands still on a question in its terminal. Nobody was there to answer, so AFClaude tried "
+            "to say no, but the question is still open. The work goes on only after somebody answers.\n\nOpen the session in "
+            "the terminal and answer the question.")
+
+
 def server_open_notice(project: str) -> tuple[str, str]:
     return ("Claude is standing still at its start and waits for your answer in its terminal",
             f"{_who(project, False)} asks whether it may use a new tool server that the project's folder brings along. The "
@@ -384,6 +393,11 @@ def watch_pane(session: str, now: datetime) -> str:
         calls = _open_calls(conn, project["id"], session, now, timedelta(0)) if project else []
         if project is None or (kind is None and not calls):     # a menu the session doesn't wait for (/model left open)
             return ""
+        # without a call to name it by: one notice a day for each kind of prompt
+        call, subagent = calls[0] if kind == "permission" and calls else (OpenCall(f"{session}:{kind}:{now:%Y%m%d}", "", now), False)
+        stuck = f"{SOURCE}{call.id}:still-open"
+        if kind and store.notice_by_source(conn, stuck):          # it didn't take the Escape before, the owner knows
+            return ""
         refused = None
         if kind:
             try:
@@ -399,7 +413,11 @@ def watch_pane(session: str, now: datetime) -> str:
                 return ""
         if refused is None:
             return "a menu is open, the owner got a notice" if watch_open_calls(session, now, STUCK) else ""
-        call, subagent = calls[0] if refused == "permission" and calls else (OpenCall(f"{session}:{now:%Y%m%dT%H%M}", "", now), False)
+        time.sleep(STILL_OPEN)
+        if _shown(_pane(name)) == _shown(pane):
+            _tell(conn, session, *still_open_notice(project["name"], subagent), stuck,
+                  f"a {refused} prompt is still open after the Escape (D-424); nothing more is typed")
+            return f"a {refused} prompt is still open after the Escape, the owner got a notice"
         given = {"tool_name": call.first or call.tool or "?", "tool_input": call.input} if refused == "permission" \
             else {"tool_name": "a new tool server of the project's folder", "tool_input": {}}
         why = "the message was not sent"
@@ -408,7 +426,7 @@ def watch_pane(session: str, now: datetime) -> str:
             why = _go_on(session) if refused == "permission" else ""
         finally:                                                  # also when it failed: the owner hears of it
             title, text = refused_notice(call if refused == "permission" else None, project["name"], subagent, not why)
-            _tell(conn, session, title, text, SOURCE + call.id,
+            _tell(conn, session, title, text, f"{SOURCE}{call.id}:refused",      # also after one that it stands still
                   f"a {refused} prompt was refused with Escape (D-424); " + (why or "the session goes on"))
         return f"refused a {refused} prompt" + (f"; not told to go on: {why}" if why else "")
     finally:

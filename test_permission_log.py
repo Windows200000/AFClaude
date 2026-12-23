@@ -6,6 +6,7 @@ import io
 import json
 import os
 import stat
+import time
 import unittest
 from datetime import timedelta
 from unittest import mock
@@ -28,6 +29,12 @@ SECRETS = {
     "tool --password hunter2 --verbose": "hunter2",
     "tool --api-key=hunter2": "hunter2",
     "mysql -phunter2 db": "hunter2",
+    "sshpass -p hunter2 ssh h": "hunter2",
+    "redis-cli -h x -a hunter2 ping": "hunter2",
+    "openssl enc -aes-256-cbc -k hunter2": "hunter2",
+    'DB_PASSWORD="a\\"hunter2" x': "hunter2",
+    'curl -d "{\\"password\\": \\"hunt er2\\"}" https://x.example': "er2",
+    "curl https://hooks.slack.com/" + "services/T0A/B0A/hunter2": "hunter2",
     "echo '{\"client_secret\": \"hunter2\"}'": "hunter2",
     "echo " + "ghp_" + "a1B2" * 6: "a1B2a1B2",
     "echo " + "0123456789abcdef" * 3: "0123456789abcdef",
@@ -42,6 +49,12 @@ class What(unittest.TestCase):
             got = pl.wanted("Bash", {"command": text})
             self.assertNotIn(secret, got, text)
             self.assertIn(pl.GONE, got)
+
+    def test_a_long_line_is_quick(self):
+        start = time.monotonic()
+        for text in ("a-" * 10_000, "key" * 6_000):
+            pl.redact(text)
+        self.assertLess(time.monotonic() - start, 25)         # the hook has 30 seconds; without the bound it was 45
 
     def test_ordinary_commands_and_paths_stay_readable(self):
         for text in ("git push origin main", "ls -la /srv/data/Projects/some-Long-folder-name/with/2026/parts/and/more",
@@ -110,6 +123,15 @@ class Store(Env):
         r = store.list_refusals(self.conn, next(c["id"] for c in self.causes() if c["cause"].endswith("rm")))[0]
         self.assertEqual((r["session_id"], r["agent_id"], r["tool"], r["wanted"]), (SID, "a1", "Bash", "rm x"))
 
+    def test_the_hooks_second_copy_counts_once(self):
+        """A session AFClaude started in this repo has the hook twice: the repo's settings and the launch's."""
+        self.refuse()
+        self.refuse(ago=10 - 1 / 60)
+        self.refuse(ago=10, agent_id="a1")                     # another agent's is its own
+        self.refuse(ago=9)                                     # and so is a later try
+        self.assertIn("3 new", pl.import_queue(self.conn, self.now))
+        self.assertIn("0 new", pl.import_queue(self.conn, self.now))
+
     def test_an_unreadable_line_shows_and_a_half_written_one_waits(self):
         with open(self.queue, "w") as fh:
             fh.write('not json\n{"uid": "half')
@@ -136,7 +158,7 @@ class Store(Env):
         actions.perform(self.conn, "refusal.solve", {"cause_id": cid, "note": "a rule"}, actor="owner", via="cli")
         pl.import_queue(self.conn, self.now)
         self.assertEqual(self.causes(state="open"), [])
-        self.refuse()
+        self.refuse(ago=5)
         pl.import_queue(self.conn, self.now)
         c = self.causes(state="open")[0]
         self.assertEqual((c["id"], c["note"], c["count"]), (cid, "a rule", 2))

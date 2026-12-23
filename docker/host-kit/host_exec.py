@@ -1412,7 +1412,8 @@ def refusable_dialog(text: str) -> Optional[str]:
 
 def tmux_refuse(name: str) -> int:
     """Say no to the prompt session `name` stands still on: look at the terminal's use and the pane, and only then, at
-    once, one Escape. Never another key, and none into anything else the pane may show."""
+    once, one Escape. Never another key, and none into anything else the pane may show. A pane left in scroll mode leaves
+    that first: the key would only end the scrolling, and with nobody attached tmux 2.7 crashes on it, with every session."""
     here = safe_cwd()
 
     def tmux(*a: str) -> str:
@@ -1423,9 +1424,12 @@ def tmux_refuse(name: str) -> int:
 
     try:
         keys = [int(x) for x in tmux("list-clients", "-t", "=" + name, "-F", "#{client_activity}").split() if x.isdigit()]
+        scrolled = tmux("display-message", "-p", "-t", "=" + name + ":", "#{pane_in_mode}").strip() not in ("", "0")
         kind = refusable_dialog(tmux("capture-pane", "-p", "-t", "=" + name + ":"))
         why = "no prompt" if kind is None else "in use" if keys and time.time() - max(keys) < REFUSE_QUIET else ""
         if not why:
+            if scrolled:
+                tmux("send-keys", "-t", "=" + name + ":", "-X", "cancel")
             tmux("send-keys", "-t", "=" + name + ":", "Escape")
     except (RuntimeError, subprocess.TimeoutExpired) as e:
         log(f"tmux-refuse {name} FAILED: {e}")

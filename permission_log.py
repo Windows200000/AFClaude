@@ -43,16 +43,21 @@ WRAPPERS = {"sudo", "env", "nohup", "time", "command", "exec", "nice"}
 SUBCOMMANDS = {"git", "docker", "npm", "npx", "pip", "pip3", "gh", "systemctl", "apt", "dnf", "yum", "cargo", "go", "claude",
                "tmux", "crontab", "kubectl"}
 
-_NAME = r"[\w.-]*(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|key|credentials?|auth(?:orization)?|cookie)[\w-]*"
+_NAME = r"[\w.-]{0,60}(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|key|credentials?|auth(?:orization)?|cookie)[\w-]{0,60}"
+# the {0,60}: a long line without a match stays quick (the hook has 30 s)
+_QUOTED = r"\\+\"[^\"]*\"|\"(?:\\.|[^\"\\])*\"|'[^']*'"       # also \"...\" inside a quoted JSON text
 SECRETS: tuple[tuple["re.Pattern[str]", str], ...] = (
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S), GONE),
     (re.compile(r"(?i)\b((?:proxy-)?authorization|cookie|set-cookie|x-[\w-]*(?:key|token|auth)[\w-]*)(\s*:\s*)[^\"'\n]+"),
      r"\1\2" + GONE),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}"), r"\1 " + GONE),
     (re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^\s/@\"']+@", re.I), r"\1" + GONE + "@"),
-    (re.compile(r"(?i)(--?" + _NAME + r"(?:\s+|=))(\"[^\"]*\"|'[^']*'|[^\s\"'-][^\s\"']*)"), r"\1" + GONE),
-    (re.compile(r"(?i)(\b" + _NAME + r"[\"']?\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s\"',;&|)}]+)"), r"\1" + GONE),
+    (re.compile(r"(?i)(--?" + _NAME + r"(?:\s+|=))(" + _QUOTED + r"|[^\s\"'-][^\s\"']*)"), r"\1" + GONE),
+    (re.compile(r"(?i)(\b" + _NAME + r"(?:\\*[\"'])?\s*[=:]\s*)(" + _QUOTED + r"|[^\s\"',;&|)}]+)"), r"\1" + GONE),
     (re.compile(r"((?:^|\s)(?:-u|--user)[ =]?[\"']?[^\s:\"']+:)[^\s\"']+"), r"\1" + GONE),
+    (re.compile(r"(\b(?:sshpass\s+-p|redis-cli\b[^|;&\n]*?\s-a|openssl\b[^|;&\n]*?\s-k)\s*)(" + _QUOTED + r"|[^\s\"']+)"), r"\1" + GONE),
+    (re.compile(r"(?i)(\bhooks\.slack\.com/services/|\bdiscord(?:app)?\.com/api/webhooks/|\bapi\.telegram\.org/bot)[^\s\"']+"),
+     r"\1" + GONE),                                                                  # the address is the key
     (re.compile(r"((?:^|\s)-p)(?=[^\s\d/=-])[^\s:]{4,}(?=\s|$)"), r"\1" + GONE),       # mysql -pPASSWORD
     (re.compile(r"\b(?:gh[pousr]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}|sk-[\w-]{16,}|xox[abprs]-[\w-]{10,}"
                 r"|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]+(?:\.[\w-]*)?)"), GONE),

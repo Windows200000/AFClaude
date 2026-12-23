@@ -4454,10 +4454,19 @@ def refusals_to_follow(conn: sqlite3.Connection) -> list[Row]:
     return [dict(r) for r in conn.execute("SELECT * FROM permission_refusals WHERE followed_at IS NULL ORDER BY id")]
 
 
+REFUSAL_TWICE = 3.5          # seconds: the two copies of the hook start together
+
+
 def add_refusal(conn: sqlite3.Connection, e: Mapping[str, object], project_id: int | None, actor: str) -> bool:
     """One imported log line (permission_log.parse) and its cause: a new cause is open, a solved one opens again and
-    keeps its note. -> False when the line was imported before."""
+    keeps its note. -> False when the line was imported before, or is the same refusal logged by the hook's second copy
+    (a session AFClaude started in a repo that has the hook itself)."""
     if conn.execute("SELECT 1 FROM permission_refusals WHERE uid=?", (e["uid"],)).fetchone():
+        return False
+    if e.get("session") and conn.execute(
+            "SELECT 1 FROM permission_refusals WHERE session_id=? AND COALESCE(agent_id, '')=? AND tool=? AND wanted=? "
+            "AND ABS(julianday(at) - julianday(?)) * 86400 < ?",
+            (e["session"], e.get("agent_id") or "", e["tool"], e.get("wanted") or "", e["at"], REFUSAL_TWICE)).fetchone():
         return False
     now = now_iso()
     c = conn.execute("SELECT id, state FROM refusal_causes WHERE COALESCE(project_id, 0)=? AND cause=?",

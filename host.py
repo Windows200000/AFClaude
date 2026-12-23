@@ -343,9 +343,11 @@ def repo_prefixed(remote):
     return ["--repo", repo_dir(), *remote] if remote and remote[0] in REPO_COMMANDS else remote
 
 
-def is_old_kit(info):
-    """Is this kit-version answer the older kit this code still runs with (OLD_KITS: version and every file)?"""
-    return info is not None and info["kit_version"] in OLD_KITS and OLD_KITS[info["kit_version"]] == info.get("files")
+def is_old_kit(info, oldest=0):
+    """Is this kit-version answer an older kit this code still runs with (OLD_KITS: version and every file), and from
+    kit `oldest` on?"""
+    return info is not None and info["kit_version"] in OLD_KITS and int(info["kit_version"]) >= oldest \
+        and OLD_KITS[info["kit_version"]] == info.get("files")
 
 
 def for_kit(remote, info):
@@ -453,16 +455,17 @@ def kit_info(timeout=30):
     return _kit_answer(_ask_kit(timeout))
 
 
-def check_kit(timeout=30, old_ok=False):
-    """kit_info(), or HostKitError when its version is not HOST_KIT_VERSION (naming both); old_ok: the older kit of
-    OLD_KITS passes too. None: no kit
+def check_kit(timeout=30, old_ok=False, oldest=0):
+    """kit_info(), or HostKitError when its version is not HOST_KIT_VERSION (naming both); old_ok: an older kit of
+    OLD_KITS passes too, from kit `oldest` on (export, restore and move: NEW_ARGS_KIT, the first with all their commands;
+    D-406: the owner installs once for the move). None: no kit
     installed yet (the legacy bridge answers): the first host check reports that, it is not an error here."""
     info = kit_info(timeout)
     if info is not None and kit_is_newer(info["kit_version"]):
         raise HostKitTooNew(f"host kit version {info['kit_version']!r} is newer than this code's {HOST_KIT_VERSION!r}: "
                             "deploy the matching code (tools/deploy.py from the checkout that has that kit version); "
                             "do not re-run the install from this older checkout")
-    if info is not None and info["kit_version"] != HOST_KIT_VERSION and not (old_ok and is_old_kit(info)):
+    if info is not None and info["kit_version"] != HOST_KIT_VERSION and not (old_ok and is_old_kit(info, oldest)):
         raise HostKitError(f"host kit version {info['kit_version']!r}, this code needs {HOST_KIT_VERSION!r}: "
                            "re-run the host kit install (docker/install_host_bridge.sh)")
     return info

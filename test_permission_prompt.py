@@ -264,6 +264,7 @@ class Terminal(Notices):
 
     def setUp(self):
         super().setUp()
+        self.answered = BOX                                    # what the terminal shows after the Escape
         self.pane, self.kit, self.sent, self.calls, self.slept = ASKS, {"refused": "permission", "why": ""}, [], [], []
         self.waits, self.after = [], entry("user", self.now, message={"role": "user", "content": pp.INTERRUPTED + " for tool use]"})
         self.logged = []
@@ -275,6 +276,8 @@ class Terminal(Notices):
                 if isinstance(self.kit, Exception):
                     raise self.kit
                 self.write_more(self.after)
+                if self.kit["refused"]:
+                    self.pane = self.answered
                 return subprocess.CompletedProcess(argv, 0, json.dumps(self.kit), "")
             return subprocess.CompletedProcess(argv, 0 if out is not None else 1, out or "", "")
 
@@ -308,7 +311,7 @@ class Terminal(Notices):
     def test_the_prompt_is_refused_and_the_session_told_to_go_on(self):
         self.waits = ["a turn is running"]
         self.assertEqual(self.look(), "refused a permission prompt")
-        self.assertEqual(self.calls, ["capture-pane", "capture-pane", "tmux-refuse"])
+        self.assertEqual(self.calls, ["capture-pane", "capture-pane", "tmux-refuse", "capture-pane"])
         self.assertEqual([s[:2] for s in self.sent], [("send-keys", "prompt_refused")])
         n, = self.notices()
         self.assertIn("said no and the work goes on", n["text"])
@@ -357,10 +360,31 @@ class Terminal(Notices):
         self.pane, self.kit = SERVER, {"refused": "server", "why": ""}
         with mock.patch.object(self, "write_more"):
             self.assertEqual(self.look(), "refused a server prompt")
+            self.pane = SERVER                                 # the session started again a minute later
+            self.now += timedelta(minutes=1)
+            self.assertEqual(self.look(), "refused a server prompt")
+            self.assertEqual((len(self.notices()), len(self.alerts)), (1, 1))
+            self.pane = SERVER
             self.kit = ka.host.HostKitError("no such command")
             self.assertIn("the owner got a notice", self.look())
             self.look()
         self.assertEqual((len(self.notices()), self.sent), (2, []))
+
+    def test_a_prompt_that_stays_open_gets_one_escape_and_an_honest_notice(self):
+        self.after, self.answered = {"type": "system"}, ASKS
+        self.assertIn("still open after the Escape", self.look())
+        n, = self.notices()
+        self.assertIn("the question is still open", n["text"])
+        self.calls.clear()
+        self.now += timedelta(minutes=1)
+        self.assertEqual(self.look(), "")
+        self.assertNotIn("tmux-refuse", self.calls)
+        self.assertEqual((len(self.notices()), len(self.alerts), self.sent, self.logged), (1, 1, [], []))
+
+    def test_the_answer_is_told_after_an_earlier_notice_too(self):
+        pp.watch_open_calls(SID, self.now, timedelta(0))
+        self.look()
+        self.assertEqual([("goes on" in n["text"]) for n in self.notices()], [False, True])
 
     def test_a_session_left_standing_is_said_loudly(self):
         with mock.patch.object(ka, "fire", return_value=(1, "", "no such session")), mock.patch.object(ka, "fail_stop") as stop:
@@ -382,6 +406,8 @@ class Terminal(Notices):
                     got = pp.refused_notice(tool if tool is None else pp.OpenCall("u", tool, self.now), name, False, goes_on)
                     self.assertEqual(actions.notice_unreadable(*got), [], (name, tool))
             self.assertEqual(actions.notice_unreadable(*pp.server_open_notice(name)), [])
+            for subagent in (True, False):
+                self.assertEqual(actions.notice_unreadable(*pp.still_open_notice(name, subagent)), [])
 
 
 class Dialog(unittest.TestCase):

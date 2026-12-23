@@ -107,6 +107,11 @@ if tmux has-session -t "=$T" 2>/dev/null; then
   if [ "$NEW" = 1 ]; then echo "tmux session $T already exists; a --new session is never typed into it" >&2; exit 1; fi
   # "=name" (exact match) is valid for has-session but is read as a pane name by send-keys
   # a failed send-keys is an error the caller sees (exit 1), never a silent "sent" (D-234/D-235)
+  # a pane left in scroll mode takes the text as commands, and with nobody attached tmux 2.7 crashes on it, with every session
+  case "$(tmux display-message -p -t "$T" '#{pane_in_mode}')" in
+    ""|0) ;;
+    *) tmux send-keys -t "$T" -X cancel || { echo "send-keys to $T failed (scroll mode)" >&2; exit 1; } ;;
+  esac
   tmux send-keys -t "$T" -l "$MSG" || { echo "send-keys to $T failed (text)" >&2; exit 1; }
   sleep 1
   tmux send-keys -t "$T" Enter || { echo "send-keys to $T failed (Enter)" >&2; exit 1; }
