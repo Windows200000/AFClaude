@@ -5296,7 +5296,6 @@ def auth_session_revoke(conn: sqlite3.Connection, ctx: Ctx, session_id: Any = No
     """End one session (F11) or every open session of a user (reset-auth, a removed user, the account page's
     "sign out everywhere else": `keep`, the sha256 of the caller's session id, is spared). Who may is
     5a's permission matrix (an owner, or the user for their own). -> {ended: [row ids]}."""
-    _refuse_machine(ctx, "auth.session_revoke")
     _refuse_autonomous(conn, ctx, "auth.session_revoke")
     if (session_id is None) == (user_id is None):
         raise ValueError("give exactly one of session_id and user_id")
@@ -5337,8 +5336,8 @@ def auth_session_touch(conn: sqlite3.Connection, session_id: int) -> bool:
 # are `secret` (redacted from the DB-error record) and are never in an audit row, a result or an error message.
 # Changing or clearing a factor ends the user's other sessions (`keep`: the caller's own, by its id's sha256;
 # none = all of them) and forgets every remembered device, in the same transaction. A machine user has no login
-# and writes none of this; "login" is the dashboard's login endpoint, before there is a user. Nothing calls
-# these until S6.
+# and touches no factor; a machine owner may still create a person, end sessions and forget devices (D-198).
+# "login" is the dashboard's login endpoint, before there is a user. Nothing calls these until S6.
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")   # ASCII: the column's NOCASE folds only that
 SEALED_RE = re.compile(r"^v1:[0-9a-f]{12}:[A-Za-z0-9_=-]{1,512}:[A-Za-z0-9_=-]{1,512}\Z")   # masterkey.seal
@@ -5354,7 +5353,7 @@ class CodeUsed(store.InvalidTransition):
 
 def _refuse_machine(ctx: Ctx, what: str) -> None:
     if roles.parse_actor(ctx.actor).kind == "machine":
-        raise Forbidden(f"{what}: a machine user doesn't manage logins")
+        raise Forbidden(f"{what}: not with a machine token; run it in a plain terminal on the AFClaude host")
 
 
 def _person(conn: sqlite3.Connection, user_id: Any, active: bool = True) -> store.Row:
@@ -5400,11 +5399,17 @@ def _end_logins(conn: sqlite3.Connection, user_id: int, keep: Any) -> tuple[list
 
 
 def _end_all_logins(conn: sqlite3.Connection) -> dict[str, int]:
-    """Everybody's sessions and remembered devices (a restore). -> how many of each."""
-    sessions = [int(r[0]) for r in conn.execute("SELECT id FROM auth_sessions WHERE ended_at IS NULL")]
-    owners = [int(r[0]) for r in conn.execute("SELECT DISTINCT user_id FROM remembered_devices WHERE revoked_at IS NULL")]
-    return {"ended_sessions": sum(store.end_auth_session(conn, s, "revoked") for s in sessions),
-            "forgotten_devices": sum(len(store.revoke_remembered_devices(conn, u)) for u in owners)}
+    """A restore: end everybody's sessions and remembered devices, and close every open one-time code (setup,
+    reset, machine registration), since the copy may hold as open one that was used after it was made.
+    -> how many of each."""
+    now = (store.now_iso(),)
+
+    def close(sql: str) -> int:
+        return conn.execute(sql, now).rowcount
+    return {"ended_sessions": close("UPDATE auth_sessions SET ended_at=?, end_reason='revoked' WHERE ended_at IS NULL"),
+            "forgotten_devices": close("UPDATE remembered_devices SET revoked_at=? WHERE revoked_at IS NULL"),
+            "closed_setup_codes": close("UPDATE setup_codes SET used_at=? WHERE used_at IS NULL"),
+            "closed_registrations": close("UPDATE machine_registrations SET used_at=? WHERE used_at IS NULL")}
 
 
 def _set_factor(conn: sqlite3.Connection, user_id: int, kind: str, secret: str, keep: Any, version: Any,
@@ -5427,7 +5432,6 @@ def user_create_person(conn: sqlite3.Connection, ctx: Ctx, label: Any, username:
                        display_tz: Any = None) -> Result:
     """A person user with their login name. No factor and no grant yet: they can't log in and have no access
     until auth.set_password / set_totp and grant.set. -> {user_id, username}."""
-    _refuse_machine(ctx, "user.create_person")
     _refuse_autonomous(conn, ctx, "user.create_person")
     name = _label(label)
     if not isinstance(username, str) or not USERNAME_RE.match(username):
@@ -5559,7 +5563,6 @@ def auth_remember_device(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, token
 @action("auth.forget_devices", "user")
 def auth_forget_devices(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, device_id: Any = None) -> Result:
     """Forget one remembered device of a user, or all. -> {user_id, forgotten: [ids]}."""
-    _refuse_machine(ctx, "auth.forget_devices")
     _refuse_autonomous(conn, ctx, "auth.forget_devices")
     uid = _person(conn, user_id, active=False)["id"]
     if device_id is not None and (isinstance(device_id, bool) or not isinstance(device_id, int)):
@@ -5595,10 +5598,10 @@ def auth_record_failure(conn: sqlite3.Connection, ctx: Ctx, keys: Any) -> Result
     now = store._utcnow()
     store.prune_auth_failures(conn, store.iso_ms(now - FAILURE_KEEP))
     key = "login-failed"
-    quiet = not store.refusal_audited_since(conn, key, store.iso_ms(now - REFUSAL_AUDIT_EVERY), actor=ctx.actor)
+    audit_due = not store.refusal_audited_since(conn, key, store.iso_ms(now - REFUSAL_AUDIT_EVERY), actor=ctx.actor)
     for k in checked:
         store.add_auth_failure(conn, k)
-    return Result({"recorded": len(checked)}, NO_TARGET, None, {"key": key}, changed=quiet)
+    return Result({"recorded": len(checked)}, NO_TARGET, None, {"key": key}, changed=audit_due)
 
 
 # ---------------------------------------------------------------- setup codes (phase 6a W7)
@@ -5754,12 +5757,11 @@ def _check_grantor(conn: sqlite3.Connection, ctx: Ctx, scope: str, project_id: i
 
 
 def _refuse_autonomous(conn: sqlite3.Connection, ctx: Ctx, what: str) -> None:
-    """Grants and machine credentials are a person's to hand out: an autonomous AFClaude session is refused
+    """Grants, machine credentials and logins are a person's to manage: an autonomous AFClaude session is refused
     through the CLI as well as MCP, as decision_autonomous does for decisions;
     otherwise a launched session could mint itself an owner credential (machine code, register, grant)."""
     if decision_autonomous(conn, ctx):
-        raise Forbidden(f"{what} is not allowed for an autonomous AFClaude session (the owner hands out roles and "
-                        "machine credentials)")
+        raise Forbidden(f"{what} is not allowed for an autonomous AFClaude session: only the owner does this")
 
 
 def _grant_target(conn: sqlite3.Connection, scope: Any, project: Any, level: Any,

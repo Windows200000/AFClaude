@@ -485,9 +485,12 @@ class Who(Case):
         self.session(self.a, 1)
         actors = [f"machine:{machine}", "agent:s1", "task-manager:s2", "dispatcher", "runner:x", f"user:{self.b}",
                   "mcp", "setup"]
+        owners_too = {"user.create_person", "auth.forget_devices", "auth.session_revoke"}    # D-198
         for name in (*NEW_ACTIONS, "auth.session_revoke"):
             p = params.get(name, {**base, **{k: 1 for k in actions.ACTIONS[name].required - {"user_id"}}})
             for actor in actors:
+                if actor == f"machine:{machine}" and name in owners_too:
+                    continue
                 with self.assertRaises(actions.Forbidden, msg=(name, actor)):
                     actions.perform(self.conn, name, p, actor=actor, via="mcp")
             if name != "auth.record_failure":
@@ -497,6 +500,25 @@ class Who(Case):
         for table in ("credentials", "recovery_codes", "remembered_devices", "auth_failures"):
             self.assertEqual(self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0, table)
         self.assertEqual(self.open_sessions(self.a), {h("s1")})
+
+    def test_a_machine_owner_manages_accounts_but_no_factor(self):
+        machine = store.add_user(self.conn, "machine", "box", "cli")["id"]
+        other = store.add_user(self.conn, "machine", "spare", "cli")["id"]      # no grant
+        self.do("grant.set", user_id=machine, scope="owner")
+        self.session(self.a, 1)
+        calls = (("user.create_person", {"label": "Cy", "username": "cy"}),
+                 ("auth.forget_devices", {"user_id": self.a}),
+                 ("auth.session_revoke", {"user_id": self.a}))
+        for name, p in calls:
+            with self.assertRaises(actions.Forbidden, msg=name):
+                self.do(name, actor=f"machine:{other}", **p)
+        for name, p in calls:
+            self.do(name, actor=f"machine:{machine}", **p)
+        self.assertIsNotNone(store.find_person_login(self.conn, "cy"))
+        self.assertEqual(self.open_sessions(self.a), set())
+        with self.assertRaisesRegex(actions.Forbidden, "plain terminal"):
+            self.do("setup.mint_code", actor=f"machine:{machine}", kind="reset", user_id=self.a,
+                    code_hash=h("c"), ttl_hours=1)
 
     def test_an_actor_string_names_its_own_kind_only(self):
         machine = store.add_user(self.conn, "machine", "box", "cli")["id"]
@@ -544,6 +566,27 @@ class Who(Case):
 
 
 class Backup(Case):
+    def test_a_code_used_after_the_backup_stays_unusable(self):
+        reset = self.do("setup.mint_code", kind="reset", user_id=self.a, code_hash=h("r"), ttl_hours=1)["id"]
+        first = self.do("setup.mint_code", kind="first_owner", code_hash=h("f"), ttl_hours=1)["id"]
+        code = roles.new_registration_code()
+        self.do("machine.code", code_sha256=roles.code_sha256(code))
+        claims = ({"id": reset, "kind": "reset", "user_id": self.a}, {"id": first, "kind": "first_owner"})
+        res = backup.create(os.path.join(self.tmp, "out"), self.db)
+        for p in claims:                                    # used on the live install, after the backup
+            self.do("setup.claim_code", **p)
+        actions.register_machine(self.conn, code, "box", actor="cli", via="cli")
+        db = backup.restore(res["path"], os.path.join(self.tmp, "new-data"))["db"]
+        conn = store.connect(db)
+        try:
+            for p in claims:
+                with self.assertRaises(store.InvalidTransition):
+                    actions.perform(conn, "setup.claim_code", p, actor="cli", via="cli")
+            with self.assertRaises(actions.RegistrationRefused):
+                actions.register_machine(conn, code, "box", actor="cli", via="cli")
+        finally:
+            conn.close()
+
     def test_bundle_and_restore_keep_the_tables_and_the_seed_opens(self):
         sid = self.session(self.a, 1)
         seed, codes = self.enrol(self.a, sid)
