@@ -1203,6 +1203,20 @@ class LoginTest(Base):
         self.assertIn("529 overloaded", self.state()["failed"]["reason"])
         self.assertEqual(self.signed_in(self.config_dir), "CARRIED")
 
+    LIMITED = Done(json.dumps({"type": "result", "is_error": True, "result": "You've hit your session limit \u00b7 resets 3pm"}), 1)
+
+    def limited_run(self):
+        orig = self.run.__call__
+        return lambda argv, **kw: LoginTest.LIMITED if argv[:2] == ["claude", "-p"] else orig(argv, **kw)
+
+    def test_a_used_up_usage_limit_after_the_owners_sign_in_does_not_stop_the_cut_over(self):
+        self.write_answers(credentials="none")
+        self.on_sleep = lambda: self.sign_in(self.config_dir, "OWNER") if self.slept.count(cutover_5e.LOGIN_POLL) == 3 else None
+        self.assertEqual(self.make(apply=True, run=self.limited_run()).go(foreground=True), 0, self.text())
+        self.assertEqual(self.state()["phases"]["login"]["detail"], "signed in by the owner")
+        self.assertIn("usage limit is reached", self.text())
+        self.assertFalse(any("did not accept" in p for p in self.pushes))
+
     def test_carrying_a_login_x0_found_unsafe_to_share_is_refused(self):
         self.write_answers(credentials="carry", x0_login_copy="unsafe")
         self.refused("--credentials none")
@@ -2612,6 +2626,18 @@ class RehearseTest(Base):
         self.assert_back("")
         self.refused("signed out", self.make(mode="rehearse"))
 
+    def test_a_usage_limit_stops_the_rehearsal_at_once_and_gives_the_login_back(self):
+        calls, limited = [], LoginTest.limited_run(self)
+
+        def run(argv, **kw):
+            calls.append(argv)
+            return limited(argv, **kw)
+        self.assertEqual(self.make(apply=True, mode="rehearse", run=run).go(foreground=True), 1)
+        self.assertEqual(self.state()["failed"]["phase"], "login")
+        self.assertIn("rehearse again after its reset", self.state()["failed"]["reason"])
+        self.assertEqual(sum(a[:2] == ["claude", "-p"] for a in calls), 1)
+        self.assert_back()
+
     def test_the_sources_a_rehearsal_refuses(self):
         def link(target, *path):
             os.symlink(target, os.path.join(*path))
@@ -2649,6 +2675,12 @@ class RehearseTest(Base):
         with self.subTest("ended"):
             self.sign_in(self.lender, "THROWAWAY", ends=1000)
             self.refused("has ended", self.make(mode="rehearse"))
+        with self.subTest("ends before two rehearsals are through"):
+            now = self.make(mode="rehearse").now().timestamp()
+            self.sign_in(self.lender, "THROWAWAY", ends=(now + 3600) * 1000)
+            self.refused("ends within 12 hours", self.make(mode="rehearse"))
+            self.sign_in(self.lender, "THROWAWAY", ends=(now + 13 * 3600) * 1000)
+            self.assertTrue(self.make(mode="rehearse").preflight(), self.text())
         with self.subTest("a login that is a link"):
             os.unlink(cred)
             os.symlink(os.path.join(self.owner_dir, ".credentials.json"), cred)
@@ -2661,6 +2693,24 @@ class RehearseTest(Base):
         self.assertIn("--resume-turn", parts["b"])
         self.assertNotIn("--resume-turn", parts["a"])
         self.assertIn("--restore-record /cutover/restore-record.json", parts["b"])
+
+    def test_a_rehearsal_whose_last_cleanup_fails_has_not_passed(self):
+        c = self.make(apply=True, mode="rehearse")
+
+        def boom():
+            raise OSError("folder not empty")
+        c.rehearsal_cleanup = boom
+        self.assertEqual(c.go(foreground=True), 1)
+        self.assertEqual(self.state()["failed"]["phase"], "cleanup")
+        self.assertIn("by hand", self.alerts[0][1])
+        with open(os.path.join(self.rundir, cutover_5e.REHEARSAL_FILE)) as fh:
+            self.assertEqual(json.load(fh)["streak"], 0)
+        self.assertEqual((self.signed_in(self.lender), self.lent()), ("THROWAWAY", "throwaway"))
+
+    def test_status_says_a_passed_rehearsal_passed(self):
+        self.assertEqual(self.rehearse(), 0, self.text())
+        self.assertEqual(self.make().status(), 0)
+        self.assertIn("(rehearse): passed", self.text())
 
     def test_a_rehearsal_cleanup_that_fails_in_any_way_is_still_alerted(self):
         self.run.fail = lambda cmd: 1 if "afclaude.py setup" in cmd else 0

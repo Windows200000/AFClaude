@@ -128,7 +128,7 @@ VENV_LIMIT = 1200
 CHECK_LIMIT = 300
 PHASES = ("preflight", "pause", "sessions_end", "move_file", "verify", "old_down", "checkout", "setup", "validate_a",
           "services_up", "login", "validate_b", "continue_line", "ready")
-REHEARSAL_PHASES = ("preflight", "move_file", "verify", "checkout", "setup", "validate_a", "login", "validate_b")
+REHEARSAL_PHASES = ("preflight", "move_file", "verify", "checkout", "setup", "validate_a", "login", "validate_b", "cleanup")
 FENCE_PHASE = "move_file"
 NEW_SIDE_PHASES = ("services_up", "validate_b")     # what a rollback that removes the new services makes untrue
 CREDENTIALS = ("carry", "none")        # X0's verdict, recorded with `plan --save` (§3.2: --no-credentials is D-174's untick)
@@ -1150,6 +1150,9 @@ class Cutover:
     def cmd(self, argv: List[str], env: Optional[Mapping[str, str]] = None) -> None:
         self.out(f"    $ {self.render(argv, env)}")
 
+    def plan_cleanup(self) -> None:
+        self.out(f"    empties {self.new_root} and {self.new_data} (bridge/ stays); the run counts as clean only after this")
+
     def plan_pause(self) -> None:
         self.out("    the old install is paused first (audited), so the runner starts no session while the others end; a failure before the fence leaves it paused")
         self.cmd(*self.oneoff(False, self.pause_argv()))
@@ -1604,6 +1607,10 @@ class Cutover:
                 os.unlink(f)
         self.wipe_targets()
 
+    def do_cleanup(self) -> None:
+        """The rehearsal's last phase, not an afterthought of a pass: a copy that could not be deleted is a failure with an alert (D-235)."""
+        self.rehearsal_cleanup()
+
     def do_services_up(self) -> None:
         co = self.new_checkout()
         self.step([os.path.join(co, ".venv", "bin", "python"), os.path.join(co, "tools", "deploy.py"), "--cutover"], "starting the new services (paused)",
@@ -1637,7 +1644,8 @@ class Cutover:
 
     def login_refused(self) -> str:
         """'' when AFClaude's new Claude folder really works (LOGIN_TEST answered), else what Claude said about the login. A call that fails for
-        another reason proves neither: it is tried again (LOGIN_TEST_TRIES), then the run stops (D-235)."""
+        another reason proves neither: it is tried again (LOGIN_TEST_TRIES), then the run stops (D-235). A used-up usage limit proves the login (the
+        limit is the account's), so the cut-over goes on; a rehearsal stops at once, its validation b needs real turns."""
         env = {**{k: v for k, v in self.environ.items() if k not in LOGIN_ENV_OUT}, "CLAUDE_CONFIG_DIR": self.config_dir(), "DISABLE_AUTOUPDATER": "1"}
         why = ""
         for n in range(LOGIN_TEST_TRIES):
@@ -1655,6 +1663,12 @@ class Cutover:
             refused = claude_auth.detect(r.returncode, r.stdout or "", r.stderr or "")
             if refused:
                 return refused
+            limit = claude_auth.usage_limited(r.returncode, r.stdout or "", r.stderr or "")
+            if limit and self.mode == "rehearse":
+                raise CutoverError(f"the throwaway login works, but its account's usage limit is reached ({limit}): rehearse again after its reset")
+            if limit:
+                self.out(f"  signed in; only the account's usage limit is reached ({limit})")
+                return ""
             why = f"rc {r.returncode}: {((r.stderr or '') + (r.stdout or '')).strip()[:300]}"
         raise CutoverError(f"whether AFClaude's new Claude folder is signed in can't be told: the test call failed {LOGIN_TEST_TRIES} times ({why})")
 
@@ -1843,7 +1857,6 @@ class Cutover:
     def finish(self) -> None:
         if self.mode == "rehearse":
             self.record_rehearsal(True)
-            self.rehearsal_cleanup()
             self.out("Dress rehearsal passed: the bundle, the password file and the target folders are deleted again; the result is recorded.")
             return
         self.state["finished"] = True
@@ -1866,8 +1879,9 @@ class Cutover:
         if st is None:
             self.out(f"no cut-over run recorded in {self.rundir}")
             return 1
-        self.out(f"run {st.get('run_id')} ({st.get('mode')}): " + ("finished" if st.get("finished") else "rolled back" if st.get("rolled_back") else "not finished"))
-        for ph in PHASES:
+        passed = st.get("mode") == "rehearse" and (st.get("phases") or {}).get("cleanup", {}).get("status") == "done"
+        self.out(f"run {st.get('run_id')} ({st.get('mode')}): " + ("passed" if passed else "finished" if st.get("finished") else "rolled back" if st.get("rolled_back") else "not finished"))
+        for ph in (*PHASES, "cleanup"):
             rec = (st.get("phases") or {}).get(ph)
             if rec:
                 self.out(f"  {ph:15} {rec['status']:8} {rec['at']} {rec.get('detail') or ''}")
@@ -2200,6 +2214,7 @@ PHASE_TEXT = {
     "setup": "setup with the restore on the new install", "validate_a": "validation part A",
     "services_up": "start the new services (paused) and quickview", "login": "Claude sign-in of the new folder",
     "validate_b": "validation part B", "continue_line": "the one-off line for the task-manager", "ready": "tell the owner to resume",
+    "cleanup": "delete the rehearsal's move file and password and empty the new folders again",
 }
 
 

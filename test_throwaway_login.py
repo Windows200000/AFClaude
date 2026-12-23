@@ -115,6 +115,14 @@ class ThrowawayTest(unittest.TestCase):
         self.assertEqual((self.has(self.src), self.has(self.dst)), ("x", "y"))
         self.assertIsNone(self.th.lent())
 
+    def test_a_folder_somebody_started_to_use_since_the_preflight_is_left_alone(self):
+        self.login(self.src, "x")
+        self.busy = [77]
+        with self.assertRaisesRegex(tl.LoginError, "77"):
+            self.th.lend(self.src, self.dst)
+        self.assertEqual((self.has(self.src), self.has(self.dst)), ("x", None))
+        self.assertIsNone(self.th.lent())
+
     def test_it_waits_for_a_claude_that_still_uses_the_folder_and_says_so_when_it_stays(self):
         self.login(self.src, "x")
         self.th.lend(self.src, self.dst)

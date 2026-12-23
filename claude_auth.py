@@ -12,6 +12,7 @@ request, the inbox triage, the Haiku usage judgement, the rc-continue sender, th
 window-start ping), plus the state the dashboard shows:
 
   detect(returncode, stdout, stderr)   -> the CLI's own message when the call failed to authenticate, else None
+  usage_limited(returncode, stdout, stderr)  -> the CLI's message when a usage limit turned the call away (the login works), else None
   record_expired(source, found)        the state "login expired" (data: runner state 'keepalive.usage_refresh',
                                        key "auth"; the quickview's banner reads it)
   record_ok(source)                    a later successful call clears it (also: record_ok is cheap, it writes
@@ -54,6 +55,7 @@ _AUTH = re.compile(
     r"please run /login|not logged in \u00b7|^\s*failed to authenticate: |^\s*authentication required \u00b7 sign in"
     r"|\bauthentication_failed\b|oauth session expired|oauth (?:access )?token (?:has )?(?:expired|revoked)"
     r"|invalid api key|api error: 401", re.I)
+_LIMIT = re.compile(r"hit your [\w ]*?\s*limit", re.I)      # keepalive.LIMIT_TEXT_RE's sentence (keepalive imports this module; a test compares them)
 
 
 def _events(stdout: str) -> list[dict[str, Any]]:
@@ -120,6 +122,20 @@ def succeeded(returncode: int, stdout: str) -> bool:
     events = _events(stdout)
     return (returncode == 0 and any(e.get("type") == "result" for e in events)
             and not any(e.get("is_error") for e in events))
+
+
+def usage_limited(returncode: int, stdout: str = "", stderr: str = "") -> Optional[str]:
+    """The Claude CLI's own words when this failed `claude -p` call was turned away by a usage limit, else None. The login itself works then:
+    the limit is the account's, so the call was signed in. Looks only where `detect` does (never at a model's answer)."""
+    events = _events(stdout)
+    texts = [(str(ev.get("result") or "") + " " + _message_text(ev), ev.get("error") == "rate_limit") for ev in events
+             if ev.get("is_error") or ev.get("error") == "rate_limit"]
+    if returncode != 0 and not events:
+        texts = [(stderr or "", False), (stdout or "", False)]
+    for t, said in texts:
+        if said or _LIMIT.search(t):
+            return " ".join(t.split())[:FOUND_MAX] or "rate_limit"
+    return None
 
 
 def failure_detail(found: str) -> str:

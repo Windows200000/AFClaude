@@ -34,6 +34,7 @@ ACCOUNT_KEY = "oauthAccount"     # of .claude.json: who is signed in (export.ACC
 THROWAWAY, REHEARSAL = "throwaway", "rehearsal"      # the two holders the journal can name
 QUIET_WAIT = 120.0               # how long give_back waits for a Claude process that still uses the rehearsal's folder
 QUIET_POLL = 2.0
+ENDS_SOON = 12 * 3600.0          # a login that ends within this is not lent: the two rehearsals in a row need it
 
 
 class LoginError(RuntimeError):
@@ -168,8 +169,8 @@ class Throwaway:
         login = read_login(src)
         if not login.live:
             return [f"{src} is signed out: {fix}"]
-        if login.ends and login.ends <= self.now().timestamp() * 1000:
-            return [f"the login in {src} has ended: {fix}"]
+        if login.ends and login.ends <= (self.now().timestamp() + ENDS_SOON) * 1000:
+            return [f"the login in {src} has ended or ends within {ENDS_SOON / 3600:.0f} hours: {fix}"]
         out = []
         for other in in_use:
             if login.marks & read_login(other).marks:
@@ -194,6 +195,9 @@ class Throwaway:
             raise LoginError(f"the rehearsal's Claude folder {dst} does not exist after the setup: no place for the throwaway login")
         if read_login(dst).live:
             raise LoginError(f"{dst} already holds a login: a rehearsal starts without one, nothing was moved")
+        busy = self.users(src)               # `problems` looked before the setup, many minutes ago
+        if busy:
+            raise LoginError(f"a Claude process uses {src} now (pid {', '.join(map(str, busy))}): end it first, nothing was moved")
         account = read_object(os.path.join(src, export.CLAUDE_JSON)).get(ACCOUNT_KEY)
         target = os.path.join(dst, export.CLAUDE_JSON)
         have = read_object(target)
