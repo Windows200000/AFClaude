@@ -119,6 +119,8 @@ NEW_SIDE_PHASES = ("services_up", "validate_b")     # what a rollback that remov
 CREDENTIALS = ("carry", "none")        # X0's verdict, recorded with `plan --save` (§3.2: --no-credentials is D-174's untick)
 SHARED_MARGIN = timedelta(days=1)          # left of the kit's shared mode when a move starts (D-416)
 KIT_COMMANDS = ("kit-version", "host-config get")
+WRAPPER_PROBE = ["afclaude", "status"]
+KIT_PATH = os.path.expanduser("~/.local/bin") + ":/usr/local/bin:/usr/bin:/bin"      # the PATH the host kit starts a session with
 ENV_KEYS_NEW = ("AFCLAUDE_HOST_REPO", "AFCLAUDE_DATA", "AFCLAUDE_READERS", "AFCLAUDE_LAYOUT", "AFCLAUDE_SCHEDULER")
 PROBES = (          # (what, script, args, text its --help must show, the step that builds it): the REAL command is run
     ("`afclaude setup --answers FILE --stop-before services --json` (setup alone does the restore)", "afclaude.py", ("setup", "--help"),
@@ -167,14 +169,15 @@ class UsedMeanwhile(CutoverError):
 
 def is_read_only(argv: List[str], env: Optional[Mapping[str, str]] = None) -> bool:
     """Whether a call only reads (all a dry-run may run): cutover_5b's docker/compose/`git rev-parse`, and here also `git status`,
-    `for-each-ref`, `worktree list`, `remote get-url`, `claude auth status`, `tmux -S SOCK has-session`, and the installed host
+    `for-each-ref`, `worktree list`, `remote get-url`, `ls-remote origin REF`, `claude auth status`, `tmux -S SOCK has-session`, and the installed host
     kit's `kit-version` / `host-config get` (env SSH_ORIGINAL_COMMAND, as sshd runs it)."""
     if argv[:1] == ["git"]:
         if len(argv) >= 4 and argv[1] == "-C":
             sub = argv[3:]
             if sub[0] in ("rev-parse", "status", "for-each-ref"):
                 return True
-            return sub[:2] in (["worktree", "list"], ["remote", "get-url"])
+            return sub[:2] in (["worktree", "list"], ["remote", "get-url"]) or (
+                len(sub) == 3 and sub[:2] == ["ls-remote", "origin"] and sub[2].startswith("refs/heads/"))
         return False
     if len(argv) >= 3 and argv[-1] == "--help" and "--" not in argv and os.path.basename(argv[1]) in ("afclaude.py", "tasks.py", "backup.py") \
             and os.path.basename(argv[0]).startswith("python"):
@@ -1084,6 +1087,7 @@ class Cutover:
     def plan_services_up(self) -> None:
         self.cmd([os.path.join(self.new_checkout(), ".venv", "bin", "python"), os.path.join(self.new_checkout(), "tools", "deploy.py"), "--cutover"])
         self.cmd(self.quickview_cmd(self.new_checkout(), "up", "-d"), {"AFCLAUDE_DATA": self.new_data})
+        self.cmd(WRAPPER_PROBE)
 
     def plan_login(self) -> None:
         if self.mode == "rehearse":
@@ -1246,6 +1250,7 @@ class Cutover:
         while True:
             rows = self.live_sessions()
             if not rows:
+                self.projects_unchanged()
                 return
             others = [s for s in rows if s["session_id"] != self.task_manager]
             if others and not prompted:
@@ -1257,6 +1262,21 @@ class Cutover:
                 raise CutoverError(f"AFClaude session(s) still alive after {SESSIONS_WAIT.seconds // 60} minutes: "
                                    + ", ".join(f"{s['kind']} {s['tmux']}" for s in rows))
             self.sleep(15)
+
+    def projects_unchanged(self) -> None:
+        """The last look before the fence: what the preflight recorded of each project is still what its checkout holds and what a clone of the
+        remote gives. The task-manager's own last commit or push (or one from another host) after the preflight would otherwise stop the
+        checkout phase, with the old install already down."""
+        for p in self.projects():
+            path, sha = str(p["old_path"]), str(p["sha"])
+            if self.git_out(path, "status", "--porcelain", "--untracked-files=no"):
+                raise CutoverError(f"{path} has uncommitted changes since the preflight: commit and push them, then start again (nothing was moved)")
+            ref = f"refs/heads/{p['branch']}"
+            for what, got in (("its checkout", self.git_out(path, "rev-parse", "HEAD")),
+                              ("its remote", (self.git_out(path, "ls-remote", "origin", ref).split() or ["nothing"])[0])):
+                if got != sha:
+                    raise CutoverError(f"project {p['name']} changed since the preflight: {what} is at {got[:7]}, not {sha[:7]}. Start again "
+                                       "(nothing was moved)")
 
     def make_password(self) -> None:
         path = self.run_path(PASSWORD_FILE)
@@ -1470,6 +1490,22 @@ class Cutover:
                   timeout=BUILD_LIMIT, env=self.side_env(True), cwd=co)
         self.step(self.quickview_cmd(co, "up", "-d"), "starting the new quickview", timeout=STEP_LIMIT, env={"AFCLAUDE_DATA": self.new_data})
         self.wait_healthy()
+        self.check_wrapper()
+
+    def check_wrapper(self) -> None:
+        """Every session's MCP server and hooks are the host's `afclaude` command, which runs in the MCP container. The validation runs inside a
+        container and can't try it, so it is tried here, as a session finds it (the kit's PATH, no AFCLAUDE_* variable: the command refuses
+        those). `afclaude status` only reads, and names the restored working folder only when it reaches the new install (§3.7 item 4)."""
+        env = {**{k: v for k, v in self.environ.items() if not k.startswith("AFCLAUDE_")}, "PATH": KIT_PATH}
+        self.out(f"    $ {self.render(WRAPPER_PROBE)}")
+        try:
+            r = self.run(WRAPPER_PROBE, capture_output=True, text=True, timeout=STEP_LIMIT, env=env)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise CutoverError(f"the host's afclaude command does not work ({type(e).__name__}: {e}): AFClaude's sessions would have neither its "
+                               f"tools nor its hooks. Install the host kit again ({self.install_line()}), then --continue-run")
+        if r.returncode != 0 or f"restore: into {self.new_root} " not in (r.stdout or ""):
+            raise CutoverError(f"the host's afclaude command does not reach the new install (rc {r.returncode}): "
+                               f"{((r.stderr or r.stdout) or '').strip()[:300]}")
 
     def wait_healthy(self) -> None:
         log: List[str] = []
@@ -1526,7 +1562,8 @@ class Cutover:
             self.state["last_detail"] = "signed in"
             return
         if (self.state.get("answers") or {}).get("credentials") == "carry":
-            raise CutoverError("the login was to be carried in the move file but AFClaude's new Claude folder is not signed in")
+            raise CutoverError("the login was to be carried in the move file but AFClaude's new Claude folder is not signed in. Sign in on the "
+                               f"server ({self.login_line()}), then --continue-run")
         self.push("AFClaude's new copy needs you to sign in once so it can use your Claude account. On the server run: "
                   + self.login_line() + " (it waits up to 24 hours and stays paused meanwhile).")
         start = self.clock()

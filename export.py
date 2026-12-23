@@ -67,6 +67,7 @@ SETTINGS_FILE = "settings.json"
 # Claude Code's own cleanup (5e §3.2): transcripts whose file mtime is older than cleanupPeriodDays of the config dir's
 # settings.json are deleted by itself; this is its value when none is set (seen with 2.1.356).
 CLAUDE_CLEANUP_DEFAULT_DAYS = 30
+LAST_CLEANUP = ".last-cleanup"                  # Claude Code touches it at each cleanup (seen with 2.1.356): when the last one ran
 CLEANUP_NOTE = "removed by Claude's own cleanup since"
 DAY_SECONDS = 86400
 # The account block of .claude.json: who the login is. Left out of the copy with --no-credentials (D-174), together with
@@ -84,6 +85,7 @@ AFCLAUDE_KINDS = ("task-manager", "review", "request", "own")   # driven_session
 LEGACY_KINDS = ("keepalive", "task")                          # kinds of rows from before phase 3b: listed as skipped, not carried
 OWNER_KIND = "stall"                                          # the owner's stalled sessions AFClaude resumed: not AFClaude's
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+ANY_SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")      # one anywhere in a path
 SCOPE_KINDS = ("config", "root", "json")
 LIVE_NOTE = ("copied as they were while the session ran: the last line of such a transcript may be mid-turn "
              "(a move exports after the save prompt and the pause, design §11.4, and has none)")
@@ -1135,6 +1137,10 @@ class Cleanup:
     why: str
     known: dict[str, Optional[float]]               # session id -> the newest write the DB knows (None: its time is unreadable)
     now: float
+    swept: Optional[float]                          # when the last cleanup ran (LAST_CLEANUP's mtime); None: no sign of one
+    survivor: Optional[str]                         # a transcript that cleanup should have removed with this period and didn't
+    left: dict[str, str]                            # session id -> a file under projects/ that still names it (no transcript is there)
+    managers: set[str]                              # the task-managers' sessions: the new install has to continue them
 
 
 def cleanup_days(kit: Kit, cscope: Scope, config: Listing, dest: str) -> tuple[Optional[int], str]:
@@ -1179,17 +1185,42 @@ def known_writes(conn: sqlite3.Connection, session_ids: Iterable[str]) -> dict[s
     return out
 
 
+def cleanup_traces(config: Listing, days: Optional[int], gone: Iterable[str]) -> tuple[Optional[float], Optional[str], dict[str, str]]:
+    """What the listing says about Claude Code's cleanup: -> (when the last one ran, a transcript it should have removed and
+    did not, {id of `gone`: a file under projects/ that still names it}). An empty transcript is no survivor (Claude Code
+    leaves those); a day's slack, as the cleanup takes its own time before it leaves its mark."""
+    swept = next((float(e.mtime) for e in config.entries if e.path == LAST_CLEANUP and e.kind == "f"), None)
+    survivor: Optional[str] = None
+    left: dict[str, str] = {}
+    want = set(gone)
+    for e in config.entries:
+        if not e.path.startswith("projects/"):
+            continue
+        for sid in want.intersection(ANY_SESSION_ID.findall(e.path)):
+            left.setdefault(sid, e.path)
+        m = _PROJECT_FILE.match(e.path)
+        if (m and e.kind == "f" and e.size and e.path.endswith(".jsonl") and SESSION_ID.match(m.group(2)[:-6]) and survivor is None
+                and swept is not None and days is not None and e.mtime < swept - (days + 1) * DAY_SECONDS):
+            survivor = e.path
+    return swept, survivor, left
+
+
 def cleanup_evidence(kit: Kit, conn: sqlite3.Connection, ch: Chosen) -> Cleanup:
     """The Cleanup of this look at the host (`ch`, while its staging directory still exists)."""
+    import store
     days, why = cleanup_days(kit, ch.cscope, ch.config, os.path.join(ch.stage, "cleanup"))
-    return Cleanup(days, why, known_writes(conn, [s.session_id for s in ch.sel.sessions]), time.time())
+    swept, survivor, left = cleanup_traces(ch.config, days, [s.session_id for s in ch.sel.sessions if s.project_dir is None])
+    return Cleanup(days, why, known_writes(conn, [s.session_id for s in ch.sel.sessions]), time.time(), swept, survivor, left,
+                   {str(t["session"]) for t in store.manager_sessions(conn)})
 
 
 def removed_by_cleanup(confirmed: dict[str, Any], current: dict[str, Any],
                        cleanup: Optional[Cleanup]) -> tuple[list[str], dict[str, str]]:
-    """The confirmed sessions whose transcript is gone and whose age explains it: the last write (the later of the
-    confirmed summary's and the DB's) is at least the cleanup period ago. Only a session still listed, carried and of the
-    same kind, with no transcript anywhere now. -> (their ids, {id of a gone one that is not accepted: why})."""
+    """The confirmed sessions whose transcript is gone and that Claude Code's last cleanup explains: one ran, it did remove
+    what is that old, and the last write (the later of the confirmed summary's and the DB's) was at least the cleanup period
+    before it. Only a session still listed, carried and of the same kind, with nothing of it left under projects/, and no
+    task-manager's (the new install could not continue it). A transcript deleted by hand is told apart only until the next
+    cleanup that would have removed it. -> (their ids, {id of a gone one that is not accepted: why})."""
     removed: list[str] = []
     why: dict[str, str] = {}
     if cleanup is None:
@@ -1205,13 +1236,22 @@ def removed_by_cleanup(confirmed: dict[str, Any], current: dict[str, Any],
             times = [t for t in (c.get("last_write"), cleanup.known.get(sid)) if t is not None]
             if cleanup.days is None:
                 why[sid] = cleanup.why
+            elif cleanup.swept is None:
+                why[sid] = f"no sign that Claude Code's cleanup ran: the Claude folder has no {LAST_CLEANUP}"
+            elif cleanup.survivor is not None:
+                why[sid] = (f"Claude Code's last cleanup did not remove what is older than {cleanup.days} days: "
+                            f"{cleanup.survivor} is still there")
+            elif sid in cleanup.left:
+                why[sid] = f"not all of it is gone: {cleanup.left[sid]} is still there"
+            elif sid in cleanup.managers:
+                why[sid] = "it is a project's task-manager, which the new install could not continue"
             elif sid in cleanup.known and cleanup.known[sid] is None:
                 why[sid] = "the DB's time of its last write can't be read"
             elif not times:
                 why[sid] = "no time of its last write is known"
-            elif cleanup.now - max(times) < cleanup.days * DAY_SECONDS:
-                why[sid] = (f"last written {(cleanup.now - max(times)) / DAY_SECONDS:.1f} days ago, Claude Code removes "
-                            f"only after {cleanup.days}")
+            elif (age := min(cleanup.now, cleanup.swept) - max(times)) < cleanup.days * DAY_SECONDS:
+                why[sid] = (f"last written {age / DAY_SECONDS:.1f} days before Claude Code's last cleanup, which removes only "
+                            f"after {cleanup.days}")
             else:
                 removed.append(sid)
     except (KeyError, TypeError, AttributeError) as e:
