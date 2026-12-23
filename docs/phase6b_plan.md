@@ -23,11 +23,11 @@ Binding inputs: D-071 (generic SSO from any provider plus username/password), D-
 
 | what | where | state |
 |---|---|---|
-| dashboard app | `phase6a` worktree: `dashboard/app.py`, `routes.py` (endpoint table, `PUBLIC_ALLOWED = {"health"}`, no query parameters on any endpoint), `security.py` (Host check, headers + CSP, write guard: JSON, same `Origin`, `Sec-Fetch-Site`), `errors.py`, `api_types.py`, `codegen.py` | W1/W2 first cut, not merged; W3–W11 planned |
-| sessions, password, TOTP, recovery codes, setup | 6a W5–W7: `auth_sessions` (kind `pre`/`full`, factors used, authenticated at, remembered device), `credentials` (password, TOTP), `recovery_codes`, `remembered_devices`, `auth_failures`, the factor rule as one pure function, `auth/login`, `auth/factor`, `afclaude admin reset-auth` | planned, not built |
+| dashboard app | `dashboard/`: `app.py`, `routes.py` (endpoint table, `PUBLIC_ALLOWED`), `security.py` (Host check, headers + CSP, write guard), `errors.py`, `api_types.py`, `codegen.py`; TS scaffold and preview build | built and on main; served only from 6a S9 on |
+| sessions, password, TOTP, recovery codes, setup | `sessions.py` with `auth_sessions` built; password, TOTP, recovery codes, the factor rule and rate limits built as pure functions | tables and actions: 6a S4; login endpoints: 6a S6; setup link and `reset-auth`: 6a S7 |
 | step-up | 6a: the error code `step_up_required` and the client's mapping to "re-auth dialog (6b)" | the mechanism is 6b's |
-| users, grants, group sync | 5a A1: `users` (person/machine), `grants` (source `manual` / `oidc:<group>`), `grant.sync_groups`, the last-owner guard (D-183) | planned; nothing built (waits for the 3a merge) |
-| master key | 5b (§10.2); 6a W6 builds the loader if 5b hasn't | not built |
+| users, grants, group sync | 5a: `users` (person/machine), `grants` (source `manual` / `oidc:<group>`), `grant.sync_groups`, the last-owner guard (D-183) | built; person users come with 6a S4 |
+| master key | 5b: `masterkey.py` (`seal` / `open` per purpose) | built |
 | auth settings | §9.5 keys come with 6a W5 | no `auth_oidc_*`, no MDS setting |
 | libraries | `cryptography` 50.0.1, `httpx2` 2.13.1, `pyjwt` 2.15.1 (all through `mcp`) | fido2, Authlib, joserfc not installed |
 | runner | `runner.py` built (3a S1), not live; 3a S2–S6 held | the daily MDS job can only run once the runner is live |
@@ -72,7 +72,7 @@ Binding inputs: D-071 (generic SSO from any provider plus username/password), D-
 - `auth/passkeys/login/begin` (public, pre-session; no username) → `…/login/finish`: the credential is found by its id and the user handle must match. `auth/passkeys/factor/begin|finish`: the pre-session's user is known (after a password, 6a), `allowCredentials` = that user's usable passkeys.
 - Checks beyond fido2 (`passkeys.check_assertion`): UV set; **BE equals the stored BE** (BE never changes for a credential: a change is refused, the passkey disabled, an alert); BS = 1 is impossible with BE = 0 (refused); the **sign counter**: when the stored or the new value is non-zero, the new one must be greater, else refused as a possible clone, the passkey disabled and an alert (synced passkeys usually report 0 / 0, which passes); for a hardware passkey, its AAGUID's entry in the newest list must still be usable (a newly revoked or compromised model: refused, disabled, alert, and the user is told to remove it).
 - Result as a factor (6a's factor rule, extended in `factors.py`): a hardware passkey with UV completes the login alone; a synced one is one factor from {password, TOTP, synced passkey, recovery code}, so the next step asks for one of the others (a remembered device skips it, §0). Sessions record each factor used and `authenticated_at`.
-- **Setup with a hardware passkey (extends 6a W7):** the first owner (the holder of the setup token link, §3.12, D-293) may register with a hardware passkey instead of password + TOTP; a synced result still only counts as one factor there, same as anywhere else (D-159) — nobody is forced into a second way in (D-293 supersedes the old backup-way requirement).
+- **Setup with a hardware passkey (extends 6a S7):** the first owner (the holder of the setup token link, §3.12, D-293) may register with a hardware passkey instead of password + TOTP; a synced result still only counts as one factor there, same as anywhere else (D-159) — nobody is forced into a second way in (D-293 supersedes the old backup-way requirement).
 
 ### 3.5 Challenges
 `auth_challenges` (additive): sha256 of the (pre-)session id, purpose (`register` / `login` / `factor` / `stepup` / `setup`), user (when known), the challenge, the UV requirement, created, expires (5 min), used at. A new `begin` for the same session and purpose replaces the open one. `finish` claims the row in one `UPDATE … WHERE used_at IS NULL AND expires > now` inside its transaction, so a replay or a second tab loses; the session id must match the one that began it (a challenge can't move between sessions). Rows are deleted after a day.
@@ -107,15 +107,14 @@ On 6a's `auth_failures` and its client-IP rule: every failed `finish`, factor, s
 - Nothing auth-related in web storage (§9.8); the CSRF token stays in memory; WebAuthn calls carry it like every write.
 
 ### 3.12 Setup and invite token links (P10, D-293)
-- **Supersedes in part:** 6a W7's "first browser registration = owner" (D-149) and the race-guarded setup code (`docs/phase6a_plan.md` §5 W7). Setup instead creates a URL carrying a single-use token; whoever opens it registers as the first owner. Other users are added the same way, through an invite link an owner generates (grant still decided separately, §9.4/5a, D-172/D-183 unaffected — the link only gets someone a login, not a role).
+- **Built in 6a S7** (`docs/phase6a_plan.md` §3.5): the first owner's setup link with its token (in the URL's fragment, so no server log has it), stored as a hash, single-use, claimed in the registration's transaction; the page registers with username, password and TOTP. P10 adds the passkey offer to that page and the invite links: an owner generates one, and whoever opens it gets a login, not a role (the grant is decided separately, §9.4/5a, D-172/D-183).
 - **The link's page:** offers to save a passkey immediately; only if that is refused does it show the choice between a passkey and username/password (password still needs mandatory 2FA, D-150, and the usual hardware/synced rules, D-159).
-- **Token (not built in this step; §5 lists it as later work):** single-use (claimed in the same transaction as the registration, like the old setup code), expiring, stored only as a hash (never the raw token), and every mint/claim/expiry audited through `actions.py`.
-- **Not built now:** this section records the design; the token-link endpoints and the updated setup/invite flow are future work (P10 below).
+- **Token of an invite:** the same table and rules as the setup link (6a S7); every mint, claim and expiry audited through `actions.py`.
 
 ## 4. Order and dependencies
 
 - **P1** (MDS) and the pure parts of **P2** (classification and assertion rules over fido2's types, with the soft authenticator) have no dependency and can start now; their tables and actions (`mds_cache`, `passkeys`, `auth_challenges`, the `users` handle column) go through `store.py` / `actions.py`, which the held 3a branches also change, so they land after the 3a merge, one step at a time.
-- **P3** needs 6a W5 (sessions, CSRF token), W6 (login, the factor rule) and W7 (setup), and 5a A1 (`users`). **P4** needs 6a W3 (TS scaffold) and P3. **P5** needs 6a W5 and 5a A1 (`grant.sync_groups`, the last-owner guard) and the master-key loader (5b or 6a W6). **P6** after P5. **P7** after P3 and P5 (OIDC step-up). **P8** after P3, P5, P7 and 6a W8. **P10** needs P3 (passkey ceremonies) and 6a W7's tables; it replaces that step's setup flow, so it lands after 6a W7 is in. **P9** last.
+- **P3** needs 6a S6 (login) and S7 (setup). **P4** needs P3. **P5** needs 6a S5 and S6. **P6** after P5. **P7** after P3 and P5 (OIDC step-up). **P8** after P3, P5, P7 and 6a S8. **P10** needs P3 (passkey ceremonies) and 6a S7, whose setup page it extends. **P9** last.
 - Nothing of 6b is deployed before 8b (D-072 / D-157). Real authenticators (security keys, Windows Hello, phones, password managers) are first tried on the 8b deployment; until then the unit tests use recorded and generated attestations.
 
 ## 5. Steps
@@ -155,9 +154,9 @@ On 6a's `auth_failures` and its client-IP rule: every failed `finish`, factor, s
 **P9: docs.** Design §7.2 (`passkeys`, `auth_challenges`, `oidc_flows`, `identities`, `mds_cache` as built), §8 (`auth/oidc/begin` instead of `/auth/oidc/start`, `BROWSER_ROUTES`), §9.3 (the MDS root, keyProtection, stale rules), §9.5 (remember-device after a synced passkey), §13 6b status; README file table; the mypy list.
 
 **P10: setup and invite token links (D-293, §3.12).** Not built yet.
-- **Build:** a token table (single-use, expiry, hashed at rest — never the raw token in the DB or logs), its mint (setup: whoever has none yet; invite: any owner) and claim (one transaction, same race guard as the old setup code) through `actions.py` with audit; `/setup` and a new `/invite/<token>` page; the page's flow (offer to save a passkey at once; only on refusal, passkey-or-password; password still needs 2FA, D-150). Replaces 6a W7's "first browser registration" setup flow and the printed one-time setup code.
+- **Build:** invite links on 6a S7's token table (mint: any owner; claim: one transaction with the new user) through `actions.py` with audit; the page `/invite#<token>`; on it and on `/setup`: offer to save a passkey at once, only on refusal passkey-or-password; password still needs 2FA (D-150).
 - **Tests:** token single-use and expiring; only its hash stored; two racing claims, one winner; an expired or already-claimed token refused; an invite doesn't grant a role by itself (D-172/D-183 unaffected); the passkey-first / password-fallback order of the page.
-- **Done when:** as P3. **Risk:** none identified beyond the existing setup-code race, which this replaces one for one.
+- **Done when:** as P3. **Risk:** none beyond the registration race 6a S7 already covers.
 
 ## 6. Questions for the owner — answered
 
