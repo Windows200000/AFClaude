@@ -230,7 +230,7 @@ Peak during the cut-over: the move file ~1.4 GB plus its staging (X4's factor 2.
 ## 7. Owner steps (no decision needed)
 
 - 5d X0 part 2: sign in once into a throwaway Claude folder (the printed line); leave it signed in until the dress rehearsal is done, then AFClaude signs it out.
-- Once, before the dress rehearsal and only after AFClaude says the new code is running (never earlier): the host kit install, §7.1; and the one-line MCP re-registration of `afclaude` in your own Claude settings to the wrapper form (`claude mcp add --scope user afclaude -- afclaude mcp stdio`, after `claude mcp remove`).
+- Once, before the dress rehearsal and only after AFClaude says the new code is running (never earlier): the host kit install, §7.1; and the one-line MCP re-registration of `afclaude` in your own Claude settings to the wrapper form (`claude mcp add --scope user afclaude -- afclaude mcp stdio`, after `claude mcp remove`). The wrapper runs in the `afclaude-mcp` container, which only exists with `COMPOSE_PROFILES=mcp` in `docker/.env` and a deploy (AFClaude's step, first; the driver's preflight refuses without it).
 - Confirm the list of AFClaude sessions and projects the export takes (one question with the list, after the first practice run).
 - At the cut-over: the sign-in line for AFClaude's new Claude folder (only if your login is not carried), then resume.
 - Right after the move, once you resumed the new copy: the narrowing line for the host kit (closes the export of your default Claude folder: login, settings, memory notes; drops the old data folder and checkout from the kit's list). The cut-over prints it at its end; if you forget it, that export closes by itself 14 days after the install (D-416). Not before you resumed: until then a cut-over can still be undone, and the old copy needs those entries. Deleting the old data folder, the old checkout and the old AFClaude transcripts is up to you, whenever you like.
@@ -238,7 +238,7 @@ Peak during the cut-over: the move file ~1.4 GB plus its staging (X4's factor 2.
 
 ### 7.1 The host kit install (kit 14, once)
 
-**Run** (as the user AFClaude runs under, in the current checkout, not during a run, and only after the merged code is deployed: E6's order). `python3 tools/cutover_5e.py plan` prints this line with the real folders, complete: paste it as it is, there is nothing to look up:
+**Run** (as the user AFClaude runs under, in the current checkout, not during a run, and only after the merged code is deployed: E6's order). `python3 tools/cutover_5e.py plan` prints this line with the real folders, complete: paste it as it is, there is nothing to look up. If the folders' parent is not yours (root's), plan prints a `sudo install -d` line before it that makes the two empty folders: run that once, first (the installer changes nothing without them):
 
 ```
 <checkout>/docker/install_host_bridge.sh --data <old data> \
@@ -248,7 +248,7 @@ Peak during the cut-over: the move file ~1.4 GB plus its staging (X4's factor 2.
 
 The network the bridge accepts, the folder of the `afclaude` command and the Claude binary are taken from the install you have, and printed. If one of them can't be read there, or is there twice, it stops before it changes anything and names the option to add to the line.
 
-**What it changes:** a new folder `host-kit/14` beside the old version under `~/.local/share/afclaude/`, and the link `current` to it; `host.json` there gets the new root, data folder, Claude config folder and checkout beside the old ones (everything else in it stays); the AFClaude line in `~/.ssh/authorized_keys` is written again with the same key; the two new folders are made when missing, the data folder with a copy of the bridge key; the `afclaude` command link is renewed. It touches no Claude settings, restarts nothing, and running sessions go on.
+**What it changes:** a new folder `host-kit/14` beside the old version under `~/.local/share/afclaude/`, and the link `current` to it; `host.json` there gets the new root, data folder, Claude config folder and checkout beside the old ones (everything else in it stays); the AFClaude line in `~/.ssh/authorized_keys` is written again with the same key; the two new folders are made when missing (where you can make them), the data folder with a copy of the bridge key; the `afclaude` command link is renewed. It touches no Claude settings, restarts nothing, and running sessions go on.
 
 **If it stops.** Before its first change (a wrong option, a folder that does not fit, a kit that fails its own test) nothing is there that was not there before. After that, a failing step puts `authorized_keys`, `host.json`, the `current` link and the `afclaude` command link back as they were and says so; should one of them not go back, it says which and where its copy is. An `authorized_keys` or `~/.ssh` it had to make goes again. What stays then: the backups (`*.bak-afclaude-<time>...`), the bridge key and its copies in the data folders, and the folder `host-kit/14` if it was already complete (unused: `current` does not point to it).
 

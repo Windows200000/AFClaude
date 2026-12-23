@@ -192,6 +192,7 @@ class Base(unittest.TestCase):
         self.human = True
         self.tty = True
         self.said = "yes"
+        self.mcp_profile = True
         self.fail_oneoff = lambda argv: 0
         self.projects = [{"name": "AFClaude", "path": self.old}, {"name": "Other", "path": self.other}]
         for p in (mock.patch.object(deploy, "ENV_FILE", self.env_file),
@@ -256,6 +257,9 @@ class Base(unittest.TestCase):
         outer = self
 
         class C(Cutover):
+            def mcp_configured(s):
+                return outer.mcp_profile
+
             def old_data(s):
                 return outer.old_data
 
@@ -420,6 +424,28 @@ class PreflightTest(Base):
 
     def test_all_good(self):
         self.assertTrue(self.make().preflight(), self.text())
+
+    def test_without_the_mcp_profile_the_move_is_refused(self):
+        self.mcp_profile = False
+        self.refused("COMPOSE_PROFILES=mcp")
+
+    def test_the_mcp_profile_is_read_from_the_old_env_file_only(self):
+        c = self.make()
+        with mock.patch.object(deploy, "mcp_enabled", return_value=True) as enabled:
+            self.assertTrue(Cutover.mcp_configured(c))
+        enabled.assert_called_once_with(os.path.join(c.old, "docker", ".env"), {})
+
+    def test_a_missing_folder_this_user_cannot_make_is_refused_with_the_owners_line(self):
+        c = self.make()
+        c.new_data, c.new_root = "/zz-no-such-data", "/zz-no-such-work"
+        self.assertEqual(c.unmakeable(), ["/zz-no-such-data", "/zz-no-such-work"])
+        self.refused("-m 700 /zz-no-such-data /zz-no-such-work", c)
+
+    def test_folders_below_this_users_folder_or_already_there_need_no_owner_line(self):
+        c = self.make()
+        self.assertEqual(c.unmakeable(), [])
+        c.new_data, c.new_root = "/", os.path.join(self.tmp, "a", "b")
+        self.assertEqual(c.unmakeable(), [])
 
     def test_a_new_root_inside_the_old_one_is_refused(self):
         c = self.make()
@@ -2485,6 +2511,18 @@ class MainTest(Base):
                                       "separate"])
         with open(os.path.join(self.old_data, "cutover-5e", "answers.json")) as fh:
             self.assertEqual(json.load(fh), {"claude_plan": "team", "credentials": "none", "selection_digest": "dd"})
+
+    def test_plan_prints_the_folder_line_first_when_this_user_cannot_make_the_folders(self):
+        buf = io.StringIO()
+        facts = {"working_root": "/zz-no-such/ws", "projects": [], "task_managers": [], "paused": True}
+        with mock.patch.object(Cutover, "old_db_facts", return_value=facts), mock.patch.object(Cutover, "old_data", return_value=self.old_data), \
+                mock.patch.object(Cutover, "mcp_configured", return_value=False), contextlib.redirect_stdout(buf):
+            self.assertEqual(cutover_5e.main(["plan"]), 0)
+        text = buf.getvalue()
+        line = next(x for x in text.splitlines() if x.startswith("  sudo install -d "))
+        self.assertEqual(shlex.split(line)[-4:], ["-m", "700", "/zz-no-such/AFClaude-data", "/zz-no-such/AFClaude-work"])
+        self.assertLess(text.index(line), text.index("install_host_bridge.sh"))
+        self.assertIn("COMPOSE_PROFILES=mcp", text)
 
     def plan_save(self, facts_plan, *argv):
         buf = io.StringIO()

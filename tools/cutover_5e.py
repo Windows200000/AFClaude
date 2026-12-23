@@ -44,9 +44,11 @@ import ast
 import contextlib
 import fcntl
 import glob
+import grp
 import io
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -631,6 +633,30 @@ class Cutover:
                 f"--add-data {shlex.quote(self.new_data)} --add-config-dir afc={shlex.quote(self.config_dir())} "
                 f"--add-repo {shlex.quote(self.new_checkout())} --claude-config-mode shared")
 
+    def unmakeable(self) -> List[str]:
+        """The new folders that are not there and that this user cannot make (the nearest folder above is someone else's, e.g. root's): the
+        installer refuses them and the checkout step could not make them."""
+        out = []
+        for p in (self.new_data, self.new_root):
+            if not os.path.isabs(p):        # check_paths refuses it
+                continue
+            above = p
+            while not os.path.lexists(above) and os.path.dirname(above) != above:
+                above = os.path.dirname(above)
+            if not os.path.lexists(p) and os.stat(above).st_uid != os.getuid():
+                out.append(p)
+        return out
+
+    def folder_line(self, folders: Sequence[str]) -> str:
+        """The owner's line before the install: the folders, empty, private and this user's (the containers run as this user)."""
+        user, group = pwd.getpwuid(os.getuid()).pw_name, grp.getgrgid(os.getgid()).gr_name
+        return f"sudo install -d -o {shlex.quote(user)} -g {shlex.quote(group)} -m 700 {shlex.join(folders)}"
+
+    def mcp_configured(self) -> bool:
+        """docker/.env (the new side copies it) names the compose profile `mcp`. AFClaude's own Claude folder registers
+        `afclaude mcp stdio` and its hooks call `afclaude`: the host wrapper runs both in the afclaude-mcp container."""
+        return deploy.mcp_enabled(os.path.join(self.old, "docker", ".env"), {})
+
     def narrow_line(self) -> str:
         """The owner's line right after the move (D-416): the export of the default Claude folder closed, the old data folder and
         checkout off the kit's list."""
@@ -688,6 +714,7 @@ class Cutover:
             self.check_host_json()
             return not self.problems
         self.check_targets()
+        self.check_mcp()
         self.check_disk()
         good, why = self.captured(self.guard_ok)
         (self.ok if good else self.fail)("session-window start guard", why or f"no start within {GUARD.total_seconds() / 60:.0f} min")
@@ -746,6 +773,16 @@ class Cutover:
             self.fail("target folders", "; ".join(bad) + " (empty them with `cutover_5e.py clean --apply`, D-396)")
         else:
             self.ok("target folders", "empty or absent (the data folder may hold the kit's bridge/ key copy)")
+        gone = self.unmakeable()
+        if gone:
+            self.fail("target folders", f"missing, and this user cannot make them; the owner does, once: {self.folder_line(gone)}")
+
+    def check_mcp(self) -> None:
+        if self.mcp_configured():
+            self.ok("mcp service", "COMPOSE_PROFILES names mcp: AFClaude's sessions get `afclaude` after the move")
+        else:
+            self.fail("mcp service", "docker/.env does not name the compose profile mcp, so no afclaude-mcp container would run and AFClaude's "
+                      "sessions would have no AFClaude tools after the move: set COMPOSE_PROFILES=mcp there and run tools/deploy.py")
 
     def check_disk(self) -> None:
         for p in (self.new_data, self.new_root):
@@ -2110,6 +2147,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         d, w = derive_folders(str(c.facts["working_root"]))
         c.out(f"new data folder {c.new_data}\nnew working folder {c.new_root}\nclaude config dir {c.config_dir()}\nrun folder {c.rundir}")
         c.out(f"D-396 names {d} and {w}; the preflight needs the two folders you chose recorded: plan --save --new-data DIR --new-root DIR (D-187)")
+        gone = c.unmakeable()
+        if gone:
+            c.out(f"the owner's folder line (once, before the install line; this user cannot make folders there):\n  {c.folder_line(gone)}")
+        if not c.mcp_configured():
+            c.out("not ready: docker/.env lacks COMPOSE_PROFILES=mcp (AFClaude's step, with a deploy, before the MCP line and the dress rehearsal)")
         c.out(f"the owner's install line (once, before the dress rehearsal; complete as it is, the rest is taken from the install that is there):\n  {c.install_line()}")
         c.out("after it host.json lists the workspace folder and the new one, the old and the new data folder and checkout, and the container can read "
               "your whole default Claude folder, login included: the move needs it. The conversations stay readable for the dashboard; the rest (login, settings, "
