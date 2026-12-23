@@ -13,16 +13,14 @@ Publishes dashboard/web/dist-preview/ into export_quickview.OUT/<PREVIEW_SUBDIR>
 status.json -- the same directory export_quickview.py's write_atomic/publish_page already use, so
 quickview/nginx.conf's existing `location /afclaude/` serves it too, at
 /afclaude/<PREVIEW_SUBDIR>/, once the website host has a matching /private proxy rule (D-253's pattern for
-/private/AFClaude.html; not set up by this script -- see README "Quickview status page" and this
-script's own notice). export_quickview.preview_block() reports what is published in status.json.
+/private/AFClaude.html; not set up by this script -- see README "Quickview status page"). export_quickview.preview_block() reports what is published in status.json.
 
 Skips the npm build entirely (no Node needed, nothing written) when dashboard/web's sources have
 not changed since the last successful publish: a sha256 over every file in dashboard/web/src/,
 package.json, package-lock.json and build.mjs, stored in preview_meta.json next to the published files.
 
-There is no setting to switch it on: running this script builds and publishes. On a new version it posts one
-dashboard notice (D-306) through actions.py (notice.post); re-running after nothing changed posts
-nothing (the source-hash gate above already skipped the work).
+There is no setting to switch it on: running this script builds and publishes. It tells nobody: the
+task-manager asks the owner for the review, with the link and what to look at (D-437).
 
     python3 tools/build_preview.py            # build (if the sources changed) and publish
     python3 tools/build_preview.py --force    # rebuild and republish even if unchanged
@@ -41,9 +39,7 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
-import actions  # noqa: E402
 import export_quickview as qv  # noqa: E402
-import store  # noqa: E402
 import tools.node as node_tool  # noqa: E402
 
 WEB = os.path.join(HERE, "dashboard", "web")
@@ -159,27 +155,6 @@ def publish(version, src_hash, now):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def post_notice():
-    """D-211/D-306: one dashboard notice per newly published version, in plain words (D-345/D-347: notice.post
-    refuses ids and code names). Best-effort: the preview is already published on disk by the time this runs,
-    so a DB hiccup here is logged, not raised."""
-    title = "New dashboard preview ready"
-    text = (f"You can look at the new dashboard here: [open the preview](/private/{qv.PREVIEW_SUBDIR}/). "
-            "It shows made-up data and is not connected to anything, so clicking around changes nothing.\n\n"
-            "If the link says the page is not found, your web server still needs a rule for this address: ask me "
-            "for it. Reply with anything you would like different.")
-    try:
-        conn = store.connect()
-        try:
-            actions.perform(conn, "notice.post", {"title": title, "text": text, "project": "AFClaude"},
-                            actor="runner:build_preview", via="runner")
-        finally:
-            conn.close()
-    except Exception as e:   # noqa: BLE001 - the publish already succeeded; a notice failure is not fatal
-        print(f"tools/build_preview.py: publish ok, but could not post the dashboard notice: "
-              f"{type(e).__name__}: {e}", file=sys.stderr)
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--force", action="store_true", help="rebuild and republish even if the sources match "
@@ -200,8 +175,6 @@ def main(argv=None):
     publish(version, src_hash, now)
     print(f"tools/build_preview.py: published version {version} to "
           f"{os.path.join(qv.OUT, qv.PREVIEW_SUBDIR)}")
-    if meta is None or meta.get("version") != version:
-        post_notice()
     return 0
 
 
