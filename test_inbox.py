@@ -15,7 +15,6 @@ import json
 import os
 import re
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1791,7 +1790,7 @@ class NoticeReplyEndpoint(Served):
         actions.perform(self.conn, "inbox.reply", {"message_id": m["id"], "answer": "Free space?", "needs_input": True,
                                                    "options": ["Yes, delete the old logs"]}, actor="cli", via="cli")
         self.assertEqual(self.call("GET")[1]["notices"][0]["thread"]["options"], ["Yes, delete the old logs"])
-        body = {"text": "Yes, delete the old logs", "parent": m["id"], "option": True}
+        body = {"text": "Yes, delete the old logs", "parent": m["id"], "option": True, "seen": 1}
         self.assertEqual(self.call("POST", body=body)[0], 201)
         self.assertEqual(self.call("GET")[1]["notices"][0]["thread"]["options"], [])
 
@@ -1826,11 +1825,18 @@ class ReplyOptions(Served):
     def thread(self, mid):
         return {t["id"]: t for t in inbox.view(self.conn)["threads"]}[mid]
 
-    def click(self, mid, text):
-        return self.call("POST", body={"text": text, "parent": mid, "option": True})
+    def shown(self, mid):
+        """What the page's replyCount gives for the thread's card right now."""
+        return sum(len(r["replies"]) for r in self.thread(mid)["rows"])
+
+    def click(self, mid, text, seen=None):
+        seen = self.shown(mid) if seen is None else seen
+        return self.call("POST", body={"text": text, "parent": mid, "option": True, "seen": seen})
 
     def test_a_bare_agreement_names_no_action(self):
-        for bad in ("ok", "OK.", " Okay! ", "o.k.", "Yes", "NO?", "sure", "Fine...", "ja", "Nein!", "...", "  "):
+        for bad in ("ok", "OK.", " Okay! ", "o.k.", "Yes", "NO?", "sure", "Fine...", "ja", "Nein!", "...", "  ",
+                    "Yes, ok", "Go ahead", "Do it", "Ja, ok", "Mach das", "A", "1", "yep", "Approved", "Sounds good",
+                    "Looks good", "OK \U0001F44D", "Alles klar", "In Ordnung", "N\u00d6", "Okay, danke", "Yes please, do it"):
             with self.subTest(option=bad), self.assertRaises(ValueError):
                 store.reply_options([bad])
         with self.assertRaisesRegex(ValueError, "with a verb"):
@@ -1839,7 +1845,10 @@ class ReplyOptions(Served):
                     [f"do {i}" for i in range(store.QUESTION_OPTIONS_MAX + 1)], [7]):
             with self.assertRaises(ValueError):
                 store.reply_options(bad)
-        self.assertEqual(store.reply_options([self.REMOVE, "Looks fine, merge it"]), [self.REMOVE, "Looks fine, merge it"])
+        for good in ("Remove it", "Merge", "No, keep the switch", "Ja, entferne den Schalter", "Looks fine, merge it"):
+            self.assertEqual(store.reply_options([good]), [good])
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            store.reply_options(["Yes, remove\0 the switch"])
         self.assertIsNone(store.reply_options([]))
         self.assertEqual(store.question_options(["yes", "ok"]), ["yes", "ok"])      # questions are left alone
 
@@ -1848,7 +1857,7 @@ class ReplyOptions(Served):
         for params in ({"options": [self.REMOVE]}, {"needs_input": True, "options": ["ok"]}):
             with self.assertRaises(ValueError):
                 self.run_("inbox.reply", message_id=mid, answer="Remove it?", **params)
-        self.assertEqual((self.row(mid)["answer"], self.row(mid)["reply_options"]), (None, None))
+        self.assertEqual((self.row(mid)["answer"], self.row(mid)["answer_parts"]), (None, None))
 
     def test_only_the_newest_reply_offers_them_until_answered(self):
         mid = self.ask(self.REMOVE, self.KEEP)
@@ -1871,9 +1880,11 @@ class ReplyOptions(Served):
 
     def test_a_click_is_the_owners_follow_up_but_not_typed_words(self):
         mid = self.ask(self.REMOVE, self.KEEP)
-        for body in ({"text": "Yes, remove everything", "parent": mid, "option": True},):
-            self.assertEqual(self.call("POST", body=body)[0], 409)
-        for body in ({"text": self.REMOVE, "option": True}, {"text": self.REMOVE, "parent": mid, "option": "1"}):
+        self.assertEqual(self.click(mid, "Yes, remove everything")[0], 409)
+        click = {"text": self.REMOVE, "parent": mid, "option": True, "seen": 1}
+        for body in ({"text": self.REMOVE, "option": True, "seen": 1}, {**click, "option": "1"},
+                     {k: v for k, v in click.items() if k != "seen"}, {**click, "seen": None},
+                     {**click, "seen": "1"}, {**click, "seen": -1}, {"text": "x", "parent": mid, "seen": 1}):
             self.assertEqual(self.call("POST", body=body)[0], 400, body)
         self.assertEqual(len(store.list_inbox(self.conn)), 1)
         st, m = self.click(mid, self.REMOVE)
@@ -1885,6 +1896,39 @@ class ReplyOptions(Served):
         self.assertEqual(self.click(mid, self.KEEP)[0], 409)                      # answered: no second click
         typed = self.call("POST", body={"text": self.REMOVE, "parent": mid})[1]
         self.assertEqual(self.row(typed["id"])["origin"], "typed")
+
+    def test_a_click_on_a_card_that_missed_a_reply_is_refused(self):
+        """The newer reply asks another question with the same option text: the owner has not read it."""
+        mid = self.ask(self.REMOVE)
+        seen = self.shown(mid)                                                    # the page is loaded here
+        time.sleep(0.01)
+        self.run_("inbox.reply", message_id=mid, answer="Correction: remove the whole panel?", needs_input=True,
+                  options=[self.REMOVE])
+        st, err = self.click(mid, self.REMOVE, seen=seen)
+        self.assertEqual(st, 409)
+        self.assertIn("no longer offered", err["error"])
+        self.assertEqual(len(store.list_inbox(self.conn)), 1)
+        self.assertEqual(self.click(mid, self.REMOVE)[0], 201)                    # after the reload
+
+    def test_a_reply_by_code_from_before_the_options_ends_the_offer(self):
+        """A session still running the old code rewrites answer_parts with text and at only."""
+        def old_replies(m):
+            return [{"text": p["text"], "at": p["at"]} for p in json.loads(m["answer_parts"] or "[]")]
+        mid = self.ask(self.REMOVE)
+        time.sleep(0.01)
+        with mock.patch.object(store, "inbox_replies", old_replies):
+            self.run_("inbox.reply", message_id=mid, answer="Also: shall I drop the old database?", needs_input=True)
+        self.assertEqual((self.thread(mid)["options"], self.thread(mid)["needs_input"]), ([], True))
+        self.assertEqual(self.click(mid, self.REMOVE)[0], 409)
+
+    def test_a_later_reply_keeps_the_earlier_ones_options_and_the_audit_names_them(self):
+        mid = self.ask(self.REMOVE)
+        time.sleep(0.01)
+        self.run_("inbox.reply", message_id=mid, answer="Or keep it?", needs_input=True, options=[self.KEEP])
+        self.assertEqual([r.get("options") for r in store.inbox_replies(self.row(mid))], [[self.REMOVE], [self.KEEP]])
+        audit = next(a for a in store.audit_log(self.conn, 5, "inbox") if a["action"] == "inbox.reply")
+        self.assertEqual(audit["after"]["options"], [self.KEEP])
+        self.assertNotIn("Or keep it?", json.dumps(audit))
 
     def test_cli(self):
         mid = self.post("Should the switch go?")["id"]
@@ -1898,28 +1942,7 @@ class ReplyOptions(Served):
         self.assertIsNone(self.row(mid)["answer"])
         self.assertIn("with a verb", "".join(out))
         self.assertEqual(cli("--needs-input", "--option", self.REMOVE, "--option", self.KEEP), 0)
-        self.assertEqual(json.loads(self.row(mid)["reply_options"]), [self.REMOVE, self.KEEP])
-
-    def test_an_older_database_gets_the_column(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "old.db")
-            store.connect(path, create=True).close()
-            raw = sqlite3.connect(path)
-            sql = raw.execute("SELECT sql FROM sqlite_master WHERE name='inbox_messages'").fetchone()[0]
-            self.assertIn(", reply_options TEXT", sql)
-            raw.execute("DROP TABLE inbox_messages")                              # this sqlite has no DROP COLUMN
-            raw.execute(sql.replace(", reply_options TEXT", ""))
-            raw.execute("INSERT INTO inbox_messages(created_at, created_by, session_id, text, needs_input, answer, "
-                        "answered_at) VALUES ('2026-12-01T10:00:00+00:00', 'owner', ?, 'old', 1, 'a?', "
-                        "'2026-12-01T10:01:00+00:00')", (SID,))
-            raw.commit()
-            raw.close()
-            c = store.connect(path)
-            try:
-                rows = store.inbox_thread_rows(c, 1)
-                self.assertEqual((rows[0]["reply_options"], inbox.offered_options(rows)), (None, []))
-            finally:
-                c.close()
+        self.assertEqual(store.inbox_replies(self.row(mid))[-1]["options"], [self.REMOVE, self.KEEP])
 
 
 class CLI(DB):
@@ -1991,9 +2014,12 @@ class Quickview(DB):
             self.assertIn(s, page, s)
         for s in ("m.waiting", "followBox", "details.fu", "D-378", "D-377", "t.answered"):   # yellow state, follow-up box
             self.assertIn(s, page, s)
-        for s in ("replyOptions(t)", "data-ropt", "parent: id, option: true", "t.options", "no longer offered"):   # D-440
+        for s in ("replyOptions(t)", "data-ropt", "parent: id, option: true", "t.options", "no longer offered",   # D-440
+                  'seen: Number(b.getAttribute("data-seen"))', "optNote[id] = why"):
             self.assertIn(s, page, s)
-        self.assertIn("esc(o) + \"</button>\"", page[page.index("function replyOptions"):page.index("function cardItem")])
+        buttons = page[page.index("function replyOptions"):page.index("function cardItem")]
+        self.assertIn("esc(o) + \"</button>\"", buttons)
+        self.assertIn("data-seen=\"' + replyCount(t.rows)", buttons)
         self.assertNotIn("threadItem", page)                                  # one card model, no second thread list
         for s in ("box.notices", "data-notice", '"/notice/"', "n.title", "n.text"):   # D-306: notices
             self.assertIn(s, page, s)

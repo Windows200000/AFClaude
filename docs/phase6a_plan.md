@@ -64,7 +64,7 @@ The names W0–W11 in code comments, the README and the 6b/6c plans mean the old
 
 ### 3.1 The first owner preview (S1, S2; D-211)
 
-**Reply options (D-440).** Thread cards need the suggested-answer buttons the temp dashboard has: a thread's `options` (`inbox.thread_view`), a click posted as a follow-up with `option: true`.
+**Reply options (D-440).** Thread cards need the suggested-answer buttons the temp dashboard has: a thread's `options` (`inbox.thread_view`), a click posted as a follow-up with `option: true` and `seen` (the replies the card showed); a refused click (a newer reply) is said on the card.
 
 **Content.** Static files with dummy data, no backend: the preview build has no API client transport but the mock, and its page forbids every connection (`connect-src 'none'`). Screens in S1: the frame with the top bar, and Home (inbox with one answer field per question, message box with queued list, reply bubbles and the yellow "waiting" state, the two usage lines, "Holding until", the lineup). In S2: sign-in, second step, setup link page, recovery codes, account, time-zone popup.
 

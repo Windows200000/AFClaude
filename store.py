@@ -1397,10 +1397,7 @@ COLUMNS = {
                        ("notice_id", "INTEGER"),
                        # D-409: {"title", "text"} of the notice as it stood when the owner wrote this message of a
                        # notice's thread (a refreshed review notice keeps what was replied to)
-                       ("notice_quote", "TEXT"),
-                       # D-440: the suggested answers of the newest reply on this message (inbox reply --option, a JSON
-                       # list), set anew by every reply; offered while the thread waits for the owner (inbox.offered_options)
-                       ("reply_options", "TEXT")],
+                       ("notice_quote", "TEXT")],
     # phase 4b Q3: the owner confirmed this task-manager entry (decision.confirm, question.decide); from then
     # on it is protected like an owner's entry (D-104)
     "decisions": [("confirmed_at", "TEXT"), ("confirmed_by", "TEXT")],
@@ -3396,15 +3393,23 @@ def question_options(options: object) -> list[str] | None:
     return out
 
 
-# D-440: an option of a reply that is only one of these (case, spaces and punctuation ignored) doesn't say what it approves
-BARE_AGREEMENTS = ("ok", "okay", "yes", "no", "sure", "fine", "ja", "nein")
+# D-440: an option of a reply made of these words alone (English, German; case, spaces and punctuation ignored)
+# doesn't say what it approves
+BARE_WORDS = frozenset((
+    "ok okay k yes yep yeah no nope sure fine please thanks agreed approved go ahead do it that sounds looks good "
+    "ja jo nein nö klar alles passt gut gerne danke bitte einverstanden genehmigt in ordnung mach das es").split())
 
 
 def reply_options(options: object) -> list[str] | None:
-    """The suggested answers of a reply to the owner (D-440): as question_options, and none may be a bare agreement."""
+    """The suggested answers of a reply to the owner (D-440): as question_options, and none may hold a NUL or be
+    a bare agreement (filler words only, BARE_WORDS) or a single letter or digit."""
     out = question_options(options)
     for o in out or []:
-        if "".join(c for c in o.casefold() if c.isalnum()) in ("", *BARE_AGREEMENTS):
+        if "\0" in o:
+            raise ValueError("an option must not contain NUL characters")
+        words = re.findall(r"[^\W_]+", o.casefold())
+        joined = "".join(words)             # "o.k." is "ok"
+        if len(joined) <= 1 or joined in BARE_WORDS or all(w in BARE_WORDS for w in words):
             raise ValueError(f"option {o!r} does not say what it approves: name the action with a verb, "
                              'e.g. "Yes, remove the switch"')
     return out
@@ -5386,16 +5391,18 @@ INBOX_VERDICTS = ("now", "note")
 INBOX_TEXT_MAX = 4000          # characters (a "now" message is typed into tmux in one go)
 INBOX_FIELDS = ("status", "verdict", "verdict_reason", "triaged_at", "triage_cost_usd", "triage_usage",
                 "hold", "hold_since", "retry_after", "triage_attempts", "delivered_at", "delivered_via", "included_at", "included_by",
-                "answer", "answered_at", "error", "error_at", "dismissed_at", "needs_input", "answer_parts", "reply_options")
+                "answer", "answered_at", "error", "error_at", "dismissed_at", "needs_input", "answer_parts")
 
 
-def inbox_replies(m: Mapping[str, Any]) -> list[dict[str, str]]:
-    """The task-manager's replies on a message, oldest first, each {"text", "at"} (D-387): its answer_parts; a
-    message answered before they were kept (NULL) has its one `answer` as a single reply."""
+def inbox_replies(m: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The task-manager's replies on a message, oldest first, each {"text", "at"} (D-387), plus "options" where
+    that reply offered suggested answers (D-440): its answer_parts; a message answered before they were kept
+    (NULL) has its one `answer` as a single reply."""
     if m.get("answer_parts"):
         parts = json.loads(m["answer_parts"])
         assert isinstance(parts, list)
-        return [{"text": str(p["text"]), "at": str(p["at"])} for p in parts]
+        return [{"text": str(p["text"]), "at": str(p["at"]),
+                 **({"options": [str(o) for o in p["options"]]} if p.get("options") else {})} for p in parts]
     return [{"text": m["answer"], "at": m["answered_at"]}] if m.get("answer") else []
 
 

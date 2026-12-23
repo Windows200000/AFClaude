@@ -640,7 +640,8 @@ def offered_options(rows: list[dict[str, Any]]) -> list[str]:
     if not thread_needs_input(rows):
         return []
     last = max((m for m in rows if m["answered_at"]), key=lambda m: m["answered_at"])
-    return [str(o) for o in json.loads(last["reply_options"])] if last.get("reply_options") else []
+    replies = store.inbox_replies(last)
+    return list(replies[-1].get("options", [])) if replies else []
 
 
 def answers_needs_input(conn: sqlite3.Connection, m: dict[str, Any]) -> bool:
@@ -659,10 +660,11 @@ def thread_view(conn: sqlite3.Connection, rows: list[dict[str, Any]], now: datet
                 reset: timedelta | None = None) -> dict[str, Any]:
     """A thread card (D-324): the first message (`id`, the thread's id) and its follow-ups as `rows` (message_view
     each, oldest first; the first answers a question: `question` carries id, title, text, D-304), `needs_input`
-    (it belongs under "Needs your input"), `options` (D-440: the suggested answers offered, offered_options), `collapsed` (any other card quiet for ui_chat_reset_hours), `waiting`
-    (a message of it still waits for the task-manager's reply, D-378), `answered` (a message of the thread has a reply,
-    which answers the earlier ones too: only such a thread can be dismissed; one that waits has a card only because
-    the owner followed it up, D-377)."""
+    (it belongs under "Needs your input"), `options` (D-440: the suggested answers offered, offered_options),
+    `collapsed` (any other card quiet for ui_chat_reset_hours), `waiting` (a message of it still waits for the
+    task-manager's reply, D-378), `answered` (a message of the thread has a reply, which answers the earlier ones
+    too: only such a thread can be dismissed; one that waits has a card only because the owner followed it up,
+    D-377)."""
     root = rows[0]
     q = store.get_task(conn, root["question_id"]) if root.get("question_id") is not None else None
     n = quoted(root)

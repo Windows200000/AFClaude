@@ -838,6 +838,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   var authHtml = "", inputHtml = "", inputCount = 0, threads = [], notices = [], questions = [], threadErr = "", threadKey = null;
   var qDraft = {};     // typed answers / notes by field key, kept over a repaint (a poll must not eat them)
   var cardOpen = {};   // D-324: the owner's open / closed choice for a card in the message area, kept over a repaint
+  var optNote = {};    // D-440: why a suggested answer was refused, by thread, kept over the repaint that shows the newer reply
   // how many replies a card shows, sent with Dismiss: a reply it did not show stays in view (D-409)
   function replyCount(rows) {
     return rows.reduce(function (a, r) { return a + (r.replies || []).length; }, 0);
@@ -852,7 +853,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       (t ? t.rows.map(msgItem).join("") + replyOptions(t) : "") +
       '<div class="thr-reply">' + draft("r" + n.id, 2, "Your reply to this notice") +
       '<button type="button" data-reply-notice="' + n.id + '">Send</button></div>' +
-      '<div class="thr-end"><span class="t"></span><button type="button" data-notice="' + n.id + '" data-seen="' + seen + '"' +
+      '<div class="thr-end"><span class="t">' + esc((t && optNote[t.id]) || "") + '</span><button type="button" data-notice="' + n.id + '" data-seen="' + seen + '"' +
       (wait ? ' data-tip="The answer to your reply will show in the message box"' : "") + '>Dismiss</button></div></div>';
   }
   // D-324: a thread card's content: the first message and its reply, the follow-ups, a reply field for this
@@ -865,13 +866,13 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       t.rows.map(msgItem).join("") + replyOptions(t) +
       '<div class="thr-reply">' + draft("t" + t.id, 2, "Your reply in this thread") +
       '<button type="button" data-thread="' + t.id + '">Send</button></div>' +
-      '<div class="thr-end"><span class="t"></span>' + (t.answered === false ? "" : '<button type="button" data-dismiss="' + t.id +
+      '<div class="thr-end"><span class="t">' + esc(optNote[t.id] || "") + "</span>" + (t.answered === false ? "" : '<button type="button" data-dismiss="' + t.id +
       '" data-seen="' + replyCount(t.rows) + '" data-tip="Last activity ' + esc(t.activity_berlin) + '">Dismiss</button>') + "</div>";
   }
   // D-440: the suggested answers of the thread's newest reply, one button each like a question's options
   function replyOptions(t) {
     var opts = (t.options || []).map(function (o, i) {
-      return '<button type="button" data-ropt="' + t.id + '" data-i="' + i + '">' + esc(o) + "</button>";
+      return '<button type="button" data-ropt="' + t.id + '" data-seen="' + replyCount(t.rows) + '" data-i="' + i + '">' + esc(o) + "</button>";
     }).join("");
     return opts ? '<div class="q-opts">' + opts + "</div>" : "";
   }
@@ -1001,6 +1002,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     if (note) note.textContent = "";
     api("", { text: text, parent: id }).then(function (m) {
       delete qDraft["t" + id];
+      delete optNote[id];
       setThreads(threads.map(function (t) {
         if (t.id !== id) return t;
         var n = JSON.parse(JSON.stringify(t));
@@ -1017,7 +1019,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     });
   });
   // D-440: a suggested answer goes as the owner's follow-up in that thread, by the same endpoint as a typed one
-  // (`option`: the server takes it only while it is still offered); what is typed in the box stays
+  // (`option`: the server takes it only while it is still offered and `seen`, the replies the card showed, is all
+  // there are); what is typed in the box stays
   document.addEventListener("click", function (ev) {
     var b = ev.target.closest && ev.target.closest("button[data-ropt]");
     if (!b) return;
@@ -1028,8 +1031,10 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     if (!t) return;
     var lock = function (on) { Array.prototype.forEach.call(btns, function (x) { x.disabled = on; }); };
     lock(true);
+    delete optNote[id];
     if (note) note.textContent = "";
-    api("", { text: t.options[Number(b.getAttribute("data-i"))], parent: id, option: true }).then(function (m) {
+    api("", { text: t.options[Number(b.getAttribute("data-i"))], parent: id, option: true,
+      seen: Number(b.getAttribute("data-seen")) }).then(function (m) {
       var done = function (x) {
         if (!x || x.id !== id) return x;
         var c = JSON.parse(JSON.stringify(x));
@@ -1046,8 +1051,13 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       pollMessages(true);
     }).catch(function (e) {
       lock(false);
-      if (note) note.textContent = "Not sent: " + e.message;
-      if (/no longer offered/.test(e.message)) pollMessages(false);   // stale: the page reloads
+      var stale = /no longer offered/.test(e.message), why = "Not sent: " + (stale ?
+        "this answer is no longer offered. Read the newest reply in this thread, then answer." : e.message);
+      if (note) note.textContent = why;
+      if (stale) {                 // the card is reloaded with the newer reply; the reason stays on it
+        optNote[id] = why;
+        pollMessages(false);
+      }
     });
   });
   // D-409: Send on a notice card posts the reply to that notice; the card shows it at once, waiting
@@ -1061,6 +1071,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     note.textContent = "";
     api("", { text: text, notice: id }).then(function (m) {
       delete qDraft["r" + id];
+      delete optNote[m.parent || m.id];
       setThreads(threads, notices.map(function (n) {
         if (n.id !== id) return n;
         var c = JSON.parse(JSON.stringify(n));
