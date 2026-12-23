@@ -196,7 +196,7 @@ Needed on the host: Linux with Docker and compose, Python 3.9 or later, tmux, Cl
    (umask 077; [ -e ~/.config/afclaude/quickview.key ] || openssl rand -hex 32 > ~/.config/afclaude/quickview.key)
    ```
 4. Install the host kit yourself (not from a Claude session): `docker/install_host_bridge.sh --root <working folder> --data <data folder>`. The working folder is where AFClaude's sessions run: an existing folder outside the data folder, and the one you name again in step 5.
-5. `python3 tools/deploy.py`, then `afclaude setup` (the wrapper the kit installed). It checks the host, asks for the working folder, the Claude plan and a Claude sign-in, and ends with the install ready and paused. Check with `afclaude host check`, then `afclaude tasks automation resume`.
+5. `python3 tools/deploy.py`, then `afclaude setup` (the wrapper the kit installed). It checks the host, asks for the working folder, the Claude plan and a Claude sign-in, and ends with the install ready and paused. Check with `docker exec afclaude-runner afclaude host check` (the wrapper's container has no host bridge, so `host check` refuses there), then `afclaude tasks automation resume`.
 
 ## AFClaude container (docker/)
 

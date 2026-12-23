@@ -371,8 +371,8 @@ def step_finish(env: Env) -> dict[str, Any]:
     paused = bool(env.setting("automation_paused"))
     if not paused:
         env.perform("automation.set", {"paused": True, "reason": "set up: check the host, then resume (D-173)"})
-    env.out("The setup is done: the install is ready and paused. Look at `afclaude host check`, then resume with "
-            "`afclaude tasks automation resume`.")
+    env.out("The setup is done: the install is ready and paused. Look at the host checks (on the host: `docker exec "
+            "afclaude-runner afclaude host check`), then resume with `afclaude tasks automation resume`.")
     return {"paused": True}
 
 

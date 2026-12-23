@@ -13,7 +13,7 @@ import textwrap
 import types
 import unittest
 from datetime import timedelta
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from unittest import mock
 
@@ -944,7 +944,16 @@ class Surfaces(Base):
             self.assertEqual(hostcheck.main(["check", "nope"]), 2)
             self.assertEqual(hostcheck.main([]), 2)
 
-    def test_cli_through_the_afclaude_command(self):
+    def test_cli_check_refuses_in_a_container_without_the_bridge(self):
+        for service in ("mcp", "web"):
+            err = StringIO()
+            with mock.patch.dict(os.environ, {"AFCLAUDE_SERVICE": service}), redirect_stderr(err):
+                self.assertEqual(hostcheck.main(["check"]), 2)
+            self.assertIn("docker exec afclaude-runner afclaude host check", err.getvalue())
+        self.assertEqual((self.rows(), self.alerts), ({}, []))     # nothing checked, nothing stored
+        with mock.patch.dict(os.environ, {"AFCLAUDE_SERVICE": "mcp"}), redirect_stdout(StringIO()):
+            self.assertEqual(hostcheck.main(["status"]), 0)        # reading the stored results is fine there
+
         import afclaude
         py = sys.executable
         self.assertEqual(afclaude.resolve(["host", "check", "e2e"]), [py, os.path.join(HERE, "hostcheck.py"), "check", "e2e"])
