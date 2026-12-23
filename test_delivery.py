@@ -21,6 +21,7 @@ import os
 import sqlite3
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -251,14 +252,26 @@ class Notice(Delivery):
             self.assertEqual(reminder.run_notice(self.tm_session), "")
 
 
-class InboxPrompt(Delivery):
-    """D-393: the owner's noted inbox messages reach the task-manager with its next prompt, once."""
+class PromptHook(Delivery):
+    """The hook itself, run with a prompt."""
 
     def setUp(self):
         super().setUp()
         self.env = mock.patch.dict(os.environ, {"AFCLAUDE_DB": self.db, "CLAUDE_GUARD_DISABLE": "1"})
         self.env.start()
         self.addCleanup(self.env.stop)
+
+    def prompt(self, session=None, text="what is the state?"):
+        payload = json.dumps({"session_id": session or self.tm_session, "cwd": HERE, "prompt": text})
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(reminder.main(), 0)
+        return json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"], err.getvalue()
+
+
+class InboxPrompt(PromptHook):
+    """D-393: the owner's noted inbox messages reach the task-manager with its next prompt, once."""
 
     def note(self, text, verdict="note", session=None):
         m = actions.perform(self.conn, "inbox.post", {"text": text, "session_id": session or self.tm_session},
@@ -269,14 +282,6 @@ class InboxPrompt(Delivery):
 
     def status(self, mid):
         return store.get_inbox(self.conn, mid)["status"]
-
-    def prompt(self, session=None, text="what is the state?"):
-        payload = json.dumps({"session_id": session or self.tm_session, "cwd": HERE, "prompt": text})
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(err):
-            self.assertEqual(reminder.main(), 0)
-        return json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"], err.getvalue()
 
     def test_a_noted_message_comes_with_the_next_prompt_once_and_is_marked_included(self):
         a, b = self.note("Goal for later: a dark mode."), self.note("Second note")
@@ -386,6 +391,52 @@ class InboxPrompt(Delivery):
             ctx, _ = self.prompt()
         self.assertEqual(ctx, reminder.REMINDER + "\n" + reminder.INBOX_BUSY_NOTE)
         self.assertEqual(self.status(mid), "noted")
+
+
+class RunPace(PromptHook):
+    """D-417: a chat that has become a run gets its pace with the session's next prompt, once."""
+
+    def pace(self, minutes=60, text="this chat counts as a run since 10:00"):
+        until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        actions.state_save(self.conn, "keepalive", {"pace_notes": {self.tm_session: {"text": text, "until": until.isoformat()}},
+                                                    "handled": {"x": {"at": "2026-12-22T10:00:00+00:00"}}},
+                           mode="file", actor="runner:keepalive", via="runner")
+
+    def rows(self):
+        return sorted(json.loads(p)[0] for p in store.state_rows(self.conn, "keepalive"))
+
+    def test_the_next_prompt_carries_it_once_a_workers_report_too(self):
+        self.pace()
+        self.assertEqual(self.prompt(session=self.sess["B"])[0], reminder.REMINDER)           # another task-manager's
+        report = "<task-notification>\n<task-id>a1</task-id>\n</task-notification>"
+        self.assertEqual(self.prompt(text=report)[0], reminder.REMINDER + "\nthis chat counts as a run since 10:00")
+        self.assertEqual(self.rows(), ["handled"])                                            # only the note is gone
+        self.assertEqual(self.prompt()[0], reminder.REMINDER)
+        with mock.patch.object(store, "connect", side_effect=AssertionError("connected")):    # the fast path
+            self.assertEqual(reminder.pace_notice(self.tm_session, "hi"), "")
+
+    def test_a_local_command_leaves_it_and_a_keep_alive_message_takes_its_place(self):
+        self.pace()
+        for local in ("/usage", "!ls", "# note"):
+            self.assertEqual(reminder.pace_notice(self.tm_session, local), "")
+        self.assertEqual(self.rows(), ["handled", "pace_notes"])
+        pasted = '\n\n<pasted_content id="1">\n[keep-alive] A new run starts\n</pasted_content id="1">\n'
+        self.assertEqual(reminder.pace_notice(self.tm_session, pasted), "")
+        self.assertEqual(self.rows(), ["handled"])
+
+    def test_past_the_windows_end_it_is_void(self):
+        self.pace(minutes=-1)
+        self.assertEqual(self.prompt()[0], reminder.REMINDER)
+
+    def test_a_failure_is_shown_and_keeps_it(self):
+        self.pace()
+        for error, line in ((store.DBUnavailable("database is locked", "locked", "transient"), reminder.PACE_BUSY_NOTE),
+                            (RuntimeError("boom"), "the run's pace could not be told: RuntimeError: boom")):
+            with mock.patch.object(actions, "state_save", side_effect=error):
+                ctx, err = self.prompt()
+            self.assertIn(line, ctx)
+            self.assertIn(line, err)
+        self.assertIn("counts as a run", self.prompt()[0])
 
 
 class Bounded(Delivery):

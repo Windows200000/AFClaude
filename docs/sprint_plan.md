@@ -204,7 +204,7 @@ Tests: `test_sprint_gate` (each other start skipped and not replayed, the going 
 - `stage_eta`: while a sprint is open, this week's capacity is every session window back to back until the week is at `last_stretch_target_pct`, instead of the night plan. No extra reset is predicted; these windows serve only the stages of the sprint's own project (S5 review), and while that project is paused the night plan stands (D-422).
 - `owner_words.KEEPALIVE_PREFIXES` needed no change: every sprint message starts with `[keep-alive]` (checked in test_owner_words).
 
-**S6 Prompts and rules (not live code; prompts are read at each send).** `prompts/run_sprint.md`, `sprint_ping.md`, `sprint_resume.md`, `sprint_end.md`, `sprint_week_full.md`; `manager_project.md`: in a sprint no own sleep timers, the stop rules, the week-full notice + chat; `keepalive.py --decide` sprint line (this one is live: fold into S2 if S6 runs before S2's merge); `prompts/README.md`. Tests: `test_prompts` renders each with its fields. Done: a rendered start / ping / resume reads as §3.4.
+**S6 Prompts and rules (not live code; prompts are read at each send). Status 23.12.: built and reviewed, on branch `chat-sprint`.** `prompts/run_sprint.md`, `sprint_ping.md`, `sprint_resume.md`, `sprint_end.md`, `sprint_week_full.md`; `manager_project.md`: in a sprint no own sleep timers, the stop rules, the week-full notice + chat; `keepalive.py --decide` sprint line (this one is live: fold into S2 if S6 runs before S2's merge); `prompts/README.md`. Tests: `test_prompts` renders each with its fields. Done: a rendered start / ping / resume reads as §3.4.
 
 ## 7. Questions for the owner
 

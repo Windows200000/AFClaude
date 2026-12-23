@@ -1,0 +1,1 @@
+AFClaude: this chat counts as a run since {started} ({reason}; D-417), like one the keep-alive starts, but it has no budget of its own. {pace} When you stop for good, run `python3 keepalive.py --run-stopped` as your last step (D-224); a pause a timer of yours ends is no stop.

@@ -623,6 +623,9 @@ class WorkEndSpans(unittest.TestCase):
         with mock.patch("run_metrics.read_rows", return_value=[a, inside, over]):
             got = se.run_sessions("x")
         self.assertEqual(got, [(t0, t0 + timedelta(hours=3), 0.6), (t0 + timedelta(hours=3), t0 + timedelta(hours=4), 0.2)])
+        inside["work_end"] = (t0 + timedelta(hours=3.5)).isoformat()             # its workers go on past a's end
+        with mock.patch("run_metrics.read_rows", return_value=[a, inside]):
+            self.assertEqual(se.run_sessions("x")[1:], [(t0 + timedelta(hours=3), t0 + timedelta(hours=3.5), 0.0)])
 
 
 class UsageSplitTest(unittest.TestCase):

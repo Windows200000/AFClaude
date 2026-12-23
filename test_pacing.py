@@ -468,6 +468,9 @@ class ChatRuns(unittest.TestCase):
         rows = [{"run_id": "old"}, {"run_id": "f", "by_owner": False}, {"run_id": "c", "by_owner": True}]
         self.assertEqual([r["run_id"] for r in pm.fired_rows(rows)], ["old", "f"])
         self.assertEqual(pm.fired_rows(None), [])
+        booked = {"end": 1, "work_end": 2, "forecast_work_end": 4}                     # a row from before forecast_end
+        got = pm.fired_rows([booked, dict(booked, forecast_end=3)])
+        self.assertEqual([(r["end"], r["work_end"]) for r in got], [(1, 4), (3, 4)])
 
 
 class Predictor(unittest.TestCase):

@@ -1094,12 +1094,17 @@ class SprintAndChatRun(World):
         return [k for k, v in (ka.load_state().get("handled") or {}).items() if v.get("kind") == "chat"]
 
     def test_no_message_of_the_job_is_the_owners_chat(self):
-        """Start, keep-warm and resume as the job really types them, also as a paste: none is a sign of a chat run
-        and none starts the 10 min of quiet after the owner's last message (D-307)."""
+        """Start, keep-warm, resume, week full and end as the job really types them, also as a paste: none is a sign
+        of a chat run and none starts the 10 min of quiet after the owner's last message (D-307)."""
         import compact_timing
-        self.open(started=False)
+        self.open("extra-reset", started=False)
         self.run_until(RESET + 60 * MIN)
-        self.assertEqual({p for _, p, _ in self.typed}, {"run_sprint", "sprint_ping", "sprint_resume"})
+        for week in (99.0, 2.0, 99.0):          # full, the owner's extra reset, full again
+            self.week = week
+            self.write(SID, "assistant", self.now)
+            self.run_until(self.now + 90 * MIN)
+        self.assertEqual({p for _, p, _ in self.typed},
+                         {"run_sprint", "sprint_ping", "sprint_resume", "sprint_week_full", "sprint_end"})
         for _, prompt, msg in self.typed:
             for text in (msg, f"  <pasted_content id=\"5ef3\">\n{msg}\n</pasted_content>\n"):
                 e = {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}
