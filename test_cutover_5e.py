@@ -10,6 +10,7 @@ import fcntl
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -427,6 +428,59 @@ class ReadOnlyTest(unittest.TestCase):
         run.assert_not_called()
         with self.assertRaises(TypeError):
             Cutover()
+
+
+class OneOffTest(Base):
+    """A one-off replaces the image's entrypoint, which writes the bridge's known_hosts file: without it every host call fails on the strict
+    host key check. Its shell runs here as docker would run it (`sh <the words after the service>`), with a stub `python3`."""
+
+    ARGS = ["backup.py", "create", "--out", "/cutover/a b", "$(echo no)", "it's", '"q"', "*"]
+
+    def shell(self, key="ssh-ed25519 AAAAC3key root@h\n", kh=None):
+        argv, _ = self.make().oneoff(True, self.ARGS)
+        self.assertEqual(argv[argv.index("--entrypoint") + 1], "sh")
+        hk = os.path.join(self.tmp, "host.pub")
+        if key is not None:
+            with open(hk, "w") as fh:
+                fh.write(key)
+        bin_ = os.path.join(self.tmp, "bin")
+        os.makedirs(bin_, exist_ok=True)
+        with open(os.path.join(bin_, "python3"), "w") as fh:
+            fh.write("#!/bin/sh\nprintf '[%s]' \"$@\"\necho to-stderr >&2\nexit 7\n")
+        os.chmod(os.path.join(bin_, "python3"), 0o755)
+        self.kh = kh or os.path.join(self.tmp, "known_hosts")
+        env = {"PATH": f"{bin_}:/usr/bin:/bin", "AFCLAUDE_BRIDGE_KNOWN_HOSTS": self.kh, "AFCLAUDE_HOST_PUBKEY": hk}
+        return subprocess.run(["sh", *argv[argv.index("afclaude-runner") + 1:]], capture_output=True, text=True, env=env, timeout=60)
+
+    def test_it_writes_known_hosts_and_keeps_the_arguments_exit_code_and_stdout(self):
+        r = self.shell()
+        self.assertEqual((r.returncode, r.stderr), (7, "to-stderr\n"))
+        self.assertEqual(r.stdout, "".join(f"[{a}]" for a in self.ARGS))     # nothing of the shell's own on stdout (the JSON document)
+        with open(self.kh) as fh:
+            self.assertEqual(fh.read(), "afclaude-host ssh-ed25519 AAAAC3key\n")
+
+    def test_without_a_known_hosts_file_nothing_runs(self):
+        for why, kw in (("no host key", {"key": None}), ("an empty key", {"key": ""}), ("half a key", {"key": "ssh-ed25519\n"}),
+                        ("a file that can't be written", {"kh": self.tmp})):
+            with self.subTest(why):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(os.path.join(self.tmp, "host.pub"))
+                r = self.shell(**kw)
+                self.assertEqual((r.returncode, r.stdout), (78, ""), r.stderr)
+                self.assertIn("no known_hosts for the host bridge", r.stderr)
+                self.assertIn("nothing was run", r.stderr)
+                self.assertFalse(os.path.isfile(self.kh))
+
+    def test_the_image_the_entrypoint_and_the_driver_name_the_same_files(self):
+        def read(name):
+            with open(os.path.join(HERE, "docker", name)) as fh:
+                return fh.read()
+        image = re.search(r"\bAFCLAUDE_BRIDGE_KNOWN_HOSTS=(\S+)", read("Dockerfile")).group(1)
+        for var, path in (("AFCLAUDE_BRIDGE_KNOWN_HOSTS", image), ("AFCLAUDE_HOST_PUBKEY", "/run/host_ssh/ssh_host_ed25519_key.pub")):
+            default = "${%s:-%s}" % (var, path)
+            self.assertIn(default, read("entrypoint.sh"))
+            self.assertIn(default, cutover_5e.ONEOFF_SH)
+        self.assertIn(":/run/host_ssh/ssh_host_ed25519_key.pub:ro", read("compose.services.yml"))
 
 
 class FoldersTest(Base):

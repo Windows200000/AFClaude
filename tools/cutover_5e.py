@@ -102,6 +102,13 @@ TMUX_SESSION = "afclaude-cutover-5e"
 CONTAINER_RUN = "/cutover"             # where the run folder is mounted in a one-off container
 CONTAINER_DATA = "/app/data"
 SERVICE = "afclaude-runner"
+# What a one-off runs as `sh -c ONEOFF_SH sh <argv>`. It replaces the image's entrypoint, the only other writer of the bridge's
+# known_hosts file (the image's AFCLAUDE_BRIDGE_KNOWN_HOSTS), so it writes that file itself, from the same mounted host public key:
+# host key checking stays strict, and without the file nothing runs (D-235). `exec python3 "$@"`: the arguments, the exit code and
+# stdout are the command's own.
+ONEOFF_SH = ('KH="${AFCLAUDE_BRIDGE_KNOWN_HOSTS:-/tmp/afclaude_known_hosts}"; HK="${AFCLAUDE_HOST_PUBKEY:-/run/host_ssh/ssh_host_ed25519_key.pub}"; '
+             'K="$(cut -d" " -f1,2 "$HK")" && case "$K" in *" "?*) printf "afclaude-host %s\\n" "$K" >"$KH" ;; *) false ;; esac || '
+             '{ echo "one-off: no known_hosts for the host bridge (host key $HK, file $KH): nothing was run" >&2; exit 78; }; exec python3 "$@"')
 GUARD = timedelta(minutes=60)          # as cutover_5b: no session-window start within this of now
 SESSIONS_WAIT = timedelta(minutes=15)  # §3.4 step 2
 LOGIN_WAIT = timedelta(hours=24)       # §3.4 step 7
@@ -579,16 +586,16 @@ class Cutover:
         return env
 
     def oneoff(self, new: bool, argv: Sequence[str], mounts: Sequence["tuple[str, str, str]"] = ()) -> "tuple[List[str], dict[str, str]]":
-        """`docker compose run --rm --no-deps --name N --entrypoint python3 afclaude-runner <argv>` on the OLD or the NEW side: a one-off container
-        of the image on that side's data folder, with the run folder mounted (the move file, the private password file). Named, so a timeout can
-        remove it by name (stop_container)."""
+        """`docker compose run --rm --no-deps --name N --entrypoint sh afclaude-runner -c ONEOFF_SH sh <argv>` on the OLD or the NEW side: a
+        one-off container of the image on that side's data folder that runs `python3 <argv>`, with the run folder mounted (the move file, the
+        private password file). Named, so a timeout can remove it by name (stop_container)."""
         checkout = self.new_checkout() if new else self.old
         vols: List[str] = []
         for host_path, cont_path, mode in mounts:
             vols += ["-v", f"{host_path}:{cont_path}:{mode}"]
         sub = next((a for a in argv[1:] if not a.startswith("-")), "x")
         name = f"{TMUX_SESSION}-{'new' if new else 'old'}-{os.path.splitext(argv[0])[0]}-{sub}"
-        return (self.compose(checkout, "run", "--rm", "--no-deps", "--name", name, "--entrypoint", "python3", *vols, SERVICE, *argv),
+        return (self.compose(checkout, "run", "--rm", "--no-deps", "--name", name, "--entrypoint", "sh", *vols, SERVICE, "-c", ONEOFF_SH, "sh", *argv),
                 self.side_env(new))
 
     def run_mount(self, mode: str) -> "tuple[str, str, str]":

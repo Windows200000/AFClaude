@@ -266,7 +266,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
-        print("error: the setup was interrupted: nothing was saved", file=sys.stderr)
+        print("error: the setup was interrupted: the steps it had finished stay saved; run `afclaude setup` again to continue from there",
+              file=sys.stderr)
         return 1
 
 
