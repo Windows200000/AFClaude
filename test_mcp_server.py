@@ -905,8 +905,9 @@ class Stdio(unittest.TestCase):
         # (phase 5a A4: 20373, after shortening their descriptions; 19000 would need other tools cut), 20600 for the
         # status / postpone words of the two (phase 5a A6: 20529; the identity text went into INSTRUCTIONS), 20750
         # for the hand-off's held_workers (D-340: 20670, after shortening the hand-off description), 20900 for
-        # afclaude_request's sprint kinds and mode (sprint mode S1: 20899, description kept short; the CLI has stop_pct and reason)
-        self.assertLess(size, 20900, f"tool list is {size} bytes")
+        # afclaude_request's sprint kinds and mode (sprint mode S1: 20899, description kept short; the CLI has stop_pct and reason),
+        # 21050 for the UI review rule in afclaude_ask (D-438: 21009)
+        self.assertLess(size, 21050, f"tool list is {size} bytes")
         a = json.loads(added.content[0].text)
         self.assertFalse(added.is_error)
         self.assertEqual((a["project"], a["project_source"], a["title"]), ("StdioProj", "cwd", "via stdio"))

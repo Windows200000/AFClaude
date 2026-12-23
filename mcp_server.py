@@ -453,6 +453,7 @@ async def afclaude_answer_task(id: int, answer: str) -> str:
 @tool("Ask the user a question you can't decide yourself: it becomes a blocked AFClaude task (kind question) in "
       "their inbox; their answer closes it (read it with afclaude_get_task). project: name or directory; default = "
       "the calling session's directory. options: short answer choices (the owner can always type their own). "
+      "UI to review: link a hosted HTML preview with mock data; screenshots only for small, specific points (D-437). "
       "Returns the task.")
 async def afclaude_ask(question: str, project: Optional[str] = None, options: Optional[list[str]] = None,
                        ctx: Optional[Context] = None) -> str:
