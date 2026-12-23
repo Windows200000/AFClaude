@@ -90,7 +90,7 @@ Working root exists, writable, trusted; `working_root_origin = legacy` (warn); n
 
 | step | state | where |
 |---|---|---|
-| X0 spike | part 1 done (no sign-in, no blocker); part 2 waits for the owner's one sign-in (§7) | `docs/phase5d_x0_spike.md`, design §10.4 |
+| X0 spike | done (part 1 without, part 2 with the owner's sign-in): no blocker for the separate dir; a copied login is unsafe, so the login is not carried | `docs/phase5d_x0_spike.md`, design §10.4 |
 | X1 settings, root, config-dir plumbing | merged; the legacy root is recorded by the deploy step | `workroot.py` |
 | X2 config dir provisioning | merged; kit part is patch 9 | `claudehome.py`, `claude_home/` |
 | X3 setup CLI | merged | `setup_steps.py`, `setupstate.py`, `plans.py` |
@@ -107,7 +107,7 @@ Working root exists, writable, trusted; `working_root_origin = legacy` (warn); n
 - **Build:** two throwaway config dirs and a throwaway root in scratch space: where `.claude.json`, credentials, `projects/`, `sessions/` land; settings and hooks loaded from the dir (`/status`, `claude doctor`); an MCP server registered there and seen by `claude mcp list`; trust flags honoured (no prompt in a launched tmux session); `claude agents --json` and the kit's process lookups find sessions of that dir; after the owner's sign-in into the first dir: `claude auth status`, `/usage` (the usage cache in that dir's `.claude.json`), Remote Control (`--remote-control --name`) appears in the app; a copied credentials file in the second dir while the first is used (does one get logged out, and when); `--resume` of a transcript after its project dir was renamed (by id, by path); `cleanupPeriodDays` honoured from the dir's settings.
 - **Done when:** the results replace design §10.4's "unknowns" row; a blocker → `claude_config_mode` stays `shared` for new installs too, and the owner is told why.
 - **Risk:** the throwaway login is a second sign-in of the owner's account; it is logged out and its dir deleted at the end.
-- **Status:** part 1 (everything that needs no sign-in: file locations, settings and hooks, `mcp add`, trust, `claude agents`, the resume lookup) is done and found no blocker: `docs/phase5d_x0_spike.md`, summarised in design §10.4. Part 2 (credentials location and `auth status`, `/usage`, Remote Control, the two-dirs logout question, resume after a rename, `cleanupPeriodDays`) needs the owner's sign-in; the design's "unknowns" row stays open for those items.
+- **Status:** part 1 (everything that needs no sign-in: file locations, settings and hooks, `mcp add`, trust, `claude agents`, the resume lookup) is done and found no blocker: `docs/phase5d_x0_spike.md`, summarised in design §10.4. Part 2 (signed in, 2026-12-23) found everything else working from the separate dir; a login copied to a second dir is signed out by the first refresh in the other one, so the login is never carried while the source stays in use.
 
 **X1: settings, root and config-dir plumbing.**
 - **Build:** §3.1's settings (validation in `actions.SETTINGS`); `driven_sessions.config_dir`/`cwd`; `ka_resume.sh --config-dir`, trust in that dir; the readers per session config dir; the deploy-step action that records this install's legacy root (`install.legacy_root`).
@@ -151,5 +151,5 @@ None open. D-296 answers the former question 1 (setup copies the owner's hook sc
 
 ## 7. Owner steps (no decision needed)
 
-- X0: sign in once into a throwaway Claude folder (one `claude auth login` line, printed by the spike), and again at the end to sign it out.
+- X0 (done): sign in once into a throwaway Claude folder; AFClaude signs it out after 5e's dress rehearsal.
 - X3/5e: sign in AFClaude's own Claude folder at setup (the printed line), and clone the project repos the guide lists after a restore on a new host.
