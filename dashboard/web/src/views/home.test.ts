@@ -91,7 +91,7 @@ test("a normal day shows what needs the owner, the usage, the plan and the proje
 test("with nothing waiting the page says so and shows no notices", () => {
   const html = page("quiet");
   assert.ok(html.includes("Nothing needs you."));
-  assert.ok(html.includes("Working now"));
+  assert.ok(html.includes("Running"));
   assert.ok(!html.includes(">Notices<"));
   assert.ok(!html.includes('class="badge"'));
 });
@@ -117,8 +117,8 @@ test("until the data is there no value is shown as if it were current", () => {
   for (const [scenario, expected] of [["loading", "Loading"], ["offline", "Can&#39;t reach AFClaude"]] as const) {
     const html = page(scenario);
     assert.ok(html.includes(expected) || html.includes(expected.replace("&#39;", "'")), `${scenario}: ${expected}`);
-    for (const text of ["Week end", "Tonight", "Holding until", "Needs your input", "Nothing needs you", "~78%",
-      'class="pill']) {
+    for (const text of ["Tonight", "Holding until", "Needs your input", "Nothing needs you", "~78%",
+      'class="tile', 'class="pill']) {
       assert.ok(!html.includes(text), `${scenario} must not show: ${text}`);
     }
   }

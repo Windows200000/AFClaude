@@ -202,7 +202,7 @@ sup {
 }
 
 .stat-caption,
-.holding-caption {
+.tile-caption {
   color: var(--muted);
   font-size: 10px;
   font-weight: 700;
@@ -741,30 +741,89 @@ h3 {
 
 /* overview */
 
-.usage {
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-}
-
-.usage-line {
+/* the usage and context tiles (D-426): six columns, so a row holds two usage tiles or three small ones */
+.tiles {
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 0.2rem 0.5rem;
-  align-items: baseline;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.5rem;
 }
 
-.usage-label {
-  font-weight: 650;
+.tile {
+  grid-column: span 2;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: default;
 }
 
-.usage-percent {
+.tile--usage {
+  grid-column: span 3;
+}
+
+.tile--wide {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.tile--warn {
+  border-color: var(--status-warn);
+}
+
+.tile--error {
+  border-color: var(--status-error);
+}
+
+.tile-caption {
+  white-space: nowrap;
+}
+
+/* the smallest phones: "AFClaude / you" must still fit a third of the row */
+@media (max-width: 370px) {
+  .tile {
+    padding-inline: 0.45rem;
+  }
+
+  .tile .tile-caption {
+    letter-spacing: 0.02em;
+  }
+}
+
+.tile-value {
+  font-size: 21px;
   font-weight: 750;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tile-counts {
+  display: inline-flex;
+  gap: 0.6rem;
+}
+
+.tile-own {
+  color: var(--accent-text);
+}
+
+.tile-slash {
+  margin: 0 0.2rem;
+  color: var(--muted);
+  font-weight: 450;
+}
+
+.tile-note {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .bar {
-  grid-column: 1 / -1;
   width: 100%;
   height: 8px;
   border-radius: 999px;
@@ -775,35 +834,24 @@ h3 {
   fill: var(--accent);
 }
 
-.bar--high rect {
+.bar--warn rect {
   fill: var(--status-warn);
 }
 
-.usage-reset {
-  grid-column: 1 / -1;
-  color: var(--muted);
-  font-size: 12px;
+.bar--error rect {
+  fill: var(--status-error);
 }
 
-.holding-line {
+.input-head {
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  width: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.2;
 }
 
-.holding-value {
-  font-size: 22px;
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
-}
-
-.holding-now {
-  color: var(--status-ok);
-}
-
-.holding-paused {
-  color: var(--status-warn);
+.input-cost {
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .phases h2,
@@ -962,7 +1010,8 @@ h3 {
   gap: 0.5rem;
 }
 
-.input > .tooltip {
+.input > .tooltip,
+.input > .input-head {
   align-self: center;
 }
 
@@ -1102,7 +1151,7 @@ h3 {
   line-height: 1.35;
   text-align: left;
   text-transform: none;
-  white-space: normal;
+  white-space: pre-line;
   pointer-events: none;
 }
 
@@ -1117,8 +1166,10 @@ h3 {
   margin: 6px 0 0;
 }
 
+/* no scaling and no sideways movement: the bubble is measured while this starts (tooltip.ts,
+   place()), and either would leave it cut off at the left edge */
 @keyframes tip-in {
-  from { opacity: 0; scale: 0.96; }
+  from { opacity: 0; translate: 0 3px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1255,8 +1306,3 @@ h3 {
   }
 }
 
-@media (max-width: 360px) {
-  .stat--week {
-    display: none;
-  }
-}

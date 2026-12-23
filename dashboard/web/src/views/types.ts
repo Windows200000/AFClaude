@@ -116,8 +116,55 @@ export interface PastItem {
 export interface TopBarData {
   /** Tonight's working hours, or null when the night is off. */
   readonly window: { readonly from: string; readonly to: string; readonly runs: number } | null;
-  /** Expected weekly usage at the end of the week, percent. */
-  readonly weekEnd: number | null;
+}
+
+/** The task-manager's chat: its size, the size it is reset at, the size a reset pays off from. */
+export interface ContextStatus {
+  readonly tokens: number;
+  readonly threshold: number;
+  readonly breakEven: number;
+}
+
+/** The prompt cache of that chat (D-237): until when it holds, and what reading the chat again
+ * costs, in percent of a session and of the week. */
+export interface CacheStatus {
+  readonly expiresAt: string;
+  readonly rereadSession: number;
+  readonly rereadWeek: number;
+}
+
+export interface HostIssue {
+  readonly level: "warn" | "fail";
+  readonly name: string;
+  readonly detail: string;
+  readonly fix: string | null;
+}
+
+export interface HostStatus {
+  readonly ranAt: string;
+  readonly total: number;
+  readonly issues: readonly HostIssue[];
+}
+
+/** What only the owner sees besides the usage lines and "Holding until" (D-298). A part is null
+ * when there is nothing to show: its tile says so, it is not left away. */
+export interface OwnerStatus {
+  /** How runs fill the session: typical time to full, the last run, a planned top-up. */
+  readonly fill: {
+    readonly toFullMs: number | null;
+    readonly lastRun: { readonly at: string; readonly from: number; readonly to: number } | null;
+    readonly topUpAt: string | null;
+  } | null;
+  /** Expected weekly usage at the reset and the line AFClaude holds back above, percent. */
+  readonly forecast: { readonly weekEnd: number; readonly threshold: number } | null;
+  /** The next start if the owner keeps using Claude as usual (D-200's second line). */
+  readonly expectedStart: string | null;
+  readonly context: ContextStatus | null;
+  readonly cache: CacheStatus | null;
+  readonly host: HostStatus | null;
+  /** This week's usage in weekly percent points. */
+  readonly split: { readonly afclaudePoints: number; readonly ownPoints: number } | null;
+  readonly review: { readonly at: string; readonly label: string } | null;
 }
 
 export interface Problem {
@@ -140,6 +187,8 @@ export interface HomeData {
   readonly notices: readonly Notice[];
   readonly usage: { readonly session: Meter | null; readonly week: Meter | null; readonly readAt: string | null };
   readonly holding: Holding;
+  /** Null for anyone but the owner: the server does not send it then (D-298). */
+  readonly owner: OwnerStatus | null;
   readonly phases: { readonly project: string; readonly steps: readonly Phase[] } | null;
   readonly lineup: readonly LineupItem[];
   readonly projects: readonly Project[];

@@ -8,6 +8,8 @@ import { Inbox, Notices } from "./inbox.ts";
 import { ThreadCard } from "./messages.ts";
 import { Overview } from "./overview.ts";
 import { Age, Field, Heading, WhenText, type Clock } from "./parts.ts";
+import { cacheMinutes, rereadLevel } from "./tiles.ts";
+import { statusClass } from "../theme.ts";
 import type { HomeActions, HomeData, Project, Task, TaskState } from "./types.ts";
 
 const TASK_WORDS: Readonly<Record<TaskState, string>> = {
@@ -64,6 +66,18 @@ function Queued(props: { readonly project: Project; readonly clock: Clock }) {
   ]);
 }
 
+/** Beside "Ask" when the cache is cold, so sending would read the whole chat again (D-237). */
+function RereadHint(props: { readonly data: HomeData }) {
+  const cache = props.data.owner?.cache ?? null;
+  if (cache === null || cacheMinutes(cache, props.data.now) > 0) return null;
+  const cost = `${cache.rereadSession.toFixed(1)}%`;
+  return h(Tooltip, {
+    short: `The cache is cold: sending now costs about ${cost} of a session extra, once.`,
+    className: "input-cost",
+    children: h("span", { className: statusClass(rereadLevel(cache.rereadSession)) }, `+${cost}`),
+  });
+}
+
 function ProjectBlock(props: { readonly project: Project; readonly data: HomeData; readonly clock: Clock;
   readonly actions: HomeActions }) {
   const { project, data, clock, actions } = props;
@@ -96,12 +110,16 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
           h(Field, { placeholder: "Do this…", button: "Add", onSend: (text) => actions.instruct(project.id, text) }),
         ]),
         h("div", { className: "input input--ask" }, [
-          h(Tooltip, {
-            short: "A question. You get a reply here.",
-            verbose: "It goes to the Claude that runs this project, which answers right away. While it waits, your "
-              + "message is yellow.",
-            children: h("span", { className: "input-label" }, "Ask"),
-          }),
+          h("span", { className: "input-head" }, [
+            h(Tooltip, {
+              short: "A question. You get a reply here.",
+              verbose: "It goes to the Claude that runs this project, which answers right away. While it waits, your "
+                + "message is yellow.",
+              children: h("span", { className: "input-label" }, "Ask"),
+            }),
+            // the cache figures are the current project's (one task-manager chat per project)
+            project.current ? h(RereadHint, { data }) : null,
+          ]),
           h(Field, { placeholder: "Ask anything…", button: "Send", onSend: (text) => actions.ask(project.id, text) }),
         ]),
       ])

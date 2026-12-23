@@ -25,7 +25,7 @@ test("the shell renders one nav link per page, by its plain name", () => {
 test("without data the top bar shows no value, no switch and no count", () => {
   const html = render(h(Shell, { env: fakeEnv("/") }));
   assert.equal(PLACEHOLDER_STATE.ready, false);
-  for (const text of ["Tonight", "Week end", 'class="pill', 'class="badge"']) {
+  for (const text of ["Tonight", 'class="pill', 'class="badge"']) {
     assert.ok(!html.includes(text), `must not show: ${text}`);
   }
 });

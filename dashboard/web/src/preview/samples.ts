@@ -51,7 +51,7 @@ const TYPICAL: HomeData = {
   paused: null,
   runner: "idle",
   problems: [],
-  topbar: { window: { from: "23", to: "09", runs: 2 }, weekEnd: 78 },
+  topbar: { window: { from: "23", to: "09", runs: 2 } },
   questions: [
     {
       id: "q-group",
@@ -106,6 +106,16 @@ const TYPICAL: HomeData = {
     readAt: ago(3),
   },
   holding: { kind: "until", at: "2027-03-17T23:00:00+01:00" },
+  owner: {
+    fill: { toFullMs: 2 * 60 * 60_000, lastRun: { at: ago(11 * HOURS), from: 3, to: 96 }, topUpAt: null },
+    forecast: { weekEnd: 78, threshold: 94 },
+    expectedStart: "2027-03-18T04:00:00+01:00",
+    context: { tokens: 80_000, threshold: 150_000, breakEven: 140_000 },
+    cache: { expiresAt: "2027-03-17T16:40:00+01:00", rereadSession: 2.1, rereadWeek: 0.2 },
+    host: { ranAt: ago(12), total: 18, issues: [] },
+    split: { afclaudePoints: 23, ownPoints: 38 },
+    review: { at: "2027-04-02T10:00:00+02:00", label: "Next usage review" },
+  },
   phases: {
     project: "Garden planner",
     steps: [
@@ -227,6 +237,14 @@ const QUIET: HomeData = {
   proposals: [],
   notices: [],
   holding: { kind: "now" },
+  // a run is filling the session: the cache is about to run out, the rest of the week is used later
+  owner: TYPICAL.owner && {
+    ...TYPICAL.owner,
+    fill: { toFullMs: 2 * 60 * 60_000, lastRun: { at: ago(11 * HOURS), from: 3, to: 96 },
+      topUpAt: "2027-03-17T15:50:00+01:00" },
+    cache: { expiresAt: "2027-03-17T15:48:00+01:00", rereadSession: 1.2, rereadWeek: 0.1 },
+    context: { tokens: 118_000, threshold: 150_000, breakEven: 140_000 },
+  },
   phases: TYPICAL.phases,
   projects: TYPICAL.projects.map((project) => ({
     ...project,
@@ -250,7 +268,24 @@ const PROBLEM: HomeData = {
     readAt: ago(4 * HOURS),
   },
   holding: { kind: "paused" },
-  topbar: { window: { from: "23", to: "09", runs: 2 }, weekEnd: 99 },
+  owner: TYPICAL.owner && {
+    ...TYPICAL.owner,
+    forecast: { weekEnd: 99, threshold: 94 },
+    expectedStart: null,
+    context: { tokens: 163_000, threshold: 150_000, breakEven: 140_000 },
+    cache: { expiresAt: "2027-03-17T11:40:00+01:00", rereadSession: 4.3, rereadWeek: 0.4 },
+    host: {
+      ranAt: ago(20),
+      total: 18,
+      issues: [
+        { level: "fail", name: "Backup copy", detail: "no new copy for 2 days",
+          fix: "check that the backup disk is connected" },
+        { level: "warn", name: "Disk space", detail: "91% full", fix: "delete old logs" },
+        { level: "warn", name: "Updates", detail: "a restart is waiting", fix: "restart the server when quiet" },
+      ],
+    },
+    split: { afclaudePoints: 58, ownPoints: 35 },
+  },
   projects: TYPICAL.projects.map((project) => project.id !== "bikes" ? project : {
     ...project,
     threads: [{
@@ -266,6 +301,7 @@ const PROBLEM: HomeData = {
 const GUEST: HomeData = {
   ...TYPICAL,
   viewer: true,
+  owner: null,
   notices: [],
   proposals: [],
   past: TYPICAL.past.filter((item) => item.project !== "Bike log"),

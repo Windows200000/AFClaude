@@ -1,80 +1,11 @@
-// The glance (design F1, D-201, D-230, D-297): the two usage lines, "Holding until", the current
-// project's phase strip and the lineup. Numbers only, no narrative.
+// The glance (design F1, D-230): the usage and context tiles (tiles.ts), the current project's
+// phase strip and the lineup. Numbers only, no narrative.
 import { h } from "preact";
 import { Tooltip } from "../components/tooltip.ts";
-import { formatAge, formatEta, formatFull } from "../format.ts";
-import { Heading, WhenText, type Clock } from "./parts.ts";
-import type { HomeData, Meter, Phase, PhaseState } from "./types.ts";
-
-/** A usage bar as an SVG rectangle: the CSP allows no style attribute to set a width. */
-function UsageLine(props: { readonly label: string; readonly meter: Meter | null; readonly clock: Clock;
-  readonly short: string; readonly verbose: string }) {
-  const { meter, clock } = props;
-  const percent = meter === null ? 0 : Math.max(0, Math.min(100, meter.percent));
-  return h(Tooltip, {
-    short: props.short,
-    verbose: props.verbose,
-    className: "usage-line",
-    children: [
-      h("span", { className: "usage-label" }, props.label),
-      h("span", { className: "usage-percent" }, meter === null ? "?" : `${Math.round(meter.percent)}%`),
-      h("svg", {
-        className: percent >= 90 ? "bar bar--high" : "bar",
-        viewBox: "0 0 100 6",
-        preserveAspectRatio: "none",
-        "aria-hidden": "true",
-      }, h("rect", { x: "0", y: "0", width: String(percent), height: "6" })),
-      h("span", { className: "usage-reset" },
-        meter === null ? "no reading" : ["resets ", h(WhenText, { at: meter.resetsAt, clock })]),
-    ],
-  });
-}
-
-function Usage(props: { readonly data: HomeData; readonly clock: Clock }) {
-  const { usage } = props.data;
-  const read = usage.readAt === null ? "" : ` Last read ${formatAge(usage.readAt, props.clock.now)} ago.`;
-  return h("section", { className: "card usage", "aria-label": "Usage" }, [
-    h(UsageLine, {
-      label: "Session",
-      meter: usage.session,
-      clock: props.clock,
-      short: `Used in this 5-hour session.${read}`,
-      verbose: `Claude limits usage per 5-hour session. At 100% everything waits for the reset.${read}`,
-    }),
-    h(UsageLine, {
-      label: "Week",
-      meter: usage.week,
-      clock: props.clock,
-      short: `Used this week.${read}`,
-      verbose: `Claude also limits usage per week, shared by you and AFClaude.${read}`,
-    }),
-  ]);
-}
-
-function Holding(props: { readonly data: HomeData; readonly clock: Clock }) {
-  const { holding } = props.data;
-  let value;
-  let short;
-  if (holding.kind === "now") {
-    value = h("span", { className: "holding-now" }, "Working now");
-    short = "AFClaude is working right now.";
-  } else if (holding.kind === "paused") {
-    value = h("span", { className: "holding-paused" }, "Paused");
-    short = "Nothing starts until you resume.";
-  } else {
-    value = h(WhenText, { at: holding.at, clock: props.clock });
-    short = `Next start: ${formatFull(holding.at, props.clock.timeZone)}.`;
-  }
-  return h("section", { className: "card holding" }, h(Tooltip, {
-    short,
-    verbose: `${short} It starts by itself inside its hours if there is usage to spare; the time can move later.`,
-    className: "holding-line",
-    children: [
-      h("span", { className: "holding-caption" }, holding.kind === "until" ? "Holding until" : "Now"),
-      h("span", { className: "holding-value" }, value),
-    ],
-  }));
-}
+import { formatEta } from "../format.ts";
+import { Heading } from "./parts.ts";
+import { UsageTiles } from "./tiles.ts";
+import type { HomeData, Phase, PhaseState } from "./types.ts";
 
 const PHASE_WORDS: Readonly<Record<PhaseState, string>> = {
   done: "Done",
@@ -146,8 +77,7 @@ export function Overview(props: { readonly data: HomeData }) {
   const { data } = props;
   const clock = { now: data.now, timeZone: data.timeZone };
   return h("aside", { className: "overview" }, [
-    h(Usage, { data, clock }),
-    h(Holding, { data, clock }),
+    h(UsageTiles, { data, clock }),
     h(Phases, { data }),
   ]);
 }

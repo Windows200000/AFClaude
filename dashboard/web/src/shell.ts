@@ -1,5 +1,5 @@
 // The app shell: the frame around every view (docs/phase6a_plan.md §3.8, design §3/§3.1): top bar
-// (automation, runner dot, tonight's window, expected week end, inbox badge, "?"), navigation
+// (automation, runner dot, tonight's window, inbox badge, "?"), navigation
 // (a side list on a wide screen, a bottom tab bar on a phone) and the failed-backup banner above
 // everything (D-350). A function of its props; real data is 6c's. Built with Preact's `h()`
 // directly (no JSX/.tsx).
@@ -29,7 +29,6 @@ export const PLACEHOLDER_STATE: ShellState = {
   paused: false,
   runner: "idle",
   window: null,
-  weekEnd: null,
   inboxCount: 0,
   canPause: false,
   backupFailing: null,
@@ -91,7 +90,7 @@ const TABS: ReadonlySet<KnownView> = new Set<KnownView>(["inbox", "queue", "wind
 
 const RUNNER: Readonly<Record<ShellState["runner"], { level: StatusLevel; label: string; short: string }>> = {
   working: { level: "ok", label: "working", short: "Working right now." },
-  idle: { level: "info", label: "idle", short: "Not working right now." },
+  idle: { level: "ok", label: "idle", short: "Watching. Not working right now." },
   problem: { level: "error", label: "problem", short: "Something is wrong." },
 };
 
@@ -150,8 +149,7 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
   return h("header", { className: "topbar" }, [
     h(Tooltip, {
       short: runner.short,
-      verbose: "Green: a session is working. Blue: nothing is running, the next start comes by itself. "
-        + "Red: a problem needs a look.",
+      verbose: "Green: AFClaude is watching, the next start comes by itself. Red: a problem needs a look.",
       className: "brand",
       children: [
         h("span", { className: "brand-mark" }, "AF"),
@@ -173,14 +171,6 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
         verbose: "Claude's usage comes in 5-hour sessions. These are the ones AFClaude may use tonight; you set the "
           + "hours for each weekday.",
         className: "stat--hours",
-      }),
-      h(Stat, {
-        caption: "Week end",
-        value: state.weekEnd === null ? "–" : `~${state.weekEnd}%`,
-        short: "Expected weekly usage when the week resets.",
-        verbose: "An estimate from your use so far this week and earlier weeks, including AFClaude's own work. "
-          + "AFClaude holds back so that you don't run out.",
-        className: "stat--week",
       }),
     ]),
     h(Tooltip, {
