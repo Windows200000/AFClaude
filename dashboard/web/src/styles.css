@@ -962,13 +962,6 @@ h3 {
   fill: var(--status-error);
 }
 
-.input-head {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  line-height: 1.2;
-}
-
 .input-cost {
   font-size: 12px;
   font-weight: 700;
@@ -1575,7 +1568,8 @@ select {
     padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--border);
     background: var(--bg);
-    z-index: 30;
+    /* above an open tooltip (.tooltip-bubble): no explanation is drawn over the bar */
+    z-index: 60;
   }
 
   .nav-link {

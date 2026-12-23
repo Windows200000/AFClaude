@@ -119,6 +119,16 @@ test("the questions on top have a line at the left and no card (D-445)", async (
   }
 });
 
+test("no explanation is drawn over the phone's bottom bar", async () => {
+  const css = await readFile(new URL("../styles.css", import.meta.url), "utf8");
+  const phone = css.slice(css.indexOf("@media (max-width: 760px)"));
+  const layer = (from: string, selector: RegExp) => {
+    const at = from.search(selector);
+    return Number(/z-index: (\d+);/.exec(from.slice(at, from.indexOf("}", at)))?.[1]);
+  };
+  assert.ok(layer(phone, /\n {2}\.nav \{/) > layer(css, /\n\.tooltip-bubble \{/));
+});
+
 test("a normal day shows what needs the owner, the usage, the plan and the projects", () => {
   const html = page("typical");
   for (const text of ["Needs your input", "Blocking", "How should the plant list be grouped?", "By sowing month",
