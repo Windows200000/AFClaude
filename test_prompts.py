@@ -424,6 +424,7 @@ class SameTextTest(unittest.TestCase):
             desc=ka.load_prompt("first_start_desc_ref").format(command="python3 /x/tasks.py project show N", size=20000))
         out["run_project"] = ka.load_prompt("run_project").format(project="N")   # a fragment, as keepalive uses it
         for part in ka.RULES_PARTS:
+        out["chat_run_pace"] = ka.load_prompt("chat_run_pace").format(started="10:00 CET", reason="r", pace="p")   # D-417
             out[f"standing_rules {part}"] = ka.standing_rules(part)
         out["project_rules"] = ka.project_rules()        # what `keepalive.py --rules-for` prints (the old inline tail)
         for trigger in ka.TRIGGER_TEXT:

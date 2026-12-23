@@ -737,8 +737,10 @@ class RunStartedInChat(Env):
         super().setUp()
         self.usage["session"]["resets_at"] = self.reset = (self.now + timedelta(hours=2)).replace(microsecond=0)
 
-        def no_budget(*a, **k):
-            raise AssertionError("a run started in chat has no budget to evaluate")
+        def no_budget(usage, now, display=False):
+            if display:                                      # the text after a mid-run /clear (mid_run_text)
+                raise AssertionError("a run started in chat has no budget to tell")
+            return {"headroom": None}                        # the fill-up pass asks what is left (step 3)
         ka.budget_eval = no_budget
         self.asked = self.ago(100)
         self.chat()
@@ -811,6 +813,24 @@ class RunStartedInChat(Env):
         ka.save_state({"handled": {}, "fires": {"2026-12-22": 1}})
         self.assertEqual(len(self.watch()), 1)
         self.assertEqual((ka.load_state()["fires"], self.sent), ({"2026-12-22": 1}, []))
+
+    def test_its_pace_waits_for_the_next_prompt(self):
+        """Step 3: told once by the prompt hook (test_delivery.RunPace); nothing about it once the run has stopped."""
+        ka.save_state({"handled": {}, "fires": {}, "pace_notes": {"old": {"text": "x", "until": self.ago(1).isoformat()}}})
+        self.watch()
+        (sid, note), = ka.load_state()["pace_notes"].items()                 # the expired one is dropped
+        self.assertEqual((sid, note["until"]), (SID, self.reset.isoformat()))
+        for part in (f"this chat counts as a run since {ka._day_hm(self.asked, self.now)} (started in chat by the owner; D-417)",
+                     f"which ends at {ka._hm(self.reset)}", "no budget of its own", "--run-stopped"):
+            self.assertIn(part, note["text"])
+        ka.mark_run_stopped(SID, datetime.now(UTC))
+        self.assertEqual(ka.load_state()["pace_notes"], {})
+
+    def test_no_run_is_noted_without_its_pace(self):
+        """The text can't be built: an error (watch_tick: fail_stop), nothing is half written."""
+        with mock.patch.object(ka, "run_pace_text", side_effect=ValueError("no pace")), self.assertRaises(ValueError):
+            RunStartedInChat.watch(self)
+        self.assertEqual(ka.load_state()["handled"], {})
 
     def test_a_second_look_or_a_restart_writes_nothing_new(self):
         first = self.watch()

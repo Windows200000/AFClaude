@@ -298,7 +298,7 @@ class Importer(Base):
             self.assertEqual(got, want, comp)
             self.assertEqual(rs.read_json(self.p(rel)), want)
         self.assertEqual(ka.load_state(), dict(KA_STATE, compactions={}, window_pings={}, window_starts={},
-                                               cleared={}))   # the split parts are always there
+                                               cleared={}, pace_notes={}))   # the split parts are always there
         self.assertIsInstance(ka.load_state(), rs.StateDoc)
         st = dp.load_state()
         self.assertIsInstance(st, rs.StateDoc)
@@ -503,7 +503,7 @@ class Failures(Base):
         os.remove(self.p("afclaude.db"))
         self.assertEqual(ka.load_state(), {"handled": {}, "fires": {}, "limit_hits": {}, "run_stops": {},
                                            "compactions": {}, "window_pings": {}, "window_starts": {},
-                                           "cleared": {}})   # not the file
+                                           "cleared": {}, "pace_notes": {}})   # not the file
         self.assertEqual(rs.own_sessions(), set())
         with self.assertRaises(OSError):
             rs.read_json(ka.STATE_FILE)
