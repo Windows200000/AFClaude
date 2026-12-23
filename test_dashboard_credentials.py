@@ -148,6 +148,9 @@ class Secrets(Case):
         """By name, over all actions: a new one with such a param has to declare it or be named here."""
         harmless = {("install.moved", "sha256"), ("backup.record", "sha256"), ("backup.prune", "keep"),
                     ("decision.seed", "keep"), ("machine.seen", "token_id"), ("typed.record", "text_sha256")}
+        # the id and version of the password row a sign-in was checked against: numbers, no secret
+        harmless |= {(a, p) for a in ("auth.session_login", "auth.remember_device")
+                     for p in ("password_id", "password_version")}
         looks = re.compile(r"sha256|hash|phc|sealed|pepper|token|csrf|secret|password|^keep$|^keys$|^replaces$")
         missing = [(name, p) for name, spec in actions.ACTIONS.items() for p in sorted(spec.params)
                    if looks.search(p) and p not in spec.secret and (name, p) not in harmless]

@@ -672,6 +672,7 @@ class SettingActions(Base):
                           "auth_remember_device_days": 7, "auth_reauth_window_min": 10,
                           "auth_max_sessions_per_user": 10,
                           "auth_login_rate": {"account_failures": 5, "ip_failures": 20, "window_min": 15},
+                          "auth_trusted_proxies": [],
                           "claude_plan": "unset",
                           "working_root": None, "working_root_origin": None, "claude_config_mode": "separate",
                           "claude_transcript_retention_days": 90, "owner_session_continuation": True})

@@ -8,7 +8,8 @@
   looked at, per login name as typed (or per remembered device: others can't lock that browser out) and
   per client address. An attempt still being checked counts as a failure, so parallel guesses can't
   overtake the count. Only an attempt the limit let through is recorded.
-- At most HASH_SLOTS password checks run at once (64 MB each); another waits HASH_WAIT_S, then 503.
+- At most HASH_SLOTS password checks are at work at once (64 MB each; the hash itself runs one at a time,
+  auth/passwords.py); another waits HASH_WAIT_S, then 503.
 - Reaching a limit raises an owner alert, at most one an hour per account and one for everything else.
 
 The attempts in flight and the alert times live in this process: one web process serves the dashboard."""

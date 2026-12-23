@@ -13,6 +13,9 @@ The rule (NIST SP 800-63B): 12–128 characters after NFKC normalisation, no com
 breach list (the plan asks for none). Normalising first means the same password typed on another
 keyboard or OS still matches.
 
+One Argon2id runs at a time in a process: with lanes > 1, cryptography 50 on OpenSSL fails (MemoryError) or
+hangs when two threads derive at once, so every derive and verify here holds `_ARGON2`.
+
 Pure: no tables, no I/O. A login for an unknown username calls `verify_dummy()` so it costs the
 same time as a wrong password (§3.6)."""
 from __future__ import annotations
@@ -22,6 +25,7 @@ import binascii
 import functools
 import re
 import secrets
+import threading
 import unicodedata
 from dataclasses import dataclass
 
@@ -49,6 +53,7 @@ class Params:
 
 FLOOR = Params(memory_kib=64 * 1024, iterations=3, lanes=4)
 PARAMS = FLOOR   # what new hashes use; raise it here (never below FLOOR), old hashes rehash at login
+_ARGON2 = threading.Lock()   # see the module docstring
 
 
 class PasswordRuleError(ValueError):
@@ -118,7 +123,8 @@ def hash_password(password: str, params: Params = PARAMS) -> str:
         raise ValueError(f"Argon2id parameters {params} are below the floor {FLOOR}")
     kdf = Argon2id(salt=secrets.token_bytes(SALT_BYTES), length=HASH_BYTES,
                    iterations=params.iterations, lanes=params.lanes, memory_cost=params.memory_kib)
-    return kdf.derive_phc_encoded(normalize(password).encode("utf-8"))
+    with _ARGON2:
+        return kdf.derive_phc_encoded(normalize(password).encode("utf-8"))
 
 
 def verify_password(password: str, phc: str) -> bool:
@@ -128,7 +134,8 @@ def verify_password(password: str, phc: str) -> bool:
     must keep working if the rule changes)."""
     parse(phc)
     try:
-        Argon2id.verify_phc_encoded(normalize(password).encode("utf-8", "surrogatepass"), phc)
+        with _ARGON2:
+            Argon2id.verify_phc_encoded(normalize(password).encode("utf-8", "surrogatepass"), phc)
     except InvalidKey:
         return False
     return True
