@@ -1045,11 +1045,13 @@ GROUP_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 WINDOW_MODES = ("linked", "individual", "week", "link")
 SESSION_HOURS = afclaude_config.SESSION_LENGTH.total_seconds() / 3600   # 5: one session-limit window
 TRUSTED_PROXIES_MAX = 32
+_PRIVATE_V6 = ipaddress.IPv6Network("fc00::/7")
 
 
 def _address_ranges(v: Any, conn: sqlite3.Connection | None = None) -> list[str]:
-    """auth_trusted_proxies: IP addresses or CIDR ranges, normalized. A range of every address is refused: any
-    client could then name its own address and dodge the sign-in limit."""
+    """auth_trusted_proxies: IP addresses or CIDR ranges, normalized. A range too wide to be somebody's proxies is
+    refused (wider than IPv4 /8 or IPv6 /16, but for the private fc00::/7): any client could then name its own
+    address and dodge the sign-in limit. So is one that could never match (a zone, IPv4 written as IPv6)."""
     if not isinstance(v, list) or len(v) > TRUSTED_PROXIES_MAX or not all(isinstance(x, str) for x in v):
         raise ValueError(f"must be a list of at most {TRUSTED_PROXIES_MAX} addresses or ranges, got {v!r}")
     out = []
@@ -1058,8 +1060,14 @@ def _address_ranges(v: Any, conn: sqlite3.Connection | None = None) -> list[str]
             net = ipaddress.ip_network(x, strict=True)
         except ValueError:
             raise ValueError(f"{x!r} is not an IP address or a range like 192.0.2.0/24") from None
-        if net.prefixlen == 0:
-            raise ValueError(f"{x!r} is every address")
+        if isinstance(net, ipaddress.IPv6Network):
+            if "%" in x or net.network_address.ipv4_mapped is not None:
+                raise ValueError(f"{x!r}: give it without a zone, and an IPv4 address as IPv4")
+            narrow = net.prefixlen >= 16 or net.subnet_of(_PRIVATE_V6)
+        else:
+            narrow = net.prefixlen >= 8
+        if not narrow:
+            raise ValueError(f"{x!r} is too wide: name only the reverse proxies")
         out.append(str(net))
     return out
 
@@ -5260,7 +5268,10 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
     """A completed login (the factor rule is the caller's, dashboard.auth.factors) of an active person: a new
     full session with a fresh id. `replaces`: the id hash of the session this browser had (its pre-session),
     ended 'rotated'. password_id / password_version: the password the login was checked against, refused
-    (Conflict) when it changed since. -> {session_id, ended: {row id: reason}}."""
+    (Conflict) when it changed since. The re-auth window (authenticated_at) starts only when `factors` are a
+    complete login by themselves: one that a remembered device stood in for never counts as a step-up (D-179).
+    -> {session_id, ended: {row id: reason}}."""
+    from dashboard.auth import factors as rule
     uid = _user_id(user_id)
     _acting_user(ctx, uid)
     _person(conn, uid)
@@ -5288,7 +5299,7 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
         store.end_auth_session(conn, row["id"], "evicted")
         ended[str(row["id"])] = "evicted"
     sid = store.add_auth_session(conn, new_hash, uid, csrf, factors=done, user_agent=agent,
-                                 authenticated_at=store.now_iso())
+                                 authenticated_at=store.now_iso() if rule.is_complete(done) else None)
     return Result({"session_id": sid, "ended": ended}, sid, None,
                   {"user_id": uid, "factors": done, "ended": ended})
 
@@ -5376,7 +5387,7 @@ def auth_session_touch(conn: sqlite3.Connection, session_id: int) -> bool:
 # Changing or clearing a factor ends the user's other sessions (`keep`: the caller's own, by its id's sha256;
 # none = all of them) and forgets every remembered device, in the same transaction. A machine user has no login
 # and touches no factor; a machine owner may still create a person, end sessions and forget devices (D-198).
-# "login" is the dashboard's login endpoint, before there is a user. Nothing calls these until S6.
+# "login" is the dashboard's login endpoint, before there is a user.
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")   # ASCII: the column's NOCASE folds only that
 SEALED_RE = re.compile(r"^v1:[0-9a-f]{12}:[A-Za-z0-9_=-]{1,512}:[A-Za-z0-9_=-]{1,512}\Z")   # masterkey.seal
