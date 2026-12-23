@@ -1998,7 +1998,7 @@ def last_stretch_act(sid, now, st, args, p):
                               "start_at": _round_reset(w["resets_at"]) - slot * afclaude_config.SESSION_LENGTH,
                               "run_end": _round_reset(w["resets_at"]) - (slot - 1) * afclaude_config.SESSION_LENGTH},
                         d["reason"], st, args)
-    return now + START_RETRY[fired] if fired in (OWNER_BUSY, SPRINT_ENDING) else None
+    return now + start_retry(fired) if fired in (OWNER_BUSY, SPRINT_ENDING) else None
 
 
 # ---------------------------------------------------------------- window start
@@ -2133,9 +2133,9 @@ def window_start_pass(sid, now, args):
                  "start_at": schedule.latest_session_start(now) or now, "run_end": session_window_end(now),
                  "owner_check": bool(d.get("last_mile")) and not args.now}   # D-259
         fired = handle_fire(sid, stall, "window start, " + _timing_why(timing) + d["reason"], load_state(), args)
-        if fired in START_RETRY and not args.now:
+        if fired in START_RETRY_WHY and not args.now:
             why = START_RETRY_WHY[fired]
-            recheck_at = now + START_RETRY[fired]
+            recheck_at = now + start_retry(fired)
             if recheck_at < deadline:
                 defer_window_start(key, sid, recheck_at, d["reason"], deadline)
                 progress_note(f"window-start {berlin(now)}: {why}, postponed to "
@@ -2723,8 +2723,8 @@ def deferred_act(sid, now, st, args, key, ent, defs):
                                   "owner_check": bool(d.get("last_mile"))},   # D-259
                             "window start (" + ("planned" if ent.get("planned") else "postponed") + "), "
                             + _timing_why(timing) + d["reason"], st, args)
-        if fired in START_RETRY:
-            recheck_at = now + START_RETRY[fired]
+        if fired in START_RETRY_WHY:
+            recheck_at = now + start_retry(fired)
             if recheck_at < deadline:
                 ent["recheck_at"] = recheck_at.astimezone(UTC).isoformat()
                 ent["reason"] = d["reason"]
@@ -2975,10 +2975,16 @@ OWNER_BUSY = "owner_busy"                    # handle_fire: an owner_check start
 OWNER_BUSY_RECHECK = timedelta(minutes=5)    # ... and is retried this much later
 SPRINT_ENDING = "sprint_ending"              # handle_fire: a sprint just ended, its end message comes first (D-405)
 SPRINT_ENDING_RECHECK = timedelta(minutes=2)
-# handle_fire's answers that make its caller try the start again: how much later, and why (the progress note)
-START_RETRY = {"db_paused": DB_PAUSE_RECHECK, OWNER_BUSY: OWNER_BUSY_RECHECK, SPRINT_ENDING: SPRINT_ENDING_RECHECK}
+# handle_fire's answers that make its caller try the start again (start_retry: how much later), and why (the progress note)
 START_RETRY_WHY = {"db_paused": "database problem", OWNER_BUSY: "the owner is typing into or holds the session",
                    SPRINT_ENDING: "a sprint has just ended and its end message is still to come"}
+
+
+def start_retry(fired):
+    """How much later a start that handle_fire answered with `fired` (one of START_RETRY_WHY) is tried again."""
+    return {"db_paused": DB_PAUSE_RECHECK, OWNER_BUSY: OWNER_BUSY_RECHECK, SPRINT_ENDING: SPRINT_ENDING_RECHECK}[fired]
+
+
 PICK_MAX_PASS_OVER = 3   # pick_start passes over at most this many owner-held projects (runner_jobs' budget)
 
 
@@ -3639,7 +3645,7 @@ def fillup_act(sid, now, args, d):
     again after the owner was busy (OWNER_BUSY, D-259) or while a sprint ends, else None."""
     fired = _fire_fillup(sid, now, d, args)
     if fired in (OWNER_BUSY, SPRINT_ENDING):
-        _FILLUP_BUSY[d["key"]] = now + START_RETRY[fired]
+        _FILLUP_BUSY[d["key"]] = now + start_retry(fired)
         return _FILLUP_BUSY[d["key"]]
     return None
 
