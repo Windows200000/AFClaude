@@ -113,6 +113,7 @@ PHASES = ("preflight", "pause", "sessions_end", "move_file", "verify", "old_down
           "services_up", "login", "validate_b", "continue_line", "ready")
 REHEARSAL_PHASES = ("preflight", "move_file", "verify", "checkout", "setup", "validate_a", "login", "validate_b")
 FENCE_PHASE = "move_file"
+NEW_SIDE_PHASES = ("services_up", "validate_b")     # what a rollback that removes the new services makes untrue
 CREDENTIALS = ("carry", "none")        # X0's verdict, recorded with `plan --save` (§3.2: --no-credentials is D-174's untick)
 SHARED_MARGIN = timedelta(days=1)          # left of the kit's shared mode when a move starts (D-416)
 KIT_COMMANDS = ("kit-version", "host-config get")
@@ -1141,6 +1142,9 @@ class Cutover:
             if moved:
                 raise CutoverError("the folders are not the ones this run was started with (" + "; ".join(moved) + "): the fence's --destination "
                                    "and the restore must meet in the same folders; undo the `plan --save` change, or roll this run back")
+            if not self.old_fenced():
+                raise CutoverError("--continue-run is refused: the old install is not fenced any more (a rollback got that far), and starting "
+                                   "the new one would make two installs: finish going back by hand (new services down, old services up)")
             self.state = old
             self.state.pop("failed", None)
             return
@@ -1771,7 +1775,24 @@ class Cutover:
             return 1
         return 0
 
-    def refuse_if_used_meanwhile(self) -> None:
+    def mark_new_side_down(self) -> dict[str, Any]:
+        """The rollback takes the new services away: the state file must stop saying they were started and validated (or finished), or a
+        --continue-run would skip them and report a finished move with nothing running. -> what it said, for put_new_side_back."""
+        phases = self.state.setdefault("phases", {})
+        before: dict[str, Any] = {"finished": self.state.get("finished", False), "phases": {n: phases[n] for n in NEW_SIDE_PHASES if n in phases}}
+        for n, rec in before["phases"].items():
+            phases[n] = dict(rec, status="reset", at=stamp(self.now()), detail="the rollback took the new services down")
+        self.state["finished"] = False
+        self.save_state()
+        return before
+
+    def put_new_side_back(self, before: Mapping[str, Any]) -> None:
+        """Services and quickview run again: the state says what it said before the rollback took them down."""
+        self.state["phases"].update(before["phases"])
+        self.state["finished"] = before["finished"]
+        self.save_state()
+
+    def refuse_if_used_meanwhile(self, before: Mapping[str, Any]) -> None:
         """The new services are gone, the fence still holds: look once more whether the new install was used (an answer, a resume or a
         message may have arrived since the check before the question). If so, start them again and refuse (UsedMeanwhile)."""
         why = self.resumed_reason()
@@ -1780,22 +1801,24 @@ class Cutover:
         self.latch_resumed(why)
         try:
             self.do_services_up()
-            up = "Its services were started again."
         except (CutoverError, OSError, subprocess.SubprocessError) as e:
-            co = self.new_checkout()
-            up = (f"Its services could NOT be started again ({e}): start them with `{os.path.join(co, '.venv', 'bin', 'python')} "
-                  f"{os.path.join(co, 'tools', 'deploy.py')} --cutover`.")
+            up = (f"Starting the new copy again did NOT finish: {e}. After the cause is fixed, `{self.cmd_line('cutover --apply --continue-run')}` "
+                  "starts what is missing (services and quickview).")
+        else:
+            self.put_new_side_back(before)
+            up = "Its services and quickview were started again."
         raise UsedMeanwhile(f"the new install was used while the rollback was asked for ({why}): it has work the old copy lacks, so there "
                             f"is no rollback and the old copy stays closed. {up}")
 
     def do_rollback(self) -> None:
+        before = self.mark_new_side_down()             # before the first removal: whatever fails from here on, they count as not started
         for c in self.new_services():
             self.out(f"  removing {c}")
             deploy.remove_container(c, run=self.run, project=deploy.compose_project())
         if os.path.isdir(self.new_checkout()):
             self.step(self.quickview_cmd(self.new_checkout(), "down"), "taking the new quickview down", timeout=STEP_LIMIT,
                       env={"AFCLAUDE_DATA": self.new_data})
-        self.refuse_if_used_meanwhile()
+        self.refuse_if_used_meanwhile(before)
         self.unfence_started = True
         argv, env = self.oneoff(False, ["backup.py", "unfence", "--new-server-not-running"])
         self.step(argv, "ending the move fence on the old database", timeout=STEP_LIMIT, env=env)
@@ -1830,26 +1853,45 @@ class Cutover:
             conn.close()
         return {os.path.join(self.new_root, n[len("root/"):]): sha for n, sha in files.items() if n.startswith("root/")}
 
+    def only_restored(self, path: str, written_by_restore: Callable[[str], bool]) -> bool:
+        """Is `path` a file the restore wrote, still as it wrote it, or a folder that holds such files and nothing else?"""
+        if os.path.islink(path):
+            return False
+        if not os.path.isdir(path):
+            return written_by_restore(path)
+        names = os.listdir(path)
+        return bool(names) and all(self.only_restored(os.path.join(path, n), written_by_restore) for n in names)
+
     def checkout_edits(self) -> List[str]:
-        """What the checkouts under the new root hold that deleting them would lose: another commit than the cloned one (checked out,
-        on a branch or stashed) and every `git status` entry, untracked files included. A file the restore wrote, still as it wrote it,
-        is not work (the move file and the old install have it); one changed since is, ignored by git or not. A checkout that cannot
-        be compared (no recorded commit, git failing) is named or raises: nothing is deleted unchecked (D-235)."""
+        """What the new root holds that deleting it would lose. At its top only the cloned checkouts, AFClaude's Claude folder (the
+        setup's) and what the restore wrote are expected: anything else is named, with git or without. In a checkout: another commit than
+        the cloned one (checked out, on a branch or stashed) and every `git status` entry, untracked files included (git-ignored files made
+        by hand there are not looked at). A file the restore wrote, still as it wrote it, is not work (the move file and the old install
+        have it); one changed since is, ignored by git or not. A checkout that cannot be compared (no recorded commit, git failing) is
+        named or raises: nothing is deleted unchecked (D-235)."""
         cloned = {str(p["slug"]): str(p["sha"]) for p in (self.state or {}).get("projects") or []}
-        restored: Optional[dict[str, str]] = None              # read only once a checkout is there to compare
+        cache: List[dict[str, str]] = []
+
+        def restored_here() -> dict[str, str]:
+            if not cache:                                      # read only once something is there to compare
+                cache.append(self.restored_files())
+            return cache[0]
+
+        def written_by_restore(path: str) -> bool:
+            return path in restored_here() and os.path.isfile(path) and backup._sha256(path) == restored_here()[path]
+
         found: List[str] = []
         for name in sorted(os.listdir(self.new_root)) if os.path.isdir(self.new_root) else []:
             dest = os.path.join(self.new_root, name)
-            if os.path.islink(dest) or not os.path.isdir(dest) or (name not in cloned and not os.path.lexists(os.path.join(dest, ".git"))):
+            folder = os.path.isdir(dest) and not os.path.islink(dest)
+            if folder and name == workroot.CONFIG_SUBDIR:
                 continue
-            if name not in cloned:
-                found.append(f"{dest}: a git checkout this run has no record of cloning")
+            if not folder or name not in cloned:
+                if folder and os.path.lexists(os.path.join(dest, ".git")):
+                    found.append(f"{dest}: a git checkout this run has no record of cloning")
+                elif not self.only_restored(dest, written_by_restore):
+                    found.append(f"{dest}: not made by the clone, the restore or the setup")
                 continue
-
-            restored = self.restored_files() if restored is None else restored
-
-            def written_by_restore(path: str, restored: dict[str, str] = restored) -> bool:
-                return path in restored and os.path.isfile(path) and backup._sha256(path) == restored[path]
 
             refs = self.git_out(dest, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/stash")
             if self.git_out(dest, "rev-parse", "HEAD") != cloned[name] or any(r.split()[0] != cloned[name] for r in refs.splitlines()):
@@ -1868,7 +1910,7 @@ class Cutover:
                 seen.add(path)
                 if not written_by_restore(path):
                     found.append(f"{path} ({e[:2].strip()})")
-            found += [f"{p} (changed since the restore)" for p in sorted(restored)
+            found += [f"{p} (changed since the restore)" for p in sorted(restored_here())
                       if p.startswith(dest + os.sep) and p not in seen and os.path.isfile(p) and not written_by_restore(p)]
         return found
 
@@ -1877,8 +1919,8 @@ class Cutover:
         folder, checkout or working root, nothing the run was not given), never while a run goes or a container of the new side runs, never
         once this run's state reached the fence and was not rolled back (a finished cut-over included: the new folders are then the install that
         will run, the old one is closed for good), never while the old database is fenced, and never after the new install was resumed or
-        used. A rolled-back run, or no cut-over at all, may be cleaned, unless a checkout under the new root holds work the deletion would
-        lose (checkout_edits)."""
+        used. A rolled-back run, or no cut-over at all, may be cleaned, unless the new root holds work the deletion would lose
+        (checkout_edits)."""
         try:
             self.derive()
             self.state = self.load_state() or {}
@@ -1904,7 +1946,7 @@ class Cutover:
             self.assert_targets()
             edits = self.checkout_edits()
             if edits:
-                raise CutoverError("the new checkouts hold work that emptying the folders would lose: " + "; ".join(edits[:10])
+                raise CutoverError("the new folders hold work that emptying them would lose: " + "; ".join(edits[:10])
                                    + (f"; and {len(edits) - 10} more" if len(edits) > 10 else "") + ". Save it or remove it, then run clean again")
         except (CutoverError, OSError, ValueError, sqlite3.Error) as e:
             self.out(f"clean refused: {e}")
