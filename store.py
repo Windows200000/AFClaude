@@ -6235,9 +6235,9 @@ MISSING_RECHECK_DELAY = 0.2   # health(): one re-check after this short wait bef
                               # (e.g. a momentary mount hiccup) must not by itself trigger an alert
 FALLBACK_NAME = "ALERTS.fallback.md"
 FALLBACK_MARK = "<!-- afclaude-fallback "
-FALLBACK_HEADER = ("# AFClaude: database failures recorded outside the database (§7.8)\n\n"
-                   "Written only while the database is broken: failed actions (replay or drop them), "
-                   "the alerts sent and when it was healthy again. Imported into the database later.\n\n")
+FALLBACK_HEADER = ("# AFClaude: alerts and records kept outside the database (§7.8)\n\n"
+                   "Each entry names its own cause: an alert, something that did not reach the database (replay or "
+                   "drop a\nfailed action) or a recovery. Imported into the database later.\n\n")
 PAYLOAD_MAX = 4096                                       # characters of a payload kept for a replay
 NOTIFY: Callable[[str, str], object] | None = None       # None = notify.notify (tests set a recorder)
 MIGRATE_NO_DB = 3        # `store.py migrate`: no database file (the entrypoint goes on: a first install)

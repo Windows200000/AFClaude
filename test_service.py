@@ -143,7 +143,11 @@ class Refusal(unittest.TestCase):
         self.assertEqual((rc, rc2), (78, 78))
         self.assertIn("master key: mismatch", err)
         self.assertEqual(self.notified.call_count, 1)                 # one alert per episode
-        self.assertTrue(os.path.exists(store.fallback_path()))
+        with open(store.fallback_path(), encoding="utf-8") as fh:
+            header, entry = fh.read().split("\n- ", 1)
+        self.assertNotIn("database is broken", header)                # the entry names the cause, not the header
+        self.assertNotIn("database failure", header)
+        self.assertIn("does not start", entry)
 
     def test_an_alert_that_cannot_be_written_is_said_on_stderr(self):
         with mock.patch.object(store, "alert_once", side_effect=OSError("read-only")):
