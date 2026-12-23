@@ -592,6 +592,7 @@ MATRIX: dict[str, Perm] = {
     "models.forget": Perm(task_manager="self_project",
                           note="D-408: back from an adopted Claude model that fails; the owner and AFClaude's own "
                                "task-manager, never a runner"),
+    "masterkey.rotate": OWNER,   # D-154: `afclaude key rotate`, a human owner only (as install.unfenced, D-383)
     "writers.set": Perm(task_manager="self_project",
                         note="K5 part 2b (D-344): the owner and AFClaude's own task-manager set who writes the "
                              "database; no runner sets it, an agent is refused"),

@@ -277,6 +277,7 @@ def _live_facts(db: str, read_only: bool = False) -> dict[str, Any]:
     conn = _open(db, read_only)
     try:
         return {"install_id": store.get_meta(conn, "install_id"), "install_epoch": actions.install_epoch(conn),
+                "master_key_check": store.get_meta(conn, "master_key_check"),
                 "schema_version": store.get_meta(conn, "schema_version"), "row_counts": backup.row_counts(conn),
                 "move_restores": _move_restores(conn),
                 "host": {k: actions.get_setting(conn, k) for k in ("working_root", "claude_config_mode")}}
@@ -375,11 +376,16 @@ def prepare(db: str, at: datetime, work: str, read_only: bool = False, across_mo
     try:
         iid = backup._meta(conn, "install_id")
         raw = backup._meta(conn, "schema_version")
+        check = backup._meta(conn, "master_key_check")
     finally:
         conn.close()
     if iid != live["install_id"]:
         raise RollbackError(f"the archive's database has install_id {iid}, the live one {live['install_id']}: "
                             "not this install's history")
+    if check is not None and live["master_key_check"] is not None and check != live["master_key_check"]:
+        raise RollbackError(f"the database at {wal_archive._iso(at)} is sealed under another master key (rotated since, "
+                            "`afclaude key rotate`): rolled back there, its sealed values could not be opened. Restore "
+                            "a bundle made before the rotation instead (it carries that key)")
     if raw is None or not raw.isdigit():
         raise RollbackError(f"the restored database has no valid schema_version ({raw!r})")
     if int(raw) > store.SCHEMA_VERSION:

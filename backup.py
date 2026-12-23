@@ -333,7 +333,8 @@ def _master_key_text(db_dir: str, check: str | None) -> tuple[str, bytes] | None
         raise BackupError(f"the database has a master_key_check but its key can't be read: {e}") from e
     if not hmac.compare_digest(masterkey.check_value(key), check):
         raise BackupError(f"the master key found for {db_dir} (id {masterkey.key_id(key)}) does not match the "
-                          "database's master_key_check: refusing to bundle a key that could not open it")
+                          "database's master_key_check: refusing to bundle a key that could not open it"
+                          + masterkey.pending_hint(db_dir))
     return masterkey.key_id(key), (masterkey._b64(key) + "\n").encode("ascii")
 
 
@@ -659,7 +660,8 @@ def _check_restore_key(into: str, check: str, bundle_key: bool) -> None:
     would refuse to start on it (D-235, D-161). A bundle without the key (format 1, made before the key travelled) needs
     the install's master.key put in place first."""
     masterkey = _masterkey()
-    hint = ("" if bundle_key else
+    hint = ("; if the moment restored is before a key rotation (`afclaude key rotate`), restore a bundle made before "
+            "it: that one carries the key of that time" if bundle_key else
             f"; this bundle carries no key (it predates format 2): put the install's {KEY_FILE} (mode 600) into {into} "
             f"or set ${masterkey.ENV}, then restore again")
     try:

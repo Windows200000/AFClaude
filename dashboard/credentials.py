@@ -23,8 +23,8 @@ import masterkey
 import store
 from dashboard.auth import passwords, recovery, totp
 
-TOTP_PURPOSE = "totp-seed"
-PEPPER_PURPOSE = "recovery-pepper"
+TOTP_PURPOSE = masterkey.TOTP_PURPOSE
+PEPPER_PURPOSE = masterkey.PEPPER_PURPOSE
 FAILURE_PURPOSE = "auth-failure"
 
 

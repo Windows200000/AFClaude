@@ -17,6 +17,12 @@ wraps it into every backup bundle).
   open(purpose, blob, context=None)   the plaintext, or MasterKeyError
   mac(purpose, data)       hex HMAC-SHA256 under a per-purpose key (keys that are only compared)
 
+Rotation (phase 6a S11, `afclaude key rotate`, key_rotate.py): the new key is written to
+`<data>/master.key.new` before the database is re-sealed in one transaction, and renamed over
+master.key after it, so a cut at any point leaves the old key with the old values or the new key,
+still on disk, with the new ones. A process that has the key loaded holds a shared flock on
+`<data>/master.key.users`, so a rotation (which needs it exclusively) is refused while one runs.
+
 Fail fast (D-235, D-239): every key problem raises MasterKeyError (a missing or unmounted data dir, an
 unreadable or malformed key, env and file disagreeing, a key that doesn't match the stored check, a
 tampered or foreign blob): never a new key beside an existing check, never a silent fallback. In K3 it
@@ -51,6 +57,8 @@ import store  # noqa: E402
 ENV: Final = "AFCLAUDE_MASTER_KEY"
 KEY_FILE: Final = "master.key"
 LOCK_FILE: Final = "master.key.lock"
+NEW_KEY_FILE: Final = "master.key.new"          # a rotation's new key until it has replaced KEY_FILE
+USERS_LOCK_FILE: Final = "master.key.users"     # shared flock: every process that has the key loaded
 CHECK_META: Final = "master_key_check"
 KEY_BYTES: Final = 32
 NONCE_BYTES: Final = 12
@@ -58,6 +66,13 @@ VERSION: Final = "v1"
 CHECK_LABEL: Final = b"afclaude master key check v1"
 PURPOSE_RE: Final = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 ACTOR: Final = "runner:masterkey"
+TOTP_PURPOSE: Final = "totp-seed"
+PEPPER_PURPOSE: Final = "recovery-pepper"
+# What the database holds sealed: credentials.secret, by row kind, under this purpose with str(user_id) as the
+# context. A rotation re-seals exactly these (store.SEALED_CREDENTIAL_KINDS; test_key_rotate.py checks that
+# every sealed column of the schema is here).
+SEALED_KINDS: Final = {"totp": TOTP_PURPOSE, "recovery_pepper": PEPPER_PURPOSE}
+SEALED_COLUMNS: Final = (("credentials", "secret"),)      # (table, column); a new one needs its re-seal too
 
 
 class MasterKeyError(Exception):
@@ -66,6 +81,7 @@ class MasterKeyError(Exception):
 
 _lock = threading.Lock()
 _key: bytes | None = None
+_users_fds: dict[str, int] = {}     # data dir -> the fd holding the shared users lock
 
 
 def _b64(raw: bytes) -> str:
@@ -142,6 +158,47 @@ def _create_file(data_dir: str) -> bytes:
     return raw
 
 
+def pending_key(data_dir: str) -> bytes | None:
+    """The new key a rotation that was cut off left (NEW_KEY_FILE), or None."""
+    path = os.path.join(data_dir, NEW_KEY_FILE)
+    return _read_file(path) if os.path.exists(path) else None
+
+
+def file_key(data_dir: str) -> bytes | None:
+    """The key of KEY_FILE alone (not the env's), or None when there is none."""
+    return _file_key(data_dir)
+
+
+def pending_hint(data_dir: str) -> str:
+    """What to say about a mismatch when a rotation was cut off (empty when none was)."""
+    if not os.path.exists(os.path.join(data_dir, NEW_KEY_FILE)):
+        return ""
+    return (f"; a key rotation was interrupted ({NEW_KEY_FILE} exists): stop the services and run "
+            "`afclaude key rotate` to finish it")
+
+
+def lock_users(data_dir: str, exclusive: bool) -> int:
+    """Take the users lock without waiting -> the fd (close it to release). exclusive: the rotation's, refused
+    while any process holds the key; shared: a process about to hold it, refused while a rotation runs."""
+    if not os.path.isdir(data_dir):
+        raise MasterKeyError(f"data directory {data_dir} does not exist: not mounted?")
+    path = os.path.join(data_dir, USERS_LOCK_FILE)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:
+        raise MasterKeyError(f"cannot open the master key users lock {path}: {e}") from None
+    try:
+        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+    except OSError as e:
+        os.close(fd)
+        if not isinstance(e, BlockingIOError):
+            raise MasterKeyError(f"cannot lock {path}: {e}") from None
+        raise MasterKeyError("a running process holds the master key (a service or an AFClaude command): stop the "
+                             "services first" if exclusive else
+                             "a master key rotation is running: try again when it has ended") from None
+    return fd
+
+
 def find_key(data_dir: str, check: str | None = None, read_only: bool = False) -> bytes:
     """The install's key: the env value, else the file, generated once. Every file access is under an
     flock on a lock file, so concurrent services (web, runner, MCP) end up with one key and none reads a
@@ -190,18 +247,35 @@ def find_key(data_dir: str, check: str | None = None, read_only: bool = False) -
 
 def ensure(data_dir: str | os.PathLike[str], conn: sqlite3.Connection) -> str:
     """Find or create the key, check it against meta.master_key_check (first use writes it) and keep it
-    for seal/open. -> the key id. Raises MasterKeyError on any problem."""
+    for seal/open. -> the key id. Raises MasterKeyError on any problem, also while a rotation runs.
+    A process that got the key holds the users lock until it ends (or forget())."""
     global _key
-    have = store.get_meta(conn, CHECK_META)
-    key = find_key(os.fspath(data_dir), have)
-    value = check_value(key)
-    if have is not None and not hmac.compare_digest(have, value):
-        raise MasterKeyError(
-            f"the master key (id {key_id(key)}) does not match this database's master_key_check: a DB "
-            f"restored without its key, or a wrong ${ENV}/{KEY_FILE}; refusing to start (no new key is made)")
-    if have is None:
-        actions.perform(conn, "masterkey.check", {"value": value, "key_id": key_id(key)}, actor=ACTOR, via="runner")
+    folder = os.fspath(data_dir)
+    fd = None if folder in _users_fds else lock_users(folder, exclusive=False)
+    try:
+        have = store.get_meta(conn, CHECK_META)
+        key = find_key(folder, have)
+        value = check_value(key)
+        if have is not None and not hmac.compare_digest(have, value):
+            raise MasterKeyError(
+                f"the master key (id {key_id(key)}) does not match this database's master_key_check: a DB "
+                f"restored without its key, or a wrong ${ENV}/{KEY_FILE}; refusing to start (no new key is made)"
+                + pending_hint(folder))
+        if have is None:
+            actions.perform(conn, "masterkey.check", {"value": value, "key_id": key_id(key)}, actor=ACTOR, via="runner")
+        elif pending_hint(folder):
+            print(f"masterkey: an interrupted rotation left {NEW_KEY_FILE}; the database is still on the old key. "
+                  "Run `afclaude key rotate` (services stopped) to finish it.", file=sys.stderr, flush=True)
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        raise
     with _lock:
+        if fd is not None:
+            if folder in _users_fds:     # another thread got there first: one lock per folder is enough
+                os.close(fd)
+            else:
+                _users_fds[folder] = fd
         _key = key
     return key_id(key)
 
@@ -238,7 +312,11 @@ def _unb64(text: str) -> bytes:
 def seal(purpose: str, plaintext: bytes, context: str | None = None) -> str:
     """Encrypt `plaintext` for `purpose` -> "v1:<key-id>:<nonce>:<ciphertext>" (base64url parts).
     `context` (e.g. the row or user id) is bound in: open needs the same one (none = none)."""
-    key = _current()
+    return seal_with(_current(), purpose, plaintext, context)
+
+
+def seal_with(key: bytes, purpose: str, plaintext: bytes, context: str | None = None) -> str:
+    """seal() under a given key (the rotation's)."""
     nonce = os.urandom(NONCE_BYTES)
     ct = AESGCM(_purpose_key(key, purpose)).encrypt(nonce, plaintext, _aad(purpose, context))
     return f"{VERSION}:{key_id(key)}:{_b64(nonce)}:{_b64(ct)}"
@@ -247,7 +325,11 @@ def seal(purpose: str, plaintext: bytes, context: str | None = None) -> str:
 def open(purpose: str, blob: str, context: str | None = None) -> bytes:  # noqa: A001  (the plan's name; the module uses os.open only)
     """Decrypt a sealed blob for `purpose` and `context`; a malformed, tampered, foreign-key, wrong-purpose
     or wrong-context blob raises."""
-    key = _current()
+    return open_with(_current(), purpose, blob, context)
+
+
+def open_with(key: bytes, purpose: str, blob: str, context: str | None = None) -> bytes:
+    """open() under a given key (the rotation's)."""
     parts = blob.split(":")
     if len(parts) != 4 or parts[0] != VERSION:
         raise MasterKeyError(f"not a sealed {VERSION} blob")
@@ -274,7 +356,10 @@ def mac(purpose: str, data: bytes) -> str:
 
 
 def forget() -> None:
-    """Drop the key kept in this process (tests)."""
+    """Drop the key kept in this process and its users lock (tests)."""
     global _key
     with _lock:
         _key = None
+        for fd in _users_fds.values():
+            os.close(fd)
+        _users_fds.clear()
