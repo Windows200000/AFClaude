@@ -737,8 +737,10 @@ class RunStartedInChat(Env):
         super().setUp()
         self.usage["session"]["resets_at"] = self.reset = (self.now + timedelta(hours=2)).replace(microsecond=0)
 
-        def no_budget(*a, **k):
-            raise AssertionError("a run started in chat has no budget to evaluate")
+        def no_budget(usage, now, display=False):
+            if display:                                      # the text after a mid-run /clear (mid_run_text)
+                raise AssertionError("a run started in chat has no budget to tell")
+            return {"headroom": None}                        # the fill-up pass asks what is left (step 3)
         ka.budget_eval = no_budget
         self.asked = self.ago(100)
         self.chat()
@@ -811,6 +813,24 @@ class RunStartedInChat(Env):
         ka.save_state({"handled": {}, "fires": {"2026-12-22": 1}})
         self.assertEqual(len(self.watch()), 1)
         self.assertEqual((ka.load_state()["fires"], self.sent), ({"2026-12-22": 1}, []))
+
+    def test_its_pace_waits_for_the_next_prompt(self):
+        """Step 3: told once by the prompt hook (test_delivery.RunPace); nothing about it once the run has stopped."""
+        ka.save_state({"handled": {}, "fires": {}, "pace_notes": {"old": {"text": "x", "until": self.ago(1).isoformat()}}})
+        self.watch()
+        (sid, note), = ka.load_state()["pace_notes"].items()                 # the expired one is dropped
+        self.assertEqual((sid, note["until"]), (SID, self.reset.isoformat()))
+        for part in (f"this chat counts as a run since {ka._day_hm(self.asked, self.now)} (started in chat by the owner; D-417)",
+                     f"which ends at {ka._hm(self.reset)}", "no budget of its own", "--run-stopped"):
+            self.assertIn(part, note["text"])
+        ka.mark_run_stopped(SID, datetime.now(UTC))
+        self.assertEqual(ka.load_state()["pace_notes"], {})
+
+    def test_no_run_is_noted_without_its_pace(self):
+        """The text can't be built: an error (watch_tick: fail_stop), nothing is half written."""
+        with mock.patch.object(ka, "run_pace_text", side_effect=ValueError("no pace")), self.assertRaises(ValueError):
+            RunStartedInChat.watch(self)
+        self.assertEqual(ka.load_state()["handled"], {})
 
     def test_a_second_look_or_a_restart_writes_nothing_new(self):
         first = self.watch()
@@ -996,6 +1016,27 @@ class RunStartedInChat(Env):
                 self.assertEqual((d.due, d.trigger), (True, "run-end"), d.reason)
                 self.assertIn("No run is going on now", self.sent[-1][1])
 
+    def test_a_chat_that_set_a_timer_for_later_is_told_that_it_waits(self):
+        """Step 3: "do X at 22:00", and only a timer is set: no run, but something goes on. Not so once the timer has
+        ended or was stopped, nor for a timer left over from before a clean stop."""
+        end = {"ended": self.report(51, "t1")}
+        for case, after in (("open", "compact_after_waiting"), ("ended", "compact_after"), ("before a stop", "compact_after")):
+            with self.subTest(case=case):
+                self.tearDown()
+                self.setUp()
+                self.write([owner(self.ago(56), "owner: start the export at 22:00"), self.timer(55)]
+                           + ([end[case], assistant(self.ago(51), ctx=156_000)] if case in end else [])
+                           + [owner(self.ago(51), "owner: thanks"), assistant(self.ago(51), ctx=156_000)])
+                for f in (self.path, os.path.join(self.path[:-len(".jsonl")], "subagents", "agent-a3.jsonl")):
+                    os.utime(f, (self.ago(51).timestamp(),) * 2)
+                ka.save_state({"handled": {}, "fires": {},
+                               "run_stops": {self.ago(54).isoformat(): SID} if case == "before a stop" else {}})
+                d, rec = self.compact()
+                self.assertEqual((d.due, d.trigger), (True, "idle"), d.reason)
+                self.assertEqual(rec["status"], "compacted", rec.get("error"))
+                self.assertEqual(self.fire_kw[-1]["prompt"], after)
+                self.assertIn("Set the timers again" if case == "open" else "don't start any work", self.sent[-1][1])
+
     def test_an_old_fired_run_is_not_brought_back_by_a_plain_chat(self):
         """A fired run that never got its --run-stopped; the owner asks something, and that turn leaves a background
         timer open: a chat, held for the owner, not a run cleared at once with "went on by itself since 05:28"."""
@@ -1116,7 +1157,7 @@ class RunStartedInChat(Env):
 
     def test_the_bookings_count_it_and_afclaudes_fires_dont(self):
         """Step 2 of docs/chat_run_plan.md: a run row of kind "chat"; nothing AFClaude typed for the usage
-        model or the split's fires, no fill-up yet (step 3)."""
+        model or the split's fires; its window gets a fill-up (step 3)."""
         import pacing
         import run_metrics
         import usage_model
@@ -1132,7 +1173,7 @@ class RunStartedInChat(Env):
         self.assertEqual(pacing.fire_times([(path, "handled", "at")]), [self.ago(90)])
         self.assertEqual(usage_model.fire_times([path]), [self.ago(90)])
         self.assertEqual(fillup.window_run(handled, self.reset)[0], "window-start-x")
-        self.assertIsNone(fillup.window_run({key: rec}, self.reset))
+        self.assertEqual(fillup.window_run({key: rec}, self.reset), (key, rec))
 
 
 class SaveResend(Env):

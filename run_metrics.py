@@ -550,7 +550,8 @@ def compute_run(run, readings, activity=None, limit_hits=(), now=None, next_fire
 def summary(rows):
     """The quickview's fill-time line: the last run (fill time, or rate + extrapolated time to
     full) and the median empty-to-full time over the recorded runs with a rate (D-140: plus the
-    spread), without the runs started in chat, as fillup.fill_rate (docs/chat_run_plan.md step 3). A sprint's
+    spread), without the runs started in chat (how fast AFClaude fills a window by itself,
+    as fillup.fill_rate says). A sprint's
     runs (kind "sprint", D-403) may be the last run shown but count in no median either: their pace is the
     sprint's stop and keep-warm, not a night run's (sprint plan §3.7); their rows stay for the usage review. Pure."""
     import chat_run

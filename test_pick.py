@@ -518,6 +518,7 @@ class Prompts(unittest.TestCase):
                 "manager_first_start": sm("manager_first_start", project="x" * 64, path=self.OTHER, desc="d" * 600,
                                           insert=self.PACE, **tv),
                 "compact_after": sm("compact_after", resume="H" * 6000, hooked=False, repo=self.OTHER),
+                "compact_after_waiting": sm("compact_after_waiting", resume="H" * 6000, hooked=False, repo=self.OTHER),
                 "compact_after_run": sm("compact_after_run", resume="H" * 6000, threshold="150000", started="00:00",
                                         reason="x" * 300, budget="budget " * 10, pace=self.PACE, hooked=False,
                                         repo=self.OTHER),
@@ -541,9 +542,9 @@ class Prompts(unittest.TestCase):
         self.assertGreaterEqual(len(json.dumps(body)), 11000)
         for repo_dir in ("/srv/afclaude", self.LONG_REPO):
             for hooked, repo in ((True, repo_dir), (False, self.OTHER)):
-                for kind in ("compact_after", "compact_after_run", "compact_after_chat_run"):
+                for kind in ("compact_after", "compact_after_waiting", "compact_after_run", "compact_after_chat_run"):
                     def build(resume, notes, kind=kind, hooked=hooked, repo=repo):
-                        if kind == "compact_after":
+                        if kind in ("compact_after", "compact_after_waiting"):
                             return ka.session_message(kind, repo=repo, hooked=hooked, resume=ka.with_notes(resume, notes))
                         budget = {"budget": "budget " * 10} if kind == "compact_after_run" else {}
                         return ka.session_message(kind, repo=repo, hooked=hooked, resume=resume, insert=notes,
