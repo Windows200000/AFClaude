@@ -1,151 +1,213 @@
-# Phase 6a: dashboard skeleton and local auth (implementation plan)
+# Phase 6a: dashboard skeleton and local login (implementation plan)
 
-Plan for design §13 step 6a, with the parts of §3 (the views it starts), §4 (architecture, frontend stack, API types, strict typing), §8 (API surface), §9.3 / §9.5 / §9.8 (login methods, session lifetimes, hardening), §10.1 (the multi-stage image), §10.4 (the first-startup wizard), §10.9 (owner previews) and §12 (tests) that it builds: the Starlette JSON API with its error shape and typed schema, the TypeScript frontend scaffold, sessions, password + TOTP + recovery codes, the first registration and the wizard, CSRF, headers and CSP, the route-table and matrix tests, `health`, the image, and the first owner preview. Each step in §5 is one worker branch; W1 and W2 are built on branch `phase6a`.
+Plan for design §13 step 6a: the JSON API with its typed schema, the TypeScript frontend, browser sessions, password + TOTP + recovery codes, the first owner's setup link, the image and web service that serve it, and the first owner preview. About half of it is built and on main (§1). The rest is cut into the steps S1–S12 (§4, §5), one worker each. State: 23.12.
 
-Binding inputs: D-070 (built from scratch, not from the quickview), D-071 (option A; generic SSO plus username/password), D-072 / D-157 / D-073 (no internet route and no Claude connection before the gates; reachable behind the login after them), D-074 (purple accent, vibrant status colours, rigid but sleek), D-075 / D-146 (every setting in the DB registry with default, reset, undo and explanation), D-172 / D-183 (several owners; the last non-group owner can't be removed); D-293 (6b: the first owner is the holder of a setup token link, not the first browser registration — D-149 superseded in that part; this phase's setup-code race guard is the mechanism 6b's token link replaces), D-150 / D-159 (OIDC with groups and password with mandatory 2FA; hardware passkeys alone, synced ones need a second factor: 6b), D-154 (one write path with audit), D-162 / D-179 (session lifetimes are settings; remember-device 7 days), D-173 (Berlin until the first-login popup; one-time setup code), D-208 / D-209 (Python backend keeps auth, API and writes; TypeScript frontend only; mypy --strict and TS strict, mainly for security), D-211 (non-blocking owner previews behind /private from 6a on, disconnected from the backend), D-230 / D-249 (simple numbers, instant custom tooltips, a "?" toggle for verbose tooltips, no filler text), D-229 (the wizard asks the Claude plan), D-235 (fail fast), D-007 (existing libraries first), D-263 / D-279 (owner questions in plain words, in full). M-010 (dashboard size limits, already in `actions.DASHBOARD_LIMITS`). D-292 (a pinned, checksum-verified Node.js lives in AFClaude's own folder for building and checking the dashboard pages).
+Binding inputs: D-070 (built from scratch, not from the temp dashboard), D-071 (generic SSO plus username/password), D-072 / D-073 / D-157 (no internet route before the gates 8a–8d; reachable behind its login after them), D-074 (purple accent, vibrant status colours, rigid but sleek), D-075 / D-146 (settings live in the DB registry with default, reset, undo and explanation), D-148 (time zone from the browser at the first login, by a popup), D-150 / D-159 (password only with a second factor; passkeys and OIDC are 6b), D-154 (one write path with audit), D-162 / D-179 (session lifetimes are settings; remember-device 7 days), D-163 (containers, few env vars), D-172 / D-183 (several owners; the last manual owner stays), D-208 / D-209 (Python keeps auth, API and writes; TypeScript frontend only; strict types on both sides), D-211 (owner previews behind /private, disconnected from the backend, never blocking), D-230 / D-249 / D-250 / D-297 / D-298 / D-300 / D-324 / D-365 / D-378 / D-387 / D-409 (what the pages look like: simple numbers, instant tooltips with a "?" toggle, no filler text, no charts, the message box and inbox rules), D-235 (fail fast), D-292 (pinned Node.js in AFClaude's folder), D-293 (the first owner is whoever holds the setup link), D-307 (Sonnet builds, Opus reviews; only the current phase and the next), D-345 / D-347 (notices in plain words), D-411 (one review per normal step, an extra one for login and other risky parts).
 
 ## 0. Already decided
 
-- **No new Python dependency.** Everything 6a needs is already in the `.venv` through `mcp==2.2.0`: Starlette 1.7.0 (app, routing, `StaticFiles`, `TestClient`), uvicorn 0.54.0, pydantic 2.13.5 (request/response models, `extra="forbid"`, JSON Schema), jsonschema 4.26 (contract validation in tests), cryptography 50.0.1 (Argon2id with PHC strings, RFC 6238 TOTP, AES-GCM). They are only transitive today; W10 pins them directly with hashes (§9.8).
-- **The schema is pydantic models, published as OpenAPI 3.1.** The design asks for "request and response shapes declared once, in Python (typed, checked by mypy --strict)" and a generated JSON Schema. Pydantic models are that declaration (mypy checks them without a plugin; `extra="forbid"` rejects unknown request fields, §8), and `models_json_schema` emits JSON Schema 2020-12. The document is OpenAPI 3.1 (a standard wrapper whose schemas are plain JSON Schema 2020-12), committed as `dashboard/schema.json` and served as `/api/v1/schema.json` behind login.
-- **TS types from our own small generator** over the JSON Schema subset pydantic emits (objects, required, enums/consts, arrays, unions, nullables, refs, maps); any other construct is a generation error, never a guessed type. Checked first: `openapi-typescript` and `json-schema-to-typescript` (npm packages with their own dependency trees; the design keeps the npm tree to five packages and says "no codegen package"), `pydantic-to-typescript` (a Python wrapper that shells out to `json-schema-to-typescript`), `datamodel-code-generator` (the other direction). About 150 lines of our own code are smaller than any of them.
-- **Sessions are our own server-side rows**, not Starlette's `SessionMiddleware` (a signed client-side cookie: not revocable, not listable in F11, no idle timeout without trusting the client). `starsessions` / `starlette-session` were checked: extra dependencies for the ~150 lines that a table plus actions.py need anyway.
-- **CSRF is our own** (§9.8: JSON content type, same `Origin`, `Sec-Fetch-Site`, per-session token in `X-CSRF-Token`, held in memory by the client). `starlette-csrf` is a double-submit cookie that JS must read, which §9.8 rules out.
-- **Password hashing and TOTP from `cryptography`**: `Argon2id.derive_phc_encoded` / `verify_phc_encoded` (RFC 9106 parameters: 64 MiB, t=3, p=4; the PHC string stores them, so they can be raised later) and `twofactor.totp.TOTP` (SHA-1, 6 digits, 30 s, ±1 step, the last used step stored against replay). `argon2-cffi` and `pyotp` are not needed.
-- **Login name is a username** (D-071 "simple username/password"); e-mail is display only and never used to link identities (§9.3). Password: 12–128 characters, no composition rules (NIST SP 800-63B).
-- **Origin is required on every write** (stricter than §9.8's "where the browser sends it": every current browser sends `Origin` on a `fetch` POST/PUT/PATCH/DELETE; scripts and tests set it). `Sec-Fetch-Site`, when present, must be `same-origin`. *Interpretation, 8a checks it.*
-- **Every CSRF failure is a 403 `forbidden`**, including a non-JSON content type (8b's curl check expects 403 for a form post).
-- **Error codes** are §8's list plus `not_found`, `method_not_allowed`, `payload_too_large`, `unavailable` (the DB is down, §7.8) and `internal` (§8 says "codes such as"). An unexpected exception is a 500 `internal` with a fixed message; the traceback goes to the server log only.
-- **`health` is public and minimal:** `{status: ok | unavailable, db: ok | <the DBError kind>}` from `store.health()`; 503 when the DB is not healthy (the red banner of §7.8 reads it). No path, no version, no host detail.
-- **`Host` is checked** against the host of `AFCLAUDE_PUBLIC_URL` (a localhost-bound app reached through a tunnel is otherwise open to DNS rebinding), in our own outermost middleware rather than Starlette's `TrustedHostMiddleware`, which answers in plain text, outside the error shape and the security headers.
-- **Unknown `/api/…` paths are a JSON 404**; every other GET path is the app shell (the router decides), so a typo in an API call never returns HTML.
-- **Runs on Python 3.12 only** (the `.venv` and the image; the host's system Python is 3.9): its tests run with `.venv/bin/python -m unittest test_dashboard`, like `test_mcp_server`.
-- **Nothing listens before W10/8b.** W1–W9 provide `dashboard.app.create_app()` and tests (Starlette's `TestClient`, in-process, no port). No serve command is run on the host; the `afclaude web` service comes with the image (W10) and is deployed only at 8b (D-072/D-157).
-- **The quickview is not reused** (D-070), except its look (D-074): the colour tokens (purple `#7e22ce`/`#a855f7`, green, amber, red, pink for the preview marker) move into the frontend's one stylesheet in W3.
-- **A pinned, checksum-verified Node.js in AFClaude's own folder** (D-292, answers question 1): downloaded once into AFClaude's folder, checked against its published checksum, not installed system-wide and no service; every test run and commit can then check the TypeScript pages in seconds, not only inside a docker build. §3.10.
+- **The schema is pydantic models, published as OpenAPI 3.1**, committed as `dashboard/schema.json`; the TS types come from our own small generator (`dashboard/codegen.py`), which refuses any construct it doesn't know. Every step that adds an endpoint regenerates both files.
+- **One `Endpoint` table** (`dashboard/routes.py`): routes, schema, route-table test and role matrix derive from it. `public` is allowed only for the names in `PUBLIC_ALLOWED`; every step that adds a public endpoint extends that list and says why.
+- **Sessions are server-side rows; pre-sessions are stateless** signed tokens. The CSRF token is derived from the cookie, returned only by `me`, held in memory by the client.
+- **Every CSRF failure is a 403 `forbidden`**; `Origin` is required on every write; `Sec-Fetch-Site`, when sent, must be `same-origin`. *Interpretation, 8a checks it.*
+- **`last_seen` is written at most once a minute per session**, without an audit row (the session row is its own record). *Interpretation, 8a checks it.*
+- **Login name is a username**; e-mail is display only and never links identities. Password 12–128 characters, no composition rules.
+- **No new Python dependency except the QR encoder** (§2).
+- **Our Python runs on 3.12** (`.venv` and image): dashboard suites run with `.venv/bin/python -m unittest …`.
+- **The setup link replaces the typed setup code now, not in 6b.** `dashboard/setup.py`'s typed code is wired to nothing, so S7 builds D-293's link directly. 6b P10 keeps only the passkey offer on that page and the invite links.
+- **The browser wizard is small.** The data folder, working root, Claude config, plan (D-229) and host checks are asked by `afclaude setup` (5c/5d, built), and a restore also starts there. The dashboard's setup is the first owner's registration, a read-only status of that setup, and the time-zone popup.
+- **The dashboard gets its own listener, never the inbox socket.** The temp dashboard's proxy forwards `/afclaude/api/` to `data/api/inbox.sock`; anything mounted on that app would be reachable from the internet before the gates.
+- **Off until 8b.** The dashboard is served only when `AFCLAUDE_PUBLIC_URL` is set in the web service. Unset (today's state, so compose keeps it optional) = the web service does what it does now.
 
-## 1. Today (as-is inventory)
+## 1. What exists and is reused
 
 | what | where | state |
 |---|---|---|
-| temp dashboard | `export_quickview.py` → `quickview/AFClaude.html` behind `/private` (nginx key header); the inbox box over `inbox_api.py` (stdlib HTTP on a unix socket: key header, JSON-only POST, body cap, rate limit) | in use until §10.7; not part of 6a (D-070) |
-| phase-1 backend | schema v4, `actions.py` (validate → transaction → audit → idempotency → version, `via="dashboard"` with `DASHBOARD_LIMITS`, M-010), `store.py` (§7.8 error path, `store.health()`) | built; actors are `owner`/`cli`/`mcp:*`/`runner:*` (no `user:<id>` before 5a) |
-| users, grants, roles | design §2, §9.4; 5a plan in progress (worktree `phase5a-plan`, nothing written yet) | not built: no `users`/`grants` tables, no role matrix |
-| auth tables and settings | §7.2 auth row, §9.5 settings | not built; no `auth_*` key in `actions.SETTINGS` |
-| master key | §10.2 (`AFCLAUDE_MASTER_KEY` or a generated `/data/master.key`) | not built (5b) |
-| web stack in the `.venv` | Starlette, uvicorn, pydantic, jsonschema, cryptography (all through `mcp==2.2.0`) | present, unpinned as direct dependencies |
-| image | `docker/Dockerfile`: one stage, `python:3.12-slim-bookworm`, `pip install mcp==2.2.0` | no Node stage, no web service; `docker/*` is also touched by the held 3a branches |
-| Node / npm | — | not installed on the host, not in any image |
-| strict typing | `mypy.ini` (24 modules), `test_typing.py`, pre-commit | no dashboard module yet |
-| held branches | 3a runner (S2–S6): `actions.py`, `runner*.py`, `docker/*`, `export_quickview.py`, `keepalive.py`, `schedule.py`, `usage_review.py`, `usage_sampler.py`, `failstop.py` | unmerged; any 6a step that edits these waits for the merge |
+| API skeleton, errors, headers + CSP, Host check, write guard, body cap | `dashboard/app.py` (`create_app`), `errors.py`, `security.py`, `routes.py` | built (W1); endpoints so far `health`, `api_schema`, `me` |
+| typed schema, generators, contract tests | `dashboard/api_types.py`, `codegen.py`, `schema.json`, `web/src/api/types.gen.ts` | built (W2) |
+| TS scaffold: client, router, shell, tooltip with "?" toggle, styles, source checks | `dashboard/web/`, `test_dashboard_web.py` | built (W3). Views are empty placeholders; no login or setup view; some labels and tooltips show command, file or phase names |
+| preview build with mock transport and typed fixtures | `dashboard/web/src/preview/`, `npm run build:preview` | built (W4) |
+| preview publish | `tools/build_preview.py`, `export_quickview.preview_block()`, setting `preview_publish_enabled` (off) | built, never run; can't work under a sub-path yet (§3.1) |
+| pinned Node.js | `tools/node.py` (into `dashboard/web/.node/`) | built (W0); 24.22.1, arm64 hash only |
+| sessions, CSRF token, lifetimes, role gate, route × role matrix | `dashboard/sessions.py`, `auth_sessions`, actions `auth.session_*`, settings `auth_*` | built (W5, W9). The hook `sessions.no_roles` still raises |
+| project visibility | `routes.VisibleProjects` | the hook `routes.no_grants` still raises |
+| password, TOTP, recovery codes, factor rule, rate-limit rule | `dashboard/auth/passwords.py`, `totp.py`, `recovery.py`, `factors.py`, `ratelimit.py` | built as pure functions (W6, first part); no tables, actions or endpoints |
+| setup: begin / confirm, one-transaction race guard, reset-auth | `dashboard/setup.py`, `setup_codes`, actions `setup.mint_code` / `setup.claim_code`, `tools/afclaude_admin.py` | built over a fake owner registry (W7, first part); no endpoints |
+| users, grants, roles, last-owner guard | 5a: `users`, `grants`, `roles.py`, `permissions.py`, actions `grant.*`, `user.rename`, `user.revoke` (also ends browser sessions) | built and enforced. No action creates a **person** user |
+| master key | 5b: `masterkey.py` (`ensure`, `seal`, `open`), in every bundle | built; nothing is sealed with it yet, no rotation |
+| web service | 5b: `web.py`, `service.py`, `afclaude-web` in `docker/compose.services.yml` (read-only, 256 MB, 128 pids, no port) | live, serves `/health` and the inbox API on a unix socket |
+| ahead of 6a | 6b: `auth/mds.py`, `passkeys.py`, `oidc.py`, `oidc_groups.py`; 6c: query params, paging, `SanitizedHtml`, `markdown.py`; `requirements-dashboard.txt` | pure parts, built |
+| temp dashboard | `export_quickview.py`, `quickview/` | stays until design §10.7; not part of 6a |
 
-## 2. Library research (D-007)
+The names W0–W11 in code comments, the README and the 6b/6c plans mean the old steps. What was left of them: W6 → S4, S6; W7 → S7; W8 → S2, S8; W10 → S3, S9; W11 → S12.
 
-| need | chosen | also checked |
-|---|---|---|
-| web framework, static files, test client | Starlette (in the `.venv`) | FastAPI (pulls its own dependency tree; its OpenAPI generator is what we write in W2 anyway, with less control over the error shape) |
-| request/response models, JSON Schema | pydantic v2 (in the `.venv`) | `TypedDict` + hand validation (no schema generation, every check by hand), msgspec / attrs + cattrs (new dependencies) |
-| JSON Schema → TS | own generator (§0) | openapi-typescript, json-schema-to-typescript, pydantic-to-typescript, datamodel-code-generator |
-| contract validation in tests | jsonschema (in the `.venv`) | — |
-| password hash, TOTP, secret encryption | cryptography (in the `.venv`) | argon2-cffi, pyotp, PyNaCl (each a new dependency for what cryptography already has) |
-| sessions, CSRF, rate limits | own on the DB (§0) | Starlette `SessionMiddleware`, starsessions, starlette-csrf, slowapi (in-memory, per process: wrong for three containers on one DB) |
-| frontend runtime, build, tests | design §4: Preact, esbuild, TypeScript, `node:test`, preact-render-to-string, uPlot (6c) | chosen in the design (D-208/D-209); W3 pins exact versions |
-| QR code for TOTP enrolment | open: the `otpauth://` URI shown as text plus a QR rendered server-side as SVG | a JS QR package would be a sixth npm package (a design change, §4); a small Python QR encoder is the likelier choice, decided in W6 after a check of what is maintained |
+## 2. Libraries (checked 23.12. against PyPI, npm and nodejs.org; no known vulnerability in any pinned Python version)
 
-## 3. Design details
+| need | library, version to pin | licence | note |
+|---|---|---|---|
+| web framework | starlette 1.10.0 (in the image; latest 1.11.2) | BSD-3-Clause | |
+| server | uvicorn 0.54.0 (in the image; latest 0.58.0) | BSD-3-Clause | |
+| models | pydantic 2.14.3 (in the image; latest 2.14.4) | MIT | |
+| Argon2id, TOTP, sealing | cryptography 50.0.2 (in the image; latest 51.0.1) | Apache-2.0 or BSD-3-Clause | fido2 2.2.1 needs < 52 |
+| QR code for TOTP | **segno 1.6.6** (new; March 2025) | BSD | typed, no dependencies, draws SVG itself. Its last release is old, but the QR standard doesn't move; `qrcode` 8.3.1 (BSD-3-Clause, December 2026) is the untyped alternative |
+| 6b / 6c, already chosen | fido2 2.2.1, Authlib 1.9.1, markdown-it-py 4.2.0, nh3 0.3.7 | BSD / BSD-3-Clause / MIT / MIT | newer releases exist; bumped with S9 |
+| build tool | **Node.js 24.24.0** (LTS until April 2028) | MIT | replaces 24.22.1: security release of 07.12. |
+| frontend runtime | preact 11.3.0 (ours 11.0.2) | MIT | |
+| frontend build and tests | typescript 7.0.2 (7.1.2 is days old), esbuild 0.28.2, preact-render-to-string 6.8.4, @types/node on the 24 line | Apache-2.0 / MIT / MIT / MIT | |
+| browser check, dev only | playwright 1.66.1 | Apache-2.0 | S12 only; never in the image or `package.json`'s runtime part |
 
-### 3.1 Package layout
-`dashboard/` (Python, mypy --strict): `app.py` (`create_app(WebConfig, authenticate, endpoints=ENDPOINTS)`), `errors.py` (codes, `ApiError`, the one error body), `security.py` (headers and CSP middleware, the write guard), `routes.py` (the endpoint table and its dispatcher), `api_types.py` (every request/response model), `codegen.py` (`python -m dashboard.codegen [--check]`: `dashboard/schema.json` and `dashboard/web/src/api/types.gen.ts`). Later: `sessions.py`, `passwords.py`, `totp.py`, `setup.py` (W5–W7). `dashboard/web/` is the TS frontend (W3).
+- All are maintained; none needs replacing. Rule for bumps: no release younger than two weeks unless it fixes a vulnerability.
+- starlette, uvicorn, pydantic and cryptography reach the image only through `mcp==2.2.0` today. S9 names them in `docker/requirements.in`.
+- The `.venv` has drifted from the image (starlette 1.7.0 against 1.10.0, among others), so tests run on other versions than production. S3 fixes that.
 
-### 3.2 The endpoint table
-One frozen `Endpoint(name, method, path, access, request, response, handler, idempotent)` per route; the Starlette routes, the schema's `paths`, the route-table test and (W5) the role matrix are all derived from it, so a route can't exist outside it. `access` is `public` or `session` (W5 adds the minimum role); `public` is allowed only for `health`, the app shell and its assets, the login, setup and (6b) OIDC endpoints and `machines/register` (§9.4). A `session` route without a session is a 401 `unauthenticated`; until W5 no request has a session (the authenticator `create_app` is given says "none"), so every such route is closed.
+## 3. Design details of what is left
 
-### 3.3 The write path in the API
-For POST/PUT/PATCH/DELETE, in this order: the write guard (JSON content type, `Origin` equal to the public origin, `Sec-Fetch-Site` same-origin when sent; W5 adds `X-CSRF-Token`), the session and role check (W5), the body (at most 64 KiB, counted while reading; then JSON; then the endpoint's request model with `extra="forbid"`; a validation error lists field paths and messages, never the input), the `Idempotency-Key` (a UUID, required on idempotent endpoints, passed to `actions.perform`), then the handler. The handler returns the endpoint's response model (anything else is a 500: the schema can't be bypassed).
+### 3.1 The first owner preview (S1, S2; D-211)
+**Content.** Static files with dummy data, no backend: the preview build has no API client transport but the mock, and its page forbids every connection (`connect-src 'none'`). Screens in S1: the frame with the top bar, and Home (inbox with one answer field per question, message box with queued list, reply bubbles and the yellow "waiting" state, the two usage lines, "Holding until", the lineup). In S2: sign-in, second step, setup link page, recovery codes, account, time-zone popup.
 
-### 3.4 Headers
-On every response: the CSP of §9.8 (`default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; require-trusted-types-for 'script'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, HSTS (`max-age=63072000; includeSubDomains`), `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`; `Cache-Control: no-store` except on hashed assets under `/assets/` (`public, max-age=31536000, immutable`). No CORS header is ever sent. Trusted Types with Preact: Preact writes the DOM through properties, and the one raw-HTML sink (`SanitizedHtml`, 6c) gets a Trusted Types policy; W3 confirms in a headless browser that the shell runs with zero CSP violations.
+**Screens without endpoints.** Views are pure functions of their props (`src/views/*.ts`). Home's dummy data lives in `src/preview/samples.ts`; 6c swaps the props for generated types and keeps the views. A test asserts that the real build imports nothing from `src/preview/`.
 
-### 3.5 Sessions (W5)
-- Tables (additive, through `store.py`'s migrations; `users` and `grants` come from 5a): `auth_sessions` (sha256 of the id, user, kind `pre`/`full`, created, last seen, authenticated at, factors used, remembered-device id, CSRF token hash, user agent summary, ended at/why), `credentials` (user, kind `password`/`totp`, the PHC string or the encrypted seed, last TOTP step, created, version), `recovery_codes` (user, hash, used at), `remembered_devices` (user, token hash, created, expires, revoked), `auth_failures` (account or IP key, ts) for the rate limits.
-- Cookie `__Host-afc_session` (Secure, HttpOnly, SameSite=Lax, Path=/), 256-bit random id; only its hash is stored. The id rotates at login, at step-up and at every factor change. A pre-session (no user) carries the CSRF token for the login and setup posts.
-- Lifetimes from the §9.5 settings (`auth_idle_timeout_min` 30, `auth_absolute_lifetime_h` 12, `auth_remember_device_days` 7 (D-179), `auth_reauth_window_min` 10, `auth_max_sessions_per_user` 10, `auth_login_rate`), new `auth` section in `actions.SETTINGS` (owner-only, high-impact).
-- `last_seen` is written at most once a minute per session, through a registered `actions.py` appender-style action without an `audit_log` row (the session row is its own record, like telemetry, §7.3); login, logout, factor changes and revocations are audited. *Interpretation, 8a checks it.*
-- `me` returns the user (or none), the CSRF token, the display time zone and (5a) the grants; the client keeps the token in memory only.
+**How it gets behind /private:**
+1. `tools/build_preview.py` builds on the host and publishes into the temp dashboard's output folder, `AFClaude-preview/`. The temp dashboard's nginx serves it behind the existing key, as it does the page itself.
+2. The task-manager recreates the temp dashboard's nginx container once. The running one predates the JavaScript and CSS types in `quickview/nginx.conf`, so browsers would refuse the bundle. The page is away for a few seconds; the AFClaude services aren't touched.
+3. **The owner adds one rule on the website host, once:** `/private/AFClaude-preview/` → the temp dashboard's `/afclaude/AFClaude-preview/`, with the key header added there, the same way as for the existing page (D-253). It inherits /private's own login.
 
-### 3.6 Password, TOTP, recovery codes (W6)
-- Factor rule (§9.3) in one pure function over the factors of the session: complete with (a) OIDC, (b) a hardware passkey with UV (6b), or (c) two different factors from {password, TOTP, synced passkey, recovery code}. In 6a only (c) with password + TOTP or password + recovery code exists.
-- `auth/login` (username, password) → a pre-session with `password` done, or a full session when the device is remembered (§9.5; never for step-up); `auth/factor` (TOTP code or recovery code) → full session, rotated id. Wrong username and wrong password take the same time and give the same error.
-- TOTP seeds (160 bit) and the recovery-code pepper are encrypted with the master key (AES-256-GCM, §7.1). The master key is 5b's (§10.2); if 5b has not landed, W6 builds its loader exactly as §10.2 says and 5b reuses it.
-- Rate limits per §9.5 (5 failures / 15 min per account, 20 per IP, then exponential backoff), from `auth_failures`; repeated failures raise an alert.
+**What blocks it today (S1 fixes all four):**
+- the build writes absolute asset URLs (`/assets/…`), which miss the sub-path → relative URLs in the preview build;
+- the router reads `location.pathname`, so every view is "not found" under the sub-path → the preview uses a hash navigation (`#/queue`); the real build is unchanged;
+- a request for the folder itself looks for `status.json` → `index index.html status.json` in `quickview/nginx.conf`;
+- the source hash ignores `build.mjs`, so a change there wouldn't republish.
 
-### 3.7 Setup and the first-startup wizard (W7)
-- **Superseded in part by D-293 (`docs/phase6b_plan.md` §3.12, P10):** the owner later decided setup should hand out a URL with a token instead of a typed code, so whoever holds that link is the first owner, not whoever wins the browser race. W7 still builds this setup-code flow as the first cut (6b isn't merged yet); P10 replaces it.
-- While `users` has no person, the web process creates a one-time setup code at start (8 groups of 4 base32 characters), prints it to its log (stdout) and stores only its hash with an expiry; `/setup` needs it. Registering the first owner is one transaction (`BEGIN IMMEDIATE`, re-checks that there is no person yet), so two racing tabs can't both win; the code is spent in the same transaction.
-- First owner: username, password, TOTP enrolment confirmed with a code, then the 10 recovery codes shown once. A hardware passkey as the first owner's login comes with 6b.
-- The wizard (§10.4) then runs as views over the APIs that exist: time zone (the browser's, sets `window_tz` and the owner's display zone, D-148/D-173) and the Claude plan (D-229, `claude_plan`). The host check (5b), the working root (5d) and this host's machine registration (5a) join the wizard in the step that builds their API; until then the wizard shows them as "not available yet", never as done.
-- `afclaude admin reset-auth` (lockout recovery, §9.3): host access removes a user's factors and sessions and prints a fresh setup-style code for that user.
+**After the move:** the output folder is in no bundle. The task-manager runs `tools/build_preview.py --force` once from the new checkout; the owner's rule stays valid, because the container name and key don't change.
 
-### 3.8 Frontend scaffold (W3)
-- `dashboard/web/`: `package.json` with exact versions of `preact`, `typescript`, `esbuild`, `preact-render-to-string` (uPlot joins in 6c), the committed `package-lock.json`, `tsconfig.json` (`strict: true`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitOverride`), `build.mjs` (esbuild: hashed `assets/app-<hash>.js` and `.css`, `index.html` written from a template without inline script or style), `src/`.
-- `src/api/client.ts`: the typed client over `types.gen.ts` (one function per endpoint name), the CSRF header on every write, an idempotency key per user action reused on retry, error codes mapped to UI states (`unauthenticated` → login, `step_up_required` → re-auth dialog (6b), `conflict` → reload-and-retry), no `any`.
-- `src/router.ts`: the typed route table (the F-views as a fixed list) over `history`, no package.
-- App shell, layout and top bar (§3: automation state, runner dot, tonight's window, inbox badge; placeholders until 6c have data), the status colour tokens (D-074), the tooltip component (D-230: instant, ~120 ms fade/scale, `prefers-reduced-motion`, tap on touch) and the "?" toggle for verbose tooltips (D-249; held in memory until 7b makes it a per-user setting, no web storage, §9.8).
-- Source checks (tests): no explicit `any` in `src/api/`, no `innerHTML`/`dangerouslySetInnerHTML`/`eval`/`new Function` anywhere in `src/`.
-- `test_dashboard_web.py` runs `npm ci --ignore-scripts`-installed `tsc --noEmit`, the `node:test` suite and the esbuild build when the pinned Node (§3.10) is present; it fails (not skips) when `AFCLAUDE_REQUIRE_NODE=1` (set in the image's build stage and, once §3.10's copy exists, in the pre-commit hook too).
+### 3.2 Credentials (S4)
+- Additive tables, no schema version bump (like `auth_sessions`): `credentials` (user, kind `password` / `totp`, PHC string or sealed seed, last TOTP step, version), `recovery_codes` (user, peppered hash, used at), `remembered_devices` (user, token hash, created, expires, revoked), `auth_failures` (hashed account or IP key, time; pruned after the longest window), and the login name and display time zone of a person (`person_logins`: user, unique username, display zone).
+- Actions, all audited without secrets: `user.create_person`, `auth.set_password`, `auth.set_totp`, `auth.use_totp_step` (compare-and-set, so a code works once), `auth.set_recovery_codes`, `auth.use_recovery_code`, `auth.remember_device`, `auth.forget_devices`, `auth.clear_factors`, `auth.record_failure`, `user.set_display_tz`. Changing or clearing a factor ends the user's other sessions and remembered devices in the same transaction.
+- TOTP seeds and the recovery pepper are sealed with `masterkey.seal`, with the user id as context, so a sealed value copied to another row doesn't open.
+- Nothing calls these actions until S6, so merging S4 changes no behaviour of the live system.
 
-### 3.9 Owner preview (W4, D-211)
-`npm run build:preview`: an esbuild `define` swaps the API client's transport for a mock that serves typed fixtures (`src/preview/fixtures.ts`, typed by `types.gen.ts`, so a schema change breaks the build, not the preview); `index.html` of the preview build carries `connect-src 'none'`. Dummy data only. Deploying the output to its own `/private` path, the "needs your input" item and the pink outline (already `preview_from` in the phase strip) are the task-manager's.
+### 3.3 Roles and visibility (S5)
+`dashboard/access.py` fills both hooks from 5a's rows: the highest role of a user, and its visible projects through `roles.visible_projects`. Read per request, never cached: a revoked user or grant works at once. A revoked user has no session; a machine user is refused.
 
-### 3.10 Pinned development Node.js (D-292)
-- `tools/node_pin.py fetch|verify|which`: downloads the pinned version's tarball for the host's platform from nodejs.org into `.node-afclaude/<version>/` (repo-relative, gitignored), checks it against the matching line of nodejs.org's published `SHASUMS256.txt` (itself pinned by hash in the tool, not fetched trustingly at run time), and extracts it; `which` prints the `node`/`npm` paths for scripts to use. No system install, no PATH change, no service; deleting the folder removes it entirely.
-- The version pinned here is the same `NODE_VERSION` W10's multi-stage Dockerfile pins (one source of truth in `tools/node_pin.py`, read by both the dev tool and the Dockerfile's `ARG`), so "what builds the image" and "what checks a commit" never drift apart.
-- `test_dashboard_web.py` and the pre-commit hook call `tools/node_pin.py which` first; missing or a checksum mismatch is a clear failure (D-235), never a silent skip once `AFCLAUDE_REQUIRE_NODE=1`. The README gets a one-line "fetch once with `tools/node_pin.py fetch`" setup note.
+### 3.4 Login (S6)
+- `auth/login` (username, password) → pre-session with `password` done, or a full session on a remembered device; `auth/factor` (TOTP or recovery code, optional "remember this device") → full session with a rotated id; `auth/logout`. A remembered device skips only the second factor, and never step-up.
+- Unknown user and wrong password: same error, same work (a dummy hash is verified).
+- **Memory:** one Argon2id check takes 64 MB and the web service has 256 MB. At most two run at once; a third waits up to 5 s, then gets a 503.
+- **Rate limits:** `ratelimit.py`'s rules over `auth_failures`, checked before the hash. Repeated failures raise an alert.
+- **Client address:** behind a reverse proxy every request comes from the proxy's address, and the per-address limit would lock everyone out together. New owner-only setting `auth_trusted_proxies` (address ranges, default empty): `X-Forwarded-For` counts only when the peer is in it, read from the right.
+- The pre-session signing key is derived from the master key, so a restart or a second process doesn't invalidate a login in progress. `AFCLAUDE_PRESESSION_KEY` and the per-process key go away; tests pass a key in.
 
-## 4. Order
+### 3.5 Setup link and first owner (S7; D-293)
+- `afclaude admin setup-link` prints `<public URL>/setup#<token>`; `afclaude setup` prints it as its last step once the dashboard is on. The token (256 bit) is in the fragment, so no server or proxy log ever has it. It is never written to a service log.
+- Stored as a hash in `setup_codes` (kind `first_owner`), single-use, 24 h, a new link ends the old one. Minting is refused once a person owner exists; machine owners don't count.
+- The page posts the token with username and password (`setup/begin`), shows the QR code and seed, and `setup/confirm` with the first TOTP code does it all in one transaction: no person owner yet, token claimed, user + owner grant + password + TOTP + recovery codes written. Two racing browsers have one winner; any failure leaves the link usable.
+- Then the ten recovery codes, shown once, with a "saved" confirmation.
+- `setup/status` is public and says only `open` or `done`.
+- `afclaude admin reset-auth <user>` (host access) clears a user's factors and sessions and prints a link of kind `reset` for the same page.
 
-- **W0 (pinned Node, §3.10):** no dependency; built first since W3 needs it.
-- **W1, W2:** no dependency; built on `phase6a`.
-- **W3:** needs W0's pinned Node for development (D-292); otherwise independent. **W4** after W3.
-- **W5:** needs 5a's `users`/`grants` and the `user:<id>` actor (5a), and edits `actions.py` (settings, actions), so it waits for the 3a merge too. **W6** after W5. **W7** after W6. **W8** after W3 and W7.
-- **W9 (route × role matrix)** with W5 (it needs 5a's roles).
-- **W10 (image + `afclaude web`)** edits `docker/*`: after the 3a merge, together with 5b's three-service compose; no published port, no route (D-073/D-157).
-- **W11 (docs)** last.
-- `actions.py` and `store.py` are imported by every live process: W5–W7 are built in worktrees and merged one at a time; nothing of 6a is deployed before 8b.
+### 3.6 Image and web service (S9)
+- **Node stage:** the pinned Node, `npm ci --ignore-scripts`, `npm audit`, typecheck, tests, build. Only `dist/` reaches the runtime stage. The version and both hashes come from `tools/node.py`; a test compares them.
+- **`.dockerignore`** gains `dashboard/web/node_modules`, `.node`, `dist` and `dist-preview` (missing today: a host build would be copied into the image).
+- **Serving:** with `AFCLAUDE_PUBLIC_URL` set, `web.py` starts a second uvicorn server for `create_app()` on a TCP port inside the container; compose publishes no port and adds no route (8b does). Unset = not started, not an error. A dashboard that is configured but can't start fails the service (D-235).
+- **Memory limit** measured with two parallel logins and set accordingly (expected 384 MB).
+- `AFCLAUDE_PUBLIC_URL` also sets what the MCP service advertises as its own address, so the step checks that turning the dashboard on doesn't change MCP clients.
+
+### 3.7 Machines and key rotation (S10, S11)
+5a and 5b left two pieces to 6a: `machines/register` (public, guarded by a one-time code, rate-limited), so another computer can register itself; and `afclaude key rotate`, which matters from the first sealed secret on. Neither is needed for the first login; both must be in before 8a.
+
+## 4. Order, parallel work and deploys
+
+| step | what | size (turns) | model | extra security review | needs | files | merge / deploy |
+|---|---|---|---|---|---|---|---|
+| **S1** | first owner preview: frame + Home | 70–80 | Sonnet | no | – | `dashboard/web/build.mjs`, `src/`, `tools/build_preview.py`, `quickview/nginx.conf` | **now** |
+| **S2** | sign-in, setup and account screens (dummy data) | 60–70 | Sonnet | no | S1 | `dashboard/web/src/` | **now** |
+| **S3** | one environment, Node 24.24.0 | 40–50 | Sonnet | no | – | `tools/node.py`, `package.json`, lockfile, `requirements-dashboard.txt` | **now** (no image rebuild) |
+| **S4** | credential tables and actions | 70–80 | Sonnet | **yes** | 5a's open cleanup branch merged | `store.py`, `actions.py`, `permissions.py` | build now; see below |
+| **S5** | roles and visibility hooks | 30–40 | Sonnet | **yes** | – | `dashboard/access.py` (new), `app.py`, the two stubs in `sessions.py` / `routes.py` | **now** |
+| **S6** | login, second factor, logout | 70–80 | Sonnet | **yes** | S4, S5 | `dashboard/routes.py`, `api_types.py`, `sessions.py`, `dashboard/auth/`, `masterkey.py`, one setting in `actions.py` | build now; see below |
+| **S7** | setup link, first owner, reset | 70–80 | Sonnet | **yes** | S6, S3 (segno) | `dashboard/setup.py`, `routes.py`, `api_types.py`, `tools/afclaude_admin.py`, `afclaude.py`; `setup_steps.py` | build now; **merge after the move** |
+| **S8** | connect the screens to the API | 60–70 | Sonnet | **yes** | S2, S7 | `dashboard/web/src/`; `me` in `routes.py` | after S7 |
+| **S9** | image, web service | 60–70 | Sonnet | **yes** | S3, S8 | `docker/*`, `.dockerignore`, `web.py` | **after the move** |
+| **S10** | machine registration over the API | 40–50 | Sonnet | **yes** | S6 | `dashboard/routes.py`, `api_types.py`, `tasks.py` | after S7 (same files) |
+| **S11** | master-key rotation | 50–60 | Sonnet | **yes** | S4 | `masterkey.py`, `afclaude.py`, `actions.py` | **after the move** |
+| **S12** | browser check and docs | 40–50 | Sonnet | no | all | docs, `README.md`, one dev tool | last |
+
+- **Models:** Sonnet builds everything, Opus does the reviews (D-307). S4, S6 and S7 are the ones to give to Opus if a first Sonnet attempt needs rework.
+- **Reviews (D-411):** every step gets one review; the marked ones get a second, independent one that tries to break it. Gate 8a (with D-215's skill) is separate and later.
+- **Can start right now, side by side:** S1, S3 and S5 share no file. S4 joins as soon as 5a's cleanup branch is merged.
+- **Then:** S2 beside S4 / S6 (TypeScript only against Python only). S6 → S7 → S8 is one chain, because each regenerates `schema.json` and `types.gen.ts`. S10 runs after S7 in that chain, beside S9 or S11.
+- **One branch at a time on `store.py` / `actions.py`:** S4, then S6's setting, then S11. They also wait for any other open branch on those files.
+- **While 5e waits for the owner:** S1, S2, S3 and S5 may be merged and used; nothing the runner, the MCP server or the move does depends on them. S4 (tables only, the move bundle carries the whole DB) and S6 don't change behaviour either. But a merge of `store.py` or `actions.py` is live on the host at once and changes the code the move was rehearsed with, so the task-manager merges S4 and S6 either before a fresh rehearsal or after the move, never between a passed rehearsal and the cut-over.
+- **Must wait for the move:** S7 (edits the setup the move runs), S9 (image, compose), S11 (the master key travels in the bundle).
+- **Before the cut-over** every branch is merged or pushed: the move clones the remote and doesn't carry local worktrees.
+- **Nothing here is reachable from the internet** except the preview's static dummy pages. The dashboard itself is switched on at 8b.
 
 ## 5. Steps
 
-**W0: pinned development Node.js.** §3.10; `tools/node_pin.py fetch|verify|which`; `.gitignore` entry for `.node-afclaude/`; the pinned `SHASUMS256.txt` line and `NODE_VERSION` shared with W10's Dockerfile `ARG`. **Tests:** a wrong checksum refused before extraction; `which` fails clearly when nothing was fetched; the version constant used by both this tool and (once W10 exists) the Dockerfile are the same string, checked by a test that reads both. **Done when:** `tools/node_pin.py fetch && tools/node_pin.py which` works on this host and `test_dashboard_web.py` picks it up without `AFCLAUDE_REQUIRE_NODE`.
+Common to all: worktree and branch per step; "suites" are run with the `.venv`; `test_typing` and `check_public` green; new Python modules join `mypy.ini`; the README's file table stays current.
 
-**W1: API skeleton (built on `phase6a`: 36 tests in `test_dashboard.py` with W2).**
-- **Build:** `dashboard/` (§3.1) with `app.py`, `errors.py`, `security.py`, `routes.py`; the endpoint table (§3.2), the write path up to the handler (§3.3, without the CSRF token and roles, which need W5), the headers (§3.4), the Host check, the app shell and `/assets/` from a built `dist/` (missing `index.html` = `create_app` refuses to start), JSON 404/405/500 in the one error shape, `GET /api/v1/health`. The modules join the mypy list.
-- **Tests:** `test_dashboard.py`: deny by default (every non-public endpoint 401s without a session; the public list is exactly the allowed one); the error shape on 401/403/404/405/413/422/500/503 with no traceback or input echo; the write guard (form post, `text/plain`, missing or foreign `Origin`, `Sec-Fetch-Site: cross-site` → 403; JSON same-origin passes); body cap counted on a body without `Content-Length`; unknown fields → 422; idempotency key required and validated; the headers and CSP on the shell, the API and an error; asset caching vs `no-store`; wrong `Host` refused; `health` 200/503 with only the kind.
-- **Done when:** `test_dashboard`, `test_typing`, `check_public` green. Deploy: none (nothing imports it).
-- **Risk:** Starlette's own 404/405 for unmatched routes bypass the shape unless handled; the tests hit them.
+**S1: first owner preview.** D-211, D-074, D-230, D-249, D-250, D-297, D-298, D-300, D-324, D-365, D-378, D-387, D-409, D-345, D-347.
+- **Build:** the four fixes of §3.1; Home and the frame with dummy data; plain labels and tooltips everywhere (no command, file, phase or decision names); the publish notice in plain words with the link.
+- **Tests:** relative URLs in the preview build and absolute ones in the real build; hash navigation under a sub-path; the real bundle contains nothing from `src/preview/`; no static text matches a list of internal words; a tooltip for every element that has one; render tests for each Home state; `test_build_preview`, `test_dashboard_web`, `test_export_quickview`.
+- **Done when:** the built preview, served from a sub-folder by a plain local file server, shows both widths (390 px and desktop) in screenshots with working navigation. Then the task-manager merges, sets `preview_publish_enabled`, publishes, recreates the nginx container, and asks the owner for the one proxy rule.
+- **Risk:** Home gets rebuilt in 6c. Limited by keeping views free of data access.
 
-**W2: typed schema, generators, contract tests (built on `phase6a`).**
-- **Build:** `api_types.py` (the error body and `health`; each later step adds its models), `codegen.py` (§0: OpenAPI 3.1 from the endpoint table; TS interfaces, the error-code union and an `Endpoints` map from it), committed `dashboard/schema.json` and `dashboard/web/src/api/types.gen.ts`; `GET /api/v1/schema.json` (session).
-- **Tests:** the committed files equal a fresh generation (stale = fail, with the command to run); every response in `test_dashboard` is validated against the committed schema by the test client wrapper; the generator rejects unsupported schema constructs; every endpoint has a schema entry; TS output for a fixture model covers objects, optional vs nullable, enums, arrays, unions, maps, refs.
-- **Done when:** as W1. **Risk:** pydantic's schema output changes between versions (W10 pins it; the staleness test catches a drift).
+**S2: sign-in, setup and account screens.** D-071, D-148, D-150, D-162, D-179, D-293, D-230.
+- **Build:** the screens of §3.1 as views with props and callbacks, including their error states (wrong login, locked for a while, link expired or used, server away) and "no access yet"; routes for `/login`, `/setup`, `/account`; the preview lets the owner click through them.
+- **Tests:** render tests per screen and state; nothing auth-related in web storage; `autocomplete` attributes right for password managers; keyboard order.
+- **Done when:** the preview is republished with a new non-blocking review item.
 
-**W3: TS frontend scaffold.** §3.8. **Tests:** tsc strict, `node:test` for the client (error mapping, idempotency-key reuse, CSRF header on every write) and the router, preact-render-to-string for the shell and the tooltip, the source checks, `npm audit` clean (high/critical). **Done when:** the Python wrapper test green with Node present; the shell renders at 390 px in a headless browser with zero CSP violations and console errors (screenshot in the report). **Risk:** Trusted Types and Preact (§3.4): if the shell can't run under it, drop `require-trusted-types-for` and say so (the design marks it as a proposal).
+**S3: one environment.** D-292, D-235.
+- **Build:** Node 24.24.0 in `tools/node.py` with arm64 and x86_64 hashes from the signed checksum file; the npm versions of §2; segno in `requirements-dashboard.txt`; a test that the `.venv` equals `docker/requirements.txt` plus `requirements-dashboard.txt`, and one command in the README that makes it so.
+- **Tests:** wrong checksum refused; both platforms resolvable; every dashboard and MCP suite in a fresh venv.
+- **Done when:** all suites pass in a venv built from the two files. The live `.venv` is synced by the task-manager at a quiet moment, because the host's MCP server may run from it. Merge S3 before or after S1, not in the middle of its review (both build the bundle).
 
-**W4: preview build (D-211).** §3.9. **Tests:** the preview bundle contains no `fetch` to anything but the mock (source check on the built file), its `index.html` has `connect-src 'none'`, fixtures type-check. **Done when:** the task-manager has the static output to deploy; it adds the review item.
+**S4: credential tables and actions. Extra security review.** D-150, D-154, D-162, D-172, D-179, D-183, D-235.
+- **Build:** §3.2.
+- **Tests:** no plaintext seed, password or code in the DB file, WAL or audit log; a sealed seed moved to another user doesn't open; a TOTP step and a recovery code work once under two racing connections; a factor change ends the other sessions; usernames unique regardless of case; permission entries for each action (agents and machines refused); the last-owner guard with person owners; bundle and restore keep the new tables; full suite.
+- **Done when:** the full suite passes and an old checkout still opens the DB.
 
-**W5: sessions, CSRF token, `me`, role declarations.** §3.5; the CSRF token in the write guard; each endpoint's minimum role; `actions.py` actions `auth.session_*`, settings `auth_*`. **Tests:** lifetimes with a fake clock (idle, absolute, max sessions, rotation), the cookie flags, CSRF token missing/wrong/from another session, a revoked session refused at once, the route × role matrix (W9) against 5a's roles. **Done when:** as W1 plus the full suite (`actions.py` changed). **Risk:** a session touch per request becoming write load: at most one write per session per minute.
+**S5: roles and visibility hooks. Extra security review.** D-149, D-172, D-183, D-196, D-298.
+- **Build:** §3.3; `create_app` uses them by default and the raising stubs go away.
+- **Tests:** the route × role matrix with real rows for owner, manager, editor, viewer, no grant, machine, revoked; a grant removed between two requests takes effect on the second; a DB error is a 503, never "no roles".
+- **Done when:** nothing in `dashboard/` raises `NotImplementedError` for roles or visibility.
 
-**W6: password, TOTP, recovery codes, login.** §3.6; `auth/login`, `auth/factor`, `auth/logout`; the master-key loader if 5b hasn't built it. **Tests:** §12's auth list for these factors: Argon2id round trip and parameter floor, TOTP window ±1 and replay of a used step refused, recovery codes single-use, the factor rule table, remembered device skips only the second factor and never step-up, rate limits and backoff, equal errors for unknown user and wrong password, seeds encrypted at rest (no plaintext seed in the DB file). **Risk:** a lost master key makes every TOTP seed unreadable: the master key is in every backup (§10.2, 5c B2).
+**S6: login. Extra security review.** D-071, D-150, D-162, D-179, D-235, D-146.
+- **Build:** §3.4.
+- **Tests:** design §12's auth list for these factors; equal answer and comparable time for unknown user and wrong password; lockout and backoff with a fake clock; a forged `X-Forwarded-For` ignored without a trusted proxy; the session id changes at every step; a remembered device never skips the password; three parallel logins stay within two hashes; a pre-session survives a restart.
+- **Done when:** a full login works against `create_app()` in the test client, with real rows.
 
-**W7: setup, first registration, wizard, reset-auth.** §3.7. **Tests:** the setup code single-use, expiring, only its hash stored, constant-time compare; two racing registrations, one winner; setup closed once a person exists; recovery codes shown once; `window_tz` and `claude_plan` set through `actions.py`; `reset-auth` ends the user's sessions and factors.
+**S7: setup link and first owner. Extra security review.** D-293, D-149 (as superseded), D-172, D-183, D-235.
+- **Build:** §3.5. The typed-code parts of `setup.py` are removed.
+- **Tests:** link single-use, expiring, only its hash stored; two racing registrations, one winner; closed once a person owner exists; a machine owner doesn't close it; a failure at each point of the transaction leaves nothing behind; the token appears in no log or audit row; `reset-auth` ends sessions and devices; a restored install with an owner doesn't offer setup.
+- **Done when:** link → registration → login works end to end in the test client on a fresh DB and on a copy of a migrated one.
+- **Risk:** it edits `setup_steps.py`, which the move uses. That is why it merges after the move.
 
-**W8: auth views (TS).** Login, second factor, setup and wizard, recovery codes (shown once, with a "saved" confirmation), "no access yet", sign out, and the first-login time-zone popup (§3). **Tests:** component tests per view and role, the client's flows against the mock transport. Preview redeployed (D-211).
+**S8: connect the screens. Extra security review.** D-148, D-173, D-211, D-293.
+- **Build:** S2's callbacks on the typed client; `me` returns the name and display zone; a 401 anywhere leads to sign-in and back; the token is read from the fragment and removed from the address bar at once; the time-zone popup once per person: it sets their display zone, and for an owner also the run windows' time zone.
+- **Tests:** each flow against the mock transport, including expiry in the middle of a login; no redirect to a foreign address after sign-in; codes and seeds leave memory when the screen closes.
+- **Done when:** the real build, served by `create_app()` on localhost in a test, goes from link to Home. Preview republished.
 
-**W9: route × role matrix.** Every endpoint × owner / manager / editor / viewer / no grant / machine user (refused: no dashboard login) against its declared minimum role. Built with W5.
+**S9: image and web service. Extra security review.** D-072, D-073, D-157, D-163, D-235, D-292.
+- **Build:** §3.6; the dashboard's dependencies named in `docker/requirements.in`, one recompiled hashed file, versions of §2 bumped under its rule.
+- **Tests:** a failing typecheck and a failing TS test each stop the image build (done once on purpose); no Node, sources or tests of the frontend in the runtime image; without the public URL the service behaves as before; the inbox socket never answers a dashboard path; no published port in any compose file; Litestream, MCP and runner suites in the new image.
+- **Done when:** the image runs in a throwaway project next to the live one and serves login on the container's own network. Deployed like any rebuild, with the dashboard off.
+- **Risk:** the message box shares this service. A memory kill during logins would take it down, hence the measurement.
 
-**W10: image and the web service.** The multi-stage Dockerfile of §10.1 (pinned Node by digest, `npm ci --ignore-scripts`, `npm audit`, `tsc`, tests, esbuild; runtime stage with `dist/` only), Python dependencies pinned with hashes (`requirements.txt`: starlette, uvicorn, pydantic, mcp and their trees; `pip-audit`), `afclaude web` (uvicorn on the internal network only, no published port). With 5b's compose. **Done when:** the image builds with a failing typecheck or test making the build fail (checked once on purpose); nothing deployed (8b).
+**S10: machine registration over the API. Extra security review.** D-195, D-198.
+- **Build:** `machines/register` on 5a's `register_machine`, `afclaude machine register <URL> <code>`.
+- **Tests:** used, expired and unknown codes get the same answer (410); rate-limited; the token is returned once and never logged; no session or CSRF cookie involved; plain http refused except on localhost.
+- **Done when:** a second DB-less checkout registers against a test server.
 
-**W11: docs.** Design §8 / §9.8 (the interpretations above), §13 6a status, README file table, the mypy list.
+**S11: master-key rotation. Extra security review.** D-161, D-235, D-379.
+- **Build:** `afclaude key rotate`: refuses while services run, re-seals every sealed value in one transaction, then replaces the key file; a list of sealed columns that a test compares with the schema.
+- **Tests:** a crash at each point leaves either the old key with old values or the new with new; an environment-supplied key gets clear instructions instead; backups made before stay restorable with their own key.
+- **Done when:** a rotation on a copy of a real-sized DB passes and login still works.
+
+**S12: browser check and docs.**
+- **Build:** one headless-browser run over the real build and the preview (playwright, dev only, installed outside the repo's dependencies): no CSP or console error, Trusted Types included. If the shell can't run under `require-trusted-types-for`, drop it and say so in design §9.8. Design §8, §9, §10.4 and §13 as built.
+- **Done when:** the run is clean and the design matches the code.
 
 ## 6. Questions for the owner
 
-None open. D-292 answers the former question 1: a pinned, checksum-verified Node.js in AFClaude's own folder; see §0, §3.10, W0.
+None open. One thing only the owner can do, once, after S1: the proxy rule of §3.1. Until then the preview is published but has no address.

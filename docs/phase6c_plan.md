@@ -146,7 +146,7 @@ The snapshot side gets `keepalive_and_usage`, `next_run_block`, `runner_state`, 
 
 ## 4. Order and dependencies
 
-- **Before the TS views:** 6a W3 (scaffold) and W4 (preview build). The Python endpoints can be built after W2 (merged) with the test authenticator. Real filtering needs 6a W5 (the principal) and 5a A3 (`roles.visible_projects`). Endpoints declare their minimum role from the start, so W9's matrix covers them.
+- **Before the TS views:** 6a S1 (the frame and Home with dummy data; R3 connects that Home view to real data). The Python endpoints can be built after W2 (merged) with the test authenticator. Real filtering needs 6a S5. Endpoints declare their minimum role from the start, so W9's matrix covers them.
 - **R0 first:** 6a code under `dashboard/` only; nothing live imports it.
 - **R1 after the 3a merge:** S2–S6 edit `export_quickview.py` and `actions.py`. R1 edits `export_quickview.py`, `store.py` and `actions.py`, which every live process imports. So it is built in a worktree and merged alone, with no other step editing `store.py` or `actions.py` at the same time. Deploy: files only (the next export run uses them); the table is created on connect.
 - **R2** after R0 and W3.
