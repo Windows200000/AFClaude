@@ -79,6 +79,8 @@ class FakeRun:
         self.validate_rc = 0
         self.validate_out = {"a": None, "b": None}                 # an override of the answer per part
         self.upstream_by = {}
+        self.remote_by = {}                                        # checkout -> what `git ls-remote` prints
+        self.wrapper = f"restore: into {t.new_root} (record of 2026-12-25T12:00:00Z)\n"
         self.ps_out = ""
         self.timeouts = set()
 
@@ -100,6 +102,8 @@ class FakeRun:
                 return Done(self.upstream_by.get(argv[2], self.upstream) + "\n")
             if sub[0] == "rev-parse":
                 return Done(SHA + "\n")
+            if sub[0] == "ls-remote":
+                return Done(self.remote_by.get(argv[2], f"{SHA}\t{sub[2]}\n"))
             if sub[0] == "remote":
                 return Done("ssh://remote/proj.git\n")
             if sub[0] == "status":
@@ -123,6 +127,8 @@ class FakeRun:
             return Done(self.t.help_text.get(" ".join(argv[2:]), ""), 0 if " ".join(argv[2:]) in self.t.help_text else 2)
         if argv[:3] == ["claude", "auth", "status"]:
             return Done("", self.login_rc)
+        if argv == ["afclaude", "status"]:
+            return Done(self.wrapper)
         if argv[:1] == ["tmux"] and "has-session" in argv:
             return Done("", self.tmux_rc)
         if argv[:1] == ["tmux"]:
@@ -341,6 +347,7 @@ class ReadOnlyTest(unittest.TestCase):
         self.assertTrue(is_read_only(["git", "-C", "/r", "status", "--porcelain"]))
         self.assertTrue(is_read_only(["git", "-C", "/r", "worktree", "list"]))
         self.assertTrue(is_read_only(["git", "-C", "/r", "remote", "get-url", "origin"]))
+        self.assertTrue(is_read_only(["git", "-C", "/r", "ls-remote", "origin", "refs/heads/main"]))
         self.assertTrue(is_read_only(["claude", "auth", "status"]))
         self.assertTrue(is_read_only(["tmux", "-S", "/s", "has-session", "-t", "=x"]))
         self.assertTrue(is_read_only(["docker", "ps", "-a"]))
@@ -351,7 +358,8 @@ class ReadOnlyTest(unittest.TestCase):
 
     def test_what_it_may_not(self):
         kit = deploy.installed_kit_exec()
-        for argv, env in ((["git", "-C", "/r", "checkout", "x"], None), (["git", "-C", "/r", "remote", "add", "o", "u"], None),
+        for argv, env in ((["git", "-C", "/r", "checkout", "x"], None), (["git", "-C", "/r", "ls-remote", "origin", "--upload-pack=x"], None),
+                          (["git", "-C", "/r", "ls-remote", "ext::sh", "refs/heads/main"], None), (["git", "-C", "/r", "remote", "add", "o", "u"], None),
                           (["git", "clone", "a", "b"], None), (["git", "push"], None), (["claude", "auth", "login"], None),
                           (["claude", "-p", "x"], None), (["tmux", "new-session", "-d"], None), (["tmux", "kill-server"], None),
                           (["tmux", "has-session", "-t", "x"], None),               # the DEFAULT socket: never
@@ -885,6 +893,49 @@ class ApplyTest(Base):
         c, rc = self.apply(run=run)
         self.assertEqual(rc, 1)
         self.assertIn("clone of", self.state()["failed"]["reason"])
+
+    def test_a_project_that_changed_after_the_preflight_stops_before_the_fence(self):
+        """The starting task-manager may still commit or push: the clone would be at another commit, with the old install already down."""
+        pushed = {self.other: "f" * 40 + "\trefs/heads/main\n"}
+        for name, change, needle in (
+                ("pushed", lambda: self.run.remote_by.update(pushed), "project Other changed since the preflight: its remote is at fffffff"),
+                ("no such branch any more", lambda: self.run.remote_by.update({self.other: ""}), "its remote is at nothing"),
+                ("edited", lambda: self.run.git.update(status=" M a\n"), "has uncommitted changes since the preflight")):
+            with self.subTest(name):
+                self.reset_world()
+                self.run.remote_by, self.run.git = {}, {}
+                c = self.make(apply=True)
+                orig = c.do_pause
+                c.do_pause = lambda: (orig(), change())[0]                    # after the preflight
+                self.assertEqual(c.go(foreground=True), 1)
+                self.assertIn(needle, self.state()["phases"]["sessions_end"]["detail"])
+                self.assertFalse(self.fenced)
+                self.assertFalse(any("create" in x and "--move" in x for x in self.run.commands()))
+
+    def test_the_hosts_afclaude_command_must_reach_the_new_install(self):
+        c = self.make(apply=True, environ={"AFCLAUDE_DATA": "/x", "HOME": "/h"})
+        self.assertEqual(c.go(foreground=True), 0, self.text())
+        env = next(kw["env"] for a, kw in self.run.calls if a == ["afclaude", "status"])
+        self.assertEqual([k for k in env if k.startswith("AFCLAUDE_")], [])
+        self.assertIn("/.local/bin:", env["PATH"])
+        self.assertLess(self.run.index("deploy.py --cutover"), self.run.index("afclaude status"))
+        for name, answer in (("another install answers", "restore: into /elsewhere (record of x)\n"),
+                             ("the old one answers", "restore: this install was not restored with a Claude part\n")):
+            with self.subTest(name):
+                self.reset_world()
+                self.run.wrapper = answer
+                self.assertEqual(self.make(apply=True).go(foreground=True), 1)
+                self.assertIn("does not reach the new install", self.state()["phases"]["services_up"]["detail"])
+        self.reset_world()
+        self.run.timeouts = {"afclaude status"}
+        self.assertEqual(self.make(apply=True).go(foreground=True), 1)
+        self.assertIn("afclaude command does not work", self.state()["phases"]["services_up"]["detail"])
+
+    def test_a_carried_login_that_does_not_work_names_the_sign_in(self):
+        self.run.login_rc = 1
+        c = self.make(apply=True)
+        self.assertEqual(c.go(foreground=True), 1)
+        self.assertIn(c.login_line(), self.state()["phases"]["login"]["detail"])
 
     def test_the_password_is_private_never_in_argv_env_log_or_state_and_deleted_after_setup(self):
         seen = {}
@@ -2268,6 +2319,18 @@ class RehearseTest(Base):
     def setUp(self):
         super().setUp()
         self.write_answers()
+
+    def test_what_claudes_cleanup_removed_since_the_confirmation_is_said_again_in_the_run(self):
+        """The move names it on stderr; the step's logged output is cut off, so the driver prints that line itself."""
+        note = "removed by Claude's own cleanup since: 1 (abc)"
+        orig = self.run.__call__
+
+        def run(argv, **kw):
+            done = orig(argv, **kw)
+            return Done(done.stdout, 0, f"other\n{note}\n") if "backup.py create" in " ".join(argv) else done
+        c = self.make(apply=True, mode="rehearse", run=run)
+        self.assertEqual(c.go(foreground=True), 0, self.text())
+        self.assertIn(f"\n  {note}", self.text())
 
     def test_a_rehearsal_does_what_the_real_run_does_except_the_fence_and_leaves_nothing(self):
         os.makedirs(os.path.join(self.new_data, "bridge"))
