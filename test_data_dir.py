@@ -308,6 +308,17 @@ class Setup(unittest.TestCase):
         self.assertEqual(datadir.data_dir({}, self.env_file), folder)
         self.assertEqual(oct(os.stat(self.env_file).st_mode & 0o777), "0o600")
         self.assertIn("no default", self.asked[0])
+        conn = store.connect(os.path.join(folder, "afclaude.db"))   # opens without create: the database is there
+        self.addCleanup(conn.close)
+        self.assertEqual(int(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]), store.SCHEMA_VERSION)
+
+    def test_a_new_database_that_cannot_be_created_saves_nothing(self):
+        folder = os.path.join(self.d, "afc-data")
+        with mock.patch.object(store, "connect", side_effect=store.DBError("disk full", "io")):
+            with self.assertRaises(setup_cli.SetupError) as cm:
+                self.run_setup(folder, "new")
+        self.assertIn("disk full", str(cm.exception))
+        self.assertFalse(os.path.exists(self.env_file))
 
     def test_an_empty_or_relative_answer_is_refused_and_asked_again(self):
         folder = os.path.join(self.d, "afc-data")

@@ -116,17 +116,24 @@ def save_choice(env_file: str, folder: str) -> None:
         raise
 
 
+def _new_database(folder: str) -> None:
+    """The empty database of a new install, with the current schema."""
+    import store
+    store.connect(os.path.join(folder, DB_NAME), create=True).close()
+
+
 def run_install(ask: Callable[[str], str] = input, out: Callable[[str], None] = print, *, db: str | None = None,
                 kit: Any = None, **overrides: Any) -> int:
-    """The part after the data folder (setup_steps.py), in the container: opens the database the runner made, resumes the
-    setup where it stopped. `kit`: the host kit (default: the bridge's); `overrides`: setup_steps.Env fields (tests)."""
+    """The part after the data folder (setup_steps.py), in the container: opens the database the host part made (or
+    restored), resumes the setup where it stopped. `kit`: the host kit (default: the bridge's); `overrides`: setup_steps.Env fields (tests)."""
     import claudehome
     import identity
     import setup_steps
     import store
     path = db or store.current_db()
     if not os.path.isfile(path):
-        raise SetupError(f"no database at {path}: start the containers first (the runner creates it); then run this again")
+        raise SetupError(f"no database at {path}: run `python3 afclaude.py setup` on the host first (it creates or restores "
+                         "it), check that the data folder is mounted, then start the containers and run this again")
     conn = store.connect(path)
     try:
         senv = setup_steps.Env(conn=conn, kit=kit if kit is not None else claudehome.BridgeConfigKit(),
@@ -204,11 +211,15 @@ def run(ask: Callable[[str], str] = input, out: Callable[[str], None] = print, *
             + (" (the install starts paused, D-173)" if res.get("paused") else ""))
     else:
         os.makedirs(folder, mode=0o700, exist_ok=True)
+        try:
+            _new_database(folder)          # nothing else creates one: the containers refuse a folder without it
+        except Exception as e:             # noqa: BLE001 - told, and the setup stops: nothing is saved (D-235)
+            raise SetupError(f"the new database could not be created: {type(e).__name__}: {e}") from e
     save_choice(efile, folder)
     out(f"Saved {VAR}={folder} in {efile}.")
-    out("Next: start the containers (tools/deploy.py, or docker compose -f docker/compose.services.yml up -d --build), "
-        "then run `afclaude setup` again through the host wrapper: the rest (host checks, working folder, Claude plan, "
-        "sign-in, ...) runs in the container and resumes where it stopped.")
+    out("Next: finish docker/.env, install the host kit and start the containers (README, New install), then run "
+        "`afclaude setup` again through the host wrapper: the rest (host checks, working folder, Claude plan, sign-in, ...) "
+        "runs in the container and resumes where it stopped.")
     return 0
 
 
