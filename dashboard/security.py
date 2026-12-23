@@ -148,7 +148,8 @@ def client_address(request: Request, trusted: Sequence[str]) -> str:
     """The client's address for the sign-in limit (docs/phase6a_plan.md §3.4): the peer's, unless the peer is in
     `trusted` (setting auth_trusted_proxies, address ranges). Then X-Forwarded-For counts, read from the right,
     past every trusted hop: what is left of the first untrusted address is the client's own text. An entry a
-    trusted proxy wrote that isn't an address is an error, not a silent fallback (D-235)."""
+    trusted proxy wrote that isn't an address is an error, not a silent fallback (D-235). The server must hand the
+    peer on as it is: uvicorn's own proxy_headers (on by default, trusting 127.0.0.1) has to be off."""
     if request.client is None:
         raise RuntimeError("the request has no peer address: the sign-in limit can't count it")
     peer = request.client.host

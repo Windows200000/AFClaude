@@ -217,6 +217,38 @@ class Steps(Case):
         self.error(self.sign_in(c, "bo", PW2), 422, "validation")
         self.assertEqual(self.conn.execute("SELECT count(*) FROM auth_sessions").fetchone()[0], 0)
 
+    def test_signing_in_again_ends_the_session_the_browser_had(self):
+        c = self.browser()
+        token = self.signed_in(c).json()["csrf_token"]
+        old = c.cookies[SESSION]
+        r = self.post(c, "auth/login", {"username": "ann", "password": PW}, token)
+        self.assertEqual((r.status_code, r.json()["signed_in"]), (200, False), r.text)
+        self.assertEqual([x[0] for x in self.conn.execute("SELECT end_reason FROM auth_sessions")], ["logout"])
+        replay = self.browser()
+        replay.cookies.set(SESSION, old, domain="afc.example.test", path="/")
+        self.assertIsNone(self.me(replay)["user"])
+
+    def test_a_wrong_password_leaves_the_session_alone(self):
+        c = self.browser()
+        token = self.signed_in(c).json()["csrf_token"]
+        self.error(self.post(c, "auth/login", {"username": "ann", "password": PW2}, token), 422, "validation")
+        self.assertEqual(self.me(c)["user"]["id"], self.ann)
+
+    def test_signing_out_of_a_session_that_just_ended_is_no_error(self):
+        c = self.browser()
+        token = self.signed_in(c).json()["csrf_token"]
+        real = sessions.SessionStore.logout
+
+        async def late(store_, session):
+            conn = store_._connect()            # the server's thread: a connection of its own
+            conn.execute("UPDATE auth_sessions SET ended_at = created_at, end_reason = 'revoked'")
+            conn.close()
+            return await real(store_, session)
+        with mock.patch.object(sessions.SessionStore, "logout", late):
+            r = self.post(c, "auth/logout", {}, token)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertNotIn(SESSION, c.cookies)
+
     def test_pre_session_and_half_login_survive_a_restart(self):
         c = self.browser()
         token = self.me(c)["csrf_token"]
@@ -236,7 +268,6 @@ class Guessing(Case):
     def test_unknown_revoked_and_wrong_password_answer_alike(self):
         gone = self.person("gone")
         actions.perform(self.conn, "user.revoke", {"user_id": gone}, actor="cli", via="cli")
-        passwords.verify_dummy("x")                              # the throwaway hash is made once
         answers, took = [], {}
         for name, password in (("ann", PW2), ("nobody", PW2), ("gone", PW), ("no such name!", PW2)):
             c = self.browser()
@@ -367,6 +398,23 @@ class Hashing(Case):
         self.assertEqual(results, [True] * 9)
 
 
+    def test_the_first_unknown_name_after_a_start_costs_one_hash(self):
+        passwords._dummy_hash.cache_clear()
+        with mock.patch.object(passwords, "_one_argon2", wraps=passwords._one_argon2) as hashes:
+            self.assertFalse(passwords.verify_dummy(PW))
+        self.assertEqual(hashes.call_count, 1)
+
+    def test_a_hash_that_hangs_shows_and_the_places_come_back(self):
+        c = self.browser()
+        token = self.me(c)["csrf_token"]
+        with mock.patch.object(passwords, "ARGON2_WAIT_S", 0.05), passwords._ARGON2:
+            for _ in range(3):
+                r = self.post(c, "auth/login", {"username": "ann", "password": PW}, token)
+                self.error(r, 500, "internal")
+        self.assertEqual(self.failures(credentials.account_key("ann")), 0)
+        self.assertEqual(self.sign_in(c).status_code, 200)
+
+
 class Address(Case):
     def test_a_forwarded_address_is_ignored_without_a_trusted_proxy(self):
         self.sign_in(self.browser(), password=PW2, **{"X-Forwarded-For": OTHER})
@@ -384,9 +432,13 @@ class Address(Case):
         self.assertEqual(r.status_code, 500, r.text)
 
     def test_the_setting_takes_address_ranges_only(self):
-        for bad in (["0.0.0.0/0"], ["::/0"], ["192.0.2.1/24"], ["proxy"], "192.0.2.0/24"):
+        for bad in (["0.0.0.0/0"], ["::/0"], ["0.0.0.0/1"], ["2000::/3"], ["192.0.2.1/24"],
+                    ["::ffff:192.0.2.1"], ["fe80::1%eth0"], ["proxy"], [1], "192.0.2.0/24"):
             with self.assertRaises(ValueError, msg=bad):
                 self.set("auth_trusted_proxies", bad)
+        self.set("auth_trusted_proxies", ["10.0.0.0/8", "fc00::/7", "2001:db8::1", "192.0.2.1"])
+        self.assertEqual(actions.effective_setting(self.conn, "auth_trusted_proxies")[0],
+                         ["10.0.0.0/8", "fc00::/7", "2001:db8::1/128", "192.0.2.1/32"])
 
 
 class Remembered(Case):
@@ -407,6 +459,29 @@ class Remembered(Case):
         self.assertEqual(self.sign_in(c, "bo").json()["signed_in"], False)      # another account: a code is owed
         credentials.set_password(self.conn, self.ann, PW2)
         self.assertEqual(self.sign_in(c, password=PW2).json()["signed_in"], False)
+
+    def test_a_remembered_device_never_opens_the_reauth_window(self):
+        c = self.browser()
+        r = self.signed_in(c, remember_device=True)
+        self.post(c, "auth/logout", {}, r.json()["csrf_token"])
+        self.assertEqual(self.sign_in(c).json()["signed_in"], True)
+        rows = self.conn.execute("SELECT factors, authenticated_at FROM auth_sessions ORDER BY id").fetchall()
+        self.assertIsNotNone(rows[0]["authenticated_at"])                 # both factors: a full authentication
+        self.assertEqual((rows[1]["factors"], rows[1]["authenticated_at"]), ('["password"]', None))
+
+    def test_a_password_changed_while_signing_in_is_a_401(self):
+        c = self.browser()
+        r = self.signed_in(c, remember_device=True)
+        self.post(c, "auth/logout", {}, r.json()["csrf_token"])
+        real = credentials.login_password
+
+        def changed(conn, user_id, password):
+            checked = real(conn, user_id, password)
+            credentials.set_password(conn, user_id, PW2)
+            return checked
+        with mock.patch.object(credentials, "login_password", changed):
+            self.error(self.sign_in(c), 401, "unauthenticated")
+        self.assertIsNone(self.me(c)["user"])
 
     def test_others_failures_do_not_lock_the_remembered_browser_out(self):
         c = self.browser()
@@ -430,6 +505,12 @@ class Remembered(Case):
 
 
 class Failing(Case):
+    def test_a_body_nested_too_deep_is_a_400(self):
+        c = self.browser()
+        r = c.post("/api/v1/auth/login", content="[" * 60000, headers={
+            "Origin": PUBLIC, "Content-Type": "application/json", "X-CSRF-Token": self.me(c)["csrf_token"]})
+        self.error(r, 400, "validation")
+
     def test_a_database_error_is_reported_once_and_a_refusal_is_a_403(self):
         reported = threading.Event()
         seen = []

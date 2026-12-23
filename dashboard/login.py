@@ -207,6 +207,14 @@ def _second_factors(conn: sqlite3.Connection, user_id: int) -> tuple[CodeKind, .
 async def password_step(sessions: SessionBackend, guard: LoginGuard, db_path: str | None, request: Request,
                         username: str, password: str, device: str | None) -> SignIn:
     """`username` as typed: the one string both looked up and counted. device: the remembered-device cookie."""
+    try:
+        return await _password_step(sessions, guard, db_path, request, username, password, device)
+    except actions.Conflict:            # the password changed, or a parallel login rehashed it, since it was checked
+        raise _stale() from None
+
+
+async def _password_step(sessions: SessionBackend, guard: LoginGuard, db_path: str | None, request: Request,
+                         username: str, password: str, device: str | None) -> SignIn:
     def look(conn: sqlite3.Connection) -> tuple[_Config, int | None, str | None, bool]:
         login = credentials.find_login(conn, username)
         if login is None:

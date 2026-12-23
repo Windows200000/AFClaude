@@ -42,6 +42,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 import sqlite3
@@ -58,6 +59,8 @@ from dashboard.access import Access
 from dashboard.auth import factors as auth_factors
 from dashboard.credentials import PasswordRef
 from dashboard.routes import HalfLogin, Principal, Session
+
+log = logging.getLogger("dashboard")
 
 COOKIE = "__Host-afc_session"
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")      # token_urlsafe(32): 43 characters, no padding
@@ -314,7 +317,8 @@ class SessionStore:
                         tuple(names) if names is not None else session.factors), cookie_header(raw, max_age))
 
     async def logout(self, session: Session) -> str:
-        """End the session. -> the Set-Cookie value that clears the cookie."""
+        """End the session (one that another request ended meanwhile is signed out as well). -> the Set-Cookie
+        value that clears the cookie."""
         if session.principal is None:
             raise ValueError("a pre-session has no login to sign out of")
         user_id = session.principal.user_id
@@ -324,6 +328,8 @@ class SessionStore:
             try:
                 actions.perform(conn, "auth.session_logout", {"id_sha256": session.id_sha256},
                                 actor=f"user:{user_id}", via="dashboard")
+            except store.InvalidTransition:
+                log.info("sign-out: the session had ended already")
             finally:
                 conn.close()
         await run_in_threadpool(run)

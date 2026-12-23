@@ -397,7 +397,7 @@ def parse_body(model: type[Model] | None, raw: bytes) -> Model | None:
     try:
         text = raw.decode("utf-8")
         data = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant) if text.strip() else None
-    except ValueError:              # UnicodeDecodeError and JSONDecodeError are ValueErrors
+    except (ValueError, RecursionError):      # UnicodeDecodeError and JSONDecodeError are ValueErrors; nested too deep
         raise ApiError(400, "validation", "the body is not valid JSON (UTF-8, no duplicate keys)") from None
     if model is None:
         if data not in (None, {}):
@@ -565,8 +565,12 @@ async def auth_login(call: Call) -> Reply:
     device = call.request.cookies.get(DEVICE_COOKIE)
     if device is not None and not DEVICE_RE.fullmatch(device):
         device = None
-    return _sign_in_reply(await login.password_step(call.ctx.sessions, call.ctx.logins, call.ctx.db_path,
-                                                    call.request, body.username, body.password, device))
+    done = await login.password_step(call.ctx.sessions, call.ctx.logins, call.ctx.db_path, call.request,
+                                     body.username, body.password, device)
+    if done.second_factors and call.session is not None and call.principal is not None:
+        # the half login's cookie takes the place of a signed-in session's: end that one, nobody holds it any more
+        await call.ctx.sessions.logout(call.session)
+    return _sign_in_reply(done)
 
 
 async def auth_factor(call: Call) -> Reply:
