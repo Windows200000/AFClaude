@@ -1,4 +1,8 @@
-# X0 spike, part 1 (no sign-in) — findings
+# X0 spike — findings
+
+**Result (part 2, 2026-12-23): a copied login is unsafe.** The first token refresh in one folder signs the other one out at once. The move does not carry the login (`credentials: none`); the owner signs in once in AFClaude's new Claude folder. Details: "Part 2" at the end.
+
+# Part 1 (no sign-in)
 
 Setup: throwaway dirs `/tmp/claude-1000/afc-x0-spike/{A,B,root/proj,home}` (now removed). Every launch used `env -i HOME=… PATH=… TERM=… CLAUDE_CONFIG_DIR=<abs dir> claude …`, tmux only on the private socket `-L afc-x0-spike`. Not signed in anywhere; no login command run, nothing typed into a login screen.
 
@@ -46,7 +50,7 @@ Version: `claude --version` = **2.1.334** at the start; **2.1.353** from 22:56 U
 - `~/.cache/claude-cli-nodejs/-tmp-claude-1000-afc-x0-spike-root-proj` (MCP log of the dummy server): removed again at the end.
 - `~/.local/state/claude/locks/2.1.334#<pid>.lock` for the spike pids: Claude's own, left to Claude.
 
-## For the owner's sign-in session (not done)
+## For the owner's sign-in session (done, results in part 2)
 1. `claude auth login` into a throwaway dir (e.g. A): where `.credentials.json` lands, account block in `.claude.json`; `claude auth status` with A vs the default dir.
 2. `/usage` in A (the usage cache in A's `.claude.json`), `/status`, `claude doctor` Remote Control section.
 3. `--remote-control --name` from A appears in the app; whether `claude agents --json` lists server threads per dir.
@@ -58,3 +62,48 @@ Version: `claude --version` = **2.1.334** at the start; **2.1.353** from 22:56 U
 
 ## Verdict for `claude_config_mode=separate`
 No blocker found in part 1. Needs to be carried into X1/X2: `hasCompletedOnboarding` + `theme` in the provisioned `.claude.json`; every session reader/launcher must be given the dir (agents listing, registry, projects dir); the shared updater/locks/MCP-log cache stay under `$HOME` (not part of the config dir or its export).
+
+
+# Part 2 (signed in) — findings
+
+Setup: the owner signed in to a throwaway folder A; B is a second throwaway folder (mode 700) that got a copy of A's `.credentials.json`. Launches as in part 1 (`env -i`, real `HOME`, `DISABLE_AUTOUPDATER=1`, a private tmux socket, a scratch project folder), model Haiku. Claude Code 2.1.356 at the start, 2.1.357 by B's first interactive session (the shared install was updated in between, not by these launches). Tokens were compared by hash inside a script that printed only same/different. The owner's own login was never read or copied.
+
+## 4. The copied login — UNSAFE
+One run, in this order (all within about a minute):
+
+| step | A | B |
+|---|---|---|
+| B gets the copy, one `claude -p` turn in each | works | works |
+| tokens compared | same access and refresh token | same |
+| B's access-token expiry set to the past, one turn in B | (not used) | works; **new access token and new refresh token** |
+| next turn in A, whose own access token was still marked valid for 474 min | **fails**: "OAuth session expired and could not be refreshed" | still works |
+| A's Remote Control session, open the whole time | **"Login expired · Please run /login"** | |
+| afterwards | Claude Code emptied both tokens in A's `.credentials.json`; `claude auth status` says signed out | signed in; a second forced refresh, with a session open in B, also works |
+
+- A refresh rotates the refresh token **and ends the old access token at once**: the other folder does not keep working until its token runs out, and it cannot refresh.
+- Without a refresh both copies work. An access token lasts 8 hours, so a copy looks fine for up to 8 hours and then one side is signed out: whichever refreshes second.
+- **`claude auth status` does not notice.** It reads the local file: after B's refresh it still said A was signed in, until A's first real call failed. Only a model call proves a login.
+- Several sessions in the *same* folder are fine: they share the file.
+- Two separate sign-ins of the owner in two folders: `claude auth status` of the default folder said signed in after every step, and the session that ran this test, which uses that login, kept working.
+- The refresh token's own end date (28 days after the sign-in) did not move with either refresh. Not tested over time: AFClaude's folder may need a new sign-in about every four weeks.
+
+## The other items
+1. **Login location — ok.** `<A>/.credentials.json` (mode 600), the account block (`oauthAccount`) in `<A>/.claude.json`. `claude auth status` answers per folder. MCP sign-in data goes into the same credentials file (`mcpOAuth`).
+2. **`/usage`, `/status`, doctor — ok.** `/usage` shows the session and week limits and writes `cachedUsageUtilization` to `<A>/.claude.json`, the key `usage_sampler.py` reads. `claude doctor` lists Remote Control without a warning.
+3. **Remote Control — ok on the host side.** `--remote-control --name` from A and B: "/rc active" and a session link. `claude agents --json` lists the session only for its own folder. That it shows up in the app was not looked at (no access to the app).
+5. **Resume after a rename — ok.** By id and by absolute transcript path after the project folder was renamed; also interactively with the transcript moved to the new encoded folder while the old project folder still exists (the move's case). The session knows its history, needs no prompt, and Bash runs in the new folder. The old `cwd` in the transcript does not matter and needs no rewriting.
+6. **`cleanupPeriodDays` — honoured in A, not seen in B.** A (77 days): the 100-day transcript was deleted about 75 seconds after the first signed-in interactive start (print-mode turns ran in between), the 40- and 66-day ones stayed (the built-in default of 30 days would have deleted them). B (55 days): nothing was deleted in 15 minutes, a restart included. So the setting is read, but when the cleanup runs is not known.
+7. **Start with trust pre-set — ok.** `hasCompletedOnboarding`, `theme` and the trust flag are enough: no prompt, the first model call works. The account block is not needed beforehand; Claude Code fills it in from the login (seen in B).
+8. **Sign-out — left open on purpose.** No `claude auth logout` was run. A is signed out by the test of item 4; **B holds the only working throwaway login** and stays for the practice runs. Both folders are deleted after them, B after a sign-out.
+
+## Organisation settings
+Claude Code says in A and B that the organisation may apply global configuration. What arrives: `remote-settings.json` with one key (`channelsEnabled`), identical to the owner's default folder, and `policy-limits.json` with the same restrictions as there (Remote Control not started by default; product feedback, connector file up- and downloads and MCP events off). No effect on the tests, and nothing specific to a new folder.
+
+Two things a new folder gets by itself: the account's connectors and synced plugins (about 40 MCP servers, most of them asking for a sign-in), and `agentPushNotifEnabled: true` in its `settings.json` (seen in A and B, which both ran Remote Control sessions). `claudehome.check` compares that file by checksum, so it would report "differs from what AFClaude applied: edited by hand?".
+
+## Rules for the move
+- `credentials: none`: `create --move` with `--no-credentials`; the owner signs in once in the new Claude folder. The owner's sessions keep using the default folder, so a carried login would sign out either them or AFClaude.
+- Never run two folders on copies of one login, not even briefly. A login may be *moved* (one holder at a time), never copied.
+- `claude auth status` is no proof that a login works. Where it matters, make one cheap model call.
+- `x0_login_copy` is `unsafe`. The rehearsal then skips its login step, but still runs validation part B, whose item 6 needs a signed-in folder: the driver needs a change before E6 (move the throwaway login in and, refreshed or not, back out again), or the owner signs in to the rehearsal's folder.
+- An export that carries the login (D-174's default) is only good while the old install no longer runs, and only if that login was not refreshed after the export was made. A login in an older bundle is dead.
