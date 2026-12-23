@@ -235,6 +235,51 @@ class OpenCalls(Notices):
         self.assertIn("It wanted to run a command", self.notices()[0]["text"])
         self.assertIn("A helper of the Claude session", self.notices()[0]["text"])
 
+    def test_a_subagent_over_a_clear_is_read_as_one_transcript(self):
+        """23.12.: the file under the old session ends in a call whose answer is in the new session's file."""
+        old = "88888888-0000-4000-8000-000000000008"
+        ka.store_clear_link(old, SID, self.ago(18))
+        self.talk()
+        conn = store.connect()
+        try:
+            conn.execute("INSERT INTO agent_runs(project_id, session_id, agent_id, kind, started_at) VALUES(?,?,?,?,?)",
+                         (store.session_project(conn, SID)["id"], SID, "a1b2", "subagent", self.ago(30).isoformat()))
+            conn.commit()
+        finally:
+            conn.close()
+
+        def part(sid, *entries):
+            main = os.path.join(os.path.dirname(self.path), sid + ".jsonl")
+            if sid != SID:
+                open(main, "a").close()
+            d = os.path.join(main[:-len(".jsonl")], "subagents")
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "agent-a1b2.jsonl"), "w") as fh:
+                fh.writelines(json.dumps(dict(e, isSidechain=True)) + "\n" for e in entries)
+
+        cut = call(self.ago(20), "s1", "Bash")
+        both = [call(self.ago(20), "s1", "Bash"), call(self.ago(20), "s2", "Bash")]
+        for name, before, after, hangs in (
+                ("goes on", [cut], [result(self.ago(17), "s1"), assistant(self.ago(16))], None),
+                ("hangs in a later call", [cut], [result(self.ago(17), "s1"), call(self.ago(16), "s3")], "s3"),
+                ("hangs in a call made before the clear", both, [result(self.ago(17), "s1")], "s2"),
+                ("a carried copy", [result(self.ago(25), "s0")],
+                 [result(self.ago(25), "s0"), call(self.ago(16), "s4")], "s4"),
+                ("nothing written since the clear", [call(self.ago(20), "s5", "Bash")], None, "s5")):
+            conn = store.connect()
+            try:
+                conn.execute("DELETE FROM notices")
+                conn.commit()
+            finally:
+                conn.close()
+            part(old, *before)
+            if after is None:
+                os.remove(os.path.join(self.path[:-len(".jsonl")], "subagents", "agent-a1b2.jsonl"))
+            else:
+                part(SID, *after)
+            self.look()
+            self.assertEqual([n["source"] for n in self.notices()], [pp.SOURCE + hangs] if hangs else [], name)
+
     def test_the_notice_is_plain_words_for_any_project_name(self):
         import actions
         for name in ("Finances", "my_project_x"):
