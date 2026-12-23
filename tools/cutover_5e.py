@@ -71,6 +71,7 @@ import claude_auth  # noqa: E402  (D-320: what a real call says about the login)
 import cutover_5b  # noqa: E402  (the read-only whitelist, atomic file writes and .env edits: one implementation)
 import deploy  # noqa: E402
 import export  # noqa: E402  (the selection summary's own check, so the driver and the move agree)
+import host  # noqa: E402  (the oldest kit the move runs with)
 import identity  # noqa: E402
 import plans  # noqa: E402  (D-229: the Claude plan's names)
 import schedule  # noqa: E402
@@ -430,7 +431,8 @@ class Cutover:
         return False
 
     def kit_ok(self) -> bool:
-        return deploy.check_host_kit("services")
+        """Kit 14 is enough: it has every command the move uses, and the owner installs once for it (D-406)."""
+        return deploy.check_host_kit("services", old_ok=True, oldest=host.NEW_ARGS_KIT)
 
     def host_conf(self) -> dict[str, Any]:
         r = self.read([deploy.installed_kit_exec()], env={"SSH_ORIGINAL_COMMAND": "host-config get"})

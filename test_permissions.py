@@ -68,11 +68,11 @@ CLASSES = [
     (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
       "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune "
-      "notice.post_once start_insert.consume sprint.start sprint.update sprint.end").split(), INTERNAL),
+      "refusal.import refusal.followed notice.post_once start_insert.consume sprint.start sprint.update sprint.end").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
       "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
       "decision.add decision.edit decision.delete decision.expire decision.keywords decision.topics "
-      "decision.link").split(), PROJECT_WRITE),
+      "decision.link refusal.solve refusal.reopen").split(), PROJECT_WRITE),
     (["task.start"], TASK_START),
     (["task.answer", "task.forward"], exp("AAAARRARARRRR")),
     (["question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss", "notice.dismiss"],
@@ -131,6 +131,8 @@ class Base(unittest.TestCase):
         self.msg = self.cli("inbox.post", text="hi", project="alpha")["id"]
         self.prop = store.add_proposal(self.conn, self.A, None, self.actor["agent"], "doc.set", {"name": "x"}, None,
                                        "doc.set x")["id"]
+        store.add_refusal(self.conn, {"uid": "u", "at": "2026-11-01T00:00:00+00:00", "tool": "Bash", "cause": "c"}, self.A, "test")
+        self.refusal = store.list_refusal_causes(self.conn, self.A)[0]["id"]
         self.conn.commit()
         self.params = self.make_params()
 
@@ -152,7 +154,8 @@ class Base(unittest.TestCase):
             p[n] = {"task": {"task_id": self.task}, "question": {"task_id": self.task},
                     "doc": {"project": "alpha", "name": "progress"}, "decision": {"decision": self.dec},
                     "project": {"project": "alpha"}, "grant": {"scope": "project", "project": "alpha"},
-                    "prompt_var": {"project": "alpha"}, "proposal": {"proposal_id": self.prop}}.get(fam, {})
+                    "prompt_var": {"project": "alpha"}, "proposal": {"proposal_id": self.prop},
+                    "refusal": {"cause_id": self.refusal}}.get(fam, {})
         p["task.add"] = p["task.ask"] = {"project": "alpha"}
         p["decision.add"] = {"project": "alpha"}
         p["notice.post"] = {"project": self.A}

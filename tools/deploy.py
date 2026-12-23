@@ -525,12 +525,13 @@ def installed_kit_answer(run: Callable[..., "subprocess.CompletedProcess[str]"] 
     return info
 
 
-def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer, *, old_ok: bool = False) -> bool:
+def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer, *, old_ok: bool = False,
+                   oldest: int = 0) -> bool:
     """False (printed why) when the layout uses the host kit and the code being deployed has other kit files
     (docker/host-kit/host_exec.py, ka_resume.sh) or another HOST_KIT_VERSION than the installed kit: the new
     container's host check would fail at once and pause every start (K6, review:k6-fixes) until the owner
-    re-runs the install. old_ok (a normal deploy, not a cut-over): the older kit the code still runs with (host.OLD_KITS)
-    passes, with a line that says so. Not in kit mode (the pre-kit compose.yml): True, nothing asked."""
+    re-runs the install. old_ok (a normal deploy, and the move of phase 5e): an older kit the code still runs with
+    (host.OLD_KITS), from kit `oldest` on, passes with a line that says so. Not in kit mode (the pre-kit compose.yml): True, nothing asked."""
     try:
         if not kit_mode(lay):
             return True
@@ -546,7 +547,7 @@ def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer, 
     theirs = {"kit_version": info.get("kit_version"), "files": info.get("files")}
     if mine == theirs:
         return True
-    if old_ok and host.is_old_kit(theirs):
+    if old_ok and host.is_old_kit(theirs, oldest):
         print(f"note: the installed host kit {theirs['kit_version']} is older than this code's {host.HOST_KIT_VERSION}; the code "
               f"still runs with it, without what needs the new one. To get that: {INSTALL_HINT}.")
         return True

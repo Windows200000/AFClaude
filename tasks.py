@@ -136,6 +136,8 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            applies (audited with the old text), the owner's confirmation of a
                                            proposal
     tasks.py decision link ID refines|requires|conflicts TO [--remove]   relate two decisions
+    tasks.py refusals [--all] [--project P]   permission prompts refused during runs, by cause (D-425)
+    tasks.py refusals show ID | solve ID --note TEXT | reopen ID
     tasks.py notice post --title T --text TEXT|- [--project P]   a notice for the owner on the
                                            dashboard (D-306), shown until the owner dismisses it
     tasks.py notice list [--all]           the notices still shown (--all: the dismissed ones too)
@@ -1217,6 +1219,8 @@ def run(conn, args):
         return run_now(conn, args) or 0
     elif c == "sprint":
         return run_sprint(conn, args) or 0
+    elif c == "refusals":
+        run_refusals(conn, args)
     elif c == "notice":
         run_notice(conn, args)
     elif c == "machine":
@@ -1568,6 +1572,38 @@ def run_question(conn, args):
     return dump(q) if args.json else print(f"question #{q['id']}: {q['status']}")
 
 
+def run_refusals(conn, args):
+    """D-425: the permission prompts refused during runs, grouped by cause (list, show one, solve, reopen)."""
+    rc = args.refusals_cmd
+    if rc in ("solve", "reopen"):
+        params = {"cause_id": args.id, **({"note": args.note} if args.note else {})}
+        c = act(conn, f"refusal.{rc}", **params)
+        return dump(c) if args.json else print(f"#{c['id']} {c['cause']}: {c['state']}")
+    if rc == "show":
+        c = store.get_refusal_cause(conn, args.id)
+        if c is None:
+            raise store.NotFound(f"no refused kind of call #{args.id}")
+        rows = store.list_refusals(conn, args.id, args.limit)
+        if args.json:
+            return dump(dict(c, refusals=rows))
+        print(f"#{c['id']} [{c['state']}] {c['cause']}" + (f"\n   note: {c['note']}" if c["note"] else ""))
+        for r in rows:
+            who = f"worker {r['agent_id']} ({r['agent_type'] or '?'})" if r["agent_id"] else "main session"
+            print(f"- {berlin(r['at'])} {r['session_id'][:8]} {who}: {r['tool']}: {r['wanted']}\n"
+                  f"     why it asked: {r['reason'] or 'not known'}\n     instead: {r['did_next'] or 'not known'}")
+        return None
+    pid = doc_project(conn, args.project)["id"] if args.project else None
+    rows = store.list_refusal_causes(conn, project_id=pid, state=None if args.all else "open")
+    if args.json:
+        return dump(rows)
+    if not rows:
+        return print("no refused permission prompts" + ("" if args.all else " without a permanent way (--all: the solved ones too)"))
+    for c in rows:
+        print(f"#{c['id']} [{c['state']}] {c['count']}x, last {berlin(c['last_at'])}, {c['project_name'] or 'no project'}: {c['cause']}"
+              + (f"\n   note: {c['note']}" if c["note"] else ""))
+    return None
+
+
 def run_notice(conn, args):
     """D-306: notices for the owner on the dashboard (post, list, dismiss)."""
     nc = args.notice_cmd
@@ -1917,6 +1953,20 @@ def parser():
     q = qs.add_parser("close", parents=[js], help="a question that no longer needs the owner (cancelled, audited)")
     q.add_argument("id", type=int)
     q.add_argument("--reason", required=True)
+    p = sub.add_parser("refusals", parents=[js], help="permission prompts refused during runs, grouped by cause (D-425): "
+                                                      "list | show | solve | reopen")
+    p.add_argument("--all", action="store_true", help="also the solved ones")
+    p.add_argument("--project", help="name or directory (default: all projects)")
+    rs = p.add_subparsers(dest="refusals_cmd")
+    q = rs.add_parser("show", help="the refused calls of one cause: what, why it asked, what was done instead")
+    q.add_argument("id", type=int)
+    q.add_argument("--limit", type=int, default=20)
+    q = rs.add_parser("solve", help="it has a permanent way without a prompt now (records only, changes no permission)")
+    q.add_argument("id", type=int)
+    q.add_argument("--note", required=True, help="which way")
+    q = rs.add_parser("reopen", help="undo solve")
+    q.add_argument("id", type=int)
+    q.add_argument("--note")
     p = sub.add_parser("notice", help="notices for the owner on the dashboard (D-306): post | list | dismiss")
     ns = p.add_subparsers(dest="notice_cmd", required=True)
     q = ns.add_parser("post", parents=[js], help="post a notice (shown until the owner dismisses it)")

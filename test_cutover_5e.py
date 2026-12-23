@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.join(HERE, "tools"))
 import actions  # noqa: E402
 import backup  # noqa: E402
 import cutover_5e  # noqa: E402
+import host  # noqa: E402
 import store  # noqa: E402
 import deploy  # noqa: E402
 from cutover_5e import Cutover, CutoverError, RunLock, is_read_only  # noqa: E402
@@ -591,6 +592,21 @@ class PreflightTest(Base):
     def test_the_host_kit(self):
         self.kit = False
         self.refused("host kit")
+
+    def test_the_installed_kit_14_is_enough_and_an_older_one_is_not(self):
+        real, files = deploy.check_host_kit, {"host_exec.py": "a"}
+        mine = {"kit_version": host.HOST_KIT_VERSION, "files": host.kit_source_hashes()}
+        for info, said in (({"kit_version": "13", "files": files}, None), (mine, "the installed kit is the one this code needs"),
+                           ({"kit_version": "14", "files": host.OLD_KITS["14"]}, "note: the installed host kit 14 is older")):
+            self.lines.clear()
+            c = self.make()
+            with mock.patch.dict(host.OLD_KITS, {"13": files}), mock.patch.object(deploy, "kit_mode", return_value=True), \
+                    mock.patch.object(deploy, "check_host_kit", lambda lay, **kw: real(lay, lambda: info, **kw)), \
+                    mock.patch.object(c, "kit_ok", lambda: Cutover.kit_ok(c)):
+                c.check_host_json()
+            line = next(ln for ln in self.lines if "host kit" in ln)
+            self.assertIn("[ok]" if said else "[FAIL]", line)
+            self.assertIn(said or "deploy refused", line)
 
     def test_host_json_must_list_every_new_folder_and_the_old_data(self):
         for key, val in (("roots", [self.ws]), ("data_dirs", []), ("config_dirs", {}), ("data", "/elsewhere"),

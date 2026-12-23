@@ -1480,6 +1480,8 @@ SETTINGS: dict[str, Setting] = {
     # phase 5c B4: stat the WAL, `litestream ltx`, at most one checkpoint
     "runner_timeout_wal_check": _num(2, 0.5, 720, "Runner: minutes a WAL-archive check may take before it is "
                                      "killed and fails (D-234)", "automation"),
+    "runner_timeout_refusals_import": _num(2, 0.5, 720, "Runner: minutes the import of the refused permission prompts "
+                                           "may take before it is killed and fails (D-234)", "automation"),
     "runner_timeout_status_snapshot": _num(2, 0.5, 720, "Runner: minutes a status-snapshot run may take before it "
                                            "is killed and fails (D-234)", "automation"),
     # phase 5b K6: the lower bound is the sum of the scheduled checks' own timeouts + 1 min
@@ -1513,6 +1515,9 @@ SETTINGS: dict[str, Setting] = {
     "runner_timeout_watch": _num(12, 0.5, 720, "Runner: minutes a keep-alive watch pass (limit detection, the "
                                  "plans of the last stretch, the postponed starts and the fill-up) may take "
                                  "before it is killed and fails (D-234)", "automation"),
+    "runner_timeout_prompt_watch": _num(25, 0.5, 720, "Runner: minutes the look for a session standing still on a "
+                                        "permission prompt (D-424) may take before it is killed and fails (D-234)",
+                                        "automation"),
     "runner_timeout_run_readings": _num(10, 0.5, 720, "Runner: minutes a run reading (the usage during a run, "
                                         "D-207) may take before it is killed and fails (D-234)", "automation"),
     "runner_timeout_compaction_check": _num(15, 0.5, 720, "Runner: minutes the compaction check (D-238, and the "
@@ -3804,6 +3809,53 @@ def notice_post_once(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, 
         return Result({"posted": False, "notice": before}, before["id"], before, before, changed=False)
     n = store.add_notice(conn, title, text, None, ctx.actor, source=source)
     return Result({"posted": True, "notice": n}, n["id"], None, n)
+
+
+# ---- refused permission prompts (D-425; permission_log.py)
+
+@action("refusal.import", "refusal")
+def refusal_import(conn: sqlite3.Connection, ctx: Ctx, rows: Any) -> Result:
+    """The hook's log lines (permission_log.parse) into the database, each once (its uid). The project: the one the
+    session is the task-manager of, else the one its folder is in, else none. -> {"new": how many were new}."""
+    if not isinstance(rows, list):
+        raise ValueError("rows must be a list")
+    new = 0
+    for e in rows:
+        cwd = str(e.get("cwd") or "")
+        p = store.session_project(conn, str(e.get("session") or "")) or (store.get_project(conn, cwd) if cwd.startswith("/") else None)
+        new += store.add_refusal(conn, e, int(p["id"]) if p else None, ctx.actor)
+    return Result({"new": new}, None, {"new": 0}, {"new": new}, changed=new > 0)
+
+
+@action("refusal.followed", "refusal")
+def refusal_followed(conn: sqlite3.Connection, ctx: Ctx, rows: Any) -> Result:
+    """What the sessions did after the refusals `rows` ({id, did_next}; did_next None: nothing was found)."""
+    for r in rows:
+        store.set_refusal_followed(conn, int(r["id"]), r["did_next"])
+    return Result(len(rows), None, {"followed": 0}, {"followed": len(rows)}, changed=bool(rows))
+
+
+def _refusal_cause(conn: sqlite3.Connection, ctx: Ctx, cause_id: Any, state: str, note: Optional[str]) -> Result:
+    before = store.get_refusal_cause(conn, cause_id) if isinstance(cause_id, int) and not isinstance(cause_id, bool) else None
+    if before is None:
+        raise store.NotFound(f"no refused kind of call #{cause_id}")
+    after = store.set_refusal_cause(conn, before["id"], state, note, ctx.actor)
+    return Result(after, before["id"], before, after)
+
+
+@action("refusal.solve", "refusal")
+def refusal_solve(conn: sqlite3.Connection, ctx: Ctx, cause_id: Any, note: Any) -> Result:
+    """A kind of refused call has a permanent way that needs no prompt; `note` says which. It opens again by itself when
+    such a call is refused once more. Records only: it changes no permission."""
+    if not isinstance(note, str) or not note.strip():
+        raise ValueError("a note is needed: how is it done without a prompt now?")
+    return _refusal_cause(conn, ctx, cause_id, "solved", note.strip()[:1000])
+
+
+@action("refusal.reopen", "refusal")
+def refusal_reopen(conn: sqlite3.Connection, ctx: Ctx, cause_id: Any, note: Any = None) -> Result:
+    """Undo refusal.solve (note None keeps the old one)."""
+    return _refusal_cause(conn, ctx, cause_id, "open", note.strip()[:1000] if isinstance(note, str) and note.strip() else None)
 
 
 @action("notice.dismiss", "notice")

@@ -17,6 +17,7 @@ import inbox
 import delivery  # noqa: E402
 import keepalive as ka
 import nightly_tasks
+import permission_log
 import prompts
 import store
 import usage_review as ur
@@ -174,6 +175,7 @@ class BundleTest(unittest.TestCase):
         session_message_kinds = {"continue", "fillup", "last_mile", "continue_foreign", "project_start",
                                  "manager_first_start", "task_start", "compact_after", "compact_after_waiting", "compact_after_run",
                                  "compact_after_chat_run", "inbox_now", "run_sprint", "sprint_resume", "sprint_ping",
+                                 "prompt_refused",
                                  "sprint_week_full", "sprint_end"}
         compaction_kinds = {"session_end_save", "session_end_save_retry", "session_end_save_refresh", "compact"}
         other = (set(ka.STANDING_RULES_BUNDLES.values()) | set(ur.ONLY_BUNDLES.values())
@@ -403,7 +405,7 @@ class SameTextTest(unittest.TestCase):
         kinds = {"continue": {"reason": "r", "progress": "P.md"}, "last_mile": {"reason": "r", "progress": "P.md"},
                  "fillup": {"reason": "r", "progress": "P.md", "remaining": "5", "reset": "04:00"},
                  "run_sprint": {"reason": "r", "progress": "P.md"}, "sprint_resume": {"reason": "r", "progress": "P.md"},
-                 "sprint_ping": {"line": "L"}, "sprint_week_full": {"line": "L"}, "sprint_end": {"line": "L"},
+                 "prompt_refused": {}, "sprint_ping": {"line": "L"}, "sprint_week_full": {"line": "L"}, "sprint_end": {"line": "L"},
                  "compact_after": {"resume": "R"}, "compact_after_waiting": {"resume": "R"},
                  "project_start": {"title": "T", "desc": "D", "slug": "s"},
                  "manager_first_start": {"project": "N", "path": "/p", "desc": "D", "progress": "P.md"},
@@ -450,6 +452,8 @@ class SameTextTest(unittest.TestCase):
             with mock.patch.object(store, "list_proposals",
                                    return_value=[{"id": 4, "summary": "task.edit #1: title='x'"}]):
                 out["postponed insert"] = delivery.postponed_insert(conn, 1)    # phase 5a A5
+            with mock.patch.object(store, "list_refusal_causes", return_value=[{"id": 3, "cause": "a file outside", "count": 2}]):
+                out["refusals insert"] = permission_log.open_insert(conn, 1, "/x")       # D-425
         finally:
             conn.close()
         out["inbox triage"] = inbox.triage_prompt("a {message}")

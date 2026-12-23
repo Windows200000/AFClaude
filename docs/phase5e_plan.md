@@ -239,6 +239,8 @@ Peak during the cut-over: the move file ~1.4 GB plus its staging (X4's factor 2.
 
 ### 7.1 The host kit install (kit 14, once)
 
+**Newer code, same kit.** The code may meanwhile ask for a newer kit (15: `tmux-refuse`, the refusing hooks at a session's start). The move needs nothing of it, so its checks take any known kit from 14 on (`host.NEW_ARGS_KIT`) with a note, and refuse an older one: no second install before the move (D-406).
+
 **Run** (as the user AFClaude runs under, in the current checkout, not during a run, and only after the merged code is deployed: E6's order). `python3 tools/cutover_5e.py plan` prints this line with the real folders, complete: paste it as it is, there is nothing to look up. If the folders' parent is not yours (root's), plan prints a `sudo install -d` line before it that makes the two empty folders: run that once, first (the installer changes nothing without them):
 
 ```
