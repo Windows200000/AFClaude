@@ -1116,7 +1116,7 @@ class RunStartedInChat(Env):
 
     def test_the_bookings_count_it_and_afclaudes_fires_dont(self):
         """Step 2 of docs/chat_run_plan.md: a run row of kind "chat"; nothing AFClaude typed for the usage
-        model or the split's fires, no fill-up yet (step 3)."""
+        model or the split's fires; its window gets a fill-up (step 3)."""
         import pacing
         import run_metrics
         import usage_model
@@ -1132,7 +1132,7 @@ class RunStartedInChat(Env):
         self.assertEqual(pacing.fire_times([(path, "handled", "at")]), [self.ago(90)])
         self.assertEqual(usage_model.fire_times([path]), [self.ago(90)])
         self.assertEqual(fillup.window_run(handled, self.reset)[0], "window-start-x")
-        self.assertIsNone(fillup.window_run({key: rec}, self.reset))
+        self.assertEqual(fillup.window_run({key: rec}, self.reset), (key, rec))
 
 
 class SaveResend(Env):
