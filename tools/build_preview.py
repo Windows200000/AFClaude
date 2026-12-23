@@ -20,8 +20,7 @@ Skips the npm build entirely (no Node needed, nothing written) when dashboard/we
 not changed since the last successful publish: a sha256 over every file in dashboard/web/src/,
 package.json, package-lock.json and build.mjs, stored in preview_meta.json next to the published files.
 
-Behind the preview_publish_enabled setting (default off, D-235): off, this does nothing at all
-(printed, exit 0) -- the owner opts in once the website host's proxy exists. On a new version it posts one
+There is no setting to switch it on: running this script builds and publishes. On a new version it posts one
 dashboard notice (D-306) through actions.py (notice.post); re-running after nothing changed posts
 nothing (the source-hash gate above already skipped the work).
 
@@ -43,7 +42,6 @@ from datetime import datetime, timezone
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
-import afclaude_config  # noqa: E402
 import export_quickview as qv  # noqa: E402
 import store  # noqa: E402
 import tools.node as node_tool  # noqa: E402
@@ -187,9 +185,6 @@ def main(argv=None):
     parser.add_argument("--force", action="store_true", help="rebuild and republish even if the sources match "
                                                               "the last published version")
     args = parser.parse_args(argv)
-    if not afclaude_config.setting("preview_publish_enabled"):
-        print("tools/build_preview.py: preview_publish_enabled is off; nothing done")
-        return 0
     src_hash = source_hash()
     meta = read_meta(os.path.join(qv.OUT, qv.PREVIEW_SUBDIR, META_NAME))
     if not args.force and meta is not None and meta.get("source_hash") == src_hash:

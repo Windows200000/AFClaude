@@ -27,7 +27,7 @@ Binding inputs: D-070 (built from scratch, not from the temp dashboard), D-071 (
 | typed schema, generators, contract tests | `dashboard/api_types.py`, `codegen.py`, `schema.json`, `web/src/api/types.gen.ts` | built (W2) |
 | TS scaffold: client, router, shell, tooltip with "?" toggle, styles, source checks | `dashboard/web/`, `test_dashboard_web.py` | built (W3). Views are empty placeholders; no login or setup view; some labels and tooltips show command, file or phase names |
 | preview build with mock transport and typed fixtures | `dashboard/web/src/preview/`, `npm run build:preview` | built (W4) |
-| preview publish | `tools/build_preview.py`, `export_quickview.preview_block()`, setting `preview_publish_enabled` (off) | built, never run; can't work under a sub-path yet (§3.1) |
+| preview publish | `tools/build_preview.py`, `export_quickview.preview_block()` | built, never run; can't work under a sub-path yet (§3.1) |
 | pinned Node.js | `tools/node.py` (into `dashboard/web/.node/`) | built (W0); 24.22.1, arm64 hash only |
 | sessions, CSRF token, lifetimes, role gate, route × role matrix | `dashboard/sessions.py`, `auth_sessions`, actions `auth.session_*`, settings `auth_*` | built (W5, W9). The hook `sessions.no_roles` still raises |
 | project visibility | `routes.VisibleProjects` | the hook `routes.no_grants` still raises |
@@ -150,7 +150,7 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 **S1: first owner preview.** D-211, D-074, D-230, D-249, D-250, D-297, D-298, D-300, D-324, D-365, D-378, D-387, D-409, D-345, D-347.
 - **Build:** the four fixes of §3.1; Home and the frame with dummy data; plain labels and tooltips everywhere (no command, file, phase or decision names); the publish notice in plain words with the link.
 - **Tests:** relative URLs in the preview build and absolute ones in the real build; hash navigation under a sub-path; the real bundle contains nothing from `src/preview/`; no static text matches a list of internal words; a tooltip for every element that has one; render tests for each Home state; `test_build_preview`, `test_dashboard_web`, `test_export_quickview`.
-- **Done when:** the built preview, served from a sub-folder by a plain local file server, shows both widths (390 px and desktop) in screenshots with working navigation. Then the task-manager merges, sets `preview_publish_enabled`, publishes, recreates the nginx container, and asks the owner for the one proxy rule.
+- **Done when:** the built preview, served from a sub-folder by a plain local file server, shows both widths (390 px and desktop) in screenshots with working navigation. Then the task-manager merges, publishes, recreates the nginx container, and asks the owner for the one proxy rule.
 - **Risk:** Home gets rebuilt in 6c. Limited by keeping views free of data access.
 
 **S2: sign-in, setup and account screens.** D-071, D-148, D-150, D-162, D-179, D-293, D-230.
