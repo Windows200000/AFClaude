@@ -482,6 +482,30 @@ class OneOffTest(Base):
             self.assertIn(default, cutover_5e.ONEOFF_SH)
         self.assertIn(":/run/host_ssh/ssh_host_ed25519_key.pub:ro", read("compose.services.yml"))
 
+    def test_the_hand_run_one_offs_hint_writes_known_hosts_first(self):
+        """The command `backup.py` and the move tell the reader to run (backup.oneoff_hint): its shell, run with the paths moved into tmp."""
+        words = shlex.split(cutover_5e.backup.oneoff_hint("create --move ...").strip("`"))
+        self.assertEqual(words[words.index("--entrypoint") + 1], "sh")
+        hk, kh, bin_ = (os.path.join(self.tmp, n) for n in ("host.pub", "known_hosts", "bin"))
+        script = words[-1].replace("/run/host_ssh/ssh_host_ed25519_key.pub", hk).replace("/tmp/afclaude_known_hosts", kh)
+        self.assertNotIn("/run/", script)
+        os.makedirs(bin_)
+        with open(os.path.join(bin_, "python3"), "w") as fh:
+            fh.write("#!/bin/sh\nprintf '[%s]' \"$@\"\n")
+        os.chmod(os.path.join(bin_, "python3"), 0o755)
+
+        def run():
+            return subprocess.run(["sh", "-c", script], capture_output=True, text=True, env={"PATH": f"{bin_}:/usr/bin:/bin"}, timeout=60)
+        r = run()                                                                  # no host key: nothing runs
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+        with open(hk, "w") as fh:
+            fh.write("ssh-ed25519 AAAAC3key root@h\n")
+        r = run()
+        self.assertEqual((r.returncode, r.stdout), (0, "[backup.py][create][--move][...]"), r.stderr)
+        with open(kh) as fh:
+            self.assertEqual(fh.read(), "afclaude-host ssh-ed25519 AAAAC3key root@h\n")   # the comment field is allowed in known_hosts
+
 
 class FoldersTest(Base):
     def test_derived_next_to_the_workspace_folder_never_baked_in(self):
@@ -1408,6 +1432,53 @@ class FailureTest(Base):
                 self.assertIn("--continue-run", f["next_step"])
                 self.assertIn("rollback", f["next_step"])
                 self.assertIn(os.path.join(self.old, "tools", "cutover_5e.py"), f["next_step"])      # the old checkout's absolute path
+
+    def test_a_long_failure_never_cuts_the_next_step_off_the_alert(self):
+        """The setup's and the start insert's commands and errors are long: both alerts (the old install's and the new one's) keep the state
+        and the whole next step, and name the one-off's shell script by a placeholder."""
+        cases = (("setup", "afclaude.py setup", Done(json.dumps({"error": "restore: " + "x" * 580 + " disk full"}), 1)),
+                 ("continue_line", "start-insert add", Done("", 1, "y" * 280 + " disk full")))
+        for phase, needle, done in cases:
+            with self.subTest(phase):
+                self.reset_world()
+                orig = self.run.__call__
+
+                def run(argv, **kw):
+                    r = orig(argv, **kw)
+                    return done if "append" not in argv and has_tokens(" ".join(argv), needle) else r
+                c = self.make(apply=True, run=run)
+                self.assertEqual(c.go(foreground=True), 1)
+                f = self.check(phase, True, None)
+                self.assertIn("'<known_hosts script>'", f["reason"])
+                self.assertNotIn("KH=", f["reason"])
+                self.assertIn("KH=", self.text())                        # the log has the whole command
+                new = [a[-1].split("\n  ", 1)[1] for a, _ in self.run.calls if "doc" in a and "append" in a]
+                self.assertEqual(len(new), 1)
+                for text in (self.alerts[0][1], new[0]):
+                    self.assertTrue(text.endswith(f". {f['state']} Next: {f['next_step']}"), text)
+                    self.assertLessEqual(len(text), cutover_5e.ALERT_CHARS)
+                    self.assertIn(" disk full", text)
+                    self.assertNotIn("KH=", text)
+
+    def test_the_alert_text_shortens_the_reason_and_never_the_end(self):
+        self.assertEqual(cutover_5e.alert_text("short", ". end"), "short. end")
+        end = ". The state. Next: " + "n" * 400
+        text = cutover_5e.alert_text("what failed " + "c" * 5000 + " the error", end)
+        self.assertEqual(len(text), cutover_5e.ALERT_CHARS)
+        self.assertTrue(text.startswith("what failed "))
+        self.assertIn(" [...] ", text)
+        self.assertTrue(text.endswith(" the error" + end))
+        long_end = ". " + "n" * cutover_5e.ALERT_CHARS                     # no room at all: the end still is whole
+        self.assertEqual(cutover_5e.alert_text("reason", long_end), " [...] " + long_end)
+
+    def test_a_setup_that_times_out_names_the_script_by_the_placeholder_too(self):
+        self.run.timeouts = {"afclaude.py setup"}
+        c = self.make(apply=True)
+        self.assertEqual(c.go(foreground=True), 1)
+        reason = self.state()["failed"]["reason"]
+        self.assertIn("did not finish", reason)
+        self.assertIn("'<known_hosts script>'", reason)
+        self.assertNotIn("KH=", reason)
 
     def reset_world(self):
         for f in os.listdir(self.rundir):

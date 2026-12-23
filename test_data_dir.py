@@ -303,6 +303,17 @@ class Setup(unittest.TestCase):
         return setup_cli.run(self.answers(*answers), self.out.append, env_file=self.env_file,
                              environ={} if environ is None else environ, restore=restore)
 
+    def test_an_interrupted_setup_says_what_is_true_for_the_part_it_was_in(self):
+        for env, want, never in (({}, "python3 afclaude.py setup", "stay saved"),
+                                 ({"AFCLAUDE_IN_CONTAINER": "1"}, "steps it had finished stay saved", "python3")):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), mock.patch.object(setup_cli, "run", side_effect=KeyboardInterrupt), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                if not env:
+                    os.environ.pop("AFCLAUDE_IN_CONTAINER", None)
+                self.assertEqual(setup_cli.main([]), 1)
+                self.assertIn(want, err.getvalue())
+                self.assertNotIn(never, err.getvalue())
+
     def test_a_new_install_asks_for_the_folder_and_saves_it(self):
         folder = os.path.join(self.d, "afc-data")
         self.assertEqual(self.run_setup(folder, "new"), 0)
