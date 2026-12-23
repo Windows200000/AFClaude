@@ -7,7 +7,8 @@ prune of sessions past their end plus retention at login; and, with the web stac
 `me` (including its Sec-Fetch-Site gate on starting a pre-session), the CSRF token (missing, wrong,
 another session's), a revoked session refused at once, and every endpoint × owner / manager / editor /
 viewer / no grant / machine user / nobody against its declared role, the last one also with real users
-and grants through dashboard.access (S5: a removed grant, a revoked user, a database error).
+and grants through dashboard.access (S5: a removed grant, a revoked user, a database error, the
+per-project check of each request and the guard for an endpoint that forgets it).
 
 The actions part runs under any python3; the app part needs the venv (Python 3.12, Starlette):
     .venv/bin/python -m unittest test_dashboard_sessions
@@ -236,6 +237,7 @@ if not SKIP:
     from dashboard.app import create_app  # noqa: E402
     from dashboard.auth import factors  # noqa: E402
     from dashboard.routes import ENDPOINTS, Endpoint, Principal, Reply, Session  # noqa: E402
+    from dashboard.api_types import Params  # noqa: E402
 
     class Ok(Model):
         ok: bool
@@ -260,8 +262,28 @@ if not SKIP:
     # one test write, and one read per minimum role (the matrix covers every level, not only those
     # ENDPOINTS uses today)
     EXTRA = (Endpoint("t_write", "POST", "/api/v1/t/write", "session", Empty, Ok, _ok, "x", role="signed_in"),
-             *(Endpoint(f"t_{r}", "GET", f"/api/v1/t/{r}", "session", None, Ok, _ok, "x", role=r)
+             *(Endpoint(f"t_{r}", "GET", f"/api/v1/t/{r}", "session", None, Ok, _ok, "x", role=r,
+                        no_project_data=r in routes.PROJECT_ROLES)
                for r in routes.ROLE_RANK))
+
+    class InProject(Params):
+        project: int
+
+    class ProjectBody(Model):
+        project: int
+
+    WRITES = []                                         # the writes that reached their handler
+
+    async def _write(call):
+        WRITES.append(call.json_body(ProjectBody).project)
+        return Reply(Ok(ok=True))
+
+    # per project role: a read and a write that declare their project (the dispatcher checks it)
+    SCOPED = tuple(ep for r in ("viewer", "editor", "manager") for ep in (
+        Endpoint(f"p_{r}", "GET", f"/api/v1/t/p_{r}/{{project}}", "session", None, Ok, _ok, "x", role=r,
+                 params=InProject, project="project"),
+        Endpoint(f"w_{r}", "POST", f"/api/v1/t/w_{r}", "session", ProjectBody, Ok, _write, "x", role=r,
+                 project="project")))
     PRINCIPALS = {"owner": Principal(1, role="owner"), "manager": Principal(2, role="manager"),
                   "editor": Principal(3, role="editor"), "viewer": Principal(4, role="viewer"),
                   "no grant": Principal(5), "machine": Principal(6, kind="machine", role="owner")}
@@ -674,6 +696,147 @@ class RealRows(DbCase):
         for path in ("/api/v1/t/signed_in", "/api/v1/t/viewer"):
             with self.assertLogs("afclaude.web", "ERROR"):
                 self.assertEqual(self.get("viewer", path).status_code, 500, path)
+
+
+    def app_with(self, *endpoints):
+        self.app = create_app(PUBLIC, _dist(self), self.db_store, db_path=self.db, endpoints=ENDPOINTS + endpoints)
+
+    def post_project(self, who, path, project):
+        return self.client(who).post(path, content=json.dumps({"project": project}), headers={
+            "Content-Type": "application/json", "Origin": PUBLIC,
+            "X-CSRF-Token": sessions.csrf_token(self.raws[who])})
+
+    def test_the_declared_project_is_checked_before_the_handler(self):
+        """Every project endpoint x person x project, "viewer on A, manager on B" included: 404 without
+        a grant there, 403 below the role, and a refused write never reaches its handler (in shadow mode,
+        where actions.perform would not refuse)."""
+        self.assertEqual(actions.roles_mode(self.conn), "shadow")
+        self.app_with(*SCOPED)
+        a, b = self.a, self.b
+        on = {"manager": {a: "manager"}, "editor": {a: "editor"}, "viewer": {a: "viewer"},
+              "two projects": {a: "viewer", b: "manager"}, "no grant": {}}
+        for ep in SCOPED:
+            for who in ("owner", "group owner", *on):
+                for project in (a, b, 12345):
+                    role = "owner" if "owner" in who else on[who].get(project)
+                    if not routes.role_allows(self.ROLES[who], ep.role):
+                        want = 403                      # no project at all gives the role: the gate
+                    elif role is None:
+                        want = 404
+                    else:
+                        want = 200 if routes.role_allows(role, ep.role) else 403
+                    WRITES.clear()
+                    if ep.method == "GET":
+                        r = self.get(who, ep.path.replace("{project}", str(project)))
+                    else:
+                        r = self.post_project(who, ep.path, project)
+                    self.assertEqual(r.status_code, want, (ep.name, who, project, r.text))
+                    self.assertEqual(WRITES, [project] if ep.method == "POST" and want == 200 else [],
+                                     (ep.name, who, project))
+
+    def test_a_resolved_project_and_an_item_without_one(self):
+        """An item addressed by id: the endpoint resolves its project; no project = owners only."""
+        async def of_item(call):
+            return {1: self.a, 2: None}[call.typed_params(InProject).project]
+        self.app_with(Endpoint("item", "GET", "/api/v1/t/item/{project}", "session", None, Ok, _ok, "x",
+                               role="viewer", params=InProject, project=of_item))
+        for who, item, want in (("viewer", 1, 200), ("viewer", 2, 404), ("owner", 2, 200)):
+            self.assertEqual(self.get(who, f"/api/v1/t/item/{item}").status_code, want, (who, item))
+
+    def test_a_read_that_checks_no_project_is_a_500(self):
+        async def filtered(call):
+            await call.visible_projects()
+            return Reply(Ok(ok=True))
+
+        async def too_low(call):
+            await call.require_project(self.a, "viewer")
+            return Reply(Ok(ok=True))
+
+        async def checked(call):
+            await call.require_project(self.a, "manager")
+            return Reply(Ok(ok=True))
+        cases = [(r, _ok, 500) for r in ("viewer", "editor", "manager")]
+        cases += [("viewer", filtered, 200), ("editor", filtered, 500), ("manager", filtered, 500),
+                  ("manager", too_low, 500), ("viewer", too_low, 200), ("manager", checked, 200)]
+        for role, handler, want in cases:
+            self.app_with(Endpoint("g", "GET", "/api/v1/t/g", "session", None, Ok, handler, "x", role=role))
+            if want == 500:
+                with self.assertLogs("afclaude.web", "ERROR") as logs:
+                    self.assertEqual(self.get("manager", "/api/v1/t/g").status_code, 500, (role, handler))
+                self.assertIn("without checking", str(logs.records[0].exc_info[1]))
+            else:
+                self.assertEqual(self.get("manager", "/api/v1/t/g").status_code, want, (role, handler))
+
+    def test_the_table_refuses_an_undeclared_or_wrong_project(self):
+        class Text(Params):
+            project: str
+
+        class Optional(Model):
+            project: int = 1
+
+        def ep(method="GET", request=None, role="editor", **kw):
+            return Endpoint("x", method, "/api/v1/t/x", "session", request, Ok, _ok, "x", role=role, **kw)
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            for role in ("viewer", "editor", "manager"):
+                with self.assertRaisesRegex(ValueError, "declares `project`"):
+                    ep(method, role=role)
+        ep("POST", no_project_data=True)
+        ep("DELETE", role="owner")
+        for bad in ({"project": "project"}, {"project": "project", "params": Text},
+                    {"method": "POST", "request": Optional, "project": "project"},
+                    {"method": "POST", "request": ProjectBody, "params": InProject, "project": "project"},
+                    {"method": "POST", "request": ProjectBody, "project": "other"},
+                    {"params": InProject, "project": "project", "no_project_data": True},
+                    {"params": InProject, "project": "project", "role": "owner"},
+                    {"no_project_data": True, "role": "signed_in"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                ep(**bad)
+
+    def test_an_endpoint_needs_the_owner_unless_it_says_otherwise(self):
+        self.assertEqual(Endpoint("x", "GET", "/api/v1/t/x", "session", None, Ok, _ok, "x").role, "owner")
+
+    def test_an_owner_grant_with_a_project_makes_no_owner(self):
+        self.conn.execute("PRAGMA ignore_check_constraints=ON")
+        self.conn.execute("UPDATE grants SET scope='owner' WHERE user_id=?", (self.users["viewer"],))
+        self.conn.commit()
+        for path in ("/api/v1/me", "/api/v1/t/owner"):
+            with self.assertLogs("afclaude.web", "ERROR"):
+                self.assertEqual(self.get("viewer", path).status_code, 500, path)
+
+    def test_visibility_reads_the_grants_not_the_principal(self):
+        import asyncio
+        seen = asyncio.run(Access(self.db).visible_projects(Principal(self.users["editor"], role="owner")))
+        self.assertEqual(seen, routes.Visibility(False, frozenset({self.a}), {self.a: "editor"}))
+        two = asyncio.run(Access(self.db).visible_projects(Principal(self.users["two projects"])))
+        self.assertEqual((two.role_on(self.a), two.role_on(self.b), two.role_on(None)), ("viewer", "manager", None))
+
+    def test_a_hook_answering_for_another_user_is_a_500(self):
+        async def other(user_id):
+            return Principal(user_id + 1, role="owner")
+        self.db_store = sessions.SessionStore(self.db, other)
+        self.app_with(*EXTRA)
+        with self.assertLogs("afclaude.web", "ERROR"):
+            self.assertEqual(self.get("viewer", "/api/v1/t/owner").status_code, 500)
+
+    def test_an_unknown_user_kind_is_an_error_not_signed_out(self):
+        self.conn.execute("PRAGMA ignore_check_constraints=ON")
+        self.conn.execute("UPDATE users SET kind='robot' WHERE id=?", (self.users["editor"],))
+        self.conn.commit()
+        for path in ("/api/v1/me", "/api/v1/t/signed_in"):
+            with self.assertLogs("afclaude.web", "ERROR"):
+                self.assertEqual(self.get("editor", path).status_code, 500, path)
+
+    def test_a_query_of_ours_that_fails_is_a_500_with_a_traceback(self):
+        errors = (sqlite3.IntegrityError("CHECK constraint failed: grants"),
+                  sqlite3.ProgrammingError("Incorrect number of bindings supplied"),
+                  sqlite3.OperationalError("no such column: foo"),
+                  store.DBUnavailable("database error: no such table: x", "error"))
+        for error in errors:
+            with self.subTest(error=str(error)), mock.patch.object(store, "list_grants", side_effect=error), \
+                    self.assertLogs("afclaude.web", "ERROR") as logs:
+                r = self.get("viewer", "/api/v1/t/signed_in")
+                self.assertEqual((r.status_code, r.json()["error"]["code"]), (500, "internal"), r.text)
+            self.assertIsNotNone(logs.records[0].exc_info)
 
 
 if __name__ == "__main__":

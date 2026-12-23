@@ -89,6 +89,10 @@ The names W0–W11 in code comments, the README and the 6b/6c plans mean the old
 ### 3.3 Roles and visibility (S5)
 `dashboard/access.py` fills both hooks from 5a's rows: the highest role of a user, and its visible projects through `roles.visible_projects`. Read per request, never cached: a revoked user or grant works at once. A revoked user has no session; a machine user is refused.
 
+The session's role is the user's highest on any project, so it only gates the endpoint. `Visibility.levels` has the role per project, from the same read, and `Call.require_project(id, role)` checks one (404 without a grant there, 403 below the role; a row without a project is owner-only). An endpoint for viewers, editors or managers declares what it touches:
+- **Writes** declare `project` (the name of a body or parameter field, or a resolver for an item's id), which the dispatcher checks before the handler, so a refusal writes nothing. `no_project_data=True` is the only other way; without either the endpoint table refuses to build.
+- **Reads** declare the same, or call `require_project` (a viewer read may filter by `visible_projects` instead). A reply without a check of at least the endpoint's role is a 500.
+
 ### 3.4 Login (S6)
 - `auth/login` (username, password) → pre-session with `password` done, or a full session on a remembered device; `auth/factor` (TOTP or recovery code, optional "remember this device") → full session with a rotated id; `auth/logout`. A remembered device skips only the second factor, and never step-up.
 - Unknown user and wrong password: same error, same work (a dummy hash is verified).
@@ -171,14 +175,17 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 - **Build:** §3.3; `create_app` uses them by default and the raising stubs go away.
 - **Tests:** the route × role matrix with real rows for owner, manager, editor, viewer, no grant, machine, revoked; a grant removed between two requests takes effect on the second; a DB error is a 503, never "no roles".
 - **Done when:** nothing in `dashboard/` raises `NotImplementedError` for roles or visibility.
+- **Depends on 5a A8 for the second line:** `actions.perform`'s permission matrix only logs while `roles_enforce` is `shadow`. It refuses once roles are enforced, which is always after A8 removes the shadow mode. Until then the dashboard's own project check is the only one, so no write endpoint may go without it.
 
 **S6: login. Extra security review.** D-071, D-150, D-162, D-179, D-235, D-146.
 - **Build:** §3.4.
+- **From the S5 review:** `auth.session_login` itself requires an active person (not revoked, not a machine; in shadow mode the matrix doesn't refuse them). The dispatcher maps `RoleRefusal` / `Forbidden` to a 403 (today a 500). A database error nobody has reported yet goes to `store.report_db_error(..., write=False)`, at most one per endpoint and kind every few minutes.
 - **Tests:** design §12's auth list for these factors; equal answer and comparable time for unknown user and wrong password; lockout and backoff with a fake clock; a forged `X-Forwarded-For` ignored without a trusted proxy; the session id changes at every step; a remembered device never skips the password; three parallel logins stay within two hashes; a pre-session survives a restart.
 - **Done when:** a full login works against `create_app()` in the test client, with real rows.
 
 **S7: setup link and first owner. Extra security review.** D-293, D-149 (as superseded), D-172, D-183, D-235.
 - **Build:** §3.5. The typed-code parts of `setup.py` are removed.
+- **From the S5 review:** the user row and its owner grant are written in one transaction. A revoked or machine owner doesn't count as "an owner exists".
 - **Tests:** link single-use, expiring, only its hash stored; two racing registrations, one winner; closed once a person owner exists; a machine owner doesn't close it; a failure at each point of the transaction leaves nothing behind; the token appears in no log or audit row; `reset-auth` ends sessions and devices; a restored install with an owner doesn't offer setup.
 - **Done when:** link → registration → login works end to end in the test client on a fresh DB and on a copy of a migrated one.
 - **Risk:** it edits `setup_steps.py`, which the move uses. That is why it merges after the move.
@@ -189,6 +196,7 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 - **Done when:** the real build, served by `create_app()` on localhost in a test, goes from link to Home. Preview republished.
 
 **S9: image and web service. Extra security review.** D-072, D-073, D-157, D-163, D-235, D-292.
+- **From the S5 review:** `SessionStore` and `create_app` get one and the same `db_path` (two would read sessions and grants from different databases).
 - **Build:** §3.6; the dashboard's dependencies named in `docker/requirements.in`, one recompiled hashed file, versions of §2 bumped under its rule.
 - **Tests:** a failing typecheck and a failing TS test each stop the image build (done once on purpose); no Node, sources or tests of the frontend in the runtime image; without the public URL the service behaves as before; the inbox socket never answers a dashboard path; no published port in any compose file; Litestream, MCP and runner suites in the new image.
 - **Done when:** the image runs in a throwaway project next to the live one and serves login on the container's own network. Deployed like any rebuild, with the dashboard off.

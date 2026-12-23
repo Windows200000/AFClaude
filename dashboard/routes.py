@@ -11,16 +11,21 @@ A request runs, in this order: the write guard (writes only: JSON, same Origin, 
 the session (the SessionBackend create_app was given: dashboard.sessions.SessionStore), the CSRF
 token (writes only: X-CSRF-Token equal to the session's; a public write such as the login needs a
 pre-session, from `me`), the principal and its role (session endpoints: 401 without a signed-in
-user, 403 for a machine user or a role below the endpoint's), the path and query parameters (the
-endpoint's Params model, docs/phase6c_plan.md §3.2; an endpoint without one takes no query
-parameter), the body (writes: at most BODY_MAX bytes, JSON without duplicate keys, the endpoint's
-request model with unknown fields rejected), the Idempotency-Key (idempotent writes), then the
-handler. A handler returns a Reply whose model is exactly the endpoint's response model and whose
-status is one it declares, at most RESPONSE_MAX bytes; anything else is a 500, so no response can
-leave outside the schema. Lists page (api_types.PageParams, page()).
+user, 403 for a machine user or a role below the endpoint's on every project), the path and query
+parameters (the endpoint's Params model, docs/phase6c_plan.md §3.2; an endpoint without one takes no
+query parameter), the body (writes: at most BODY_MAX bytes, JSON without duplicate keys, the
+endpoint's request model with unknown fields rejected), the Idempotency-Key (idempotent writes), the
+role on the declared project (`Endpoint.project`: 404 without a grant there, 403 below the role),
+then the handler. A handler returns a Reply whose model is exactly the endpoint's response model and
+whose status is one it declares, at most RESPONSE_MAX bytes; anything else is a 500, so no response
+can leave outside the schema. Lists page (api_types.PageParams, page()).
 
-Which projects a principal may see is a hook (`visible_projects`, filled by dashboard.access from
-5a's users and grants); handlers ask Call.visible_projects() and filter by it.
+Which projects a principal may see, and its role on each, is a hook (`visible_projects`, filled by
+dashboard.access from 5a's users and grants); handlers check one project with Call.require_project()
+or filter a list by Call.visible_projects(). An endpoint for viewers, editors or managers can't
+forget it: a write declares `project` (checked before the handler, so nothing is written) or
+`no_project_data=True`, else the table refuses to build; a read that answers without a check of at
+least its role is a 500, unless it declares `no_project_data=True`.
 """
 from __future__ import annotations
 
@@ -29,7 +34,7 @@ import logging
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, TypeVar
 
 from pydantic import JsonValue, ValidationError
@@ -55,6 +60,12 @@ PUBLIC_ALLOWED = frozenset({"health", "me"})
 # access yet" view, sign out); then 5a's roles, each including the ones before it.
 MinRole = Literal["signed_in", "viewer", "editor", "manager", "owner"]
 ROLE_RANK: dict[str, int] = {"signed_in": 0, "viewer": 1, "editor": 2, "manager": 3, "owner": 4}
+# the roles held per project: an endpoint asking for one of them also has to check the project
+PROJECT_ROLES = frozenset({"viewer", "editor", "manager"})
+# The database problems that answer 503 "unavailable" (store.classify's kinds and the refusals of the
+# DB error path). Every other database error (a constraint, a wrong query) is our bug: 500, traceback.
+UNAVAILABLE_KINDS = frozenset({"locked", "io", "read_only", "disk_full", "corrupt", "missing", "schema",
+                               "writers", "fence"})
 M = TypeVar("M", bound=Model)
 P = TypeVar("P", bound=Params)
 T = TypeVar("T")
@@ -69,7 +80,8 @@ UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 class Principal:
     """The signed-in user of a request, as 5a's users and grants describe it: a person or a machine
     user (refused: no dashboard login, §9.4), and the highest role any grant gives it (None = no
-    grant). The per-project check is actions.perform's (5a A3); the dispatcher gates by this."""
+    grant). The dispatcher gates an endpoint by this; the role on one project is
+    Call.require_project's."""
     user_id: int
     kind: Literal["person", "machine"] = "person"
     role: Role | None = None
@@ -116,12 +128,20 @@ no_sessions = NoSessions()
 @dataclass(frozen=True)
 class Visibility:
     """The projects a principal may see (5a's roles.visible_projects): every project (owners) or
-    the listed project ids."""
+    the listed project ids, each with the role held there (`levels`, from the same read)."""
     all_projects: bool
     project_ids: frozenset[int] = frozenset()
+    levels: Mapping[int, Role] = field(default_factory=dict)
 
     def allows(self, project_id: int) -> bool:
+        """Any grant there (enough to see it); a level is role_on's."""
         return self.all_projects or project_id in self.project_ids
+
+    def role_on(self, project_id: int | None) -> Role | None:
+        """None = no access. `project_id` None (a row that belongs to no project): owners only."""
+        if self.all_projects:
+            return "owner"
+        return None if project_id is None else self.levels.get(project_id)
 
 
 VisibleProjects = Callable[[Principal], Awaitable[Visibility]]
@@ -146,6 +166,7 @@ class Call:
     params: Params | None
     body: Model | None
     idempotency_key: str | None
+    checked_ranks: list[int] = field(default_factory=list)  # the ROLE_RANK of each project check made
 
     def json_body(self, model: type[M]) -> M:
         if not isinstance(self.body, model):
@@ -158,7 +179,23 @@ class Call:
         return self.params
 
     async def visible_projects(self) -> Visibility:
-        """The projects the signed-in principal may see (the hook create_app was given)."""
+        """The projects the signed-in principal may see (the hook create_app was given), to filter a
+        list by. It counts as the check of a viewer endpoint only."""
+        visibility = await self._visibility()
+        self.checked_ranks.append(ROLE_RANK["viewer"])
+        return visibility
+
+    async def require_project(self, project_id: int | None, needed: MinRole) -> None:
+        """404 without a grant on the project (its existence isn't told), 403 with a role below
+        `needed`. `project_id` None: a row without a project, owners only."""
+        role = (await self._visibility()).role_on(project_id)
+        if role is None:
+            raise ApiError(404, "not_found", "not found")
+        if not role_allows(role, needed):
+            raise ApiError(403, "forbidden", "your role in this project doesn't allow this")
+        self.checked_ranks.append(ROLE_RANK[needed])
+
+    async def _visibility(self) -> Visibility:
         if self.principal is None:
             raise RuntimeError("visible_projects needs a signed-in principal")
         return await self.ctx.visible_projects(self.principal)
@@ -172,6 +209,8 @@ class Reply:
 
 
 Handler = Callable[[Call], Awaitable[Reply]]
+# the project of the item a request names (None = the item has no project: owners only)
+ProjectOf = Callable[[Call], Awaitable[int | None]]
 
 
 @dataclass(frozen=True)
@@ -188,6 +227,10 @@ class Endpoint:
     idempotent: bool = False            # a write that needs an Idempotency-Key (§8)
     params: type[Params] | None = None  # the path and query parameters; None = none (§3.2)
     role: MinRole = "owner"             # session endpoints: the least role (deny by default); public: unused
+    # viewer/editor/manager only: the project the dispatcher checks `role` on before the handler (the
+    # name of a required int field of `params` or `request`, or a ProjectOf resolving an item's id)
+    project: str | ProjectOf | None = None
+    no_project_data: bool = False       # viewer/editor/manager only: nothing of any project is read or written
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]*", self.name):
@@ -197,6 +240,7 @@ class Endpoint:
         if self.role not in ROLE_RANK:
             raise ValueError(f"{self.name}: unknown role {self.role!r}")
         is_write = self.method in WRITE_METHODS
+        self._check_project(is_write)
         if not is_write and (self.request is not None or self.idempotent):
             raise ValueError(f"{self.name}: a {self.method} takes no body and no idempotency key")
         if not self.statuses or any(not 200 <= s <= 299 and s != 503 for s in self.statuses):
@@ -210,6 +254,24 @@ class Endpoint:
             if (self.params is None or field is None or not field.is_required()
                     or self.params.param_kind(name) == "bool"):
                 raise ValueError(f"{self.name}: path parameter {name} needs a required str or int field in params")
+
+    def _check_project(self, is_write: bool) -> None:
+        scoped = self.access == "session" and self.role in PROJECT_ROLES
+        if self.project is None and not self.no_project_data:
+            if scoped and is_write:
+                raise ValueError(f"{self.name}: a write for {self.role}s declares `project` (checked before the "
+                                 "handler writes) or no_project_data=True")
+            return
+        if not scoped or (self.project is not None and self.no_project_data):
+            raise ValueError(f"{self.name}: `project` or no_project_data, not both, and only for "
+                             f"{'/'.join(sorted(PROJECT_ROLES))} session endpoints")
+        if not isinstance(self.project, str):
+            return
+        found = [m for m in (self.params, self.request) if m is not None and self.project in m.model_fields]
+        if (len(found) != 1 or not found[0].model_fields[self.project].is_required()
+                or found[0].model_fields[self.project].annotation is not int):
+            raise ValueError(f"{self.name}: project={self.project!r} needs one required int field of that name "
+                             "in params or request")
 
 
 def check_table(endpoints: tuple[Endpoint, ...]) -> None:
@@ -326,6 +388,14 @@ def check_access(ep: Endpoint, principal: Principal | None) -> None:
         raise ApiError(403, "forbidden", "your role doesn't allow this")
 
 
+async def _declared_project(project: str | ProjectOf, call: Call) -> int | None:
+    if not isinstance(project, str):
+        return await project(call)
+    source = call.params if call.params is not None and project in type(call.params).model_fields else call.body
+    value: int = getattr(source, project)
+    return value
+
+
 async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response:
     is_write = ep.method in WRITE_METHODS
     if is_write:
@@ -338,7 +408,14 @@ async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response
     params = parse_params(ep, request)
     body = parse_body(ep.request, await read_body(request)) if is_write else None
     key = _idempotency_key(request) if ep.idempotent else None
-    reply = await ep.handler(Call(request, ctx, session, principal, params, body, key))
+    call = Call(request, ctx, session, principal, params, body, key)
+    if ep.project is not None:
+        await call.require_project(await _declared_project(ep.project, call), ep.role)
+    reply = await ep.handler(call)
+    if (ep.access == "session" and ep.role in PROJECT_ROLES and not ep.no_project_data
+            and max(call.checked_ranks, default=0) < ROLE_RANK[ep.role]):
+        raise RuntimeError(f"{ep.name} answered without checking the caller's {ep.role} role on a project "
+                           "(Call.require_project; Call.visible_projects for viewers)")
     if type(reply.model) is not ep.response or reply.status not in ep.statuses:
         raise RuntimeError(f"{ep.name} returned a {type(reply.model).__name__} with status {reply.status}, "
                            f"declared {ep.response.__name__} with {ep.statuses}")
@@ -356,11 +433,12 @@ def endpoint_app(ep: Endpoint, ctx: AppContext) -> Callable[[Request], Awaitable
             return await _dispatch(ep, ctx, request)
         except ApiError as e:
             return error_response(e)
-        except (store.DBError, sqlite3.DatabaseError) as e:  # sqlite3: a plain read (session, grants, ...)
-            log.error("database error in %s: %s", ep.name, e)
-            return error_response(ApiError(503, "unavailable", "the database is unavailable",
-                                           {"kind": store.as_db_error(e).kind}))
-        except Exception:
+        except Exception as e:
+            if isinstance(e, (store.DBError, sqlite3.DatabaseError)):  # sqlite3: a plain read (session, grants)
+                kind = store.as_db_error(e).kind
+                if kind in UNAVAILABLE_KINDS:
+                    log.error("database error in %s: %s", ep.name, e)
+                    return error_response(ApiError(503, "unavailable", "the database is unavailable", {"kind": kind}))
             log.exception("internal error in %s", ep.name)
             return error_response(internal())
     return run
@@ -413,7 +491,7 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("health", "GET", "/api/v1/health", "public", None, HealthResponse, health,
              "Is the backend usable (the database writable and intact)? 503 when not.", statuses=(200, 503)),
     Endpoint("api_schema", "GET", "/api/v1/schema.json", "session", None, ApiSchemaResponse, api_schema,
-             "This API's OpenAPI 3.1 document.", role="viewer"),
+             "This API's OpenAPI 3.1 document.", role="viewer", no_project_data=True),
     Endpoint("me", "GET", "/api/v1/me", "public", None, MeResponse, me,
              "The signed-in user (null when nobody is), this session's CSRF token (send it as X-CSRF-Token "
              "on every write; keep it in memory only) and the display time zone. Starts a pre-session for "
