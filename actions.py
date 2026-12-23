@@ -2004,6 +2004,16 @@ def setup_state(conn: sqlite3.Connection) -> dict[str, Any]:
                             install_epoch(conn))
 
 
+def setup_pending(conn: sqlite3.Connection) -> Optional[str]:
+    """setupstate.pending for this database (the runner's check before it starts a job): the next step of a setup never
+    finished, else None. A damaged record or an invalid working_root_origin is a ValueError (D-235)."""
+    origin, source = effective_setting(conn, "working_root_origin")
+    if source.startswith("invalid"):
+        raise ValueError(f"the saved setting working_root_origin is {source}")
+    return setupstate.pending(store.get_meta(conn, setupstate.META_KEY), store.get_meta(conn, "install_id"),
+                              install_epoch(conn), origin)
+
+
 @action("install.setup_step", "install")
 def install_setup_step(conn: sqlite3.Connection, ctx: Ctx, step: Any, detail: Any = None) -> Result:
     """Record one step of the setup as done (docs/phase5d_plan.md §3.3; the CLI and the wizard call it after the work

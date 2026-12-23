@@ -74,6 +74,23 @@ def finished(rec: Mapping[str, Any]) -> bool:
     return next_step(rec) is None and rec["finished_at"] is not None
 
 
+def pending(raw: Optional[str], install_id: Optional[str], epoch: int, origin: Optional[str]) -> Optional[str]:
+    """The next step of a setup that was never finished on this install (the runner's jobs that need a set-up install
+    wait meanwhile), or None. Not pending: the legacy root, a finished setup, and a restored or moved install whose
+    record was finished before the restore's new epoch (the launch check, `gate`, still refuses its sessions until the
+    setup ran again). SetupStateError when the record is damaged."""
+    if origin == "legacy":
+        return None
+    rec = parse(raw, install_id, epoch)
+    if finished(rec):
+        return None
+    if raw is not None:
+        old = json.loads(raw)               # parse() checked its shape
+        if old["install_id"] == install_id and old["install_epoch"] != epoch and old["finished_at"] is not None:
+            return None
+    return next_step(rec)
+
+
 def add_step(rec: Mapping[str, Any], step: str, detail: Mapping[str, Any], at: str) -> dict[str, Any]:
     """`rec` with `step` recorded as done at `at`: refused when the step is unknown, already done or has a step before
     it not done (no skipping ahead); `install_mode` carries the mode; `finish` sets finished_at."""

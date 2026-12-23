@@ -158,6 +158,10 @@ def _launch_plan(conn, kind, cwd, *, row_config_dir=None, bridge_readers=True):
 
 real_launch_plan = actions.launch_plan
 actions.launch_plan = _launch_plan
+# likewise the runner's setup check: a test DB counts as set up. The gate is tested in test_runner, which puts the
+# real function back (real_setup_pending)
+real_setup_pending = actions.setup_pending
+actions.setup_pending = lambda conn: None
 _conn = store.connect(DB, create=True)   # explicit, like a real install's setup: an empty DB, no
                                          # "no database" log line from the settings reads
 # the task-manager registry (phase 3b S3, projects.manager_session) holds the synthetic identity SID, as
