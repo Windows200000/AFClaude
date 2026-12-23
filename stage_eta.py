@@ -650,6 +650,8 @@ def run_sessions(path: Optional[str] = None) -> list[tuple[datetime, datetime, f
         end, used = _ts(r.get("end")) or b, float(d)
         if counted is not None and a < counted:
             if end <= counted:
+                if b > counted:      # its own tail goes on alone: run time, nothing left to count
+                    out.append((counted, b, 0.0))
                 continue
             at_start = float(r.get("session_start_pct") or 0.0)
             before = [p for m, p, _ in r.get("trajectory") or () if p is not None and a + timedelta(minutes=m) <= counted]

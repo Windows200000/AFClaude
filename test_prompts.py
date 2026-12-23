@@ -604,11 +604,11 @@ class SecondProjectTest(unittest.TestCase):
         text = prompts.render("manager_project", prompts.project_values(self.conn, self.p["id"]),
                               session_stop_pct="95", **prompts.tool_vars(self.repo))
         self.assertNotIn("\n\n", text)
-        self.assertEqual(text.count("\n"), 8)                  # 12 template lines minus the 4 empty ones
+        self.assertEqual(text.count("\n"), 9)                  # 13 template lines minus the 4 empty ones
         self.assertTrue(all(line.startswith("- ") for line in text.splitlines()))
         full = prompts.render("manager_project", prompts.project_values(self.conn, self.mine["id"]),
                               session_stop_pct="95", **prompts.tool_vars(None))
-        self.assertEqual(full.count("\n"), 12)
+        self.assertEqual(full.count("\n"), 13)
 
     def test_the_checkout_project_without_its_seed_is_an_error(self):
         conn = store.connect(testenv.fresh_db(self))

@@ -177,6 +177,7 @@ class Test(unittest.TestCase):
 class FirePath(unittest.TestCase):
     """keepalive.fillup_pass -> handle_fire with prompt fillup, dedup through the state file."""
     def setUp(self):
+        testenv.fresh_db(self)     # not another module's project at this checkout (it has no prompt values)
         self.tmp = tempfile.TemporaryDirectory()
         self.old = (ka.STATE_FILE, ka.FILLUP_FILE, ka.read_usage_cache, ka.fresh_usage, ka.handle_fire,
                     ka.run_active, ka._fillup_user, ka._limit_hit_in, ka.PROGRESS_FILE,
@@ -430,6 +431,7 @@ class FillupThroughTheRunner(ExactTiming):
 
 class StopSetting(unittest.TestCase):
     def test_manager_prompt_reads_setting(self):
+        testenv.fresh_db(self)     # as in FirePath
         testenv.set_setting("session_stop_pct", 90)
         try:
             self.assertIn("≥90%", ka.project_rules())               # what the message's --rules-for command prints

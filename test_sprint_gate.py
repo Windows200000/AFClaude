@@ -353,6 +353,20 @@ class GoingRun(Gate):
         with mock.patch.object(ka, "read_usage_cache", lambda: None), self.assertRaises(failstop.Failed):
             ka.mid_run_text(SID, 150_000, self.now)
 
+    def test_decide_names_the_open_sprint(self):
+        u = ka.usage_cache_checked()
+        self.assertEqual(ka.sprint_decide_lines(u, self.now), [])
+        self.open()
+        head, line = ka.sprint_decide_lines(u, self.now)
+        self.assertIn("open sprint of alpha:", head)
+        self.assertIn(f"Sprint #{self.row()['id']} (week-full): session", line)
+        self.assertIn("(stop 93% until", line)
+        self.assertIn("session unknown", ka.sprint_decide_lines(None, self.now)[1])
+        with mock.patch.object(store, "open_sprint", side_effect=RuntimeError("db gone")):
+            self.assertIn("sprint line NOT READ (RuntimeError: db gone)", ka.sprint_decide_lines(u, self.now)[0])
+        with mock.patch.object(actions, "SPRINT_READY", False):
+            self.assertEqual(ka.sprint_decide_lines(u, self.now), [])
+
     def test_the_session_after_a_clear_carries_the_run_on(self):
         self.open()
         conn = store.connect()
@@ -517,6 +531,17 @@ class Beside(Gate):
             ka._sprint_forget(self.row()["id"])
             self.assertEqual(self.deliver(mid, self.now + MIN), "held")
         self.assertEqual(len(self.wakes()), 1)
+
+    def test_a_sprint_opened_while_a_proposal_wake_waits_for_the_lock(self):
+        """Nothing is typed and the request is refused, not failed (that would alert and pause)."""
+        self.limited.clear()
+        self.patched("stall_status", lambda sid, now: ("IDLE", "", {}))
+        r = actions.perform(self.conn, "request.wake", {"project": "beta"}, actor="runner:inbox", via="runner")
+        self.conn.commit()
+        with mock.patch.object(ka, "session_lock", lambda sid, wait=None: self.open() and object()):
+            got = run_now.proposal_review(self.conn, r, self.now)
+        self.assertEqual(got, ("refused", run_now.SPRINT_WAITS, OTHER))
+        self.assertEqual((self.fired, self.alerts), ([], []))
 
     def test_a_long_turn_after_the_end_holds_only_its_own_session(self):
         """S4 review 3: the other projects wait 20 minutes at most, by their own start or by a pick."""
