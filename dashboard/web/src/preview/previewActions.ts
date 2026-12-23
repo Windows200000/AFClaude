@@ -1,0 +1,125 @@
+// What the preview does when something is pressed: it changes its own made-up data in memory, so
+// the page reacts the way the real one will. Nothing is sent anywhere; a reload starts over.
+import type { HomeData, Message, PastItem, Project, Thread } from "../views/types.ts";
+
+export type PreviewAction =
+  | { readonly kind: "answer"; readonly id: string; readonly text: string }
+  | { readonly kind: "decide"; readonly id: string; readonly accept: boolean }
+  | { readonly kind: "dismissNotice"; readonly id: string }
+  | { readonly kind: "replyNotice"; readonly id: string; readonly text: string }
+  | { readonly kind: "ask"; readonly project: string; readonly text: string }
+  | { readonly kind: "instruct"; readonly project: string; readonly text: string }
+  | { readonly kind: "followUp"; readonly project: string; readonly thread: string; readonly text: string }
+  | { readonly kind: "dismissThread"; readonly project: string; readonly thread: string }
+  | { readonly kind: "retry"; readonly project: string; readonly thread: string }
+  | { readonly kind: "togglePause" };
+
+function mine(data: HomeData, text: string): Message {
+  return { from: "you", text, at: data.now };
+}
+
+function projectName(data: HomeData, id: string): string {
+  return data.projects.find((project) => project.id === id)?.name ?? id;
+}
+
+function toPast(data: HomeData, item: Omit<PastItem, "at" | "project">, project: string): readonly PastItem[] {
+  return [{ ...item, project: projectName(data, project), at: data.now }, ...data.past];
+}
+
+function inProject(data: HomeData, id: string, change: (project: Project) => Project): HomeData {
+  return { ...data, projects: data.projects.map((project) => (project.id === id ? change(project) : project)) };
+}
+
+function inThread(data: HomeData, projectId: string, threadId: string, change: (thread: Thread) => Thread): HomeData {
+  return inProject(data, projectId, (project) => ({
+    ...project,
+    threads: project.threads.map((thread) => (thread.id === threadId ? change(thread) : thread)),
+  }));
+}
+
+export function applyAction(data: HomeData, action: PreviewAction): HomeData {
+  switch (action.kind) {
+    case "answer": {
+      const question = data.questions.find((item) => item.id === action.id);
+      if (question === undefined) return data;
+      return {
+        ...data,
+        questions: data.questions.filter((item) => item !== question),
+        past: toPast(data, { id: question.id, text: question.text, outcome: `Answered: ${action.text}` },
+          question.project),
+      };
+    }
+    case "decide": {
+      const proposal = data.proposals.find((item) => item.id === action.id);
+      if (proposal === undefined) return data;
+      return {
+        ...data,
+        proposals: data.proposals.filter((item) => item !== proposal),
+        past: toPast(data, { id: proposal.id, text: proposal.text,
+          outcome: action.accept ? "Confirmed" : "Kept as it was" }, proposal.project),
+      };
+    }
+    case "dismissNotice":
+      return { ...data, notices: data.notices.filter((notice) => notice.id !== action.id) };
+    case "replyNotice":
+      return {
+        ...data,
+        notices: data.notices.map((notice) => notice.id !== action.id ? notice
+          : { ...notice, replies: [...notice.replies, mine(data, action.text)] }),
+      };
+    case "ask":
+      return inProject(data, action.project, (project) => ({
+        ...project,
+        threads: [...project.threads, {
+          id: `new-${project.threads.length}-${data.past.length}`,
+          needsYou: false,
+          quiet: false,
+          messages: [mine(data, action.text)],
+        }],
+      }));
+    case "instruct":
+      return inProject(data, action.project, (project) => ({
+        ...project,
+        queued: [...project.queued, { id: `new-${project.queued.length}`, text: action.text, at: data.now }],
+      }));
+    case "followUp":
+      return inThread(data, action.project, action.thread, (thread) => ({
+        ...thread,
+        needsYou: false,
+        quiet: false,
+        messages: [...thread.messages, mine(data, action.text)],
+      }));
+    case "dismissThread": {
+      const thread = data.projects.find((project) => project.id === action.project)?.threads
+        .find((item) => item.id === action.thread);
+      if (thread === undefined) return data;
+      const past = toPast(data, { id: thread.id, text: thread.messages[0]?.text ?? "", outcome: "Put away" },
+        action.project);
+      return {
+        ...inProject(data, action.project, (project) => ({
+          ...project,
+          threads: project.threads.filter((item) => item.id !== action.thread),
+        })),
+        past,
+      };
+    }
+    case "retry":
+      return inThread(data, action.project, action.thread, (thread) => ({
+        ...thread,
+        messages: thread.messages.map((message) => message.failed === true
+          ? { from: message.from, text: message.text, at: data.now }
+          : message),
+      }));
+    case "togglePause": {
+      if (data.paused === null) {
+        return { ...data, paused: { since: data.now, reason: "Paused by you" }, holding: { kind: "paused" } };
+      }
+      return {
+        ...data,
+        paused: null,
+        runner: "idle",
+        holding: { kind: "until", at: "2027-03-17T23:00:00+01:00" },
+      };
+    }
+  }
+}

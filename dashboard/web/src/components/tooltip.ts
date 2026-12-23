@@ -1,7 +1,7 @@
 // Custom tooltip + the "?" verbose toggle (D-230, D-249, docs/phase6a_plan.md §3.8). Built with
 // Preact's `h()` directly (no JSX/.tsx): keeps the toolchain to tsc + esbuild, nothing else.
 import { h, type ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
 // One in-memory toggle for verbose tooltips (D-249): no web storage (design §9.8), so it resets
 // on reload; 7b turns it into a per-user setting instead. A module-level value plus a tiny
@@ -25,6 +25,7 @@ function useVerboseTooltips(): boolean {
   useEffect(() => {
     const listener = (): void => setValue(verboseTooltips);
     verboseListeners.add(listener);
+    listener();
     return () => {
       verboseListeners.delete(listener);
     };
@@ -35,15 +36,24 @@ function useVerboseTooltips(): boolean {
 export function VerboseToggle() {
   const verbose = useVerboseTooltips();
   return h(
-    "button",
+    Tooltip,
     {
-      type: "button",
-      className: verbose ? "verbose-toggle verbose-toggle--on" : "verbose-toggle",
-      "aria-pressed": verbose ? "true" : "false",
-      "aria-label": verbose ? "Switch tooltips to short" : "Switch tooltips to detailed",
-      onClick: () => setVerboseTooltips(!verboseTooltips),
+      control: true,
+      short: verbose ? "Longer explanations are on." : "Longer explanations are off.",
+      verbose: "On: every explanation says more about how things work. On a phone, the first tap on a button then "
+        + "explains it and the second one presses it.",
+      children: h(
+        "button",
+        {
+          type: "button",
+          className: verbose ? "verbose-toggle verbose-toggle--on" : "verbose-toggle",
+          "aria-pressed": verbose ? "true" : "false",
+          "aria-label": "Longer explanations",
+          onClick: () => setVerboseTooltips(!verboseTooltips),
+        },
+        "?",
+      ),
     },
-    "?",
   );
 }
 
@@ -58,19 +68,52 @@ export interface TooltipProps {
   readonly short: string;
   readonly verbose?: string;
   readonly children: ComponentChildren;
+  /** The child is a button or link: the wrapper takes no tab stop, and on a touch screen a tap
+   * presses it at once (with the "?" switch on, the first tap explains and the second presses). */
+  readonly control?: boolean;
+  readonly className?: string;
+}
+
+const EDGE = 8;
+
+/** Keeps an open bubble inside the viewport: below its anchor when there is no room above, and
+ * pushed sideways at the edges. Set through the CSSOM (`style.setProperty`), which the CSP's
+ * style-src 'self' allows; a `style` attribute in the markup it would not. */
+function place(anchor: HTMLElement): void {
+  const bubble = anchor.querySelector<HTMLElement>(":scope > .tooltip-bubble");
+  if (bubble === null) return;
+  anchor.removeAttribute("data-tip-side");
+  bubble.style.setProperty("--tip-shift", "0px");
+  let rect = bubble.getBoundingClientRect();
+  const bar = document.querySelector(".topbar");
+  const ceiling = bar === null || bar.contains(anchor) ? 0 : bar.getBoundingClientRect().bottom;
+  if (rect.top < ceiling + EDGE) {
+    anchor.setAttribute("data-tip-side", "below");
+    rect = bubble.getBoundingClientRect();
+  }
+  const width = document.documentElement.clientWidth;
+  let shift = 0;
+  if (rect.left < EDGE) shift = EDGE - rect.left;
+  else if (rect.right > width - EDGE) shift = width - EDGE - rect.right;
+  bubble.style.setProperty("--tip-shift", `${Math.round(shift)}px`);
 }
 
 /**
  * Instant, custom hover/focus/tap tooltip (D-230): no show delay; the short fade/scale on the
  * way in is CSS only (`prefers-reduced-motion` drops it there, not here, styles.css). The "?"
- * toggle (D-249) swaps in the longer text where one is given. Class names and data attributes
- * only -- an inline `style` would be a CSP violation (style-src 'self', security.py's CSP).
+ * toggle (D-249) swaps in the longer text where one is given. A closed bubble is `display: none`,
+ * so it never widens the page.
  */
 export function Tooltip(props: TooltipProps) {
   const [open, setOpen] = useState(false);
   const verbose = useVerboseTooltips();
   const text = verbose && props.verbose !== undefined ? props.verbose : props.short;
   const ref = useRef<HTMLSpanElement | null>(null);
+  const control = props.control === true;
+
+  useLayoutEffect(() => {
+    if (open && ref.current !== null) place(ref.current);
+  }, [open, text]);
 
   useEffect(() => {
     if (!open || hasHover()) {
@@ -89,14 +132,29 @@ export function Tooltip(props: TooltipProps) {
     "span",
     {
       ref,
-      className: "tooltip",
+      className: props.className === undefined ? "tooltip" : `tooltip ${props.className}`,
       "data-tooltip-open": open ? "true" : undefined,
       onMouseEnter: () => { if (hasHover()) setOpen(true); },
       onMouseLeave: () => { if (hasHover()) setOpen(false); },
-      onFocusIn: () => setOpen(true),
-      onBlur: () => setOpen(false),
-      onClick: () => { if (!hasHover()) setOpen((value) => !value); },
-      tabIndex: 0,
+      // keyboard focus only: a mouse click or a tap is handled above and below
+      onFocusIn: (event: FocusEvent) => {
+        if (event.target instanceof Element && event.target.matches(":focus-visible")) setOpen(true);
+      },
+      onFocusOut: () => setOpen(false),
+      onClickCapture: (event: MouseEvent) => {
+        if (hasHover()) {
+          if (control) setOpen(false);
+        } else if (!control) {
+          setOpen((value) => !value);
+        } else if (verboseTooltips && !open) {
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(true);
+        } else {
+          setOpen(false);
+        }
+      },
+      tabIndex: control ? undefined : 0,
     },
     [props.children, h("span", { className: "tooltip-bubble", role: "tooltip" }, text)],
   );

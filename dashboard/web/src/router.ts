@@ -64,6 +64,8 @@ export interface NavigationEnv {
   pushState(path: string): void;
   replaceState(path: string): void;
   onPopState(listener: () => void): () => void;
+  /** What a link to `path` carries in its href; absent: the path itself. */
+  href?(path: string): string;
 }
 
 export function browserEnv(): NavigationEnv {

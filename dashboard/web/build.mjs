@@ -40,7 +40,9 @@ async function main() {
   if (js === undefined || css === undefined) {
     throw new Error(`esbuild did not produce both a JS and a CSS asset: ${outputs.join(", ") || "(none)"}`);
   }
-  const asUrl = (outputPath) => `/${path.relative(outdir, outputPath)}`;
+  // the app is served at the root of its own host; the preview from a sub-folder behind a proxy,
+  // so it must ask for its files relative to its own page (docs/phase6a_plan.md §3.1)
+  const asUrl = (outputPath) => `${isPreview ? "./" : "/"}${path.relative(outdir, outputPath)}`;
   const template = await readFile(templatePath, "utf8");
   const html = template.replace("__APP_CSS__", asUrl(css)).replace("__APP_JS__", asUrl(js));
   if (html.includes("__APP_")) {

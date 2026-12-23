@@ -1,0 +1,173 @@
+// What Home shows, as plain data (docs/phase6a_plan.md §3.1): the views are functions of these
+// props and nothing else. The preview fills them with made-up data (src/preview/samples.ts);
+// 6c swaps them for the generated API types and keeps the views. Instants are ISO strings.
+
+export interface Option {
+  readonly key: string;
+  readonly text: string;
+}
+
+export interface Question {
+  readonly id: string;
+  readonly project: string;
+  readonly text: string;
+  readonly options: readonly Option[];
+  /** A task waits on the answer. */
+  readonly blocking: boolean;
+  readonly at: string;
+}
+
+export interface Proposal {
+  readonly id: string;
+  readonly project: string;
+  readonly text: string;
+  readonly at: string;
+}
+
+export interface Notice {
+  readonly id: string;
+  readonly title: string;
+  readonly text: string;
+  readonly at: string;
+  /** The reader's own replies under it (D-409). */
+  readonly replies: readonly Message[];
+}
+
+export interface Message {
+  readonly from: "you" | "assistant";
+  readonly text: string;
+  readonly at: string;
+  /** The rest only for the reader's own messages that have no reply yet. */
+  readonly failed?: boolean;
+  /** Kept back until then (the task-manager can't take it sooner). */
+  readonly heldUntil?: string;
+  /** Read and kept for later; no reply needed now. */
+  readonly noted?: boolean;
+}
+
+export interface Thread {
+  readonly id: string;
+  readonly messages: readonly Message[];
+  /** The assistant's last reply asks for an answer (D-324): it moves to "Needs your input". */
+  readonly needsYou: boolean;
+  /** No message for a while: the card is folded. */
+  readonly quiet: boolean;
+}
+
+export interface Queued {
+  readonly id: string;
+  readonly text: string;
+  readonly at: string;
+}
+
+export type TaskState = "blocked" | "doing" | "next" | "later";
+
+export interface Task {
+  readonly id: string;
+  readonly title: string;
+  readonly state: TaskState;
+}
+
+export interface Project {
+  readonly id: string;
+  readonly name: string;
+  readonly current: boolean;
+  readonly tasks: readonly Task[];
+  readonly threads: readonly Thread[];
+  readonly queued: readonly Queued[];
+  /** The reader may send messages and instructions here. */
+  readonly canWrite: boolean;
+}
+
+export interface Meter {
+  readonly percent: number;
+  readonly resetsAt: string;
+}
+
+export type Holding =
+  | { readonly kind: "now" }
+  | { readonly kind: "until"; readonly at: string }
+  | { readonly kind: "paused" };
+
+export type PhaseState = "done" | "doing" | "finishing" | "blocked" | "pending";
+
+export interface Phase {
+  readonly id: string;
+  readonly name: string;
+  readonly state: PhaseState;
+  /** Estimated time until it is done, cumulative; null when unknown. */
+  readonly etaMs: number | null;
+}
+
+export interface LineupItem {
+  readonly project: string;
+  readonly stage: string;
+  readonly etaMs: number | null;
+}
+
+export interface PastItem {
+  readonly id: string;
+  readonly project: string;
+  readonly text: string;
+  readonly outcome: string;
+  readonly at: string;
+}
+
+export interface TopBarData {
+  /** Tonight's working hours, or null when the night is off. */
+  readonly window: { readonly from: string; readonly to: string; readonly runs: number } | null;
+  /** Expected weekly usage at the end of the week, percent. */
+  readonly weekEnd: number | null;
+}
+
+export interface Problem {
+  readonly kind: "login" | "backup";
+  readonly since: string;
+}
+
+export interface HomeData {
+  readonly load: "ok" | "loading" | "unreachable";
+  readonly now: string;
+  readonly timeZone: string;
+  /** Read-only guest: no answers, no messages, no pause (D-196). */
+  readonly viewer: boolean;
+  readonly paused: { readonly since: string; readonly reason: string } | null;
+  readonly runner: "working" | "idle" | "problem";
+  readonly problems: readonly Problem[];
+  readonly topbar: TopBarData;
+  readonly questions: readonly Question[];
+  readonly proposals: readonly Proposal[];
+  readonly notices: readonly Notice[];
+  readonly usage: { readonly session: Meter | null; readonly week: Meter | null; readonly readAt: string | null };
+  readonly holding: Holding;
+  readonly phases: { readonly project: string; readonly steps: readonly Phase[] } | null;
+  readonly lineup: readonly LineupItem[];
+  readonly projects: readonly Project[];
+  readonly past: readonly PastItem[];
+}
+
+/** What the reader can do on Home; the preview changes its made-up data, 6c calls the API. */
+export interface HomeActions {
+  answer(questionId: string, text: string): void;
+  decide(proposalId: string, accept: boolean): void;
+  dismissNotice(noticeId: string): void;
+  replyNotice(noticeId: string, text: string): void;
+  ask(projectId: string, text: string): void;
+  instruct(projectId: string, text: string): void;
+  followUp(projectId: string, threadId: string, text: string): void;
+  dismissThread(projectId: string, threadId: string): void;
+  retry(projectId: string, threadId: string): void;
+  reload(): void;
+}
+
+/** Threads waiting for the reader (the badge and the "Replies waiting for you" box). */
+export function repliesForYou(data: HomeData): readonly { readonly project: Project; readonly thread: Thread }[] {
+  return data.projects.flatMap((project) =>
+    project.canWrite ? project.threads.filter((thread) => thread.needsYou).map((thread) => ({ project, thread })) : []);
+}
+
+/** The inbox badge: what needs the reader, notices not counted (they need nothing). */
+export function inboxCount(data: HomeData): number {
+  if (data.viewer || data.load !== "ok") return 0;
+  return data.questions.length + data.proposals.length + repliesForYou(data).length;
+}

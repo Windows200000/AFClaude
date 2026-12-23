@@ -2,35 +2,89 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
-import { clientFromCore, RequestCore } from "../api/client.ts";
-import type { NavigationEnv } from "../router.ts";
-import { createPreviewTransport } from "./mockTransport.ts";
-import { PreviewApp, PreviewBanner } from "./previewApp.ts";
+import { Router } from "../router.ts";
+import { inboxCount } from "../views/types.ts";
+import { hashEnv, type HashWindow } from "./hashEnv.ts";
+import { applyAction } from "./previewActions.ts";
+import { PreviewApp, PreviewBanner, shellState } from "./previewApp.ts";
+import { sample, SCENARIOS } from "./samples.ts";
 
-function fakeEnv(path = "/"): NavigationEnv {
-  return {
-    pathname: () => path,
-    pushState: () => {},
-    replaceState: () => {},
-    onPopState: () => () => {},
+/** A window served from a sub-folder: the path says nothing, the fragment holds the view. */
+function fakeWindow(hash: string) {
+  const location = { pathname: "/private/AFClaude-preview/", hash };
+  const listeners = new Set<() => void>();
+  const win: HashWindow = {
+    location,
+    history: {
+      pushState: (_data, _unused, url) => { location.hash = url; },
+      replaceState: (_data, _unused, url) => { location.hash = url; },
+    },
+    addEventListener: (_type, listener) => { listeners.add(listener); },
+    removeEventListener: (_type, listener) => { listeners.delete(listener); },
   };
+  return { win, location, back: (to: string) => { location.hash = to; listeners.forEach((listener) => listener()); } };
 }
 
-test("the preview app renders the banner and the shell together, before the mock me() resolves", () => {
-  const client = clientFromCore(new RequestCore(createPreviewTransport()));
-  const html = render(h(PreviewApp, { client, env: fakeEnv("/") }));
-  assert.ok(html.includes("preview-banner"));
-  assert.ok(html.includes("Preview build"));
-  assert.ok(html.includes("signed out"), "useEffect does not run under render-to-string, so the initial me is null");
-  assert.ok(html.includes("shell"), "the real Shell still renders underneath the banner");
+test("navigation works under a sub-path: the view is in the fragment, the path stays", () => {
+  const { win, location, back } = fakeWindow("");
+  const router = new Router(hashEnv(win));
+  const seen: string[] = [];
+  router.subscribe((view) => seen.push(view));
+  assert.equal(router.current(), "inbox");
+  router.navigate("queue");
+  assert.equal(location.hash, "#/queue");
+  assert.equal(location.pathname, "/private/AFClaude-preview/");
+  back("");
+  assert.deepEqual(seen, ["queue", "inbox"]);
 });
 
-test("the banner names the fixture's role once me has resolved", () => {
-  const html = render(h(PreviewBanner, { me: { user: { id: 1, role: "owner" }, csrf_token: "t", time_zone: "Europe/Berlin" } }));
-  assert.ok(html.includes("role shown: owner"));
+test("a link reloaded on its own shows its view, and links point into the fragment", () => {
+  const html = render(h(PreviewApp, { env: hashEnv(fakeWindow("#/status").win) }));
+  assert.ok(html.includes('data-view="status"'));
+  assert.ok(html.includes('href="#/queue"'));
+  assert.ok(!html.includes('href="/queue"'));
 });
 
-test("the banner says signed out for a null me", () => {
-  const html = render(h(PreviewBanner, { me: null }));
-  assert.ok(html.includes("signed out"));
+test("the banner says the data is made up and offers every state", () => {
+  const html = render(h(PreviewBanner, { scenario: "typical", onChange: () => {} }));
+  assert.ok(html.includes("made-up data"));
+  for (const { label } of SCENARIOS) {
+    assert.ok(html.includes(label), `missing state: ${label}`);
+  }
+});
+
+test("the inbox badge counts what waits for the owner, and nothing before it is loaded", () => {
+  assert.equal(shellState(sample("typical")).inboxCount, inboxCount(sample("typical")));
+  assert.ok(shellState(sample("typical")).inboxCount > 0);
+  const loading = shellState(sample("loading"));
+  assert.deepEqual([loading.ready, loading.inboxCount, loading.canPause], [false, 0, false]);
+  assert.equal(shellState(sample("guest")).canPause, false);
+});
+
+test("pressing things changes the made-up data, and only what was pressed", () => {
+  const data = sample("typical");
+  const question = data.questions[0];
+  const project = data.projects[0];
+  const notice = data.notices[0];
+  assert.ok(question !== undefined && project !== undefined && notice !== undefined);
+
+  const answered = applyAction(data, { kind: "answer", id: question.id, text: "By bed" });
+  assert.equal(answered.questions.length, data.questions.length - 1);
+  assert.equal(answered.past[0]?.outcome, "Answered: By bed");
+  assert.equal(inboxCount(answered), inboxCount(data) - 1);
+
+  const asked = applyAction(data, { kind: "ask", project: project.id, text: "When is it done?" });
+  assert.equal(asked.projects[0]?.threads.length, project.threads.length + 1);
+  assert.equal(asked.projects[1], data.projects[1]);
+
+  const added = applyAction(data, { kind: "instruct", project: project.id, text: "Add a search" });
+  assert.equal(added.projects[0]?.queued.length, project.queued.length + 1);
+
+  const replied = applyAction(data, { kind: "replyNotice", id: notice.id, text: "Thanks" });
+  assert.equal(replied.notices[0]?.replies.at(-1)?.text, "Thanks");
+  assert.equal(applyAction(data, { kind: "dismissNotice", id: notice.id }).notices.length, data.notices.length - 1);
+
+  const paused = applyAction(data, { kind: "togglePause" });
+  assert.notEqual(paused.paused, null);
+  assert.equal(applyAction(paused, { kind: "togglePause" }).paused, null);
 });

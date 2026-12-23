@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
 import { ROUTES, type NavigationEnv } from "./router.ts";
-import { PLACEHOLDER_STATE, Shell } from "./shell.ts";
+import { PLACEHOLDER_STATE, Shell, VIEW_LABELS } from "./shell.ts";
 import { isVerboseTooltips, setVerboseTooltips, Tooltip } from "./components/tooltip.ts";
 
 function fakeEnv(path = "/"): NavigationEnv {
@@ -15,23 +15,30 @@ function fakeEnv(path = "/"): NavigationEnv {
   };
 }
 
-test("the shell renders one nav link per route and the top bar's placeholders", () => {
+test("the shell renders one nav link per page, by its plain name", () => {
   const html = render(h(Shell, { env: fakeEnv("/") }));
   for (const route of ROUTES) {
-    assert.ok(html.includes(`>${route.name}<`), `missing nav link for ${route.name}`);
+    assert.ok(html.includes(`>${VIEW_LABELS[route.name]}<`), `missing nav link for ${route.name}`);
   }
-  assert.ok(html.includes("status-ok"), "the placeholder automation dot should render ok");
-  assert.ok(html.includes(String(PLACEHOLDER_STATE.inboxCount)), "the inbox badge should render its count");
+});
+
+test("without data the top bar shows no value, no switch and no count", () => {
+  const html = render(h(Shell, { env: fakeEnv("/") }));
+  assert.equal(PLACEHOLDER_STATE.ready, false);
+  for (const text of ["Tonight", "Week end", 'class="pill', 'class="badge"']) {
+    assert.ok(!html.includes(text), `must not show: ${text}`);
+  }
 });
 
 test("an unknown path renders the not_found view, not a crash", () => {
   const html = render(h(Shell, { env: fakeEnv("/nope") }));
-  assert.ok(html.includes("Not found."));
+  assert.ok(html.includes("No such page."));
 });
 
 test("a known path renders its view placeholder", () => {
   const html = render(h(Shell, { env: fakeEnv("/stalled") }));
   assert.ok(html.includes('data-view="stalled"'));
+  assert.ok(html.includes("ready yet."));
 });
 
 test("the tooltip renders its short text by default and swaps to verbose when toggled", () => {

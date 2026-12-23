@@ -60,3 +60,25 @@ test("no innerHTML/dangerouslySetInnerHTML/eval/new Function anywhere in src/", 
   }
   assert.deepEqual(offenders, []);
 });
+
+/** `entry` and every file of ours it imports, directly or not. */
+async function importGraph(entry: string): Promise<Set<string>> {
+  const found = new Set<string>();
+  const open = [path.join(SRC, entry)];
+  for (let file = open.pop(); file !== undefined; file = open.pop()) {
+    if (found.has(file)) continue;
+    found.add(file);
+    const text = await readFile(file, "utf8");
+    for (const [, target] of text.matchAll(/(?:from|import\()\s*["'](\.[^"']+\.ts)["']/g)) {
+      open.push(path.resolve(path.dirname(file), target ?? ""));
+    }
+  }
+  return found;
+}
+
+test("the real build imports nothing from src/preview/", async () => {
+  const preview = path.join(SRC, "preview") + path.sep;
+  const real = await importGraph("main.ts");
+  assert.ok(real.size > 1, "the walk found the app's own imports");
+  assert.deepEqual([...real].filter((file) => file.startsWith(preview)), []);
+});

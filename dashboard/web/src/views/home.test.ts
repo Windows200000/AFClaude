@@ -1,0 +1,176 @@
+// What the frame and Home show in each of their states (docs/phase6a_plan.md S1), rendered to a
+// string through the preview's made-up data: the texts per state, a tooltip wherever something
+// needs one (D-230) and no internal word anywhere on screen.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { h } from "preact";
+import render from "preact-render-to-string";
+import { setVerboseTooltips } from "../components/tooltip.ts";
+import { PreviewApp } from "../preview/previewApp.ts";
+import { SCENARIOS, type Scenario } from "../preview/samples.ts";
+import { ROUTES, type NavigationEnv } from "../router.ts";
+
+const SCENARIO_NAMES = SCENARIOS.map((scenario) => scenario.id);
+
+function env(path = "/"): NavigationEnv {
+  return { pathname: () => path, pushState: () => {}, replaceState: () => {}, onPopState: () => () => {} };
+}
+
+const page = (scenario: Scenario, path = "/") => render(h(PreviewApp, { env: env(path), scenario }));
+
+interface Element {
+  readonly tag: string;
+  readonly attributes: Readonly<Record<string, string>>;
+  readonly children: (Element | string)[];
+  readonly parent: Element | null;
+}
+
+const VOID = new Set(["input", "br", "hr", "img", "meta", "link"]);
+
+/** A tree of render-to-string's own, well-formed output. */
+function parse(html: string): Element {
+  const root: Element = { tag: "root", attributes: {}, children: [], parent: null };
+  let current = root;
+  for (const [token, close, tag, attributes] of html.matchAll(/<(\/?)([a-zA-Z0-9]+)((?:[^>"]|"[^"]*")*)>|[^<]+/g)) {
+    if (tag === undefined) {
+      current.children.push(token);
+      continue;
+    }
+    if (close === "/") {
+      current = current.parent ?? root;
+      continue;
+    }
+    const found: Record<string, string> = {};
+    for (const [, name, value] of (attributes ?? "").matchAll(/([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:="([^"]*)")?/g)) {
+      found[name ?? ""] = value ?? "";
+    }
+    const element: Element = { tag, attributes: found, children: [], parent: current };
+    current.children.push(element);
+    if (!VOID.has(tag) && attributes?.endsWith("/") !== true) current = element;
+  }
+  return root;
+}
+
+function all(element: Element): Element[] {
+  return element.children.flatMap((child) => (typeof child === "string" ? [] : [child, ...all(child)]));
+}
+
+const classes = (element: Element) => (element.attributes["class"] ?? "").split(" ");
+const textOf = (element: Element): string =>
+  element.children.map((child) => (typeof child === "string" ? child : textOf(child))).join(" ");
+
+function inTooltip(element: Element): boolean {
+  for (let at: Element | null = element; at !== null; at = at.parent) {
+    if (classes(at).includes("tooltip")) return true;
+  }
+  return false;
+}
+
+/** Every word a reader can get to see: the text and the attributes that are shown or read out. */
+function shownWords(html: string): string {
+  const root = parse(html);
+  const attributes = all(root).flatMap((element) =>
+    ["aria-label", "placeholder", "title", "alt"].map((name) => element.attributes[name] ?? ""));
+  return `${textOf(root)} ${attributes.join(" ")}`;
+}
+
+test("a normal day shows what needs the owner, the usage, the plan and the projects", () => {
+  const html = page("typical");
+  for (const text of ["Needs your input", "Blocking", "How should the plant list be grouped?", "By sowing month",
+    "Confirm a change", "Replies waiting for you", "Notices", "Session", "Week", "Holding until", "Up next",
+    "Garden planner", "Current", "New task", "Ask anything…", "Waiting for a reply", "Held until", "queued", "Past"]) {
+    assert.ok(html.includes(text), `missing: ${text}`);
+  }
+  assert.ok(!html.includes("Nothing needs you."));
+  assert.ok(!html.includes("Claude is signed out"));
+  const questions = all(parse(html)).filter((element) => classes(element).includes("card--question"));
+  assert.ok(questions.length > 0 || html.includes("Your answer"));
+  assert.equal(html.match(/placeholder="Your answer"/g)?.length, 2, "one answer field per question");
+});
+
+test("with nothing waiting the page says so and shows no notices", () => {
+  const html = page("quiet");
+  assert.ok(html.includes("Nothing needs you."));
+  assert.ok(html.includes("Working now"));
+  assert.ok(!html.includes(">Notices<"));
+  assert.ok(!html.includes('class="badge"'));
+});
+
+test("when something is wrong the page says what and what to do", () => {
+  const html = page("problem");
+  for (const text of ["Backup is failing", "Claude is signed out", "sign in to Claude again", "Paused", "Not sent",
+    "Try again", "Resume AFClaude"]) {
+    assert.ok(html.includes(text), `missing: ${text}`);
+  }
+});
+
+test("a guest reads and can't write", () => {
+  const html = page("guest");
+  assert.ok(html.includes("Open questions"));
+  for (const text of ["Your answer", "New task", "Ask anything", "Keep as it is", "Follow up", ">Dismiss<",
+    "Pause AFClaude", "Resume AFClaude", "<textarea"]) {
+    assert.ok(!html.includes(text), `a guest must not see: ${text}`);
+  }
+});
+
+test("until the data is there no value is shown as if it were current", () => {
+  for (const [scenario, expected] of [["loading", "Loading"], ["offline", "Can&#39;t reach AFClaude"]] as const) {
+    const html = page(scenario);
+    assert.ok(html.includes(expected) || html.includes(expected.replace("&#39;", "'")), `${scenario}: ${expected}`);
+    for (const text of ["Week end", "Tonight", "Holding until", "Needs your input", "Nothing needs you", "~78%",
+      'class="pill']) {
+      assert.ok(!html.includes(text), `${scenario} must not show: ${text}`);
+    }
+  }
+  assert.ok(page("offline").includes("Try again"));
+});
+
+test("a page that is not built yet, and an unknown one, say so in plain words", () => {
+  assert.ok(page("typical", "/queue").includes("This page isn"));
+  assert.ok(page("typical", "/nope").includes("No such page."));
+});
+
+test("every tooltip says something, and everything that needs one sits in one", () => {
+  for (const scenario of SCENARIO_NAMES) {
+    const elements = all(parse(page(scenario)));
+    for (const tooltip of elements.filter((element) => classes(element).includes("tooltip"))) {
+      const bubble = all(tooltip).find((element) => element.attributes["role"] === "tooltip");
+      assert.ok(bubble !== undefined && textOf(bubble).trim() !== "", `${scenario}: an empty tooltip`);
+    }
+    for (const element of elements) {
+      // dots, badges, the pill, the figures in the top bar and buttons with no words of their own
+      const needsOne = ["dot", "badge", "pill", "stat", "icon-button"].some((name) => classes(element).includes(name))
+        || (element.tag === "button" && textOf(element).trim() === "");
+      if (needsOne) {
+        assert.ok(inTooltip(element), `${scenario}: no tooltip on ${element.tag}.${element.attributes["class"]}`);
+      }
+      // the browser's own tooltip is slow (D-230 wants them instant)
+      assert.equal(element.attributes["title"], undefined, `${scenario}: a title= attribute on ${element.tag}`);
+    }
+  }
+});
+
+// Names that only mean something to whoever builds AFClaude.
+const INTERNAL = [
+  /\.(py|sh|ts|js|json|md|db|ya?ml)\b/i, /\b[DPQM]-\d+/, /\b[FSW]\d{1,2}\b/, /\bphase \d/i, /\b6[abc]\b/i,
+  /\b(scaffold|endpoint|mock|fixture|backend|frontend|cron|crontab|tmux|nginx|quickview|docker|dispatcher|watcher|stub|todo|placeholder|api|json|csrf)\b/i,
+  /\b[a-z]+_[a-z_]+\b/, /\bundefined\b|\bnull\b|\bNaN\b|\[object/,
+];
+
+test("no internal word is shown anywhere, short or longer tooltips", () => {
+  try {
+    for (const verbose of [false, true]) {
+      setVerboseTooltips(verbose);
+      for (const scenario of SCENARIO_NAMES) {
+        for (const path of scenario === "typical" ? ["/", "/nope", ...ROUTES.map((route) => route.path)] : ["/"]) {
+          const words = shownWords(page(scenario, path));
+          for (const pattern of INTERNAL) {
+            assert.equal(pattern.exec(words)?.[0], undefined, `${scenario} ${path} shows an internal word`);
+          }
+        }
+      }
+    }
+  } finally {
+    setVerboseTooltips(false);
+  }
+});
