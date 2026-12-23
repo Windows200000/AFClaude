@@ -83,8 +83,8 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
   const { project, data, clock, actions } = props;
   // a thread shows once: one that asks the reader something sits in the inbox instead (D-324)
   const threads = project.canWrite ? project.threads.filter((thread) => !thread.needsYou) : [];
-  return h("article", { className: "card project" }, [
-    h("header", { className: "card-head" }, [
+  return h("article", { className: "project" }, [
+    h("header", { className: "item-head" }, [
       h("h3", null, project.name),
       project.current
         ? h(Tooltip, {
@@ -164,13 +164,10 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
   if (data.load === "loading") {
     return h("div", { className: "home-state", "aria-busy": "true" }, [
       h("p", { className: "empty" }, "Loading…"),
-      h("div", { className: "skeleton" }),
-      h("div", { className: "skeleton" }),
-      h("div", { className: "skeleton skeleton--short" }),
     ]);
   }
   if (data.load === "unreachable") {
-    return h("div", { className: "home-state" }, h("div", { className: "card problem", role: "alert" }, [
+    return h("div", { className: "home-state" }, h("div", { className: "problem", role: "alert" }, [
       h("strong", null, "Can't reach AFClaude"),
       h("p", null, "Nothing on this page could be loaded."),
       h("button", { type: "button", className: "button", onClick: () => actions.reload() }, "Try again"),
@@ -180,16 +177,16 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
   return h("div", { className: "home" }, [
     h("div", { className: "home-top" }, [
       ...data.problems.filter((problem) => problem.kind === "login").map((problem) =>
-        h("div", { key: problem.kind, className: "card problem", role: "alert" }, [
+        h("div", { key: problem.kind, className: "problem", role: "alert" }, [
           h("strong", null, "Claude is signed out"),
           h("p", null, ["Nothing can run since ", h(WhenText, { at: problem.since, clock }),
             ". To fix it, sign in to Claude again on the server: it can't be done from here or from your phone's "
             + "Claude app."]),
         ])),
-      // the bar and the tile already say "Paused": a card only when AFClaude stopped itself, with why
+      // the bar and the tile already say "Paused": a box only when AFClaude stopped itself, with why
       data.paused === null || !data.paused.byError
         ? null
-        : h("div", { className: "card stopped" }, [
+        : h("div", { className: "stopped" }, [
           h("strong", null, data.paused.reason),
           h("span", null, ["since ", h(WhenText, { at: data.paused.since, clock })]),
         ]),

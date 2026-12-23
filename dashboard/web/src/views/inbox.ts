@@ -13,8 +13,8 @@ function QuestionCard(props: { readonly question: Question; readonly project: st
   readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { question, actions } = props;
   const [text, setText] = useState("");
-  return h("article", { className: "card question" }, [
-    h("header", { className: "card-head" }, [
+  return h("article", { className: "item question" }, [
+    h("header", { className: "item-head" }, [
       h("span", { className: "tag" }, props.project),
       question.blocking
         ? h(Tooltip, {
@@ -25,7 +25,7 @@ function QuestionCard(props: { readonly question: Question; readonly project: st
       h("span", { className: "spacer" }),
       h(Age, { at: question.at, clock: props.clock }),
     ]),
-    h("p", { className: "card-text" }, question.text),
+    h("p", { className: "item-text" }, question.text),
     question.options.length === 0
       ? null
       : h("div", { className: "options" }, question.options.map((option) => {
@@ -56,8 +56,8 @@ function QuestionCard(props: { readonly question: Question; readonly project: st
 function ProposalCard(props: { readonly proposal: Proposal; readonly project: string; readonly clock: Clock;
   readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { proposal, actions } = props;
-  return h("article", { className: "card proposal" }, [
-    h("header", { className: "card-head" }, [
+  return h("article", { className: "item proposal" }, [
+    h("header", { className: "item-head" }, [
       h("span", { className: "tag" }, props.project),
       h(Tooltip, {
         short: "Claude wants to change something you decided.",
@@ -67,7 +67,7 @@ function ProposalCard(props: { readonly proposal: Proposal; readonly project: st
       h("span", { className: "spacer" }),
       h(Age, { at: proposal.at, clock: props.clock }),
     ]),
-    h("p", { className: "card-text" }, proposal.text),
+    h("p", { className: "item-text" }, proposal.text),
     !props.canAnswer ? null : h("div", { className: "actions" }, [
       h("button", { type: "button", className: "button", onClick: () => actions.decide(proposal.id, true) }, "Confirm"),
       h("button", {
@@ -121,13 +121,13 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
 function NoticeCard(props: { readonly notice: Notice; readonly clock: Clock; readonly actions: HomeActions }) {
   const { notice, actions } = props;
   const [replying, setReplying] = useState(false);
-  return h("article", { className: "card notice" }, [
-    h("header", { className: "card-head" }, [
+  return h("article", { className: "item notice" }, [
+    h("header", { className: "item-head" }, [
       h("strong", null, notice.title),
       h("span", { className: "spacer" }),
       h(Age, { at: notice.at, clock: props.clock }),
     ]),
-    h("p", { className: "card-text" }, notice.text),
+    h("p", { className: "item-text" }, notice.text),
     notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock }),
     replying
       ? h(Field, { placeholder: "Reply", button: "Send", onSend: (text) => actions.replyNotice(notice.id, text) })

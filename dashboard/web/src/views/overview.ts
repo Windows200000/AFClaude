@@ -42,7 +42,7 @@ function Phases(props: { readonly data: HomeData }) {
   return h("section", { className: "plan" }, [
     phases === null
       ? null
-      : h("div", { className: "card phases" }, [
+      : h("div", { className: "phases" }, [
         h(Heading, {
           text: phases.project,
           tip: "The steps of the project being worked on.",
@@ -54,7 +54,7 @@ function Phases(props: { readonly data: HomeData }) {
       ]),
     lineup.length === 0
       ? null
-      : h("div", { className: "card lineup" }, [
+      : h("div", { className: "lineup" }, [
         h(Heading, {
           text: "Up next",
           tip: "What AFClaude works on after this, in order.",

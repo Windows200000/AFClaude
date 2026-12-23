@@ -7,7 +7,7 @@ import { Dialog } from "../components/dialog.ts";
 import { Button, Check, CodeInput, ErrorText, failureText, Form, Input, NewPassword, Submit, type Failure, type Reply }
   from "./forms.ts";
 
-/** One centred card under the name. Each new step takes the keyboard and the screen reader along:
+/** One centred column under the name. Each new step takes the keyboard and the screen reader along:
  * to its first field (`toField`), else to its heading, so nothing is scrolled past. */
 function AuthCard(props: { readonly title: string; readonly step?: string; readonly toField?: boolean;
   readonly children: ComponentChildren }) {
@@ -16,7 +16,7 @@ function AuthCard(props: { readonly title: string; readonly step?: string; reado
     const field = props.toField === true ? "input:not([readonly]):not([type=checkbox])" : "h1";
     ref.current?.querySelector<HTMLElement>(field)?.focus();
   }, [props.title, props.step]);
-  return h("div", { ref, className: "auth card" }, [
+  return h("div", { ref, className: "auth" }, [
     h("p", { className: "auth-brand" }, [h("span", { className: "brand-mark", "aria-hidden": "true" }), "AFClaude"]),
     props.step === undefined ? null : h("p", { className: "auth-step" }, props.step),
     h("h1", { tabIndex: -1 }, props.title),

@@ -88,6 +88,24 @@ function shownWords(html: string): string {
   return `${textOf(root)} ${attributes.join(" ")}`;
 }
 
+// D-442: one level of box. These are the classes styles.css draws a box for; none may sit in another.
+const BOXES = ["problem", "stopped", "bubble", "tile"];
+
+test("no box sits inside another box, on any page or state", () => {
+  const boxed = (element: Element) => classes(element).some((name) => BOXES.includes(name));
+  for (const scenario of SCENARIO_NAMES) {
+    for (const path of ["/", "/login", "/setup", "/account"]) {
+      for (const element of all(parse(page(scenario, path)))) {
+        assert.ok(!classes(element).includes("card"), `${scenario} ${path}: a card`);
+        if (!boxed(element)) continue;
+        for (let at = element.parent; at !== null; at = at.parent) {
+          assert.ok(!boxed(at), `${scenario} ${path}: ${element.attributes["class"]} inside ${at.attributes["class"]}`);
+        }
+      }
+    }
+  }
+});
+
 test("a normal day shows what needs the owner, the usage, the plan and the projects", () => {
   const html = page("typical");
   for (const text of ["Needs your input", "Blocking", "How should the plant list be grouped?", "By sowing month",

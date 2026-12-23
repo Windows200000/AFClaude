@@ -52,8 +52,8 @@ export interface AccountActions {
 const ROLE_NAMES: Readonly<Record<Role, string>> = { owner: "Owner", manager: "Manager", editor: "Editor",
   viewer: "Viewer" };
 
-function Card(props: { readonly title: string; readonly children: ComponentChildren }) {
-  return h("section", { className: "card", "aria-label": props.title }, [h("h2", null, props.title), props.children]);
+function Part(props: { readonly title: string; readonly children: ComponentChildren }) {
+  return h("section", { className: "account-part", "aria-label": props.title }, [h("h2", null, props.title), props.children]);
 }
 
 function Devices(props: { readonly items: readonly Device[]; readonly clock: Clock; readonly action: string;
@@ -79,13 +79,13 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
     // stays in sight wherever on the page the button was
     h("div", { className: "account-problem" }, h(ErrorText, { of: problem,
       text: problem === null ? null : failureText(problem, "That didn't work.") })),
-    h("section", { className: "card account-you" }, [
+    h("section", { className: "account-part account-you" }, [
       h("strong", null, data.name),
       h("span", { className: "tag" }, ROLE_NAMES[data.role]),
       h("span", { className: "spacer" }),
       h(Button, { text: "Sign out", busy, onClick: actions.signOut }),
     ]),
-    h(Card, { title: "Password", children: h(Form, {
+    h(Part, { title: "Password", children: h(Form, {
       answer: password,
       busy,
       label: "Change password",
@@ -105,7 +105,7 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
         h("p", { className: "entry-hint" }, "Your other devices have to sign in again."),
       ],
     }) }),
-    h(Card, { title: "Authenticator app", children: data.app === undefined
+    h(Part, { title: "Authenticator app", children: data.app === undefined
       ? h("div", { className: "account-row" }, [
         h("span", null, ["Added ", h(Age, { at: data.appSince, clock }), " ago"]),
         h(Button, { text: "Replace", busy, onClick: actions.replaceApp }),
@@ -113,17 +113,17 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
       : h(AppStep, { app: data.app.app, button: "Use this app", busy, onCode: actions.confirmApp,
         back: { text: "Cancel", onClick: actions.cancelApp },
         ...(data.app.error === undefined ? {} : { error: data.app.error }) }) }),
-    h(Card, { title: "Recovery codes", children: data.newCodes === undefined
+    h(Part, { title: "Recovery codes", children: data.newCodes === undefined
       ? h("div", { className: "account-row" }, [
         h("span", null, `${data.codesLeft} left`),
         h(Button, { text: "Make new codes", busy, onClick: actions.newCodes }),
       ])
       : h(RecoveryCodes, { codes: data.newCodes, onDone: actions.codesSaved }) }),
-    h(Card, { title: "Signed in", children: h(Devices, { items: data.sessions, clock, action: "Sign out",
+    h(Part, { title: "Signed in", children: h(Devices, { items: data.sessions, clock, action: "Sign out",
       empty: "Nowhere else.", busy, onRemove: actions.endSession }) }),
-    h(Card, { title: "Devices that skip the code", children: h(Devices, { items: data.remembered, clock,
+    h(Part, { title: "Devices that skip the code", children: h(Devices, { items: data.remembered, clock,
       action: "Forget", empty: "Every device is asked for a code.", busy, onRemove: actions.forgetDevice }) }),
-    h(Card, { title: "Time zone", children: h(ZoneSelect, { label: "Show times in", value: data.timeZone,
+    h(Part, { title: "Time zone", children: h(ZoneSelect, { label: "Show times in", value: data.timeZone,
       onChange: actions.timeZone }) }),
   ]);
 }

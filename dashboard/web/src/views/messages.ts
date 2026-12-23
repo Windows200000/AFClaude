@@ -69,21 +69,19 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
   const [open, setOpen] = useState(false);
   const answered = thread.messages.some((message) => message.from === "assistant");
   const waiting = firstUnanswered(thread.messages) < thread.messages.length;
-  const failed = thread.messages.some((message) => message.failed === true);
   const last = thread.messages[thread.messages.length - 1];
-  let className = thread.needsYou ? "card thread thread--needs-you" : "card thread";
-  if (waiting) className += failed ? " thread--failed" : " thread--waiting";
+  let className = "item thread";
 
   // a thread nobody wrote in for a while folds to one line; one still waiting never does (D-324)
   if (thread.quiet && !waiting && !open) {
-    return h("button", { type: "button", className: "card thread thread--folded", onClick: () => setOpen(true) }, [
+    return h("button", { type: "button", className: "item thread thread--folded", onClick: () => setOpen(true) }, [
       h("span", { className: "folded-text" }, thread.messages[0]?.text ?? ""),
       h("span", { className: "folded-meta" }, last === undefined ? "" : `replied ${formatShort(last.at, clock)}`),
     ]);
   }
   return h("article", { className }, [
     props.showProject === true || answered
-      ? h("header", { className: "card-head" }, [
+      ? h("header", { className: "item-head" }, [
         props.showProject === true ? h("span", { className: "tag" }, project.name) : null,
         h("span", { className: "spacer" }),
         answered

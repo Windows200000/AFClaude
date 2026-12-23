@@ -1,5 +1,7 @@
 /* The dashboard's look (D-074: purple accent, vibrant status colours, rigid but sleek; D-230:
-   very simple, no filler). One stylesheet for the real build and the preview. No inline `style`
+   very simple, no filler). At most one level of box (D-442): the usage tiles, the alerts, the message
+   bubbles and the dialog have one, nothing inside them has another; everything else is set apart by
+   headings, space and thin lines. Buttons, fields, chips and phase tiles are controls. One stylesheet for the real build and the preview. No inline `style`
    anywhere in the TS: the CSP (dashboard/security.py) is style-src 'self' only. */
 
 :root {
@@ -141,7 +143,7 @@ sup {
   gap: 1rem;
   height: 56px;
   padding: 0 1rem;
-  background: var(--surface);
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
 
@@ -180,7 +182,7 @@ sup {
   height: 34px;
   padding: 0 0.7rem;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius);
   background: var(--surface-2);
   font-weight: 600;
   font-size: 13px;
@@ -332,17 +334,16 @@ sup {
 .subnav {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 0 1rem;
   margin-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
 }
 
 .subnav-link {
   display: inline-flex;
   align-items: center;
   min-height: 34px;
-  padding: 0 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-bottom: 2px solid transparent;
   color: var(--muted);
   text-decoration: none;
   font-size: 13px;
@@ -351,13 +352,11 @@ sup {
 
 .subnav-link:hover {
   color: var(--fg);
-  background: var(--surface-2);
 }
 
 .subnav-link[aria-current="page"] {
-  border-color: var(--accent);
+  border-bottom-color: var(--accent);
   color: var(--accent-text);
-  background: var(--accent-soft);
 }
 
 /* ---- banners -------------------------------------------------------------- */
@@ -380,11 +379,10 @@ sup {
 
 /* ---- shared pieces -------------------------------------------------------- */
 
-.card {
-  padding: 0.8rem 0.9rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
+/* one entry of a list: set apart by a line above it, never boxed */
+.item {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--border);
 }
 
 h2 {
@@ -422,7 +420,7 @@ h3 {
   color: var(--muted);
 }
 
-.card-head {
+.item-head {
   display: flex;
   align-items: center;
   gap: 0.45rem;
@@ -430,7 +428,7 @@ h3 {
   min-height: 20px;
 }
 
-.card-text {
+.item-text {
   margin-bottom: 0.6rem;
 }
 
@@ -555,18 +553,43 @@ h3 {
 .replies {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
   min-width: 0;
+}
+
+.inbox,
+.notices,
+.projects {
+  gap: 0;
+}
+
+/* a list's heading keeps its distance from the first line */
+.inbox > h2,
+.notices > h2,
+.projects > h2 {
+  margin-bottom: 0.6rem;
 }
 
 .home-top,
 .home-rest {
-  gap: 1.25rem;
+  gap: 1.75rem;
 }
 
-.problem {
-  border-color: var(--status-error);
+.home-top:empty {
+  display: none;
+}
+
+.overview,
+.plan {
+  gap: 1.5rem;
+}
+
+/* the alerts are the only panels on the page */
+.problem,
+.stopped {
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--status-error);
   border-left-width: 4px;
+  border-radius: var(--radius);
 }
 
 .problem p {
@@ -582,15 +605,6 @@ h3 {
   flex-wrap: wrap;
   gap: 0.25rem 0.75rem;
   border-color: var(--status-warn);
-  border-left-width: 4px;
-}
-
-.question {
-  border-left: 3px solid var(--accent);
-}
-
-.proposal {
-  border-left: 3px solid var(--accent);
 }
 
 .options {
@@ -613,7 +627,11 @@ h3 {
   text-align: left;
 }
 
+/* for a reader who can't answer: a plain list, nothing to press */
 .option--static {
+  min-height: 0;
+  padding: 0.1rem 0;
+  border: 0;
   background: transparent;
 }
 
@@ -628,9 +646,18 @@ h3 {
 }
 
 .replies h3 {
-  margin-top: 0.3rem;
+  padding: 0.75rem 0 0.25rem;
+  border-top: 1px solid var(--border);
   color: var(--muted);
   font-size: 13px;
+}
+
+.replies .item {
+  border-top: 0;
+}
+
+.replies .item + .item {
+  border-top: 1px solid var(--border);
 }
 
 .thread {
@@ -639,20 +666,8 @@ h3 {
   gap: 0.5rem;
 }
 
-.thread .card-head {
+.thread .item-head {
   margin: 0;
-}
-
-.thread--needs-you {
-  border-left: 3px solid var(--accent);
-}
-
-.thread--waiting {
-  border-color: var(--waiting);
-}
-
-.thread--failed {
-  border-color: var(--status-error);
 }
 
 .thread--folded {
@@ -660,6 +675,9 @@ h3 {
   align-items: center;
   gap: 0.75rem;
   width: 100%;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
   text-align: left;
 }
 
@@ -687,7 +705,7 @@ h3 {
   max-width: 88%;
   padding: 0.4rem 0.65rem;
   border: 1px solid transparent;
-  border-radius: 12px;
+  border-radius: var(--radius);
 }
 
 .bubble--you {
@@ -745,7 +763,7 @@ h3 {
   min-width: 0;
 }
 
-.notice .card-text {
+.notice .item-text {
   margin-bottom: 0.2rem;
 }
 
@@ -993,9 +1011,11 @@ h3 {
   display: flex;
   flex-direction: column;
   gap: 0.7rem;
+  padding: 1rem 0 1.25rem;
+  border-top: 2px solid var(--border);
 }
 
-.project .card-head {
+.project .item-head {
   margin: 0;
 }
 
@@ -1018,11 +1038,6 @@ h3 {
 .threads {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
-}
-
-.threads .thread {
-  background: var(--bg);
 }
 
 .inputs {
@@ -1140,22 +1155,6 @@ h3 {
   margin: 0 auto;
 }
 
-.skeleton {
-  height: 92px;
-  border-radius: var(--radius);
-  background: var(--surface);
-  animation: pulse 1.4s ease-in-out infinite alternate;
-}
-
-.skeleton--short {
-  height: 52px;
-}
-
-@keyframes pulse {
-  from { opacity: 0.5; }
-  to { opacity: 1; }
-}
-
 /* ---- tooltip (D-230): instant, ~120ms fade/scale on the way in ------------ */
 
 .tooltip-bubble {
@@ -1173,7 +1172,6 @@ h3 {
   border-radius: 6px;
   background: var(--surface-2);
   color: var(--fg);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
   font-size: 12.5px;
   font-weight: 450;
   font-style: normal;
@@ -1203,8 +1201,7 @@ h3 {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
-  .skeleton {
+  .tooltip[data-tooltip-open="true"] > .tooltip-bubble {
     animation: none;
   }
 }
@@ -1219,7 +1216,6 @@ h3 {
   gap: 0.25rem 0.75rem;
   padding: 0.35rem 1rem;
   border-bottom: 1px dashed var(--accent);
-  background: var(--accent-soft);
   font-size: 12.5px;
 }
 
@@ -1251,7 +1247,6 @@ select {
   width: 100%;
   max-width: 22rem;
   height: max-content;
-  padding: 1.25rem;
 }
 
 .auth h1 {
@@ -1356,14 +1351,8 @@ select {
   align-self: center;
   width: 11rem;
   height: 11rem;
-  border: 2px dashed #5d5d72;
-  border-radius: var(--radius);
   background: #fff;
   color: #16161f;
-}
-
-img.qr {
-  border: 0;
 }
 
 .secret {
@@ -1375,10 +1364,8 @@ img.qr {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
   gap: 0.25rem 0.75rem;
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg);
+  padding: 0.6rem 0;
+  border-block: 1px solid var(--border);
   text-align: center;
   /* one tap takes all of them */
   user-select: all;
@@ -1411,8 +1398,17 @@ img.qr {
 .account {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
   max-width: 34rem;
+}
+
+.account-part {
+  padding: 1rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.account-you {
+  padding-top: 0;
+  border-top: 0;
 }
 
 .account h2 {
@@ -1444,7 +1440,7 @@ img.qr {
   padding: 0.6rem 0.75rem;
   border: 1px solid var(--status-error);
   border-radius: var(--radius);
-  background: var(--surface);
+  background: var(--bg);
 }
 
 .account-you,
@@ -1578,7 +1574,7 @@ img.qr {
     width: auto;
     padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--border);
-    background: var(--surface);
+    background: var(--bg);
     z-index: 30;
   }
 
