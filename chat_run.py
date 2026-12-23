@@ -36,6 +36,7 @@ OWNER = ("owner", "inbox")                       # compact_timing.prompt_kind of
 OWN = "own"                                      # a turn started by a worker's report, a timer or another session
 OWN_ORIGINS = ("task-notification", "peer")      # the `origin` kinds of the entries that start one
 BY_OWNER = "started in chat by the owner"
+BY_OWNER_EARLIER = "started in chat by the owner in an earlier session window"     # first seen a session length late
 WENT_ON = "went on by itself after the last run's end"
 
 
@@ -69,8 +70,9 @@ def is_chat(rec: Any) -> bool:
 
 def owner_start(key: str, rec: Any, session: str) -> Optional[datetime]:
     """The time of the owner's message in `session`'s transcript that started this run, or None (no run
-    started in chat, one that went on by itself, or the message is in another transcript: the key keeps
-    the session it was typed in, the record's own follows a /clear)."""
+    started in chat, one that went on by itself or was first seen a session length late, or one noted in
+    another session: key and record keep the session the run was noted in, nothing moves them after a
+    /clear)."""
     if not is_chat(rec) or rec.get("reason") != BY_OWNER or not key.endswith("-" + session[:8]):
         return None
     return datetime.fromisoformat(rec["at"])
@@ -142,5 +144,6 @@ def detect(work: Mapping[str, Sequence[Any]], now: datetime, before: Before, new
         at = next((t for t, _ in turns if t <= sign and (floor is None or t > floor)), sign)
         reason = WENT_ON
     while at < now - length:      # work older than one session length: the run that is going now, as if noted in time
-        at, reason = next((t for t, _ in turns if at + length < t <= sign), sign), WENT_ON
+        at = next((t for t, _ in turns if at + length < t <= sign), sign)
+        reason = WENT_ON if reason == WENT_ON else BY_OWNER_EARLIER
     return ChatRun(at, reason)

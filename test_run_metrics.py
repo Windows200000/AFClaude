@@ -379,6 +379,23 @@ class ChatRuns(unittest.TestCase):
         self.assertEqual(self.fires(**{"window-start-b": self.rec(F, session="other"),
                                        "chat-run-c": self.rec(M(400), chat_run.WENT_ON)})[1], ("chat-run-c", "chat", True))
 
+    def test_an_owners_run_first_seen_late_is_not_the_fired_ones(self):
+        import chat_run
+        got = self.fires(**{"window-start-b": self.rec(F), "chat-run-c": self.rec(M(700), chat_run.BY_OWNER_EARLIER),
+                            "chat-run-d": self.rec(M(1000), chat_run.WENT_ON)})
+        self.assertEqual([by for *_, by in got], [False, True, True])
+
+    def test_the_fill_time_line_leaves_them_out_as_the_fill_up_does(self):
+        import fillup
+        rows = [{"kind": k, "start": M(i).isoformat(), "rate_pct_per_h": r, "empty_to_full_min": 6000 / r, "fill_min": 6000 / r}
+                for i, (k, r) in enumerate((("window-start", 25), ("chat", 80), ("chat", 90)))]
+        got = rm.summary(rows)
+        self.assertEqual((got["n"], got["n_rated"], got["median_empty_to_full_min"], got["median_fill_min"], got["n_fills"]),
+                         (3, 1, 240, 240, 1))
+        self.assertEqual(fillup.fill_rate(rows)[0], 25.0)
+        self.assertEqual(got["last"]["kind"], "chat")
+        self.assertIsNone(rm.summary(rows[1:])["median_empty_to_full_min"])
+
     def test_went_on_across_a_clear_keeps_the_origin(self):
         """Fired, cleared mid-run at 150k (D-328), still going past its session length: AFClaude's own run."""
         import chat_run

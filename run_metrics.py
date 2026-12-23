@@ -550,13 +550,15 @@ def compute_run(run, readings, activity=None, limit_hits=(), now=None, next_fire
 def summary(rows):
     """The quickview's fill-time line: the last run (fill time, or rate + extrapolated time to
     full) and the median empty-to-full time over the recorded runs with a rate (D-140: plus the
-    spread). Pure."""
+    spread), without the runs started in chat, as fillup.fill_rate (docs/chat_run_plan.md step 3). Pure."""
+    import chat_run
     rows = [r for r in rows or [] if isinstance(r, dict)]
     if not rows:
         return {"n": 0}
     last = max(rows, key=lambda r: r.get("start") or "")
-    rated = [r["empty_to_full_min"] for r in rows if r.get("empty_to_full_min")]
-    fills = [r["fill_min"] for r in rows if r.get("fill_min") and (r.get("session_start_pct") or 0) <= 5]
+    paced = [r for r in rows if not chat_run.is_chat(r)]
+    rated = [r["empty_to_full_min"] for r in paced if r.get("empty_to_full_min")]
+    fills = [r["fill_min"] for r in paced if r.get("fill_min") and (r.get("session_start_pct") or 0) <= 5]
     keys = ("run_id", "kind", "start_berlin", "end_berlin", "end_reason", "limit_kind", "ongoing",
             "duration_min", "session_start_pct", "session_end_pct", "weekly_delta", "t95_min",
             "fill_min", "fill_min_est", "rate_pct_per_h", "empty_to_full_min", "user_share")

@@ -148,6 +148,8 @@ class Detect(unittest.TestCase):
         """First seen late (AFClaude was down): the record is the current run's, never one that is over."""
         chat = [owner(0)] + [e for i in range(0, 420, 60) for e in (worker(i + 1, f"w{i}"), report(i + 59, f"w{i}"))]
         got = self.run_at(400, *chat)
+        self.assertEqual(got, cr.ChatRun(m(359), cr.BY_OWNER_EARLIER))          # not the fired run's before it
+        got = self.run_at(400, keepalive(0), *chat[1:], fires=[-310])
         self.assertEqual(got, cr.ChatRun(m(359), cr.WENT_ON))
 
     def test_a_run_waits_as_long_as_something_of_its_own_is_open(self):
