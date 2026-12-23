@@ -720,6 +720,24 @@ class Predictor(unittest.TestCase):
         iv = pm._intervals(reset[299:301], [])
         self.assertAlmostEqual(iv[0][2], reset[300]["usage"]["weekly"]["percent"], places=6)
 
+    def test_afclaude_weeks_is_the_closed_weeks_run_and_design_share(self):
+        """The stage ETA's capacity: per closed, well-measured week what AFClaude got (runs + design chats)."""
+        end = self.OLD + timedelta(days=7)
+        sonnet = lambda n: {"tokens": {"claude-sonnet-5": {"out": n, "think": 0}}}   # noqa: E731
+        rows, w = [], 0.0
+        t = end - timedelta(days=7)
+        while t < end - timedelta(minutes=15):
+            t += timedelta(hours=1)
+            t = min(t, end - timedelta(minutes=15))
+            w += 0.5
+            rows.append(row(t, w, reset=end, own=sonnet(100) if len(rows) % 2 else None,
+                            other=None if len(rows) % 2 else sonnet(100)))
+        got = pm.afclaude_weeks(rows, [], end + timedelta(days=1))
+        self.assertEqual([c for c, _ in got], [end])
+        self.assertAlmostEqual(got[0][1], w / 2, delta=1.0)
+        self.assertEqual(pm.afclaude_weeks(rows, [], end - timedelta(days=1)), [])          # still open
+        self.assertEqual(pm.afclaude_weeks(rows[:len(rows) // 2], [], end + timedelta(days=1)), [])   # half measured
+
     def test_cycle_split_counts_design_chats_as_afclaude(self):
         """The quickview's split (D-266): run / design / other of the open cycle, design chats on AFClaude's side."""
         sonnet = lambda n: {"tokens": {"claude-sonnet-5": {"out": n, "think": 0}}}   # noqa: E731

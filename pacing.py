@@ -847,12 +847,27 @@ def forecast_gate(rates, a, b):
 _PROFILE_CACHE = {}
 
 
-def fit_rows(now):
+def afclaude_weeks(rows, fires, now, runs=None):
+    """-> [(cycle, AFClaude's weekly %)] of the closed cycles that were measured well enough (a final
+    reading and BUDGET_MIN_COVERAGE of samples, as the weekly budget), oldest first: what AFClaude really
+    got, its runs + the design chats (cycle_split's run + design; one-off resets summed). runs =
+    run_metrics rows, all of them (also those the owner started in chat). The stage ETA's capacity."""
+    rows = sorted((r for r in rows if _ts(_dict(r).get("at"))), key=lambda r: _ts(r["at"]))
+    own, cov = {}, {}
+    for t0, t1, dw, auto, cyc, des, tail in _intervals(rows, fires, runs):
+        cov[cyc] = cov.get(cyc, 0.0) + (t1 - t0) / WEEK
+        own[cyc] = own.get(cyc, 0.0) + (dw if auto and not tail else des)
+    last = {c: r for c, (_, r) in cycle_totals(rows).items()}
+    return [(c, own.get(c, 0.0)) for c in sorted(last)
+            if c <= now and c - _ts(last[c]["at"]) <= FINAL_MAX_GAP and cov.get(c, 0.0) >= BUDGET_MIN_COVERAGE]
+
+
+def fit_rows(now, weeks=FIT_CYCLES + 1):
     """The samples fit_profile() needs at `now`: the live DB's rows since FIT_CYCLES + 1 weeks
-    before it (the FIT_CYCLES closed cycles and the open one). A byte tail (LONG_BYTES) covered
+    (`weeks`) before it (the FIT_CYCLES closed cycles and the open one). A byte tail (LONG_BYTES) covered
     ~2.6 weeks by 02.11. as the rows grew, so the live forecast was fitted on 2 closed weeks, not
     FIT_CYCLES. Not the live DB (a side file): the LONG_BYTES tail, as before."""
-    got = telemetry.db_lines(SAMPLES_FILE, since=now - (FIT_CYCLES + 1) * WEEK)
+    got = telemetry.db_lines(SAMPLES_FILE, since=now - weeks * WEEK)
     if got is None:
         return tail_rows(max_bytes=LONG_BYTES)
     return _parse_rows(got)
