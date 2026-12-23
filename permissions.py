@@ -571,7 +571,7 @@ MATRIX: dict[str, Perm] = {
     "install.path_map": OWNER,          # 5d X5: the restore into a new working root maps the database's paths
     "install.setup_setting": OWNER,     # 5d X3b: the Claude plan / time zone of the setup's answers file
     "install.restored": DEPLOY,
-    "install.validation": OWNER_RUNNER,   # 5d X6: the post-restore validation's result: the owner's CLI (the cut-over driver), the runner records part c
+    "install.validation": OWNER_RUNNER,   # 5d X6: the post-restore validation's result: the owner's CLI (the cut-over driver); the runner may record part c (nothing does yet)
     "install.moved": DEPLOY,
     "install.unfenced": OWNER,         # D-383: ends a move fence (two installs could drive one Claude login): a human owner only
     "models.forget": Perm(task_manager="self_project",

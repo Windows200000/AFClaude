@@ -69,6 +69,7 @@ import export  # noqa: E402
 import failstop  # noqa: E402
 import host  # noqa: E402  (untyped: looked up per call below, tests patch it)
 import identity  # noqa: E402
+import owner_words  # noqa: E402
 import remote_control  # noqa: E402
 import runner_state  # noqa: E402
 import setupstate  # noqa: E402
@@ -139,7 +140,7 @@ class Ctx:
     deadline: float = 0.0
     budget: float = 0.0
     gate: Optional[str] = None      # why the rest of the run is skipped (a failed bridge or kit)
-    restore_validation: bool = False    # this run is validation part B's item 7: its e2e session passes the setup gate
+    for_validation: bool = False        # this run is validation part B's item 7: its e2e session passes the setup gate
 
     def remaining(self) -> float:
         left = self.deadline - time.monotonic()
@@ -697,16 +698,22 @@ def check_e2e(ctx: Ctx) -> Result:
     """On demand: a Haiku session in the tmux session afc-check-e2e: start it (ka_resume.sh --new), wait for its
     reply to a prompt with a computed answer, kill it. The session is killed in every case (a kill gets its own
     short budget) and a session that is still there afterwards is a fail. Refused while the setup is unfinished, except
-    as the post-restore validation's item 7 (ctx.restore_validation)."""
+    as the post-restore validation's item 7 (ctx.for_validation)."""
     try:        # a launch like any other: in the working root, with AFClaude's config dir (phase 5d X1)
         place = actions.launch_plan(ctx.conn, None, None,       # cwd: the working root itself
-                                    restore_validation=ctx.restore_validation)
+                                    for_validation=ctx.for_validation)
     except workroot.WorkingRootError as e:
         fix = ("run `afclaude setup` in the container to finish the setup" if isinstance(e, workroot.SetupUnfinished)
                else "choose the working root: `afclaude setup` in the container (an install that predates the setup: "
                     "the install.legacy_root step)")
         return Result("fail", f"no session can start: {e}", fix)
     return haiku_turn(ctx, str(uuid.uuid4()), place.cwd, place.config_arg, new=True)
+
+
+def check_prompt(a: int, b: int) -> str:
+    """haiku_turn's prompt: a reply with a computed answer (the typed prompt alone does not hold it)."""
+    return (f"{owner_words.HOST_CHECK_PREFIX} Reply with exactly the text AFC- followed directly by the sum of "
+            f"{a} and {b}, and nothing else.")
 
 
 def haiku_turn(ctx: Ctx, session_id: str, cwd: str, config_arg: Optional[str], *, new: bool, no_tools: bool = False) -> Result:
@@ -719,8 +726,7 @@ def haiku_turn(ctx: Ctx, session_id: str, cwd: str, config_arg: Optional[str], *
     name = E2E_TMUX
     a, b = random.randint(100, 499), random.randint(100, 499)
     want = re.compile(rf"AFC-{a + b}\b")
-    msg = (f"This is an AFClaude host check. Reply with exactly the text AFC- followed directly by the sum of "
-           f"{a} and {b}, and nothing else.")
+    msg = check_prompt(a, b)
 
     def has() -> bool:
         r = ctx.call(["tmux", "has-session", "-t", "=" + name])
@@ -816,17 +822,17 @@ def execute(check: Check, ctx: Ctx) -> Outcome:
 
 
 def run_checks(conn: Any, names: Optional[list[str]] = None, *, blocking_only: bool = False,
-               restore_validation: bool = False) -> list[Outcome]:
+               for_validation: bool = False) -> list[Outcome]:
     """The checks in order (all scheduled ones; `names`: those, in the table's order, e2e only when named;
     blocking_only: the pre-start subset). A failed bridge or kit (also: no kit installed) skips the rest. Named checks
     pass the same gates: the bridge check runs before any of them, the kit check before any but the bridge (so
-    `host check tmux` with a failed kit check is a skip, not a fail). `restore_validation`: set by
+    `host check tmux` with a failed kit check is a skip, not a fail). `for_validation`: set by
     validate_restore's item 7 only (actions.launch_plan)."""
     chosen = [c for c in CHECKS if (c.name in names if names else c.scheduled) and (c.blocking or not blocking_only)]
     if chosen:
         gates = ["bridge"] + (["kit"] if any(c.name != "bridge" for c in chosen) else [])
         chosen += [BY_NAME[g] for g in gates if BY_NAME[g] not in chosen]
-    ctx = Ctx(conn=conn, restore_validation=restore_validation)
+    ctx = Ctx(conn=conn, for_validation=for_validation)
     out: list[Outcome] = []
     for c in CHECKS:
         if c not in chosen:

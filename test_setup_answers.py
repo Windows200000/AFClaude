@@ -290,7 +290,7 @@ class ValidationSession(Answering):
     def test_item_7_starts_its_session_before_the_owner_finishes_the_setup(self) -> None:
         item = self.item_7()
         self.assertTrue(item.ok, item.detail)
-        place = self.launch(restore_validation=True)
+        place = self.launch(for_validation=True)
         self.assertEqual(self.turns, [(self.new_root, place.config_arg)])
         self.assertEqual((place.cwd, place.config_dir), (self.new_root, self.ncdir))
 
@@ -327,6 +327,50 @@ class ValidationSession(Answering):
         self.assertFalse(item.ok)
         self.assertIn("the saved setting claude_config_mode is invalid", item.detail)
         self.assertEqual(self.turns, [])
+
+    def resume(self, name: str = "automation.set", **params: Any) -> bool:
+        """A person's resume on the restored install; -> still paused."""
+        params = params or {"paused": False}
+
+        def q(c: sqlite3.Connection) -> bool:
+            actions.perform(c, name, params, actor="cli", via="cli")
+            return bool(actions.get_setting(c, "automation_paused"))
+        return self.nsql(q)  # type: ignore[no-any-return]
+
+    def paused(self) -> bool:
+        return self.nsql(lambda c: bool(actions.get_setting(c, "automation_paused")))  # type: ignore[no-any-return]
+
+    def test_the_pause_stays_until_the_owner_finished_the_setup(self) -> None:
+        self.part_b()
+        self.nsql(lambda c: actions.perform(c, "install.validation", {"part": "a", "ok": True, "items": [
+            {"item": 1, "name": "host", "ok": True, "detail": "stubbed"}]}, actor="cli", via="cli"))
+        self.assertIsNone(self.nsql(actions.validation_pending))
+        self.assertIsNone(self.nsql(actions.setup_pending))           # the runner's own check says nothing
+        self.assertTrue(self.paused())
+        for step, words in (("login", "signing in to Claude"), ("trust", "accepting the sessions' permissions"),
+                            ("machine", "registering this server as a machine"), ("time_zone", "the time zone"),
+                            ("finish", "the last step, which closes the setup")):
+            text = f"automation stays paused: the setup of this restored install is not finished \\(next: {words}\\)"
+            for name, params in (("automation.set", {"paused": False}),
+                                 ("automation.set", {"paused": False, "force": True}),          # not the validation's
+                                 ("setting.set", {"key": "automation_paused", "value": False}),
+                                 ("setting.reset", {"key": "automation_paused"})):
+                with self.assertRaisesRegex(ValueError, text):
+                    self.resume(name, **params)
+            self.assertTrue(self.paused())
+            self.assertTrue(self.resume(paused=True, reason="still looking"))       # pausing is never refused
+            self.edit_record(lambda rec: rec.update(setupstate.add_step(rec, step, {}, store.now_iso())))
+        self.assertFalse(self.resume())
+
+    def test_a_damaged_setup_record_keeps_the_pause_and_the_legacy_root_is_not_held(self) -> None:
+        saved = self.nsql(lambda c: str(store.get_meta(c, setupstate.META_KEY)))
+        self.edit_record(lambda rec: rec["steps"].pop("working_root"))
+        with self.assertRaisesRegex(ValueError, "automation stays paused: meta.setup_state records steps out of order"):
+            self.resume(paused=False, force=True)
+        self.assertTrue(self.paused())
+        self.nsql(lambda c: (store.set_meta(c, setupstate.META_KEY, saved),
+                             store.put_setting(c, "working_root_origin", workroot.ORIGIN_LEGACY, "cli"), c.commit()))
+        self.assertFalse(self.resume(paused=False, force=True))       # force: the validation has not run
 
 
 class Refusals(Answering):

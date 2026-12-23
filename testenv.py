@@ -148,7 +148,7 @@ import hostcheck  # noqa: E402
 hostcheck.pre_start = lambda conn: None   # a window start in a test never runs the host checks over a bridge (test_hostcheck calls run_pre_start)
 
 
-def _launch_plan(conn, kind, cwd, *, row_config_dir=None, bridge_readers=True, restore_validation=False):
+def _launch_plan(conn, kind, cwd, *, row_config_dir=None, bridge_readers=True, for_validation=False):
     """The launch plan every test gets (actions.launch_plan replaced): any cwd is fine, the default Claude dir, no
     working root needed. The rules themselves are tested in test_workroot, which puts the real function back
     (real_launch_plan)."""
