@@ -15,18 +15,25 @@ A pre-session (an anonymous browser's cookie before login) is NOT a row: a W5 re
 row per cookieless GET /me let an unauthenticated flood hold write locks (BEGIN IMMEDIATE) with no
 limit, which the runners' fail-stop on DB errors (D-235) turns into an outage. Instead it is a
 stateless token -- `<payload>.<mac>`, payload = a random nonce plus an expiry, mac = HMAC-SHA256 of
-the payload keyed by a server-only key (_presession_key_bytes) -- verified on read with no DB access
-at all; nothing is stored, nothing to prune. Its CSRF token is derived exactly as a full session's
+the payload keyed by a key derived from the master key (masterkey.mac; it survives a restart, and
+masterkey.ensure() must have run) -- verified on read with no DB access at all; nothing is stored, nothing to prune. Its CSRF token is derived exactly as a full session's
 (HMAC-SHA256 keyed by the raw cookie value), so the binding is the same: unguessable without having
 seen `me`'s response, and specific to this one token. The caller (routes.me) only starts one when
 Sec-Fetch-Site says the request is same-origin, none, or absent (dashboard.security.pre_session_ok),
 so a cross-site flood never even reaches the signing step.
 
+A half login (the password checked, the second factor owed; S6) is the same kind of token with the
+user and the id and version of the password it was checked against in its payload. It names no
+principal; the factor step, auth.session_login and auth.remember_device refuse once that password
+changed. It can't be revoked before it expires (auth_idle_timeout_min), but is worth nothing without
+a fresh one-time code.
+
 SessionStore is the app's SessionBackend (routes.py): each request's cookie is looked up (an
 unknown, ended, idle, expired or tampered/expired-pre-session is no session: refused at once, no
 grace), last_seen is written at most once a minute, and the user is resolved through the `roles`
 hook (dashboard.access over 5a's users and grants: person or machine, the highest role; an unknown or
-revoked user's session counts as no session). login / rotate / logout are what W6's endpoints call. Lifetimes are the auth_*
+revoked user's session counts as no session). start_half / login / logout are what the sign-in
+endpoints call, rotate what a step-up and a factor change will. Lifetimes are the auth_*
 settings (actions.AuthLifetimes); a login also prunes sessions past their end plus a short retention
 (actions.SESSION_PRUNE_RETENTION, finding 2 of the same review).
 """
@@ -35,11 +42,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import os
 import re
 import secrets
 import sqlite3
-import threading
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta, timezone
 
@@ -47,10 +52,12 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 import actions
+import masterkey
 import store
 from dashboard.access import Access
 from dashboard.auth import factors as auth_factors
-from dashboard.routes import Principal, Session
+from dashboard.credentials import PasswordRef
+from dashboard.routes import HalfLogin, Principal, Session
 
 COOKIE = "__Host-afc_session"
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")      # token_urlsafe(32): 43 characters, no padding
@@ -58,12 +65,12 @@ ID_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")      # token_urlsafe(32): 43 characte
 # HMAC-SHA256 tag, both base64url without padding (32 and 43 characters); "." never appears in
 # base64url, so the two shapes can't collide and a lookup can tell them apart without the DB.
 PRE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32}\.[A-Za-z0-9_-]{43}$")
+# a half-login token: nonce, expiry, then user id, password row id and its version (8 bytes each)
+HALF_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{64}\.[A-Za-z0-9_-]{43}$")
 CSRF_CONTEXT = b"afclaude csrf token v1"
 PRE_CONTEXT = b"afclaude pre-session token v1"
-PRESESSION_KEY_ENV = "AFCLAUDE_PRESESSION_KEY"   # optional override (base64, 32 bytes); see below
-
-_presession_key_lock = threading.Lock()
-_presession_key: bytes | None = None
+HALF_CONTEXT = b"afclaude half-login token v1"
+PRE_PURPOSE = "pre-session"     # masterkey.mac's purpose for both
 
 Roles = Callable[[int], Awaitable[Principal | None]]      # None: this user may not be signed in
 
@@ -86,7 +93,7 @@ def csrf_sha256(raw: str) -> str:
 
 
 def cookie_header(raw: str, max_age_s: int) -> str:
-    if not (ID_RE.match(raw) or PRE_TOKEN_RE.match(raw)):
+    if not (ID_RE.match(raw) or PRE_TOKEN_RE.match(raw) or HALF_TOKEN_RE.match(raw)):
         raise ValueError("not a session id")
     return f"{COOKIE}={raw}; Path=/; Max-Age={max_age_s}; Secure; HttpOnly; SameSite=Lax"
 
@@ -102,27 +109,6 @@ def cookie_id(request: Request) -> str | None:
     return raw if raw is not None and ID_RE.match(raw) else None
 
 
-def _presession_key_bytes() -> bytes:
-    """The HMAC key that signs and checks pre-session tokens. AFCLAUDE_PRESESSION_KEY (base64, 32
-    bytes) if set, else a key generated once for this process (not persisted: that would duplicate
-    5b's master-key loader, §10.2, not built yet). A process restart invalidates pre-sessions in
-    flight, which costs nothing -- an anonymous browser gets a fresh one from its next `me` call."""
-    global _presession_key
-    if _presession_key is not None:
-        return _presession_key
-    with _presession_key_lock:
-        if _presession_key is None:
-            env = os.environ.get(PRESESSION_KEY_ENV)
-            if env:
-                key = base64.b64decode(env)
-                if len(key) != 32:
-                    raise ValueError(f"{PRESESSION_KEY_ENV} must decode to 32 bytes of base64")
-                _presession_key = key
-            else:
-                _presession_key = secrets.token_bytes(32)
-    return _presession_key
-
-
 def _pre_b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -131,26 +117,52 @@ def _pre_b64d(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
-def _pre_mac(payload: bytes) -> bytes:
-    return hmac.new(_presession_key_bytes(), PRE_CONTEXT + payload, hashlib.sha256).digest()
+def _pre_mac(key: bytes | None, context: bytes, payload: bytes) -> bytes:
+    """key None: derived from the master key (masterkey.ensure() must have run). Tests pass one in."""
+    if key is None:
+        return bytes.fromhex(masterkey.mac(PRE_PURPOSE, context + payload))
+    return hmac.new(key, context + payload, hashlib.sha256).digest()
 
 
-def new_pre_token(expires_at: datetime) -> str:
+def _signed(key: bytes | None, context: bytes, expires_at: datetime, extra: bytes = b"") -> str:
+    payload = secrets.token_bytes(16) + int(expires_at.timestamp() * 1000).to_bytes(8, "big") + extra
+    return f"{_pre_b64(payload)}.{_pre_b64(_pre_mac(key, context, payload))}"
+
+
+def _verified(key: bytes | None, context: bytes, raw: str, now: datetime) -> bytes | None:
+    """The payload of a correctly signed token not yet past its expiry, else None."""
+    payload_b64, mac_b64 = raw.split(".")
+    payload = _pre_b64d(payload_b64)
+    if not hmac.compare_digest(_pre_mac(key, context, payload), _pre_b64d(mac_b64)):
+        return None
+    expires_at = datetime.fromtimestamp(int.from_bytes(payload[16:24], "big") / 1000, tz=timezone.utc)
+    return payload if now < expires_at else None
+
+
+def new_pre_token(key: bytes | None, expires_at: datetime) -> str:
     """A fresh pre-session token good until `expires_at` (no DB row: see the module docstring)."""
-    payload = secrets.token_bytes(16) + int(expires_at.timestamp() * 1000).to_bytes(8, "big")
-    return f"{_pre_b64(payload)}.{_pre_b64(_pre_mac(payload))}"
+    return _signed(key, PRE_CONTEXT, expires_at)
 
 
-def pre_token_live(raw: str, now: datetime) -> bool:
+def pre_token_live(key: bytes | None, raw: str, now: datetime) -> bool:
     """Whether `raw` (already matched against PRE_TOKEN_RE) is a correctly signed pre-session token
     not yet past its expiry. A bad signature and a stale token are refused alike: no session, no
     grace (as an unknown or expired full session row)."""
-    payload_b64, mac_b64 = raw.split(".")
-    payload = _pre_b64d(payload_b64)
-    if not hmac.compare_digest(_pre_mac(payload), _pre_b64d(mac_b64)):
-        return False
-    expires_at = datetime.fromtimestamp(int.from_bytes(payload[16:24], "big") / 1000, tz=timezone.utc)
-    return now < expires_at
+    return _verified(key, PRE_CONTEXT, raw, now) is not None
+
+
+def new_half_token(key: bytes | None, expires_at: datetime, user_id: int, password: PasswordRef) -> str:
+    return _signed(key, HALF_CONTEXT, expires_at,
+                   b"".join(n.to_bytes(8, "big") for n in (user_id, password.id, password.version)))
+
+
+def half_login(key: bytes | None, raw: str, now: datetime) -> HalfLogin | None:
+    """What a half-login token (already matched against HALF_TOKEN_RE) says, or None as pre_token_live."""
+    payload = _verified(key, HALF_CONTEXT, raw, now)
+    if payload is None:
+        return None
+    uid, pid, version = (int.from_bytes(payload[i:i + 8], "big") for i in (24, 32, 40))
+    return HalfLogin(uid, PasswordRef(pid, version))
 
 
 def _user_agent(request: Request) -> str | None:
@@ -168,8 +180,12 @@ def _factor_names(done: Sequence[str]) -> list[str]:
 class SessionStore:
     """The sessions of one database (`db_path`, None = store.DB_PATH)."""
 
-    def __init__(self, db_path: str | None, roles: Roles | None = None) -> None:
+    def __init__(self, db_path: str | None, roles: Roles | None = None, pre_key: bytes | None = None) -> None:
+        """pre_key: the key of the stateless tokens (tests); None: derived from the master key."""
+        if pre_key is not None and len(pre_key) != 32:
+            raise ValueError("pre_key must be 32 bytes")
         self.db_path = db_path
+        self.pre_key = pre_key
         self.roles = roles if roles is not None else Access(db_path).principal
 
     def _connect(self) -> sqlite3.Connection:
@@ -183,9 +199,15 @@ class SessionStore:
             return None
         if PRE_TOKEN_RE.match(raw):
             # stateless: no DB row, no roles hook (a pre-session never has a user)
-            if not pre_token_live(raw, store._utcnow()):
+            if not pre_token_live(self.pre_key, raw, store._utcnow()):
                 return None
             return Session(id_sha256=id_sha256(raw), csrf_token=csrf_token(raw), principal=None)
+        if HALF_TOKEN_RE.match(raw):
+            half = half_login(self.pre_key, raw, store._utcnow())
+            if half is None:
+                return None
+            return Session(id_sha256=id_sha256(raw), csrf_token=csrf_token(raw), principal=None,
+                           factors=("password",), half=half)
         if not ID_RE.match(raw):
             return None
         row = await run_in_threadpool(self._lookup, raw)
@@ -222,9 +244,16 @@ class SessionStore:
         auth_idle_timeout_min (the setting is still read on every call, as a login's lifetimes are --
         D-162: a changed setting takes effect at once, not from the next restart)."""
         idle = await run_in_threadpool(self._pre_idle)
-        raw = new_pre_token(store._utcnow() + idle)
+        raw = new_pre_token(self.pre_key, store._utcnow() + idle)
         return Session(id_sha256=id_sha256(raw), csrf_token=csrf_token(raw), principal=None), \
             cookie_header(raw, int(idle.total_seconds()))
+
+    async def start_half(self, request: Request, user_id: int, password: PasswordRef) -> tuple[Session, str]:
+        """The password step done: a half-login token with a new id, as long-lived as a pre-session."""
+        idle = await run_in_threadpool(self._pre_idle)
+        raw = new_half_token(self.pre_key, store._utcnow() + idle, user_id, password)
+        return Session(id_sha256(raw), csrf_token(raw), None, ("password",),
+                       half=HalfLogin(user_id, password)), cookie_header(raw, int(idle.total_seconds()))
 
     def _pre_idle(self) -> timedelta:
         conn = self._connect()
@@ -233,13 +262,17 @@ class SessionStore:
         finally:
             conn.close()
 
-    # --- what the login, step-up and logout endpoints call (W6, 6b) ---------------------------------
+    # --- what the sign-in, step-up and logout endpoints call ----------------------------------------
 
-    async def login(self, request: Request, user_id: int, done: Sequence[str]) -> tuple[Session, str]:
+    async def login(self, request: Request, user_id: int, done: Sequence[str],
+                    password: PasswordRef | None = None) -> tuple[Session, str]:
         """A completed login (the caller applied the factor rule): a new full session replacing the
-        browser's current one. -> the session (its user unresolved: principal None until the next
-        request) and its Set-Cookie value."""
+        browser's current one. password: the one checked, required with the factor "password" (refused,
+        actions.Conflict, when it changed since). -> the session (its user unresolved: principal None
+        until the next request) and its Set-Cookie value."""
         names, old, raw = _factor_names(done), cookie_id(request), new_id()
+        if ("password" in names) != (password is not None):
+            raise ValueError("a login with a password names the password it checked, and only then")
 
         def run() -> int:
             conn = self._connect()
@@ -247,7 +280,10 @@ class SessionStore:
                 actions.perform(conn, "auth.session_login",
                                 {"user_id": user_id, "id_sha256": id_sha256(raw), "csrf_sha256": csrf_sha256(raw),
                                  "factors": names, "replaces": id_sha256(old) if old is not None else None,
-                                 "user_agent": _user_agent(request)}, actor=f"user:{user_id}", via="dashboard")
+                                 "user_agent": _user_agent(request),
+                                 "password_id": None if password is None else password.id,
+                                 "password_version": None if password is None else password.version},
+                                actor=f"user:{user_id}", via="dashboard")
                 return _max_age(conn)
             finally:
                 conn.close()

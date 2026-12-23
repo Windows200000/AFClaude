@@ -16,7 +16,7 @@ import secrets
 import sqlite3
 import time
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import actions
 import masterkey
@@ -30,6 +30,12 @@ FAILURE_PURPOSE = "auth-failure"
 
 class WrongCredential(Exception):
     """The current password, or the code for a new authenticator, is wrong."""
+
+
+class PasswordRef(NamedTuple):
+    """Which password a login step was checked against: its row and version (a change makes a new version)."""
+    id: int
+    version: int
 
 
 def _do(conn: sqlite3.Connection, user_id: int, name: str, **params: Any) -> Any:
@@ -61,6 +67,30 @@ def check_password(conn: sqlite3.Connection, user_id: int | None, password: str)
         passwords.verify_dummy(password)
         return False
     return passwords.verify_password(password, row["secret"])
+
+
+def login_password(conn: sqlite3.Connection, user_id: int | None, password: str) -> PasswordRef | None:
+    """check_password for a login: the password that matched (rehashed first when its parameters are old), or
+    None. The same hashing cost for every way of failing. The reference is of the row that was verified, never
+    of one written meanwhile."""
+    row = None
+    if user_id is not None and _active_person(conn, user_id):
+        row = store.get_credential(conn, user_id, "password")
+    if user_id is None or row is None:
+        passwords.verify_dummy(password)
+        return None
+    if not passwords.verify_password(password, row["secret"]):
+        return None
+    version = row["version"]
+    if passwords.needs_rehash(row["secret"]):
+        try:
+            phc = passwords.hash_password(password)
+        except passwords.PasswordRuleError:
+            pass        # set under an older rule: it keeps working, old hash and all (rehash_if_needed)
+        else:
+            version = _do(conn, user_id, "auth.rehash_password", phc=phc, credential_id=row["id"],
+                          version=version)["version"]
+    return PasswordRef(row["id"], version)
 
 
 def set_password(conn: sqlite3.Connection, user_id: int, password: str, keep: str | None = None,
@@ -165,10 +195,13 @@ def _token_sha256(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def remember_device(conn: sqlite3.Connection, user_id: int, user_agent: str | None = None) -> tuple[str, str]:
-    """-> (the device cookie's token, when it expires)."""
+def remember_device(conn: sqlite3.Connection, user_id: int, user_agent: str | None = None,
+                    password: PasswordRef | None = None) -> tuple[str, str]:
+    """-> (the device cookie's token, when it expires). password: the one this login was checked against."""
     token = secrets.token_urlsafe(32)
-    res = _do(conn, user_id, "auth.remember_device", token_sha256=_token_sha256(token), user_agent=user_agent)
+    res = _do(conn, user_id, "auth.remember_device", token_sha256=_token_sha256(token), user_agent=user_agent,
+              password_id=None if password is None else password.id,
+              password_version=None if password is None else password.version)
     return token, res["expires_at"]
 
 
@@ -225,9 +258,16 @@ def address_key(address: str) -> str:
     return masterkey.mac(FAILURE_PURPOSE, b"address\0" + name.encode("utf-8", "surrogatepass"))
 
 
-def record_failure(conn: sqlite3.Connection, username: str, address: str) -> None:
-    """One failed attempt the rate limit let through."""
-    actions.perform(conn, "auth.record_failure", {"keys": [account_key(username), address_key(address)]},
+def device_key(token: str) -> str:
+    """The limit's account key of a browser with a live remembered device: its own counter, so others' failures
+    under the account's name can't lock it out."""
+    return masterkey.mac(FAILURE_PURPOSE, b"device\0" + token.encode("utf-8", "surrogatepass"))
+
+
+def record_failure(conn: sqlite3.Connection, username: str, address: str, account: str | None = None) -> None:
+    """One failed attempt the rate limit let through. account: the account key to count it under, when it is
+    not the name's (device_key)."""
+    actions.perform(conn, "auth.record_failure", {"keys": [account or account_key(username), address_key(address)]},
                     actor="login", via="dashboard")
 
 

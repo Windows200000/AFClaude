@@ -75,6 +75,39 @@ class MeResponse(Model):
     time_zone: str
 
 
+# What a sign-in field may hold before anything is hashed (a password is 128 characters after normalizing).
+PASSWORD_INPUT_MAX = 512
+SecondFactor = Literal["totp", "recovery_code"]
+
+
+class LoginRequest(Model):
+    """POST /api/v1/auth/login (public, with a pre-session's CSRF token)."""
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=PASSWORD_INPUT_MAX)
+
+
+class FactorRequest(Model):
+    """POST /api/v1/auth/factor: the code after the password."""
+    kind: SecondFactor
+    code: str = Field(max_length=64)
+    remember_device: bool = False       # this browser skips the code for auth_remember_device_days
+
+
+class LoginResponse(Model):
+    """What a sign-in step ends with. `csrf_token` replaces the one before (the session id changed);
+    after `signed_in`, `me` says who. Else one of `second_factors` is owed (auth/factor).
+    `remember_days`: how long "remember this device" lasts (0: not offered)."""
+    signed_in: bool
+    csrf_token: str
+    second_factors: list[SecondFactor]
+    remember_days: int
+
+
+class LogoutResponse(Model):
+    """POST /api/v1/auth/logout: always false."""
+    signed_in: bool
+
+
 class ApiSchemaResponse(Model):
     """GET /api/v1/schema.json (session): the OpenAPI 3.1 document of this API (codegen.openapi())."""
     openapi: Literal["3.1.0"]

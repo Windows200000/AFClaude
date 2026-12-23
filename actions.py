@@ -53,6 +53,7 @@ import copy
 import difflib
 import hashlib
 import inspect
+import ipaddress
 import json
 import logging
 import os
@@ -1043,6 +1044,26 @@ DAYS = schedule.DAYS
 GROUP_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 WINDOW_MODES = ("linked", "individual", "week", "link")
 SESSION_HOURS = afclaude_config.SESSION_LENGTH.total_seconds() / 3600   # 5: one session-limit window
+TRUSTED_PROXIES_MAX = 32
+
+
+def _address_ranges(v: Any, conn: sqlite3.Connection | None = None) -> list[str]:
+    """auth_trusted_proxies: IP addresses or CIDR ranges, normalized. A range of every address is refused: any
+    client could then name its own address and dodge the sign-in limit."""
+    if not isinstance(v, list) or len(v) > TRUSTED_PROXIES_MAX or not all(isinstance(x, str) for x in v):
+        raise ValueError(f"must be a list of at most {TRUSTED_PROXIES_MAX} addresses or ranges, got {v!r}")
+    out = []
+    for x in v:
+        try:
+            net = ipaddress.ip_network(x, strict=True)
+        except ValueError:
+            raise ValueError(f"{x!r} is not an IP address or a range like 192.0.2.0/24") from None
+        if net.prefixlen == 0:
+            raise ValueError(f"{x!r} is every address")
+        out.append(str(net))
+    return out
+
+
 SECTIONS = ("schedule", "budget", "automation", "storage", "auth", "host")
 
 
@@ -1619,6 +1640,10 @@ SETTINGS: dict[str, Setting] = {
                                "Dashboard: failed sign-ins allowed per account and per client address within "
                                "window_min minutes before exponential backoff (repeated failures alert)",
                                section="auth", kind="login_rate"),
+    "auth_trusted_proxies": Setting([], _address_ranges,
+                                    "Dashboard: addresses or ranges of the reverse proxies in front of it; only a "
+                                    "request from one of them may name the client's address (X-Forwarded-For)",
+                                    section="auth", kind="address_ranges"),
     # --- host (phase 6a W7 / 5d; design §10.4, D-229). 5d's X3 (not built) adds working_root and the
     # rest of this section's settings; it reuses this key rather than redefining it.
     # phase 5a A4 (§3.7): the proposal_alert tick tells the owner once about a proposal the task-manager has not
@@ -5209,6 +5234,16 @@ def _acting_user(ctx: Ctx, user_id: int) -> None:
         raise Forbidden(f"only user:{user_id} acts on this session (actor {ctx.actor})")
 
 
+def _same_password(conn: sqlite3.Connection, user_id: int, password_id: Any, version: Any) -> None:
+    """A login step resting on a checked password refuses once that password changed, so a half-done login
+    doesn't outlive it (phase 6a S6). Both None: the step rests on no password."""
+    if password_id is None and version is None:
+        return
+    row = store.get_credential(conn, user_id, "password")
+    if row is None or (row["id"], row["version"]) != (password_id, version):
+        raise Conflict(f"the password of user {user_id} changed since it was checked")
+
+
 def _open_session(conn: sqlite3.Connection, id_sha256: Any) -> store.Row:
     row = store.get_auth_session(conn, _sha256_hex(id_sha256, "id_sha256"))
     if row is None:
@@ -5220,12 +5255,16 @@ def _open_session(conn: sqlite3.Connection, id_sha256: Any) -> store.Row:
 
 @action("auth.session_login", "auth_session", secret=("id_sha256", "csrf_sha256", "replaces"))
 def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha256: Any, csrf_sha256: Any,
-                       factors: Any, replaces: Any = None, user_agent: Any = None) -> Result:
-    """A completed login (the factor rule is the caller's, dashboard.auth.factors): a new full session
-    with a fresh id. `replaces`: the id hash of the session this browser had (its pre-session), ended
-    'rotated'. -> {session_id, ended: {row id: reason}}."""
+                       factors: Any, replaces: Any = None, user_agent: Any = None, password_id: Any = None,
+                       password_version: Any = None) -> Result:
+    """A completed login (the factor rule is the caller's, dashboard.auth.factors) of an active person: a new
+    full session with a fresh id. `replaces`: the id hash of the session this browser had (its pre-session),
+    ended 'rotated'. password_id / password_version: the password the login was checked against, refused
+    (Conflict) when it changed since. -> {session_id, ended: {row id: reason}}."""
     uid = _user_id(user_id)
     _acting_user(ctx, uid)
+    _person(conn, uid)
+    _same_password(conn, uid, password_id, password_version)
     new_hash, csrf = _sha256_hex(id_sha256, "id_sha256"), _sha256_hex(csrf_sha256, "csrf_sha256")
     done, agent = _factor_list(factors), _user_agent(user_agent)
     lifetimes = AuthLifetimes(conn)
@@ -5544,11 +5583,12 @@ def auth_use_recovery_code(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, cod
 
 @action("auth.remember_device", "user", secret=("token_sha256",))
 def auth_remember_device(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, token_sha256: Any,
-                         user_agent: Any = None) -> Result:
+                         user_agent: Any = None, password_id: Any = None, password_version: Any = None) -> Result:
     """This browser skips the second factor for auth_remember_device_days (D-179), never a step-up.
-    -> {user_id, device_id, expires_at}."""
+    password_id / password_version as for auth.session_login. -> {user_id, device_id, expires_at}."""
     _refuse_autonomous(conn, ctx, "auth.remember_device")
     uid = _person(conn, user_id)["id"]
+    _same_password(conn, uid, password_id, password_version)
     token = _sha256_hex(token_sha256, "token_sha256")
     if user_agent is not None and not isinstance(user_agent, str):
         raise ValueError("user_agent must be text")

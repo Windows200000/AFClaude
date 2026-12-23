@@ -42,12 +42,48 @@ export interface ErrorResponse {
 }
 
 /**
+ * POST /api/v1/auth/factor: the code after the password.
+ */
+export interface FactorRequest {
+  readonly kind: "totp" | "recovery_code";
+  readonly code: string;
+  readonly remember_device?: boolean;
+}
+
+/**
  * GET /api/v1/health (public, no secrets): `db` is "ok" or the kind of the database problem
  * (store.health(): missing, read_only, disk_full, corrupt, schema_too_new, ...).
  */
 export interface HealthResponse {
   readonly status: "ok" | "unavailable";
   readonly db: string;
+}
+
+/**
+ * POST /api/v1/auth/login (public, with a pre-session's CSRF token).
+ */
+export interface LoginRequest {
+  readonly username: string;
+  readonly password: string;
+}
+
+/**
+ * What a sign-in step ends with. `csrf_token` replaces the one before (the session id changed);
+ * after `signed_in`, `me` says who. Else one of `second_factors` is owed (auth/factor).
+ * `remember_days`: how long "remember this device" lasts (0: not offered).
+ */
+export interface LoginResponse {
+  readonly signed_in: boolean;
+  readonly csrf_token: string;
+  readonly second_factors: readonly ("totp" | "recovery_code")[];
+  readonly remember_days: number;
+}
+
+/**
+ * POST /api/v1/auth/logout: always false.
+ */
+export interface LogoutResponse {
+  readonly signed_in: boolean;
 }
 
 /**
@@ -79,6 +115,9 @@ export const ENDPOINTS = {
   health: { method: "GET", path: "/api/v1/health", access: "public", role: null, idempotent: false },
   api_schema: { method: "GET", path: "/api/v1/schema.json", access: "session", role: "viewer", idempotent: false },
   me: { method: "GET", path: "/api/v1/me", access: "public", role: null, idempotent: false },
+  auth_login: { method: "POST", path: "/api/v1/auth/login", access: "public", role: null, idempotent: false },
+  auth_factor: { method: "POST", path: "/api/v1/auth/factor", access: "public", role: null, idempotent: false },
+  auth_logout: { method: "POST", path: "/api/v1/auth/logout", access: "session", role: "signed_in", idempotent: false },
 } as const;
 export type EndpointName = keyof typeof ENDPOINTS;
 
@@ -86,4 +125,7 @@ export interface EndpointTypes {
   readonly health: { readonly params: null; readonly request: null; readonly response: HealthResponse };
   readonly api_schema: { readonly params: null; readonly request: null; readonly response: ApiSchemaResponse };
   readonly me: { readonly params: null; readonly request: null; readonly response: MeResponse };
+  readonly auth_login: { readonly params: null; readonly request: LoginRequest; readonly response: LoginResponse };
+  readonly auth_factor: { readonly params: null; readonly request: FactorRequest; readonly response: LoginResponse };
+  readonly auth_logout: { readonly params: null; readonly request: null; readonly response: LogoutResponse };
 }

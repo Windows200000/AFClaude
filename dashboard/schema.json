@@ -104,6 +104,36 @@
     "title": "ErrorResponse",
     "type": "object"
    },
+   "FactorRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/auth/factor: the code after the password.",
+    "properties": {
+     "code": {
+      "maxLength": 64,
+      "title": "Code",
+      "type": "string"
+     },
+     "kind": {
+      "enum": [
+       "totp",
+       "recovery_code"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "remember_device": {
+      "default": false,
+      "title": "Remember Device",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "kind",
+     "code"
+    ],
+    "title": "FactorRequest",
+    "type": "object"
+   },
    "HealthResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/health (public, no secrets): `db` is \"ok\" or the kind of the database problem\n(store.health(): missing, read_only, disk_full, corrupt, schema_too_new, ...).",
@@ -129,6 +159,80 @@
     "type": "object"
    },
    "JsonValue": {},
+   "LoginRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/auth/login (public, with a pre-session's CSRF token).",
+    "properties": {
+     "password": {
+      "maxLength": 512,
+      "title": "Password",
+      "type": "string"
+     },
+     "username": {
+      "maxLength": 64,
+      "title": "Username",
+      "type": "string"
+     }
+    },
+    "required": [
+     "username",
+     "password"
+    ],
+    "title": "LoginRequest",
+    "type": "object"
+   },
+   "LoginResponse": {
+    "additionalProperties": false,
+    "description": "What a sign-in step ends with. `csrf_token` replaces the one before (the session id changed);\nafter `signed_in`, `me` says who. Else one of `second_factors` is owed (auth/factor).\n`remember_days`: how long \"remember this device\" lasts (0: not offered).",
+    "properties": {
+     "csrf_token": {
+      "title": "Csrf Token",
+      "type": "string"
+     },
+     "remember_days": {
+      "title": "Remember Days",
+      "type": "integer"
+     },
+     "second_factors": {
+      "items": {
+       "enum": [
+        "totp",
+        "recovery_code"
+       ],
+       "type": "string"
+      },
+      "title": "Second Factors",
+      "type": "array"
+     },
+     "signed_in": {
+      "title": "Signed In",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "signed_in",
+     "csrf_token",
+     "second_factors",
+     "remember_days"
+    ],
+    "title": "LoginResponse",
+    "type": "object"
+   },
+   "LogoutResponse": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/auth/logout: always false.",
+    "properties": {
+     "signed_in": {
+      "title": "Signed In",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "signed_in"
+    ],
+    "title": "LogoutResponse",
+    "type": "object"
+   },
    "MeResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/me (public): the signed-in user or null, the session's CSRF token (the client keeps\nit in memory only and sends it as X-CSRF-Token on every write) and the display time zone.",
@@ -206,6 +310,114 @@
  },
  "openapi": "3.1.0",
  "paths": {
+  "/api/v1/auth/factor": {
+   "post": {
+    "operationId": "auth_factor",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FactorRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LoginResponse"
+        }
+       }
+      },
+      "description": "The code after the password (authenticator or recovery code). 401: start over, 422: wrong code, 429 too many tries."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The code after the password (authenticator or recovery code). 401: start over, 422: wrong code, 429 too many tries.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/auth/login": {
+   "post": {
+    "operationId": "auth_login",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LoginRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LoginResponse"
+        }
+       }
+      },
+      "description": "Sign in with name and password. Signed in on a remembered device; else the codes owed. 422 wrong name or password, 429 too many tries (Retry-After), 503 busy."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Sign in with name and password. Signed in on a remembered device; else the codes owed. 422 wrong name or password, 429 too many tries (Retry-After), 503 busy.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/auth/logout": {
+   "post": {
+    "operationId": "auth_logout",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LogoutResponse"
+        }
+       }
+      },
+      "description": "Sign out: ends this session."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Sign out: ends this session.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
   "/api/v1/health": {
    "get": {
     "operationId": "health",
