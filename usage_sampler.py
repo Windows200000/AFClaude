@@ -261,8 +261,12 @@ def apply_chat_starts(meta, starts, times, now):
     a scan may have read that message before (`times`: the prompts of this chunk): the driver turns to
     AFClaude at the message's time now, up to the owner's next prompt (meta["owner_at"]: their times). What
     was counted up to that scan stays the owner's chat. Each start once (meta["chat_start"]: the last one
-    seen)."""
+    seen). A session without "owner_at" (no owner's prompt read since the sampler keeps them): where such a
+    start's run ended is unknown, so it stays the owner's chat it was counted as."""
     rows, seen = meta.setdefault("drivers", []), _ts(meta.get("chat_start"))
+    if starts and "owner_at" not in meta:       # (one in this chunk: classify sees it)
+        meta["chat_start"] = max(starts + [seen] if seen else starts).isoformat()
+        return
     for s in starts:
         if s < now - DRIVER_KEEP or (seen is not None and s <= seen):
             continue

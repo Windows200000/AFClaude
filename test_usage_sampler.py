@@ -441,6 +441,28 @@ class Main(unittest.TestCase):
         meta = runner_state.load("sampler", us.STATE)["sessions"][self.SA]
         self.assertEqual([r["driver"] for r in meta["drivers"]][-2:], ["auto", "owner"])
 
+    def test_a_state_from_before_the_owners_prompts_were_kept_books_no_old_start(self):
+        """The deploy: a run noted, ended and followed by design chat before the first scan of the new code."""
+        import runner_state
+        self.chat_setup()
+        es = [self.prompt_at(5, "please build it"), self.reply_at(6, 100), self.prompt_at(20, "and the plan?"), self.reply_at(21, 100)]
+        self.add(*es)
+        self.pcts()
+        st = runner_state.load("sampler", us.STATE)
+        del st["sessions"][self.SA]["owner_at"]
+        runner_state.save("sampler", st, us.STATE)
+        self.chat_record(5)
+        es.append(self.reply_at(30, 200))
+        self.add(*es)
+        self.assertEqual(self.pcts(), (0.0, round(self.pct(200), 4)))
+        es += [self.prompt_at(40, "build the next one"), self.reply_at(41, 100)]         # from here on as usual
+        self.add(*es)
+        self.pcts()
+        self.chat_record(40)
+        es.append(self.reply_at(42, 200))
+        self.add(*es)
+        self.assertEqual(self.pcts(), (round(self.pct(200), 4), 0.0))
+
     def test_a_run_that_went_on_by_itself_leaves_the_driver(self):
         import chat_run
         self.chat_setup()
