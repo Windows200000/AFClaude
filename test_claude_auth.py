@@ -102,6 +102,20 @@ class Detect(unittest.TestCase):
         self.assertFalse(claude_auth.succeeded(0, "not json"))
         self.assertFalse(claude_auth.succeeded(0, ""))
 
+    def test_a_usage_limit_is_told_apart_and_is_no_login_problem(self):
+        said = "You've hit your weekly limit \u00b7 resets 3pm"
+        out = json.dumps({"type": "result", "is_error": True, "result": said})
+        self.assertEqual(claude_auth.usage_limited(1, out), said)
+        self.assertEqual(claude_auth.usage_limited(1, "", said), said)
+        self.assertEqual(claude_auth.usage_limited(1, json.dumps({"type": "assistant", "error": "rate_limit"})), "rate_limit")
+        self.assertIsNone(claude_auth.detect(1, out))
+        self.assertIsNone(claude_auth.usage_limited(0, json.dumps({"type": "result", "is_error": False, "result": said})))   # a model's answer
+        self.assertIsNone(claude_auth.usage_limited(0, "", said))
+        for other in ("API Error: 529 overloaded", "Failed to authenticate: OAuth session expired and could not be refreshed"):
+            self.assertIsNone(claude_auth.usage_limited(1, json.dumps({"type": "result", "is_error": True, "result": other})))
+        for text in (said, "You've hit your limit", "you hit your Opus limit", "the limit you hit", "hit your weekly-limit"):     # one sentence, two modules
+            self.assertEqual(bool(claude_auth._LIMIT.search(text)), bool(ka.LIMIT_TEXT_RE.search(text)), text)
+
     def test_a_successful_answer_is_never_searched(self):
         talk = json.dumps({"type": "result", "is_error": False, "result": "If it says Not logged in, please run /login."})
         self.assertIsNone(claude_auth.detect(0, talk, ""))
