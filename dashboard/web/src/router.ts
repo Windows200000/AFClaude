@@ -75,6 +75,10 @@ export interface NavigationEnv {
   takeFragment?(): string;
   /** Only the fragment changed: a link was put into the open page. */
   onFragment?(listener: () => void): () => void;
+  /** The `error` code the address carries ("" if none), taken off the address bar as it is read. */
+  takeError?(): string;
+  /** Goes to another site (the sign-in provider). */
+  leave?(url: string): void;
 }
 
 export function browserEnv(): NavigationEnv {
@@ -95,6 +99,12 @@ export function browserEnv(): NavigationEnv {
       window.addEventListener("hashchange", listener);
       return () => window.removeEventListener("hashchange", listener);
     },
+    takeError: () => {
+      const code = new URLSearchParams(window.location.search).get("error") ?? "";
+      if (code !== "") window.history.replaceState(null, "", window.location.pathname);
+      return code;
+    },
+    leave: (url) => window.location.assign(url),
   };
 }
 

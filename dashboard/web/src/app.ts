@@ -4,6 +4,7 @@ import { Fragment, h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AccountPage } from "./accountPage.ts";
 import type { Client } from "./api/client.ts";
+import { browserCredentials, type CredentialSource } from "./auth/webauthn.ts";
 import { href, resolve, type NavigationEnv } from "./router.ts";
 import { SignInSession, type SessionState } from "./session.ts";
 import { SetupSession } from "./setupSession.ts";
@@ -23,9 +24,10 @@ export function useSession(session: SignInSession): SessionState {
   return state;
 }
 
-/** The screen of every state before the app. */
-export function SessionScreen(props: { readonly session: SignInSession; readonly state: SessionState }) {
-  const { session, state } = props;
+/** The screen of every state before the app. `leave` goes to the sign-in provider. */
+export function SessionScreen(props: { readonly session: SignInSession; readonly state: SessionState;
+  readonly leave?: ((url: string) => void) | undefined }) {
+  const { session, state, leave } = props;
   const load = (): void => void session.load();
   const signOut = (): void => void session.signOut();
   switch (state.step) {
@@ -33,11 +35,16 @@ export function SessionScreen(props: { readonly session: SignInSession; readonly
       return h(Checking, { error: state.error, busy: state.busy, onRetry: load });
     case "password":
       return h(SignIn, { error: state.error, busy: state.busy,
-        onSignIn: (name, password) => void session.signIn(name, password) });
+        onSignIn: (name, password) => void session.signIn(name, password),
+        ...(session.passkeys ? { onPasskey: () => void session.signInWithPasskey() } : {}),
+        ...(state.provider === undefined || leave === undefined ? {}
+          : { provider: { label: state.provider, onClick: () => void session.signInWithProvider(leave) } }) });
     case "code":
       return h(SecondStep, { second_factors: state.second_factors, remember_days: state.remember_days,
         error: state.error, busy: state.busy, onStartOver: load,
-        onCode: (kind, code, remember) => void session.sendCode(kind, code, remember) });
+        onCode: (kind, code, remember) => void session.sendCode(kind, code, remember),
+        ...(state.passkey && session.passkeys
+          ? { onPasskey: (remember: boolean) => void session.passkeyFactor(remember) } : {}) });
     case "signed_in":
       return h(NoAccess, { error: state.problem, busy: state.busy, onSignOut: signOut });
   }
@@ -165,13 +172,20 @@ function SetupPage(props: { readonly env: NavigationEnv; readonly client: Client
     onDone: props.onDone }));
 }
 
-export function App(props: { readonly env: NavigationEnv; readonly client: Client }) {
-  const [session] = useState(() => new SignInSession(props.client));
+export function App(props: { readonly env: NavigationEnv; readonly client: Client;
+  /** A test's authenticator; absent: the browser's, where it has one. */
+  readonly credentials?: CredentialSource | null }) {
+  const [credentials] = useState(() => props.credentials === undefined ? browserCredentials() : props.credentials);
+  const [session] = useState(() => new SignInSession(props.client, undefined,
+    { credentials, providerError: props.env.takeError?.() ?? "" }));
   const state = useSession(session);
   const [setup, setSetup] = useState(() => resolve(props.env.pathname()) === "setup");
   useEffect(() => {
     if (!setup) void session.load();
   }, [session, setup]);
+  useEffect(() => {
+    if (state.step === "password") void session.askProvider();
+  }, [state.step]);
   // whoever signed out is at the sign-in's address again, not on the page they left
   const inside = useRef(false);
   useEffect(() => {
@@ -192,5 +206,6 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
     return h(SignedIn, { key: state.user.id, env: props.env, client: props.client, session, role: state.user.role,
       state });
   }
-  return h("main", { className: "bare", "data-view": "login" }, h(SessionScreen, { session, state }));
+  return h("main", { className: "bare", "data-view": "login" }, h(SessionScreen, { session, state,
+    leave: props.env.leave }));
 }

@@ -16,6 +16,19 @@ export type ApiResult<T> =
 /** The UI state an error code maps to (design §8; W5/6b add the states that need a session). */
 export type ErrorUiState = "login" | "reauth" | "reload" | "error";
 
+// refusals made up here (no connection, a proxy's page): their message is not one of the server's
+const standIns = new WeakSet<object>();
+
+function standIn<T extends object>(failure: T): T {
+  standIns.add(failure);
+  return failure;
+}
+
+/** Whether a refusal's `message` came from the server, which words some of them for the person to read. */
+export function inServerWords(failure: object): boolean {
+  return !standIns.has(failure);
+}
+
 export function stateForError(code: ErrorCode): ErrorUiState {
   if (code === "unauthenticated") return "login";
   if (code === "step_up_required") return "reauth";
@@ -109,19 +122,19 @@ export class RequestCore {
     try {
       response = await this.transport.fetch(path, init);
     } catch {
-      return { ok: false, code: "unavailable", message: "network error", details: null };
+      return standIn({ ok: false, code: "unavailable", message: "network error", details: null });
     }
     let parsed: unknown;
     try {
       parsed = await response.json();
     } catch {
-      return { ok: false, code: STATUS_CODES[response.status] ?? "internal", message: "the response body was not JSON",
-        details: null };
+      return standIn({ ok: false, code: STATUS_CODES[response.status] ?? "internal",
+        message: "the response body was not JSON", details: null });
     }
     if (!response.ok) {
       if (!isRecord(parsed) || !isRecord(parsed["error"])) {
-        return { ok: false, code: STATUS_CODES[response.status] ?? "internal",
-          message: `HTTP ${response.status} without an error body`, details: isRecord(parsed) ? parsed : null };
+        return standIn({ ok: false, code: STATUS_CODES[response.status] ?? "internal",
+          message: `HTTP ${response.status} without an error body`, details: isRecord(parsed) ? parsed : null });
       }
       const error = (parsed as unknown as ErrorResponse).error;
       return { ok: false, code: error.code, message: error.message, details: error.details };

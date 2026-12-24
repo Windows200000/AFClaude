@@ -3,6 +3,7 @@
 // props; app.ts connects the sign-in to the server (session.ts).
 import { h, type ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { UNSUPPORTED } from "../auth/webauthn.ts";
 import { Dialog } from "../components/dialog.ts";
 import type { FactorRequest } from "../api/types.gen.ts";
 import { Button, Check, CodeInput, ErrorText, failureText, Form, Input, MAX_NAME, MAX_PASSWORD_INPUT, NewPassword,
@@ -41,25 +42,38 @@ export interface SignInProps {
   readonly error?: Failure | Refused | null;
   readonly busy?: boolean;
   readonly onSignIn: (name: string, password: string) => void;
+  /** Absent: this browser can't use passkeys. */
+  readonly onPasskey?: () => void;
+  /** The outside sign-in, when the owner set one up. */
+  readonly provider?: { readonly label: string; readonly onClick: () => void };
 }
 
 export function SignIn(props: SignInProps) {
   const error = props.error ?? null;
+  const { onPasskey, provider } = props;
   return h(AuthCard, {
     title: "Sign in",
     toField: true,
-    children: h(Form, {
-      answer: error,
-      busy: props.busy,
-      onSend: (value) => props.onSignIn(value("username"), value("password")),
-      children: [
-        h(Input, { label: "Name", name: "username", autocomplete: "username", maxlength: MAX_NAME }),
-        h(Input, { label: "Password", name: "password", type: "password", autocomplete: "current-password",
-          maxlength: MAX_PASSWORD_INPUT }),
-        h(ErrorText, { of: error, text: error === null ? null : failureText(error, "Name or password is wrong.") }),
-        h(Submit, { text: "Sign in", busy: props.busy }),
-      ],
-    }),
+    children: [
+      h(Form, {
+        answer: error,
+        busy: props.busy,
+        onSend: (value) => props.onSignIn(value("username"), value("password")),
+        children: [
+          h(Input, { label: "Name", name: "username", autocomplete: "username", maxlength: MAX_NAME }),
+          h(Input, { label: "Password", name: "password", type: "password", autocomplete: "current-password",
+            maxlength: MAX_PASSWORD_INPUT }),
+          h(ErrorText, { of: error, text: error === null ? null : failureText(error, "Name or password is wrong.") }),
+          h(Submit, { text: "Sign in", busy: props.busy }),
+        ],
+      }),
+      onPasskey === undefined && provider === undefined ? null : h("div", { className: "auth-other" }, [
+        onPasskey === undefined ? null
+          : h(Button, { text: "Sign in with a passkey", busy: props.busy, onClick: onPasskey }),
+        provider === undefined ? null
+          : h(Button, { text: `Sign in with ${provider.label}`, busy: props.busy, onClick: provider.onClick }),
+      ]),
+    ],
   });
 }
 
@@ -70,9 +84,11 @@ export interface SecondStepProps {
   readonly second_factors: readonly SecondFactor[];
   /** How long "remember this device" lasts; 0 = the choice is off (auth_remember_device_days). */
   readonly remember_days: number;
-  readonly error?: Failure | null;
+  readonly error?: Failure | Refused | null;
   readonly busy?: boolean;
   readonly onCode: (kind: SecondFactor, code: string, remember_device: boolean) => void;
+  /** Present when another passkey may be used instead of a code. */
+  readonly onPasskey?: (remember_device: boolean) => void;
   readonly onStartOver: () => void;
 }
 
@@ -80,13 +96,17 @@ export function SecondStep(props: SecondStepProps) {
   const [chosen, setChosen] = useState<SecondFactor>(props.second_factors.includes("totp") ? "totp" : "recovery_code");
   const recovery = chosen === "recovery_code";
   // the answer to the other kind of code says nothing about this one
-  const [before, setBefore] = useState<Failure | null>(null);
+  const [before, setBefore] = useState<Failure | Refused | null>(null);
   const error = props.error === before ? null : props.error ?? null;
+  const codes = props.second_factors.length > 0;
+  const { onPasskey } = props;
+  const [remember, setRemember] = useState(false);
+  const rememberLabel = `Skip the code here for ${props.remember_days} days`;
   return h(AuthCard, {
-    title: "Enter your code",
-    toField: true,
+    title: codes ? "Enter your code" : "Use your other passkey",
+    toField: codes,
     children: [
-      h(Form, {
+      codes ? h(Form, {
         // a new form for the other kind of code, so nothing typed carries over
         key: chosen,
         answer: error,
@@ -95,16 +115,28 @@ export function SecondStep(props: SecondStepProps) {
         children: [
           recovery ? h(RecoveryInput, {}) : h(CodeInput, {}),
           props.remember_days > 0
-            ? h(Check, { name: "remember", label: `Skip the code here for ${props.remember_days} days` })
+            ? h(Check, { name: "remember", label: rememberLabel, onChange: setRemember })
             : null,
           h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That code is wrong.") }),
           h(Submit, { text: "Continue", busy: props.busy }),
         ],
-      }),
+      }) : h("div", { className: "form" }, [
+        onPasskey === undefined ? h("p", null, UNSUPPORTED) : null,
+        onPasskey !== undefined && props.remember_days > 0
+          ? h(Check, { name: "remember", label: `Skip this step here for ${props.remember_days} days`,
+            onChange: setRemember })
+          : null,
+        h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
+      ]),
+      onPasskey === undefined ? null : h("div", { className: codes ? "auth-other" : "form" }, [
+        h(Button, { text: codes ? "Use a passkey instead" : "Use a passkey", quiet: codes, busy: props.busy,
+          onClick: () => onPasskey(remember) }),
+      ]),
       h("p", { className: "auth-links" }, [
         props.second_factors.length < 2 ? null
           : h("button", { type: "button", className: "link-button", onClick: () => {
             setBefore(props.error ?? null);
+            setRemember(false);
             setChosen(recovery ? "totp" : "recovery_code");
           } }, recovery ? "Use the authenticator app" : "Use a recovery code"),
         h("button", { type: "button", className: "link-button", onClick: props.onStartOver }, "Start over"),

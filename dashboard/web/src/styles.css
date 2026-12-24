@@ -1389,6 +1389,15 @@ select {
   gap: 0.25rem 0.75rem;
 }
 
+/* the other ways in or through, under the form */
+.auth-other {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
 .form,
 .app-step,
 .codes,

@@ -30,6 +30,8 @@ export class FakeServer {
     time_zone_moves_run_hours: false };
   time_zone = "Europe/Berlin";
   remember_days = 7;
+  /** The outside sign-in's label; null: none is set up. */
+  provider: string | null = null;
   /** The one setup link that exists; null: none does. */
   link: { readonly state: "open" | "expired"; readonly kind: "first_owner" | "reset"; readonly username: string | null }
     | null = { state: "open", kind: "first_owner", username: null };
@@ -192,6 +194,9 @@ export class FakeServer {
         sessions: this.sessions, devices: this.devices });
     }
     if (path === "/api/v1/setup/status") return answer(200, { status: this.owned ? "done" : "open" });
+    if (path === "/api/v1/auth/oidc") {
+      return answer(200, { enabled: this.provider !== null, label: this.provider ?? "" });
+    }
     if (method !== "POST") throw new Error(`no such call: ${method} ${path}`);
     if (path === "/api/v1/auth/logout" && this.who.kind === "none") return refused(401, "unauthenticated");
     if (this.who.kind === "none") return this.forbidden("no_session");
