@@ -658,7 +658,8 @@ class SettingActions(Base):
                           "runner_timeout_docs_import": 5.0, "runner_timeout_prune_logs": 10.0,
                           "runner_timeout_prune_runs": 10.0, "runner_timeout_status_snapshot": 2.0,
                           "runner_timeout_proposal_alert": 2.0, "proposal_alert_hours": 24.0,
-                          "runner_timeout_host_check": 15.0, "host_claude_tested_version": "2.1",
+                          "runner_timeout_host_check": 15.0, "runner_timeout_mds_refresh": 2.0,
+                          "auth_mds_max_age_days": 30, "host_claude_tested_version": "2.1",
                           "host_disk_warn_gb": 5.0, "host_disk_fail_gb": 1.0,
                           "runner_timeout_usage_review": 30.0, "runner_timeout_at": 30.0,
                           "runner_timeout_window_start": 95.0,
@@ -1331,6 +1332,21 @@ class EveryAction(Base):
             ("auth.use_recovery_code", {"user_id": 3, "code_id": 1}),
             ("auth.remember_device", {"user_id": 3, "token_sha256": "9" * 64}),
             ("auth.forget_devices", {"user_id": 3}),
+            # phase 6b P2: the metadata list, a ceremony's challenge (the login page's), a synced passkey of person 3
+            ("auth.mds_store", {"serial": 1, "fetched_at": "2026-10-22T12:00:00.000Z", "next_update": "2026-11-01",
+                                "sha256": "a" * 64, "payload": "eA==", "entry_count": 1}),
+            ("auth.challenge_begin", {"session_sha256": "1" * 64, "purpose": "login", "challenge": "c" * 64,
+                                      "uv": "required"}),
+            ("auth.challenge_claim", {"session_sha256": "1" * 64, "purpose": "login"}),
+            ("passkey.register", {"user_id": 3, "credential_id": "d" * 64, "public_key": "e" * 154, "sign_count": 0,
+                                  "aaguid": "11111111-1111-1111-1111-111111111111", "kind": "synced",
+                                  "reason": "backup_eligible", "backup_eligible": True, "backed_up": True,
+                                  "attestation_format": "none"}),
+            ("passkey.confirm", {"user_id": 3, "passkey_id": 1}),
+            ("passkey.rename", {"user_id": 3, "passkey_id": 1, "label": "Key"}),
+            ("passkey.used", {"user_id": 3, "passkey_id": 1, "old_count": 0, "sign_count": 1, "backed_up": True}),
+            ("passkey.disable", {"user_id": 3, "passkey_id": 1, "reason": "counter_not_increased"}),
+            ("passkey.remove", {"user_id": 3, "passkey_id": 1}),
             ("auth.clear_factors", {"user_id": 3}),
             ("auth.record_failure", {"keys": ["8" * 64]}),
             ("auth.clear_failures", {"user_id": 3, "keys": ["8" * 64]}),
@@ -1380,7 +1396,12 @@ class EveryAction(Base):
                     stack.enter_context(mock.patch.dict(os.environ, {"AFCLAUDE_IN_CONTAINER": "1"}))
                     store.set_meta(self.conn, store.WRITERS_KEY, store.WRITERS_CONTAINER)
                     self.conn.commit()
-                self.do(name, actor="user:7" if own_session else "owner", via="dashboard", idem=f"every-{i:04d}", **params)
+                actor = "user:7" if own_session else "owner"
+                if name.startswith("auth.challenge_"):      # the login page's own
+                    actor = "login"
+                elif name.startswith("passkey."):           # only the person's own (6b)
+                    actor = f"user:{params['user_id']}"
+                self.do(name, actor=actor, via="dashboard", idem=f"every-{i:04d}", **params)
             if own_session:                   # gone again: the script's own users keep their ids
                 self.conn.execute("DELETE FROM users WHERE id=7")
                 self.conn.execute("UPDATE sqlite_sequence SET seq=? WHERE name='users'", (seq[0] if seq else 0,))

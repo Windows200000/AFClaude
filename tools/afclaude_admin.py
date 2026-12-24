@@ -3,7 +3,7 @@
 
     afclaude admin setup-link            a link for the first owner; refused once a person is one
     afclaude admin reset-auth <user_id>  lockout recovery: end the user's sessions and remembered devices,
-                                         clear their factors and counted failures, print a reset link
+                                         clear their factors, passkeys and counted failures, print a reset link
 
 A link works once, for 24 h, and a new one ends the old one. It is printed here and nowhere else (only its
 hash is stored). Run them in a plain terminal (`docker exec -it afclaude-mcp afclaude admin ...`): they refuse a
@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", dest="db_path", default=None, help="database path (default: the data folder's)")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("setup-link", help="print a link for the first owner")
-    reset = sub.add_parser("reset-auth", help="sign a user out, clear their factors, print a reset link")
+    reset = sub.add_parser("reset-auth", help="sign a user out, clear their factors and passkeys, print a reset link")
     reset.add_argument("user_id", type=int)
     args = parser.parse_args(argv)
     try:

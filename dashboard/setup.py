@@ -106,7 +106,7 @@ def mint_first_owner_link(conn: sqlite3.Connection, public_url: str,
 def reset_auth(conn: sqlite3.Connection, user_id: int, public_url: str,
                env: Mapping[str, str] | None = None) -> tuple[str, str]:
     """Lockout recovery: in one transaction, end every session and remembered device of `user_id`, clear its
-    factors and the account's counted sign-in failures, and make a reset link (a crash never leaves the user
+    factors, passkeys and the account's counted sign-in failures, and make a reset link (a crash never leaves the user
     signed out without a way back in). The master key has to be loaded. -> (sign-in name, the link)."""
     env = os.environ if env is None else env
     _refuse_claude(env)

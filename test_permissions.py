@@ -68,7 +68,8 @@ CLASSES = [
     (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
       "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune "
-      "refusal.import refusal.followed notice.post_once start_insert.consume sprint.start sprint.update sprint.end").split(), INTERNAL),
+      "refusal.import refusal.followed notice.post_once start_insert.consume sprint.start sprint.update sprint.end "
+      "auth.mds_store").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
       "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
       "decision.add decision.edit decision.delete decision.expire decision.keywords decision.topics "
@@ -88,12 +89,13 @@ CLASSES = [
     (["automation.set"], exp("AARRRRRRRRARA")),                       # paused=False: a pause clear (D-283)
     (["automation.set_project"], exp("AAARRRRRARRRA")),               # D-335: the project's manager; tm: a clear only
     (["machine.register", "machine.seen"], exp("AAAAAAAAAAAAA")),
-    (["auth.session_login", "auth.session_rotate", "auth.session_logout"], exp("AAAAAARRRRRRR")),
+    (["auth.session_login", "auth.session_rotate", "auth.session_logout", "auth.challenge_begin",
+      "auth.challenge_claim"], exp("AAAAAARRRRRRR")),
     # phase 6a S4, the local login (here without a user_id; acting on one's own account: test_dashboard_credentials)
     (["user.create_person", "auth.forget_devices"], OWNER_GLOBAL),
     (("user.set_display_tz auth.set_password auth.rehash_password auth.set_totp auth.use_totp_step "
       "auth.set_recovery_codes auth.use_recovery_code auth.remember_device auth.clear_factors auth.record_failure "
-      "auth.clear_failures"
+      "auth.clear_failures passkey.register passkey.confirm passkey.rename passkey.remove passkey.used passkey.disable"
       ).split(), exp("ARRRRRRRRRRRR")),
 ]
 SEPARATE = {"handoff.write", "grant.sync_groups", "setup.claim_code"}       # tested on their own below

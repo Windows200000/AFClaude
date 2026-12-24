@@ -97,7 +97,8 @@ class Settings(DbCase):
                          {"auth_idle_timeout_min": 30, "auth_absolute_lifetime_h": 12, "auth_remember_device_days": 7,
                           "auth_reauth_window_min": 10, "auth_max_sessions_per_user": 10,
                           "auth_login_rate": {"account_failures": 5, "ip_failures": 20, "window_min": 15},
-                          "auth_trusted_proxies": []})
+                          "auth_trusted_proxies": [],
+                          "auth_mds_max_age_days": 30})
         self.assertTrue(all(s[k]["section"] == "auth" for k in s if k.startswith("auth_")))
 
     def test_checks(self):
