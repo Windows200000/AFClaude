@@ -13,7 +13,6 @@ from typing import Any
 from starlette.requests import Request
 
 import actions
-import store
 from dashboard import credentials, login
 from dashboard.auth import ratelimit
 from dashboard.errors import ApiError
@@ -32,8 +31,7 @@ async def register(guard: login.LoginGuard, db_path: str | None, request: Reques
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
             try:
                 return actions.register_machine(conn, code, hostname, actor="setup", via="dashboard")
-            # InvalidTransition / NotFound: a re-issue code whose machine was revoked meanwhile
-            except (actions.RegistrationRefused, store.InvalidTransition, store.NotFound):
+            except actions.RegistrationRefused:
                 credentials.record_address_failure(conn, key)
                 if (ratelimit.reached_limit(credentials.failure_times(conn, key), login._now(), RULE)
                         and guard.alert_due("registrations", login._now())):

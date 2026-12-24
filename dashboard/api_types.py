@@ -373,7 +373,7 @@ class MachineRegisterRequest(Model):
     """POST /api/v1/machines/register: the one-time code of `machine code` and the computer's host name (the one
     its MCP registration will send)."""
     code: str = Field(max_length=64, pattern=r"^[A-Za-z0-9 -]*$")
-    hostname: str = Field(min_length=1, max_length=128, pattern=r"^[!-~]+$")
+    hostname: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._-]+$")     # it reaches owners
 
 
 class MachineRegisterResponse(Model):

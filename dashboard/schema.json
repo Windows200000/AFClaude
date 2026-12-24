@@ -416,7 +416,7 @@
      "hostname": {
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[!-~]+$",
+      "pattern": "^[A-Za-z0-9._-]+$",
       "title": "Hostname",
       "type": "string"
      }

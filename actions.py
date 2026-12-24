@@ -6007,11 +6007,13 @@ def machine_code(conn: sqlite3.Connection, ctx: Ctx, code_sha256: Any, user_id: 
                   {"user_id": uid, "expires_at": expires})
 
 
-def _issuer_revoked(conn: sqlite3.Connection, actor: str) -> bool:
-    """Whether the user (a person or a machine) who minted a code was revoked."""
-    m = re.fullmatch(r"(?:user|machine):([0-9]+)", actor)
-    user = store.get_user(conn, int(m[1])) if m else None
-    return user is not None and user["revoked_at"] is not None
+def _code_void(conn: sqlite3.Connection, reg: store.Row) -> bool:
+    """Whether a code has lost its ground since it was made: the user (a person or a machine) who made it may not
+    make one any more (revoked, no owner now), or the machine it re-issues was revoked."""
+    by = str(reg["created_by"])
+    if by.startswith(("user:", "machine:")) and permissions.check(conn, "machine.code", {}, by).outcome != "allowed":
+        return True
+    return reg["user_id"] is not None and store._user_row(conn, reg["user_id"])["revoked_at"] is not None
 
 
 @action("machine.register", "user", secret=("code_sha256", "token_sha256"))
@@ -6023,7 +6025,7 @@ def machine_register(conn: sqlite3.Connection, ctx: Ctx, code_sha256: Any, token
     revokes that machine's old tokens in the same transaction. Only the sha256 of the token's random part
     arrives here and is stored. Refused unseen after REGISTER_MAX_FAILURES refusals in REGISTER_WINDOW (not
     via=dashboard: the web API counts per client address instead, dashboard.machines, so strangers' junk codes
-    can't lock registering). A code whose issuer was revoked since is refused like a used one.
+    can't lock registering). A code that lost its ground since (_code_void) is refused like a used one.
     -> {user_id, token_id, label, reissued, revoked_tokens}: the caller joins token_id and its secret
     (roles.format_token)."""
     code_h, tok_h, host = _sha256_hex(code_sha256, "code_sha256"), _sha256_hex(token_sha256, "token_sha256"), _hostname(hostname)
@@ -6032,7 +6034,7 @@ def machine_register(conn: sqlite3.Connection, ctx: Ctx, code_sha256: Any, token
         raise RateLimited(f"too many refused registrations: wait {int(REGISTER_WINDOW.total_seconds() // 60)} minutes")
     reg = store.get_machine_registration(conn, code_h)
     now = store.now_iso()
-    if reg is None or _issuer_revoked(conn, reg["created_by"]) or not store.claim_machine_registration(conn, reg["id"], now):
+    if reg is None or _code_void(conn, reg) or not store.claim_machine_registration(conn, reg["id"], now):
         raise RegistrationRefused("the registration code is not valid (unknown, already used or expired)")
     revoked: list[int] = []
     if reg["user_id"] is None:
