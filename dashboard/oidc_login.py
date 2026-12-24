@@ -3,11 +3,12 @@ settings with the discovery check, the begin of a sign-in and its callback. The 
 the group map dashboard/auth/oidc_groups.py; every write goes through actions.py.
 
 Every call to the provider runs in a worker thread, at most PROVIDER_SLOTS at once: a provider that hangs holds
-those threads until oidc's deadline, never the event loop or the rest of the pool; past that, sign-ins through it
-are refused as busy. A refused callback gives no session and sends the browser to /login with one of ERROR_CODES,
+those threads until oidc's deadline, never the event loop or the rest of the pool; another call waits
+SLOT_WAIT_S, then it is refused as busy. A refused callback gives no session and sends the browser to /login with one of ERROR_CODES,
 never with the provider's own text."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 import threading
@@ -37,6 +38,7 @@ log = logging.getLogger("dashboard")
 
 CALLBACK_PATH = "/auth/oidc/callback"
 PROVIDER_SLOTS = 4
+SLOT_WAIT_S = 5.0
 PROVIDER_CACHE_S = 3600.0
 BEGIN_PER_MINUTE = 30               # per address (§3.10)
 BEGIN_KEYS_MAX = 10_000
@@ -50,6 +52,9 @@ FIELDS = {"enabled": "auth_oidc_enabled", "issuer": "auth_oidc_issuer", "client_
 ERROR_CODES = ("oidc_expired", "oidc_provider", "oidc_rejected", "oidc_groups", "oidc_revoked", "oidc_setup",
                "oidc_disabled", "oidc_rate_limited", "oidc_failed")
 _PROVIDER_FAILURES = frozenset({"timeout", "http", "http_status", "too_large", "not_json"})
+# refusals nobody at the browser caused: audited, but not counted against the address (a provider that is down must
+# not lock the password sign-in too)
+_UNCOUNTED = frozenset({"oidc_provider", "oidc_expired", "oidc_disabled"})
 T = TypeVar("T")
 
 
@@ -106,9 +111,12 @@ class OidcService:
         self._begins: dict[str, list[float]] = {}
 
     async def call(self, work: Callable[[], T]) -> T:
-        """`work` (which talks to the provider) in a worker thread, if one of the slots is free."""
-        if not self.slots.acquire(blocking=False):
-            raise oidc.OidcError("timeout", "the provider is not answering: every slot is busy")
+        """`work` (which talks to the provider) in a worker thread, once one of the slots is free."""
+        deadline = time.monotonic() + SLOT_WAIT_S
+        while not self.slots.acquire(blocking=False):       # polled: no thread is held while waiting
+            if time.monotonic() >= deadline:
+                raise oidc.OidcError("timeout", "the provider is not answering: every slot is busy")
+            await asyncio.sleep(0.05)
 
         def run() -> T:
             try:
@@ -254,16 +262,29 @@ def failed(code: str) -> Response:
 async def callback(service: OidcService, db_path: str | None, public: PublicUrl, sessions: SessionBackend,
                    guard: login.LoginGuard, request: Request) -> Response:
     """GET /auth/oidc/callback: finish the sign-in this browser began, or send it to /login with an error code.
-    Without the pre-session cookie nothing is read, counted or recorded: a foreign page can then make a browser
-    ask here (an image tag), and must not be able to use up that address's tries or fill the audit log."""
+    Only a request that names an open sign-in of this browser is counted, recorded or gets a write lock: a foreign
+    page can make a browser ask here (a link, a window, with the cookie), and must not be able to use up that
+    address's tries or fill the audit log. There is nothing to guess either, a state is 256 random bits."""
     session = await sessions.authenticate(request)
     if session is None:
         return failed("oidc_expired")
+    params = _params(request)
+    if params is None:
+        return failed("oidc_rejected")
+    state = oidc.state_digest(params.get("state", ""))
+
+    def look(conn: sqlite3.Connection) -> str | None:
+        if not read_config(conn).enabled:
+            return "oidc_disabled"
+        return None if store.oidc_flow_open(conn, state, session.id_sha256, "login") else "oidc_expired"
+    nothing = await login._db(db_path, look)
+    if nothing is not None:
+        return failed(nothing)
     limits = await login.address_limits(db_path, request)
     try:
         async with guard.attempt(db_path, limits):
             try:
-                return await _complete(service, db_path, public, sessions, request, session)
+                return await _complete(service, db_path, public, sessions, request, session, params, state)
             except Refusal as r:
                 log.warning("sign-in through the provider refused: %s", r)
                 await login._db(db_path, lambda conn: _record(conn, guard, limits, r))
@@ -276,9 +297,16 @@ async def callback(service: OidcService, db_path: str | None, public: PublicUrl,
 
 def _record(conn: sqlite3.Connection, guard: login.LoginGuard, limits: login.Limits, r: Refusal) -> None:
     """The audit row and the failure counts of a refused callback (the account's too, once it is known); an alert
-    when a limit is reached."""
+    when a limit is reached, or when the provider failed."""
     actions.perform(conn, "auth.oidc_refused", {"code": r.code, "reason": r.reason, "user_id": r.user_id},
                     actor="login", via="dashboard")
+    now = login._now()
+    if r.code in _UNCOUNTED:
+        if r.code == "oidc_provider" and guard.alert_due("oidc provider", now):
+            login.send_alert("The dashboard's sign-in provider doesn't answer",
+                             "A sign-in through your sign-in provider failed because the provider didn't answer or "
+                             "answered with an error. Until it works again, only a password sign-in gets in.")
+        return
     address, rule = limits[0]
     keys = [address]
     if r.user_id is not None:
@@ -286,18 +314,18 @@ def _record(conn: sqlite3.Connection, guard: login.LoginGuard, limits: login.Lim
         if person is not None:
             keys.insert(0, credentials.account_key(person["username"]))
     actions.perform(conn, "auth.record_failure", {"keys": keys}, actor="login", via="dashboard")
-    now = login._now()
     if ratelimit.reached_limit(credentials.failure_times(conn, address), now, rule) and guard.alert_due("oidc", now):
         login.send_alert("Several failed sign-ins through the dashboard's provider",
                          "Several sign-ins through your sign-in provider failed in a row, from one address. Further "
                          "tries are slowed down. If that was you, check the provider's settings on the dashboard.")
 
 
-def _params(request: Request) -> dict[str, str]:
+def _params(request: Request) -> dict[str, str] | None:
+    """The query, or None when a parameter comes twice or is oversized."""
     items = request.query_params.multi_items()
     params = dict(items)
     if len(params) != len(items) or any(len(v) > PARAM_MAX for v in params.values()):
-        raise Refusal("oidc_rejected", "params")
+        return None
     return params
 
 
@@ -317,33 +345,31 @@ def _fresh(token: oidc.IdToken, flow: dict[str, Any]) -> bool:
 
 
 async def _complete(service: OidcService, db_path: str | None, public: PublicUrl, sessions: SessionBackend,
-                    request: Request, session: Session) -> Response:
-    params = _params(request)
-    config = await login._db(db_path, read_config)
-    if not config.enabled:
-        raise Refusal("oidc_disabled", "disabled")
-    state = params.get("state")
-    if not state:
-        raise Refusal("oidc_expired", "no_state")
-
-    def claim(conn: sqlite3.Connection) -> tuple[dict[str, Any], str]:
-        # the flow is used up whatever follows: a second request with this state finds nothing
-        try:
-            flow = actions.perform(conn, "auth.oidc_claim_flow",
-                                   {"state_sha256": oidc.state_digest(state), "session_sha256": session.id_sha256,
-                                    "purpose": "login"}, actor="login", via="dashboard")
-        except store.NotFound:
-            raise Refusal("oidc_expired", "no_flow") from None
-        sealed = store.get_oidc_client_secret(conn)
-        if sealed is None:
-            raise RuntimeError("sign-in through the provider is on without a client secret")
-        return flow, masterkey.open(masterkey.OIDC_SECRET_PURPOSE, sealed).decode()
-    flow, secret = await login._db(db_path, claim)
+                    request: Request, session: Session, params: dict[str, str], state: str) -> Response:
+    """`state`: the digest of the callback's."""
+    def claim(conn: sqlite3.Connection) -> tuple[Config, dict[str, Any], str]:
+        # the flow is used up whatever follows: a second request with this state finds nothing. One transaction with
+        # the settings and the secret: a save in between can't pair one provider with the other's secret
+        with store.transaction(conn):
+            config = read_config(conn)
+            if not config.enabled:
+                raise Refusal("oidc_disabled", "disabled")
+            try:
+                flow = actions.perform(conn, "auth.oidc_claim_flow",
+                                       {"state_sha256": state, "session_sha256": session.id_sha256,
+                                        "purpose": "login"}, actor="login", via="dashboard")
+            except store.NotFound:
+                raise Refusal("oidc_expired", "no_flow") from None
+            sealed = store.get_oidc_client_secret(conn)
+            if sealed is None:
+                raise RuntimeError("sign-in through the provider is on without a client secret")
+            return config, flow, masterkey.open(masterkey.OIDC_SECRET_PURPOSE, sealed).decode()
+    config, flow, secret = await login._db(db_path, lambda conn: store.retrying(lambda: claim(conn), conn))
     now = login._now()
 
     def exchange() -> tuple[oidc.IdToken, frozenset[str], dict[str, Any]]:
         meta, keys = service.provider(config.issuer)
-        code = oidc.check_callback(params, state_sha256=oidc.state_digest(state), meta=meta)
+        code = oidc.check_callback(params, state_sha256=state, meta=meta)
         tokens = oidc.exchange_code(meta, code=code, code_verifier=flow["code_verifier"], client_id=config.client_id,
                                     client_secret=secret, redirect_uri=redirect_uri(public),
                                     transport=service.transport, timeout=service.timeout)
@@ -373,6 +399,8 @@ async def _complete(service: OidcService, db_path: str | None, public: PublicUrl
     def who(conn: sqlite3.Connection) -> tuple[int, str | None, bool]:
         """In the session's transaction: the person of this identity, their roles from the groups."""
         alerts.clear()                              # a retried transaction starts over
+        if read_config(conn) != config:             # saved while the provider was asked: its answer may not count now
+            raise Refusal("oidc_expired", "settings_changed")
         try:
             person = actions.perform(conn, "auth.oidc_identity",
                                      {"issuer": token.issuer, "subject": token.sub,

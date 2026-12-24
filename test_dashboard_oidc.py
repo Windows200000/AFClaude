@@ -97,8 +97,9 @@ class SignIn(Base):
         self.assertIn("oidc", sid["factors"])
         self.assertEqual(len(self.rows("SELECT * FROM identities WHERE sub='user-1'")), 1)
         self.assertEqual(self.rows("SELECT COUNT(*) FROM oidc_flows WHERE used_at IS NULL")[0][0], 0)
-        for action in ("auth.oidc_configure", "auth.oidc_begin", "auth.oidc_claim_flow", "auth.oidc_identity"):
+        for action in ("auth.oidc_configure", "auth.oidc_claim_flow", "auth.oidc_identity"):
             self.assertEqual(len(self.audit(action)), 1, action)
+        self.assertEqual(self.audit("auth.oidc_begin"), [])     # anyone can begin; the audit log is never pruned
         self.assertTrue(any("owner" in (s + b).lower() for s, b in self.alerts), self.alerts)
         # the second time: the same user, no second alert about a new owner
         self.alerts.clear()
@@ -256,12 +257,59 @@ class Refusals(Base):
 
     def test_many_refusals_slow_the_address_down_and_alert_once(self):
         seen = []
-        for _ in range(30):
+        for _ in range(25):
             c = self.browser()
-            self.me(c)
-            seen.append(self.callback(c, {"code": "x", "state": "nobody"}).headers["location"])
+            params = self.answer(self.begin(c))
+            seen.append(self.callback(c, params | {"code": "x"}).headers["location"])
         self.assertIn("/login?error=oidc_rate_limited", seen)
         self.assertEqual(len([s for s, _ in self.alerts if "provider" in s]), 1, self.alerts)
+
+    def test_a_request_without_an_open_flow_costs_the_address_nothing(self):
+        """A foreign page can send a browser here, cookie and all: that must not lock the address out."""
+        c = self.browser()
+        self.me(c)
+        before = self.rows("SELECT COUNT(*) FROM audit_log")[0][0]
+        for query in ({"code": "x", "state": "nobody"}, {"code": "x"}, {}):
+            for _ in range(8):
+                self.refused(self.callback(c, query), "oidc_expired")
+        self.assertEqual(self.rows("SELECT * FROM auth_failures"), [])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM audit_log")[0][0], before)
+
+    def test_settings_saved_while_the_provider_is_asked_refuse_the_answer(self):
+        real = idp.oidc.exchange_code
+
+        def meanwhile(*args, **kwargs):
+            conn = store.connect(self.db)
+            try:
+                actions.perform(conn, "auth.oidc_configure", {"values": {"auth_oidc_group_map": []},
+                                                              "client_secret": None},
+                                actor=f"user:{self.ann}", via="dashboard")
+            finally:
+                conn.close()
+            return real(*args, **kwargs)
+        with mock.patch.object(oidc_login.oidc, "exchange_code", meanwhile):
+            self.refused(self.login_oidc(self.browser()), "oidc_expired")
+        self.assertEqual(self.rows("SELECT * FROM identities"), [])
+        self.assertEqual(self.grants("alice"), [])
+
+    def test_the_map_follows_a_renamed_project(self):
+        """A project's manager may rename it; that must not break the sign-in or the settings for everyone."""
+        self.configure(group_map=[{"group": "team-x", "grant": "project:demo:editor"},
+                                  {"group": "afclaude-admins", "grant": "owner"}])
+        actions.perform(self.conn, "project.edit", {"project": "demo", "name": "new: name"}, actor="cli", via="cli")
+        self.assertEqual(actions.get_setting(self.conn, "auth_oidc_group_map"),
+                         [{"group": "team-x", "grant": "project:new: name:editor"},
+                          {"group": "afclaude-admins", "grant": "owner"}])
+        self.assertEqual(self.login_oidc(self.browser(), groups=["team-x"]).headers["location"], "/")
+        self.assertEqual(self.grants("alice"), [("project", self.project, "editor", "oidc:team-x")])
+
+    def test_a_project_the_map_names_is_not_deleted(self):
+        self.configure(group_map=[{"group": "team-x", "grant": "project:demo:editor"}])
+        gone = {"project": "demo", "reason": "made by mistake"}
+        with self.assertRaisesRegex(ValueError, "group map"):
+            actions.perform(self.conn, "project.delete", gone, actor="cli", via="cli")
+        self.configure(group_map=[])
+        actions.perform(self.conn, "project.delete", gone, actor="cli", via="cli")
 
     def test_return_to_is_one_of_the_dashboards_pages(self):
         for bad in ("https://evil.example.test/", "//evil.example.test", "/api/v1/me", "/queue?x=1", ""):
@@ -300,6 +348,17 @@ class Unreachable(Base):
         self.provider.down = True
         self.refused(self.callback(c, params), "oidc_provider")
 
+    def test_an_outage_does_not_lock_the_address_out_and_alerts_once(self):
+        for _ in range(3):
+            self.provider.down = False
+            c = self.browser()
+            params = self.answer(self.begin(c))
+            self.provider.down = True
+            self.refused(self.callback(c, params), "oidc_provider")
+        self.assertEqual(self.rows("SELECT * FROM auth_failures"), [])
+        self.assertEqual(len(self.audit("auth.oidc_refused")), 3)
+        self.assertEqual(len([s for s, _ in self.alerts if "answer" in s]), 1, self.alerts)
+
     def test_a_timeout_is_a_refusal(self):
         def hang(request):
             raise httpx2.ReadTimeout("no answer", request=request)
@@ -313,8 +372,13 @@ class Unreachable(Base):
         for _ in range(oidc_login.PROVIDER_SLOTS):
             service.slots.acquire()
         import asyncio
-        with self.assertRaises(idp.oidc.OidcError):
+        with self.assertRaises(idp.oidc.OidcError), mock.patch.object(oidc_login, "SLOT_WAIT_S", 0.1):
             asyncio.run(service.call(lambda: self.fail("called")))
+
+        async def freed():
+            asyncio.get_running_loop().call_later(0.1, service.slots.release)
+            return await service.call(lambda: "done")
+        self.assertEqual(asyncio.run(freed()), "done")
 
 
 class Settings(Base):

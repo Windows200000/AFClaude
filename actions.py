@@ -922,15 +922,39 @@ def project_add(conn: sqlite3.Connection, ctx: Ctx, name: Any, description: Any 
     return Result(p, p["id"], None, p)
 
 
+def _group_map_entries_of(conn: sqlite3.Connection, project_id: int) -> tuple[list[dict[str, str]], list[int]]:
+    """The sign-in provider's group map as saved, and which of its entries give a role in this project."""
+    saved = get_setting(conn, "auth_oidc_group_map")
+    if not saved:
+        return saved, []
+    from dashboard.auth import oidc_groups as og
+    mine = []
+    for i, e in enumerate(og.parse_group_map(saved)):
+        p = None if e.project is None else store.get_project(conn, e.project, nearest=False)
+        if p is not None and p["id"] == project_id:
+            mine.append(i)
+    return saved, mine
+
+
 @action("project.edit", "project", extra=store.PROJECT_EDITABLE)
 def project_edit(conn: sqlite3.Connection, ctx: Ctx, project: Any, version: Any = None, **fields: Any) -> Result:
     """name / description / path / manager_session (its task-manager session; a session-window start
     creates it at the project's first start, D-281, so setting it here means forcing a different one).
-    Several projects may have one since phase 3b S4: the start picks the project (store.pick_project)."""
+    Several projects may have one since phase 3b S4: the start picks the project (store.pick_project).
+    A new name is carried into the sign-in provider's group map, which names projects: a map with a name that is
+    gone fails its check, and nobody could sign in through the provider or open its settings."""
     before = _project(conn, project)
     _check_version(before, version, f"project {before['name']!r}")
+    group_map, mine = _group_map_entries_of(conn, before["id"])
     after = store.update_project(conn, before["id"], **fields)
-    return Result(after, after["id"], before, after)
+    audit = after
+    if mine and after["name"] != before["name"]:
+        for i in mine:
+            level = group_map[i]["grant"].rpartition(":")[2]
+            group_map[i] = {"group": group_map[i]["group"], "grant": f"project:{after['name']}:{level}"}
+        store.put_setting(conn, "auth_oidc_group_map", group_map, ctx.actor)
+        audit = {**after, "group_map_entries_renamed": len(mine)}
+    return Result(after, after["id"], before, audit)
 
 
 @action("project.move", "project")
@@ -954,11 +978,14 @@ def project_priority(conn: sqlite3.Connection, ctx: Ctx, project: Any, priority:
 def project_delete(conn: sqlite3.Connection, ctx: Ctx, project: Any, reason: Any, version: Any = None) -> Result:
     """Delete a project that has nothing attached (D-323: the workspace folder never gets a task-manager;
     a project made by mistake goes). Refused, not cascaded, while it has stages, a task-manager session or
-    any row bound to it (store.project_blockers). Owner-only like every setting; the whole old row and
-    the reason stay in the audit row."""
+    any row bound to it (store.project_blockers) or the sign-in provider's group map names it. Owner-only like
+    every setting; the whole old row and the reason stay in the audit row."""
     why = store._text(reason, "reason", required=True)
     before = _project(conn, project)
     _check_version(before, version, f"project {before['name']!r}")
+    if _group_map_entries_of(conn, before["id"])[1]:
+        raise ValueError(f"project {before['name']!r} can't be deleted: the sign-in provider's group map gives a role "
+                         "in it")
     store.delete_project(conn, before["id"])
     return Result({"deleted": before["id"], "name": before["name"]}, before["id"],
                   dict(before), {"deleted": True, "reason": why}, changed=True)
@@ -6249,7 +6276,8 @@ def _oidc_provider_is(conn: sqlite3.Connection, issuer: Any) -> None:
 def auth_oidc_begin(conn: sqlite3.Connection, ctx: Ctx, state_sha256: Any, session_sha256: Any, issuer: Any,
                     nonce: Any, code_verifier: Any, purpose: Any, return_to: Any) -> Result:
     """One authorization request about to be sent, kept for its callback (single use, 10 minutes, bound to the
-    pre-session). Drops long-expired flows. -> {flow_id}."""
+    pre-session). Drops long-expired flows. No audit row: anyone who opens the login page can begin one, and the
+    audit log is never pruned; what comes of it (claimed, refused, signed in) is audited. -> {flow_id}."""
     _oidc_provider_is(conn, issuer)
     if purpose not in OIDC_PURPOSES:
         raise ValueError(f"purpose must be one of {', '.join(OIDC_PURPOSES)}")
@@ -6263,7 +6291,7 @@ def auth_oidc_begin(conn: sqlite3.Connection, ctx: Ctx, state_sha256: Any, sessi
         session_sha256=_sha256_hex(session_sha256, "session_sha256"), issuer=issuer, nonce=nonce,
         code_verifier=code_verifier, purpose=purpose, user_id=None, return_to=return_to,
         expires_at=store.iso_ms(store._utcnow() + OIDC_FLOW_TTL))
-    return Result({"flow_id": fid}, fid, None, {"oidc_flow": fid, "purpose": purpose})
+    return Result({"flow_id": fid}, fid, changed=False)
 
 
 @action("auth.oidc_claim_flow", "auth_session", secret=("state_sha256", "session_sha256"))

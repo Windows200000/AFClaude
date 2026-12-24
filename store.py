@@ -4093,6 +4093,13 @@ def add_oidc_flow(conn: sqlite3.Connection, *, state_sha256: str, session_sha256
          expires_at)))
 
 
+def oidc_flow_open(conn: sqlite3.Connection, state_sha256: str, session_sha256: str, purpose: str) -> bool:
+    """Whether claim_oidc_flow could find this flow now (a read, no write lock)."""
+    return conn.execute("SELECT 1 FROM oidc_flows WHERE state_sha256=? AND session_sha256=? AND purpose=? "
+                        "AND used_at IS NULL AND expires_at>?",
+                        (state_sha256, session_sha256, purpose, now_iso())).fetchone() is not None
+
+
 def claim_oidc_flow(conn: sqlite3.Connection, state_sha256: str, session_sha256: str, purpose: str,
                     issuer: str) -> Row | None:
     """Mark the flow used and return it: only for the pre-session that began it, only once, only unexpired.
