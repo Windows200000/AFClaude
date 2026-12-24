@@ -539,6 +539,24 @@ class BackChannelLogout(Base):
         self.assertEqual(len(calls), 2)
         self.assertEqual(len([s for s, _ in self.alerts if "provider" in s]), 1, self.alerts)
 
+    def test_busy_slots_refuse_without_a_pause_or_an_alert(self):
+        service = []
+        real = oidc_login.OidcService.__init__
+
+        def keep(made, *args, **kwargs):
+            real(made, *args, **kwargs)
+            service.append(made)
+        with mock.patch.object(oidc_login.OidcService, "__init__", keep):
+            self.app = self.new_app()
+        self.alerts.clear()
+        for _ in range(oidc_login.LOGOUT_SLOTS):
+            self.assertTrue(service[0].logout_slots.acquire(blocking=False))
+        with mock.patch.object(oidc_login, "SLOT_WAIT_S", 0.0), self.assertLogs("dashboard", "WARNING"):
+            self.assertEqual(self.logout(sub="user-1").status_code, 400)
+        service[0].logout_slots.release()
+        self.assertEqual(self.logout(sub="user-1").status_code, 200)        # no pause follows
+        self.assertEqual(self.alerts, [])
+
     def test_switched_off(self):
         c = self.browser()
         self.login_oidc(c)

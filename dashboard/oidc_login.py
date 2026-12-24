@@ -110,6 +110,10 @@ def redirect_uri(public: PublicUrl) -> str:
     return public.origin + CALLBACK_PATH
 
 
+class SlotsBusy(oidc.OidcError):
+    """Every slot for provider work was taken: says nothing about the provider having failed this time."""
+
+
 class OidcService:
     """One per app: the provider's metadata and keys, the bound on calls to it, and the begin rate limit."""
 
@@ -129,7 +133,7 @@ class OidcService:
         deadline = time.monotonic() + SLOT_WAIT_S
         while not slots.acquire(blocking=False):       # polled: no thread is held while waiting
             if time.monotonic() >= deadline:
-                raise oidc.OidcError("timeout", "the provider is not answering: every slot is busy")
+                raise SlotsBusy("timeout", "the provider is not answering: every slot is busy")
             await asyncio.sleep(0.05)
 
         def run() -> T:
@@ -522,6 +526,8 @@ async def backchannel_logout(service: OidcService, db_path: str | None, guard: l
 
     try:
         out = await service.call(verify, service.logout_slots)
+    except SlotsBusy as e:          # a flood, or calls still hanging: no pause and no alert of its own
+        return refused(e)
     except oidc.OidcError as e:
         if e.code not in _TOKEN_CODES:
             service.logout_paused_until = now + LOGOUT_PAUSE_S
