@@ -797,6 +797,8 @@ class StepUp(Base):
         r = self.step_up(c, sid="sid-new")
         self.assertEqual((r.status_code, r.headers["location"]), (303, "/auth/done"), r.text)
         self.assertNotEqual(c.cookies[tl.SESSION], old)
+        page = c.get("/auth/done", headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})
+        self.assertEqual(page.status_code, 200, page.text)
         self.assertEqual(self.high_impact(c).status_code, 200)
         [after] = self.open_sessions()
         self.assertEqual((after["oidc_sid"], after["factors"], after["created_at"]),
