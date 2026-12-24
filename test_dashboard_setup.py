@@ -182,7 +182,7 @@ if not SKIP:
     import setup_steps
     import test_actions
     import test_dashboard_login as base
-    from dashboard import credentials, login, setup
+    from dashboard import credentials, login, registration, setup
     from dashboard.auth import totp
     from tools import afclaude_admin
 
@@ -421,6 +421,39 @@ class Links(base.Case if not SKIP else unittest.TestCase):
         c, token = self.browser(), self.link()
         self.signed_in(c)
         self.error(self.begin(c, token), 409, "conflict")
+
+    def test_a_lost_answer_to_the_confirmation_is_given_again_to_the_same_browser(self):
+        c, token = self.browser(), self.link()
+        seed = self.begun(c, token)
+        code = self.now_code(seed)
+        first = self.confirm(c, code)                          # written; say this never arrived
+        after = self.written(), self.rows("SELECT COUNT(*) FROM audit_log")
+        again = self.confirm(c, code)
+        self.assertEqual((again.status_code, again.json()), (200, first.json()), again.text)
+        self.clock.advance(seconds=90)                         # a newer code of the same app does it too
+        self.assertEqual(self.confirm(c, self.now_code(seed)).json(), first.json())
+        self.assertEqual((self.written(), self.rows("SELECT COUNT(*) FROM audit_log")), after, "nothing is written")
+        self.assertNotIn(first.json()["recovery_codes"][0], "\n".join(self.conn.iterdump()))
+        self.error(self.confirm(self.browser(), self.now_code(seed)), 409, "conflict")      # another browser
+        self.clock.advance(seconds=registration.PENDING_TTL_S)
+        self.error(self.confirm(c, self.now_code(seed)), 409, "conflict")
+
+    def test_the_repeated_answer_ends_with_wrong_codes_and_with_the_sign_in(self):
+        c = self.browser()
+        seed = self.begun(c, self.link())
+        done = self.confirm(c, self.now_code(seed)).json()
+        wrong = "000000" if self.now_code(seed) != "000000" else "111111"
+        for _ in range(registration.REPEAT_MISSES - 1):
+            self.error(self.confirm(c, wrong), 422, "validation")
+        self.assertEqual(self.confirm(c, self.now_code(seed)).json(), done)
+        self.error(self.confirm(c, wrong), 422, "validation")
+        self.error(self.confirm(c, self.now_code(seed)), 409, "conflict")
+
+        self.act_cli("grant.set", user_id=self.ann, scope="owner")
+        seed = self.begun(c, self.reset(self.ann), username=None)
+        self.assertEqual(self.confirm(c, self.now_code(seed)).status_code, 200)
+        self.log_in(c, "ann", PW2, seed)
+        self.error(self.confirm(c, self.now_code(seed)), 409, "conflict")
 
     def test_the_password_hash_takes_a_hash_slot(self):
         c, token = self.browser(), self.link()

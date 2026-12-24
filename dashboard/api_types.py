@@ -287,6 +287,7 @@ class SetupConfirmRequest(Model):
 
 
 class SetupConfirmResponse(Model):
-    """The account is set up; sign in with it (auth/login). `recovery_codes` are shown this once."""
+    """The account is set up; sign in with it (auth/login). `recovery_codes` are shown this once
+    (sent again within ten minutes, the same browser gets the same answer: the first may be lost)."""
     username: str
     recovery_codes: list[str]

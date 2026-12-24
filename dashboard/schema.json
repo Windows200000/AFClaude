@@ -493,7 +493,7 @@
    },
    "SetupConfirmResponse": {
     "additionalProperties": false,
-    "description": "The account is set up; sign in with it (auth/login). `recovery_codes` are shown this once.",
+    "description": "The account is set up; sign in with it (auth/login). `recovery_codes` are shown this once\n(sent again within ten minutes, the same browser gets the same answer: the first may be lost).",
     "properties": {
      "recovery_codes": {
       "items": {

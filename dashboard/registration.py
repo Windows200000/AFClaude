@@ -2,15 +2,16 @@
 `check` says what the link is; `begin` takes the password and hands out a new authenticator; `confirm` takes a
 code of it, spends the link and writes the account, all in one transaction (two browsers: one winner; any
 failure leaves nothing behind and the link usable). Between the two only this process's memory holds the
-registration (the password's hash, the seed): a restart loses it and the page starts over. A token that leads
-nowhere counts against the address's sign-in limit; a real link works whatever others tried from that address.
+registration (the password's hash, the seed): a restart loses it and the page starts over. If the answer to
+`confirm` is lost on the way, the same browser gets it again for a code of the same authenticator (Pending.codes).
+A token that leads nowhere counts against the address's sign-in limit; a real link works whatever others tried from that address.
 """
 from __future__ import annotations
 
 import base64
 import sqlite3
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import segno
 from starlette.concurrency import run_in_threadpool
@@ -24,6 +25,7 @@ from dashboard.auth import passwords, totp
 from dashboard.errors import ApiError
 
 PENDING_TTL_S = 600.0
+REPEAT_MISSES = 5               # wrong codes until a finished registration's recovery codes are forgotten
 QR_SCALE = 4
 
 
@@ -35,10 +37,12 @@ class Pending:
     phc: str
     seed: bytes
     expires_at: float           # unix seconds
+    codes: tuple[str, ...] = ()  # confirmed: the recovery codes, in case the answer never arrived
+    misses: int = 0             # wrong codes since then
 
 
 class Registrations:
-    """The registrations of one app that were begun and not yet confirmed, by pre-session."""
+    """The registrations of one app, by pre-session: begun, or confirmed within PENDING_TTL_S."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -163,15 +167,23 @@ def _write(conn: sqlite3.Connection, pending: Pending, step: int) -> tuple[list[
 
 
 async def confirm(regs: Registrations, db_path: str | None, session_id: str, code: str) -> tuple[str, list[str]]:
-    """A code of the new authenticator (it counts as used). -> (the sign-in name, the recovery codes, shown
-    once)."""
+    """A code of the new authenticator (it counts as used). -> (the sign-in name, the recovery codes). Sent again
+    by the same pre-session (the first answer may be lost), a code of that authenticator gets the same answer and
+    nothing is written; signing in ends the pre-session and with it this."""
     pending = regs.get(session_id, _now())
     if pending is None:
         raise ApiError(409, "conflict", "this setup has run out: start over")
     step = totp.verify(pending.seed, code, _now(), None)
     if step is None:
+        if pending.codes:
+            if pending.misses + 1 >= REPEAT_MISSES:
+                regs.drop(session_id)
+            else:
+                regs.put(session_id, replace(pending, misses=pending.misses + 1))
         raise ApiError(422, "validation", "the code is wrong")
+    if pending.codes:
+        return pending.username, list(pending.codes)
     codes, granted = await login._db(db_path, lambda conn: _write(conn, pending, step))
-    regs.drop(session_id)
+    regs.put(session_id, replace(pending, phc="", codes=tuple(codes), expires_at=_now() + PENDING_TTL_S))
     actions.deliver_alerts(granted, login.send_alert)       # send_alert doesn't block or raise: the codes get out
     return pending.username, codes
