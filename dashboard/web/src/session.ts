@@ -24,7 +24,7 @@ export function forbiddenReason(error: Refusal): string | null {
 
 /** A 403 that asking `me` again may cure: the cookie's session is gone, or the token isn't its own.
  * Without a reason it can't be told apart, so it counts too. */
-function staleSession(error: Refusal): boolean {
+export function staleSession(error: Refusal): boolean {
   const reason = forbiddenReason(error);
   return error.code === "forbidden" && (reason === null || reason === "no_session" || reason === "csrf_token");
 }

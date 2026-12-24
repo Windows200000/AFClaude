@@ -7,6 +7,7 @@ import type { ErrorCode, JsonValue, MeUser } from "../api/types.gen.ts";
 export const PASSWORD = "made up one";
 export const TOTP = "123456";
 export const RECOVERY = "ABCD-EFGH-2345-6723";
+export const LINK = "made-up-link-token";
 
 type Factor = "totp" | "recovery_code";
 type Who = { readonly kind: "pre" } | { readonly kind: "half" } | { readonly kind: "in" } | { readonly kind: "none" };
@@ -25,6 +26,13 @@ export class FakeServer {
   owed: readonly Factor[] = ["totp", "recovery_code"];
   user: MeUser = { id: 1, role: "owner" };
   remember_days = 7;
+  /** The one setup link that exists; null: none does. */
+  link: { readonly state: "open" | "expired"; readonly kind: "first_owner" | "reset"; readonly username: string | null }
+    | null = { state: "open", kind: "first_owner", username: null };
+  /** An owner exists. */
+  owned = false;
+  /** A setup begun and not yet confirmed. */
+  begun = false;
   /** False: a server before the setup endpoints, which gives no `details.reason`. */
   reasons = true;
   /** Set: a reply of its own for the next calls of that path, or "offline". */
@@ -61,11 +69,36 @@ export class FakeServer {
       return answer(200, { user: this.who.kind === "in" ? this.user : null, csrf_token: this.token,
         time_zone: "Europe/Berlin" });
     }
+    if (path === "/api/v1/setup/status") return answer(200, { status: this.owned ? "done" : "open" });
     if (method !== "POST") throw new Error(`no such call: ${method} ${path}`);
     if (path === "/api/v1/auth/logout" && this.who.kind === "none") return refused(401, "unauthenticated");
     if (this.who.kind === "none") return this.forbidden("no_session");
     if (headers["x-csrf-token"] !== this.token) return this.forbidden("csrf_token");
     const sent = body as Record<string, unknown>;
+    if (path === "/api/v1/setup/check") {
+      const link = sent["token"] === LINK ? this.link : null;
+      return answer(200, link === null ? { state: "unknown", kind: null, username: null } : link);
+    }
+    if (path === "/api/v1/setup/begin") {
+      if (this.who.kind === "in") return refused(409, "conflict", "sign out first");
+      if (sent["token"] !== LINK || this.link?.state !== "open") {
+        return refused(404, "not_found", "this link no longer works");
+      }
+      if (String(sent["password"]).length < 12) {
+        return refused(422, "validation", "The password needs at least 12 characters.");
+      }
+      this.begun = true;
+      return answer(200, { username: this.link.username ?? sent["username"], kind: this.link.kind,
+        provisioning_uri: "otpauth://totp/x", seed_base32: "ABCDEFGHJKMNPQRS", qr_svg: "data:image/svg+xml,x" });
+    }
+    if (path === "/api/v1/setup/confirm") {
+      if (!this.begun) return refused(409, "conflict", "this setup has run out: start over");
+      if (sent["code"] !== TOTP) return refused(422, "validation", "the code is wrong");
+      this.begun = false;
+      this.link = null;
+      this.owned = true;
+      return answer(200, { username: "alex", recovery_codes: ["AAAA-BBBB-CCCC-DDDD", "EEEE-FFFF-GGGG-HHHH"] });
+    }
     if (path === "/api/v1/auth/login") {
       if (sent["password"] !== PASSWORD) return refused(422, "validation", "name or password is wrong");
       if (this.owed.length === 0) {

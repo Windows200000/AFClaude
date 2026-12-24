@@ -129,6 +129,7 @@ export function SetupDemo(props: { readonly answer: Answer; readonly onDone: () 
       ? { step: "app", app: APP, error: { kind: "wrong" } } : { step: "codes", codes: CODES }),
     onRetry: () => setState(offline()),
     onStartOver: () => setState(account),
+    onSignOut: () => setState(account),
     onDone: props.onDone,
   });
 }

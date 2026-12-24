@@ -26,9 +26,10 @@ const second = (props: { error?: Failure; remember_days?: number; second_factors
   onStartOver: nothing, ...props }));
 const setup = (state: SetupState): string =>
   render(h(Setup, { state, onAccount: nothing, onCode: nothing, onRetry: nothing, onStartOver: nothing,
-    onDone: nothing }));
+    onSignOut: nothing, onDone: nothing }));
 const APP = { qr: null, secret: "ABCDEFGHJKMN" };
-const SETUP_STATES: readonly SetupState[] = [{ step: "checking" }, { step: "dead" },
+const SETUP_STATES: readonly SetupState[] = [{ step: "checking" }, { step: "dead" }, { step: "dead", expired: true },
+  { step: "closed", link: true }, { step: "closed", link: false }, { step: "no_link" }, { step: "signed_in" },
   { step: "account", reset: false }, { step: "account", name: "sam", reset: true }, { step: "app", app: APP },
   { step: "codes", codes: ["AAAA-BBBB-CCCC-DDDD"] }];
 const ACTIONS: AccountActions = { changePassword: nothing, replaceApp: nothing, confirmApp: nothing, cancelApp: nothing,

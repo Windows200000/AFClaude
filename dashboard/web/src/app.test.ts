@@ -82,8 +82,3 @@ test("a server that can't be reached: said, and tried again", async () => {
   await page.until(() => page.text().includes("Password"));
 });
 
-test("the setup link's page needs no sign-in and asks the server nothing", async () => {
-  const { server, page } = open("/setup");
-  assert.ok(page.text().includes("This page isn't ready yet."));
-  assert.deepEqual(server.calls, []);
-});

@@ -1,13 +1,14 @@
 // The real app: the sign-in screens until `me` names a signed-in person with a role, then the shell
-// (docs/phase6a_plan.md §3.4). The setup link's page needs no sign-in and isn't connected yet.
+// (docs/phase6a_plan.md §3.4). The setup link's page needs no sign-in (§3.5) and leads to it.
 import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Client } from "./api/client.ts";
 import { href, resolve, type NavigationEnv } from "./router.ts";
 import { SignInSession, type SessionState } from "./session.ts";
+import { SetupSession } from "./setupSession.ts";
 import { PLACEHOLDER_STATE, Shell } from "./shell.ts";
 import { SignOutOnly } from "./views/account.ts";
-import { Checking, NoAccess, SecondStep, SignIn } from "./views/auth.ts";
+import { Checking, NoAccess, SecondStep, Setup, SignIn } from "./views/auth.ts";
 import type { Role } from "./views/types.ts";
 
 export function useSession(session: SignInSession): SessionState {
@@ -56,13 +57,36 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly session: SignIn
       onSignOut: () => void props.session.signOut() }) });
 }
 
+/** The setup link's page, from the link to the sign-in. */
+function SetupPage(props: { readonly env: NavigationEnv; readonly client: Client; readonly onDone: () => void }) {
+  const [setup] = useState(() => new SetupSession(props.client));
+  const [view, setView] = useState(setup.state);
+  useEffect(() => {
+    const stop = setup.subscribe(setView);
+    const open = (): void => void setup.open(props.env.takeFragment?.() ?? "");
+    const stopFragment = props.env.onFragment?.(open);
+    open();
+    return () => {
+      stop();
+      stopFragment?.();
+    };
+  }, [setup]);
+  return h("main", { className: "bare", "data-view": "setup" }, h(Setup, { state: view.setup, busy: view.busy,
+    onAccount: (name, password) => void setup.begin(name, password),
+    onCode: (code) => void setup.confirm(code),
+    onRetry: () => void setup.check(),
+    onStartOver: () => void setup.check(),
+    onSignOut: () => void setup.signOut(),
+    onDone: props.onDone }));
+}
+
 export function App(props: { readonly env: NavigationEnv; readonly client: Client }) {
   const [session] = useState(() => new SignInSession(props.client));
   const state = useSession(session);
-  const [setup] = useState(() => resolve(props.env.pathname()) === "setup");
+  const [setup, setSetup] = useState(() => resolve(props.env.pathname()) === "setup");
   useEffect(() => {
     if (!setup) void session.load();
-  }, [session]);
+  }, [session, setup]);
   // whoever signed out is at the sign-in's address again, not on the page they left
   const inside = useRef(false);
   useEffect(() => {
@@ -72,7 +96,12 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
       props.env.replaceState(href("login"));
     }
   }, [state.step]);
-  if (setup) return h(Shell, { env: props.env });
+  if (setup) {
+    return h(SetupPage, { env: props.env, client: props.client, onDone: () => {
+      props.env.replaceState(href("login"));
+      setSetup(false);
+    } });
+  }
   if (state.step === "signed_in" && state.user.role !== null) {
     return h(SignedIn, { env: props.env, session, role: state.user.role, problem: state.problem, busy: state.busy });
   }

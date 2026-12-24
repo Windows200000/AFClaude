@@ -162,7 +162,14 @@ export function RecoveryCodes(props: { readonly codes: readonly string[]; readon
 /** Where the setup link's page is. `reset` is a link that gives an existing user a new sign-in. */
 export type SetupState =
   | { readonly step: "checking"; readonly error?: Failure }
-  | { readonly step: "dead" }
+  /** The link opens nothing: it ran out, or (anything else) it was used, replaced or never made. */
+  | { readonly step: "dead"; readonly expired?: boolean }
+  /** An owner exists. `link`: the page came with a link that opens nothing. */
+  | { readonly step: "closed"; readonly link: boolean }
+  /** Nobody is set up and the address has no link. */
+  | { readonly step: "no_link" }
+  /** A link is for someone who isn't signed in. */
+  | { readonly step: "signed_in"; readonly error?: Failure }
   | { readonly step: "account"; readonly name?: string; readonly reset: boolean; readonly error?: SetupError }
   | { readonly step: "app"; readonly app: AppSecret; readonly error?: Failure }
   | { readonly step: "codes"; readonly codes: readonly string[] };
@@ -178,6 +185,8 @@ export interface SetupProps {
   readonly onRetry: () => void;
   /** Back to the first step. */
   readonly onStartOver: () => void;
+  readonly onSignOut: () => void;
+  /** On to the sign-in. */
   readonly onDone: () => void;
 }
 
@@ -194,8 +203,28 @@ export function Setup(props: SetupProps) {
         ]) });
     }
     case "dead":
-      return h(AuthCard, { title: "This link no longer works",
-        children: h("p", null, "It was used already or is older than 24 hours. Make a new one on the server.") });
+      return state.expired === true
+        ? h(AuthCard, { title: "This link has expired",
+          children: h("p", null, "Links work for 24 hours. Make a new one on the server.") })
+        : h(AuthCard, { title: "This link no longer works",
+          children: h("p", null, "It was used or replaced, or it isn't complete. Make a new one on the server.") });
+    case "closed":
+      return h(AuthCard, { title: "AFClaude is already set up", children: [
+        h("p", null, state.link ? "This link no longer works. Sign in, or make a new one on the server."
+          : "Sign in to use it."),
+        h(Button, { text: "Sign in", quiet: false, onClick: props.onDone }),
+      ] });
+    case "no_link":
+      return h(AuthCard, { title: "Set up AFClaude",
+        children: h("p", null, "Open the whole setup link made on the server.") });
+    case "signed_in": {
+      const error = state.error ?? null;
+      return h(AuthCard, { title: "Sign out first", children: [
+        h("p", null, "You're signed in. This link sets up a sign-in."),
+        h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
+        h(Button, { text: "Sign out", busy: props.busy, onClick: props.onSignOut }),
+      ] });
+    }
     case "account": {
       const error = state.error ?? null;
       return h(AuthCard, {

@@ -71,6 +71,10 @@ export interface NavigationEnv {
   onPopState(listener: () => void): () => void;
   /** What a link to `path` carries in its href; absent: the path itself. */
   href?(path: string): string;
+  /** The address's fragment ("" if none), taken off the address bar as it is read. */
+  takeFragment?(): string;
+  /** Only the fragment changed: a link was put into the open page. */
+  onFragment?(listener: () => void): () => void;
 }
 
 export function browserEnv(): NavigationEnv {
@@ -81,6 +85,15 @@ export function browserEnv(): NavigationEnv {
     onPopState: (listener) => {
       window.addEventListener("popstate", listener);
       return () => window.removeEventListener("popstate", listener);
+    },
+    takeFragment: () => {
+      const fragment = window.location.hash.slice(1);
+      if (fragment !== "") window.history.replaceState(null, "", window.location.pathname);
+      return fragment;
+    },
+    onFragment: (listener) => {
+      window.addEventListener("hashchange", listener);
+      return () => window.removeEventListener("hashchange", listener);
     },
   };
 }

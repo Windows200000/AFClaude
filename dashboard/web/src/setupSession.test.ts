@@ -1,0 +1,160 @@
+// The setup link's page over a faked server: what each kind of link shows, and the way through it.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { h } from "preact";
+import { App } from "./app.ts";
+import type { NavigationEnv } from "./router.ts";
+import { mount } from "./testing/mount.ts";
+import { FakeServer, LINK, refused, TOTP } from "./testing/server.ts";
+
+/** The made-up server's rule for a new one is the real one's: at least 12 characters. */
+const LONG = "a made up password";
+
+/** An address bar on /setup with a fragment; `paste` puts another link into the open page. */
+function open(fragment: string, server = new FakeServer()) {
+  let path = "/setup";
+  let hash = fragment;
+  let changed = (): void => {};
+  const env: NavigationEnv = {
+    pathname: () => path,
+    pushState: (next) => { path = next; },
+    replaceState: (next) => { path = next; },
+    onPopState: () => () => {},
+    takeFragment: () => {
+      const taken = hash;
+      hash = "";
+      return taken;
+    },
+    onFragment: (listener) => {
+      changed = listener;
+      return () => {};
+    },
+  };
+  const page = mount(h(App, { env, client: server.client() }));
+  const shows = (text: string): Promise<void> => page.until(() => page.text().includes(text));
+  return {
+    server,
+    page,
+    shows,
+    path: () => path,
+    hash: () => hash,
+    paste: (next: string) => {
+      hash = next;
+      changed();
+    },
+  };
+}
+
+test("a good link: checked first, then name and password, the app's code, the recovery codes, the sign-in", async () => {
+  const { server, page, shows, path, hash } = open(LINK);
+  await shows("Step 1 of 3");
+  assert.equal(hash(), "", "the token is off the address");
+  assert.deepEqual(server.calls, ["GET /api/v1/me", "POST /api/v1/setup/check"]);
+  assert.ok(!page.text().includes(LINK));
+  await page.send({ username: "alex", password: LONG });
+  await shows("Step 2 of 3");
+  assert.ok(page.text().includes("ABCD EFGH JKMN PQRS"), page.text());
+  await page.send({ code: "000000" });
+  await page.until(() => page.alert() !== undefined);
+  await page.send({ code: TOTP });
+  await shows("AAAA-BBBB-CCCC-DDDD");
+  assert.ok(!page.text().includes("ABCD EFGH"), "the seed is gone");
+  const saved = page.field("saved");
+  saved.checked = true;
+  saved.dispatch("change");
+  await page.until(() => page.button("Done").getAttribute("disabled") === null);
+  await page.press(page.button("Done"));
+  await shows("Sign in");
+  await shows("Password");
+  assert.equal(path(), "/login");
+  assert.ok(!page.text().includes("AAAA-BBBB"));
+});
+
+test("a reset link keeps its account's name, and a refused password is explained", async () => {
+  const server = new FakeServer();
+  server.owned = true;
+  server.link = { state: "open", kind: "reset", username: "sam" };
+  const { page, shows } = open(LINK, server);
+  await shows("New sign-in");
+  await page.send({ password: "short" });
+  await shows("The password needs at least 12 characters.");
+  await page.send({ password: LONG });
+  await shows("Step 2 of 3");
+  const begin = server.bodies.at(-1) as Record<string, unknown>;
+  assert.equal(begin["username"], null);
+});
+
+test("expired, unknown, already set up and no link at all", async () => {
+  const expired = new FakeServer();
+  expired.link = { state: "expired", kind: "first_owner", username: null };
+  await open(LINK, expired).shows("This link has expired");
+
+  const unknown = open("something else");
+  await unknown.shows("This link no longer works");
+  assert.equal(unknown.server.count("POST /api/v1/setup/check"), 1);
+
+  const done = new FakeServer();
+  done.owned = true;
+  done.link = null;
+  const closed = open(LINK, done);
+  await closed.shows("AFClaude is already set up");
+  assert.ok(closed.page.text().includes("This link no longer works"));
+  await closed.page.press(closed.page.button("Sign in"));
+  await closed.shows("Password");
+  assert.equal(closed.path(), "/login");
+
+  const bare = open("", done);
+  await bare.shows("Sign in to use it.");
+  assert.equal(bare.server.count("POST /api/v1/setup/check"), 1, "no token, nothing to check");
+
+  const none = open("");
+  await none.shows("Open the whole setup link");
+});
+
+test("too many tries and no server: said as such, and tried again", async () => {
+  const server = new FakeServer();
+  server.override.set("/api/v1/setup/check", refused(429, "rate_limited", "no", { retry_after_s: 90 }));
+  const { page, shows } = open(LINK, server);
+  await shows("Too many tries. Try again in 2 minutes.");
+  server.override.set("/api/v1/setup/check", "offline");
+  await page.press(page.button("Try again"));
+  await shows("Can't reach AFClaude.");
+  server.override.clear();
+  await page.press(page.button("Try again"));
+  await shows("Step 1 of 3");
+});
+
+test("someone signed in is asked to sign out first", async () => {
+  const server = new FakeServer();
+  server.who = { kind: "in" };
+  // the cookie's token isn't known to this page yet
+  const { page, shows } = open(LINK, server);
+  await shows("Sign out first");
+  assert.equal(server.count("POST /api/v1/setup/check"), 0);
+  server.who = { kind: "none" };
+  await page.press(page.button("Sign out"));
+  await shows("Step 1 of 3");
+});
+
+test("a session that ran out, a setup that ran out and a link that died in between", async () => {
+  const { server, page, shows } = open(LINK);
+  await shows("Step 1 of 3");
+  server.expire();
+  await page.send({ username: "alex", password: LONG });
+  await shows("Step 2 of 3");
+  server.begun = false;
+  await page.send({ code: TOTP });
+  await shows("This setup has run out: start over.");
+  server.link = null;
+  await page.send({ username: "alex", password: LONG });
+  await shows("This link no longer works");
+});
+
+test("another link put into the open page is checked in its place", async () => {
+  const { server, shows, paste, hash } = open("something else");
+  await shows("This link no longer works");
+  paste(LINK);
+  await shows("Step 1 of 3");
+  assert.equal(hash(), "");
+  assert.equal(server.count("POST /api/v1/setup/check"), 2);
+});
