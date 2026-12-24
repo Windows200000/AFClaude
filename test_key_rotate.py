@@ -572,6 +572,8 @@ class SealedColumns(Case):
     def test_the_list_matches_the_schema(self):
         self.assertEqual(set(masterkey.SEALED_KINDS), set(store.SEALED_CREDENTIAL_KINDS))
         self.assertLessEqual(set(masterkey.SEALED_KINDS), set(store.CREDENTIAL_KINDS))
+        with self.opened() as conn, store.transaction(conn):
+            store.put_oidc_client_secret(conn, masterkey.seal(masterkey.OIDC_SECRET_PURPOSE, b"idp-secret"), "cli")
         columns = [(t, c[1]) for (t,) in self.query("SELECT name FROM sqlite_master WHERE type='table'")
                    for c in self.query(f"PRAGMA table_info({t})")]
         self.assertLessEqual(set(masterkey.SEALED_COLUMNS), set(columns))
@@ -616,7 +618,9 @@ class SealedColumns(Case):
 
     def test_every_sealing_call_uses_a_listed_purpose(self):
         self.assertEqual(self.uses("seal", "seal_with"),
-                         {("credentials.py", "TOTP_PURPOSE"), ("credentials.py", "PEPPER_PURPOSE"), ("key_rotate.py", "purpose")},
+                         {("credentials.py", "TOTP_PURPOSE"), ("credentials.py", "PEPPER_PURPOSE"), ("key_rotate.py", "purpose"),
+                          ("key_rotate.py", "OIDC_SECRET_PURPOSE"),
+                          ("oidc_login.py", "OIDC_SECRET_PURPOSE")},
                          "something new is sealed: list it in masterkey.SEALED_KINDS/SEALED_COLUMNS so a rotation "
                          "re-seals it")
 

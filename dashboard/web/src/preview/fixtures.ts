@@ -5,6 +5,13 @@
 // route it no longer (or not yet) matches. Dummy data only; never a real id, name or secret.
 import type { EndpointName, EndpointTypes } from "../api/types.gen.ts";
 
+const OIDC_SETTINGS: EndpointTypes["auth_oidc_settings"]["response"] = {
+  enabled: false, issuer: "https://idp.example.test", client_id: "afclaude", client_secret_set: true,
+  label: "Single sign-on", scopes: "openid profile email groups", groups_claim: "groups",
+  group_map: [{ group: "afclaude-admins", grant: "owner" }], backchannel_logout: true,
+  redirect_uri: "https://afc.example.test/auth/oidc/callback", docs: {},
+};
+
 export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["response"] } = {
   health: { status: "ok", db: "ok" },
   setup_status: { status: "open" },
@@ -55,4 +62,8 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   account_device_forget: { removed: 1 },
   account_devices_forget_all: { removed: 1 },
   machines_register: { token: "preview-sample-token", token_id: 1, user_id: 2, label: "sample", reissued: false },
+  auth_oidc_info: { enabled: true, label: "Single sign-on" },
+  auth_oidc_begin: { url: "https://idp.example.test/authorize" },
+  auth_oidc_settings: OIDC_SETTINGS,
+  auth_oidc_settings_save: OIDC_SETTINGS,
 };

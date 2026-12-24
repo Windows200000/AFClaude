@@ -1240,6 +1240,8 @@ def _oidc_issuer(v: Any, conn: sqlite3.Connection | None = None) -> str:
 
 
 def _oidc_secret(v: Any, conn: sqlite3.Connection | None = None) -> bool:
+    if v is False:                                  # the default: the value itself is never a setting
+        return False
     raise ValueError("the client secret is write-only: save the sign-in settings")
 
 

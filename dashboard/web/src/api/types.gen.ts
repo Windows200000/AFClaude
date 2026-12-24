@@ -189,7 +189,7 @@ export interface OidcBeginResponse {
 }
 
 /**
- * A group of the provider and what its members get: "owner" or "<project>:<manager|editor|viewer>".
+ * A group of the provider and what its members get: "owner" or "project:<name>:<manager|editor|viewer>".
  */
 export interface OidcGroupEntry {
   readonly group: string;

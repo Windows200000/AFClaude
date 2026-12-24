@@ -569,7 +569,7 @@
    },
    "OidcGroupEntry": {
     "additionalProperties": false,
-    "description": "A group of the provider and what its members get: \"owner\" or \"<project>:<manager|editor|viewer>\".",
+    "description": "A group of the provider and what its members get: \"owner\" or \"project:<name>:<manager|editor|viewer>\".",
     "properties": {
      "grant": {
       "title": "Grant",

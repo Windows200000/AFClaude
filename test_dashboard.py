@@ -257,9 +257,14 @@ class Base(unittest.TestCase):
 class RouteTable(Base):
     def test_only_the_allowed_endpoints_are_public(self):
         public = {"health", "me", "auth_login", "auth_factor",
-                  "setup_status", "setup_check", "setup_begin", "setup_confirm", "machines_register"}
+                  "setup_status", "setup_check", "setup_begin", "setup_confirm", "machines_register",
+                  "auth_oidc_info", "auth_oidc_begin"}
         self.assertEqual({e.name for e in ENDPOINTS if e.access == "public"}, public)
         self.assertEqual(routes.PUBLIC_ALLOWED, frozenset(public))
+
+    def test_the_browser_routes_are_outside_the_api(self):
+        self.assertEqual({(r.name, r.path) for r in routes.BROWSER_ROUTES},
+                         {("auth_oidc_callback", "/auth/oidc/callback")})
 
     def test_every_session_endpoint_refuses_without_a_session(self):
         for ep in ENDPOINTS:

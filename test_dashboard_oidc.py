@@ -97,6 +97,8 @@ class SignIn(Base):
         self.assertIn("oidc", sid["factors"])
         self.assertEqual(len(self.rows("SELECT * FROM identities WHERE sub='user-1'")), 1)
         self.assertEqual(self.rows("SELECT COUNT(*) FROM oidc_flows WHERE used_at IS NULL")[0][0], 0)
+        for action in ("auth.oidc_configure", "auth.oidc_begin", "auth.oidc_claim_flow", "auth.oidc_identity"):
+            self.assertEqual(len(self.audit(action)), 1, action)
         self.assertTrue(any("owner" in (s + b).lower() for s, b in self.alerts), self.alerts)
         # the second time: the same user, no second alert about a new owner
         self.alerts.clear()
