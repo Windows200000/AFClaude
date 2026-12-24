@@ -4477,11 +4477,14 @@ GRANT_SCOPES = ("owner", "project")
 GRANT_LEVELS = ("viewer", "editor", "manager")
 
 
-def add_user(conn: sqlite3.Connection, kind: str, label: str, created_by: str) -> Row:
+def add_user(conn: sqlite3.Connection, kind: str, label: str, created_by: str,
+             handle: bytes | None = None) -> Row:
+    """handle: the WebAuthn user handle already named in a registration's options (the setup page's first
+    owner, who has no row until the passkey is saved); a new random one otherwise."""
     _enum(kind, USER_KINDS, "kind")
     cur = conn.execute("INSERT INTO users(kind, label, created_at, created_by, webauthn_handle) VALUES (?, ?, ?, ?, ?)",
                        (kind, _text(label, "label", required=True), now_iso(), created_by,
-                        secrets.token_bytes(WEBAUTHN_HANDLE_BYTES)))
+                        secrets.token_bytes(WEBAUTHN_HANDLE_BYTES) if handle is None else handle))
     return _user_row(conn, _rowid(cur))
 
 

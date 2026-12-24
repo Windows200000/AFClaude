@@ -23,9 +23,10 @@ Sec-Fetch-Site says the request is same-origin, none, or absent (dashboard.secur
 so a cross-site flood never even reaches the signing step.
 
 A half login (the password checked, the second factor owed; S6) is the same kind of token with the
-user and the id and version of the password it was checked against in its payload. It names no
+user and the id and version of the password it was checked against in its payload; after a passkey that
+doesn't count alone (6b) the user and that passkey's id, signed in a context of its own. It names no
 principal; the factor step, auth.session_login and auth.remember_device refuse once that password
-changed. It can't be revoked before it expires (auth_idle_timeout_min, at most HALF_MAX), but is worth
+changed or that passkey is gone or disabled. It can't be revoked before it expires (auth_idle_timeout_min, at most HALF_MAX), but is worth
 nothing without a fresh one-time code.
 
 SessionStore is the app's SessionBackend (routes.py): each request's cookie is looked up (an
@@ -74,6 +75,7 @@ HALF_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{64}\.[A-Za-z0-9_-]{43}$")
 CSRF_CONTEXT = b"afclaude csrf token v1"
 PRE_CONTEXT = b"afclaude pre-session token v1"
 HALF_CONTEXT = b"afclaude half-login token v1"
+HALF_PASSKEY_CONTEXT = b"afclaude half-login token v1 passkey"
 HALF_MAX = timedelta(minutes=15)
 PRE_PURPOSE = "pre-session"     # masterkey.mac's purpose for both
 
@@ -156,18 +158,29 @@ def pre_token_live(key: bytes | None, raw: str, now: datetime) -> bool:
     return _verified(key, PRE_CONTEXT, raw, now) is not None
 
 
-def new_half_token(key: bytes | None, expires_at: datetime, user_id: int, password: PasswordRef) -> str:
-    return _signed(key, HALF_CONTEXT, expires_at,
-                   b"".join(n.to_bytes(8, "big") for n in (user_id, password.id, password.version)))
+def new_half_token(key: bytes | None, expires_at: datetime, user_id: int, password: PasswordRef | None,
+                   passkey_id: int | None = None) -> str:
+    """Exactly one of password and passkey_id: the first factor checked."""
+    if password is not None and passkey_id is None:
+        context, numbers = HALF_CONTEXT, (user_id, password.id, password.version)
+    elif password is None and passkey_id is not None:
+        context, numbers = HALF_PASSKEY_CONTEXT, (user_id, passkey_id, 0)
+    else:
+        raise ValueError("a half login rests on a password or on a passkey")
+    return _signed(key, context, expires_at, b"".join(n.to_bytes(8, "big") for n in numbers))
 
 
 def half_login(key: bytes | None, raw: str, now: datetime) -> HalfLogin | None:
     """What a half-login token (already matched against HALF_TOKEN_RE) says, or None as pre_token_live."""
-    payload = _verified(key, HALF_CONTEXT, raw, now)
-    if payload is None:
-        return None
-    uid, pid, version = (int.from_bytes(payload[i:i + 8], "big") for i in (24, 32, 40))
-    return HalfLogin(uid, PasswordRef(pid, version))
+    for context in (HALF_CONTEXT, HALF_PASSKEY_CONTEXT):
+        payload = _verified(key, context, raw, now)
+        if payload is None:
+            continue
+        uid, pid, version = (int.from_bytes(payload[i:i + 8], "big") for i in (24, 32, 40))
+        if context == HALF_CONTEXT:
+            return HalfLogin(uid, PasswordRef(pid, version))
+        return HalfLogin(uid, None, pid)
+    return None
 
 
 def _user_agent(request: Request) -> str | None:
@@ -212,7 +225,7 @@ class SessionStore:
             if half is None:
                 return None
             return Session(id_sha256=id_sha256(raw), csrf_token=csrf_token(raw), principal=None,
-                           factors=("password",), half=half)
+                           factors=("password" if half.password is not None else "passkey_synced",), half=half)
         if not ID_RE.match(raw):
             return None
         row = await run_in_threadpool(self._lookup, raw)
@@ -253,13 +266,16 @@ class SessionStore:
         return Session(id_sha256=id_sha256(raw), csrf_token=csrf_token(raw), principal=None), \
             cookie_header(raw, int(idle.total_seconds()))
 
-    async def start_half(self, request: Request, user_id: int, password: PasswordRef) -> tuple[Session, str]:
-        """The password step done: a half-login token with a new id, as long-lived as a pre-session, at most
-        HALF_MAX (it can't be revoked, so a long idle timeout must not stretch it)."""
+    async def start_half(self, request: Request, user_id: int, password: PasswordRef | None,
+                         passkey_id: int | None = None) -> tuple[Session, str]:
+        """The first factor done (the password, or a passkey that doesn't count alone): a half-login token with
+        a new id, as long-lived as a pre-session, at most HALF_MAX (it can't be revoked, so a long idle timeout
+        must not stretch it)."""
         idle = min(await run_in_threadpool(self._pre_idle), HALF_MAX)
-        raw = new_half_token(self.pre_key, store._utcnow() + idle, user_id, password)
-        return Session(id_sha256(raw), csrf_token(raw), None, ("password",),
-                       half=HalfLogin(user_id, password)), cookie_header(raw, int(idle.total_seconds()))
+        raw = new_half_token(self.pre_key, store._utcnow() + idle, user_id, password, passkey_id)
+        return Session(id_sha256(raw), csrf_token(raw), None,
+                       ("password" if password is not None else "passkey_synced",),
+                       half=HalfLogin(user_id, password, passkey_id)), cookie_header(raw, int(idle.total_seconds()))
 
     def _pre_idle(self) -> timedelta:
         conn = self._connect()
@@ -271,10 +287,11 @@ class SessionStore:
     # --- what the sign-in, step-up and logout endpoints call ----------------------------------------
 
     async def login(self, request: Request, user_id: int, done: Sequence[str],
-                    password: PasswordRef | None = None) -> tuple[Session, str]:
+                    password: PasswordRef | None = None, passkey_id: int | None = None) -> tuple[Session, str]:
         """A completed login (the caller applied the factor rule): a new full session replacing the
         browser's current one. password: the one checked, required with the factor "password" (refused,
-        actions.Conflict, when it changed since). -> the session (its user unresolved: principal None
+        actions.Conflict, when it changed since). passkey_id: the passkey the login was checked with (refused
+        likewise once it is gone or disabled). -> the session (its user unresolved: principal None
         until the next request) and its Set-Cookie value."""
         names, old, raw = _factor_names(done), cookie_id(request), new_id()
         if ("password" in names) != (password is not None):
@@ -288,7 +305,8 @@ class SessionStore:
                                  "factors": names, "replaces": id_sha256(old) if old is not None else None,
                                  "user_agent": _user_agent(request), "address_key": client_key(conn, request),
                                  "password_id": None if password is None else password.id,
-                                 "password_version": None if password is None else password.version},
+                                 "password_version": None if password is None else password.version,
+                                 "passkey_id": passkey_id},
                                 actor=f"user:{user_id}", via="dashboard")
                 return _max_age(conn)
             finally:

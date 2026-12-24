@@ -225,12 +225,13 @@ def _token_sha256(token: str) -> str:
 
 
 def remember_device(conn: sqlite3.Connection, user_id: int, user_agent: str | None = None,
-                    password: PasswordRef | None = None) -> tuple[str, str]:
-    """-> (the device cookie's token, when it expires). password: the one this login was checked against."""
+                    password: PasswordRef | None = None, passkey_id: int | None = None) -> tuple[str, str]:
+    """-> (the device cookie's token, when it expires). password / passkey_id: what this login was checked
+    against."""
     token = secrets.token_urlsafe(32)
     res = _do(conn, user_id, "auth.remember_device", token_sha256=_token_sha256(token), user_agent=user_agent,
               password_id=None if password is None else password.id,
-              password_version=None if password is None else password.version)
+              password_version=None if password is None else password.version, passkey_id=passkey_id)
     return token, res["expires_at"]
 
 

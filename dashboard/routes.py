@@ -110,9 +110,11 @@ def role_allows(role: Role | None, needed: MinRole) -> bool:
 
 @dataclass(frozen=True)
 class HalfLogin:
-    """A password checked, the second factor still owed (docs/phase6a_plan.md §3.4)."""
+    """A first factor checked, the second still owed (docs/phase6a_plan.md §3.4, phase6b_plan.md §3.4): a
+    password, or a passkey that doesn't count alone."""
     user_id: int
-    password: PasswordRef           # the one it was checked against: a change ends this half login
+    password: PasswordRef | None    # the one checked: a change ends this half login
+    passkey_id: int | None = None   # the passkey checked instead (password None): its removal ends it
 
 
 @dataclass(frozen=True)
@@ -136,12 +138,14 @@ class SessionBackend(Protocol):
         """A new pre-session for an anonymous browser and its Set-Cookie value."""
         ...
 
-    async def start_half(self, request: Request, user_id: int, password: PasswordRef) -> tuple[Session, str]:
-        """A half login after the password step and its Set-Cookie value."""
+    async def start_half(self, request: Request, user_id: int, password: PasswordRef | None,
+                         passkey_id: int | None = None) -> tuple[Session, str]:
+        """A half login after the password step, or after a passkey that doesn't count alone, and its
+        Set-Cookie value."""
         ...
 
     async def login(self, request: Request, user_id: int, done: Sequence[str],
-                    password: PasswordRef | None = None) -> tuple[Session, str]:
+                    password: PasswordRef | None = None, passkey_id: int | None = None) -> tuple[Session, str]:
         """A completed login: a new full session and its Set-Cookie value."""
         ...
 
@@ -165,11 +169,12 @@ class NoSessions:
     async def start_pre(self, request: Request) -> tuple[Session, str]:
         raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
 
-    async def start_half(self, request: Request, user_id: int, password: PasswordRef) -> tuple[Session, str]:
+    async def start_half(self, request: Request, user_id: int, password: PasswordRef | None,
+                         passkey_id: int | None = None) -> tuple[Session, str]:
         raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
 
     async def login(self, request: Request, user_id: int, done: Sequence[str],
-                    password: PasswordRef | None = None) -> tuple[Session, str]:
+                    password: PasswordRef | None = None, passkey_id: int | None = None) -> tuple[Session, str]:
         raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
 
     async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,
@@ -640,8 +645,9 @@ async def me(call: Call) -> Reply:
 
 
 def _sign_in_reply(done: login.SignIn, *more: str) -> Reply:
-    return Reply(LoginResponse(signed_in=not done.second_factors, csrf_token=done.session.csrf_token,
-                               second_factors=list(done.second_factors), remember_days=done.remember_days),
+    return Reply(LoginResponse(signed_in=done.session.half is None, csrf_token=done.session.csrf_token,
+                               second_factors=list(done.second_factors), remember_days=done.remember_days,
+                               second_factor_passkey=done.passkey),
                  cookies=(*done.cookies, *more))
 
 

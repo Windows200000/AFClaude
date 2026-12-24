@@ -5362,6 +5362,16 @@ def _same_password(conn: sqlite3.Connection, user_id: int, password_id: Any, ver
         raise Conflict(f"the password of user {user_id} changed since it was checked")
 
 
+def _same_passkey(conn: sqlite3.Connection, user_id: int, passkey_id: Any) -> None:
+    """A login step resting on a checked synced passkey refuses once that passkey is gone or disabled, so a
+    half-done login doesn't outlive it (as _same_password). None: the step rests on no passkey."""
+    if passkey_id is None:
+        return
+    row = store.get_passkey(conn, store._position(passkey_id, "passkey id"))
+    if row is None or row["user_id"] != user_id or row["disabled_at"] is not None or row["pending_until"] is not None:
+        raise Conflict(f"the passkey of user {user_id} was removed or disabled since it was checked")
+
+
 def _open_session(conn: sqlite3.Connection, id_sha256: Any) -> store.Row:
     row = store.get_auth_session(conn, _sha256_hex(id_sha256, "id_sha256"))
     if row is None:
@@ -5374,11 +5384,12 @@ def _open_session(conn: sqlite3.Connection, id_sha256: Any) -> store.Row:
 @action("auth.session_login", "auth_session", secret=("id_sha256", "csrf_sha256", "replaces", "address_key"))
 def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha256: Any, csrf_sha256: Any,
                        factors: Any, replaces: Any = None, user_agent: Any = None, password_id: Any = None,
-                       password_version: Any = None, address_key: Any = None) -> Result:
+                       password_version: Any = None, address_key: Any = None, passkey_id: Any = None) -> Result:
     """A completed login (the factor rule is the caller's, dashboard.auth.factors) of an active person: a new
     full session with a fresh id. `replaces`: the id hash of the session this browser had (its pre-session),
     ended 'rotated'. password_id / password_version: the password the login was checked against, refused
-    (Conflict) when it changed since. The re-auth window (authenticated_at) starts only when `factors` are a
+    (Conflict) when it changed since; passkey_id: likewise the synced passkey a second factor was asked for,
+    refused once it is gone or disabled. The re-auth window (authenticated_at) starts only when `factors` are a
     complete login by themselves: one that a remembered device stood in for never counts as a step-up (D-179).
     address_key: dashboard.credentials.address_key of where it came from; a complete login makes it known for
     KNOWN_ADDRESS_KEEP. -> {session_id, ended: {row id: reason}}."""
@@ -5387,6 +5398,7 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
     _acting_user(ctx, uid)
     _person(conn, uid)
     _same_password(conn, uid, password_id, password_version)
+    _same_passkey(conn, uid, passkey_id)
     new_hash, csrf = _sha256_hex(id_sha256, "id_sha256"), _sha256_hex(csrf_sha256, "csrf_sha256")
     done, agent = _factor_list(factors), _user_agent(user_agent)
     place = None if address_key is None else _sha256_hex(address_key, "address_key")
@@ -5594,20 +5606,27 @@ def _set_factor(conn: sqlite3.Connection, user_id: int, kind: str, secret: str, 
                   changed=True)                        # "version" is noise to the audit diff: a new secret is a change
 
 
-@action("user.create_person", "user")
+@action("user.create_person", "user", secret=("webauthn_handle",))
 def user_create_person(conn: sqlite3.Connection, ctx: Ctx, label: Any, username: Any,
-                       display_tz: Any = None) -> Result:
+                       display_tz: Any = None, webauthn_handle: Any = None) -> Result:
     """A person user with their login name. No factor and no grant yet: they can't log in and have no access
-    until auth.set_password / set_totp and grant.set. -> {user_id, username}."""
+    until auth.set_password / set_totp / passkey.register and grant.set. webauthn_handle (hex, the setup page
+    only): the one its passkey registration was begun with. -> {user_id, username}."""
     _refuse_autonomous(conn, ctx, "user.create_person")
     name = _label(label)
     if not isinstance(username, str) or not USERNAME_RE.match(username):
         raise ValueError("a username is 1-64 ASCII letters, digits, dots, dashes or underscores, "
                          "starting with a letter or digit")
     tz = None if display_tz is None else _tz(display_tz)
+    handle = None
+    if webauthn_handle is not None:
+        if ctx.actor != "setup":
+            raise Forbidden("only the setup page names a new user's WebAuthn handle")
+        handle = _hex_bytes(webauthn_handle, "webauthn_handle", store.WEBAUTHN_HANDLE_BYTES,
+                            store.WEBAUTHN_HANDLE_BYTES)
     if store.find_person_login(conn, username) is not None:
         raise Conflict("that username is taken")
-    user = store.add_user(conn, "person", name, ctx.actor)
+    user = store.add_user(conn, "person", name, ctx.actor, handle)
     store.add_person_login(conn, user["id"], username, tz)
     return Result({"user_id": user["id"], "username": username}, user["id"], None,
                   {"label": name, "username": username, "display_tz": tz})
@@ -5711,12 +5730,15 @@ def auth_use_recovery_code(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, cod
 
 @action("auth.remember_device", "user", secret=("token_sha256",))
 def auth_remember_device(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, token_sha256: Any,
-                         user_agent: Any = None, password_id: Any = None, password_version: Any = None) -> Result:
+                         user_agent: Any = None, password_id: Any = None, password_version: Any = None,
+                         passkey_id: Any = None) -> Result:
     """This browser skips the second factor for auth_remember_device_days (D-179), never a step-up.
-    password_id / password_version as for auth.session_login. -> {user_id, device_id, expires_at}."""
+    password_id / password_version / passkey_id as for auth.session_login.
+    -> {user_id, device_id, expires_at}."""
     _refuse_autonomous(conn, ctx, "auth.remember_device")
     uid = _person(conn, user_id)["id"]
     _same_password(conn, uid, password_id, password_version)
+    _same_passkey(conn, uid, passkey_id)
     token = _sha256_hex(token_sha256, "token_sha256")
     if user_agent is not None and not isinstance(user_agent, str):
         raise ValueError("user_agent must be text")

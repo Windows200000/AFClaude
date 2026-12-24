@@ -121,12 +121,14 @@ class FactorRequest(Model):
 
 class LoginResponse(Model):
     """What a sign-in step ends with. `csrf_token` replaces the one before (the session id changed);
-    after `signed_in`, `me` says who. Else one of `second_factors` is owed (auth/factor).
+    after `signed_in`, `me` says who. Else a second step is owed: one of `second_factors` (auth/factor), or,
+    where `second_factor_passkey`, a passkey (auth/passkeys/factor).
     `remember_days`: how long "remember this device" lasts (0: not offered)."""
     signed_in: bool
     csrf_token: str
     second_factors: list[SecondFactor]
     remember_days: int
+    second_factor_passkey: bool = False
 
 
 class LogoutResponse(Model):

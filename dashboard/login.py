@@ -58,6 +58,7 @@ class SignIn:
     cookies: tuple[str, ...]
     second_factors: tuple[CodeKind, ...]    # what is still owed; empty: signed in
     remember_days: int                      # auth_remember_device_days; 0: no remembered devices
+    passkey: bool = False                   # a passkey may be the second step (auth/passkeys/factor)
 
 
 @dataclass(frozen=True)
@@ -279,47 +280,80 @@ async def _password_step(sessions: SessionBackend, guard: LoginGuard, db_path: s
         session, cookie = await sessions.login(request, uid, ("password",), checked)
         return SignIn(session, (cookie,), (), config.remember_days)
     owed = await _db(db_path, lambda conn: _second_factors(conn, uid))
-    if not owed:
+    passkey = await _db(db_path, lambda conn: bool(store.list_passkeys(conn, uid, usable=True)))
+    if not owed and not passkey:
         raise ApiError(403, "forbidden", "this account has no second sign-in step set up, so it can't sign in: "
                                          "reset its sign-in on the server", forbidden_details("no_second_factor"))
     session, cookie = await sessions.start_half(request, uid, checked)
-    return SignIn(session, (cookie,), owed, config.remember_days)
+    return SignIn(session, (cookie,), owed, config.remember_days, passkey)
 
 
 def _stale() -> ApiError:
     return ApiError(401, "unauthenticated", "that took too long: sign in with name and password again")
 
 
-async def factor_step(sessions: SessionBackend, guard: LoginGuard, db_path: str | None, request: Request,
-                      half: HalfLogin, kind: CodeKind, code: str, remember: bool) -> tuple[SignIn, str | None]:
-    """The code after a password. -> the sign-in, and a remembered device's token when one was asked for."""
+@dataclass(frozen=True)
+class HalfState:
+    """What a second factor is checked with."""
+    config: _Config
+    name: str                   # the sign-in name
+    address: str
+    limits: Limits
+
+
+async def half_state(db_path: str | None, request: Request, half: HalfLogin) -> HalfState:
+    """The half login's account, refused (401) once its first factor is gone: looked at before the second one,
+    so a half login that a password change, a removed passkey or a revocation ended uses no code up."""
     uid = half.user_id
 
     def look(conn: sqlite3.Connection) -> tuple[_Config, str, str, str]:
-        # before the code: a half login that a password change or a revocation ended uses none up
-        row = store.get_credential(conn, uid, "password")
         login = store.get_person_login(conn, uid)
-        if login is None or row is None or (row["id"], row["version"]) != half.password:
+        if login is None or credentials.find_login(conn, login["username"]) is None:
             raise _stale()
-        if credentials.find_login(conn, login["username"]) is None:
+        if half.password is not None:
+            row = store.get_credential(conn, uid, "password")
+            if row is None or (row["id"], row["version"]) != half.password:
+                raise _stale()
+        elif all(k["id"] != half.passkey_id for k in store.list_passkeys(conn, uid, usable=True)):
             raise _stale()
         config, name = _config(conn), login["username"]
         address = client_address(request, config.proxies)
         return config, name, address, credentials.sign_in_key(conn, uid, name, address)
 
     config, name, address, account = await _db(db_path, look)
-    limits = _limits(config, account, address)
-    use = credentials.use_totp if kind == "totp" else credentials.use_recovery_code
-    async with guard.attempt(db_path, limits):
-        if not await _db(db_path, lambda conn: use(conn, uid, code)):
-            await _db(db_path, lambda conn: guard.failed(conn, limits, name, address, uid, name))
-            raise ApiError(422, "validation", "that code is wrong")
+    return HalfState(config, name, address, _limits(config, account, address))
+
+
+async def finish_second(sessions: SessionBackend, db_path: str | None, request: Request, half: HalfLogin,
+                        state: HalfState, second: factors.Factor, remember: bool,
+                        passkey_id: int | None = None) -> tuple[SignIn, str | None]:
+    """The second factor was right: the full session, and a remembered device when one was asked for.
+    passkey_id: of a passkey used as the second factor."""
+    uid = half.user_id
+    first: factors.Factor = "password" if half.password is not None else "passkey_synced"
+    checked = half.passkey_id if passkey_id is None else passkey_id
     token: str | None = None
     try:
-        session, cookie = await sessions.login(request, uid, ("password", kind), half.password)
-        if remember and config.remember_days:
+        session, cookie = await sessions.login(request, uid, (first, second), half.password, checked)
+        if remember and state.config.remember_days:
             agent = request.headers.get("user-agent")
-            token, _ = await _db(db_path, lambda conn: credentials.remember_device(conn, uid, agent, half.password))
-    except actions.Conflict:            # the password changed since `look`
+            token, _ = await _db(db_path, lambda conn: credentials.remember_device(conn, uid, agent, half.password,
+                                                                                   checked))
+    except actions.Conflict:            # the password or the passkey changed since it was looked at
         raise _stale() from None
-    return SignIn(session, (cookie,), (), config.remember_days), token
+    return SignIn(session, (cookie,), (), state.config.remember_days), token
+
+
+async def factor_step(sessions: SessionBackend, guard: LoginGuard, db_path: str | None, request: Request,
+                      half: HalfLogin, kind: CodeKind, code: str, remember: bool) -> tuple[SignIn, str | None]:
+    """The code after a password or a synced passkey. -> the sign-in, and a remembered device's token when one
+    was asked for."""
+    uid = half.user_id
+    state = await half_state(db_path, request, half)
+    use = credentials.use_totp if kind == "totp" else credentials.use_recovery_code
+    async with guard.attempt(db_path, state.limits):
+        if not await _db(db_path, lambda conn: use(conn, uid, code)):
+            await _db(db_path, lambda conn: guard.failed(conn, state.limits, state.name, state.address, uid,
+                                                         state.name))
+            raise ApiError(422, "validation", "that code is wrong")
+    return await finish_second(sessions, db_path, request, half, state, kind, remember)
