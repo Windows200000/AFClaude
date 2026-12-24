@@ -97,8 +97,9 @@ PASSWORD_FILE = "move.pw"
 MOVE_DIR = "move"
 TMUX_SOCKET = "tmux.sock"
 # what marks a process as a Claude session's (identity.in_claude_session, and the agent id). The task-manager starts the driver, but neither it
-# nor anything it runs is that session: a write of its deploy would otherwise count as use of the new install and refuse the rollback
-SESSION_ENV = (identity.SESSION_VAR, identity.CLAUDE_VAR, identity.AGENT_VAR, identity.GUARD_VAR)
+# nor anything it runs is that session: a write of its deploy would otherwise count as use of the new install and refuse the rollback.
+# TMUX, TMUX_PANE: set by the driver's own private server, they make every plain `tmux` ask that server, where no AFClaude session is ever alive
+SESSION_ENV = (identity.SESSION_VAR, identity.CLAUDE_VAR, identity.AGENT_VAR, identity.GUARD_VAR, "TMUX", "TMUX_PANE")
 TMUX_SESSION = "afclaude-cutover-5e"
 CONTAINER_RUN = "/cutover"             # where the run folder is mounted in a one-off container
 CONTAINER_DATA = "/app/data"

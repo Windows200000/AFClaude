@@ -1969,6 +1969,27 @@ class UsedByTheDriverTest(Base):
         self.assertTrue(argv[-1].startswith("env -u "), argv[-1])
         self.assertEqual(kw["env"]["PATH"], "/usr/bin")
 
+    @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
+    def test_the_driver_does_not_ask_its_own_private_tmux_server_for_the_sessions(self):
+        """24.12.: the driver's $TMUX pointed at its private server, so the live task-manager counted as gone. A real server: what the
+        driver's command starts must not see its $TMUX."""
+        c = self.make(apply=True)
+        self.assertEqual(c.go(foreground=False), 0, self.text())
+        start = next(a for a, _ in self.run.calls if "new-session" in a)[-1]
+        prefix = shlex.split(start)[:shlex.split(start).index(sys.executable)]
+        d = tempfile.mkdtemp(prefix="afc-tm-", dir="/tmp")          # a socket path has at most about 100 characters
+        self.addCleanup(shutil.rmtree, d, True)
+        sock, out = os.path.join(d, "s"), os.path.join(d, "out")
+        self.addCleanup(subprocess.run, ["tmux", "-S", sock, "kill-server"], capture_output=True)
+        probe = 'printf "%s" "[$TMUX$TMUX_PANE]" > ' + out + ".part && mv " + out + ".part " + out
+        subprocess.run(["tmux", "-S", sock, "new-session", "-d", shlex.join([*prefix, "sh", "-c", probe])], check=True, timeout=30)
+        for _ in range(100):
+            if os.path.exists(out):
+                break
+            time.sleep(0.1)
+        with open(out) as fh:
+            self.assertEqual(fh.read(), "[]")
+
     def rollback_after_a_session_started_the_driver(self, fails):
         """The driver runs with the task-manager's session variables and fails at the command `fails` picks; then the real rollback()."""
         self.run.fail = lambda cmd: 1 if fails(cmd) else 0
