@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402,F401  (hermetic: a temp DB and the live-store guard; before the AFClaude imports)
@@ -43,10 +44,12 @@ class Routes(unittest.TestCase):
                          [sys.executable, os.path.join(HERE, "setup_cli.py"), "--env-file", "f"])
 
     def test_the_planned_commands_and_unknown_ones_are_refused(self):
-        for cmd in ("key",):
+        with mock.patch.dict(afclaude.PLANNED, {"later": "a test's stand-in"}):      # none is planned now
             with self.assertRaises(SystemExit) as cm:
-                afclaude.resolve([cmd, "x"])
+                afclaude.resolve(["later", "x"])
             self.assertIn("not built yet", str(cm.exception.code))
+        self.assertEqual(afclaude.resolve(["key", "rotate"]),
+                         [sys.executable, os.path.join(HERE, "key_rotate.py"), "rotate"])
         for bad in ([], ["nope"], ["hook"], ["hook", "nope"]):
             with self.assertRaises(SystemExit):
                 afclaude.resolve(bad)
@@ -65,7 +68,7 @@ class Command(unittest.TestCase):
             self.assertIn(word, r.stdout)
 
     def test_refusals_exit_2_with_a_message(self):
-        for args in (("nope",), ("key",), ()):
+        for args in (("nope",), ()):
             r = run(*args)
             self.assertEqual(r.returncode, afclaude.EXIT_USAGE, args)
             self.assertTrue(r.stderr.startswith("afclaude"), (args, r.stderr))

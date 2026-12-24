@@ -3987,6 +3987,21 @@ CREDENTIAL_KINDS = ("password", "totp", "recovery_pepper")
 SEALED_CREDENTIAL_KINDS = ("totp", "recovery_pepper")   # sealed by masterkey.seal (a key rotation re-seals them)
 
 
+def sealed_credentials(conn: sqlite3.Connection) -> list[Row]:
+    """Every row whose secret is sealed (SEALED_CREDENTIAL_KINDS), for a key rotation."""
+    marks = ",".join("?" * len(SEALED_CREDENTIAL_KINDS))
+    rows = conn.execute(f"SELECT id, user_id, kind, secret FROM credentials WHERE kind IN ({marks}) ORDER BY id",
+                        SEALED_CREDENTIAL_KINDS)
+    return [dict(r) for r in rows]
+
+
+def reseal_credential(conn: sqlite3.Connection, credential_id: int, old: str, new: str) -> bool:
+    """Replace a sealed secret by the same secret sealed again, only while it still is `old`. The factor itself is
+    unchanged, so version, last_step and updated_at stay. -> whether it was replaced."""
+    return conn.execute("UPDATE credentials SET secret=? WHERE id=? AND secret=?",
+                        (new, credential_id, old)).rowcount == 1
+
+
 def add_person_login(conn: sqlite3.Connection, user_id: int, username: str, display_tz: str | None) -> None:
     conn.execute("INSERT INTO person_logins(user_id, username, display_tz, created_at) VALUES (?, ?, ?, ?)",
                  (user_id, username, display_tz, now_iso()))

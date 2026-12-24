@@ -18,7 +18,7 @@ which module does what.
     afclaude setup [--env-file FILE]                              the data folder: choose it, new install or restore (setup_cli.py; 5c B7; on the host); in the container: the rest of the setup, resumed where it stopped (setup_steps.py; 5d X3)
     afclaude setup --answers FILE --stop-before services [--json]  in the container: the restore and the setup up to the services from an answers file, no prompt (setup_answers.py; 5d X3b; the cut-over driver's call)
     afclaude setup --reapply [--force] [--hooks-root N]           write AFClaude's own Claude config dir again from the templates, between runs (claudehome.py; 5d X2)
-    afclaude key                                                 not built yet (K4, 5d/6a): refused with a message
+    afclaude key rotate                                          key_rotate.py (6a S11; the services must be stopped)
 
 The command finds the modules next to this file (the symlink /usr/local/bin/afclaude is followed) and
 replaces itself with the module's own process (os.execv): the same argv, exit code, signals and
@@ -62,6 +62,8 @@ ROUTES: dict[str, Route] = {
     "validate": Route("validate_restore.py", help="--part a|b|c --json [--restore-record PATH]: post-restore validation of a restored install (5d X6)"),
     "status": Route("validate_restore.py", ("--status",), help="the stored post-restore validation result and what keeps the pause (5d X6)"),
     "workroot": Route("workroot.py", help="legacy-root [--root DIR]: record this install's launch root as its working root (5d X1)"),
+    # phase 6a S11
+    "key": Route("key_rotate.py", help="rotate [--db PATH]: a new master key for every sealed value; the services must be stopped"),
 }
 # `afclaude hook <name>`: the session hooks the repo's .claude/settings.json runs (K5 moves them here).
 HOOKS: dict[str, Route] = {
@@ -72,9 +74,7 @@ HOOKS: dict[str, Route] = {
     "delegation-reminder": Route("hooks/delegation_reminder.py", help="the manager's delegation reminder for a prompt (UserPromptSubmit; AFClaude's own Claude dir, 5d X2)"),
 }
 # Named in the plan, not built yet: refused loudly instead of doing something else (D-235).
-PLANNED: dict[str, str] = {
-    "key": "phase 5b K4 (the services call masterkey.ensure(); a key command comes with the setup)",
-}
+PLANNED: dict[str, str] = {}
 
 
 def usage() -> str:

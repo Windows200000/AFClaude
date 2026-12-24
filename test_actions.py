@@ -1343,6 +1343,7 @@ class EveryAction(Base):
                          set(actions.ACTIONS) - {"decision.seed", "question.decide", "question.answer",
                                                  "question.import", "decision.activate_own",
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
+                                                 "masterkey.rotate",        # excluded: CLI only (test_key_rotate)
                                                  "install.path_map",        # excluded: needs a restore's staged bundle (test_restore_claude)
                                                  "install.validation"})     # excluded: needs a restore record (test_validate_restore)
         extra = 0                               # decision.confirm also audits the deletion of what it replaces

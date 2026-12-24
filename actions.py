@@ -2378,6 +2378,32 @@ def masterkey_check(conn: sqlite3.Connection, ctx: Ctx, value: str, key_id: str)
     return Result({"key_id": key_id}, key_id, {"check": have}, {"check": value}, changed=have is None)
 
 
+@action("masterkey.rotate", "install", secret=("values",))
+def masterkey_rotate(conn: sqlite3.Connection, ctx: Ctx, old_check: str, check: str, key_id: str,
+                     values: Any) -> Result:
+    """Swap every sealed value for its re-sealed one and record the new key's check, all or nothing (phase 6a S11,
+    `afclaude key rotate`: key_rotate.py holds the locks and the key files). values: [[credential id, sealed now,
+    sealed under the new key], ...], exactly the sealed rows there are. -> {resealed, key_id}."""
+    if ctx.via != "cli":        # only the command can hold the locks and keep the new key: elsewhere this loses it
+        raise Forbidden(f"masterkey.rotate is for `afclaude key rotate` only, not {ctx.via}")
+    _refuse_autonomous(conn, ctx, "masterkey.rotate")
+    _refuse_machine(ctx, "masterkey.rotate")
+    if store.get_meta(conn, "master_key_check") != old_check:
+        raise ValueError("meta.master_key_check changed since the rotation read it: nothing was rotated")
+    swaps = {int(i): (str(old), _sealed(new, "a re-sealed value")) for i, old, new in values}
+    if any(new.split(":")[1] != key_id for _old, new in swaps.values()):
+        raise ValueError("a re-sealed value is not under the new key: nothing was rotated")
+    now = {r["id"]: r["secret"] for r in store.sealed_credentials(conn)}
+    if len(swaps) != len(values) or now != {i: old for i, (old, _new) in swaps.items()}:
+        raise ValueError("the sealed values changed since the rotation read them: nothing was rotated")
+    for i, (old, new) in swaps.items():
+        if not store.reseal_credential(conn, i, old, new):
+            raise ValueError(f"credential row {i} changed during the rotation: nothing was rotated")
+    store.set_meta(conn, "master_key_check", _sha256_hex(check, "check"))
+    return Result({"resealed": len(swaps), "key_id": key_id}, key_id, {"check": old_check},
+                  {"check": check, "resealed": len(swaps)})
+
+
 @action("writers.set", "install")
 def writers_set(conn: sqlite3.Connection, ctx: Ctx, value: Any) -> Result:
     """Set meta.writers (K5 part 2b, D-344): `container` = only the container's processes write the

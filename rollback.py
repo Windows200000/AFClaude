@@ -277,6 +277,7 @@ def _live_facts(db: str, read_only: bool = False) -> dict[str, Any]:
     conn = _open(db, read_only)
     try:
         return {"install_id": store.get_meta(conn, "install_id"), "install_epoch": actions.install_epoch(conn),
+                "master_key_check": store.get_meta(conn, "master_key_check"),
                 "schema_version": store.get_meta(conn, "schema_version"), "row_counts": backup.row_counts(conn),
                 "move_restores": _move_restores(conn),
                 "host": {k: actions.get_setting(conn, k) for k in ("working_root", "claude_config_mode")}}
@@ -346,6 +347,14 @@ def _move_restores(conn: sqlite3.Connection) -> list[MoveRestore]:
     return out
 
 
+def _same_master_key(restored: str | None, live: str | None, at: str | None) -> None:
+    """The database to roll back to must be sealed under the key the install has now (the old one is gone once rotated)."""
+    if restored is not None and live is not None and restored != live:
+        raise RollbackError(f"the database at {at} is sealed under another master key (rotated since, `afclaude key "
+                            "rotate`): rolled back there, its sealed values could not be opened. Restore a bundle made "
+                            "before the rotation instead (it carries that key)")
+
+
 def prepare(db: str, at: datetime, work: str, read_only: bool = False, across_move: bool = True) -> dict[str, Any]:
     """Step 1: restore the moment into work/afclaude.db and check it. -> the facts (lineage, window, row counts of
     both, the differences, `crosses_move` and the move's time). RollbackError for anything wrong with it; the live
@@ -375,11 +384,13 @@ def prepare(db: str, at: datetime, work: str, read_only: bool = False, across_mo
     try:
         iid = backup._meta(conn, "install_id")
         raw = backup._meta(conn, "schema_version")
+        check = backup._meta(conn, "master_key_check")
     finally:
         conn.close()
     if iid != live["install_id"]:
         raise RollbackError(f"the archive's database has install_id {iid}, the live one {live['install_id']}: "
                             "not this install's history")
+    _same_master_key(check, live["master_key_check"], wal_archive._iso(at))
     if raw is None or not raw.isdigit():
         raise RollbackError(f"the restored database has no valid schema_version ({raw!r})")
     if int(raw) > store.SCHEMA_VERSION:
@@ -540,6 +551,11 @@ def _maintenance(db: str, directory: str, work: str, facts: dict[str, Any], wait
         conn = store.connect(db)              # the holder: let through its own fence
         try:
             conn.execute("BEGIN IMMEDIATE")   # an in-flight write has ended; no new one can start (the fence)
+            staged = _open(os.path.join(work, backup.DB_NAME), read_only=True)
+            try:                              # again: a rotation can have run since prepare (none from here on)
+                _same_master_key(store.get_meta(staged, "master_key_check"), store.get_meta(conn, "master_key_check"), stamp)
+            finally:
+                staged.close()
             live_counts = backup.row_counts(conn)
             tag = _utc_tag()
             before = f"{db}.before-{tag}"
