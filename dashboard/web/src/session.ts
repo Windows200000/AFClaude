@@ -2,8 +2,8 @@
 // comes next and how a refusal reads, over the typed client. The CSRF token stays in the client's
 // memory; nothing is kept anywhere else. Passkeys and the outside provider too (docs/phase6b_plan.md §3.11).
 import { inServerWords, type ApiResult, type Client } from "./api/client.ts";
-import type { FactorRequest, LoginResponse, MeResponse, MeUser } from "./api/types.gen.ts";
-import { getPasskey, type CredentialSource } from "./auth/webauthn.ts";
+import type { AssertionCredential, FactorRequest, LoginResponse, MeResponse, MeUser, RequestOptions } from "./api/types.gen.ts";
+import { getPasskey, type Ceremony, type CredentialSource } from "./auth/webauthn.ts";
 import type { Failure, Refused } from "./views/forms.ts";
 
 export type SecondFactor = FactorRequest["kind"];
@@ -11,12 +11,14 @@ type Refusal = Extract<ApiResult<never>, { readonly ok: false }>;
 
 export type SessionState =
   | { readonly step: "checking"; readonly error: Failure | null; readonly busy: boolean }
-  /** `provider`: the outside sign-in's label, when there is one. */
+  /** `provider`: the outside sign-in's label, when there is one. `asking`: the browser asks for the passkey;
+   * the rest of the step stays usable, and using it ends that request. */
   | { readonly step: "password"; readonly error: Failure | Refused | null; readonly busy: boolean;
-      readonly provider?: string }
+      readonly provider?: string; readonly asking?: boolean }
   /** `passkey`: another passkey may be the second step (no code need be set up then). */
   | { readonly step: "code"; readonly second_factors: readonly SecondFactor[]; readonly passkey: boolean;
-      readonly remember_days: number; readonly error: Failure | Refused | null; readonly busy: boolean }
+      readonly remember_days: number; readonly error: Failure | Refused | null; readonly busy: boolean;
+      readonly asking?: boolean }
   /** `problem`: the last sign-out failed. A role of null is "no access yet". */
   | { readonly step: "signed_in"; readonly user: MeUser; readonly time_zone: string; readonly problem: Failure | null;
       readonly busy: boolean;
@@ -75,7 +77,9 @@ const PROVIDER_ERRORS: Readonly<Record<string, string>> = {
 };
 
 export function providerRefusal(code: string): Refused {
-  const message = PROVIDER_ERRORS[code] ?? "signing in with the provider didn't work: try again";
+  // own names only: the code comes from the address, where anyone can write "constructor"
+  const known = Object.hasOwn(PROVIDER_ERRORS, code) ? PROVIDER_ERRORS[code] : undefined;
+  const message = known ?? "signing in with the provider didn't work: try again";
   return { kind: "refused", message };
 }
 
@@ -101,6 +105,8 @@ export class SignInSession {
   private notice: Refused | null;
   private provider: string | null = null;
   private askedProvider = false;
+  /** The browser's passkey request that is open. */
+  private asking: AbortController | null = null;
 
   constructor(client: Client, initial: SessionState = { step: "checking", error: null, busy: false },
     options: SessionOptions = {}) {
@@ -130,13 +136,15 @@ export class SignInSession {
    * after one ran out). Also "Try again" and "Start over". */
   async load(): Promise<void> {
     if (this.current.busy) return;
+    this.stopAsking();
     this.set({ ...this.current, busy: true });
     this.apply(await this.me());
   }
 
   async signIn(username: string, password: string): Promise<void> {
+    if (this.current.step !== "password" || this.current.busy) return;
+    this.stopAsking();
     const at = this.current;
-    if (at.step !== "password" || at.busy) return;
     this.set({ ...at, busy: true });
     let result = await this.client.api.auth_login({ username, password });
     // the page stayed open past its pre-session's life: a new one, and once more
@@ -172,8 +180,9 @@ export class SignInSession {
 
   /** Sends the browser to the provider; `leave` is the way there. */
   async signInWithProvider(leave: (url: string) => void): Promise<void> {
+    if (this.current.step !== "password" || this.current.busy) return;
+    this.stopAsking();
     const at = this.current;
-    if (at.step !== "password" || at.busy) return;
     this.set({ ...at, error: null, busy: true });
     let result = await this.client.api.auth_oidc_begin({ return_to: "/" });
     if (!result.ok && staleSession(result)) {
@@ -190,7 +199,7 @@ export class SignInSession {
 
   async signInWithPasskey(): Promise<void> {
     const at = this.current;
-    if (at.step !== "password" || at.busy || this.credentials === null) return;
+    if (at.step !== "password" || at.busy || this.asking !== null || this.credentials === null) return;
     this.set({ ...at, error: null, busy: true });
     const failed = (error: Failure | Refused): void => this.set({ ...at, error, busy: false });
     let begin = await this.client.api.auth_passkey_login_begin(null);
@@ -199,7 +208,8 @@ export class SignInSession {
       begin = me.ok ? await this.client.api.auth_passkey_login_begin(null) : me;
     }
     if (!begin.ok) return failed(serverRefusal(begin));
-    const signed = await getPasskey(this.credentials, begin.value);
+    const signed = await this.ask(this.credentials, at, begin.value);
+    if (signed === null) return;
     if (!signed.ok) return failed({ kind: "refused", message: signed.message });
     // a device is remembered at the code step, where that is asked
     const result = await this.client.api.auth_passkey_login_finish({ credential: signed.credential,
@@ -211,12 +221,13 @@ export class SignInSession {
   /** The other passkey in place of a code. */
   async passkeyFactor(remember_device: boolean): Promise<void> {
     const at = this.current;
-    if (at.step !== "code" || at.busy || !at.passkey || this.credentials === null) return;
+    if (at.step !== "code" || at.busy || this.asking !== null || !at.passkey || this.credentials === null) return;
     this.set({ ...at, error: null, busy: true });
     const failed = (error: Failure | Refused): void => this.set({ ...at, error, busy: false });
     const begin = await this.client.api.auth_passkey_factor_begin(null);
     if (!begin.ok) return failed(serverRefusal(begin));
-    const signed = await getPasskey(this.credentials, begin.value);
+    const signed = await this.ask(this.credentials, at, begin.value);
+    if (signed === null) return;
     if (!signed.ok) return failed({ kind: "refused", message: signed.message });
     const result = await this.client.api.auth_passkey_factor_finish({ credential: signed.credential,
       remember_device });
@@ -227,8 +238,9 @@ export class SignInSession {
   }
 
   async sendCode(kind: SecondFactor, code: string, remember_device: boolean): Promise<void> {
+    if (this.current.step !== "code" || this.current.busy) return;
+    this.stopAsking();
     const at = this.current;
-    if (at.step !== "code" || at.busy) return;
     this.set({ ...at, busy: true });
     const result = await this.client.api.auth_factor({ kind, code, remember_device });
     if (!result.ok) {
@@ -276,6 +288,29 @@ export class SignInSession {
     }
     if (!result.ok) return this.set({ ...at, zone_error: failureOf(result), busy: false });
     this.apply(await this.me());
+  }
+
+  /** The browser's passkey request, over the step `at`. Null: the person went another way meanwhile. */
+  private async ask(credentials: CredentialSource, at: Extract<SessionState, { readonly step: "password" | "code" }>,
+    options: RequestOptions): Promise<Ceremony<AssertionCredential> | null> {
+    const asking = new AbortController();
+    this.asking = asking;
+    this.set({ ...at, error: null, busy: false, asking: true });
+    const signed = await getPasskey(credentials, options, asking.signal);
+    if (this.asking !== asking) return null;
+    this.asking = null;
+    this.set({ ...at, error: null, busy: true });
+    return signed;
+  }
+
+  /** Another way in was taken: the browser's request closes, and its answer counts for nothing. */
+  private stopAsking(): void {
+    this.asking?.abort();
+    this.asking = null;
+    if (this.current.step === "password" || this.current.step === "code") {
+      const { asking: _, ...rest } = this.current;
+      this.current = rest;
+    }
   }
 
   /** What a name and password, or a passkey, led to. */

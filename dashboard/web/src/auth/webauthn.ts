@@ -62,12 +62,13 @@ export function requestOptions(options: RequestOptions): PublicKeyCredentialRequ
 /** Only what the server's models name: they refuse any other field, so an unknown extension result is dropped. */
 function extensionResults(credential: PublicKeyCredential): PasskeyExtensionResults {
   const rk = credential.getClientExtensionResults().credProps?.rk;
-  return rk === undefined ? {} : { credProps: { rk } };
+  return typeof rk === "boolean" ? { credProps: { rk } } : {};
 }
 
 function identity(credential: PublicKeyCredential) {
   return {
-    id: credential.id, rawId: toBase64Url(credential.rawId), type: "public-key" as const,
+    // from the bytes: some password managers' own `id` isn't written like the server's
+    id: toBase64Url(credential.rawId), rawId: toBase64Url(credential.rawId), type: "public-key" as const,
     clientExtensionResults: extensionResults(credential),
     authenticatorAttachment: credential.authenticatorAttachment ?? null,
   };
@@ -90,13 +91,15 @@ export function registrationCredential(credential: PublicKeyCredential): Registr
 
 export function assertionCredential(credential: PublicKeyCredential): AssertionCredential {
   const response = credential.response as AuthenticatorAssertionResponse;
+  // no user handle: null by the standard, but empty or left out by some browsers and older keys
+  const handle = response.userHandle ?? null;
   return {
     ...identity(credential),
     response: {
       clientDataJSON: toBase64Url(response.clientDataJSON),
       authenticatorData: toBase64Url(response.authenticatorData),
       signature: toBase64Url(response.signature),
-      userHandle: response.userHandle === null ? null : toBase64Url(response.userHandle),
+      userHandle: handle === null || handle.byteLength === 0 ? null : toBase64Url(handle),
     },
   };
 }
@@ -111,6 +114,7 @@ function refusal(error: unknown): string {
     case "ConstraintError":
     case "NotSupportedError":
       return "That device or key can't be used: it can't keep a passkey protected by a PIN or fingerprint.";
+    case "SecurityError": return "Passkeys only work at AFClaude's own address. Open it there.";
     default: return `The browser couldn't finish the passkey step (${name}).`;
   }
 }
@@ -126,11 +130,13 @@ async function ceremony<T>(run: () => Promise<Credential | null>,
   }
 }
 
-export function createPasskey(source: CredentialSource, options: CreationOptions):
+/** `signal` ends the browser's request when the person went another way. */
+export function createPasskey(source: CredentialSource, options: CreationOptions, signal: AbortSignal):
   Promise<Ceremony<RegistrationCredential>> {
-  return ceremony(() => source.create({ publicKey: creationOptions(options) }), registrationCredential);
+  return ceremony(() => source.create({ publicKey: creationOptions(options), signal }), registrationCredential);
 }
 
-export function getPasskey(source: CredentialSource, options: RequestOptions): Promise<Ceremony<AssertionCredential>> {
-  return ceremony(() => source.get({ publicKey: requestOptions(options) }), assertionCredential);
+export function getPasskey(source: CredentialSource, options: RequestOptions, signal: AbortSignal):
+  Promise<Ceremony<AssertionCredential>> {
+  return ceremony(() => source.get({ publicKey: requestOptions(options), signal }), assertionCredential);
 }

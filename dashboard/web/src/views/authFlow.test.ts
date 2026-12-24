@@ -224,11 +224,11 @@ test("the time-zone popup opens as a modal, says a failure and is closed when it
   assert.equal(dialog?.open, false);
 });
 
-test("account: passkeys show their kind, the phone note and a synced one's warning", async () => {
+test("account: passkeys show their kind, the note on its kinds and a synced one's warning", async () => {
   const data = sampleAccount("owner", NOW, "Europe/Berlin");
   const actions = new Proxy({}, { get: () => nothing }) as AccountActions;
   const page = mount(h(Account, { data, actions }));
-  for (const text of ["Hardware", "Synced", "Using a phone?", "Add a passkey"]) assert.ok(page.text().includes(text), text);
+  for (const text of ["Hardware", "Synced", "On a phone or a security key?", "Add a passkey"]) assert.ok(page.text().includes(text), text);
   await page.redraw(h(Account, { data: { ...data, synced: { warning: "made-up warning" } }, actions }));
   assert.equal(page.root.querySelector("dialog")?.open, true);
   assert.ok(page.text().includes("made-up warning"));

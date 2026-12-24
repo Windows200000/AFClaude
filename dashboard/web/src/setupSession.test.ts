@@ -197,11 +197,11 @@ test("the recovery codes are shown whatever else was pressed meanwhile, and anot
   assert.equal(hash(), "", "still taken off the address");
 });
 
-test("a passkey is offered first, with the phone note; a hardware one finishes the setup", async () => {
+test("a passkey is offered first, with the note on its kinds; a hardware one finishes the setup", async () => {
   const key = new FakeAuthenticator();
   const { server, page, shows, path } = open(LINK, new FakeServer(), key);
   await shows("Save a passkey");
-  assert.ok(page.text().includes("Using a phone?"), page.text());
+  assert.ok(page.text().includes("On a phone or a security key?"), page.text());
   assert.ok(!page.text().includes("Step 1 of 3"));
   await page.send({ username: "alex" });
   await shows("Your passkey is saved");
@@ -240,6 +240,24 @@ test("a synced passkey that isn't wanted goes back to the start", async () => {
   await page.press(page.button("Start over"));
   await page.until(() => !page.text().includes("This passkey can be copied"));
   await shows("Save a passkey");
+});
+
+test("choosing the password while the browser asks ends its request", async () => {
+  const key = new FakeAuthenticator();
+  key.hold = true;
+  const { server, page, shows } = open(LINK, new FakeServer(), key);
+  await shows("Save a passkey");
+  await page.send({ username: "alex" });
+  await page.until(() => key.asked.length === 1);
+  await page.press(page.button("Use a password instead"));
+  await shows("Step 1 of 3");
+  assert.equal(key.aborted, 1);
+  assert.equal(page.alert(), undefined);
+  assert.equal(server.count("POST /api/v1/setup/passkey/finish"), 0);
+  key.hold = false;
+  await page.press(page.button("Use a passkey instead"));
+  await page.send({ username: "alex" });
+  await shows("Your passkey is saved");
 });
 
 test("a cancelled or already registered passkey is said, and the password still works", async () => {

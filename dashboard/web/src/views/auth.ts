@@ -8,7 +8,7 @@ import { Dialog } from "../components/dialog.ts";
 import type { FactorRequest } from "../api/types.gen.ts";
 import { Button, Check, CodeInput, ErrorText, failureText, Form, Input, MAX_NAME, MAX_PASSWORD_INPUT, NewPassword,
   RecoveryInput, Submit, type Failure, type Refused, type Reply } from "./forms.ts";
-import { PhoneNote, SyncedWarning } from "./passkeys.ts";
+import { KindNote, SyncedWarning } from "./passkeys.ts";
 
 /** One centred column under the name. Each new step takes the keyboard and the screen reader along:
  * to its first field (`toField`), else to its heading, so nothing is scrolled past. */
@@ -42,6 +42,8 @@ export function Checking(props: { readonly error?: Failure | null; readonly busy
 export interface SignInProps {
   readonly error?: Failure | Refused | null;
   readonly busy?: boolean;
+  /** The browser asks for a passkey: only its own button waits. */
+  readonly asking?: boolean | undefined;
   readonly onSignIn: (name: string, password: string) => void;
   /** Absent: this browser can't use passkeys. */
   readonly onPasskey?: () => void;
@@ -52,6 +54,7 @@ export interface SignInProps {
 export function SignIn(props: SignInProps) {
   const error = props.error ?? null;
   const { onPasskey, provider } = props;
+  const waiting = props.busy === true || props.asking === true;
   return h(AuthCard, {
     title: "Sign in",
     toField: true,
@@ -70,7 +73,7 @@ export function SignIn(props: SignInProps) {
       }),
       onPasskey === undefined && provider === undefined ? null : h("div", { className: "auth-other" }, [
         onPasskey === undefined ? null
-          : h(Button, { text: "Sign in with a passkey", busy: props.busy, onClick: onPasskey }),
+          : h(Button, { text: "Sign in with a passkey", busy: waiting, onClick: onPasskey }),
         provider === undefined ? null
           : h(Button, { text: `Sign in with ${provider.label}`, busy: props.busy, onClick: provider.onClick }),
       ]),
@@ -87,6 +90,8 @@ export interface SecondStepProps {
   readonly remember_days: number;
   readonly error?: Failure | Refused | null;
   readonly busy?: boolean;
+  /** The browser asks for a passkey: only its own button waits. */
+  readonly asking?: boolean | undefined;
   readonly onCode: (kind: SecondFactor, code: string, remember_device: boolean) => void;
   /** Present when another passkey may be used instead of a code. */
   readonly onPasskey?: (remember_device: boolean) => void;
@@ -130,7 +135,8 @@ export function SecondStep(props: SecondStepProps) {
         h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
       ]),
       onPasskey === undefined ? null : h("div", { className: codes ? "auth-other" : "form" }, [
-        h(Button, { text: codes ? "Use a passkey instead" : "Use a passkey", quiet: codes, busy: props.busy,
+        h(Button, { text: codes ? "Use a passkey instead" : "Use a passkey", quiet: codes,
+          busy: props.busy === true || props.asking === true,
           onClick: () => onPasskey(remember) }),
       ]),
       h("p", { className: "auth-links" }, [
@@ -230,6 +236,8 @@ export type SetupError = Exclude<Reply, { readonly kind: "changed" }>;
 export interface SetupProps {
   readonly state: SetupState;
   readonly busy?: boolean;
+  /** The browser asks for a passkey: only its own button waits. */
+  readonly asking?: boolean | undefined;
   readonly onAccount: (name: string, password: string) => void;
   /** Makes a passkey for the name. */
   readonly onPasskey: (name: string) => void;
@@ -282,22 +290,23 @@ export function Setup(props: SetupProps) {
     }
     case "offer": {
       const error = state.error ?? null;
+      const waiting = props.busy === true || props.asking === true;
       return h(AuthCard, {
         title: state.reset ? "New sign-in" : "Set up AFClaude",
         toField: state.name === undefined,
         children: [
           h(Form, {
             answer: error,
-            busy: props.busy,
+            busy: waiting,
             onSend: (value) => props.onPasskey(value("username")),
             children: [
               h(Input, { label: "Name", name: "username", autocomplete: "username", maxlength: MAX_NAME,
                 ...(state.name === undefined ? {} : { value: state.name, readOnly: true }) }),
               h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That name was refused.") }),
-              h(Submit, { text: "Save a passkey", busy: props.busy }),
+              h(Submit, { text: "Save a passkey", busy: waiting }),
             ],
           }),
-          h(PhoneNote, {}),
+          h(KindNote, {}),
           h("p", { className: "auth-links" },
             h("button", { type: "button", className: "link-button", onClick: () => props.onChoose(false) },
               "Use a password instead")),

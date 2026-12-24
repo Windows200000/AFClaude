@@ -11,7 +11,7 @@ import { AppStep, RecoveryCodes, ZoneSelect } from "./auth.ts";
 import { Button, CodeInput, ErrorText, failureText, Form, Input, MAX_PASSWORD_INPUT, NewPassword,
   RecoveryInput, Submit, type Failure, type Refused, type Reply } from "./forms.ts";
 import { Age, type Clock } from "./parts.ts";
-import { PhoneNote, SyncedWarning } from "./passkeys.ts";
+import { KindNote, SyncedWarning } from "./passkeys.ts";
 import type { Role } from "./types.ts";
 
 /** A browser that is signed in. */
@@ -273,7 +273,7 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
           h(Passkey, { key: passkey.id, passkey, clock, busy, actions }))),
       data.canPasskey ? h("div", { className: "account-row" }, h(Button, { text: "Add a passkey", busy,
         onClick: actions.addPasskey })) : h("p", { className: "empty" }, UNSUPPORTED),
-      data.canPasskey ? h(PhoneNote, {}) : null,
+      data.canPasskey ? h(KindNote, {}) : null,
     ]) }),
     data.synced === undefined ? null : h(SyncedWarning, { warning: data.synced.warning, keep: "Keep it",
       drop: "Remove it", busy, onKeep: actions.keepPasskey, onDrop: actions.dropPasskey }),

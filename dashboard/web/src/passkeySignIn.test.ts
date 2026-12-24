@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import { App } from "./app.ts";
-import { SignInSession, type SessionState } from "./session.ts";
+import { providerRefusal, SignInSession, type SessionState } from "./session.ts";
 import { browser, mount } from "./testing/mount.ts";
 import { FakeAuthenticator } from "./testing/passkeys.ts";
 import { FakeServer, PASSWORD, refused } from "./testing/server.ts";
@@ -65,6 +65,37 @@ test("the server's refusal is said in its words; no connection is not", async ()
   assert.equal(message(session), "away");
 });
 
+test("while the browser asks, a second press adds nothing and the password still signs in", async () => {
+  const { server, session, authenticator } = await start();
+  authenticator.hold = true;
+  const waiting = session.signInWithPasskey();
+  while (at(session, "password").asking !== true) await new Promise((next) => setTimeout(next));
+  assert.equal(at(session, "password").busy, false);
+  await session.signInWithPasskey();
+  assert.equal(authenticator.challenged.length, 1);
+  await session.signIn("alex", PASSWORD);
+  await waiting;
+  assert.equal(authenticator.aborted, 1);
+  // the ended request said nothing over the step that came next
+  assert.equal(at(session, "code").error, null);
+  assert.equal(server.count(`POST ${LOGIN_FINISH}`), 0);
+});
+
+test("starting over ends the second step's passkey request", async () => {
+  const server = new FakeServer();
+  server.owed = [];
+  server.otherPasskey = true;
+  const { session, authenticator } = await start(server);
+  await session.signIn("alex", PASSWORD);
+  authenticator.hold = true;
+  const waiting = session.passkeyFactor(false);
+  while (at(session, "code").asking !== true) await new Promise((next) => setTimeout(next));
+  await session.load();
+  await waiting;
+  assert.equal(authenticator.aborted, 1);
+  assert.equal(at(session, "password").error, null);
+});
+
 test("without passkey support nothing is asked", async () => {
   const server = new FakeServer();
   const session = new SignInSession(server.client());
@@ -110,4 +141,8 @@ test("what the provider sent back is said once, in plain words", async () => {
   const other = mount(h(App, { env: { ...at_.env, takeError: () => "<made up>" }, client: server.client(),
     credentials: null }));
   await other.until(() => other.text().includes("Signing in with the provider didn't work"));
+  // a name every object has is no error code
+  for (const code of ["constructor", "toString", "__proto__"]) {
+    assert.match(providerRefusal(code).message, /^signing in with the provider didn't work/);
+  }
 });

@@ -41,17 +41,30 @@ export const asserted = (): Credential => credential({
 /** Answers each ceremony with a passkey, or fails it with the DOMException named in `refuse`. */
 export class FakeAuthenticator implements CredentialSource {
   refuse: string | null = null;
+  /** The browser's window stays open until the page ends the request. */
+  hold = false;
+  /** Requests the page ended. */
+  aborted = 0;
   readonly asked: CredentialCreationOptions[] = [];
   readonly challenged: CredentialRequestOptions[] = [];
 
+  private ended(signal: AbortSignal | undefined): Promise<never> {
+    return new Promise((_, reject) => signal?.addEventListener("abort", () => {
+      this.aborted += 1;
+      reject(signal.reason);
+    }));
+  }
+
   async create(options: CredentialCreationOptions): Promise<Credential | null> {
     this.asked.push(options);
+    if (this.hold) await this.ended(options.signal);
     if (this.refuse !== null) throw new DOMException("made up", this.refuse);
     return created();
   }
 
   async get(options: CredentialRequestOptions): Promise<Credential | null> {
     this.challenged.push(options);
+    if (this.hold) await this.ended(options.signal);
     if (this.refuse !== null) throw new DOMException("made up", this.refuse);
     return asserted();
   }

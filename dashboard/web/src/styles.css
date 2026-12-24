@@ -1398,16 +1398,9 @@ select {
   border-top: 1px solid var(--border);
 }
 
-.phone-note {
-  display: none;
+.kind-note {
   color: var(--muted);
   font-size: 13px;
-}
-
-@media (pointer: coarse) {
-  .phone-note {
-    display: block;
-  }
 }
 
 .form,

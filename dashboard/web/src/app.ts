@@ -34,14 +34,14 @@ export function SessionScreen(props: { readonly session: SignInSession; readonly
     case "checking":
       return h(Checking, { error: state.error, busy: state.busy, onRetry: load });
     case "password":
-      return h(SignIn, { error: state.error, busy: state.busy,
+      return h(SignIn, { error: state.error, busy: state.busy, asking: state.asking,
         onSignIn: (name, password) => void session.signIn(name, password),
         ...(session.passkeys ? { onPasskey: () => void session.signInWithPasskey() } : {}),
         ...(state.provider === undefined || leave === undefined ? {}
           : { provider: { label: state.provider, onClick: () => void session.signInWithProvider(leave) } }) });
     case "code":
       return h(SecondStep, { second_factors: state.second_factors, remember_days: state.remember_days,
-        error: state.error, busy: state.busy, onStartOver: load,
+        error: state.error, busy: state.busy, asking: state.asking, onStartOver: load,
         onCode: (kind, code, remember) => void session.sendCode(kind, code, remember),
         ...(state.passkey && session.passkeys
           ? { onPasskey: (remember: boolean) => void session.passkeyFactor(remember) } : {}) });
@@ -176,7 +176,7 @@ function SetupPage(props: { readonly env: NavigationEnv; readonly client: Client
       stopFragment?.();
     };
   }, [setup]);
-  return h("main", { className: "bare", "data-view": "setup" }, h(Setup, { state: view.setup, busy: view.busy,
+  return h("main", { className: "bare", "data-view": "setup" }, h(Setup, { state: view.setup, busy: view.busy, asking: view.asking,
     onAccount: (name, password) => void setup.begin(name, password),
     onPasskey: (name) => void setup.passkey(name),
     onChoose: (passkey) => setup.choose(passkey),

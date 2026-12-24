@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
-import { AccountPage } from "./accountPage.ts";
+import { AccountPage, type AccountState } from "./accountPage.ts";
 import { App } from "./app.ts";
 import type { CredentialSource } from "./auth/webauthn.ts";
 import { clientFromCore, RequestCore, type Transport } from "./api/client.ts";
@@ -357,8 +357,24 @@ test("passkeys: a synced one is kept only once confirmed, or removed", async () 
   assert.equal(page.state.synced, undefined);
   assert.equal(page.state.passkeys[0]?.pending_until, null);
   await page.addPasskey();
+  // read again later, from the list: what a synced one means is said there too (D-159)
+  page.reviewPasskey(2);
+  assert.match((page.state as AccountState).synced?.warning ?? "", /you still need a second step/);
   await page.dropPasskey();
   assert.deepEqual(page.state.passkeys.map((item) => item.id), [1]);
+});
+
+test("passkeys: leaving the page ends the browser's request", async () => {
+  const server = new FakeServer();
+  const key = new FakeAuthenticator();
+  key.hold = true;
+  const { page } = await loaded(server, key);
+  const waiting = page.addPasskey();
+  while (key.asked.length === 0) await new Promise((next) => setTimeout(next));
+  page.close();
+  await waiting;
+  assert.equal(key.aborted, 1);
+  assert.equal(server.count("POST /api/v1/auth/passkeys/register/finish"), 0);
 });
 
 test("passkeys: cancelled, already registered, step-up first, and a browser without them", async () => {

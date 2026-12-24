@@ -4,6 +4,8 @@ import { CREATION, FakeAuthenticator, REQUEST, bytes } from "../testing/passkeys
 import { browserCredentials, createPasskey, fromBase64Url, getPasskey, toBase64Url,
   type CredentialSource } from "./webauthn.ts";
 
+const OPEN = new AbortController().signal;
+
 test("bytes go to base64url and back, without padding", () => {
   for (let length = 0; length < 70; length += 1) {
     const data = Uint8Array.from({ length }, (_, i) => (i * 97 + 251) % 256);
@@ -18,7 +20,7 @@ test("bytes go to base64url and back, without padding", () => {
 
 test("the server's creation options reach the browser as bytes", async () => {
   const authenticator = new FakeAuthenticator();
-  await createPasskey(authenticator, CREATION);
+  await createPasskey(authenticator, CREATION, OPEN);
   const publicKey = authenticator.asked[0]?.publicKey;
   assert.ok(publicKey !== undefined);
   assert.deepEqual(publicKey, {
@@ -30,7 +32,7 @@ test("the server's creation options reach the browser as bytes", async () => {
 });
 
 test("a new passkey is sent in the server's exact shape", async () => {
-  assert.deepEqual(await createPasskey(new FakeAuthenticator(), CREATION), {
+  assert.deepEqual(await createPasskey(new FakeAuthenticator(), CREATION, OPEN), {
     ok: true,
     credential: {
       id: "BwgJ", rawId: "BwgJ", type: "public-key", authenticatorAttachment: "platform",
@@ -42,7 +44,7 @@ test("a new passkey is sent in the server's exact shape", async () => {
 
 test("a signature is sent in the server's exact shape", async () => {
   const authenticator = new FakeAuthenticator();
-  assert.deepEqual(await getPasskey(authenticator, REQUEST), {
+  assert.deepEqual(await getPasskey(authenticator, REQUEST, OPEN), {
     ok: true,
     credential: {
       id: "BwgJ", rawId: "BwgJ", type: "public-key", authenticatorAttachment: "platform",
@@ -58,19 +60,41 @@ test("the browser's refusals read as what happened", async () => {
   const authenticator = new FakeAuthenticator();
   const said = async (name: string): Promise<string> => {
     authenticator.refuse = name;
-    const result = await createPasskey(authenticator, CREATION);
+    const result = await createPasskey(authenticator, CREATION, OPEN);
     assert.ok(!result.ok);
     return result.message;
   };
   assert.match(await said("NotAllowedError"), /cancelled or took too long/);
   assert.match(await said("InvalidStateError"), /already holds a passkey/);
   assert.match(await said("ConstraintError"), /can't be used/);
-  assert.match(await said("SecurityError"), /\(SecurityError\)/);
+  assert.match(await said("SecurityError"), /AFClaude's own address/);
+  assert.match(await said("UnknownError"), /\(UnknownError\)/);
+});
+
+test("what browsers and password managers leave out or write their own way", async () => {
+  const buffers = { clientDataJSON: bytes(1), attestationObject: bytes(2), authenticatorData: bytes(3),
+    signature: bytes(4) };
+  const odd = (response: object, extensions: object): CredentialSource => {
+    const credential = { id: "BwgJ==", rawId: bytes(7, 8, 9), type: "public-key", response: { ...buffers, ...response },
+      getClientExtensionResults: () => extensions } as unknown as Credential;
+    return { create: async () => credential, get: async () => credential };
+  };
+  // no getTransports, no authenticatorAttachment, no credProps (older Safari and Firefox)
+  assert.deepEqual(await createPasskey(odd({}, {}), CREATION, OPEN), { ok: true, credential: {
+    id: "BwgJ", rawId: "BwgJ", type: "public-key", authenticatorAttachment: null, clientExtensionResults: {},
+    response: { clientDataJSON: "AQ", attestationObject: "Ag", transports: [] } } });
+  // as the second step a key may give no user handle; empty means the same, and the server would refuse ""
+  for (const userHandle of [null, undefined, bytes()]) {
+    const signed = await getPasskey(odd({ userHandle }, { credProps: { rk: null } }), REQUEST, OPEN);
+    assert.ok(signed.ok);
+    assert.equal(signed.credential.response.userHandle, null);
+    assert.deepEqual(signed.credential.clientExtensionResults, {});
+  }
 });
 
 test("no answer from the browser is said too", async () => {
   const none: CredentialSource = { create: async () => null, get: async () => null };
-  assert.deepEqual(await getPasskey(none, REQUEST), { ok: false, message: "The browser gave no passkey back." });
+  assert.deepEqual(await getPasskey(none, REQUEST, OPEN), { ok: false, message: "The browser gave no passkey back." });
 });
 
 test("no passkey support is seen", () => {

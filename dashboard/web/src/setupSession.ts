@@ -13,6 +13,8 @@ type AccountStep = Extract<SetupState, { readonly step: "account" }>;
 export interface SetupView {
   readonly setup: SetupState;
   readonly busy: boolean;
+  /** The browser asks for the new passkey; the password can still be chosen, which ends that request. */
+  readonly asking?: boolean;
 }
 
 /** A name or password the server turns down is explained by its own sentence. */
@@ -33,6 +35,8 @@ export class SetupSession {
   private account: AccountStep = { step: "account", reset: false };
   /** Counts the checks of the link: the answer to anything sent before the last one is dropped. */
   private round = 0;
+  /** The browser's passkey request that is open. */
+  private asking: AbortController | null = null;
 
   constructor(client: Client, credentials: CredentialSource | null = null) {
     this.client = client;
@@ -60,7 +64,7 @@ export class SetupSession {
 
   /** Asks what the link is before showing anything of it; also "Try again" and "Start over". */
   async check(): Promise<void> {
-    const round = ++this.round;
+    const round = this.newRound();
     this.show({ step: "checking" }, true);
     // also gets the pre-session and its token that the writes need
     const me = await this.me();
@@ -109,12 +113,13 @@ export class SetupSession {
   choose(passkey: boolean): void {
     const at = this.current.setup;
     if ((at.step !== "offer" && at.step !== "account") || this.current.busy) return;
+    this.newRound();
     this.show(passkey ? this.first() : this.account);
   }
 
   async passkey(name: string): Promise<void> {
     const at = this.current.setup;
-    if (at.step !== "offer" || this.current.busy || this.credentials === null) return;
+    if (at.step !== "offer" || this.current.busy || this.asking !== null || this.credentials === null) return;
     const round = this.round;
     this.show(at, true);
     const failed = (error: SetupError): void => this.show({ ...at, error });
@@ -127,8 +132,13 @@ export class SetupSession {
       if (round !== this.round) return;
       return failed(serverRefusal(begun));
     }
-    const made = await createPasskey(this.credentials, begun.value.options);
+    const asking = new AbortController();
+    this.asking = asking;
+    this.show(at, false, true);
+    const made = await createPasskey(this.credentials, begun.value.options, asking.signal);
     if (round !== this.round) return;
+    this.asking = null;
+    this.show(at, true);
     if (!made.ok) return failed({ kind: "refused", message: made.message });
     // sent once: the challenge is used up by it, so a second try could only be refused
     const result = await this.client.api.setup_passkey_finish({ credential: made.credential });
@@ -230,8 +240,15 @@ export class SetupSession {
     return result;
   }
 
-  private show(setup: SetupState, busy = false): void {
-    this.current = { setup, busy };
+  /** From here on, the answer to anything sent before is dropped, and the browser's request closes. */
+  private newRound(): number {
+    this.asking?.abort();
+    this.asking = null;
+    return ++this.round;
+  }
+
+  private show(setup: SetupState, busy = false, asking = false): void {
+    this.current = { setup, busy, ...(asking ? { asking } : {}) };
     for (const listener of this.listeners) listener(this.current);
   }
 }

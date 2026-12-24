@@ -67,6 +67,8 @@ export class AccountPage {
   /** The change that waits for the step-up. */
   private waiting: (() => Promise<void>) | null = null;
   private closed = false;
+  /** The browser's passkey request that is open. */
+  private asking: AbortController | null = null;
 
   /** `onLeave`: this person isn't signed in here any more. */
   constructor(client: Client, user: { readonly id: number; readonly name: string }, onLeave: () => void,
@@ -95,6 +97,7 @@ export class AccountPage {
   /** The screen closed: codes and keys are dropped, and late answers change nothing. */
   close(): void {
     this.closed = true;
+    this.asking?.abort();
     this.waiting = null;
     this.listeners.clear();
     this.current = EMPTY;
@@ -173,7 +176,9 @@ export class AccountPage {
     if (credentials === null) return;
     const failed = (error: Refusal): void => this.set({ problem: serverRefusal(error) });
     await this.change(() => this.client.api.auth_passkey_register_begin(null), async (options) => {
-      const made = await createPasskey(credentials, options);
+      this.asking = new AbortController();
+      const made = await createPasskey(credentials, options, this.asking.signal);
+      this.asking = null;
       if (this.closed) return;
       if (!made.ok) return this.set({ problem: { kind: "refused", message: made.message } });
       await this.attempt(() => this.client.api.auth_passkey_register_finish({ credential: made.credential }),
@@ -192,7 +197,9 @@ export class AccountPage {
   reviewPasskey(id: number): void {
     const passkey = this.current.passkeys.find((item) => item.id === id);
     if (this.current.busy || passkey === undefined || passkey.pending_until === null) return;
-    this.set({ synced: { id, warning: passkey.message } });
+    // the list says only why it is a synced one; what that means belongs to the warning (D-159)
+    const warning = `${passkey.message} When you sign in with it, you still need a second step, such as a code.`;
+    this.set({ synced: { id, warning } });
   }
 
   /** The warning was read: the passkey counts from now on. */
