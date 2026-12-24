@@ -359,6 +359,7 @@ class HostRegistration(Base):
         rc, out, err = self.run_cmd()
         self.assertNotEqual(rc, 0)
         self.assertIn("already", err + out)
+        self.assertIn("If that wasn't this host", err + out)      # another computer may have given this name (S10)
         self.assertEqual(len(store.host_machine_users(self.conn, socket.gethostname())), 1)
 
     def test_it_refuses_inside_the_container(self):

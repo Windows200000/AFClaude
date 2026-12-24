@@ -181,7 +181,6 @@ import getpass
 import json
 import os
 import re
-import shlex
 import sqlite3
 import subprocess
 import sys
@@ -612,6 +611,8 @@ def machine_file_free(path, force):
     if os.path.lexists(path) and not force:
         raise ValueError(f"{path} exists: this machine has a token already (--force replaces it, --print shows "
                          "the new one instead)")
+    if os.path.isdir(path):
+        raise ValueError(f"{path} is a directory: give the token file's own path")
     d = os.path.dirname(path) or "."
     os.makedirs(d, mode=0o700, exist_ok=True)
     secure_token_dir(d)
@@ -675,9 +676,12 @@ def register_host(conn, args):
     host = identity.host_name()
     have = store.host_machine_users(conn, host)
     if have:
-        raise ValueError(f"this host already has a machine user (#{have[0]}): nothing registered. A lost token: "
-                         f"`machine code --user {have[0]}`, then `machine register CODE --force`; the grant: "
-                         f"`grant set {have[0]} --owner`")
+        # another computer can have registered under this host's name (S10): never advise the grant unchecked
+        raise ValueError(f"a machine user registered under this host's name exists already (#{have[0]}): nothing "
+                         "registered. If that wasn't this host (`machine list`; a computer names itself), remove it: "
+                         f"`machine revoke {have[0]}`, then run register-host again. If it was, a lost token: "
+                         f"`machine code --user {have[0]}`, then `machine register CODE --force` here; only after "
+                         f"that the grant: `grant set {have[0]} --owner`")
     path = args.file or MACHINE_FILE
     machine_file_free(path, False)
     code = roles.new_registration_code()
@@ -732,23 +736,21 @@ def register_remote(args):
     try:
         write_machine_file(path, {"token": r.token, "user_id": r.user_id, "label": r.label, "token_id": r.token_id,
                                   "hostname": host}, replace=args.force)
-    except OSError as e:     # the token is not printed: a new code, and the orphan machine goes
+    except OSError as e:     # the token is not printed: a new code, and an orphan machine goes (a re-issued one stays)
+        fix = (f"on the AFClaude host: `afclaude machine code --user {r.user_id}`" if r.reissued else
+               f"and remove machine {r.user_id} on the AFClaude host: `afclaude machine revoke {r.user_id}`")
         raise ValueError(f"the token file {path} could not be written ({type(e).__name__}: {e}); the code is used "
-                         f"up. Ask for a new one, and remove machine {r.user_id} on the AFClaude host: "
-                         f"`afclaude machine revoke {r.user_id}`") from e
+                         f"up. Ask for a new one, {fix}") from e
     if args.json:
         return dump({"user_id": r.user_id, "token_id": r.token_id, "label": r.label, "reissued": r.reissued,
                      "file": path})
-    token = ("$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"token\"])' "
-             f"{shlex.quote(os.path.abspath(path))})")
     what = "re-issued for" if r.reissued else "registered"
     return print(f"machine {r.user_id} ({r.label}) {what}; token written to {path} (mode 0600).\n"
                  "It has no rights until an owner grants them.\n"
                  "Next, add the MCP server to Claude Code on this computer (this changes your Claude config, so you "
                  "run it):\n"
-                 f"  claude mcp add --scope user --transport http afclaude {shlex.quote(server.origin + '/mcp')} \\\n"
-                 f"    --header \"Authorization: Bearer {token}\" "
-                 f"--header {shlex.quote('X-AFClaude-Hostname: ' + host)}\n"
+                 f"  {machine_remote.mcp_command(server, os.path.abspath(path))}\n"
+                 "Claude Code reads the token from its file at each connection; keep the file where it is.\n"
                  "The address is the reverse proxy's /mcp route; through your own tunnel use the forwarded MCP "
                  "port instead (mcp_register.md).")
 
@@ -772,7 +774,8 @@ def run_machine(conn, args):
                      "the code)")
     if mc == "register":
         if args.code is not None:
-            raise ValueError(f"{args.target!r} is no address (https://host[:port]); with a code alone, leave it out")
+            raise ValueError("the first argument is no address (https://host[:port]); a code alone goes there without "
+                             "a second argument")       # not echoed: it may be the code
         code = args.target or ask_code()
         host = identity.host_name()          # the clone check compares against it (the container's own id is never one)
         path = args.file or MACHINE_FILE

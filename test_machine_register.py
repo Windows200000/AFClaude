@@ -5,23 +5,26 @@ endpoint machines/register against the app with real rows, its client (machine_r
 
 Needs the venv: .venv/bin/python -m unittest test_machine_register
 """
+import dataclasses
 import glob
 import json
 import logging
 import os
+import shlex
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 from test_dashboard_login import HERE, HOME, OTHER, PUBLIC, SKIP, Case
 
 import actions
-import identity
 import machine_remote
 import roles
 import store
@@ -125,6 +128,39 @@ class Endpoint(Case):
         self.error(self.register(code, **{"Sec-Fetch-Site": "cross-site"}), 403, "forbidden")
         self.assertEqual(self.register(code).status_code, 200)                                    # still unused
 
+    def test_only_this_endpoint_skips_the_session(self):
+        from dashboard.routes import ENDPOINTS
+        self.assertEqual([ep.name for ep in ENDPOINTS if ep.no_session], ["machines_register"])
+        with self.assertRaises(ValueError):
+            dataclasses.replace(next(ep for ep in ENDPOINTS if ep.name == "me"), no_session=True)
+
+    def test_a_host_name_is_no_markup_or_shell_text(self):
+        code, _ = self.mint()
+        for name in ("<img/src=x>", "$(id)", "`id`", "[a](https://evil.example.test)", "a;b", "a'b"):
+            self.error(self.register(code, name), 422, "validation")
+        self.assertEqual(self.register(code, "my_box-1.example.test").status_code, 200)
+
+    def test_a_code_of_someone_who_is_no_owner_any_more_is_refused(self):
+        boxes = [self.register(self.mint()[0], n).json()["user_id"] for n in ("issuer", "target")]
+        for uid in boxes:
+            actions.perform(self.conn, "grant.set", {"user_id": uid, "scope": "owner"}, actor="cli", via="cli")
+        codes = [self.mint(actor=f"machine:{boxes[0]}")[0],
+                 self.mint(actor=f"machine:{boxes[0]}", user_id=boxes[1])[0]]
+        actions.perform(self.conn, "grant.remove", {"user_id": boxes[0], "scope": "owner"}, actor="cli", via="cli")
+        for code in codes:             # the second would have been an owner's token
+            self.error(self.register(code), 410, "gone")
+
+    def test_a_database_error_uses_no_code(self):
+        code, _ = self.mint()
+        busy = sqlite3.OperationalError("database is locked")
+        with mock.patch.object(store, "add_machine_token", side_effect=busy), \
+                mock.patch.object(store, "_sleep"), self.assertLogs("afclaude.web", level="ERROR") as logs:
+            r = self.register(code)
+        self.error(r, 503, "unavailable")
+        self.assertNotIn(code, r.text + "\n".join(logs.output))
+        self.assertEqual(store.list_users(self.conn, "machine"), [])
+        self.assertEqual(self.register(code).status_code, 200)
+
     def test_two_at_once_one_wins(self):
         code, _ = self.mint()
         start, got = threading.Barrier(2), []
@@ -180,15 +216,17 @@ class Endpoint(Case):
         self.assertEqual(os.stat(token_file).st_mode & 0o777, 0o600)
         self.assertNotIn(rec["token"].rsplit("_", 1)[1], p.stdout + p.stderr)
         self.assertIn(f"{url}/mcp", p.stdout)
-        self.assertIn(f"X-AFClaude-Hostname: {identity.host_name()}", p.stdout)
         self.assertEqual(actions.check_machine_token(self.conn, rec["token"])[1], "ok")
         self.assertEqual([f for f in glob.glob(os.path.join(checkout, "**"), recursive=True)
                           if f.endswith((".db", ".sqlite", ".sqlite3"))], [])
 
-        # the printed command substitution yields the token, and nothing else
-        inner = p.stdout.split("Bearer ", 1)[1].split('" --header', 1)[0]
-        self.assertEqual(subprocess.run(["bash", "-c", f'printf %s "{inner}"'], capture_output=True, text=True,
-                                        timeout=60).stdout, rec["token"])
+        # the printed line holds no token; its helper gives Claude Code both headers
+        line = next(x for x in p.stdout.splitlines() if x.startswith("  claude mcp "))
+        config = json.loads(shlex.split(line)[-1])
+        self.assertEqual((config["type"], config["url"]), ("http", f"{url}/mcp"))
+        out = subprocess.run(["sh", "-c", config["headersHelper"]], capture_output=True, text=True, timeout=60).stdout
+        self.assertEqual(json.loads(out), {"Authorization": f"Bearer {rec['token']}",
+                                           "X-AFClaude-Hostname": socket.gethostname()})
 
         second, _ = self.mint()
         kept = cli(url, second)                                          # an existing token stays
@@ -204,6 +242,14 @@ class Endpoint(Case):
         used = cli(url, second, "--force")
         self.assertEqual(used.returncode, 1)
         self.assertIn("new one", used.stderr)
+        mine, _ = self.mint(user_id=rec["user_id"])
+        full = cli(url, mine, "--file", "/dev/full/x")
+        self.assertEqual(full.returncode, 1)                              # nowhere to write: before the code is sent
+        self.assertIn("directory", cli(url, mine, "--force", "--file", home).stderr)
+        swapped = cli(mine, url)
+        self.assertEqual(swapped.returncode, 1)
+        self.assertNotIn(mine, swapped.stdout + swapped.stderr)
+        self.assertEqual(self.register(mine).status_code, 200)            # still unused
         for args, word in ((("http://dashboard.example.test", "X"), "https"), ((url, "X", "--print"), "--print")):
             refused = cli(*args)
             self.assertEqual(refused.returncode, 1, refused.stdout)
@@ -219,7 +265,10 @@ class Url(unittest.TestCase):
                             ("http://[::1]:8000", "http://[::1]:8000")):
             self.assertEqual(machine_remote.parse_url(url).origin, origin)
         for url in ("http://afc.example.test", "http://192.0.2.1", "ftp://localhost", "https://", "https://a/b",
-                    "https://u:p@afc.example.test", "https://afc.example.test?x=1", "afc.example.test"):
+                    "https://u:p@afc.example.test", "http://localhost.example.test", "http://127.0.0.1.example.test",
+                    "http://127.1", "http://localhost@evil.example.test", "http://evil.example.test#@localhost",
+                    "https://b\u00fccher.example.test", "https://a b", "https://a%2fb", "https://afc.example.test:x",
+                    "https://[::1%25eth0]", "https://a\\b", "https://afc.example.test?x=1", "afc.example.test"):
             with self.assertRaises(ValueError, msg=url):
                 machine_remote.parse_url(url)
 
@@ -280,10 +329,43 @@ class Answers(unittest.TestCase):
                              (200, json.dumps({"token": TOKEN}).encode())):
             said = self.fails(url, status, body)
             self.assertIn("machine revoke", said)
+        for body in (b"[" * 60000, json.dumps({"token": TOKEN + "\n", "token_id": 1, "user_id": 2, "label": "h",
+                                               "reissued": False}).encode(),
+                     json.dumps({"token": TOKEN, "token_id": 1, "user_id": 2, "label": "h", "reissued": False})
+                     .replace("2", "1e999", 1).encode()):
+            self.assertIn("not a registration", self.fails(url, 200, body))
+        self.fails(url, 500, b"[" * 60000)
         ok = {"token": TOKEN, "token_id": 1, "user_id": 2, "label": "h", "reissued": False}
         self.status, self.body, self.headers = 200, json.dumps(ok).encode(), ()
         self.assertEqual(machine_remote.register(machine_remote.parse_url(url), "C", "h").token, TOKEN)
         self.assertEqual(self.seen[-1][:2], (machine_remote.PATH, url))
+
+    def test_a_trickling_server_does_not_hold_the_client(self):
+        done = threading.Event()
+        self.addCleanup(done.set)
+
+        def serve(sock):
+            peer, _ = sock.accept()
+            with peer:
+                peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 60000\r\n\r\n")
+                while not done.wait(0.1):
+                    try:
+                        peer.sendall(b" ")
+                    except OSError:
+                        return
+        sock = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(sock.close)
+        threading.Thread(target=serve, args=(sock,), daemon=True).start()
+        began = time.monotonic()
+        with self.assertRaisesRegex(machine_remote.RegisterError, "machine revoke"):
+            machine_remote.register(machine_remote.parse_url(f"http://127.0.0.1:{sock.getsockname()[1]}"), "C", "h",
+                                    timeout=1)
+        self.assertLess(time.monotonic() - began, 10)
+
+    def test_a_host_name_the_server_refuses_is_not_sent(self):
+        with self.assertRaisesRegex(machine_remote.RegisterError, "not used"):
+            machine_remote.register(machine_remote.parse_url("http://" + self.serve()), "C", "a\nb")
+        self.assertEqual(self.seen, [])
 
     def test_nothing_listening(self):
         address = "127.0.0.1:%d" % self.http.server_address[1]

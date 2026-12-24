@@ -3,13 +3,19 @@ spends a one-time code and gets its machine token. Stdlib only. `tasks.py machin
 and writes the token file.
 
 https only (plain http to localhost); no redirect is followed (http.client), a certificate error is an error, no
-proxy from the environment. The token and the code are in no error message.
+proxy from the environment, and the whole answer has TIMEOUT_S. The token and the code are in no error message.
+mcp_command() is the line that adds the MCP server to Claude Code, without the token in it.
 """
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
+import re
+import shlex
+import socket
 import ssl
+import threading
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -18,7 +24,10 @@ import roles
 PATH = "/api/v1/machines/register"
 TIMEOUT_S = 30.0
 ANSWER_MAX = 64 * 1024
+LABEL_MAX = 128
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_HOST_RE = re.compile(r"[a-z0-9._-]+")
+_HOSTNAME_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")      # as api_types.MachineRegisterRequest.hostname
 
 
 class RegisterError(ValueError):
@@ -42,6 +51,14 @@ def parse_url(url: str) -> Server:
     host = (parts.hostname or "").lower()
     if parts.scheme not in ("https", "http") or not host:
         raise RegisterError("the address must be https://host[:port]")
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host.replace("%", "x"))        # no zone: it names an interface of this computer
+        except ValueError:
+            raise RegisterError("the address must be https://host[:port]") from None
+    elif not _HOST_RE.fullmatch(host):      # Python and browsers map some international names to different ones
+        raise RegisterError("the host in the address may have only ASCII letters, digits, dots and dashes (write an "
+                            "international name in its xn-- form)")
     if parts.path not in ("", "/") or parts.query or parts.fragment or parts.username or parts.password:
         raise RegisterError("the address must be only https://host[:port]")
     if parts.scheme == "http" and host not in LOCAL_HOSTS:
@@ -64,11 +81,16 @@ class Registered:
 
 _UNUSED = "nothing was registered and the code is not used"
 _LOST = ("the answer is lost and the code may be used up. Ask for a new code (on the AFClaude host: "
-         "`afclaude machine code`); if a machine was registered for this attempt, remove it there: "
-         "`afclaude machine list`, then `afclaude machine revoke <id>`")
+         "`afclaude machine code`, with `--user <id>` again if this code re-issued a machine's token); if a new "
+         "machine was registered for this attempt, remove it there: `afclaude machine list`, then "
+         "`afclaude machine revoke <id>`")
 
 
 def register(server: Server, code: str, hostname: str, timeout: float = TIMEOUT_S) -> Registered:
+    """timeout: for connecting, and then for the whole exchange (a server that trickles its answer included)."""
+    if not _HOSTNAME_RE.fullmatch(hostname):
+        raise RegisterError(f"this computer's host name can't be registered (letters, digits, dots, dashes and "
+                            f"underscores only): change it first; {_UNUSED}")
     conn: http.client.HTTPConnection
     if server.scheme == "https":
         conn = http.client.HTTPSConnection(server.host, server.port, timeout=timeout,
@@ -80,8 +102,12 @@ def register(server: Server, code: str, hostname: str, timeout: float = TIMEOUT_
             conn.connect()
         except ssl.SSLCertVerificationError as e:
             raise RegisterError(f"the server's certificate is not valid ({e.verify_message}): {_UNUSED}") from e
-        except OSError as e:
+        except (OSError, UnicodeError) as e:      # UnicodeError: a name DNS can't have
             raise RegisterError(f"can't connect to {server.origin} ({e}): {_UNUSED}") from e
+        # shut down below TLS, from the timer's thread: the read ends at once, with an error or a cut-off answer
+        deadline = threading.Timer(timeout, _cut, (conn.sock,))
+        deadline.daemon = True
+        deadline.start()
         try:
             conn.request("POST", PATH, json.dumps({"code": code, "hostname": hostname}).encode(),
                          {"Host": server.netloc, "Origin": server.origin, "Content-Type": "application/json"})
@@ -89,6 +115,8 @@ def register(server: Server, code: str, hostname: str, timeout: float = TIMEOUT_
             status, raw = response.status, response.read(ANSWER_MAX)
         except (OSError, http.client.HTTPException) as e:
             raise RegisterError(f"no answer from {server.origin} ({type(e).__name__}): {_LOST}") from e
+        finally:
+            deadline.cancel()
     finally:
         conn.close()
     if status == 200:
@@ -108,11 +136,18 @@ def register(server: Server, code: str, hostname: str, timeout: float = TIMEOUT_
     raise RegisterError(f"the server failed ({status}: {said}): {_LOST}")
 
 
+def _cut(sock: socket.socket) -> None:
+    try:
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except OSError:          # closed meanwhile: the exchange is over
+        pass
+
+
 def _message(raw: bytes) -> str:
     """The server's error sentence, printable characters only (it goes to a terminal)."""
     try:
         text = str(json.loads(raw)["error"]["message"])
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         return "no error message"
     return "".join(c for c in text if c.isprintable())[:300]
 
@@ -120,8 +155,23 @@ def _message(raw: bytes) -> str:
 def _registered(raw: bytes) -> Registered:
     try:
         d = json.loads(raw)
-        roles.parse_token(d["token"])
+        token_id, secret = roles.parse_token(d["token"])
+        if d["token"] != roles.format_token(token_id, secret):       # parse_token allows white space around it
+            raise ValueError
         return Registered(d["token"], int(d["token_id"]), int(d["user_id"]),
-                          "".join(c for c in str(d["label"]) if c.isprintable()), bool(d["reissued"]))
-    except (ValueError, KeyError, TypeError):    # no `from`: a parse error could quote the answer, and the token in it
+                          "".join(c for c in str(d["label"]) if c.isprintable())[:LABEL_MAX], bool(d["reissued"]))
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError):    # no `from`: a parse error could quote the answer, and the token in it
         raise RegisterError(f"the answer is not a registration (is this the AFClaude dashboard?): {_LOST}") from None
+
+
+_HEADERS = ('import json,socket,sys; print(json.dumps({"Authorization": "Bearer " + json.load(open(sys.argv[1]))["token"], '
+            '"X-AFClaude-Hostname": socket.gethostname()}))')
+
+
+def mcp_command(server: Server, token_file: str) -> str:
+    """The shell line that adds the MCP server: Claude Code's `headersHelper` reads the token file at each
+    connection, so the token is in no argument list and no Claude config, a re-issued token needs no new line, and a
+    cloned computer sends its own name (D-198's alert)."""
+    helper = f"python3 -c {shlex.quote(_HEADERS)} {shlex.quote(token_file)}"
+    config = {"type": "http", "url": f"{server.origin}/mcp", "headersHelper": helper}
+    return f"claude mcp add-json --scope user afclaude {shlex.quote(json.dumps(config))}"
