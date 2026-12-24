@@ -114,3 +114,15 @@ test("keeping the zone in use saves that one", async () => {
   assert.equal(server.time_zone, "Pacific/Auckland");
   assert.equal(server.count("POST /api/v1/account/time-zone"), 1);
 });
+
+test("someone else signed in meanwhile in another tab: their time zone isn't set by this page", async () => {
+  const server = new FakeServer();
+  server.signInElsewhere({ ...server.user, time_zone_set: false });
+  const { page } = open("/", server);
+  await page.until(() => page.text().includes("Your time zone"));
+  server.signInElsewhere({ id: 2, role: "owner", name: "kim", time_zone_set: false, time_zone_moves_run_hours: true });
+  await page.press(page.button("Save"));
+  await page.until(() => page.text().includes("The run hours use it too."));     // now asked as kim
+  assert.equal(server.user.time_zone_set, false);
+  assert.equal(server.time_zone, "Europe/Berlin");
+});

@@ -158,3 +158,37 @@ test("another link put into the open page is checked in its place", async () => 
   assert.equal(hash(), "");
   assert.equal(server.count("POST /api/v1/setup/check"), 2);
 });
+
+/** At the second step, the app's code still to be typed. */
+async function appStep() {
+  const made = open(LINK);
+  await made.shows("Step 1 of 3");
+  await made.page.send({ username: "alex", password: LONG });
+  await made.shows("Step 2 of 3");
+  return made;
+}
+
+test("the answer with the recovery codes is lost on the way: sending the code again gets them", async () => {
+  const { server, page, shows } = await appStep();
+  server.override.set("/api/v1/setup/confirm", "lost");
+  await page.send({ code: TOTP });
+  await shows("Can't reach AFClaude.");
+  assert.ok(server.owned, "the account is written");
+  server.override.clear();
+  await page.send({ code: TOTP });
+  await shows("AAAA-BBBB-CCCC-DDDD");
+});
+
+test("the recovery codes are shown whatever else was pressed meanwhile, and another link doesn't take them away", async () => {
+  const { server, page, shows, paste, hash } = await appStep();
+  const sent = page.send({ code: TOTP });
+  await page.press(page.button("Start over"));
+  await sent;
+  await shows("AAAA-BBBB-CCCC-DDDD");
+  const calls = server.calls.length;
+  paste(LINK);
+  await new Promise((done) => setTimeout(done, 5));
+  assert.ok(page.text().includes("AAAA-BBBB-CCCC-DDDD"), page.text());
+  assert.equal(server.calls.length, calls);
+  assert.equal(hash(), "", "still taken off the address");
+});

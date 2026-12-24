@@ -35,10 +35,13 @@ export class FakeServer {
   owned = false;
   /** A setup begun and not yet confirmed. */
   begun = false;
+  /** The setup was confirmed: a repeated confirmation gets the same answer (dashboard/registration.py). */
+  confirmed = false;
   /** False: a server before the setup endpoints, which gives no `details.reason`. */
   reasons = true;
-  /** Set: a reply of its own for the next calls of that path, or "offline". */
-  readonly override = new Map<string, Response | "offline">();
+  /** Set: a reply of its own for the next calls of that path, or "offline"; "lost": done, but the answer
+   * never arrives. */
+  readonly override = new Map<string, Response | "offline" | "lost">();
   /** Every call, as "METHOD path". */
   readonly calls: string[] = [];
   readonly bodies: unknown[] = [];
@@ -48,6 +51,12 @@ export class FakeServer {
   /** The session is gone: it ran out, or was ended elsewhere. */
   expire(): void {
     this.who = { kind: "none" };
+  }
+
+  /** Another tab of the same browser signed out, and this person in. */
+  signInElsewhere(user: MeUser): void {
+    this.user = user;
+    this.renew({ kind: "in" });
   }
 
   count(call: string): number {
@@ -94,9 +103,10 @@ export class FakeServer {
         provisioning_uri: "otpauth://totp/x", seed_base32: "ABCDEFGHJKMNPQRS", qr_svg: "data:image/svg+xml,x" });
     }
     if (path === "/api/v1/setup/confirm") {
-      if (!this.begun) return refused(409, "conflict", "this setup has run out: start over");
+      if (!this.begun && !this.confirmed) return refused(409, "conflict", "this setup has run out: start over");
       if (sent["code"] !== TOTP) return refused(422, "validation", "the code is wrong");
       this.begun = false;
+      this.confirmed = true;
       this.link = null;
       this.owned = true;
       return answer(200, { username: "alex", recovery_codes: ["AAAA-BBBB-CCCC-DDDD", "EEEE-FFFF-GGGG-HHHH"] });
@@ -139,8 +149,10 @@ export class FakeServer {
       this.bodies.push(body);
       const other = this.override.get(path);
       if (other === "offline") throw new TypeError("offline");
-      if (other !== undefined) return other.clone();
-      return this.handle(method, path, init.headers as Record<string, string>, body);
+      if (other !== undefined && other !== "lost") return other.clone();
+      const reply = this.handle(method, path, init.headers as Record<string, string>, body);
+      if (other === "lost") throw new TypeError("connection reset");
+      return reply;
     },
   };
 

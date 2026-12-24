@@ -47,6 +47,8 @@ export class SetupSession {
 
   /** The page was opened, or another link was put into its address; "" is an address without one. */
   async open(token: string): Promise<void> {
+    // the recovery codes are shown only here, and only once: they stay until the reader goes on
+    if (this.current.setup.step === "codes") return;
     if (token !== "") this.token = token;
     await this.check();
   }
@@ -100,11 +102,13 @@ export class SetupSession {
     const round = this.round;
     this.show(at, true);
     const result = await this.post(() => this.client.api.setup_confirm({ code }));
-    if (round !== this.round) return;
     if (result.ok) {
+      // the account is written: whatever was pressed or opened meanwhile, the codes come first
+      this.round += 1;
       this.token = "";
       return this.show({ step: "codes", codes: result.value.recovery_codes });
     }
+    if (round !== this.round) return;
     if (result.code === "validation") return this.show({ ...at, error: { kind: "wrong" } });
     if (result.code === "not_found") return this.check();
     if (result.code === "conflict") {

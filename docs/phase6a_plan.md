@@ -105,7 +105,7 @@ The session's role is the user's highest on any project, so it only gates the en
 - `afclaude admin setup-link` prints `<public URL>/setup#<token>`; `afclaude setup` prints it as its last step once the dashboard is on. Links are made only at a terminal (D-439), so on the server: `docker exec -it afclaude-mcp afclaude admin setup-link`; without one (a Claude chat, a script, the host wrapper, which passes no terminal) the commands refuse and the setup names this command instead. The token (256 bit) is in the fragment, so no server or proxy log ever has it. It is never written to a service log.
 - Stored as a hash in `setup_codes` (kind `first_owner`), single-use, 24 h, a new link ends the old one. Minting is refused once a person owner exists; machine owners don't count.
 - The page posts the token with username and password (`setup/begin`), shows the QR code and seed, and `setup/confirm` with the first TOTP code does it all in one transaction: no person owner yet, token claimed, user + owner grant + password + TOTP + recovery codes written. Two racing browsers have one winner; any failure leaves the link usable.
-- Then the ten recovery codes, shown once, with a "saved" confirmation.
+- Then the ten recovery codes, shown once, with a "saved" confirmation. If the answer that carries them is lost, the same browser gets it again for a code of the new app (ten minutes, at most four wrong codes; nothing is written twice). A reload or a closed tab loses them: the person can sign in, and makes new ones on the account page (S7b).
 - `setup/status` is public and says only `open` or `done`.
 - `afclaude admin reset-auth <user>` (host access) clears a user's factors and sessions and prints a link of kind `reset` for the same page.
 

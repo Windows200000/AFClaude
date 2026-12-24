@@ -151,7 +151,8 @@ export class SignInSession {
     let result = await this.client.api.account_time_zone({ time_zone });
     if (!result.ok && (result.code === "unauthenticated" || staleSession(result))) {
       const me = await this.me();
-      if (me.ok && me.value.user === null) return this.apply(me);
+      // signed out, or someone else signed in in another tab: the choice wasn't theirs
+      if (me.ok && me.value.user?.id !== at.user.id) return this.apply(me);
       result = me.ok ? await this.client.api.account_time_zone({ time_zone }) : me;
     }
     if (!result.ok) return this.set({ ...at, zone_error: failureOf(result), busy: false });
