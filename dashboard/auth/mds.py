@@ -17,7 +17,7 @@ authenticator models count as hardware-bound.
 fido2's own parse_blob() is not used: it checks the chain strictly in x5c order with the root
 appended, which fails since FIDO's move to Root R46 (the x5c also carries an R46-by-R3
 cross-certificate), and it checks neither dates nor the certificate's name. Nothing here touches
-the DB (the mds_cache table and its action come after the 3a merge, §4); refresh() takes the
+the DB (dashboard/mds_cache.py stores the record through auth.mds_store); refresh() takes the
 stored serial and the last fetch time and returns the record to store.
 """
 from __future__ import annotations

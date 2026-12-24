@@ -49,6 +49,7 @@ the setting checks, _check_version) or use them only as lookup keys.
 """
 from __future__ import annotations
 
+import base64
 import copy
 import difflib
 import hashlib
@@ -64,7 +65,7 @@ import sys
 import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Callable, Optional, TypeVar
 from zoneinfo import ZoneInfo
 
@@ -1499,6 +1500,9 @@ SETTINGS: dict[str, Setting] = {
                                       "killed and fails (D-234)", "automation"),
     "runner_timeout_prune_runs": _num(10, 0.5, 720, "Runner: minutes the daily prune of its run records may "
                                       "take before it is killed and fails (D-234)", "automation"),
+    "runner_timeout_mds_refresh": _num(2, 0.5, 720, "Runner: minutes the daily refresh of the security-key list "
+                                       "(FIDO metadata) may take before it is killed and fails (D-234)",
+                                       "automation"),
     "runner_timeout_proposal_alert": _num(2, 0.5, 720, "Runner: minutes a proposal-alert run may take before it "
                                           "is killed and fails (D-234)", "automation"),
     # phase 5c B3: snapshot + vacuum + gzip + verify of the whole database, then the prune
@@ -1638,6 +1642,8 @@ SETTINGS: dict[str, Setting] = {
                                    "changes need no new authentication (step-up)", "auth"),
     "auth_max_sessions_per_user": _int(10, 1, 50, "Dashboard: browser sessions one user may have at once; a new "
                                        "login ends the oldest", "auth"),
+    "auth_mds_max_age_days": _int(30, 7, 90, "Dashboard: days since the last successful check of the security-key "
+                                  "list (FIDO metadata) after which a security key alone no longer signs in", "auth"),
     "auth_login_rate": Setting({"account_failures": 5, "ip_failures": 20, "window_min": 15}, _login_rate,
                                "Dashboard: failed sign-ins allowed per account and per client address within "
                                "window_min minutes before exponential backoff (repeated failures alert)",
@@ -5569,7 +5575,8 @@ def _end_all_logins(conn: sqlite3.Connection) -> dict[str, int]:
     return {"ended_sessions": close("UPDATE auth_sessions SET ended_at=?, end_reason='revoked' WHERE ended_at IS NULL"),
             "forgotten_devices": close("UPDATE remembered_devices SET revoked_at=? WHERE revoked_at IS NULL"),
             "closed_setup_codes": close("UPDATE setup_codes SET used_at=? WHERE used_at IS NULL"),
-            "closed_registrations": close("UPDATE machine_registrations SET used_at=? WHERE used_at IS NULL")}
+            "closed_registrations": close("UPDATE machine_registrations SET used_at=? WHERE used_at IS NULL"),
+            "closed_challenges": close("UPDATE auth_challenges SET used_at=? WHERE used_at IS NULL")}
 
 
 def _set_factor(conn: sqlite3.Connection, user_id: int, kind: str, secret: str, keep: Any, version: Any,
@@ -5736,17 +5743,310 @@ def auth_forget_devices(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, device
 @action("auth.clear_factors", "user")
 def auth_clear_factors(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Result:
     """Remove a person's password, authenticator and recovery codes, end all their sessions, forget their
-    devices and known addresses (`admin reset-auth`, on the host).
-    -> {user_id, factors, ended_sessions, forgotten_devices}."""
+    devices and known addresses, and delete their passkeys and open challenges (`admin reset-auth`, on the host).
+    -> {user_id, factors, passkeys, ended_sessions, forgotten_devices}."""
     _refuse_autonomous(conn, ctx, "auth.clear_factors")
     uid = _person(conn, user_id, active=False)["id"]
     kinds = store.delete_credentials(conn, uid)
+    passkeys = store.delete_user_passkeys(conn, uid)
+    challenges = store.delete_user_challenges(conn, uid)
     ended, forgotten = _end_logins(conn, uid, None)
     places = store.delete_known_addresses(conn, uid)
-    out = {"user_id": uid, "factors": kinds, "ended_sessions": ended, "forgotten_devices": forgotten}
-    return Result(out, uid, {"factors": kinds},
-                  {"factors": [], "ended_sessions": ended, "forgotten_devices": forgotten},
-                  changed=bool(kinds or ended or forgotten or places))
+    out = {"user_id": uid, "factors": kinds, "passkeys": passkeys, "ended_sessions": ended,
+           "forgotten_devices": forgotten}
+    return Result(out, uid, {"factors": kinds, "passkeys": passkeys},
+                  {"factors": [], "passkeys": 0, "ended_sessions": ended, "forgotten_devices": forgotten},
+                  changed=bool(kinds or passkeys or challenges or ended or forgotten or places))
+
+
+# ---------------------------------------------------------------- passkeys (phase 6b P2)
+#
+# docs/phase6b_plan.md §3.2, §3.3, §3.5; D-159, D-293. The ceremonies and checks are dashboard.auth.passkeys
+# and dashboard.auth.mds (pure); dashboard/passkey_store.py calls these actions for them. A person changes only
+# their own passkeys (or the setup page while it spends a link); machine users and agents reach none of it.
+
+CHALLENGE_TTL = timedelta(minutes=5)
+CHALLENGE_KEEP = timedelta(days=1)             # past its expiry, a challenge row is deleted
+CHALLENGE_PURPOSES = ("register", "login", "factor", "stepup", "setup")
+USER_VERIFICATION = ("required", "preferred", "discouraged")
+PASSKEY_PENDING = timedelta(minutes=10)        # a synced passkey waits this long for the confirmation
+PASSKEY_KINDS = ("hardware", "synced")
+
+
+def _hex_bytes(v: Any, what: str, lo: int, hi: int) -> bytes:
+    if not isinstance(v, str) or not lo * 2 <= len(v) <= hi * 2 or not re.fullmatch(r"(?:[0-9a-f]{2})+", v):
+        raise ValueError(f"{what} must be {lo}-{hi} bytes in lower-case hex")
+    return bytes.fromhex(v)
+
+
+def _count(v: Any, what: str) -> int:
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v < 2 ** 63:
+        raise ValueError(f"{what} must be a non-negative integer")
+    return v
+
+
+def _bool_of(v: Any, what: str) -> bool:
+    if not isinstance(v, bool):
+        raise ValueError(f"{what} must be true or false")
+    return v
+
+
+def _printable(v: Any, what: str, limit: int = 200) -> str:
+    if not isinstance(v, str) or not v or len(v) > limit or any(ord(c) < 32 for c in v):
+        raise ValueError(f"{what} must be 1-{limit} printable characters")
+    return v
+
+
+def _instant(v: Any, what: str) -> str:
+    """An ISO time as the passkey tables keep it (iso_ms, so strings compare in time order)."""
+    at = store.parse_iso(_printable(v, what, 40))
+    if at is None or at.tzinfo is None:
+        raise ValueError(f"{what} must be an ISO time with its offset")
+    return store.iso_ms(at)
+
+
+@action("auth.mds_store", "mds_list", secret=("payload",))
+def auth_mds_store(conn: sqlite3.Connection, ctx: Ctx, serial: Any, fetched_at: Any, next_update: Any = None,
+                   sha256: Any = None, payload: Any = None, entry_count: Any = None) -> Result:
+    """Keep a fetched and verified FIDO metadata list (dashboard.auth.mds.refresh's result): a newer serial with
+    its payload replaces the stored one; the stored serial again (no payload) only moves checked_at; a lower one
+    is a rollback and refused. A forged list would let a software key pass as hardware, so no autonomous
+    session writes it. -> {outcome, serial}."""
+    _refuse_autonomous(conn, ctx, "auth.mds_store")
+    serial = _count(serial, "serial")
+    at = _instant(fetched_at, "fetched_at")
+    stored = store.mds_state(conn)
+    before = None if stored is None else {"serial": stored["serial"], "checked_at": stored["checked_at"]}
+    if stored is not None and serial < stored["serial"]:
+        raise Conflict(f"the metadata list is older (serial {serial}) than the stored one ({stored['serial']})")
+    if payload is None:
+        if stored is None or serial != stored["serial"]:
+            raise Conflict(f"serial {serial} is not stored, so its payload is needed")
+        store.touch_mds_list(conn, serial, at)
+        outcome = "unchanged"
+    else:
+        if stored is not None and serial == stored["serial"]:
+            raise Conflict(f"serial {serial} is stored already")
+        try:
+            blob = base64.b64decode(payload, validate=True)
+            day = date.fromisoformat(next_update)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"payload must be base64 and next_update a date: {e}") from e
+        if not blob:
+            raise ValueError("payload is empty")
+        store.put_mds_list(conn, serial, day.isoformat(), at, _sha256_hex(sha256, "sha256"), blob,
+                           _count(entry_count, "entry_count"))
+        outcome = "new"
+    return Result({"outcome": outcome, "serial": serial}, serial, before, {"serial": serial, "checked_at": at})
+
+
+def _challenge_actor(ctx: Ctx, purpose: Any, user_id: Any) -> tuple[str, int | None]:
+    """Who may begin or finish a ceremony of this purpose: a passkey login is the login page's, before any user
+    is known; the setup page's carries the user of a reset link, or none; the others are the signed-in (or
+    half signed-in) person's own."""
+    purpose = store._enum(purpose, CHALLENGE_PURPOSES, "purpose")
+    uid = None if user_id is None else _user_id(user_id)
+    if purpose in ("login", "setup"):
+        if ctx.actor != purpose:
+            raise Forbidden(f"a {purpose} challenge is the {purpose} page's (actor {ctx.actor})")
+        if purpose == "login" and uid is not None:
+            raise ValueError("a login challenge names no user")
+        return purpose, uid
+    if uid is None:
+        raise ValueError(f"a {purpose} challenge needs its user_id")
+    _acting_user(ctx, uid)
+    return purpose, uid
+
+
+def _page_audit_due(conn: sqlite3.Connection, ctx: Ctx, key: str) -> bool | None:
+    """The public pages' challenge rows: one audit row per REFUSAL_AUDIT_EVERY, as auth.record_failure's (the
+    audit log is never pruned, and anyone can start a ceremony). None for a person's own: every one."""
+    if ctx.actor not in ("login", "setup"):
+        return None
+    since = store.iso_ms(store._utcnow() - REFUSAL_AUDIT_EVERY)
+    return not store.refusal_audited_since(conn, key, since, actor=ctx.actor)
+
+
+@action("auth.challenge_begin", "auth_challenge", secret=("session_sha256", "challenge"))
+def auth_challenge_begin(conn: sqlite3.Connection, ctx: Ctx, session_sha256: Any, purpose: Any, challenge: Any,
+                         uv: Any, user_id: Any = None) -> Result:
+    """Keep a ceremony's challenge for one (pre-)session and purpose, replacing the open one, for CHALLENGE_TTL.
+    -> {id, expires_at}."""
+    _refuse_autonomous(conn, ctx, "auth.challenge_begin")
+    purpose, uid = _challenge_actor(ctx, purpose, user_id)
+    if uid is not None:
+        _person(conn, uid)
+    session = _sha256_hex(session_sha256, "session_sha256")
+    raw = _hex_bytes(challenge, "challenge", 16, 64)
+    uv = store._enum(uv, USER_VERIFICATION, "uv")
+    now = store._utcnow()
+    store.prune_challenges(conn, store.iso_ms(now - CHALLENGE_KEEP))
+    key = "auth-challenge-begin"
+    due = _page_audit_due(conn, ctx, key)
+    expires = store.iso_ms(now + CHALLENGE_TTL)
+    cid = store.put_challenge(conn, session, purpose, uid, raw, uv, store.iso_ms(now), expires)
+    return Result({"id": cid, "expires_at": expires}, cid, None, {"key": key, "purpose": purpose, "user_id": uid},
+                  changed=due)
+
+
+@action("auth.challenge_claim", "auth_challenge", secret=("session_sha256",))
+def auth_challenge_claim(conn: sqlite3.Connection, ctx: Ctx, session_sha256: Any, purpose: Any,
+                         user_id: Any = None) -> Result:
+    """Use up the open challenge of this session, purpose and user, before the answer to it is checked: a
+    replay, a second tab, another session or purpose and an expired one are refused.
+    -> {challenge (hex), uv, user_id}."""
+    _refuse_autonomous(conn, ctx, "auth.challenge_claim")
+    purpose, uid = _challenge_actor(ctx, purpose, user_id)
+    key = "auth-challenge-claim"
+    due = _page_audit_due(conn, ctx, key)
+    row = store.claim_challenge(conn, _sha256_hex(session_sha256, "session_sha256"), purpose, uid,
+                                store.iso_ms(store._utcnow()))
+    if row is None:
+        raise Conflict("no open challenge for this session: it was used, replaced or has expired")
+    out = {"challenge": bytes(row["challenge"]).hex(), "uv": row["uv"], "user_id": row["user_id"]}
+    return Result(out, row["id"], None, {"key": key, "purpose": purpose, "user_id": uid}, changed=due)
+
+
+def _passkey_view(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A passkey for results and the audit log (no key material)."""
+    return {k: row[k] for k in ("id", "user_id", "kind", "label", "aaguid", "reason", "pending_until",
+                                "disabled_at", "disabled_why")}
+
+
+def _own_passkey(conn: sqlite3.Connection, ctx: Ctx, what: str, user_id: Any, passkey_id: Any,
+                 pages: tuple[str, ...] = ()) -> tuple[int, store.Row]:
+    """The person's passkey, asked for by themselves (or one of `pages`). -> (user id, row)."""
+    _refuse_autonomous(conn, ctx, what)
+    uid = _person(conn, user_id)["id"]
+    if ctx.actor not in pages:
+        _acting_user(ctx, uid)
+    store.prune_pending_passkeys(conn)
+    row = store.get_passkey(conn, store._position(passkey_id, "passkey id"))
+    if row is None or row["user_id"] != uid:
+        raise store.NotFound(f"user {uid} has no passkey {passkey_id}")
+    return uid, row
+
+
+def _passkey_changed(conn: sqlite3.Connection, uid: int, what: str) -> tuple[list[int], list[dict[str, str]]]:
+    """After a passkey was added, confirmed, removed or disabled: forget the person's remembered devices and
+    alert the owner (deliver_alerts). -> (the devices, the alerts)."""
+    forgotten = store.revoke_remembered_devices(conn, uid)
+    login = store.get_person_login(conn, uid)
+    name = login["username"] if login else _user(conn, uid)["label"]
+    body = (f"{what} of the account {name} on the dashboard, and the account's remembered browsers were "
+            "forgotten. If its owner didn't do that, someone else is in the account: reset its sign-in from a "
+            "terminal on the server.")
+    return forgotten, [{"subject": "The sign-in to the dashboard was changed", "body": body}]
+
+
+def _passkey_result(conn: sqlite3.Connection, uid: int, pid: int, what: str,
+                    before: Mapping[str, Any] | None) -> Result:
+    forgotten, alerts = _passkey_changed(conn, uid, what)
+    row = store.get_passkey(conn, pid)
+    view = None if row is None else _passkey_view(row)
+    return Result({"passkey": view, "forgotten_devices": forgotten, "alerts": alerts}, pid, before,
+                  {**(view or {"removed": pid}), "forgotten_devices": forgotten}, changed=True)
+
+
+@action("passkey.register", "passkey", secret=("credential_id", "public_key"))
+def passkey_register(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, credential_id: Any, public_key: Any,
+                     sign_count: Any, aaguid: Any, kind: Any, reason: Any, backup_eligible: Any, backed_up: Any,
+                     attestation_format: Any, mds_serial: Any = None, mds_description: Any = None,
+                     mds_key_id: Any = None, transports: Any = None, label: Any = None) -> Result:
+    """Save a checked registration (dashboard.auth.passkeys.classify): a hardware passkey is usable at once; a
+    synced one is pending until passkey.confirm, for PASSKEY_PENDING at most. A credential id that is
+    registered already, to anyone, is refused.
+    -> {passkey, forgotten_devices, alerts}."""
+    _refuse_autonomous(conn, ctx, "passkey.register")
+    uid = _person(conn, user_id)["id"]
+    if ctx.actor != "setup":
+        _acting_user(ctx, uid)
+    kind = store._enum(kind, PASSKEY_KINDS, "kind")
+    eligible, state = _bool_of(backup_eligible, "backup_eligible"), _bool_of(backed_up, "backed_up")
+    if kind == "hardware" and (eligible or state):
+        raise ValueError("a backup-eligible passkey is not a hardware one")
+    cred = _hex_bytes(credential_id, "credential_id", 16, 1023)
+    key = _hex_bytes(public_key, "public_key", 32, 4096)
+    if transports is None:
+        transports = []
+    if not isinstance(transports, list) or len(transports) > 8:
+        raise ValueError("transports must be a list of at most 8 names")
+    names_ = [_printable(t, "a transport", 32) for t in transports]
+    serial = None if mds_serial is None else _count(mds_serial, "mds_serial")
+    desc = None if mds_description is None else _printable(mds_description, "mds_description", 500)
+    key_id = None if mds_key_id is None else _printable(mds_key_id, "mds_key_id", 100)
+    name = _label(label) if label is not None else (desc or "Passkey")[:LABEL_MAX]
+    store.prune_pending_passkeys(conn)
+    if store.find_passkey(conn, cred) is not None:
+        raise Conflict("this passkey is registered already")
+    pending = store.iso_ms(store._utcnow() + PASSKEY_PENDING) if kind == "synced" else None
+    pid = store.add_passkey(conn, user_id=uid, credential_id=cred, public_key=key,
+                            sign_count=_count(sign_count, "sign_count"), aaguid=_printable(aaguid, "aaguid", 36),
+                            kind=kind, reason=_printable(reason, "reason"), backup_eligible=eligible, backed_up=state,
+                            attestation_format=_printable(attestation_format, "attestation_format", 32),
+                            mds_serial=serial, mds_description=desc, mds_key_id=key_id,
+                            transports=json.dumps(names_), label=name, pending_until=pending)
+    what = ("A synced passkey was added, waiting for its confirmation, to the sign-in" if pending else
+            f"A {'hardware' if kind == 'hardware' else 'synced'} passkey was added to the sign-in")
+    return _passkey_result(conn, uid, pid, what, None)
+
+
+@action("passkey.confirm", "passkey")
+def passkey_confirm(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id: Any) -> Result:
+    """The person confirmed the warning: the pending synced passkey becomes usable, if its time isn't up.
+    -> {passkey, forgotten_devices, alerts}."""
+    uid, row = _own_passkey(conn, ctx, "passkey.confirm", user_id, passkey_id, pages=("setup",))
+    if not store.confirm_passkey(conn, row["id"], store.iso_ms(store._utcnow())):
+        raise Conflict("this passkey isn't waiting for a confirmation")
+    return _passkey_result(conn, uid, row["id"], "A synced passkey was confirmed for the sign-in",
+                           _passkey_view(row))
+
+
+@action("passkey.rename", "passkey")
+def passkey_rename(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id: Any, label: Any) -> Result:
+    """Rename one's own passkey. -> {passkey}."""
+    _, row = _own_passkey(conn, ctx, "passkey.rename", user_id, passkey_id)
+    name = _label(label)
+    store.rename_passkey(conn, row["id"], name)
+    return Result({"passkey": _passkey_view({**row, "label": name})}, row["id"], {"label": row["label"]},
+                  {"label": name})
+
+
+@action("passkey.remove", "passkey")
+def passkey_remove(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id: Any) -> Result:
+    """Delete one's own passkey (also how a pending one is cancelled). Refusing to remove the last way in is
+    the factors page's rule (6b P8), not this action's. -> {passkey: None, forgotten_devices, alerts}."""
+    uid, row = _own_passkey(conn, ctx, "passkey.remove", user_id, passkey_id)
+    store.delete_passkey(conn, row["id"])
+    return _passkey_result(conn, uid, row["id"], "A passkey was removed from the sign-in", _passkey_view(row))
+
+
+@action("passkey.disable", "passkey")
+def passkey_disable(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id: Any, reason: Any) -> Result:
+    """Switch a passkey off after a failed check (dashboard.auth.passkeys.check_assertion: a clone, a changed
+    backup state), by the login page or the signed-in person; it stays listed with the reason. A no-op on one
+    that is off already. -> {passkey, forgotten_devices, alerts}."""
+    uid, row = _own_passkey(conn, ctx, "passkey.disable", user_id, passkey_id, pages=("login",))
+    why = _printable(reason, "reason")
+    if not store.disable_passkey(conn, row["id"], why):
+        return Result({"passkey": _passkey_view(row), "forgotten_devices": [], "alerts": []}, row["id"], None,
+                      None, changed=False)
+    return _passkey_result(conn, uid, row["id"], f"A passkey was switched off ({why}) in the sign-in",
+                           _passkey_view(row))
+
+
+@action("passkey.used", "passkey")
+def passkey_used(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id: Any, old_count: Any,
+                 sign_count: Any, backed_up: Any) -> Result:
+    """Record an assertion that passed: the counter, backup state and last use. old_count is the counter the
+    check compared with; if it moved meanwhile, or the passkey is no longer usable, the assertion is refused.
+    -> {passkey}."""
+    _, row = _own_passkey(conn, ctx, "passkey.used", user_id, passkey_id)
+    new = _count(sign_count, "sign_count")
+    if not store.use_passkey(conn, row["id"], _count(old_count, "old_count"), new, _bool_of(backed_up, "backed_up")):
+        raise Conflict("this passkey changed or can't be used: try again")
+    return Result({"passkey": _passkey_view(row)}, row["id"], {"sign_count": row["sign_count"]},
+                  {"sign_count": new}, changed=True)
 
 
 @action("auth.clear_failures", "user", secret=("keys",))

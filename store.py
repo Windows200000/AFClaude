@@ -117,6 +117,9 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                typed_messages (goal 12 S2, additive the same way, TYPED_SCHEMA): every message
                AFClaude typed or launched with (keepalive.fire; actions.py's typed.record), its driver
                and the hash of its text, for the usage split's "who drove a turn".
+               mds_cache, passkeys, auth_challenges (phase 6b P2, additive the same way, PASSKEY_SCHEMA;
+               COLUMNS users.webauthn_handle): the FIDO metadata list, the passkeys and the open
+               WebAuthn ceremonies (actions.py's auth.mds_store, auth.challenge_* and passkey.*).
                Phase 5a A1 (additive the same way, ROLES_SCHEMA; COLUMNS tasks.blocked_by /
                forwarded_at): users (person | machine), grants (owner or project, level, source
                manual | oidc:<group>), machine_tokens (never deleted, only revoked),
@@ -164,6 +167,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sqlite3
 import stat
 import sys
@@ -206,6 +210,7 @@ def __getattr__(name: str) -> str:
         return current_db()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 SCHEMA_VERSION = 5
+WEBAUTHN_HANDLE_BYTES = 32                  # users.webauthn_handle (phase 6b, PASSKEY_SCHEMA)
 
 Row = dict[str, Any]        # a table row as a dict (what the read functions return)
 _T = TypeVar("_T")
@@ -1082,6 +1087,65 @@ CREATE TABLE IF NOT EXISTS auth_known_addresses (
 );
 """
 
+# ---- passkeys (phase 6b P2, docs/phase6b_plan.md §3.2, §3.3, §3.5; D-159, D-293). mds_cache: the verified
+# FIDO metadata list (one row, the newest): the compressed payload, its serial and nextUpdate, when it was
+# fetched and when a fetch last confirmed it (checked_at: the list's age). Public data, fetched again if lost.
+# passkeys: one row per WebAuthn credential (public keys, nothing to seal); pending_until: a synced passkey
+# waits for the person's confirmation until then and is unusable while it is set. auth_challenges: the open
+# ceremonies, one per (pre-)session and purpose, used once, pruned after a day. users.webauthn_handle (a
+# COLUMNS column): the random WebAuthn user handle, never derived from the id.
+# Written only through actions.py (auth.mds_store, auth.challenge_*, passkey.*). Additive, no schema_version bump.
+PASSKEY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS mds_cache (
+    serial       INTEGER PRIMARY KEY,
+    next_update  TEXT NOT NULL,           -- the list's own nextUpdate (a date)
+    fetched_at   TEXT NOT NULL,
+    checked_at   TEXT NOT NULL,           -- the last fetch that found this serial
+    sha256       TEXT NOT NULL,           -- of the signed blob
+    payload      BLOB NOT NULL,           -- zlib of the verified payload's JSON
+    entry_count  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS passkeys (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id             INTEGER NOT NULL REFERENCES users(id),
+    credential_id       BLOB NOT NULL UNIQUE,
+    public_key          BLOB NOT NULL,    -- the COSE key
+    sign_count          INTEGER NOT NULL,
+    aaguid              TEXT NOT NULL,
+    kind                TEXT NOT NULL CHECK (kind IN ('hardware', 'synced')),
+    reason              TEXT NOT NULL,    -- dashboard.auth.passkeys.MESSAGES
+    backup_eligible     INTEGER NOT NULL CHECK (backup_eligible IN (0, 1)),
+    backed_up           INTEGER NOT NULL CHECK (backed_up IN (0, 1)),
+    attestation_format  TEXT NOT NULL,
+    mds_serial          INTEGER,          -- the list and entry it was classified on
+    mds_description     TEXT,
+    mds_key_id          TEXT,             -- the U2F entry's key id (no AAGUID)
+    transports          TEXT NOT NULL,    -- a JSON list
+    label               TEXT NOT NULL,
+    created_at          TEXT NOT NULL,
+    last_used_at        TEXT,
+    disabled_at         TEXT,
+    disabled_why        TEXT,
+    pending_until       TEXT,
+    CHECK (kind = 'synced' OR (backup_eligible = 0 AND pending_until IS NULL))
+);
+CREATE INDEX IF NOT EXISTS passkeys_user ON passkeys(user_id);
+CREATE TABLE IF NOT EXISTS auth_challenges (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_sha256  TEXT NOT NULL,
+    purpose         TEXT NOT NULL CHECK (purpose IN ('register', 'login', 'factor', 'stepup', 'setup')),
+    user_id         INTEGER REFERENCES users(id),     -- NULL: not known yet (a passkey login)
+    challenge       BLOB NOT NULL,
+    uv              TEXT NOT NULL CHECK (uv IN ('required', 'preferred', 'discouraged')),
+    created_at      TEXT NOT NULL,
+    expires_at      TEXT NOT NULL,
+    used_at         TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS auth_challenges_open ON auth_challenges(session_sha256, purpose)
+    WHERE used_at IS NULL;
+CREATE INDEX IF NOT EXISTS auth_challenges_expires ON auth_challenges(expires_at);
+"""
+
 # ---- typed messages (goal 12 usage split S2, docs/usage_split_plan.md §3.1, D-138): one row per message
 # AFClaude typed into a session or launched it with (keepalive.fire, the one send path), written BEFORE
 # the send through actions.py's typed.record (audited); a failed write aborts the send (D-235). driver:
@@ -1386,6 +1450,8 @@ MIGRATION_FK_TABLES: dict[int, tuple[str, ...]] = {5: ("decisions",)}
 # connect() adds any that an existing database lacks.
 VERSION_COL = ("version", "INTEGER NOT NULL DEFAULT 0")
 COLUMNS = {
+    # phase 6b P2: the random WebAuthn user handle (PASSKEY_SCHEMA); init() fills the rows that lack one
+    "users": [("webauthn_handle", "BLOB")],
     "projects": [("manager_session", "TEXT"), VERSION_COL,
                  ("manager_model", "TEXT"), ("manager_effort", "TEXT")],   # D-260: manager_launch.py
     "sessions": [],
@@ -1474,7 +1540,8 @@ AFTER_COLUMNS = [
     "CREATE UNIQUE INDEX IF NOT EXISTS tasks_open_decision_question ON tasks(decision_id) "
     "WHERE decision_id IS NOT NULL AND status NOT IN ('done', 'cancelled')",
     # D-409: one thread per notice
-    "CREATE UNIQUE INDEX IF NOT EXISTS inbox_messages_notice ON inbox_messages(notice_id) WHERE notice_id IS NOT NULL"]
+    "CREATE UNIQUE INDEX IF NOT EXISTS inbox_messages_notice ON inbox_messages(notice_id) WHERE notice_id IS NOT NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS users_webauthn_handle ON users(webauthn_handle)"]
 
 SESSION_FIELDS = (
     "project_dir", "path", "cwd", "title", "title_rank", "first_seen", "last_activity", "own",
@@ -1801,6 +1868,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(REFUSALS_SCHEMA)
     conn.executescript(ROLES_SCHEMA)
     conn.executescript(CREDENTIAL_SCHEMA)
+    conn.executescript(PASSKEY_SCHEMA)
     with transaction(conn):    # BEGIN IMMEDIATE: concurrent connects add each column once
         _init_decisions_fts(conn)
         conn.execute("INSERT OR IGNORE INTO accounts(id, label, created_at) VALUES (?, ?, ?)",
@@ -1816,6 +1884,9 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
                         conn.execute("UPDATE agent_runs SET delivered_at=ended_at WHERE ended_at IS NOT NULL")
         for ddl in AFTER_COLUMNS + VERSION_TRIGGERS:
             conn.execute(ddl)
+        for (uid,) in conn.execute("SELECT id FROM users WHERE webauthn_handle IS NULL").fetchall():
+            conn.execute("UPDATE users SET webauthn_handle=? WHERE id=?",
+                         (secrets.token_bytes(WEBAUTHN_HANDLE_BYTES), uid))
         if before is not None and before < 4 and get_meta(conn, "migrated_v4_at") is None:
             set_meta(conn, "migrated_v4_at", now_iso())
         if before is None:   # a brand-new database (no meta table yet): mark it as one install's own
@@ -4126,6 +4197,149 @@ def prune_remembered_devices(conn: sqlite3.Connection, before: str) -> int:
                         (before, before)).rowcount
 
 
+def has_person_login(conn: sqlite3.Connection) -> bool:
+    """Whether an unrevoked person has a dashboard sign-in name: the dashboard login is in use."""
+    return conn.execute("SELECT 1 FROM person_logins p JOIN users u ON u.id = p.user_id "
+                        "WHERE u.revoked_at IS NULL LIMIT 1").fetchone() is not None
+
+
+# ---- passkeys (phase 6b P2, PASSKEY_SCHEMA). Times are iso_ms strings, so they compare in time order.
+
+def mds_state(conn: sqlite3.Connection) -> Row | None:
+    """The stored FIDO metadata list without its payload, or None."""
+    r = conn.execute("SELECT serial, next_update, fetched_at, checked_at, sha256, entry_count "
+                     "FROM mds_cache ORDER BY serial DESC LIMIT 1").fetchone()
+    return dict(r) if r else None
+
+
+def mds_row(conn: sqlite3.Connection) -> Row | None:
+    """The stored FIDO metadata list with its payload, or None."""
+    r = conn.execute("SELECT * FROM mds_cache ORDER BY serial DESC LIMIT 1").fetchone()
+    return dict(r) if r else None
+
+
+def put_mds_list(conn: sqlite3.Connection, serial: int, next_update: str, fetched_at: str, sha256: str,
+                 payload: bytes, entry_count: int) -> None:
+    """A newer list replaces the stored one."""
+    conn.execute("DELETE FROM mds_cache")
+    conn.execute("INSERT INTO mds_cache(serial, next_update, fetched_at, checked_at, sha256, payload, entry_count) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?)", (serial, next_update, fetched_at, fetched_at, sha256, payload,
+                                                   entry_count))
+
+
+def touch_mds_list(conn: sqlite3.Connection, serial: int, checked_at: str) -> None:
+    """A fetch found the stored serial again (checked_at never goes back)."""
+    conn.execute("UPDATE mds_cache SET checked_at=MAX(checked_at, ?) WHERE serial=?", (checked_at, serial))
+
+
+def add_passkey(conn: sqlite3.Connection, *, user_id: int, credential_id: bytes, public_key: bytes, sign_count: int,
+                aaguid: str, kind: str, reason: str, backup_eligible: bool, backed_up: bool, attestation_format: str,
+                mds_serial: int | None, mds_description: str | None, mds_key_id: str | None, transports: str,
+                label: str, pending_until: str | None) -> int:
+    cur = conn.execute(
+        "INSERT INTO passkeys(user_id, credential_id, public_key, sign_count, aaguid, kind, reason, backup_eligible, "
+        "backed_up, attestation_format, mds_serial, mds_description, mds_key_id, transports, label, created_at, "
+        "pending_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (user_id, credential_id, public_key, sign_count, aaguid, kind, reason, int(backup_eligible), int(backed_up),
+         attestation_format, mds_serial, mds_description, mds_key_id, transports, label, now_iso(), pending_until))
+    return _rowid(cur)
+
+
+def get_passkey(conn: sqlite3.Connection, passkey_id: int) -> Row | None:
+    r = conn.execute("SELECT * FROM passkeys WHERE id=?", (passkey_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def find_passkey(conn: sqlite3.Connection, credential_id: bytes) -> Row | None:
+    """The passkey with this credential id, whoever's and in whatever state (disabled, pending, expired):
+    the caller checks those."""
+    r = conn.execute("SELECT * FROM passkeys WHERE credential_id=?", (credential_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def list_passkeys(conn: sqlite3.Connection, user_id: int, usable: bool = False) -> list[Row]:
+    """A user's passkeys, oldest first; a pending one past its time is gone already. usable: only those a
+    ceremony may use (not pending, not disabled)."""
+    where = ("pending_until IS NULL AND disabled_at IS NULL" if usable
+             else "(pending_until IS NULL OR pending_until > :now)")
+    rows = conn.execute(f"SELECT * FROM passkeys WHERE user_id=:user AND {where} ORDER BY id",
+                        {"user": user_id, "now": iso_ms(_utcnow())})
+    return [dict(r) for r in rows]
+
+
+def confirm_passkey(conn: sqlite3.Connection, passkey_id: int, now: str) -> bool:
+    """Make a pending passkey usable, only before its time is up. -> whether it was pending still."""
+    return conn.execute("UPDATE passkeys SET pending_until=NULL WHERE id=? AND pending_until > ?",
+                        (passkey_id, now)).rowcount == 1
+
+
+def rename_passkey(conn: sqlite3.Connection, passkey_id: int, label: str) -> None:
+    conn.execute("UPDATE passkeys SET label=? WHERE id=?", (label, passkey_id))
+
+
+def disable_passkey(conn: sqlite3.Connection, passkey_id: int, why: str) -> bool:
+    """-> whether it was enabled (a disabled one keeps its first reason)."""
+    return conn.execute("UPDATE passkeys SET disabled_at=?, disabled_why=? WHERE id=? AND disabled_at IS NULL",
+                        (now_iso(), why, passkey_id)).rowcount == 1
+
+
+def use_passkey(conn: sqlite3.Connection, passkey_id: int, old_count: int, sign_count: int, backed_up: bool) -> bool:
+    """Record a checked assertion, only while the passkey is usable and its counter is still the one the check
+    compared with (compare and set: two assertions can't both pass on one counter). -> whether it was."""
+    return conn.execute("UPDATE passkeys SET sign_count=?, backed_up=?, last_used_at=? WHERE id=? AND sign_count=? "
+                        "AND disabled_at IS NULL AND pending_until IS NULL",
+                        (sign_count, int(backed_up), now_iso(), passkey_id, old_count)).rowcount == 1
+
+
+def delete_passkey(conn: sqlite3.Connection, passkey_id: int) -> bool:
+    return conn.execute("DELETE FROM passkeys WHERE id=?", (passkey_id,)).rowcount == 1
+
+
+def delete_user_passkeys(conn: sqlite3.Connection, user_id: int) -> int:
+    return conn.execute("DELETE FROM passkeys WHERE user_id=?", (user_id,)).rowcount
+
+
+def prune_pending_passkeys(conn: sqlite3.Connection) -> int:
+    """Delete the pending passkeys nobody confirmed in time."""
+    return conn.execute("DELETE FROM passkeys WHERE pending_until <= ?", (iso_ms(_utcnow()),)).rowcount
+
+
+def put_challenge(conn: sqlite3.Connection, session_sha256: str, purpose: str, user_id: int | None, challenge: bytes,
+                  uv: str, created_at: str, expires_at: str) -> int:
+    """A ceremony's challenge; it replaces the open one of the same session and purpose."""
+    conn.execute("DELETE FROM auth_challenges WHERE session_sha256=? AND purpose=? AND used_at IS NULL",
+                 (session_sha256, purpose))
+    cur = conn.execute("INSERT INTO auth_challenges(session_sha256, purpose, user_id, challenge, uv, created_at, "
+                       "expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (session_sha256, purpose, user_id, challenge, uv, created_at, expires_at))
+    return _rowid(cur)
+
+
+def claim_challenge(conn: sqlite3.Connection, session_sha256: str, purpose: str, user_id: int | None,
+                    now: str) -> Row | None:
+    """Use up the open challenge of this session, purpose and user, in ONE update: of two claims one wins.
+    -> the claimed row, or None (none open, used, expired, or another session's, purpose's or user's)."""
+    r = conn.execute("SELECT id FROM auth_challenges WHERE session_sha256=? AND purpose=? AND used_at IS NULL",
+                     (session_sha256, purpose)).fetchone()
+    if r is None:
+        return None
+    if conn.execute("UPDATE auth_challenges SET used_at=:now WHERE id=:id AND session_sha256=:session "
+                    "AND purpose=:purpose AND user_id IS :user AND used_at IS NULL AND expires_at > :now",
+                    {"now": now, "id": r[0], "session": session_sha256, "purpose": purpose,
+                     "user": user_id}).rowcount != 1:
+        return None
+    return dict(conn.execute("SELECT * FROM auth_challenges WHERE id=?", (r[0],)).fetchone())
+
+
+def prune_challenges(conn: sqlite3.Connection, before: str) -> int:
+    """Delete challenges that expired before `before`."""
+    return conn.execute("DELETE FROM auth_challenges WHERE expires_at < ?", (before,)).rowcount
+
+
+def delete_user_challenges(conn: sqlite3.Connection, user_id: int) -> int:
+    return conn.execute("DELETE FROM auth_challenges WHERE user_id=?", (user_id,)).rowcount
+
+
 def add_auth_failure(conn: sqlite3.Connection, key_hash: str) -> None:
     conn.execute("INSERT INTO auth_failures(key_hash, at) VALUES (?, ?)", (key_hash, now_iso()))
 
@@ -4265,14 +4479,30 @@ GRANT_LEVELS = ("viewer", "editor", "manager")
 
 def add_user(conn: sqlite3.Connection, kind: str, label: str, created_by: str) -> Row:
     _enum(kind, USER_KINDS, "kind")
-    cur = conn.execute("INSERT INTO users(kind, label, created_at, created_by) VALUES (?, ?, ?, ?)",
-                       (kind, _text(label, "label", required=True), now_iso(), created_by))
+    cur = conn.execute("INSERT INTO users(kind, label, created_at, created_by, webauthn_handle) VALUES (?, ?, ?, ?, ?)",
+                       (kind, _text(label, "label", required=True), now_iso(), created_by,
+                        secrets.token_bytes(WEBAUTHN_HANDLE_BYTES)))
     return _user_row(conn, _rowid(cur))
 
 
 def get_user(conn: sqlite3.Connection, user_id: int) -> Row | None:
     r = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
-    return dict(r) if r else None
+    return _user_dict(r) if r else None
+
+
+def _user_dict(row: sqlite3.Row) -> Row:
+    """A users row without the WebAuthn handle (bytes, and only the passkey ceremonies need it)."""
+    d = dict(row)
+    d.pop("webauthn_handle", None)
+    return d
+
+
+def webauthn_handle(conn: sqlite3.Connection, user_id: int) -> bytes:
+    """A user's WebAuthn user handle."""
+    r = conn.execute("SELECT webauthn_handle FROM users WHERE id=?", (user_id,)).fetchone()
+    if r is None or r[0] is None:
+        raise NotFound(f"no WebAuthn handle for user {user_id}")
+    return bytes(r[0])
 
 
 def _user_row(conn: sqlite3.Connection, user_id: int) -> Row:
@@ -4285,7 +4515,7 @@ def _user_row(conn: sqlite3.Connection, user_id: int) -> Row:
 def list_users(conn: sqlite3.Connection, kind: str | None = None) -> list[Row]:
     rows = conn.execute("SELECT * FROM users" + (" WHERE kind=?" if kind else "") + " ORDER BY id",
                         (kind,) if kind else ())
-    return [dict(r) for r in rows]
+    return [_user_dict(r) for r in rows]
 
 
 def rename_user(conn: sqlite3.Connection, user_id: int, label: str) -> Row:

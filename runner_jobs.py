@@ -128,6 +128,25 @@ def prune_runs() -> str:
 FUNCTIONS["prune_runs"] = ("prune_logs.log", prune_runs)
 
 
+def mds_refresh_tick() -> str:
+    """Phase 6b (§3.2): the daily check of the FIDO metadata list (dashboard.mds_cache). A failure is only
+    logged here: it raises, so the runner alerts and pauses."""
+    import store
+    from dashboard import mds_cache
+    conn = store.connect()
+    try:
+        result = mds_cache.refresh(conn, actor="runner:mds", via="runner",
+                                   alert=lambda subject, body: print(f"{subject}: {body}"))
+    finally:
+        conn.close()
+    line = f"FIDO metadata list: serial {result.serial}, {result.outcome}"
+    print(line)
+    return line
+
+
+FUNCTIONS["mds_refresh"] = ("mds_refresh.log", mds_refresh_tick)
+
+
 def status_snapshot_tick() -> str:
     """The status snapshot (S9(b), status_snapshot.py): the usage, next-run, threshold and runner
     sections replaced in the DB. Runs while paused (paused="runs"): the pause is part of what it shows."""

@@ -179,8 +179,14 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
      "Full owner rights over AFClaude were given to another user or machine. If that wasn't you, tell the "
      "task-manager right away."),
     (r"^the sign-in to the dashboard was changed",
-     "A password, authenticator app or set of recovery codes for the dashboard was changed. If that wasn't you, "
+     "A password, passkey, authenticator app or recovery codes for the dashboard changed. If that wasn't you, "
      "reset the sign-in from a terminal on the server."),
+    (r"^a passkey sign-in to the dashboard was refused",
+     "A passkey was refused at the dashboard sign-in because it may be copied. If that wasn't you, reset the "
+     "sign-in from a terminal on the server."),
+    (r"^fido metadata refresh failed",
+     "The daily check of the security-key list failed. If it keeps failing, security keys alone stop signing "
+     "in. Tell the task-manager."),
     (r"^role refusal:", "AFClaude blocked one of its agents from doing something it isn't allowed to do."),
     (r"^a refusal (?:could not be audited|alert could not be sent)|^the read filter failed",
      "AFClaude's permission check for its agents failed, so it holds work to stay on the safe side."),
@@ -220,6 +226,7 @@ JOBS = {
     "host_check": "the hourly health check of the server",
     "backup": "the daily backup of AFClaude's database",
     "wal_check": "the check that the database's change archive is up to date",
+    "mds_refresh": "the daily check of the security-key list",
     "usage_review": "the regular review of how much Claude usage AFClaude may use",
     "window_start": "the planned start of a work session",
     "at": "a scheduled one-off job",

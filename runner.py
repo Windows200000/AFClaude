@@ -276,6 +276,10 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("host_check", 15, every=60 * MIN, offset=25 * MIN,
         what="host checks (hostcheck.py): bridge, host kit, tmux, Claude login, MCP, usage, doctor, disk, clock, working "
              "root, Claude config dir, machine user; once a day newer Claude models (models.py)"),
+    # phase 6b (§3.2): the FIDO metadata list, checked once a day; also while paused, since a list past
+    # auth_mds_max_age_days stops security keys from signing anybody in. A failed fetch or check alerts and pauses
+    Job("mds_refresh", 2, poll=timedelta(hours=24),
+        what="the daily check of the security-key list (FIDO metadata), once passkeys use it"),
     Job("usage_review", 30, every=60 * MIN, paused="handler", what="usage-model review"),
     Job("window_start", 95, window_start=True, paused="handler", on_interrupt="fail", session=True,
         what="window-start"),
@@ -333,9 +337,19 @@ def _inbox_verify_pending(conn: Any, now: datetime) -> bool:
     return bool(inbox_worker.verify_pending(conn, now))
 
 
+def _mds_refresh_pending(conn: Any, now: datetime) -> bool:
+    """Only an install whose dashboard sign-in is in use AND that has a list (the first passkey registration or
+    `afclaude auth mds-refresh` fetches it), checked a day ago or more: nothing fetches or alerts before."""
+    if not store.has_person_login(conn):
+        return False
+    state = store.mds_state(conn)
+    return state is not None and state["checked_at"] <= store.iso_ms(now - timedelta(hours=24))
+
+
 # S7: a job that only ticks while POLL_PENDING[name](conn, now) says there is work (Job.poll); no
 # due time while there is none (_plan_poll), only a wake.
-POLL_PENDING: dict[str, Callable[[Any, datetime], bool]] = {"inbox": _inbox_pending, "inbox_verify": _inbox_verify_pending}
+POLL_PENDING: dict[str, Callable[[Any, datetime], bool]] = {"inbox": _inbox_pending, "inbox_verify": _inbox_verify_pending,
+                                                            "mds_refresh": _mds_refresh_pending}
 # S7: a long-lived child the runner keeps alive (not a tick: no run row, no outer timeout) -> its
 # argv. The inbox API (web.py serve) only serves HTTP, stores the message and wakes this runner (§3.7); the
 # `inbox` / `inbox_verify` jobs above do the triage, delivery and verification. In the services layout (phase 5b
@@ -359,7 +373,7 @@ LATE_STOP_GRACE = 8.0
 RUNNER_OWNS: frozenset[str] = frozenset({"stall_scan", "prune_runs", "status_snapshot", "sampler", "dispatcher",
                                          "quickview", "docs_import", "prune_logs", "usage_review", "at", "window_start",
                                          "proposal_alert", "host_check", "backup", "wal_check", "refusals_import",
-                                         "inbox", "inbox_verify", "request"}
+                                         "inbox", "inbox_verify", "request", "mds_refresh"}
                                         | WATCHER_PASSES)
 
 

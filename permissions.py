@@ -523,6 +523,11 @@ def _p_self_or_link(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
     return _p_first_owner_link(conn, who, p)
 
 
+def _p_self_or_login(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """A user's own passkey, or the login page switching one off after a failed check (6b)."""
+    return who.kind == "login" or _p_self_user(conn, who, p)
+
+
 def _p_own_login_session(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
     """A user ends their own browser sessions: one (`session_id`), or all of theirs (`user_id`)."""
     sid = p.get("session_id")
@@ -538,6 +543,7 @@ PREDICATES: dict[str, Predicate] = {
     "review_writer": _p_review_writer, "review_report": _p_review_report, "self_user": _p_self_user,
     "own_login_session": _p_own_login_session, "first_owner_link": _p_first_owner_link,
     "first_owner_grant": _p_first_owner_grant, "self_or_link": _p_self_or_link,
+    "self_or_login": _p_self_or_login,
 }
 # Predicates that make a direct write only inside the agent's own project (the scope check follows them).
 PROJECT_BOUND = ("alerts_doc", "start_pending", "assigned_task", "review_report")
@@ -556,6 +562,8 @@ OWNER = Perm()                                                       # global, o
 SELF = Perm(human=None, kinds=("user",), kinds_if="self_user", note="a person's own account")
 LINK_FACTOR = Perm(human=None, kinds=("user", "setup"), kinds_if="self_or_link",
                    note="a person's own account, or the setup page spending a link for it")
+CHALLENGE = Perm(human=None, kinds=("user", "login", "setup"),
+                 note="a sign-in ceremony: the action binds its purpose to the actor")
 DEPLOY = Perm(task_manager="self_project", runner=True, note="a deploy step (D-106)")
 INTERNAL = Perm(human=None, runner=True, note="a runner's own step")
 OWNER_RUNNER = Perm(runner=True, note="the owner and a runner: no task-manager, no agent")
@@ -732,6 +740,15 @@ MATRIX: dict[str, Perm] = {
     "auth.clear_factors": Perm(human=None, note="admin reset-auth, on the host"),
     "auth.clear_failures": Perm(human=None, note="admin reset-auth, on the host"),
     "auth.record_failure": Perm(human=None, kinds=("login",)),
+    "auth.mds_store": INTERNAL,
+    "auth.challenge_begin": CHALLENGE,
+    "auth.challenge_claim": CHALLENGE,
+    "passkey.register": LINK_FACTOR,
+    "passkey.confirm": LINK_FACTOR,
+    "passkey.rename": SELF,
+    "passkey.remove": SELF,
+    "passkey.used": SELF,
+    "passkey.disable": Perm(human=None, kinds=("user", "login"), kinds_if="self_or_login"),
     "setup.mint_code": OWNER,
     "setup.claim_code": Perm(human=None, kinds=("setup",)),
 }
