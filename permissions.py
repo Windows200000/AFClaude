@@ -91,7 +91,7 @@ class Verdict:
 @dataclass(frozen=True)
 class Who:
     """The caller as the matrix needs it. `kind`: host | user | machine | task-manager | agent | runner | setup |
-    login (the dashboard's login endpoint, before there is a user) | other; `family`: the session's /clear chain (task-manager, agent); `managed`: projects the session is the
+    login (the dashboard's login endpoint, before there is a user) | web (the web process itself) | other; `family`: the session's /clear chain (task-manager, agent); `managed`: projects the session is the
     task-manager of; `working`: projects an agent works in (driven_sessions.project_id, or its task-manager's);
     `self_tm`: it is AFClaude's own task-manager."""
     kind: str
@@ -126,7 +126,7 @@ def who_is(conn: sqlite3.Connection, actor: str, session: Optional[str] = None) 
     p = roles.parse_actor(actor)
     kind: str = p.kind
     if p.kind == "other":
-        kind = ("runner" if actor in ("dispatcher", "keepalive") else actor if actor in ("setup", "login")
+        kind = ("runner" if actor in ("dispatcher", "keepalive") else actor if actor in ("setup", "login", "web")
                 else "other")
     if p.has_grants and p.user_id is not None:
         u = store.get_user(conn, p.user_id)
@@ -566,6 +566,8 @@ CHALLENGE = Perm(human=None, kinds=("user", "login", "setup"),
                  note="a sign-in ceremony: the action binds its purpose to the actor")
 DEPLOY = Perm(task_manager="self_project", runner=True, note="a deploy step (D-106)")
 INTERNAL = Perm(human=None, runner=True, note="a runner's own step")
+# The metadata list is the daily runner job's; the web process fetches it once, for a first registration.
+MDS = Perm(human=None, runner=True, kinds=("web",), note="a runner's step, or the web process's first fetch")
 OWNER_RUNNER = Perm(runner=True, note="the owner and a runner: no task-manager, no agent")
 
 MATRIX: dict[str, Perm] = {
@@ -740,7 +742,7 @@ MATRIX: dict[str, Perm] = {
     "auth.clear_factors": Perm(human=None, note="admin reset-auth, on the host"),
     "auth.clear_failures": Perm(human=None, note="admin reset-auth, on the host"),
     "auth.record_failure": Perm(human=None, kinds=("login",)),
-    "auth.mds_store": INTERNAL,
+    "auth.mds_store": MDS,
     "auth.challenge_begin": CHALLENGE,
     "auth.challenge_claim": CHALLENGE,
     "passkey.register": LINK_FACTOR,

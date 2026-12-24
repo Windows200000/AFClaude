@@ -223,6 +223,13 @@ class Matrix(Base):
             self.assertEqual(permissions.check(self.conn, "driven.set", {}, actor).outcome, "allowed")
         self.assertEqual(permissions.check(self.conn, "setting.set", {}, "keepalive").outcome, "refused")
 
+    def test_the_web_process_stores_the_metadata_list_and_nothing_else(self):
+        """6b P3: the actor "web" (the first fetch at a registration) takes auth.mds_store alone."""
+        def allowed(actor):
+            return {n for n in actions.ACTIONS
+                    if permissions.check(self.conn, n, self.params.get(n, {}), actor).outcome == "allowed"}
+        self.assertEqual(allowed("web") - allowed("nobody"), {"auth.mds_store"})
+
 
 class Rules(Base):
     def test_viewers_see_questions_but_cannot_answer(self):
