@@ -286,7 +286,7 @@ class RouteTable(Base):
         with open(os.path.join(HERE, "dashboard", "web", "src", "api", "client.ts"), encoding="utf-8") as fh:
             found = re.search(r"const ALONE:.*?new Set<EndpointName>\(\[(.*?)\]\)", fh.read(), re.S)
         assert found is not None
-        ways = ("_rotated(", "_sign_in_reply(", "cookies=", "set-cookie", "set_cookie")
+        ways = ("_rotated(", "_sign_in_reply(", "_passkey_reply(", "cookies=", "set-cookie", "set_cookie")
         sets = {e.name for e in ENDPOINTS if any(way in inspect.getsource(e.handler) for way in ways)}
         self.assertEqual(set(re.findall(r'"(\w+)"', found[1])), sets - {"me"})
         with self.assertRaises(ValueError):
