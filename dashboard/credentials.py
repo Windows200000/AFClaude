@@ -286,9 +286,20 @@ def device_key(token: str) -> str:
     return masterkey.mac(FAILURE_PURPOSE, b"device\0" + token.encode("utf-8", "surrogatepass"))
 
 
+def sign_in_key(conn: sqlite3.Connection, user_id: int | None, username: str, address: str) -> str:
+    """The limit's account key of a sign-in under `username` from `address`: the name's, or, where this person
+    completed a full sign-in within actions.KNOWN_ADDRESS_KEEP, a counter of name and address alone, so others'
+    failures under the name can't lock them out there."""
+    place = address_key(address)
+    since = store.iso_ms(store._utcnow() - actions.KNOWN_ADDRESS_KEEP)
+    if user_id is None or not store.address_known(conn, user_id, place, since):
+        return account_key(username)
+    return masterkey.mac(FAILURE_PURPOSE, b"known\0" + (account_key(username) + place).encode("ascii"))
+
+
 def record_failure(conn: sqlite3.Connection, username: str, address: str, account: str | None = None) -> None:
     """One failed attempt the rate limit let through. account: the account key to count it under, when it is
-    not the name's (device_key)."""
+    not the name's (device_key, sign_in_key)."""
     actions.perform(conn, "auth.record_failure", {"keys": [account or account_key(username), address_key(address)]},
                     actor="login", via="dashboard")
 

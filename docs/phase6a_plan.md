@@ -98,6 +98,7 @@ The session's role is the user's highest on any project, so it only gates the en
 - Unknown user and wrong password: same error, same work (a dummy hash is verified).
 - **Memory:** one Argon2id check takes 64 MB and the web service has 256 MB. At most two run at once; a third waits up to 5 s, then gets a 503.
 - **Rate limits:** `ratelimit.py`'s rules over `auth_failures`, checked before the hash. Repeated failures raise an alert.
+- **Known addresses (S7c):** an address the person completed a full sign-in from in the last 30 days (`auth_known_addresses`, keyed) counts their failures on its own, same thresholds, on every path; the per-address limit is unchanged. Failures elsewhere can't lock them out there; reset-auth and a revocation clear it.
 - **Client address:** behind a reverse proxy every request comes from the proxy's address, and the per-address limit would lock everyone out together. New owner-only setting `auth_trusted_proxies` (address ranges, default empty): `X-Forwarded-For` counts only when the peer is in it, read from the right.
 - The pre-session signing key is derived from the master key, so a restart or a second process doesn't invalidate a login in progress. `AFCLAUDE_PRESESSION_KEY` and the per-process key go away; tests pass a key in.
 
@@ -131,6 +132,7 @@ The session's role is the user's highest on any project, so it only gates the en
 | **S6** | login, second factor, logout | 70–80 | Sonnet | **yes** | S4, S5 | `dashboard/routes.py`, `api_types.py`, `sessions.py`, `dashboard/auth/`, `masterkey.py`, one setting in `actions.py` | build now; see below |
 | **S7** | setup link, first owner, reset | 70–80 | Sonnet | **yes** | S6, S3 (segno) | `dashboard/setup.py`, `routes.py`, `api_types.py`, `tools/afclaude_admin.py`, `afclaude.py`; `setup_steps.py` | build now; **merge after the move** |
 | **S7b** | account page endpoints | 50–60 | Sonnet | **yes** | S7 (S4 provides the actions) | `dashboard/routes.py`, `api_types.py`, `dashboard/auth/` | after S7, before S8 |
+| **S7c** | known addresses keep their own failure counter | 40–50 | Sonnet | **yes** | S7b | `dashboard/login.py`, `credentials.py`, `sessions.py`, `actions.py`, `store.py` (new table) | beside S8 |
 | **S8** | connect the screens to the API | 60–70 | Sonnet | **yes** | S2, S7b | `dashboard/web/src/`; `me` in `routes.py` | after S7b |
 | **S9** | image, web service | 60–70 | Sonnet | **yes** | S3, S8 | `docker/*`, `.dockerignore`, `web.py` | **after the move** |
 | **S10** | machine registration over the API | 40–50 | Sonnet | **yes** | S6 | `dashboard/routes.py`, `api_types.py`, `tasks.py` | after S7 (same files) |

@@ -11,7 +11,7 @@ import logging
 import time
 import unittest
 
-from test_dashboard_login import DEVICE, OTHER, PUBLIC, PW, PW2, SESSION, SKIP, Case
+from test_dashboard_login import DEVICE, HOME, OTHER, PUBLIC, PW, PW2, SESSION, SKIP, Case
 
 import store
 if not SKIP:
@@ -190,13 +190,14 @@ class Account(Case):
         self.error(self.step_up(c, token, spare, password=PW2), 422, "validation")
         self.assertEqual(self.overview(c)["codes_left"], left)          # no code used up by a wrong password
         self.error(self.step_up(c, token, "000000x", "totp"), 422, "validation")
-        key = credentials.account_key("ann")
+        key = credentials.sign_in_key(self.conn, self.ann, "ann", HOME)     # signed in from here: its own counter
         self.assertEqual(self.failures(key), 2)
         for _ in range(3):
             self.error(self.step_up(c, token, spare, password=PW2), 422, "validation")
         self.error(self.step_up(c, token, spare), 429, "rate_limited")
-        # the same lockout as the sign-in's
-        self.error(self.sign_in(self.browser(OTHER)), 429, "rate_limited")
+        # the same lockout as the sign-in's from this address; from elsewhere the name is free
+        self.error(self.sign_in(self.browser()), 429, "rate_limited")
+        self.assertEqual(self.sign_in(self.browser(OTHER)).status_code, 200)
 
     def test_a_remembered_browser_has_its_own_counter(self):
         c, token = self.login(remember_device=True)

@@ -23,6 +23,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 from datetime import datetime, timedelta, timezone
 
@@ -338,6 +339,11 @@ class PreToken(unittest.TestCase):
 class App(DbCase):
     def setUp(self):
         super().setUp()
+        import masterkey
+        with mock.patch.dict(os.environ):       # a sign-in keys the client's address
+            os.environ.pop("AFCLAUDE_MASTER_KEY", None)
+            masterkey.ensure(self.tmp, self.conn)
+        self.addCleanup(masterkey.forget)
         self.principals = {7: Principal(7, role="editor"), 9: Principal(9, kind="machine")}
 
         async def roles(user_id):
@@ -487,10 +493,11 @@ class App(DbCase):
 
 
 class _Req:
-    """The part of a Starlette request the store reads (cookies, headers)."""
+    """The part of a Starlette request the store reads (cookies, headers, peer address)."""
     def __init__(self, raw):
         self.cookies = {sessions.COOKIE: raw} if raw else {}
         self.headers = {"user-agent": "test"}
+        self.client = SimpleNamespace(host="192.0.2.10")
 
 
 BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup_confirm", "account_time_zone")

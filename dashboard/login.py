@@ -5,8 +5,8 @@
   hashing work. A browser with a live remembered device is signed in by the password alone (never a
   step-up); any other gets a half login (sessions.py) and owes a code.
 - The limit (setting auth_login_rate, ratelimit.py's backoff) is checked before the password or code is
-  looked at, per login name as typed (or per remembered device: others can't lock that browser out) and
-  per client address. An attempt still being checked counts as a failure, so parallel guesses can't
+  looked at, per login name as typed (or per remembered device, or per name and a client address the person
+  completed a full sign-in from in the last 30 days: others can't lock either out) and per client address. An attempt still being checked counts as a failure, so parallel guesses can't
   overtake the count. Only an attempt the limit let through is recorded.
 - At most HASH_SLOTS password checks are at work at once (64 MB each; the hash itself runs one at a time,
   auth/passwords.py); another waits HASH_WAIT_S, then 503.
@@ -206,6 +206,11 @@ def _limits(config: _Config, account: str, address: str) -> Limits:
     return ((account, config.account), (credentials.address_key(address), config.address))
 
 
+def client_key(conn: sqlite3.Connection, request: Request) -> str:
+    """The request's address as the limit keys it: what a completed sign-in is remembered under."""
+    return credentials.address_key(client_address(request, _config(conn).proxies))
+
+
 async def address_limits(db_path: str | None, request: Request) -> Limits:
     """The per-address limit alone, for the setup page: a link has no account to count against."""
     config = await _db(db_path, _config)
@@ -216,17 +221,18 @@ async def account_limits(db_path: str | None, request: Request, user_id: int,
                          device: str | None) -> tuple[Limits, str, str]:
     """For a signed-in person proving their password again (step-up, password change): the counters of their
     sign-in, the remembered device's when the browser has one. -> (limits, sign-in name, client address)."""
-    def look(conn: sqlite3.Connection) -> tuple[_Config, str, bool]:
+    def look(conn: sqlite3.Connection) -> tuple[_Config, str, str, str]:
         row = store.get_person_login(conn, user_id)
         if row is None:
             raise RuntimeError(f"user {user_id} has no sign-in")
-        return (_config(conn), row["username"],
-                device is not None and credentials.device_remembered(conn, user_id, device))
+        config, name = _config(conn), row["username"]
+        address = client_address(request, config.proxies)
+        account = (credentials.device_key(device)
+                   if device is not None and credentials.device_remembered(conn, user_id, device)
+                   else credentials.sign_in_key(conn, user_id, name, address))
+        return config, name, address, account
 
-    config, name, remembered = await _db(db_path, look)
-    address = client_address(request, config.proxies)
-    account = (credentials.device_key(device) if remembered and device is not None
-               else credentials.account_key(name))
+    config, name, address, account = await _db(db_path, look)
     return _limits(config, account, address), name, address
 
 
@@ -251,18 +257,16 @@ async def password_step(sessions: SessionBackend, guard: LoginGuard, db_path: st
 
 async def _password_step(sessions: SessionBackend, guard: LoginGuard, db_path: str | None, request: Request,
                          username: str, password: str, device: str | None) -> SignIn:
-    def look(conn: sqlite3.Connection) -> tuple[_Config, int | None, str | None, bool]:
-        login = credentials.find_login(conn, username)
-        if login is None:
-            return _config(conn), None, None, False
-        uid = login["user_id"]
-        return (_config(conn), uid, login["username"],
-                device is not None and credentials.device_remembered(conn, uid, device))
+    def look(conn: sqlite3.Connection) -> tuple[_Config, int | None, str | None, bool, str, str]:
+        config, login = _config(conn), credentials.find_login(conn, username)
+        uid = None if login is None else login["user_id"]
+        address = client_address(request, config.proxies)
+        remembered = uid is not None and device is not None and credentials.device_remembered(conn, uid, device)
+        account = (credentials.device_key(device) if remembered and device is not None
+                   else credentials.sign_in_key(conn, uid, username, address))
+        return config, uid, None if login is None else login["username"], remembered, address, account
 
-    config, user_id, name, remembered = await _db(db_path, look)
-    address = client_address(request, config.proxies)
-    account = (credentials.device_key(device) if remembered and device is not None
-               else credentials.account_key(username))
+    config, user_id, name, remembered, address, account = await _db(db_path, look)
     limits = _limits(config, account, address)
     async with guard.attempt(db_path, limits):
         async with hash_slot():
@@ -291,7 +295,7 @@ async def factor_step(sessions: SessionBackend, guard: LoginGuard, db_path: str 
     """The code after a password. -> the sign-in, and a remembered device's token when one was asked for."""
     uid = half.user_id
 
-    def look(conn: sqlite3.Connection) -> tuple[_Config, str]:
+    def look(conn: sqlite3.Connection) -> tuple[_Config, str, str, str]:
         # before the code: a half login that a password change or a revocation ended uses none up
         row = store.get_credential(conn, uid, "password")
         login = store.get_person_login(conn, uid)
@@ -299,11 +303,12 @@ async def factor_step(sessions: SessionBackend, guard: LoginGuard, db_path: str 
             raise _stale()
         if credentials.find_login(conn, login["username"]) is None:
             raise _stale()
-        return _config(conn), login["username"]
+        config, name = _config(conn), login["username"]
+        address = client_address(request, config.proxies)
+        return config, name, address, credentials.sign_in_key(conn, uid, name, address)
 
-    config, name = await _db(db_path, look)
-    address = client_address(request, config.proxies)
-    limits = _limits(config, credentials.account_key(name), address)
+    config, name, address, account = await _db(db_path, look)
+    limits = _limits(config, account, address)
     use = credentials.use_totp if kind == "totp" else credentials.use_recovery_code
     async with guard.attempt(db_path, limits):
         if not await _db(db_path, lambda conn: use(conn, uid, code)):
