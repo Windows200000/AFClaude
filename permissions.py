@@ -91,7 +91,7 @@ class Verdict:
 @dataclass(frozen=True)
 class Who:
     """The caller as the matrix needs it. `kind`: host | user | machine | task-manager | agent | runner | setup |
-    other; `family`: the session's /clear chain (task-manager, agent); `managed`: projects the session is the
+    login (the dashboard's login endpoint, before there is a user) | other; `family`: the session's /clear chain (task-manager, agent); `managed`: projects the session is the
     task-manager of; `working`: projects an agent works in (driven_sessions.project_id, or its task-manager's);
     `self_tm`: it is AFClaude's own task-manager."""
     kind: str
@@ -126,12 +126,16 @@ def who_is(conn: sqlite3.Connection, actor: str, session: Optional[str] = None) 
     p = roles.parse_actor(actor)
     kind: str = p.kind
     if p.kind == "other":
-        kind = "runner" if actor in ("dispatcher", "keepalive") else "setup" if actor == "setup" else "other"
+        kind = ("runner" if actor in ("dispatcher", "keepalive") else actor if actor in ("setup", "login")
+                else "other")
     if p.has_grants and p.user_id is not None:
         u = store.get_user(conn, p.user_id)
         grants = tuple(roles.GrantRow(g["user_id"], g["scope"], g["project_id"], g["level"], g["source"])
                        for g in store.list_grants(conn, p.user_id))
-        return Who(kind, actor, session, p.user_id, u is not None and u["revoked_at"] is None, grants)
+        # the actor's kind must be the row's: user:<id> of a machine's row is nobody (a machine has no login)
+        active = (u is not None and u["revoked_at"] is None
+                  and u["kind"] == ("machine" if p.kind == "machine" else "person"))
+        return Who(kind, actor, session, p.user_id, active, grants)
     sid = p.session or session
     if kind in ("task-manager", "agent") and sid and sid != "unknown":
         fam = tuple(store.session_family(conn, sid))
@@ -497,10 +501,20 @@ def _p_self_user(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
     return who.user_id is not None and p.get("user_id") == who.user_id
 
 
+def _p_own_login_session(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """A user ends their own browser sessions: one (`session_id`), or all of theirs (`user_id`)."""
+    sid = p.get("session_id")
+    if sid is None:
+        return _p_self_user(conn, who, p)
+    row = store.get_auth_session_by_id(conn, sid) if isinstance(sid, int) else None
+    return row is not None and who.user_id is not None and row["user_id"] == who.user_id
+
+
 PREDICATES: dict[str, Predicate] = {
     "pause_clear": _p_pause_clear, "own_session": _p_own_session, "assigned_task": _p_assigned_task,
     "start_pending": _p_start_pending, "alerts_doc": _p_alerts_doc, "review_session": _p_review_session,
     "review_writer": _p_review_writer, "review_report": _p_review_report, "self_user": _p_self_user,
+    "own_login_session": _p_own_login_session,
 }
 # Predicates that make a direct write only inside the agent's own project (the scope check follows them).
 PROJECT_BOUND = ("alerts_doc", "start_pending", "assigned_task", "review_report")
@@ -516,6 +530,7 @@ def _proj(scope: str = "project_strict", human: roles.Role = "editor", **kw: Any
 
 
 OWNER = Perm()                                                       # global, owner only: nobody else
+SELF = Perm(human=None, kinds=("user",), kinds_if="self_user", note="a person's own account")
 DEPLOY = Perm(task_manager="self_project", runner=True, note="a deploy step (D-106)")
 INTERNAL = Perm(human=None, runner=True, note="a runner's own step")
 OWNER_RUNNER = Perm(runner=True, note="the owner and a runner: no task-manager, no agent")
@@ -675,7 +690,21 @@ MATRIX: dict[str, Perm] = {
     "auth.session_login": Perm(human=None, kinds=("user",)),
     "auth.session_rotate": Perm(human=None, kinds=("user",)),
     "auth.session_logout": Perm(human=None, kinds=("user",)),
-    "auth.session_revoke": OWNER,
+    "auth.session_revoke": Perm(kinds=("user",), kinds_if="own_login_session", note="an owner, or one's own"),
+    # the local login (phase 6a S4): a person's factors are their own (the host owner's too); machines, agents,
+    # task-managers and runners never
+    "user.create_person": OWNER,
+    "user.set_display_tz": SELF,
+    "auth.set_password": SELF,
+    "auth.rehash_password": SELF,
+    "auth.set_totp": SELF,
+    "auth.use_totp_step": SELF,
+    "auth.set_recovery_codes": SELF,
+    "auth.use_recovery_code": SELF,
+    "auth.remember_device": SELF,
+    "auth.forget_devices": Perm(kinds=("user",), kinds_if="self_user", note="an owner, or one's own"),
+    "auth.clear_factors": Perm(human=None, note="admin reset-auth, on the host"),
+    "auth.record_failure": Perm(human=None, kinds=("login",)),
     "setup.mint_code": OWNER,
     "setup.claim_code": Perm(human=None, kinds=("setup",)),
 }

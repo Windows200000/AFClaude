@@ -85,7 +85,7 @@ The names W0–W11 in code comments, the README and the 6b/6c plans mean the old
 
 ### 3.2 Credentials (S4)
 - Additive tables, no schema version bump (like `auth_sessions`): `credentials` (user, kind `password` / `totp`, PHC string or sealed seed, last TOTP step, version), `recovery_codes` (user, peppered hash, used at), `remembered_devices` (user, token hash, created, expires, revoked), `auth_failures` (hashed account or IP key, time; pruned after the longest window), and the login name and display time zone of a person (`person_logins`: user, unique username, display zone).
-- Actions, all audited without secrets: `user.create_person`, `auth.set_password`, `auth.set_totp`, `auth.use_totp_step` (compare-and-set, so a code works once), `auth.set_recovery_codes`, `auth.use_recovery_code`, `auth.remember_device`, `auth.forget_devices`, `auth.clear_factors`, `auth.record_failure`, `user.set_display_tz`. Changing or clearing a factor ends the user's other sessions and remembered devices in the same transaction.
+- Actions, all audited without secrets: `user.create_person`, `auth.set_password`, `auth.set_totp`, `auth.use_totp_step` (compare-and-set, so a code works once), `auth.set_recovery_codes`, `auth.use_recovery_code`, `auth.remember_device`, `auth.forget_devices`, `auth.clear_factors`, `auth.record_failure`, `user.set_display_tz`. Changing or clearing a factor ends the user's other sessions and remembered devices in the same transaction. A machine user sets, clears and uses no factor and mints no setup code; a machine owner may create a person, end sessions and forget devices (D-198).
 - TOTP seeds and the recovery pepper are sealed with `masterkey.seal`, with the user id as context, so a sealed value copied to another row doesn't open.
 - Nothing calls these actions until S6, so merging S4 changes no behaviour of the live system.
 
@@ -171,7 +171,7 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 
 **S4: credential tables and actions. Extra security review.** D-150, D-154, D-162, D-172, D-179, D-183, D-235.
 - **Build:** §3.2.
-- **Tests:** no plaintext seed, password or code in the DB file, WAL or audit log; a sealed seed moved to another user doesn't open; a TOTP step and a recovery code work once under two racing connections; a factor change ends the other sessions; usernames unique regardless of case; permission entries for each action (agents and machines refused); the last-owner guard with person owners; bundle and restore keep the new tables; full suite.
+- **Tests:** no plaintext seed, password or code in the DB file, WAL or audit log; a sealed seed moved to another user doesn't open; a TOTP step and a recovery code work once under two racing connections; a factor change ends the other sessions; usernames unique regardless of case; permission entries for each action (agents refused; machines too, except that a machine owner creates persons, ends sessions and forgets devices, D-198); the last-owner guard with person owners; bundle and restore keep the new tables; full suite.
 - **Done when:** the full suite passes and an old checkout still opens the DB.
 
 **S5: roles and visibility hooks. Extra security review.** D-149, D-172, D-183, D-196, D-298.
@@ -183,12 +183,28 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 **S6: login. Extra security review.** D-071, D-150, D-162, D-179, D-235, D-146.
 - **Build:** §3.4.
 - **From the S5 review:** `auth.session_login` itself requires an active person (not revoked, not a machine; the matrix refuses them too). The dispatcher maps `RoleRefusal` / `Forbidden` to a 403 (today a 500). A database error nobody has reported yet goes to `store.report_db_error(..., write=False)`, at most one per endpoint and kind every few minutes.
+- **From the S4 review:**
+  - A failure is recorded only for an attempt the rate limit let through. A wrong current password on the account page counts like a failed login. The limits come from the setting `auth_login_rate`, not from `ratelimit.py`'s constants.
+  - One name for both the lookup and the limit's key: what was typed, through `credentials.find_login` and `account_key`, trimmed nowhere or in both. The address comes from the client-address rule (§3.4); `address_key` already counts an IPv6 /64 as one.
+  - Others can hold an owner's account back (at most 1 h per step of the backoff): a browser with a live remembered device gets its own counter, or this is accepted and written down.
+  - The pre-session carries the id and version of the password it was checked against. The factor step, `auth.session_login` and `auth.remember_device` refuse when it changed: a half-done login must not outlive a password change.
+  - Password, code and name are cut off by length before any hashing.
+  - The endpoints that change a factor ask for a step-up, and after the change the current session gets a new id (`auth.session_rotate`).
+  - A new authenticator's seed stays on the server until a code confirmed it, then `credentials.replace_totp` (`auth.set_totp` needs the step of that code).
+  - No idempotency key on the actions that use up a code (`auth.use_totp_step`, `auth.use_recovery_code`): a replayed key answers with the stored success.
 - **Tests:** design §12's auth list for these factors; equal answer and comparable time for unknown user and wrong password; lockout and backoff with a fake clock; a forged `X-Forwarded-For` ignored without a trusted proxy; the session id changes at every step; a remembered device never skips the password; three parallel logins stay within two hashes; a pre-session survives a restart.
 - **Done when:** a full login works against `create_app()` in the test client, with real rows.
 
 **S7: setup link and first owner. Extra security review.** D-293, D-149 (as superseded), D-172, D-183, D-235.
 - **Build:** §3.5. The typed-code parts of `setup.py` are removed.
 - **From the S5 review:** the user row and its owner grant are written in one transaction. A revoked or machine owner doesn't count as "an owner exists".
+- **From the S4 review:**
+  - The `setup` actor needs its own entries in `permissions.py` for what a registration writes (`user.create_person`, `auth.set_password`, `auth.set_totp`, `auth.set_recovery_codes`, `grant.set`), allowed only while the link is being spent, in one transaction with it.
+  - `setup.py`'s `clear_factors` calls `auth.clear_factors` with the caller's `autonomous` and `session`, as `reset_auth` does for its other two actions (all three refuse an autonomous session).
+  - `setup.py`'s `check_username` uses `actions.USERNAME_RE`: it accepts names today that `user.create_person` refuses.
+  - `reset-auth` takes a user id. If it takes a name too, that is a separate option: a name can consist of digits only.
+  - `auth.set_totp` and `auth.set_recovery_codes`: two parallel replace calls, the last one wins. Pass a `version` (the recovery codes' action has to take one first).
+  - A restore ends every session, forgets every remembered device and closes every open setup, reset and registration code (`install.restored`). Recovery codes used since the backup work again, and so do older passwords: the restore's text tells the owner to make new codes.
 - **Tests:** link single-use, expiring, only its hash stored; two racing registrations, one winner; closed once a person owner exists; a machine owner doesn't close it; a failure at each point of the transaction leaves nothing behind; the token appears in no log or audit row; `reset-auth` ends sessions and devices; a restored install with an owner doesn't offer setup.
 - **Done when:** link → registration → login works end to end in the test client on a fresh DB and on a copy of a migrated one.
 - **Risk:** it edits `setup_steps.py`, which the move uses. That is why it merges after the move.

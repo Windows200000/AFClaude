@@ -100,6 +100,8 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                tasks.options / decision_id (a question's answer choices; the decision it asks about,
                one open question per decision), inbox_messages.question_id and decisions.confirmed_at /
                confirmed_by (an owner-confirmed task-manager entry is protected, D-104).
+               person_logins, credentials, recovery_codes, remembered_devices, auth_failures (phase
+               6a S4, additive the same way, CREDENTIAL_SCHEMA): the dashboard's local login.
                setup_codes (phase 6a W7, additive the same way, SETUP_SCHEMA): the one-time setup
                code (first owner) and admin reset-auth codes (dashboard/setup.py; actions.py's
                setup.mint_code / setup.claim_code write it; only a code's hash is ever stored).
@@ -1015,6 +1017,60 @@ CREATE TABLE IF NOT EXISTS setup_codes (
 CREATE INDEX IF NOT EXISTS setup_codes_open ON setup_codes(kind, user_id, used_at);
 """
 
+# ---- the dashboard's local login (phase 6a S4, docs/phase6a_plan.md §3.2; D-150, D-179). person_logins: a
+# person user's login name (ASCII, unique whatever the case) and display time zone. credentials: one row per
+# user and kind: `password` = an Argon2id PHC string, `totp` = the seed and `recovery_pepper` = the pepper of
+# the user's recovery codes, both sealed by masterkey.seal with the user id as context
+# (dashboard.auth.credentials). version counts the secrets of that row and the id never comes back, so a writer
+# that compares both can't write over a newer secret; last_step is the last accepted TOTP step. recovery_codes: the
+# peppered hashes, single use. remembered_devices: the sha256 of the device cookie's token. auth_failures: one
+# row per failed login and key (a hash of the account or address), pruned after the rate limit's horizon.
+# Written only through actions.py (user.create_person, user.set_display_tz, auth.*; audited, never a secret or
+# hash in the audit row). Additive, no schema_version bump.
+CREDENTIAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS person_logins (
+    user_id     INTEGER PRIMARY KEY REFERENCES users(id),
+    username    TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_tz  TEXT,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS credentials (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    kind        TEXT NOT NULL CHECK (kind IN ('password', 'totp', 'recovery_pepper')),
+    secret      TEXT NOT NULL,
+    last_step   INTEGER,
+    version     INTEGER NOT NULL DEFAULT 1,
+    updated_at  TEXT NOT NULL,            -- when the current secret was set
+    UNIQUE (user_id, kind)
+);
+CREATE TABLE IF NOT EXISTS recovery_codes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    code_hash   TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    used_at     TEXT,
+    UNIQUE (user_id, code_hash)
+);
+CREATE TABLE IF NOT EXISTS remembered_devices (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       INTEGER NOT NULL REFERENCES users(id),
+    token_sha256  TEXT NOT NULL UNIQUE,
+    created_at    TEXT NOT NULL,
+    expires_at    TEXT NOT NULL,
+    revoked_at    TEXT,
+    user_agent    TEXT                    -- a short summary for the account page, never used for a decision
+);
+CREATE INDEX IF NOT EXISTS remembered_devices_user ON remembered_devices(user_id, revoked_at);
+CREATE TABLE IF NOT EXISTS auth_failures (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    key_hash  TEXT NOT NULL,
+    at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_failures_key ON auth_failures(key_hash, at);
+CREATE INDEX IF NOT EXISTS auth_failures_at ON auth_failures(at);
+"""
+
 # ---- typed messages (goal 12 usage split S2, docs/usage_split_plan.md §3.1, D-138): one row per message
 # AFClaude typed into a session or launched it with (keepalive.fire, the one send path), written BEFORE
 # the send through actions.py's typed.record (audited); a failed write aborts the send (D-235). driver:
@@ -1733,6 +1789,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(SPRINTS_SCHEMA)
     conn.executescript(REFUSALS_SCHEMA)
     conn.executescript(ROLES_SCHEMA)
+    conn.executescript(CREDENTIAL_SCHEMA)
     with transaction(conn):    # BEGIN IMMEDIATE: concurrent connects add each column once
         _init_decisions_fts(conn)
         conn.execute("INSERT OR IGNORE INTO accounts(id, label, created_at) VALUES (?, ?, ?)",
@@ -3921,6 +3978,139 @@ def prune_ended_sessions(conn: sqlite3.Connection, ended_before: str, abandoned_
     return conn.execute(
         "DELETE FROM auth_sessions WHERE (ended_at IS NOT NULL AND ended_at < ?) "
         "OR (ended_at IS NULL AND created_at < ?)", (ended_before, abandoned_before)).rowcount
+
+
+# ---- the dashboard's local login (CREDENTIAL_SCHEMA; written only through actions.py: user.create_person,
+# user.set_display_tz, auth.*). Raw reads and writes; who may write and what a change ends are actions.py's.
+
+CREDENTIAL_KINDS = ("password", "totp", "recovery_pepper")
+SEALED_CREDENTIAL_KINDS = ("totp", "recovery_pepper")   # sealed by masterkey.seal (a key rotation re-seals them)
+
+
+def add_person_login(conn: sqlite3.Connection, user_id: int, username: str, display_tz: str | None) -> None:
+    conn.execute("INSERT INTO person_logins(user_id, username, display_tz, created_at) VALUES (?, ?, ?, ?)",
+                 (user_id, username, display_tz, now_iso()))
+
+
+def get_person_login(conn: sqlite3.Connection, user_id: int) -> Row | None:
+    r = conn.execute("SELECT * FROM person_logins WHERE user_id=?", (user_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def find_person_login(conn: sqlite3.Connection, username: str) -> Row | None:
+    """The login with this name, whatever its case (the column's NOCASE; names are ASCII)."""
+    r = conn.execute("SELECT * FROM person_logins WHERE username=?", (username,)).fetchone()
+    return dict(r) if r else None
+
+
+def set_display_tz(conn: sqlite3.Connection, user_id: int, tz: str) -> None:
+    conn.execute("UPDATE person_logins SET display_tz=? WHERE user_id=?", (tz, user_id))
+
+
+def get_credential(conn: sqlite3.Connection, user_id: int, kind: str) -> Row | None:
+    """A user's credential row, secret included: never into a log, an error or an API reply."""
+    _enum(kind, CREDENTIAL_KINDS, "kind")
+    r = conn.execute("SELECT * FROM credentials WHERE user_id=? AND kind=?", (user_id, kind)).fetchone()
+    return dict(r) if r else None
+
+
+def put_credential(conn: sqlite3.Connection, user_id: int, kind: str, secret: str,
+                   last_step: int | None = None) -> int:
+    """Set a user's secret of one kind (the old one is gone). -> the row's version."""
+    _enum(kind, CREDENTIAL_KINDS, "kind")
+    conn.execute("INSERT INTO credentials(user_id, kind, secret, last_step, updated_at) VALUES (?, ?, ?, ?, ?) "
+                 "ON CONFLICT(user_id, kind) DO UPDATE SET secret=excluded.secret, last_step=excluded.last_step, "
+                 "version=version+1, updated_at=excluded.updated_at", (user_id, kind, secret, last_step, now_iso()))
+    return int(conn.execute("SELECT version FROM credentials WHERE user_id=? AND kind=?",
+                            (user_id, kind)).fetchone()[0])
+
+
+def advance_totp_step(conn: sqlite3.Connection, user_id: int, credential_id: int, version: int, step: int) -> bool:
+    """Take `step` as used on this TOTP seed, only when it is later than the last one (compare and set: a code
+    works once). -> whether it was."""
+    return conn.execute("UPDATE credentials SET last_step=? WHERE id=? AND version=? AND user_id=? AND kind='totp' "
+                        "AND (last_step IS NULL OR last_step < ?)",
+                        (step, credential_id, version, user_id, step)).rowcount == 1
+
+
+def delete_credentials(conn: sqlite3.Connection, user_id: int) -> list[str]:
+    """Remove every factor of a user (the recovery codes too). -> the kinds removed."""
+    kinds = [str(r[0]) for r in conn.execute("SELECT kind FROM credentials WHERE user_id=? ORDER BY kind", (user_id,))]
+    conn.execute("DELETE FROM credentials WHERE user_id=?", (user_id,))
+    conn.execute("DELETE FROM recovery_codes WHERE user_id=?", (user_id,))
+    return kinds
+
+
+def put_recovery_codes(conn: sqlite3.Connection, user_id: int, code_hashes: Sequence[str]) -> None:
+    """A user's new set of recovery codes (hashes); the old ones, used or not, are gone."""
+    now = now_iso()
+    conn.execute("DELETE FROM recovery_codes WHERE user_id=?", (user_id,))
+    conn.executemany("INSERT INTO recovery_codes(user_id, code_hash, created_at) VALUES (?, ?, ?)",
+                     [(user_id, h, now) for h in code_hashes])
+
+
+def recovery_code_rows(conn: sqlite3.Connection, user_id: int) -> list[Row]:
+    rows = conn.execute("SELECT * FROM recovery_codes WHERE user_id=? ORDER BY id", (user_id,))
+    return [dict(r) for r in rows]
+
+
+def unused_recovery_codes(conn: sqlite3.Connection, user_id: int) -> int:
+    return int(conn.execute("SELECT COUNT(*) FROM recovery_codes WHERE user_id=? AND used_at IS NULL",
+                            (user_id,)).fetchone()[0])
+
+
+def spend_recovery_code(conn: sqlite3.Connection, user_id: int, code_id: int) -> bool:
+    """Mark one unused code used (compare and set: it works once). -> whether this call spent it."""
+    return conn.execute("UPDATE recovery_codes SET used_at=? WHERE id=? AND user_id=? AND used_at IS NULL",
+                        (now_iso(), code_id, user_id)).rowcount == 1
+
+
+def add_remembered_device(conn: sqlite3.Connection, user_id: int, token_sha256: str, expires_at: str,
+                          user_agent: str | None) -> int:
+    cur = conn.execute("INSERT INTO remembered_devices(user_id, token_sha256, created_at, expires_at, user_agent) "
+                       "VALUES (?, ?, ?, ?, ?)", (user_id, token_sha256, now_iso(), expires_at, user_agent))
+    return _rowid(cur)
+
+
+def get_remembered_device(conn: sqlite3.Connection, token_sha256: str) -> Row | None:
+    r = conn.execute("SELECT * FROM remembered_devices WHERE token_sha256=?", (token_sha256,)).fetchone()
+    return dict(r) if r else None
+
+
+def open_remembered_devices(conn: sqlite3.Connection, user_id: int) -> list[Row]:
+    """A user's devices not forgotten and not past their expiry, oldest first, without the token hash."""
+    rows = conn.execute("SELECT id, user_id, created_at, expires_at, user_agent FROM remembered_devices "
+                        "WHERE user_id=? AND revoked_at IS NULL AND expires_at > ? ORDER BY id", (user_id, now_iso()))
+    return [dict(r) for r in rows]
+
+
+def revoke_remembered_devices(conn: sqlite3.Connection, user_id: int, device_id: int | None = None) -> list[int]:
+    """Forget one of a user's devices, or all of them. -> the ids forgotten now."""
+    where, args = "user_id=? AND revoked_at IS NULL", [user_id]
+    if device_id is not None:
+        where, args = where + " AND id=?", [user_id, device_id]
+    ids = [int(r[0]) for r in conn.execute(f"SELECT id FROM remembered_devices WHERE {where} ORDER BY id", args)]
+    conn.execute(f"UPDATE remembered_devices SET revoked_at=? WHERE {where}", [now_iso(), *args])
+    return ids
+
+
+def prune_remembered_devices(conn: sqlite3.Connection, before: str) -> int:
+    """Delete devices whose expiry or forgetting lies before `before`. -> number deleted."""
+    return conn.execute("DELETE FROM remembered_devices WHERE expires_at < ? OR revoked_at < ?",
+                        (before, before)).rowcount
+
+
+def add_auth_failure(conn: sqlite3.Connection, key_hash: str) -> None:
+    conn.execute("INSERT INTO auth_failures(key_hash, at) VALUES (?, ?)", (key_hash, now_iso()))
+
+
+def auth_failure_times(conn: sqlite3.Connection, key_hash: str, since: str) -> list[str]:
+    rows = conn.execute("SELECT at FROM auth_failures WHERE key_hash=? AND at > ? ORDER BY at, id", (key_hash, since))
+    return [str(r[0]) for r in rows]
+
+
+def prune_auth_failures(conn: sqlite3.Connection, before: str) -> int:
+    return conn.execute("DELETE FROM auth_failures WHERE at < ?", (before,)).rowcount
 
 
 SETUP_CODE_KINDS = ("first_owner", "reset")

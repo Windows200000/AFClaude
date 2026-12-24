@@ -1312,6 +1312,21 @@ class EveryAction(Base):
             ("sprint.start", {"project": "P", "mode": "extra-reset", "session_id": SID, "stop_pct": 90}),
             ("sprint.update", {"sprint_id": 1, "status": "waiting_extra_reset"}),
             ("sprint.end", {"sprint_id": 1, "reason": "week full"}),
+            # phase 6a S4: the local login, person 3 (values as dashboard/credentials.py hashes and seals them)
+            ("user.create_person", {"label": "Login", "username": "login"}),
+            ("user.set_display_tz", {"user_id": 3, "tz": "UTC"}),
+            ("auth.set_password", {"user_id": 3, "phc": "$argon2id$v=19$m=65536,t=4,p=4$" + "a" * 22 + "$" + "b" * 43}),
+            ("auth.rehash_password", {"user_id": 3, "phc": "$argon2id$v=19$m=65536,t=3,p=4$" + "a" * 22 + "$" + "b" * 43,
+                                      "credential_id": 1, "version": 1}),
+            ("auth.set_totp", {"user_id": 3, "sealed": "v1:000000000000:AAAA:AAAA", "step": 5}),
+            ("auth.use_totp_step", {"user_id": 3, "step": 6, "credential_id": 3, "version": 1}),
+            ("auth.set_recovery_codes", {"user_id": 3, "sealed_pepper": "v1:000000000000:AAAA:AAAA",
+                                         "hashes": [f"{i:064x}" for i in range(10)]}),
+            ("auth.use_recovery_code", {"user_id": 3, "code_id": 1}),
+            ("auth.remember_device", {"user_id": 3, "token_sha256": "9" * 64}),
+            ("auth.forget_devices", {"user_id": 3}),
+            ("auth.clear_factors", {"user_id": 3}),
+            ("auth.record_failure", {"keys": ["8" * 64]}),
         ]
         # a new action needs a line here; decision.seed is CLI-only (refused for the dashboard), its audit rows
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row

@@ -18,6 +18,7 @@ import tempfile
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -350,6 +351,15 @@ class ResetAuthCase(DbCase):
         first_owner_row = store.open_setup_code(self.conn, "first_owner", None)
         self.assertIsNotNone(first_owner_row)   # a different (kind, user_id): untouched
         self.assertEqual(setup.hash_code(old_code), first_owner_row["code_hash"])
+
+    def test_an_autonomous_session_gets_no_code(self):
+        self.registry = FakeRegistry()
+        me = setup.identity.Identity("cli", "host", session="s1", autonomous=True)
+        with mock.patch.object(setup.identity, "cli_identity", return_value=me), \
+                self.assertRaisesRegex(actions.Forbidden, "autonomous"):
+            setup.reset_auth(self.conn, 3, self.registry)
+        self.assertEqual(self.registry.cleared, [])
+        self.assertIsNone(store.open_setup_code(self.conn, "reset", 3))
 
     def test_reset_auth_called_again_supersedes_the_earlier_code(self):
         self.registry = FakeRegistry()

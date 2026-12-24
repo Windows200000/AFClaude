@@ -192,9 +192,10 @@ def mint_first_owner_code(conn: sqlite3.Connection, *, ttl_hours: float = CODE_T
     exists yet -- that check is the caller's: this module can't make it without 5a's users table).
     Printed to stdout (D-173), never logged or stored except as its sha256. -> the raw code."""
     code = generate_code()
+    who = identity.cli_identity(conn)
     actions.perform(conn, "setup.mint_code",
                     {"kind": "first_owner", "code_hash": hash_code(code), "ttl_hours": ttl_hours},
-                    actor=identity.cli_identity(conn).actor, via="cli")
+                    actor=who.actor, via="cli", autonomous=who.autonomous, session=who.session)
     return code
 
 
@@ -205,12 +206,15 @@ def reset_auth(conn: sqlite3.Connection, user_id: int, owners: OwnerRegistry = n
     transaction (a crash never leaves the user without sessions or factors but also without a code
     back in). -> the raw code (print it; never stored or logged elsewhere)."""
     code = generate_code()
+    who = identity.cli_identity(conn)           # the actions refuse an autonomous session: it must not mint itself a way in
     with store.transaction(conn):
-        actions.perform(conn, "auth.session_revoke", {"user_id": user_id}, actor=identity.cli_identity(conn).actor, via="cli")
+        actions.perform(conn, "auth.session_revoke", {"user_id": user_id}, actor=who.actor, via="cli",
+                        autonomous=who.autonomous, session=who.session)
         owners.clear_factors(conn, user_id)
         actions.perform(conn, "setup.mint_code",
                         {"kind": "reset", "user_id": user_id, "code_hash": hash_code(code),
-                         "ttl_hours": ttl_hours}, actor=identity.cli_identity(conn).actor, via="cli")
+                         "ttl_hours": ttl_hours}, actor=who.actor, via="cli", autonomous=who.autonomous,
+                        session=who.session)
     return code
 
 

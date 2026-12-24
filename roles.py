@@ -48,12 +48,12 @@ class Denied(Exception):
 
 PrincipalKind = Literal["host", "user", "machine", "task-manager", "agent", "runner", "other"]
 _ACTOR_FORMS: tuple[tuple[PrincipalKind, "re.Pattern[str]"], ...] = (
-    ("host", re.compile(r"^(cli|owner)$")),
-    ("user", re.compile(r"^user:(?P<id>[1-9][0-9]{0,17})$")),
-    ("machine", re.compile(r"^machine:(?P<id>[1-9][0-9]{0,17})$")),
-    ("task-manager", re.compile(r"^task-manager:(?P<session>[A-Za-z0-9._-]{1,64})$")),
-    ("agent", re.compile(r"^agent:(?P<session>[A-Za-z0-9._-]{1,64})(:(?P<agent>[A-Za-z0-9._-]{1,64}))?$")),
-    ("runner", re.compile(r"^runner(:(?P<component>[a-z0-9_-]{1,32}))?$")),
+    ("host", re.compile(r"^(cli|owner)\Z")),
+    ("user", re.compile(r"^user:(?P<id>[1-9][0-9]{0,17})\Z")),
+    ("machine", re.compile(r"^machine:(?P<id>[1-9][0-9]{0,17})\Z")),
+    ("task-manager", re.compile(r"^task-manager:(?P<session>[A-Za-z0-9._-]{1,64})\Z")),
+    ("agent", re.compile(r"^agent:(?P<session>[A-Za-z0-9._-]{1,64})(:(?P<agent>[A-Za-z0-9._-]{1,64}))?\Z")),
+    ("runner", re.compile(r"^runner(:(?P<component>[a-z0-9_-]{1,32}))?\Z")),
 )
 
 
@@ -205,8 +205,8 @@ CODE_GROUPS, CODE_GROUP_LEN = 4, 5                   # 20 characters = 100 bits
 CODE_TTL_MINUTES = 15
 TOKEN_PREFIX = "afcm_"
 TOKEN_SECRET_BYTES = 32
-_TOKEN_RE = re.compile(r"^afcm_(?P<id>[1-9][0-9]{0,17})_(?P<secret>[0-9a-f]{64})$")
-_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_TOKEN_RE = re.compile(r"^afcm_(?P<id>[1-9][0-9]{0,17})_(?P<secret>[0-9a-f]{64})\Z")
+_SHA_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def sha256_hex(text: str) -> str:
