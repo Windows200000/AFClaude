@@ -5890,16 +5890,48 @@ def auth_forget_devices(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, device
 @action("auth.clear_factors", "user")
 def auth_clear_factors(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Result:
     """Remove a person's password, authenticator, recovery codes and provider links, end all their sessions, forget
-    their devices and known addresses, and delete their passkeys and open challenges (`admin reset-auth`, on the
-    host). A revoked person keeps the provider links: without them the same account at the provider would come back
+    their devices and known addresses, close their open reset links, and delete their passkeys and open challenges
+    (`admin reset-auth`, on the host). A revoked person keeps the provider links: without them the same account at the provider would come back
     as a new person, with its groups' roles.
     -> {user_id, factors, passkeys, ended_sessions, forgotten_devices}."""
     _refuse_autonomous(conn, ctx, "auth.clear_factors")
+    return _clear_factors(conn, _person(conn, user_id, active=False)["id"])
+
+
+@action("auth.reset_user", "user")
+def auth_reset_user(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Result:
+    """An owner takes away another person's sign-in (phase 6b §3.9): what auth.clear_factors removes; their grants
+    stay. Only an owner signed in on the dashboard: never a Claude chat, a machine user or a command (D-439; on
+    the host there is `admin reset-auth`), and not for the owner's own account.
+    -> {user_id, factors, passkeys, ended_sessions, forgotten_devices, alerts}."""
+    caller = roles.parse_actor(ctx.actor)
+    if ctx.via != "dashboard" or caller.kind != "user" or caller.user_id is None:
+        raise Forbidden("auth.reset_user: only an owner signed in on the dashboard; on the server itself it is "
+                        "`afclaude admin reset-auth`")
+    _refuse_autonomous(conn, ctx, "auth.reset_user")
     uid = _person(conn, user_id, active=False)["id"]
+    if uid == caller.user_id:
+        raise Forbidden("auth.reset_user: not for your own account")
+    result = _clear_factors(conn, uid)
+    alerts = []
+    if result.changed:
+        login = store.get_person_login(conn, uid)
+        name = login["username"] if login else _user(conn, uid)["label"]
+        body = (f"The sign-in of the account {name} on the dashboard was reset by {_user(conn, caller.user_id)['label']}: "
+                "its password, passkeys and other sign-in methods are gone and it is signed out. If you didn't expect "
+                "that, someone else may be using an owner's account.")
+        alerts = [{"subject": "A sign-in to the dashboard was reset", "body": body}]
+    result.result = {**result.result, "alerts": alerts}
+    return result
+
+
+def _clear_factors(conn: sqlite3.Connection, uid: int) -> Result:
+    """auth.clear_factors' and auth.reset_user's removal."""
     user = _person(conn, uid, active=False)
     kinds = store.delete_credentials(conn, uid)
     passkeys = store.delete_user_passkeys(conn, uid)
     challenges = store.delete_user_challenges(conn, uid)
+    links = store.supersede_open_setup_codes(conn, "reset", uid)      # an earlier one would still open the account
     if user["revoked_at"] is None and store.delete_identities(conn, uid):
         kinds = sorted(kinds + ["oidc"])
     ended, forgotten = _end_logins(conn, uid, None)
@@ -5908,7 +5940,7 @@ def auth_clear_factors(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Resu
            "forgotten_devices": forgotten}
     return Result(out, uid, {"factors": kinds, "passkeys": passkeys},
                   {"factors": [], "passkeys": 0, "ended_sessions": ended, "forgotten_devices": forgotten},
-                  changed=bool(kinds or passkeys or challenges or ended or forgotten or places))
+                  changed=bool(kinds or passkeys or challenges or links or ended or forgotten or places))
 
 
 # ---------------------------------------------------------------- passkeys (phase 6b P2)
@@ -5924,6 +5956,51 @@ CHALLENGE_PURPOSES = ("register", "login", "factor", "stepup", "setup")
 USER_VERIFICATION = ("required", "preferred", "discouraged")
 PASSKEY_PENDING = timedelta(minutes=10)        # a synced passkey waits this long for the confirmation
 PASSKEY_KINDS = ("hardware", "synced")
+PASSKEYS_MAX = 20                       # per person, the disabled and the waiting ones counted too
+
+
+class PasskeyLimit(Conflict):
+    """The person has PASSKEYS_MAX passkeys already."""
+
+
+class LastWayIn(Conflict):
+    """The removal would leave the person without any way to sign in."""
+
+
+def ways_in(conn: sqlite3.Connection, user_id: int) -> list[str]:
+    """How this person can complete a sign-in now (dashboard.auth.factors' rule, from what the login page can
+    start with): "passkey_hw"; "oidc", while the provider they are linked to is on; "password", with an
+    authenticator or a passkey as the second step; "passkey_synced", with an authenticator. Recovery codes are a
+    one-time backup, not a way in."""
+    usable = store.list_passkeys(conn, user_id, usable=True)
+    totp = store.get_credential(conn, user_id, "totp") is not None
+    ways = []
+    if any(r["kind"] == "hardware" for r in usable):
+        ways.append("passkey_hw")
+    if (get_setting(conn, "auth_oidc_enabled")
+            and store.has_identity(conn, user_id, get_setting(conn, "auth_oidc_issuer"))):
+        ways.append("oidc")
+    if store.get_credential(conn, user_id, "password") is not None and (totp or usable):
+        ways.append("password")
+    if totp and any(r["kind"] == "synced" for r in usable):
+        ways.append("passkey_synced")
+    return ways
+
+
+def _keeps_a_way_in(conn: sqlite3.Connection, user_id: int, before: list[str]) -> None:
+    """After a removal a person makes of their own factor (a passkey; the provider link once there is an unlink),
+    inside its transaction, so two removals at once can't both pass. before: ways_in() ahead of it."""
+    if before and not ways_in(conn, user_id):
+        raise LastWayIn("this is the last way to sign in to the account: add another one first")
+
+
+def _people_with_a_way_in(conn: sqlite3.Connection) -> tuple[dict[int, str], bool]:
+    """The people who can sign in now, and whether an owner is among them. -> ({user id: label}, that)."""
+    people = {int(u["id"]): str(u["label"]) for u in store.list_users(conn, "person")
+              if u["revoked_at"] is None and ways_in(conn, u["id"])}
+    return people, any(g["scope"] == "owner" and g["user_id"] in people for g in store.list_grants(conn))
+
+
 CREDENTIAL_ID_MIN = 16                          # bytes (WebAuthn §13.2): it can't be guessed
 
 
@@ -5965,7 +6042,7 @@ def auth_mds_store(conn: sqlite3.Connection, ctx: Ctx, serial: Any, fetched_at: 
     """Keep a fetched and verified FIDO metadata list (dashboard.auth.mds.refresh's result): a newer serial with
     its payload replaces the stored one; the stored serial again (no payload) only moves checked_at; a lower one
     is a rollback and refused. A forged list would let a software key pass as hardware, so no autonomous
-    session writes it. -> {outcome, serial}."""
+    session writes it. A stored list ends a held fetch (auth.mds_retry). -> {outcome, serial}."""
     _refuse_autonomous(conn, ctx, "auth.mds_store")
     serial = _count(serial, "serial")
     at = _instant(fetched_at, "fetched_at")
@@ -5991,7 +6068,25 @@ def auth_mds_store(conn: sqlite3.Connection, ctx: Ctx, serial: Any, fetched_at: 
         store.put_mds_list(conn, serial, day.isoformat(), at, _sha256_hex(sha256, "sha256"), blob,
                            _count(entry_count, "entry_count"))
         outcome = "new"
+    if store.mds_retry(conn) is not None:
+        store.set_mds_retry(conn, None)
     return Result({"outcome": outcome, "serial": serial}, serial, before, {"serial": serial, "checked_at": at})
+
+
+@action("auth.mds_retry", "mds_list")
+def auth_mds_retry(conn: sqlite3.Connection, ctx: Ctx, failures: Any, since: Any = None, next_try: Any = None,
+                   error: Any = None) -> Result:
+    """Keep the metadata list's held fetch (D-367): `failures` transient ones in a row since `since`, the next
+    try at `next_try`. failures 0 ends it (the cap's alert, or a failure that alerted at once). No autonomous
+    session: a next_try far ahead would stop the checks. -> {failures}."""
+    _refuse_autonomous(conn, ctx, "auth.mds_retry")
+    failures = _count(failures, "failures")
+    retry = None if failures == 0 else {"failures": failures, "since": _instant(since, "since"),
+                                        "next_try": _instant(next_try, "next_try"),
+                                        "error": _printable(error, "error", 300)}
+    before = store.mds_retry(conn)
+    store.set_mds_retry(conn, retry)
+    return Result({"failures": failures}, "mds_list", before, retry)
 
 
 def _challenge_actor(ctx: Ctx, purpose: Any, user_id: Any) -> tuple[str, int | None]:
@@ -6122,7 +6217,8 @@ def passkey_register(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, credentia
                      keep: Any = None) -> Result:
     """Save a checked registration (dashboard.auth.passkeys.classify): a hardware passkey is usable at once; a
     synced one is pending until passkey.confirm, for PASSKEY_PENDING at most. A credential id that is
-    registered already, to anyone, is refused. keep: the session (id hash) a usable one doesn't end.
+    registered already, to anyone, is refused, and so is one more than PASSKEYS_MAX. keep: the session (id hash)
+    a usable one doesn't end.
     -> {passkey, ended_sessions, forgotten_devices, alerts}."""
     _refuse_autonomous(conn, ctx, "passkey.register")
     uid = _person(conn, user_id)["id"]
@@ -6146,6 +6242,8 @@ def passkey_register(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, credentia
     name = _label(label) if label is not None else _free_passkey_name(conn, uid, desc or "Passkey")
     if store.find_passkey(conn, cred) is not None:
         raise Conflict("this passkey is registered already")
+    if len(store.list_passkeys(conn, uid)) >= PASSKEYS_MAX:
+        raise PasskeyLimit(f"an account can have {PASSKEYS_MAX} passkeys")
     pending = store.iso_ms(store._utcnow() + PASSKEY_PENDING) if kind == "synced" else None
     pid = store.add_passkey(conn, user_id=uid, credential_id=cred, public_key=key,
                             sign_count=_count(sign_count, "sign_count"), aaguid=_printable(aaguid, "aaguid", 36),
@@ -6181,11 +6279,13 @@ def passkey_rename(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id:
 
 @action("passkey.remove", "passkey", secret=("keep",))
 def passkey_remove(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id: Any, keep: Any = None) -> Result:
-    """Delete one's own passkey (also how a pending one is cancelled). Refusing to remove the last way in is
-    the factors page's rule (6b P8), not this action's. keep: the session (id hash) it doesn't end.
+    """Delete one's own passkey (also how a pending one is cancelled); the last way in is refused (LastWayIn).
+    keep: the session (id hash) it doesn't end.
     -> {passkey: None, ended_sessions, forgotten_devices, alerts}."""
     uid, row = _own_passkey(conn, ctx, "passkey.remove", user_id, passkey_id)
+    before = ways_in(conn, uid)
     store.delete_passkey(conn, row["id"])
+    _keeps_a_way_in(conn, uid, before)
     return _passkey_result(conn, uid, row["id"], "A passkey was removed from the sign-in", _passkey_view(row),
                            keep=keep, factor=row["pending_until"] is None)
 
@@ -6583,7 +6683,8 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
     the secret given again (the old one must not be sent to another provider). Open sign-ins are dropped when
     the provider or client changes. Roles that came from a provider group end at once when the map stops giving
     them, the issuer changes or the sign-in is switched off; a sign-in brings back what still holds (D-183: the
-    owner who isn't one through a group stays). -> {changed, alerts}."""
+    owner who isn't one through a group stays). Refused (LastWayIn) when no owner could sign in any more; the
+    alert names the others it leaves without a way in. -> {changed, alerts}."""
     if not oidc_config_allowed(ctx):
         raise Forbidden("the sign-in provider is changed by a signed-in owner on the dashboard only")
     _refuse_autonomous(conn, ctx, "auth.oidc_configure")
@@ -6607,6 +6708,8 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
     if after["auth_oidc_enabled"] and not (after["auth_oidc_issuer"] and after["auth_oidc_client_id"]
                                            and has_secret):
         raise ValueError("sign-in through a provider needs the issuer, the client id and the client secret")
+    links_change = bool({"auth_oidc_issuer", "auth_oidc_enabled"} & set(changed))     # which provider links count
+    could, owner_could = _people_with_a_way_in(conn) if links_change else ({}, False)
     for key in changed:
         store.put_setting(conn, key, None if values[key] is None else after[key], ctx.actor)
     secret_change = None
@@ -6622,6 +6725,13 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
     if {"auth_oidc_issuer", "auth_oidc_group_map", "auth_oidc_enabled"} & set(changed):
         same = after["auth_oidc_enabled"] and "auth_oidc_issuer" not in changed
         gone = _drop_ungiven_group_grants(conn, after["auth_oidc_group_map"] if same else [])
+    shut_out: list[str] = []
+    if links_change:
+        can, owner_can = _people_with_a_way_in(conn)
+        if owner_could and not owner_can:
+            raise LastWayIn("no owner could sign in any more: first add a passkey, or a password with an "
+                            "authenticator app, to an owner's account")
+        shut_out = [label for uid, label in could.items() if uid not in can]
     names = changed + ([OIDC_SECRET_KEY] if secret_change else [])
     alerts = []
     if names:
@@ -6632,6 +6742,9 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
         if gone:
             owner += (f" {len(gone)} role(s) that came from provider groups ended; a new sign-in brings back those the "
                       "settings still give.")
+        if shut_out:
+            owner += (f" {len(shut_out)} account(s) signed in only through the provider and have no way in now: "
+                      f"{', '.join(shut_out[:10])}{', ...' if len(shut_out) > 10 else ''}.")
         alerts = [{"subject": "dashboard sign-in settings changed",
                    "body": f"{ctx.actor} changed {', '.join(names)}.{owner}"}]
     audit_before: dict[str, Any] = {k: before[k] for k in changed}

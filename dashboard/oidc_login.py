@@ -258,6 +258,8 @@ async def save(service: OidcService, db_path: str | None, user_id: int, changes:
                                    actor=f"user:{user_id}", via="dashboard")
         except actions.Forbidden:
             raise
+        except actions.LastWayIn as e:
+            raise ApiError(409, "last_way_in", str(e)) from None
         except ValueError as e:                     # the action's own words: field names, no secret
             raise ApiError(422, "validation", str(e)) from None
         _send(done.get("alerts") or [])

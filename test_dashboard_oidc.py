@@ -811,6 +811,29 @@ class Settings(Base):
         r = self.save(c, {"group_map": []}, token)
         self.assertEqual((r.status_code, r.json().get("group_map")), (200, []), r.text)
 
+    def test_switching_it_off_never_shuts_every_owner_out(self):
+        bob = self.person("bob")
+        with store.transaction(self.conn):
+            store.delete_credentials(self.conn, bob)
+            for uid, sub in ((self.ann, "sub-ann"), (bob, "sub-bob")):
+                store.add_identity(self.conn, uid, idp.ISSUER, sub, None, None)
+        c, token = self.owner()
+        [seed] = self.rows("SELECT * FROM credentials WHERE user_id=? AND kind='totp'", self.ann)
+        with store.transaction(self.conn):                     # ann: a password without its second step, and the link
+            self.conn.execute("DELETE FROM credentials WHERE id=?", (seed["id"],))
+        self.assertEqual(actions.ways_in(self.conn, self.ann), ["oidc"])
+        r = self.save(c, {"enabled": False}, token)
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (409, "last_way_in"), r.text)
+        self.assertTrue(self.get(c)["enabled"])
+        self.assertEqual(self.save(c, {"label": "x"}, token).status_code, 200)       # anything else still works
+        with store.transaction(self.conn):
+            store.put_credential(self.conn, self.ann, "totp", "x")
+        self.alerts.clear()
+        r = self.save(c, {"enabled": False}, token)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn("1 account(s) signed in only through the provider and have no way in now: bob.",
+                      str(self.alerts))
+
     def test_refused_values(self):
         c, token = self.owner()
         for body in ({"issuer": "http://idp.example.test"}, {"issuer": "https://other.example.test"},

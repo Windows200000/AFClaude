@@ -25,6 +25,8 @@ ErrorCode = Literal[
     "gone",                 # 410: a one-time code that can't be used (machines/register)
     "method_not_allowed",   # 405
     "conflict",             # 409: version mismatch or state conflict; details carry the current row
+    "last_way_in",          # 409: the change would leave the account, or every owner, without any way to sign in
+    "passkey_limit",        # 409: the account has as many passkeys as it can have
     "validation",           # 400 / 422: malformed or invalid request
     "payload_too_large",    # 413
     "rate_limited",         # 429

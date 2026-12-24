@@ -264,6 +264,9 @@ class Passkeys(Case):
         passkey_store.rename(self.conn, self.a, pid, "Blue key")
         self.assertEqual(self.usable(cred)["label"], "Blue key")
         self.assertEqual(len(self.sent), 1)               # a new name alerts nobody
+        with store.transaction(self.conn):                # another way in, so the only key may go
+            for kind in ("password", "totp"):
+                store.put_credential(self.conn, self.a, kind, "x")
         self.device(self.a)
         passkey_store.remove(self.conn, self.a, pid, send=self.send)
         self.assertEqual((store.find_passkey(self.conn, cred), self.devices(self.a), len(self.sent)), (None, 0, 2))
@@ -322,6 +325,199 @@ class Passkeys(Case):
         self.assertEqual(store.list_passkeys(self.conn, self.a), [])
         self.assertEqual(len(store.list_passkeys(self.conn, self.b)), 1)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM auth_challenges").fetchone()[0], 0)
+
+
+class WaysIn(Case):
+    """The last way in (phase 6b P8, D-293): refused to remove, security-key-only allowed."""
+
+    def have(self, *kinds, uid=None):
+        """Factors present; only their presence counts here."""
+        with store.transaction(self.conn):
+            for kind in kinds:
+                store.put_credential(self.conn, uid or self.a, kind, "x")
+
+    def remove(self, pid, conn=None):
+        passkey_store.remove(conn or self.conn, self.a, pid, send=self.send)
+
+    def refused(self, pid):
+        sent = len(self.sent)
+        self.device(self.a)
+        before = self.devices(self.a)
+        with self.assertRaises(actions.LastWayIn):
+            self.remove(pid)
+        self.assertIsNotNone(store.get_passkey(self.conn, pid))
+        self.assertEqual((self.devices(self.a), len(self.sent)), (before, sent))     # nothing happened
+
+    def test_security_key_only(self):
+        first, _ = self.register(self.a)
+        self.refused(first)
+        second, _ = self.register(self.a)
+        self.remove(first)
+        self.refused(second)
+
+    def test_password_needs_a_second_step(self):
+        pid, _ = self.register(self.a)
+        self.have("password", "recovery_pepper")          # recovery codes are no way in of their own
+        self.refused(pid)
+        self.have("totp")
+        self.remove(pid)
+        self.assertEqual(actions.ways_in(self.conn, self.a), ["password"])
+
+    def test_synced_passkey(self):
+        pid, _ = self.register(self.a, "synced")
+        passkey_store.confirm(self.conn, self.a, pid, send=self.send)
+        self.have("password")
+        self.assertEqual(actions.ways_in(self.conn, self.a), ["password"])
+        self.refused(pid)
+        other, _ = self.register(self.a, "synced")
+        passkey_store.confirm(self.conn, self.a, other, send=self.send)
+        self.remove(pid)
+        self.refused(other)
+        self.have("totp")
+        self.assertEqual(actions.ways_in(self.conn, self.a), ["password", "passkey_synced"])
+        self.remove(other)
+
+    def test_pending_and_disabled_ones_can_always_go(self):
+        key, _ = self.register(self.a)
+        pending, _ = self.register(self.a, "synced")
+        self.remove(pending)
+        off, _ = self.register(self.a)
+        self.do("passkey.disable", actor=f"user:{self.a}", user_id=self.a, passkey_id=off, reason="test")
+        self.remove(off)
+        self.refused(key)
+
+    def test_provider_link_counts_while_the_provider_is_on(self):
+        pid, _ = self.register(self.a)
+        with store.transaction(self.conn):
+            store.add_identity(self.conn, self.a, "https://idp.example", "sub-1", None, None)
+        real = actions.get_setting
+        on = {"auth_oidc_enabled": False, "auth_oidc_issuer": "https://idp.example"}
+        with mock.patch.object(actions, "get_setting", lambda conn, key: on.get(key, real(conn, key))):
+            self.refused(pid)
+            on.update(auth_oidc_enabled=True, auth_oidc_issuer="https://other.example")
+            self.refused(pid)
+            on.update(auth_oidc_issuer="https://idp.example")
+            self.remove(pid)
+
+    def test_two_removals_at_once_leave_one(self):
+        for _ in range(5):
+            ids = [r["id"] for r in store.list_passkeys(self.conn, self.a)]
+            while len(ids) < 2:
+                ids.append(self.register(self.a)[0])
+            barrier, results = threading.Barrier(2), []
+
+            def run(pid):
+                conn = store.connect(self.db)
+                try:
+                    barrier.wait(10)
+                    self.remove(pid, conn)
+                    results.append("removed")
+                except actions.LastWayIn:
+                    results.append("refused")
+                finally:
+                    conn.close()
+            threads = [threading.Thread(target=run, args=(pid,)) for pid in ids]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(30)
+            self.assertEqual(sorted(results), ["refused", "removed"])
+            self.assertEqual(len(store.list_passkeys(self.conn, self.a)), 1)
+
+
+class Cap(Case):
+    def test_at_most_passkeys_max(self):
+        with mock.patch.object(actions, "PASSKEYS_MAX", 3):
+            first, _ = self.register(self.a)
+            self.register(self.a, "synced")               # a waiting one counts
+            self.register(self.a)
+            sent = len(self.sent)
+            with self.assertRaises(actions.PasskeyLimit):
+                self.register(self.a)
+            self.assertEqual((len(store.list_passkeys(self.conn, self.a)), len(self.sent)), (3, sent))
+            self.register(self.b)                         # per person
+            passkey_store.remove(self.conn, self.a, first, send=self.send)
+            self.register(self.a)
+
+    def test_the_number(self):
+        self.assertEqual(actions.PASSKEYS_MAX, 20)
+
+
+class ResetUser(Case):
+    """auth.reset_user (phase 6b P8, §3.9; D-439): who may reset whom, and what goes."""
+
+    def setUp(self):
+        super().setUp()
+        self.owner = self.person("Olga", "olga")
+        self.grant(self.owner, "owner")
+        self.register(self.a)
+        with store.transaction(self.conn):
+            store.put_credential(self.conn, self.a, "password", "x")
+            store.add_identity(self.conn, self.a, "https://idp.example", "sub-a", None, None)
+        self.device(self.a)
+
+    def grant(self, uid, scope):
+        with store.transaction(self.conn):
+            self.conn.execute("INSERT INTO grants(user_id, scope, source, created_at, created_by) "
+                              "VALUES (?, ?, 'manual', ?, 'cli')", (uid, scope, store.now_iso()))
+
+    def reset(self, uid, actor=None, via="dashboard", **kw):
+        return actions.perform(self.conn, "auth.reset_user", {"user_id": uid},
+                               actor=actor or f"user:{self.owner}", via=via, **kw)
+
+    def state(self, uid):
+        return (len(store.list_passkeys(self.conn, uid)), store.get_credential(self.conn, uid, "password") is not None,
+                store.has_identity(self.conn, uid, "https://idp.example"), self.devices(uid))
+
+    def test_factors_go_grants_stay(self):
+        self.grant(self.a, "owner")                       # another owner can be reset: D-183's guard is about grants
+        passkey_store.begin_challenge(self.conn, session_id="s", purpose="stepup", uv="required", user_id=self.a)
+        grants = self.conn.execute("SELECT * FROM grants ORDER BY id").fetchall()
+        out = self.reset(self.a)
+        self.assertEqual((out["factors"], out["passkeys"], out["forgotten_devices"] != []),
+                         (["oidc", "password"], 1, True))
+        self.assertEqual(self.state(self.a), (0, False, False, 0))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM auth_challenges").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT * FROM grants ORDER BY id").fetchall(), grants)
+        self.assertEqual(len(out["alerts"]), 1)
+        self.assertIn("alice", out["alerts"][0]["body"])
+        self.assertIn("Olga", out["alerts"][0]["body"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM audit_log WHERE action='auth.reset_user' "
+                                           "AND actor=?", (f"user:{self.owner}",)).fetchone()[0], 1)
+        self.assertEqual(self.reset(self.a)["alerts"], [])                          # nothing left: nothing to tell
+
+    def test_an_open_reset_link_ends(self):
+        link = actions.perform(self.conn, "setup.mint_code", {"kind": "reset", "code_hash": "a" * 64, "ttl_hours": 1,
+                                                              "user_id": self.a}, actor="cli", via="cli")
+        self.reset(self.a)
+        with self.assertRaises(store.InvalidTransition):
+            actions.perform(self.conn, "setup.claim_code", {"id": link["id"], "kind": "reset", "user_id": self.a},
+                            actor="setup", via="dashboard")
+
+    def test_revoked_users_links_stay(self):
+        with store.transaction(self.conn):
+            self.conn.execute("UPDATE users SET revoked_at=? WHERE id=?", (store.now_iso(), self.a))
+        self.assertEqual(self.reset(self.a)["factors"], ["password"])
+        self.assertTrue(store.has_identity(self.conn, self.a, "https://idp.example"))
+
+    def test_who_may_not(self):
+        with store.transaction(self.conn):
+            machine = store.add_user(self.conn, "machine", "box", "cli")["id"]
+        self.grant(machine, "owner")
+        before = self.state(self.a)
+        refused = (actions.Forbidden, actions.RoleRefusal)
+        for actor, via in ((f"user:{self.b}", "dashboard"),                  # no owner
+                           (f"machine:{machine}", "dashboard"), (f"machine:{machine}", "mcp"),
+                           ("cli", "cli"), ("cli", "mcp"), (f"user:{self.owner}", "cli"),
+                           (f"user:{self.owner}", "mcp"), ("agent:s1", "mcp"), ("task-manager:s2", "cli"),
+                           ("login", "dashboard"), ("setup", "dashboard")):
+            with self.subTest(actor=actor, via=via), self.assertRaises(refused):
+                self.reset(self.a, actor=actor, via=via)
+        with self.assertRaises(actions.Forbidden):
+            self.reset(self.a, autonomous=True)
+        with self.assertRaises(actions.Forbidden):                              # not one's own account
+            self.reset(self.owner)
+        self.assertEqual(self.state(self.a), before)
 
 
 class MdsCache(Case):

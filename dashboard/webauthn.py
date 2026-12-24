@@ -249,6 +249,8 @@ def _store(conn: sqlite3.Connection, user_id: int, verified: _Verified, label: s
         return passkey_store.register(conn, user_id, verified.found, credential_id=verified.credential_id,
                                       public_key=verified.public_key, transports=verified.transports, label=label,
                                       setup=setup_link, keep=keep, send=_unsent)
+    except actions.PasskeyLimit:
+        raise _too_many() from None
     except actions.Conflict:
         raise ApiError(409, "conflict", "this passkey is registered already") from None
     except (store.InvalidTransition, actions.Forbidden):        # ValueErrors too, but not about what was sent
@@ -256,6 +258,11 @@ def _store(conn: sqlite3.Connection, user_id: int, verified: _Verified, label: s
     except ValueError as e:             # a label of spaces, an attestation format's name that is too long
         log.warning("a passkey registration can't be stored: %s", e)
         raise ApiError(422, "validation", "the passkey can't be saved like that: try another name") from None
+
+
+def _too_many() -> ApiError:
+    return ApiError(409, "passkey_limit",
+                    f"you have {actions.PASSKEYS_MAX} passkeys, the most an account can have: remove one first")
 
 
 def _view(row: store.Row) -> PasskeyView:
@@ -288,10 +295,12 @@ async def register_begin(pk: Passkeys, guard: login.LoginGuard, db_path: str | N
         person = store.get_person_login(conn, user_id)
         if person is None:
             raise RuntimeError(f"the signed-in user {user_id} has no sign-in name")
+        existing = store.list_passkeys(conn, user_id)
+        if len(existing) >= actions.PASSKEYS_MAX:       # before the person touches a key for nothing
+            raise _too_many()
         challenge = passkey_store.begin_challenge(conn, session_id=session_id, purpose="register", uv="required",
                                                   user_id=user_id)
-        return _creation_options(pk, store.webauthn_handle(conn, user_id), person["username"], challenge,
-                                 store.list_passkeys(conn, user_id))
+        return _creation_options(pk, store.webauthn_handle(conn, user_id), person["username"], challenge, existing)
 
     return await login._db(db_path, work)
 
@@ -366,8 +375,14 @@ async def rename(db_path: str | None, user_id: int, passkey_id: int, label: str)
 
 async def remove(sessions: SessionBackend, db_path: str | None, session: Session, user_id: int,
                  passkey_id: int) -> tuple[PasskeysChangedResponse, str]:
-    return await _changed_list(sessions, db_path, session, user_id, lambda conn: _mine(
-        lambda: passkey_store.remove(conn, user_id, passkey_id, keep=session.id_sha256, send=_unsent)))
+    def work(conn: sqlite3.Connection) -> dict[str, Any]:
+        try:
+            return _mine(lambda: passkey_store.remove(conn, user_id, passkey_id, keep=session.id_sha256, send=_unsent))
+        except actions.LastWayIn:
+            raise ApiError(409, "last_way_in", "this is your only way to sign in: add another one (a password with "
+                                               "an authenticator app, or a second security key) first") from None
+
+    return await _changed_list(sessions, db_path, session, user_id, work)
 
 
 # --- signing in ------------------------------------------------------------------------------------------------

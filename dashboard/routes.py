@@ -1063,7 +1063,8 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              auth_oidc_settings, "The sign-in provider's settings (never the client secret)."),
     Endpoint("auth_oidc_settings_save", "POST", "/api/v1/auth/oidc/settings", "session", OidcSettingsRequest,
              OidcSettingsResponse, auth_oidc_settings_save, "Change the sign-in provider's settings; a new or "
-             "enabled provider is checked first. 403 step_up_required, 422 a value or the provider refused.",
+             "enabled provider is checked first. 403 step_up_required, 409 last_way_in (no owner could sign in any "
+             "more), 422 a value or the provider refused.",
              step_up=True),
     Endpoint("setup_status", "GET", "/api/v1/setup/status", "public", None, SetupStatusResponse, setup_status,
              "Whether the first owner is still to be set up."),
