@@ -35,7 +35,7 @@ NO_STEP_UP = {
     "auth_passkey_factor_finish": "the sign-in's second step",
     "auth_oidc_begin": "the sign-in itself", "auth_logout": "only ends the own session",
     "auth_stepup_factor": "is the step-up", "auth_stepup_passkey_begin": "is the step-up",
-    "auth_stepup_passkey_finish": "is the step-up",
+    "auth_stepup_passkey_finish": "is the step-up", "auth_stepup_oidc_begin": "is the step-up",
     "account_time_zone": "display only",
     "account_passkey_rename": "a label",
     "account_device_forget": "only takes trust away",
@@ -63,7 +63,7 @@ class Case(pk.Case):
         return self.post(c, "account/app/begin", {}, token)
 
     def factor_up(self, c, token, **sent):
-        return self.post(c, "auth/stepup/factor", sent, token)
+        return self.post(c, "auth/stepup/factor", {"password": None, "kind": None, "code": None, **sent}, token)
 
     def code_up(self, c, token, **sent):
         return self.factor_up(c, token, kind="recovery_code", code=self.recovery.pop(), **sent)

@@ -2003,7 +2003,7 @@
    },
    "StepUpRequest": {
     "additionalProperties": false,
-    "description": "POST /api/v1/auth/stepup/factor: prove it's you again with two different factors, for the changes that\nask for it. Exactly two of password, code (with its kind) and passkey (the answer to\nauth/stepup/passkey/begin).",
+    "description": "POST /api/v1/auth/stepup/factor: prove it's you again with two different factors, for the changes that\nask for it. Exactly two of password, code (with its kind) and passkey (the answer to\nauth/stepup/passkey/begin); the unused of the first three is null.",
     "properties": {
      "code": {
       "anyOf": [
@@ -2015,7 +2015,6 @@
         "type": "null"
        }
       ],
-      "default": null,
       "title": "Code"
      },
      "kind": {
@@ -2031,7 +2030,6 @@
         "type": "null"
        }
       ],
-      "default": null,
       "title": "Kind"
      },
      "passkey": {
@@ -2055,10 +2053,14 @@
         "type": "null"
        }
       ],
-      "default": null,
       "title": "Password"
      }
     },
+    "required": [
+     "password",
+     "kind",
+     "code"
+    ],
     "title": "StepUpRequest",
     "type": "object"
    },
@@ -3126,6 +3128,36 @@
      }
     },
     "summary": "Two factors again (of password, code, passkey), for the changes that answer step_up_required. 409 the passkey challenge is gone, 422 wrong or not two, 429 too many tries, 503 busy.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/auth/stepup/oidc/begin": {
+   "post": {
+    "operationId": "auth_stepup_oidc_begin",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OidcBeginResponse"
+        }
+       }
+      },
+      "description": "Confirm it's you at the provider: open the returned URL, the answer returns to /auth/done (?error= when refused). 409 no linked provider account, 429, 503."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Confirm it's you at the provider: open the returned URL, the answer returns to /auth/done (?error= when refused). 409 no linked provider account, 429, 503.",
     "x-access": "session",
     "x-role": "signed_in"
    }

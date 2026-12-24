@@ -11,6 +11,7 @@ A remembered device never counts. Success rotates the session's id and opens the
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from fido2.webauthn import AuthenticatorData
@@ -67,11 +68,14 @@ async def require_fresh(db_path: str | None, session: Session) -> None:
     raise ApiError(403, "step_up_required", "confirm that it's you first", details)
 
 
-async def _done(sessions: SessionBackend, apps: account.Pending[account.PendingApp],
-                codes: account.Pending[account.PendingCodes], session: Session,
-                done: tuple[factors.Factor, ...]) -> tuple[Session, str]:
-    """A passed step-up: a new session id with a fresh window, taking its open account changes along."""
-    new, cookie = await account._rotate(sessions, session, done, step_up=True)
+async def rotate(sessions: SessionBackend, apps: account.Pending[account.PendingApp],
+                 codes: account.Pending[account.PendingCodes], session: Session,
+                 done: tuple[factors.Factor, ...] | None = None,
+                 change: Callable[[sqlite3.Connection], None] | None = None) -> tuple[Session, str]:
+    """A passed step-up: a new session id with a fresh window, taking its open account changes along. `done`: the
+    factors just shown, None to keep the session's (the provider's way, whose checks `change` makes in the
+    rotation's transaction)."""
+    new, cookie = await account._rotate(sessions, session, done, step_up=True, change=change)
     apps.move(session.id_sha256, new.id_sha256)
     codes.move(session.id_sha256, new.id_sha256)
     return new, cookie
@@ -133,7 +137,7 @@ async def passkey_finish(pk: webauthn.Passkeys, sessions: SessionBackend, guard:
         counted = await login._db(db_path, lambda conn: _checked_passkey(pk, conn, row, auth_data))
     if not factors.is_complete((counted,), step_up=True):
         raise ApiError(422, "validation", NOT_ALONE)
-    return await _done(sessions, apps, codes, session, (counted,))
+    return await rotate(sessions, apps, codes, session, (counted,))
 
 
 async def factor(pk: webauthn.Passkeys, sessions: SessionBackend, guard: login.LoginGuard,
@@ -175,4 +179,4 @@ async def factor(pk: webauthn.Passkeys, sessions: SessionBackend, guard: login.L
             done.append(kind)
     if not factors.is_complete(done, step_up=True):
         raise RuntimeError(f"two step-up factors that don't complete a sign-in: {done}")
-    return await _done(sessions, apps, codes, session, tuple(done))
+    return await rotate(sessions, apps, codes, session, tuple(done))

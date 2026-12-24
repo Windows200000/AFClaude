@@ -550,10 +550,10 @@ class PasskeySignInRequest(Model):
 class StepUpRequest(Model):
     """POST /api/v1/auth/stepup/factor: prove it's you again with two different factors, for the changes that
     ask for it. Exactly two of password, code (with its kind) and passkey (the answer to
-    auth/stepup/passkey/begin)."""
-    password: str | None = Field(default=None, max_length=PASSWORD_INPUT_MAX)
-    kind: SecondFactor | None = None
-    code: str | None = Field(default=None, max_length=64)
+    auth/stepup/passkey/begin); the unused of the first three is null."""
+    password: str | None = Field(max_length=PASSWORD_INPUT_MAX)
+    kind: SecondFactor | None
+    code: str | None = Field(max_length=64)
     passkey: AssertionCredential | None = None
 
 

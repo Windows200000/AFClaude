@@ -533,12 +533,12 @@ export interface SetupStatusResponse {
 /**
  * POST /api/v1/auth/stepup/factor: prove it's you again with two different factors, for the changes that
  * ask for it. Exactly two of password, code (with its kind) and passkey (the answer to
- * auth/stepup/passkey/begin).
+ * auth/stepup/passkey/begin); the unused of the first three is null.
  */
 export interface StepUpRequest {
-  readonly password?: string | null;
-  readonly kind?: "totp" | "recovery_code" | null;
-  readonly code?: string | null;
+  readonly password: string | null;
+  readonly kind: "totp" | "recovery_code" | null;
+  readonly code: string | null;
   readonly passkey?: AssertionCredential | null;
 }
 
@@ -588,6 +588,7 @@ export const ENDPOINTS = {
   auth_stepup_factor: { method: "POST", path: "/api/v1/auth/stepup/factor", access: "session", role: "signed_in", idempotent: false },
   auth_stepup_passkey_begin: { method: "POST", path: "/api/v1/auth/stepup/passkey/begin", access: "session", role: "signed_in", idempotent: false },
   auth_stepup_passkey_finish: { method: "POST", path: "/api/v1/auth/stepup/passkey/finish", access: "session", role: "signed_in", idempotent: false },
+  auth_stepup_oidc_begin: { method: "POST", path: "/api/v1/auth/stepup/oidc/begin", access: "session", role: "signed_in", idempotent: false },
   account_password: { method: "POST", path: "/api/v1/account/password", access: "session", role: "signed_in", idempotent: false },
   account_app_begin: { method: "POST", path: "/api/v1/account/app/begin", access: "session", role: "signed_in", idempotent: false },
   account_app_confirm: { method: "POST", path: "/api/v1/account/app/confirm", access: "session", role: "signed_in", idempotent: false },
@@ -634,6 +635,7 @@ export interface EndpointTypes {
   readonly auth_stepup_factor: { readonly params: null; readonly request: StepUpRequest; readonly response: RotatedResponse };
   readonly auth_stepup_passkey_begin: { readonly params: null; readonly request: null; readonly response: RequestOptions };
   readonly auth_stepup_passkey_finish: { readonly params: null; readonly request: PasskeyStepUpRequest; readonly response: RotatedResponse };
+  readonly auth_stepup_oidc_begin: { readonly params: null; readonly request: null; readonly response: OidcBeginResponse };
   readonly account_password: { readonly params: null; readonly request: PasswordChangeRequest; readonly response: RotatedResponse };
   readonly account_app_begin: { readonly params: null; readonly request: null; readonly response: AppBeginResponse };
   readonly account_app_confirm: { readonly params: null; readonly request: AppConfirmRequest; readonly response: RotatedResponse };

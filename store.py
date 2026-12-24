@@ -4193,6 +4193,12 @@ def oidc_flow_open(conn: sqlite3.Connection, state_sha256: str, session_sha256: 
                         (state_sha256, session_sha256, purpose, now_iso())).fetchone() is not None
 
 
+def oidc_flow_purpose(conn: sqlite3.Connection, state_sha256: str) -> str | None:
+    """What the flow with this state was begun for (open or not, any session), or None."""
+    row = conn.execute("SELECT purpose FROM oidc_flows WHERE state_sha256=?", (state_sha256,)).fetchone()
+    return None if row is None else str(row[0])
+
+
 def claim_oidc_flow(conn: sqlite3.Connection, state_sha256: str, session_sha256: str, purpose: str,
                     issuer: str) -> Row | None:
     """Mark the flow used and return it: only for the pre-session that began it, only once, only unexpired.

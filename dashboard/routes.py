@@ -602,7 +602,9 @@ def browser_endpoint(route: BrowserRoute, ctx: AppContext) -> Callable[[Request]
 
 
 async def _oidc_callback(request: Request, ctx: AppContext) -> Response:
-    return await oidc_login.callback(ctx.oidc, ctx.db_path, ctx.public, ctx.sessions, ctx.logins, request)
+    return await oidc_login.callback(
+        ctx.oidc, ctx.db_path, ctx.public, ctx.sessions, ctx.logins, request,
+        lambda session, change: stepup.rotate(ctx.sessions, ctx.apps, ctx.codes, session, change=change))
 
 
 async def _oidc_logout(request: Request, ctx: AppContext) -> Response:
@@ -611,7 +613,7 @@ async def _oidc_logout(request: Request, ctx: AppContext) -> Response:
 
 BROWSER_ROUTES = (
     BrowserRoute("auth_oidc_callback", oidc_login.CALLBACK_PATH, _oidc_callback,
-                 "the sign-in provider's answer: a session, or /login?error="),
+                 "the sign-in provider's answer: a session, or /login?error= (a step-up: /auth/done)"),
     BrowserRoute("auth_oidc_backchannel_logout", oidc_login.LOGOUT_PATH, _oidc_logout,
                  "the sign-in provider ends sessions (form post of a logout_token): 200, or 400", "POST",
                  lambda ctx: oidc_login.logout_failed(ctx.logins)),
@@ -984,6 +986,11 @@ async def auth_stepup_factor(call: Call) -> Reply:
         call.request, session, body.password, body.kind, body.code, body.passkey, _device_cookie(call)))
 
 
+async def auth_stepup_oidc_begin(call: Call) -> Reply:
+    session, _ = _signed_in(call)
+    url = await oidc_login.begin_step_up(call.ctx.oidc, call.ctx.db_path, call.ctx.public, call.request, session)
+    return Reply(OidcBeginResponse(url=url))
+
 async def auth_stepup_passkey_begin(call: Call) -> Reply:
     session, _ = _signed_in(call)
     return Reply(await stepup.passkey_begin(call.ctx.passkeys, call.ctx.db_path, call.request, session))
@@ -1164,6 +1171,9 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              PasskeyStepUpRequest, RotatedResponse, auth_stepup_passkey_finish, "A hardware passkey confirms it's "
              "you, alone. 409 the challenge is gone, 422 refused (a synced one goes to auth/stepup/factor), 429.",
              role="signed_in"),
+    Endpoint("auth_stepup_oidc_begin", "POST", "/api/v1/auth/stepup/oidc/begin", "session", None, OidcBeginResponse,
+             auth_stepup_oidc_begin, "Confirm it's you at the provider: open the returned URL, the answer returns to "
+             "/auth/done (?error= when refused). 409 no linked provider account, 429, 503.", role="signed_in"),
     Endpoint("account_password", "POST", "/api/v1/account/password", "session", PasswordChangeRequest,
              RotatedResponse, account_password, "Change your password; ends your other sessions and remembered "
              "devices. 403 step_up_required, 422 wrong current password or password rule (details.field), 429, "

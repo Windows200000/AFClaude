@@ -25,7 +25,7 @@ if not SKIP:
 
     import permissions
     import test_oidc as idp
-    from dashboard import oidc_login
+    from dashboard import credentials, oidc_login
     from dashboard.app import create_app
 
 SECRET_FIELD = "client_secret"
@@ -749,6 +749,133 @@ class PasskeyChange(Base, dp.Case):
         self.assertEqual(row["oidc_sid"], "sid-1")
         self.assertEqual(self.logout(sid="sid-1").status_code, 200)
         self.assertIsNone(self.me(c)["user"])
+
+
+class StepUp(Base):
+    """Phase 6b P7 (§3.8): "confirm it's you" at the provider, and what a provider-begun session stays."""
+    token, logout = BackChannelLogout.token, BackChannelLogout.logout
+
+    def signed_in_at_provider(self, **claims):
+        c = self.browser()
+        r = self.login_oidc(c, auth_time=int(self.clock().timestamp()), **claims)
+        self.assertEqual(r.headers["location"], "/", r.text)
+        return c
+
+    def high_impact(self, c):
+        return self.post(c, "account/app/begin", {}, self.me(c)["csrf_token"])
+
+    def step_up_url(self, c):
+        r = self.post(c, "auth/stepup/oidc/begin", {}, self.me(c)["csrf_token"])
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["url"]
+
+    def step_up(self, c, **claims):
+        url = self.step_up_url(c)
+        self.clock.advance(seconds=20)                  # at the provider
+        return self.callback(c, self.answer(url, **{"auth_time": int(self.clock().timestamp())} | claims))
+
+    def stale(self, c):
+        self.clock.advance(minutes=11)
+        self.error(self.high_impact(c), 403, "step_up_required")
+
+    def open_sessions(self):
+        return self.rows("SELECT * FROM auth_sessions WHERE ended_at IS NULL ORDER BY id")
+
+    def not_done(self, r, code):
+        self.assertEqual((r.status_code, r.headers.get("location")), (303, f"/auth/done?error={code}"), r.text)
+        self.assertNotIn(tl.SESSION, r.headers.get("set-cookie", ""))
+
+    def test_a_person_with_the_provider_only_confirms_there(self):
+        c = self.signed_in_at_provider()
+        self.stale(c)
+        self.assertEqual(self.high_impact(c).json()["error"]["details"], {"methods": ["oidc"], "factors": []})
+        [before] = self.open_sessions()
+        url = self.step_up_url(c)
+        self.assertIn("prompt=login", url)
+        self.assertIn("max_age=0", url)
+        old = c.cookies[tl.SESSION]
+        r = self.step_up(c, sid="sid-new")
+        self.assertEqual((r.status_code, r.headers["location"]), (303, "/auth/done"), r.text)
+        self.assertNotEqual(c.cookies[tl.SESSION], old)
+        self.assertEqual(self.high_impact(c).status_code, 200)
+        [after] = self.open_sessions()
+        self.assertEqual((after["oidc_sid"], after["factors"], after["created_at"]),
+                         ("sid-1", before["factors"], before["created_at"]))
+        self.assertGreater(after["authenticated_at"], before["authenticated_at"])
+        self.assertEqual(self.logout(sid="sid-1").status_code, 200)
+        self.assertIsNone(self.me(c)["user"])
+
+    def test_a_provider_that_ignores_max_age_is_refused(self):
+        c = self.signed_in_at_provider()
+        self.stale(c)
+        signed_in_then = int(self.clock().timestamp()) - 11 * 60
+        for auth_time in (signed_in_then, None):
+            with self.subTest(auth_time=auth_time):
+                self.not_done(self.step_up(c, auth_time=auth_time), "oidc_not_fresh")
+                self.error(self.high_impact(c), 403, "step_up_required")
+        self.assertEqual(self.audit("auth.oidc_refused")[-1]["code"], "oidc_not_fresh")
+
+    def test_another_account_at_the_provider_confirms_nothing(self):
+        c = self.signed_in_at_provider()
+        self.signed_in_at_provider(sub="user-2", sid="sid-2", preferred_username="bob")
+        self.stale(c)
+        people = self.rows("SELECT COUNT(*) FROM users")[0][0]
+        for sub in ("user-2", "user-nobody-has"):
+            with self.subTest(sub=sub):
+                self.not_done(self.step_up(c, sub=sub), "oidc_other_account")
+                self.error(self.high_impact(c), 403, "step_up_required")
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM users")[0][0], people)
+
+    def test_another_sessions_answer_is_refused(self):
+        c = self.signed_in_at_provider()
+        other = self.signed_in_at_provider(sid="sid-2")
+        self.stale(c)
+        answer = self.answer(self.step_up_url(c), auth_time=int(self.clock().timestamp()))
+        self.not_done(self.callback(other, answer), "oidc_expired")
+        self.error(self.high_impact(other), 403, "step_up_required")
+        self.assertEqual(self.callback(c, answer).headers["location"], "/auth/done")
+        self.not_done(self.callback(c, answer), "oidc_expired")     # once
+
+    def test_a_password_session_confirmed_at_the_provider_stays_the_persons_own(self):
+        c = self.browser()
+        self.signed_in(c)
+        with store.transaction(self.conn):
+            store.add_identity(self.conn, self.ann, idp.ISSUER, "user-1", None, None)
+        self.stale(c)
+        self.assertEqual(self.high_impact(c).json()["error"]["details"]["methods"], ["factor", "oidc"])
+        r = self.step_up(c)
+        self.assertEqual(r.headers["location"], "/auth/done", r.text)
+        self.assertEqual(self.high_impact(c).status_code, 200)
+        [row] = self.open_sessions()
+        self.assertNotIn("oidc", row["factors"])
+        self.assertIsNone(row["oidc_sid"])
+        self.assertEqual(self.logout(sub="user-1").status_code, 200)
+        self.assertIsNotNone(self.me(c)["user"])
+
+    def test_confirmed_with_a_password_it_stays_the_providers(self):
+        """Without a `sid` only the factors say where a session came from (D-447)."""
+        c = self.signed_in_at_provider(sid=None)
+        uid = self.rows("SELECT user_id FROM identities")[0][0]
+        credentials.replace_totp(self.conn, uid, self.seed, self.code(-3600), now=time.time() - 3600)
+        codes = credentials.new_recovery_codes(self.conn, uid)
+        credentials.set_password(self.conn, uid, tl.PW)          # which ends that session
+        c = self.signed_in_at_provider(sid=None)
+        self.stale(c)
+        r = self.post(c, "auth/stepup/factor", {"password": tl.PW, "kind": "recovery_code", "code": codes.pop()},
+                      self.me(c)["csrf_token"])
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.logout(sub="user-1").status_code, 200)
+        self.assertIsNone(self.me(c)["user"])
+
+    def test_who_cannot_confirm_there(self):
+        c = self.browser()
+        self.signed_in(c)
+        token = self.me(c)["csrf_token"]
+        self.error(self.post(c, "auth/stepup/oidc/begin", {}, token), 409, "conflict")     # no linked account
+        c = self.signed_in_at_provider()
+        self.configure(enabled=False)
+        self.error(self.post(c, "auth/stepup/oidc/begin", {}, self.me(c)["csrf_token"]), 409, "conflict")
+        self.error(self.post(self.browser(), "auth/stepup/oidc/begin", {}), 401, "unauthenticated")
 
 
 class Settings(Base):
