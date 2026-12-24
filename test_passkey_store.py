@@ -212,6 +212,18 @@ class Passkeys(Case):
         self.assertNotIn(cred.hex(), audit)
         self.assertNotIn("05" * 77, audit)
 
+    def test_unnamed_passkeys_can_be_told_apart(self):
+        rows = [self.register(self.a, "synced")[0] for _ in range(3)]
+        labels = {r["id"]: r["label"] for r in store.list_passkeys(self.conn, self.a)}
+        self.assertEqual([labels[i] for i in rows], ["Passkey", "Passkey 2", "Passkey 3"])
+        # another person's don't count, a gap is filled, and a long name keeps its number within the limit
+        self.register(self.b, "synced")
+        self.assertEqual(store.list_passkeys(self.conn, self.b)[0]["label"], "Passkey")
+        passkey_store.remove(self.conn, self.a, rows[1], send=self.send)
+        self.assertEqual(actions._free_passkey_name(self.conn, self.a, "Passkey"), "Passkey 2")
+        passkey_store.rename(self.conn, self.a, rows[0], "x" * actions.LABEL_MAX)
+        self.assertEqual(actions._free_passkey_name(self.conn, self.a, "x" * 500), "x" * (actions.LABEL_MAX - 2) + " 2")
+
     def test_synced_is_pending_until_confirmed(self):
         pid, cred = self.register(self.a, "synced")
         self.assertIsNone(self.usable(cred))

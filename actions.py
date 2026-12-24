@@ -6104,6 +6104,16 @@ def _passkey_result(conn: sqlite3.Connection, uid: int, pid: int, what: str, bef
                   {**(view or {"removed": pid}), **logins}, changed=True)
 
 
+def _free_passkey_name(conn: sqlite3.Connection, uid: int, base: str) -> str:
+    """The name of a passkey nobody named: numbered from the second on, so that two of a kind can be told apart."""
+    taken = {row["label"] for row in store.list_passkeys(conn, uid)}
+    name, number = base[:LABEL_MAX], 1
+    while name in taken:
+        number += 1
+        name = f"{base[:LABEL_MAX - 1 - len(str(number))]} {number}"
+    return name
+
+
 @action("passkey.register", "passkey", secret=("credential_id", "public_key", "keep"))
 def passkey_register(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, credential_id: Any, public_key: Any,
                      sign_count: Any, aaguid: Any, kind: Any, reason: Any, backup_eligible: Any, backed_up: Any,
@@ -6132,8 +6142,8 @@ def passkey_register(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, credentia
     serial = None if mds_serial is None else _count(mds_serial, "mds_serial")
     desc = None if mds_description is None else _printable(mds_description, "mds_description", 500)
     key_id = None if mds_key_id is None else _printable(mds_key_id, "mds_key_id", 100)
-    name = _label(label) if label is not None else (desc or "Passkey")[:LABEL_MAX]
     store.prune_pending_passkeys(conn)
+    name = _label(label) if label is not None else _free_passkey_name(conn, uid, desc or "Passkey")
     if store.find_passkey(conn, cred) is not None:
         raise Conflict("this passkey is registered already")
     pending = store.iso_ms(store._utcnow() + PASSKEY_PENDING) if kind == "synced" else None
