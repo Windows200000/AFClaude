@@ -6,7 +6,7 @@ import type { AppChange, CodesChange, NewPasswordValues } from "../accountPage.t
 import type { StepUpRequest } from "../api/types.gen.ts";
 import { Dialog } from "../components/dialog.ts";
 import { AppStep, RecoveryCodes, ZoneSelect } from "./auth.ts";
-import { Button, CodeInput, ErrorText, failureText, Form, Input, MAX_NEW_PASSWORD, MAX_PASSWORD_INPUT, NewPassword,
+import { Button, CodeInput, ErrorText, failureText, Form, Input, MAX_PASSWORD_INPUT, NewPassword,
   RecoveryInput, Submit, type Failure, type Refused, type Reply } from "./forms.ts";
 import { Age, type Clock } from "./parts.ts";
 import type { Role } from "./types.ts";
@@ -176,7 +176,7 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
           readOnly: true, className: "unseen", tabIndex: -1, "aria-hidden": "true" }),
         h(Input, { label: "Current password", name: "current", type: "password",
           autocomplete: "current-password", maxlength: MAX_PASSWORD_INPUT }),
-        h(NewPassword, { label: "New password", maxlength: MAX_NEW_PASSWORD }),
+        h(NewPassword, { label: "New password" }),
         h(ErrorText, { of: password, text: password === null || password.kind === "changed" ? null
           : failureText(password, "The current password is wrong.") }),
         password?.kind === "changed" ? h(Done, { text: "Password changed." }) : null,

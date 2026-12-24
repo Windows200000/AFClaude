@@ -222,6 +222,12 @@ class Account(Case):
         e = self.error(self.post(here, "account/password", {"current_password": PW, "new_password": "short"}, token),
                        422, "validation")
         self.assertEqual(e["details"]["field"], "new_password")
+        # a long pasted one arrives whole and is refused, not cut
+        for n in (129, 512):
+            e = self.error(self.post(here, "account/password", {"current_password": PW, "new_password": "ab c" * 32 + "x" * (n - 128)},
+                                     token), 422, "validation")
+            self.assertEqual((e["message"], e["details"]["field"]),
+                             ("The password can have at most 128 characters.", "new_password"))
         self.assertEqual(self.stored(), before)
         old = here.cookies[SESSION]
         r = self.post(here, "account/password", {"current_password": PW, "new_password": PW2}, token)

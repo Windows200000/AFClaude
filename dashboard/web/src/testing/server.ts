@@ -8,6 +8,8 @@ export const PASSWORD = "made up one";
 export const TOTP = "123456";
 export const RECOVERY = "ABCD-EFGH-2345-6723";
 export const LINK = "made-up-link-token";
+/** dashboard/auth/passwords.py's sentence. */
+export const TOO_LONG = "The password can have at most 128 characters.";
 
 type Factor = "totp" | "recovery_code";
 type Who = { readonly kind: "pre" } | { readonly kind: "half" } | { readonly kind: "in" } | { readonly kind: "none" };
@@ -48,6 +50,9 @@ export class FakeServer {
   appBegun = false;
   /** The new recovery codes waiting to be confirmed, by their set's id. */
   pendingCodes: string | null = null;
+  /** What was confirmed last can be confirmed again, until something newer is begun (dashboard/account.py). */
+  appKept = false;
+  codesKept: string | null = null;
   codesLeft = 3;
   app_added_at = "2026-10-01T08:00:00.000Z";
   sessions = [
@@ -113,26 +118,33 @@ export class FakeServer {
         if (String(sent["new_password"]).startsWith("password")) {
           return refused(422, "validation", "That password is too common.", { field: "new_password" });
         }
+        if (String(sent["new_password"]).length > 128) return refused(422, "validation", TOO_LONG, { field: "new_password" });
         return this.rotated();
       }
       case "app/begin":
         this.appBegun = true;
+        this.appKept = false;
         return answer(200, { provisioning_uri: "otpauth://totp/x", seed_base32: "NEWAPPKEY",
           qr_svg: "data:image/svg+xml,x" });
       case "app/confirm":
+        if (this.appKept) return this.rotated();
         if (!this.appBegun) return refused(409, "conflict", "this has run out: start over");
         if (sent["code"] !== TOTP) return refused(422, "validation", "the code is wrong");
         this.appBegun = false;
+        this.appKept = true;
         this.app_added_at = "2026-10-03T08:00:00.000Z";
         return this.rotated();
       case "recovery-codes/begin":
         this.pendingCodes = `set-${this.made}`;
+        this.codesKept = null;
         return answer(200, { recovery_codes: ["NEW1-NEW1-NEW1-NEW1", "NEW2-NEW2-NEW2-NEW2"],
           set_id: this.pendingCodes });
       case "recovery-codes/confirm":
+        if (this.codesKept !== null && sent["set_id"] === this.codesKept) return this.rotated();
         if (this.pendingCodes === null || sent["set_id"] !== this.pendingCodes) {
           return refused(409, "conflict", "this has run out: start over");
         }
+        this.codesKept = this.pendingCodes;
         this.pendingCodes = null;
         this.codesLeft = 10;
         return this.rotated();
@@ -197,6 +209,7 @@ export class FakeServer {
       if (String(sent["password"]).length < 12) {
         return refused(422, "validation", "The password needs at least 12 characters.");
       }
+      if (String(sent["password"]).length > 128) return refused(422, "validation", TOO_LONG);
       this.begun = true;
       return answer(200, { username: this.link.username ?? sent["username"], kind: this.link.kind,
         provisioning_uri: "otpauth://totp/x", seed_base32: "ABCDEFGHJKMNPQRS", qr_svg: "data:image/svg+xml,x" });

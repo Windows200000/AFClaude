@@ -99,8 +99,8 @@ test("every field stops at what the server takes", () => {
   assert.deepEqual(maxLengths(second()), ["64"]);
   assert.deepEqual(maxLengths(second({ second_factors: ["recovery_code"] })), ["64"]);
   assert.deepEqual(maxLengths(setup({ step: "account", reset: false })), ["64", "512"]);
-  // the current password, then the new one, which the server's rule stops at 128
-  assert.deepEqual(maxLengths(account()), ["512", "128"]);
+  // a new password over the server's 128 is refused with its sentence, never cut short here
+  assert.deepEqual(maxLengths(account()), ["512", "512"]);
 });
 
 test("the code fields take only what the server can accept", () => {

@@ -8,7 +8,7 @@ import { AccountPage } from "./accountPage.ts";
 import { App } from "./app.ts";
 import { clientFromCore, RequestCore, type Transport } from "./api/client.ts";
 import { browser, mount } from "./testing/mount.ts";
-import { FakeServer, PASSWORD, refused, TOTP } from "./testing/server.ts";
+import { FakeServer, PASSWORD, refused, TOO_LONG, TOTP } from "./testing/server.ts";
 
 const USER = { id: 1, name: "alex" };
 const NEW_PASSWORD = "another made up one";
@@ -53,6 +53,10 @@ test("password: changed, wrong, refused with the server's sentence, too many tri
   assert.deepEqual(page.state.password, { kind: "wrong" });
   await page.changePassword(values(PASSWORD, "password password"));
   assert.deepEqual(page.state.password, { kind: "refused", message: "That password is too common." });
+  const pasted = "a long one ".repeat(20);
+  await page.changePassword(values(PASSWORD, pasted));
+  assert.equal((server.bodies.at(-1) as { new_password: string }).new_password, pasted);
+  assert.deepEqual(page.state.password, { kind: "refused", message: TOO_LONG });
   server.override.set("/api/v1/account/password",
     refused(429, "rate_limited", "wait", { retry_after_s: 90 }));
   await page.changePassword(values());
@@ -119,6 +123,27 @@ test("a lost answer to the codes' confirmation leads to the sign-in, never to a 
   await page.codesSaved();
   assert.equal(left(), 1);
   assert.deepEqual(page.state, { overview: null, busy: false, problem: null });
+});
+
+test("a confirmation whose cookie came but not its answer says so when it is sent again", async () => {
+  const { server, page, left } = await loaded();
+  await page.newCodes();
+  server.override.set("/api/v1/account/recovery-codes/confirm", "lost");
+  await page.codesSaved();
+  assert.ok(page.state.codes?.step === "saving" && page.state.codes.error?.kind === "away");
+  server.override.clear();
+  await page.codesSaved();
+  assert.deepEqual(page.state.codes, { step: "done" });
+  assert.equal(page.state.overview?.codes_left, 10);
+
+  await page.replaceApp();
+  server.override.set("/api/v1/account/app/confirm", "lost");
+  await page.confirmApp(TOTP);
+  assert.ok(page.state.app?.step === "adding" && page.state.app.error?.kind === "away");
+  server.override.clear();
+  await page.confirmApp(TOTP);
+  assert.deepEqual(page.state.app, { step: "done" });
+  assert.equal(left(), 0);
 });
 
 test("step-up in the middle: asked, then the change goes through once with the new token", async () => {
@@ -230,6 +255,23 @@ test("nothing goes out beside a request that gives the browser another session",
   assert.deepEqual(seen, ["account -", "account/app/confirm old", "account/time-zone new"]);
   open.get("account/time-zone")?.();
   await Promise.all([first, rotating, after]);
+});
+
+test("leaving the page takes new codes and the new app's key out of the document", async () => {
+  const server = new FakeServer();
+  server.signInElsewhere(server.user);
+  const at = browser("/account");
+  const page = mount(h(App, { env: at.env, client: server.client() }));
+  await page.until(() => page.text().includes("Safari on iPhone"));
+  await page.press(page.button("Make new codes"));
+  await page.until(() => page.text().includes("NEW1-NEW1"));
+  await page.press(page.button("Replace"));
+  await page.until(() => page.text().includes("NEWA PPKE"));
+  // another tab signed another person in: the next call finds out
+  server.signInElsewhere({ ...server.user, id: 2, name: "sam" });
+  await page.press(page.button("Sign out all others"));
+  await page.until(() => !page.text().includes("NEW1-NEW1"));
+  assert.ok(!page.text().includes("NEWA PPKE") && !page.text().includes("Safari on iPhone"));
 });
 
 test("in the app: the account page loads, confirms it's you, and signs out to the sign-in", async () => {

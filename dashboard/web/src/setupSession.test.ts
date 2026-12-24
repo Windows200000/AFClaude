@@ -5,7 +5,7 @@ import { h } from "preact";
 import { App } from "./app.ts";
 import type { NavigationEnv } from "./router.ts";
 import { mount } from "./testing/mount.ts";
-import { FakeServer, LINK, refused, TOTP } from "./testing/server.ts";
+import { FakeServer, LINK, refused, TOO_LONG, TOTP } from "./testing/server.ts";
 
 /** The made-up server's rule for a new one is the real one's: at least 12 characters. */
 const LONG = "a made up password";
@@ -78,6 +78,8 @@ test("a reset link keeps its account's name, and a refused password is explained
   await shows("New sign-in");
   await page.send({ password: "short" });
   await shows("The password needs at least 12 characters.");
+  await page.send({ password: LONG.repeat(20) });
+  await shows(TOO_LONG);
   await page.send({ password: LONG });
   await shows("Step 2 of 3");
   const begin = server.bodies.at(-1) as Record<string, unknown>;
