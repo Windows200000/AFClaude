@@ -323,7 +323,7 @@ def spool(when, args, rerun=False):
     log_file = os.path.join(ka.STATE_DIR, "keepalive.log")   # the live log (data/keepalive), as the runner's
     cmd = f"cd {HERE} && python3 usage_review.py {args} >> {log_file} 2>&1\n"
     r = subprocess.run(["at", "--on-interrupt", "rerun" if rerun else "fail", "-t", when.strftime("%Y%m%d%H%M")],
-                       input=cmd, text=True, capture_output=True, env=dict(ka.SCRUBBED_ENV, TZ="UTC"))
+                       input=cmd, text=True, capture_output=True, env=ka.at_env())
     return {"ok": r.returncode == 0, "at_utc": when.isoformat(), "rc": r.returncode,
             "out": (r.stderr or r.stdout).strip()[-300:]}
 

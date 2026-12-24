@@ -91,6 +91,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import afclaude_config
+import datadir  # AFCLAUDE_DATA, no default (D-180): handed on to the at-shim
 import identity  # phase 5a A2: the actor of a hand-run path is the calling session, never a runner
 import claude_auth  # D-320: an expired login, told apart from other failures
 import runner_state  # phase 2d: the state lives in the DB only (D-161); the log is dual-written
@@ -163,6 +164,13 @@ SCRUBBED_ENV = {
     "TERM": "xterm-256color",
     "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
 }
+
+
+def at_env():
+    """The environment of an `at` call (docker/at_shim.py): the scrubbed one, times in UTC, and the data folder, which
+    the shim needs for the database and which has no default (D-180)."""
+    return dict(SCRUBBED_ENV, TZ="UTC", AFCLAUDE_DATA=datadir.import_dir())
+
 
 def load_prompt(name):
     """prompts/<name>.md through the registry (prompts.py): the owner's override if there is one, else
