@@ -51,6 +51,8 @@ _TOKEN_CODES = frozenset({"logout_malformed", "logout_foreign", "logout_claims",
 PROVIDER_SLOTS = 4
 SLOT_WAIT_S = 5.0
 PROVIDER_CACHE_S = 3600.0
+SETTINGS_WAIT_S = 2.0               # the settings page waits this long for the provider, then says "not known"
+SETTINGS_PAUSE_S = 60.0             # and doesn't ask it again for this long after it failed
 BEGIN_PER_MINUTE = 30               # per address (§3.10)
 BEGIN_KEYS_MAX = 10_000
 PARAM_MAX = 4096                    # one query parameter of the callback
@@ -123,8 +125,10 @@ class OidcService:
         self.slots = threading.BoundedSemaphore(PROVIDER_SLOTS)
         self.logout_slots = threading.BoundedSemaphore(LOGOUT_SLOTS)
         self.logout_paused_until = 0.0
+        self.settings_paused_until = 0.0                # time.monotonic()
         self._lock = threading.Lock()
         self._providers: dict[str, tuple[float, oidc.ProviderMetadata, oidc.JwksCache]] = {}
+        self._asking: set[asyncio.Task[bool | None]] = set()
         self._begins: dict[str, list[float]] = {}
         self._logouts: dict[str, list[float]] = {}
 
@@ -162,6 +166,29 @@ class OidcService:
     def forget(self) -> None:
         with self._lock:
             self._providers.clear()
+        self.settings_paused_until = 0.0
+
+    async def offers_logout(self, issuer: str) -> bool | None:
+        """Whether the provider offers back-channel logout, for the settings page: None = not known, it is down or
+        slow. The page never waits longer than SETTINGS_WAIT_S for it; a slow answer is there for the next look."""
+        if self._asking or time.monotonic() < self.settings_paused_until:      # one question at a time
+            return None
+
+        async def ask() -> bool | None:
+            try:
+                return (await self.call(lambda: self.provider(issuer)))[0].backchannel_logout_supported
+            except oidc.OidcError as e:    # the settings must stay readable (and changeable) while it is down
+                log.warning("sign-in settings: the provider can't be asked: %s", e)
+                self.settings_paused_until = time.monotonic() + SETTINGS_PAUSE_S
+                return None
+        asked = asyncio.ensure_future(ask())
+        self._asking.add(asked)             # the loop keeps no strong reference of its own
+        asked.add_done_callback(self._asking.discard)
+        done, _ = await asyncio.wait({asked}, timeout=SETTINGS_WAIT_S)
+        if done:
+            return asked.result()
+        log.warning("sign-in settings: no answer from the provider within %g s", SETTINGS_WAIT_S)
+        return None
 
     def begin_wait(self, key: str, now: float) -> float:
         """0: this address may begin a sign-in (and it is counted); else the seconds to wait."""
@@ -188,12 +215,7 @@ class OidcService:
 async def settings(service: OidcService, db_path: str | None, public: PublicUrl) -> OidcSettingsResponse:
     """The settings page's answer, with what the saved provider says about back-channel logout (§3.7)."""
     issuer = (await login._db(db_path, read_config)).issuer
-    supported: bool | None = None          # unknown: no provider set, or it can't be asked just now
-    if issuer:
-        try:
-            supported = (await service.call(lambda: service.provider(issuer)))[0].backchannel_logout_supported
-        except oidc.OidcError as e:        # the settings must stay readable (and changeable) while it is down
-            log.warning("sign-in settings: the provider can't be asked: %s", e)
+    supported = await service.offers_logout(issuer) if issuer else None
     return await login._db(db_path, lambda conn: settings_view(conn, public, supported))
 
 
@@ -446,10 +468,13 @@ async def _complete(service: OidcService, db_path: str | None, public: PublicUrl
             person = actions.perform(conn, "auth.oidc_identity",
                                      {"issuer": token.issuer, "subject": token.sub,
                                       "preferred_username": _claim(claims, "preferred_username"),
-                                      "display_name": _claim(claims, "name"), "email": _claim(claims, "email")},
+                                      "display_name": _claim(claims, "name"), "email": _claim(claims, "email"),
+                                      "sid": token.sid, "issued_at": token.iat},
                                      actor="login", via="dashboard")
         except actions.OidcSetupNeeded:
             raise Refusal("oidc_setup", "no_owner") from None
+        except actions.OidcSignedOut:           # a logout came in between the ID token and this session
+            raise Refusal("oidc_expired", "signed_out_meanwhile") from None
         except actions.OidcRevoked as e:
             raise Refusal("oidc_revoked", "revoked", e.user_id) from None
         uid = int(person["user_id"])
@@ -548,7 +573,8 @@ async def backchannel_logout(service: OidcService, db_path: str | None, guard: l
     def write(conn: sqlite3.Connection) -> dict[str, Any]:
         done: dict[str, Any] = actions.perform(
             conn, "auth.oidc_backchannel_logout",
-            {"issuer": out.issuer, "jti": out.jti, "subject": out.sub, "sid": out.sid}, actor="login", via="dashboard")
+            {"issuer": out.issuer, "jti": out.jti, "subject": out.sub, "sid": out.sid,
+             "issued_at": out.iat}, actor="login", via="dashboard")
         return done
     try:
         done = await login._db(db_path, write)

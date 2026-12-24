@@ -523,6 +523,7 @@ class LogoutToken:
     jti: str = field(repr=False)
     sub: Optional[str]                  # at least one of sub and sid is there
     sid: Optional[str]
+    iat: int
 
 
 def validate_logout_token(logout_token: str, *, keys: JwksCache, meta: ProviderMetadata, client_id: str,
@@ -566,7 +567,7 @@ def validate_logout_token(logout_token: str, *, keys: JwksCache, meta: ProviderM
         raise refuse("neither sub nor sid")
     if jti is None:
         raise refuse("no jti")
-    return LogoutToken(issuer=meta.issuer, jti=jti, sub=sub, sid=sid)
+    return LogoutToken(issuer=meta.issuer, jti=jti, sub=sub, sid=sid, iat=int(iat))
 
 
 def validate_id_token(id_token: str, *, keys: JwksCache, meta: ProviderMetadata, client_id: str,

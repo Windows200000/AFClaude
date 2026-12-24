@@ -6533,6 +6533,10 @@ class LogoutReplayed(store.InvalidTransition):
     """A back-channel logout token that was already taken."""
 
 
+class OidcSignedOut(store.InvalidTransition):
+    """The provider signed this person out while AFClaude was still signing them in."""
+
+
 class OidcRevoked(store.InvalidTransition):
     """The identity belongs to a revoked user."""
     def __init__(self, user_id: int) -> None:
@@ -6687,15 +6691,26 @@ def _free_username(conn: sqlite3.Connection, preferred: Any) -> str:
     return name
 
 
-@action("auth.oidc_identity", "user")
+def _logout_name(issuer: str, kind: str, value: str) -> str:
+    """Whom a logout names (kind: 'sid' or 'sub'), as oidc_logout_jtis keeps it."""
+    return hashlib.sha256(f"{issuer}\0{kind}\0{value}".encode("utf-8", "surrogatepass")).hexdigest()
+
+
+@action("auth.oidc_identity", "user", secret=("sid",))
 def auth_oidc_identity(conn: sqlite3.Connection, ctx: Ctx, issuer: Any, subject: Any, preferred_username: Any = None,
-                       display_name: Any = None, email: Any = None) -> Result:
+                       display_name: Any = None, email: Any = None, sid: Any = None, issued_at: Any = None) -> Result:
     """The person of a validated ID token: the one linked to (issuer, sub), else a new person without a password
     and without any grant. Never matched by e-mail or username. A revoked person is refused; so is everyone
-    while the install has no owner (D-293). -> {user_id, created}."""
+    while the install has no owner (D-293). `sid`, `issued_at`: the ID token's; a back-channel logout of that
+    provider session or person that is not older than the token overtook this sign-in (OidcSignedOut).
+    -> {user_id, created}."""
     _oidc_provider_is(conn, issuer)
     if not isinstance(subject, str) or not 1 <= len(subject) <= 255:
         raise ValueError("sub must be 1-255 characters")
+    if issued_at is not None:
+        names = [_logout_name(issuer, "sub", subject)] + ([_logout_name(issuer, "sid", sid)] if sid is not None else [])
+        if any(store.logged_out_since(conn, name, int(issued_at)) for name in names):
+            raise OidcSignedOut("the provider signed this person out meanwhile")
     if not store.has_person_owner(conn):
         raise OidcSetupNeeded("set this install up first: nobody owns it yet")
     mail, shown = _claim_text(email), _claim_text(display_name)
@@ -6728,12 +6743,14 @@ def auth_oidc_refused(conn: sqlite3.Connection, ctx: Ctx, code: Any, reason: Any
 
 @action("auth.oidc_backchannel_logout", "auth_session", secret=("jti", "sid"))
 def auth_oidc_backchannel_logout(conn: sqlite3.Connection, ctx: Ctx, issuer: Any, jti: Any, subject: Any = None,
-                                 sid: Any = None) -> Result:
+                                 sid: Any = None, issued_at: Any = None) -> Result:
     """A validated back-channel logout token of the provider (§3.7): its `jti` is taken (LogoutReplayed when it
     was before) and the sessions end, in one transaction. With `sid`: the sessions that began with that provider
-    session. With `subject` alone: every session of the person linked to (issuer, subject), and their remembered
-    devices, as for any "end this person's logins". A token that names nobody here ends nothing (no audit row).
-    -> {ended: [session ids], forgotten_devices: [ids]}."""
+    session. With `subject` alone: every session the person linked to (issuer, subject) began through the provider;
+    one begun (or, without a `sid`, proven again) with their password here isn't the provider's to end, nor is a
+    remembered device (it only ever stands beside the password). `issued_at`: the token's `iat`, kept with whom it names for a sign-in still
+    under way (auth.oidc_identity). A token that names nobody here ends nothing (no audit row).
+    -> {ended: [session ids]}."""
     _oidc_provider_is(conn, issuer)
     if not get_setting(conn, "auth_oidc_backchannel_logout"):
         raise store.InvalidTransition("back-channel logout is switched off")
@@ -6741,28 +6758,24 @@ def auth_oidc_backchannel_logout(conn: sqlite3.Connection, ctx: Ctx, issuer: Any
         raise ValueError("a logout names a jti and a subject or a sid")
     if not all(v is None or isinstance(v, str) and v for v in (subject, sid)):
         raise ValueError("subject and sid must be non-empty text")
+    if not isinstance(issued_at, int) or isinstance(issued_at, bool):
+        raise ValueError("issued_at is the token's iat")
     store.prune_logout_jtis(conn)
     digest = hashlib.sha256(f"{issuer}\0{jti}".encode("utf-8", "surrogatepass")).hexdigest()
-    if not store.add_logout_jti(conn, digest, store.iso_ms(store._utcnow() + OIDC_JTI_KEEP)):
+    named = _logout_name(issuer, "sid", sid) if sid is not None else _logout_name(issuer, "sub", subject)
+    if not store.add_logout_jti(conn, digest, named, issued_at, store.iso_ms(store._utcnow() + OIDC_JTI_KEEP)):
         raise LogoutReplayed("this logout token was already used")
-    ended: list[int] = []
-    forgotten: list[int] = []
-    users: list[int] = []
     if sid is not None:
-        for row in store.open_sessions_of_oidc_sid(conn, issuer, sid):
-            if store.end_auth_session(conn, row["id"], "revoked"):
-                ended.append(row["id"])
-                users.append(row["user_id"])
+        rows = store.open_sessions_of_oidc_sid(conn, issuer, sid)
     else:
         identity = store.find_identity(conn, issuer, subject)
-        if identity is not None:
-            users = [identity["user_id"]]
-            ended, forgotten = _end_logins(conn, users[0], None)
-    target = f"user:{users[0]}" if len(set(users)) == 1 else "auth_oidc"
-    out = {"ended": ended, "forgotten_devices": forgotten}
-    return Result(out, target, {"open": ended, "remembered": forgotten},
-                  {"open": [], "remembered": [], "by": "sid" if sid is not None else "sub"},
-                  changed=bool(ended or forgotten))
+        rows = [] if identity is None else [r for r in store.open_auth_sessions(conn, identity["user_id"])
+                                            if "oidc" in r["factors"] or r["oidc_sid"] is not None]
+    gone = [r for r in rows if store.end_auth_session(conn, r["id"], "revoked")]
+    ended, users = [r["id"] for r in gone], {r["user_id"] for r in gone}
+    target = f"user:{users.pop()}" if len(users) == 1 else "auth_oidc"
+    return Result({"ended": ended}, target, {"open": ended},
+                  {"open": [], "by": "sid" if sid is not None else "sub"}, changed=bool(ended))
 
 
 def _rename(conn: sqlite3.Connection, user: store.Row, label: Any, version: Any) -> Result:

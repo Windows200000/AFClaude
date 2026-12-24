@@ -1198,12 +1198,16 @@ CREATE TABLE IF NOT EXISTS oidc_client_secret (
 """
 
 # phase 6b P6 (§3.7): the `jti` of every back-channel logout token taken, as sha256(issuer, jti), for a day, so a
-# token can't be used twice, not even after a restart.
+# token can't be used twice, not even after a restart. named_sha256: whom it signed out (actions._logout_name), iat: when
+# it was issued, so that a sign-in it overtook doesn't open a session afterwards.
 OIDC_LOGOUT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS oidc_logout_jtis (
   jti_sha256 TEXT PRIMARY KEY,
+  named_sha256 TEXT NOT NULL,
+  iat INTEGER NOT NULL,
   expires_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS oidc_logout_jtis_expires ON oidc_logout_jtis(expires_at);
+CREATE INDEX IF NOT EXISTS oidc_logout_jtis_named ON oidc_logout_jtis(named_sha256, iat);
 """
 
 TYPED_SCHEMA = """
@@ -4206,10 +4210,17 @@ def delete_oidc_flows(conn: sqlite3.Connection) -> int:
     return conn.execute("DELETE FROM oidc_flows").rowcount
 
 
-def add_logout_jti(conn: sqlite3.Connection, jti_sha256: str, expires_at: str) -> bool:
-    """Remember a logout token's `jti`. -> False when it is there already (the token was used)."""
-    return conn.execute("INSERT OR IGNORE INTO oidc_logout_jtis(jti_sha256, expires_at) VALUES (?, ?)",
-                        (jti_sha256, expires_at)).rowcount == 1
+def add_logout_jti(conn: sqlite3.Connection, jti_sha256: str, named_sha256: str, iat: int, expires_at: str) -> bool:
+    """Remember a logout token's `jti`, whom it named and its `iat`. -> False when it is there already (the token was
+    used)."""
+    return conn.execute("INSERT INTO oidc_logout_jtis(jti_sha256, named_sha256, iat, expires_at) VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT(jti_sha256) DO NOTHING", (jti_sha256, named_sha256, iat, expires_at)).rowcount == 1
+
+
+def logged_out_since(conn: sqlite3.Connection, named_sha256: str, iat: int) -> bool:
+    """Whether a logout token issued at `iat` or later was taken for that name."""
+    return conn.execute("SELECT 1 FROM oidc_logout_jtis WHERE named_sha256=? AND iat>=? LIMIT 1",
+                        (named_sha256, iat)).fetchone() is not None
 
 
 def prune_logout_jtis(conn: sqlite3.Connection) -> int:

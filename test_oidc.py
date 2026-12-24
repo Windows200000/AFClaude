@@ -609,7 +609,7 @@ class LogoutTokenChecks(Base):
         for over in ({}, {"nonce": None}):
             token = self.p.sign({k: v for k, v in (id_claims | over).items() if v is not None})
             self.refused("logout_foreign", self.logout, token)
-        for nonce, code in ((None, "claim_missing"), ("", "claim_missing")):
+        for nonce, code in ((None, "claim_missing"), ("", "nonce_mismatch")):
             with self.assertRaises(oidc.OidcError) as cm:
                 oidc.validate_id_token(self.p.sign(self.claims(nonce=nonce)), keys=self.keys, meta=self.meta,
                                        client_id=CLIENT_ID, nonce="n-1", access_token=None, now=NOW)

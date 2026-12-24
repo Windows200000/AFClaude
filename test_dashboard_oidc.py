@@ -3,9 +3,11 @@ use, the group map, refusals, the settings and their secret. The provider is tes
 its harness are test_dashboard_login's."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
+import time
 import unittest
 from unittest import mock
 from urllib.parse import urlencode
@@ -464,6 +466,43 @@ class BackChannelLogout(Base):
         self.assertEqual(self.signed(browsers), [False, False, True, True])
         self.assertEqual([a["by"] for a in self.audit("auth.oidc_backchannel_logout")], ["sub"])
 
+    def test_a_subject_leaves_that_persons_own_password_session_and_device(self):
+        c = self.browser()
+        self.login_oidc(c)
+        alice = self.rows("SELECT user_id FROM identities")[0][0]
+        actions.perform(self.conn, "auth.session_login",
+                        {"user_id": alice, "id_sha256": "a" * 64, "csrf_sha256": "b" * 64,
+                         "factors": ["password", "totp"]}, actor=f"user:{alice}", via="dashboard")
+        self.conn.execute("INSERT INTO remembered_devices(user_id, token_sha256, created_at, expires_at) "
+                          "VALUES (?, ?, ?, ?)", (alice, "c" * 64, "2020-01-01T00:00:00Z", "2099-01-01T00:00:00Z"))
+        self.conn.commit()
+        self.assertEqual(self.logout(sub="user-1").status_code, 200)
+        self.assertIsNone(self.me(c)["user"])
+        left = self.rows("SELECT id_sha256 FROM auth_sessions WHERE ended_at IS NULL AND user_id=?", alice)
+        self.assertEqual([r[0] for r in left], ["a" * 64])
+        self.assertIsNone(self.rows("SELECT revoked_at FROM remembered_devices")[0][0])
+
+    def test_a_logout_that_overtakes_the_sign_in_wins(self):
+        """The logout is handled after the ID token was issued and before its session is there."""
+        real = idp.oidc.validate_id_token
+        for claims, over in (({"sid": "sid-1", "sub": "user-1"}, {}), ({"sub": "user-1"}, {}),
+                             ({"sid": "sid-1"}, {"iat": int(self.clock().timestamp()) + 1})):
+            def overtaken(*args, **kwargs):
+                out = real(*args, **kwargs)
+                late.append(self.logout(**claims, **over).status_code)
+                return out
+            late: list = []
+            c = self.browser()
+            with self.subTest(claims=claims), mock.patch.object(idp.oidc, "validate_id_token", overtaken):
+                self.refused(self.login_oidc(c), "oidc_expired")
+                self.assertEqual(late, [200])
+                self.assertIsNone(self.me(c)["user"])
+        self.assertEqual({a["reason"] for a in self.audit("auth.oidc_refused")}, {"signed_out_meanwhile"})
+        self.assertEqual(self.rows("SELECT * FROM auth_failures"), [])
+        self.assertEqual(self.login_oidc(self.browser(), sub="user-2", sid="sid-2").headers["location"], "/")
+        self.clock.advance(minutes=1)                       # and signing in again afterwards works
+        self.assertEqual(self.login_oidc(self.browser()).headers["location"], "/")
+
     def test_nobody_known_is_done_and_changes_nothing(self):
         browsers = self.three_sign_ins()
         for claims in ({"sid": "sid-9"}, {"sub": "nobody"}):
@@ -476,6 +515,7 @@ class BackChannelLogout(Base):
         self.login_oidc(c)
         token = self.token(sub="user-1")
         self.assertEqual(self.logout(token).status_code, 200)
+        self.clock.advance(minutes=0.1)
         again = self.browser()
         self.login_oidc(again)
         with self.assertLogs("dashboard", "WARNING") as logs:
@@ -637,6 +677,29 @@ class BackChannelLogout(Base):
         self.signed_in(c)
         with self.assertLogs("dashboard", "WARNING"):
             self.assertIsNone(view()["backchannel_logout_supported"])
+        with self.assertNoLogs("dashboard", "WARNING"):     # not asked again at once
+            self.assertIsNone(view()["backchannel_logout_supported"])
+
+    def test_a_provider_that_hangs_does_not_hold_up_the_settings(self):
+        service, asked, answer = oidc_login.OidcService(), [], threading.Event()
+        self.addCleanup(answer.set)
+
+        def hangs(issuer):
+            asked.append(issuer)
+            self.assertTrue(answer.wait(30))
+            return mock.Mock(backchannel_logout_supported=True), None
+
+        async def look():
+            began = time.monotonic()
+            self.assertEqual([await service.offers_logout("https://idp.example") for _ in range(3)], [None] * 3)
+            self.assertLess(time.monotonic() - began, 5)
+            answer.set()
+            await asyncio.gather(*service._asking)
+            return await service.offers_logout("https://idp.example")
+        with mock.patch.object(oidc_login, "SETTINGS_WAIT_S", 0.2), mock.patch.object(service, "provider", hangs), \
+                self.assertLogs("dashboard", "WARNING"):
+            self.assertIs(asyncio.run(look()), True)
+        self.assertEqual(len(asked), 2)
 
 
 class PasskeyChange(Base, dp.Case):
