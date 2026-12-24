@@ -15,6 +15,10 @@ ignores its missing types, nothing of it leaves this module untyped).
                        CodeIDToken rules (iss, aud, azp, exp, iat with LEEWAY_S, nonce, at_hash) and
                        ours (every audience trusted, iat not older than MAX_ID_TOKEN_AGE_S, `sub`,
                        `amr` / `acr` types, `auth_time` after the flow began for step-up)
+  validate_logout_token()  a back-channel logout token (§3.7, OIDC Back-Channel Logout 1.0): the same signature
+                       check as an ID token's (algorithms, keys, headers), then iss, aud, azp, iat within
+                       LOGOUT_MAX_AGE_S, exp when there, `events` with just the logout event, `sid` and / or
+                       `sub`, no `nonce`, a `jti` (whether it was seen before is the caller's, in the DB)
   fetch_userinfo()     the userinfo endpoint (plain JSON), its `sub` equal to the ID token's
   groups_claim()       the groups from a claim set (ID token or userinfo)
   SecondFactorPolicy / check_second_factor()   the `amr` / `acr` rule, dormant (D-294: the default
@@ -34,6 +38,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import secrets
 import threading
 import time
@@ -57,6 +62,10 @@ MAX_ID_TOKEN_AGE_S = 10 * 60       # an ID token from the token endpoint is fres
 JWKS_MAX_AGE_S = 60 * 60           # refetch the keys at least hourly (a key the provider withdrew)
 JWKS_MIN_REFRESH_S = 60            # an unknown kid refetches at most this often (no flooding)
 FLOW_TTL_S = 10 * 60               # an oidc_flows row expires after this (§3.6)
+LOGOUT_MAX_AGE_S = 5 * 60          # a logout token is sent at once: an older `iat` is refused (§3.7)
+LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
+JTI_MAX = 1024
+SID_MAX = 255
 SUB_MAX = 255                      # OIDC Core §2: sub at most 255 ASCII characters
 STATE_BYTES = NONCE_BYTES = 32
 VERIFIER_BYTES = 64                # 86 base64url characters (RFC 7636: 43–128)
@@ -82,6 +91,8 @@ CODES = frozenset({
     "id_token_malformed", "alg_not_allowed", "bad_signature", "id_token_expired", "nonce_mismatch",
     "audience_mismatch", "azp_mismatch", "at_hash_mismatch", "iat_invalid", "claim_missing",
     "claim_invalid", "auth_time_missing", "auth_time_too_old",
+    # the logout token: not a readable JWS; signed by the provider but with claims that don't pass
+    "logout_malformed", "logout_claims",
     # userinfo, groups, the second-factor rule
     "userinfo_invalid", "userinfo_sub_mismatch", "groups_invalid", "second_factor_missing",
 })
@@ -122,7 +133,7 @@ def _request(method: Literal["GET", "POST"], url: str, *, transport: Optional[ht
                 return resp.status_code, bytes(body)
     except httpx2.TimeoutException as exc:
         raise OidcError("timeout", f"{method} {url}: {type(exc).__name__} after {timeout:.0f} s") from exc
-    except httpx2.HTTPError as exc:
+    except (httpx2.HTTPError, httpx2.InvalidURL) as exc:
         raise OidcError("http", f"{method} {url}: {type(exc).__name__}: {exc}") from exc
 
 
@@ -146,9 +157,12 @@ def _get_json(url: str, what: str, transport: Optional[httpx2.BaseTransport], ti
 
 
 def _https(url: Any, what: str) -> str:
-    if not isinstance(url, str) or urlsplit(url).scheme != "https" or not urlsplit(url).hostname:
-        raise OidcError("metadata_invalid", f"{what} is not an https URL: {url!r}")
-    return url
+    try:
+        if isinstance(url, str) and urlsplit(url).scheme == "https" and urlsplit(url).hostname:
+            return url
+    except ValueError:                                              # e.g. an unclosed [ in the host
+        pass
+    raise OidcError("metadata_invalid", f"{what} is not an https URL: {url!r}")
 
 
 # --- discovery -----------------------------------------------------------------------------------
@@ -425,7 +439,8 @@ def exchange_code(meta: ProviderMetadata, *, code: str, code_verifier: str, clie
             err = _json_object(body, "token error").get("error")
         except OidcError:
             err = "(no JSON body)"        # the status is the error either way; the body only adds its code
-        raise OidcError("token_error", f"HTTP {status}, error={str(err)[:64]!r}")
+        raise OidcError("http_status" if status >= 500 else "token_error",   # 5xx: the provider's trouble
+                        f"HTTP {status}, error={str(err)[:64]!r}")
     data = _json_object(body, "token response")
     id_token, access_token = data.get("id_token"), data.get("access_token")
     token_type = data.get("token_type")
@@ -433,6 +448,9 @@ def exchange_code(meta: ProviderMetadata, *, code: str, code_verifier: str, clie
         raise OidcError("token_invalid", "no id_token")
     if not isinstance(access_token, str) or not access_token:
         raise OidcError("token_invalid", "no access_token")
+    if not access_token.isascii() or not access_token.isprintable() or " " in access_token:
+        # RFC 6750 b64token; as a header the HTTP library would refuse it with the token in its message (our log)
+        raise OidcError("token_invalid", "the access_token has characters no Bearer header may carry")
     if not isinstance(token_type, str) or token_type.lower() != "bearer":
         raise OidcError("token_invalid", f"token_type {token_type!r}")
     return TokenResponse(id_token=id_token, access_token=access_token)
@@ -458,7 +476,90 @@ _CLAIM_CODES = {"nonce": "nonce_mismatch", "iss": "issuer_mismatch", "aud": "aud
 
 
 def _num(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """A JSON number that is one: Python's parser also reads NaN, Infinity and 1e999."""
+    return isinstance(value, int) and not isinstance(value, bool) or isinstance(value, float) and math.isfinite(value)
+
+
+def _signed_claims(token: str, *, keys: JwksCache, meta: ProviderMetadata,
+                   malformed: str) -> tuple[Mapping[str, Any], dict[str, Any]]:
+    """The one JWS check of the provider's tokens: an algorithm the provider offers and we accept, a key of its
+    JWKS by `kid`, the signature, a JSON object as payload. -> (header, claims). `malformed`: the code of a token
+    that can't be read."""
+    try:
+        obj = jws.extract_compact(token.encode("ascii"))
+        header = obj.headers()
+    except (JoseError, ValueError, UnicodeEncodeError) as exc:
+        raise OidcError(malformed, f"{type(exc).__name__}: {exc}") from exc
+    alg = header.get("alg")
+    if not isinstance(alg, str) or alg not in meta.id_token_algs:
+        raise OidcError("alg_not_allowed", f"alg {alg!r}, allowed {meta.id_token_algs}")
+    if "crit" in header or "b64" in header or "jku" in header or "x5u" in header:
+        raise OidcError(malformed, f"header has {sorted(set(header) & {'crit', 'b64', 'jku', 'x5u'})}")
+    kid = header.get("kid")
+    if kid is not None and not isinstance(kid, str):
+        raise OidcError(malformed, "kid is not a string")
+    key = keys.key_for(kid, alg)
+    try:
+        verified = jws.validate_compact(obj, key, algorithms=[alg])   # False on a bad signature
+    except BadSignatureError as exc:
+        raise OidcError("bad_signature", f"kid {kid!r}") from exc
+    except (JoseError, ValueError) as exc:
+        raise OidcError("bad_signature", f"kid {kid!r}: {type(exc).__name__}: {exc}") from exc
+    if verified is not True:
+        raise OidcError("bad_signature", f"kid {kid!r}")
+    try:
+        payload = json.loads(obj.payload)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise OidcError(malformed, "the payload is not JSON") from exc
+    if not isinstance(payload, dict):
+        raise OidcError(malformed, "the payload is not an object")
+    return header, payload
+
+
+@dataclass(frozen=True)
+class LogoutToken:
+    issuer: str
+    jti: str = field(repr=False)
+    sub: Optional[str]                  # at least one of sub and sid is there
+    sid: Optional[str]
+
+
+def validate_logout_token(logout_token: str, *, keys: JwksCache, meta: ProviderMetadata, client_id: str,
+                          now: float) -> LogoutToken:
+    """Verify a back-channel logout token (§3.7). The signature first (as an ID token's), then every claim:
+    "logout_claims" therefore means the provider (or one of its other clients) signed it. `now`: epoch seconds.
+    Whether the `jti` was used before is the caller's check."""
+    _header, c = _signed_claims(logout_token, keys=keys, meta=meta, malformed="logout_malformed")
+
+    def refuse(why: str) -> OidcError:
+        return OidcError("logout_claims", why)
+    if c.get("iss") != meta.issuer:
+        raise refuse(f"iss {c.get('iss')!r}, the provider is {meta.issuer!r}")
+    aud = c.get("aud")
+    auds = [aud] if isinstance(aud, str) else aud
+    if not isinstance(auds, list) or not auds or not all(a == client_id for a in auds):
+        raise refuse(f"aud is not our client id {client_id!r} alone")
+    if c.get("azp") not in (None, client_id):
+        raise refuse("azp is another client")
+    iat = c.get("iat")
+    if iat is None or not _num(iat) or not now - LOGOUT_MAX_AGE_S <= iat <= now + LEEWAY_S:
+        raise refuse(f"iat {iat!r} is not within {LOGOUT_MAX_AGE_S} s before {int(now)}")
+    if "exp" in c and (not _num(c["exp"]) or c["exp"] + LEEWAY_S < now):
+        raise refuse(f"expired or not a number: exp {c['exp']!r}")
+    events = c.get("events")
+    if not isinstance(events, dict) or list(events) != [LOGOUT_EVENT] or not isinstance(events[LOGOUT_EVENT], dict):
+        raise refuse("events is not the back-channel logout event alone")
+    if "nonce" in c:
+        raise refuse("a logout token has no nonce")
+    sub, sid, jti = c.get("sub"), c.get("sid"), c.get("jti")
+    for name, value, most in (("sub", sub, SUB_MAX), ("sid", sid, SID_MAX), ("jti", jti, JTI_MAX)):
+        if value is not None and (not isinstance(value, str) or not 1 <= len(value) <= most):
+            raise refuse(f"{name} must be a string of 1-{most} characters")
+    if sub is None and sid is None:
+        raise refuse("neither sub nor sid")
+    if jti is None:
+        raise refuse("no jti")
+    return LogoutToken(issuer=meta.issuer, jti=jti, sub=sub, sid=sid)
 
 
 def validate_id_token(id_token: str, *, keys: JwksCache, meta: ProviderMetadata, client_id: str,
@@ -473,34 +574,7 @@ def validate_id_token(id_token: str, *, keys: JwksCache, meta: ProviderMetadata,
     seconds."""
     if not nonce:
         raise ValueError("a flow always has a nonce")
-    try:
-        obj = jws.extract_compact(id_token.encode("ascii"))
-    except (JoseError, ValueError, UnicodeEncodeError) as exc:
-        raise OidcError("id_token_malformed", f"{type(exc).__name__}: {exc}") from exc
-    header = obj.headers()
-    alg = header.get("alg")
-    if not isinstance(alg, str) or alg not in meta.id_token_algs:
-        raise OidcError("alg_not_allowed", f"alg {alg!r}, allowed {meta.id_token_algs}")
-    if "crit" in header or "b64" in header or "jku" in header or "x5u" in header:
-        raise OidcError("id_token_malformed", f"header has {sorted(set(header) & {'crit', 'b64', 'jku', 'x5u'})}")
-    kid = header.get("kid")
-    if kid is not None and not isinstance(kid, str):
-        raise OidcError("id_token_malformed", "kid is not a string")
-    key = keys.key_for(kid, alg)
-    try:
-        verified = jws.validate_compact(obj, key, algorithms=[alg])   # False on a bad signature
-    except BadSignatureError as exc:
-        raise OidcError("bad_signature", f"kid {kid!r}") from exc
-    except (JoseError, ValueError) as exc:
-        raise OidcError("bad_signature", f"kid {kid!r}: {type(exc).__name__}: {exc}") from exc
-    if verified is not True:
-        raise OidcError("bad_signature", f"kid {kid!r}")
-    try:
-        payload = json.loads(obj.payload)
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise OidcError("id_token_malformed", "the payload is not JSON") from exc
-    if not isinstance(payload, dict):
-        raise OidcError("id_token_malformed", "the payload is not an object")
+    header, payload = _signed_claims(id_token, keys=keys, meta=meta, malformed="id_token_malformed")
 
     options = {"iss": {"essential": True, "value": meta.issuer},
                "aud": {"essential": True, "value": client_id}}
@@ -517,6 +591,8 @@ def validate_id_token(id_token: str, *, keys: JwksCache, meta: ProviderMetadata,
         raise OidcError("claim_invalid", f"{type(exc).__name__}: {exc}") from exc
 
     aud = payload["aud"]
+    if not isinstance(aud, str) and not (isinstance(aud, list) and all(isinstance(a, str) for a in aud)):
+        raise OidcError("audience_mismatch", "aud is not a string or an array of strings")
     auds = {aud} if isinstance(aud, str) else set(aud)
     if auds - {client_id} - trusted_audiences:
         raise OidcError("audience_mismatch", f"untrusted audiences {sorted(auds - {client_id})}")
@@ -560,7 +636,7 @@ def fetch_userinfo(meta: ProviderMetadata, *, access_token: str, sub: str,
         raise OidcError("userinfo_invalid", f"{meta.issuer} has no userinfo endpoint")
     data = _get_json(meta.userinfo_endpoint, "userinfo", transport, timeout,
                      headers={"Authorization": f"Bearer {access_token}"})
-    if not isinstance(data.get("sub"), str) or not hmac.compare_digest(data["sub"], sub):
+    if not isinstance(data.get("sub"), str) or data["sub"] != sub:
         raise OidcError("userinfo_sub_mismatch", "userinfo's sub is not the ID token's")
     return data
 

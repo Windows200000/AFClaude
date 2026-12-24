@@ -658,6 +658,279 @@
     "title": "MeUser",
     "type": "object"
    },
+   "OidcBeginRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "return_to": {
+      "default": "/",
+      "title": "Return To",
+      "type": "string"
+     }
+    },
+    "title": "OidcBeginRequest",
+    "type": "object"
+   },
+   "OidcBeginResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "url": {
+      "title": "Url",
+      "type": "string"
+     }
+    },
+    "required": [
+     "url"
+    ],
+    "title": "OidcBeginResponse",
+    "type": "object"
+   },
+   "OidcGroupEntry": {
+    "additionalProperties": false,
+    "description": "A group of the provider and what its members get: \"owner\" or \"project:<name>:<manager|editor|viewer>\".",
+    "properties": {
+     "grant": {
+      "title": "Grant",
+      "type": "string"
+     },
+     "group": {
+      "title": "Group",
+      "type": "string"
+     }
+    },
+    "required": [
+     "group",
+     "grant"
+    ],
+    "title": "OidcGroupEntry",
+    "type": "object"
+   },
+   "OidcInfoResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/auth/oidc: what the sign-in page needs to offer the provider.",
+    "properties": {
+     "enabled": {
+      "title": "Enabled",
+      "type": "boolean"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     }
+    },
+    "required": [
+     "enabled",
+     "label"
+    ],
+    "title": "OidcInfoResponse",
+    "type": "object"
+   },
+   "OidcSettingsRequest": {
+    "additionalProperties": false,
+    "description": "Only the fields present are changed; null sets the default again (client_secret: removes it).",
+    "properties": {
+     "backchannel_logout": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Backchannel Logout"
+     },
+     "client_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Client Id"
+     },
+     "client_secret": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Client Secret"
+     },
+     "enabled": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Enabled"
+     },
+     "group_map": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/OidcGroupEntry"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Group Map"
+     },
+     "groups_claim": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Groups Claim"
+     },
+     "issuer": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Issuer"
+     },
+     "label": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Label"
+     },
+     "scopes": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Scopes"
+     }
+    },
+    "title": "OidcSettingsRequest",
+    "type": "object"
+   },
+   "OidcSettingsResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/auth/oidc/settings (owners). The client secret is never in an answer.",
+    "properties": {
+     "backchannel_logout": {
+      "title": "Backchannel Logout",
+      "type": "boolean"
+     },
+     "backchannel_logout_supported": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Backchannel Logout Supported"
+     },
+     "backchannel_logout_uri": {
+      "title": "Backchannel Logout Uri",
+      "type": "string"
+     },
+     "client_id": {
+      "title": "Client Id",
+      "type": "string"
+     },
+     "client_secret_set": {
+      "title": "Client Secret Set",
+      "type": "boolean"
+     },
+     "docs": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "title": "Docs",
+      "type": "object"
+     },
+     "enabled": {
+      "title": "Enabled",
+      "type": "boolean"
+     },
+     "group_map": {
+      "items": {
+       "$ref": "#/components/schemas/OidcGroupEntry"
+      },
+      "title": "Group Map",
+      "type": "array"
+     },
+     "groups_claim": {
+      "title": "Groups Claim",
+      "type": "string"
+     },
+     "issuer": {
+      "title": "Issuer",
+      "type": "string"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "redirect_uri": {
+      "title": "Redirect Uri",
+      "type": "string"
+     },
+     "scopes": {
+      "title": "Scopes",
+      "type": "string"
+     }
+    },
+    "required": [
+     "enabled",
+     "issuer",
+     "client_id",
+     "client_secret_set",
+     "label",
+     "scopes",
+     "groups_claim",
+     "group_map",
+     "backchannel_logout",
+     "backchannel_logout_supported",
+     "redirect_uri",
+     "backchannel_logout_uri",
+     "docs"
+    ],
+    "title": "OidcSettingsResponse",
+    "type": "object"
+   },
    "PasskeyAssertion": {
     "additionalProperties": false,
     "properties": {
@@ -2389,6 +2662,142 @@
     "summary": "Sign out: ends this session.",
     "x-access": "session",
     "x-role": "signed_in"
+   }
+  },
+  "/api/v1/auth/oidc": {
+   "get": {
+    "operationId": "auth_oidc_info",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OidcInfoResponse"
+        }
+       }
+      },
+      "description": "Whether sign-in through the provider is offered, and its button label."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Whether sign-in through the provider is offered, and its button label.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/auth/oidc/begin": {
+   "post": {
+    "operationId": "auth_oidc_begin",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OidcBeginRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OidcBeginResponse"
+        }
+       }
+      },
+      "description": "Start a sign-in at the provider: go to the returned URL. 409 not available, 422 return_to, 429 too many tries, 503 the provider can't be reached."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Start a sign-in at the provider: go to the returned URL. 409 not available, 422 return_to, 429 too many tries, 503 the provider can't be reached.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/auth/oidc/settings": {
+   "get": {
+    "operationId": "auth_oidc_settings",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OidcSettingsResponse"
+        }
+       }
+      },
+      "description": "The sign-in provider's settings (never the client secret)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The sign-in provider's settings (never the client secret).",
+    "x-access": "session",
+    "x-role": "owner"
+   },
+   "post": {
+    "operationId": "auth_oidc_settings_save",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OidcSettingsRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OidcSettingsResponse"
+        }
+       }
+      },
+      "description": "Change the sign-in provider's settings; a new or enabled provider is checked first. 403 step_up_required, 422 a value or the provider refused."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Change the sign-in provider's settings; a new or enabled provider is checked first. 403 step_up_required, 422 a value or the provider refused.",
+    "x-access": "session",
+    "x-role": "owner"
    }
   },
   "/api/v1/auth/passkeys/confirm": {

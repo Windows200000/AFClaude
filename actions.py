@@ -924,15 +924,39 @@ def project_add(conn: sqlite3.Connection, ctx: Ctx, name: Any, description: Any 
     return Result(p, p["id"], None, p)
 
 
+def _group_map_entries_of(conn: sqlite3.Connection, project_id: int) -> tuple[list[dict[str, str]], list[int]]:
+    """The sign-in provider's group map as saved, and which of its entries give a role in this project."""
+    saved = get_setting(conn, "auth_oidc_group_map")
+    if not saved:
+        return saved, []
+    from dashboard.auth import oidc_groups as og
+    mine = []
+    for i, e in enumerate(og.parse_group_map(saved)):
+        p = None if e.project is None else store.get_project(conn, e.project, nearest=False)
+        if p is not None and p["id"] == project_id:
+            mine.append(i)
+    return saved, mine
+
+
 @action("project.edit", "project", extra=store.PROJECT_EDITABLE)
 def project_edit(conn: sqlite3.Connection, ctx: Ctx, project: Any, version: Any = None, **fields: Any) -> Result:
     """name / description / path / manager_session (its task-manager session; a session-window start
     creates it at the project's first start, D-281, so setting it here means forcing a different one).
-    Several projects may have one since phase 3b S4: the start picks the project (store.pick_project)."""
+    Several projects may have one since phase 3b S4: the start picks the project (store.pick_project).
+    A new name is carried into the sign-in provider's group map, which names projects: a map with a name that is
+    gone fails its check, and nobody could sign in through the provider or open its settings."""
     before = _project(conn, project)
     _check_version(before, version, f"project {before['name']!r}")
+    group_map, mine = _group_map_entries_of(conn, before["id"])
     after = store.update_project(conn, before["id"], **fields)
-    return Result(after, after["id"], before, after)
+    audit = after
+    if mine and after["name"] != before["name"]:
+        for i in mine:
+            level = group_map[i]["grant"].rpartition(":")[2]
+            group_map[i] = {"group": group_map[i]["group"], "grant": f"project:{after['name']}:{level}"}
+        store.put_setting(conn, "auth_oidc_group_map", group_map, ctx.actor)
+        audit = {**after, "group_map_entries_renamed": len(mine)}
+    return Result(after, after["id"], before, audit)
 
 
 @action("project.move", "project")
@@ -956,11 +980,14 @@ def project_priority(conn: sqlite3.Connection, ctx: Ctx, project: Any, priority:
 def project_delete(conn: sqlite3.Connection, ctx: Ctx, project: Any, reason: Any, version: Any = None) -> Result:
     """Delete a project that has nothing attached (D-323: the workspace folder never gets a task-manager;
     a project made by mistake goes). Refused, not cascaded, while it has stages, a task-manager session or
-    any row bound to it (store.project_blockers). Owner-only like every setting; the whole old row and
-    the reason stay in the audit row."""
+    any row bound to it (store.project_blockers) or the sign-in provider's group map names it. Owner-only like
+    every setting; the whole old row and the reason stay in the audit row."""
     why = store._text(reason, "reason", required=True)
     before = _project(conn, project)
     _check_version(before, version, f"project {before['name']!r}")
+    if _group_map_entries_of(conn, before["id"])[1]:
+        raise ValueError(f"project {before['name']!r} can't be deleted: the sign-in provider's group map gives a role "
+                         "in it")
     store.delete_project(conn, before["id"])
     return Result({"deleted": before["id"], "name": before["name"]}, before["id"],
                   dict(before), {"deleted": True, "reason": why}, changed=True)
@@ -1219,6 +1246,49 @@ def _log_retention_overrides(v: Any, conn: sqlite3.Connection | None = None) -> 
 
 
 LOGIN_RATE_FIELDS = {"account_failures": (1, 100), "ip_failures": (1, 1000), "window_min": (1, 1440)}
+
+
+# phase 6b P5: the checks of the auth_oidc_* settings
+OIDC_SECRET_KEY = "auth_oidc_client_secret"
+
+
+def _oidc_text(max_len: int, required: bool = False) -> Callable[[Any, Optional[sqlite3.Connection]], str]:
+    def check(v: Any, conn: sqlite3.Connection | None = None) -> str:
+        if not isinstance(v, str) or len(v) > max_len or not v.isprintable() or (required and not v.strip()):
+            raise ValueError(f"must be {'1' if required else '0'}-{max_len} printable characters")
+        return v.strip()
+    return check
+
+
+def _oidc_issuer(v: Any, conn: sqlite3.Connection | None = None) -> str:
+    """Empty, or an https URL. That it is a usable provider is discovery's check, made when it is saved."""
+    s = _oidc_text(500)(v, conn)
+    if s and (not s.startswith("https://") or any(c in s for c in " ?#")):
+        raise ValueError("must be an https URL without query or fragment")
+    return s
+
+
+def _oidc_secret(v: Any, conn: sqlite3.Connection | None = None) -> bool:
+    if v is False:                                  # the default: the value itself is never a setting
+        return False
+    raise ValueError("the client secret is write-only: save the sign-in settings")
+
+
+def _oidc_scopes(v: Any, conn: sqlite3.Connection | None = None) -> str:
+    s = _oidc_text(500, required=True)(v, conn)
+    if "openid" not in s.split():
+        raise ValueError("the scopes must include openid")
+    return " ".join(s.split())
+
+
+def _oidc_group_map(v: Any, conn: sqlite3.Connection | None = None) -> list[dict[str, str]]:
+    from dashboard.auth import oidc_groups as og
+    entries = og.parse_group_map(v)
+    if conn is not None:
+        for e in entries:
+            if e.project is not None and store.get_project(conn, e.project, nearest=False) is None:
+                raise ValueError(f"there is no project {e.project!r}")
+    return [{"group": e.group, "grant": e.grant} for e in entries]
 
 
 def _login_rate(v: Any, conn: sqlite3.Connection | None = None) -> dict[str, int]:
@@ -1653,6 +1723,36 @@ SETTINGS: dict[str, Setting] = {
                                     "Dashboard: addresses or ranges of the reverse proxies in front of it; only a "
                                     "request from one of them may name the client's address (X-Forwarded-For)",
                                     section="auth", kind="address_ranges"),
+    # --- sign-in through an OIDC provider (phase 6b P5, §3.6): written only by auth.oidc_configure, so that every
+    # change went through the discovery check and one place says who may (permissions.OIDC_CONFIG_HUMAN_ONLY)
+    "auth_oidc_enabled": Setting(False, _bool, "Dashboard: offer sign-in through your OpenID Connect provider (for "
+                                 "example Authelia or Authentik). Its answer alone signs a person in: AFClaude does "
+                                 "not check which second factor the provider asked for, so make sure it asks for one",
+                                 section="auth", kind="boolean", readonly=True),
+    "auth_oidc_issuer": Setting("", _oidc_issuer, "OpenID Connect: the provider's issuer URL (https), where its "
+                                "discovery document is found", section="auth", kind="text", readonly=True),
+    "auth_oidc_client_id": Setting("", _oidc_text(200), "OpenID Connect: the client id the provider gave AFClaude",
+                                   section="auth", kind="text", readonly=True),
+    OIDC_SECRET_KEY: Setting(False, _oidc_secret, "OpenID Connect: the client secret the provider gave AFClaude. "
+                             "Write-only and stored encrypted: only whether one is set is ever shown",
+                             section="auth", kind="secret", readonly=True),
+    "auth_oidc_label": Setting("Single sign-on", _oidc_text(40, required=True),
+                               "OpenID Connect: the name on the login page's button for this provider",
+                               section="auth", kind="text", readonly=True),
+    "auth_oidc_scopes": Setting("openid profile email groups", _oidc_scopes, "OpenID Connect: the scopes asked "
+                                "from the provider, space-separated; openid is needed", section="auth", kind="text",
+                                readonly=True),
+    "auth_oidc_groups_claim": Setting("groups", _oidc_text(100, required=True), "OpenID Connect: the claim of the "
+                                      "ID token or userinfo that lists a person's groups", section="auth",
+                                      kind="text", readonly=True),
+    "auth_oidc_group_map": Setting([], _oidc_group_map, "OpenID Connect: which provider group gives which role (a "
+                                   "list of {group, grant}; grant is \"owner\" or project:<name>:viewer|editor|"
+                                   "manager), recomputed at every sign-in. No matching group = an account with no "
+                                   "access. A group mapped to owner gives its members every right",
+                                   section="auth", kind="group_map", readonly=True),
+    "auth_oidc_backchannel_logout": Setting(True, _bool, "OpenID Connect: end a person's sessions when the provider "
+                                            "tells AFClaude they signed out there (back-channel logout)",
+                                            section="auth", kind="boolean", readonly=True),
     # --- host (phase 6a W7 / 5d; design §10.4, D-229). 5d's X3 (not built) adds working_root and the
     # rest of this section's settings; it reuses this key rather than redefining it.
     # phase 5a A4 (§3.7): the proposal_alert tick tells the owner once about a proposal the task-manager has not
@@ -1758,6 +1858,8 @@ def settings(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
                   "source": "db" if saved else "default", "version": r["version"] if r else 0,
                   "updated_at": r["updated_at"] if r else None, "updated_by": r["updated_by"] if r else None,
                   **spec.describe()}
+    if store.get_oidc_client_secret(conn) is not None:      # write-only: only whether one is set
+        out[OIDC_SECRET_KEY].update(value=True, source="db")
     return out
 
 
@@ -2385,12 +2487,13 @@ def masterkey_check(conn: sqlite3.Connection, ctx: Ctx, value: str, key_id: str)
     return Result({"key_id": key_id}, key_id, {"check": have}, {"check": value}, changed=have is None)
 
 
-@action("masterkey.rotate", "install", secret=("values",))
+@action("masterkey.rotate", "install", secret=("values", "oidc_secret"))
 def masterkey_rotate(conn: sqlite3.Connection, ctx: Ctx, old_check: str, check: str, key_id: str,
-                     values: Any) -> Result:
+                     values: Any, oidc_secret: Any = None) -> Result:
     """Swap every sealed value for its re-sealed one and record the new key's check, all or nothing (phase 6a S11,
     `afclaude key rotate`: key_rotate.py holds the locks and the key files). values: [[credential id, sealed now,
-    sealed under the new key], ...], exactly the sealed rows there are. -> {resealed, key_id}."""
+    sealed under the new key], ...], exactly the sealed rows there are; oidc_secret: [sealed now, sealed under the
+    new key] of the OIDC client secret, None when none is set. -> {resealed, key_id}."""
     if ctx.via != "cli":        # only the command can hold the locks and keep the new key: elsewhere this loses it
         raise Forbidden(f"masterkey.rotate is for `afclaude key rotate` only, not {ctx.via}")
     _refuse_autonomous(conn, ctx, "masterkey.rotate")
@@ -2406,9 +2509,18 @@ def masterkey_rotate(conn: sqlite3.Connection, ctx: Ctx, old_check: str, check: 
     for i, (old, new) in swaps.items():
         if not store.reseal_credential(conn, i, old, new):
             raise ValueError(f"credential row {i} changed during the rotation: nothing was rotated")
+    count = len(swaps)
+    have = store.get_oidc_client_secret(conn)
+    if (have is None) != (oidc_secret is None):
+        raise ValueError("the OIDC client secret changed since the rotation read it: nothing was rotated")
+    if oidc_secret is not None:
+        old, new = str(oidc_secret[0]), _sealed(oidc_secret[1], "a re-sealed value")
+        if new.split(":")[1] != key_id or not store.reseal_oidc_client_secret(conn, old, new):
+            raise ValueError("the OIDC client secret was not re-sealed under the new key: nothing was rotated")
+        count += 1
     store.set_meta(conn, "master_key_check", _sha256_hex(check, "check"))
-    return Result({"resealed": len(swaps), "key_id": key_id}, key_id, {"check": old_check},
-                  {"check": check, "resealed": len(swaps)})
+    return Result({"resealed": count, "key_id": key_id}, key_id, {"check": old_check},
+                  {"check": check, "resealed": count})
 
 
 @action("writers.set", "install")
@@ -5382,10 +5494,12 @@ def _open_session(conn: sqlite3.Connection, id_sha256: Any) -> store.Row:
     return row
 
 
-@action("auth.session_login", "auth_session", secret=("id_sha256", "csrf_sha256", "replaces", "address_key"))
+@action("auth.session_login", "auth_session",
+        secret=("id_sha256", "csrf_sha256", "replaces", "address_key", "oidc_sid"))
 def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha256: Any, csrf_sha256: Any,
                        factors: Any, replaces: Any = None, user_agent: Any = None, password_id: Any = None,
-                       password_version: Any = None, address_key: Any = None, passkey_id: Any = None) -> Result:
+                       password_version: Any = None, address_key: Any = None, passkey_id: Any = None,
+                       oidc_sid: Any = None, oidc_fresh: Any = False) -> Result:
     """A completed login (the factor rule is the caller's, dashboard.auth.factors) of an active person: a new
     full session with a fresh id. `replaces`: the id hash of the session this browser had (its pre-session),
     ended 'rotated'. password_id / password_version: the password the login was checked against, refused
@@ -5393,7 +5507,10 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
     refused once it is gone or disabled. The re-auth window (authenticated_at) starts only when `factors` are a
     complete login by themselves: one that a remembered device stood in for never counts as a step-up (D-179).
     address_key: dashboard.credentials.address_key of where it came from; a complete login makes it known for
-    KNOWN_ADDRESS_KEEP. -> {session_id, ended: {row id: reason}}."""
+    KNOWN_ADDRESS_KEEP. oidc_sid: the provider's session id of an OIDC login (for back-channel logout).
+    oidc_fresh: the person proved themselves to the provider during this very sign-in; without it an OIDC login
+    leaves the re-auth window closed (a provider that is still signed in answers without asking anyone).
+    -> {session_id, ended: {row id: reason}}."""
     from dashboard.auth import factors as rule
     uid = _user_id(user_id)
     _acting_user(ctx, uid)
@@ -5423,9 +5540,14 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
     for row in still_open[:max(0, len(still_open) + 1 - lifetimes.max_sessions)]:
         store.end_auth_session(conn, row["id"], "evicted")
         ended[str(row["id"])] = "evicted"
+    if oidc_sid is not None and ("oidc" not in done or not isinstance(oidc_sid, str) or not 1 <= len(oidc_sid) <= 255):
+        raise ValueError("oidc_sid is the provider session id of an oidc login")
+    if not isinstance(oidc_fresh, bool):
+        raise ValueError("oidc_fresh is true or false")
     complete = rule.is_complete(done)
+    fresh = complete and ("oidc" not in done or oidc_fresh)
     sid = store.add_auth_session(conn, new_hash, uid, csrf, factors=done, user_agent=agent,
-                                 authenticated_at=store.now_iso() if complete else None)
+                                 authenticated_at=store.now_iso() if fresh else None, oidc_sid=oidc_sid)
     store.prune_known_addresses(conn, store.iso_ms(now - KNOWN_ADDRESS_KEEP))
     if complete and place is not None:
         store.put_known_address(conn, uid, place)
@@ -5453,7 +5575,8 @@ def auth_session_rotate(conn: sqlite3.Connection, ctx: Ctx, id_sha256: Any, new_
     sid = store.add_auth_session(conn, _sha256_hex(new_id_sha256, "new_id_sha256"), row["user_id"],
                                  _sha256_hex(new_csrf_sha256, "new_csrf_sha256"), factors=done,
                                  user_agent=row["user_agent"], created_at=row["created_at"],
-                                 authenticated_at=store.now_iso() if authenticated else row["authenticated_at"])
+                                 authenticated_at=store.now_iso() if authenticated else row["authenticated_at"],
+                                 oidc_sid=row["oidc_sid"])
     return Result({"session_id": sid}, sid, {"session_id": row["id"], "factors": row["factors"]},
                   {"session_id": sid, "factors": done, "step_up": authenticated})
 
@@ -5582,6 +5705,7 @@ def _end_all_logins(conn: sqlite3.Connection) -> dict[str, int]:
     reset, machine registration), since the copy may hold as open one that was used after it was made.
     -> how many of each."""
     now = (store.now_iso(),)
+    store.delete_oidc_flows(conn)
 
     def close(sql: str) -> int:
         return conn.execute(sql, now).rowcount
@@ -5765,14 +5889,19 @@ def auth_forget_devices(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, device
 
 @action("auth.clear_factors", "user")
 def auth_clear_factors(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Result:
-    """Remove a person's password, authenticator and recovery codes, end all their sessions, forget their
-    devices and known addresses, and delete their passkeys and open challenges (`admin reset-auth`, on the host).
+    """Remove a person's password, authenticator, recovery codes and provider links, end all their sessions, forget
+    their devices and known addresses, and delete their passkeys and open challenges (`admin reset-auth`, on the
+    host). A revoked person keeps the provider links: without them the same account at the provider would come back
+    as a new person, with its groups' roles.
     -> {user_id, factors, passkeys, ended_sessions, forgotten_devices}."""
     _refuse_autonomous(conn, ctx, "auth.clear_factors")
     uid = _person(conn, user_id, active=False)["id"]
+    user = _person(conn, uid, active=False)
     kinds = store.delete_credentials(conn, uid)
     passkeys = store.delete_user_passkeys(conn, uid)
     challenges = store.delete_user_challenges(conn, uid)
+    if user["revoked_at"] is None and store.delete_identities(conn, uid):
+        kinds = sorted(kinds + ["oidc"])
     ended, forgotten = _end_logins(conn, uid, None)
     places = store.delete_known_addresses(conn, uid)
     out = {"user_id": uid, "factors": kinds, "passkeys": passkeys, "ended_sessions": ended,
@@ -6382,6 +6511,258 @@ def grant_sync_groups(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, groups: 
     return Result({"user_id": user["id"], "added": added, "removed": removed, "alerts": alerts}, user["id"],
                   {"removed": removed}, {"added": added, "provider": prov},
                   changed=bool(added or removed))
+
+
+# ---- phase 6b P5: sign-in through an OIDC provider (dashboard/oidc_login.py is the caller) ----
+
+# where a sign-in may return to: the web app's own pages (dashboard/web/src/router.ts) without /login and /setup
+OIDC_RETURN_TO = ("/", "/stalled", "/queue", "/window", "/status", "/driven", "/decisions", "/prompts", "/docs",
+                  "/settings", "/account", "/audit", "/host")
+OIDC_PURPOSES = ("login",)          # 'link' and 'stepup' are not built yet
+OIDC_FLOW_TTL = timedelta(minutes=10)
+OIDC_SETTINGS = tuple(k for k in SETTINGS if k.startswith("auth_oidc_") and k != OIDC_SECRET_KEY)
+_OIDC_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,39}\Z")
+OIDC_JTI_KEEP = timedelta(days=1)   # far longer than a logout token is accepted (oidc.LOGOUT_MAX_AGE_S)
+
+
+class OidcSetupNeeded(Forbidden):
+    """An OIDC sign-in on an install without an owner: the first owner is the setup link's holder (D-293)."""
+
+
+class LogoutReplayed(store.InvalidTransition):
+    """A back-channel logout token that was already taken."""
+
+
+class OidcRevoked(store.InvalidTransition):
+    """The identity belongs to a revoked user."""
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"user {user_id} is revoked")
+        self.user_id = user_id
+
+
+def oidc_config_allowed(ctx: Ctx) -> bool:
+    """Who may change the sign-in provider, beyond the permission matrix's owner rule: see
+    permissions.OIDC_CONFIG_HUMAN_ONLY."""
+    return not permissions.OIDC_CONFIG_HUMAN_ONLY or (
+        ctx.via == "dashboard" and roles.parse_actor(ctx.actor).kind == "user")
+
+
+def _drop_ungiven_group_grants(conn: sqlite3.Connection, group_map: Any) -> list[dict[str, Any]]:
+    """Remove every `oidc:` grant that no entry of this map gives (grant.sync_groups only sees a person at their next
+    sign-in, and one who never comes back would keep the role). -> the removed ones."""
+    from dashboard.auth import oidc_groups as og
+    given = {(f"{roles.OIDC_PREFIX}{e.group}", e.scope,
+              None if e.project is None else int(_project(conn, e.project)["id"]), e.level)
+             for e in og.parse_group_map(group_map)}
+    gone = [g for g in store.list_grants(conn) if g["source"].startswith(roles.OIDC_PREFIX)
+            and (g["source"], g["scope"], g["project_id"], g["level"]) not in given]
+    for g in gone:
+        store.delete_grant(conn, g["id"])
+    return [{k: g[k] for k in ("user_id", "scope", "project_id", "level", "source")} for g in gone]
+
+
+@action("auth.oidc_configure", "setting", secret=("client_secret",))
+def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_secret: Any = None) -> Result:
+    """Change the sign-in provider's settings together, after the caller ran discovery against the result
+    (dashboard.oidc_login.save). values: {auth_oidc_* key: value, None = the default}; a key left out stays.
+    client_secret: None = unchanged, False = remove it, else the value masterkey.seal made. A new issuer needs
+    the secret given again (the old one must not be sent to another provider). Open sign-ins are dropped when
+    the provider or client changes. Roles that came from a provider group end at once when the map stops giving
+    them, the issuer changes or the sign-in is switched off; a sign-in brings back what still holds (D-183: the
+    owner who isn't one through a group stays). -> {changed, alerts}."""
+    if not oidc_config_allowed(ctx):
+        raise Forbidden("the sign-in provider is changed by a signed-in owner on the dashboard only")
+    _refuse_autonomous(conn, ctx, "auth.oidc_configure")
+    _refuse_machine(ctx, "auth.oidc_configure")
+    if not isinstance(values, dict) or set(values) - set(OIDC_SETTINGS):
+        raise ValueError(f"values must be an object with keys of {', '.join(OIDC_SETTINGS)}")
+    before = {k: get_setting(conn, k) for k in OIDC_SETTINGS}
+    after = dict(before)
+    for key, value in values.items():
+        spec = SETTINGS[key]
+        try:
+            after[key] = spec.default() if value is None else spec.check(value, conn)
+        except ValueError as e:
+            raise ValueError(f"{key}: {e}") from None
+    changed = [k for k in OIDC_SETTINGS if after[k] != before[k]]
+    had_secret = store.get_oidc_client_secret(conn) is not None
+    sealed = None if client_secret in (None, False) else _sealed(client_secret, "the client secret")
+    has_secret = had_secret if client_secret is None else sealed is not None
+    if "auth_oidc_issuer" in changed and had_secret and client_secret is None:
+        raise ValueError("a new issuer needs its client secret entered again")
+    if after["auth_oidc_enabled"] and not (after["auth_oidc_issuer"] and after["auth_oidc_client_id"]
+                                           and has_secret):
+        raise ValueError("sign-in through a provider needs the issuer, the client id and the client secret")
+    for key in changed:
+        store.put_setting(conn, key, None if values[key] is None else after[key], ctx.actor)
+    secret_change = None
+    if sealed is not None:
+        secret_change = "set"
+        store.put_oidc_client_secret(conn, sealed, ctx.actor)
+    elif client_secret is False and had_secret:
+        secret_change = "removed"
+        store.put_oidc_client_secret(conn, None, ctx.actor)
+    if secret_change or {"auth_oidc_issuer", "auth_oidc_client_id", "auth_oidc_enabled"} & set(changed):
+        store.delete_oidc_flows(conn)
+    gone: list[dict[str, Any]] = []
+    if {"auth_oidc_issuer", "auth_oidc_group_map", "auth_oidc_enabled"} & set(changed):
+        same = after["auth_oidc_enabled"] and "auth_oidc_issuer" not in changed
+        gone = _drop_ungiven_group_grants(conn, after["auth_oidc_group_map"] if same else [])
+    names = changed + ([OIDC_SECRET_KEY] if secret_change else [])
+    alerts = []
+    if names:
+        from dashboard.auth import oidc_groups as og
+        owner = ""
+        if "auth_oidc_group_map" in changed and og.maps_owner(og.parse_group_map(after["auth_oidc_group_map"])):
+            owner = " A provider group now gives the owner role: everyone in it can do everything."
+        if gone:
+            owner += (f" {len(gone)} role(s) that came from provider groups ended; a new sign-in brings back those the "
+                      "settings still give.")
+        alerts = [{"subject": "dashboard sign-in settings changed",
+                   "body": f"{ctx.actor} changed {', '.join(names)}.{owner}"}]
+    audit_before: dict[str, Any] = {k: before[k] for k in changed}
+    audit_after: dict[str, Any] = {k: after[k] for k in changed}
+    if secret_change:
+        audit_before["client_secret_set"], audit_after["client_secret_set"] = had_secret, has_secret
+        audit_after["client_secret"] = secret_change
+    if gone:
+        audit_after["grants_removed"] = gone
+    return Result({"changed": names, "alerts": alerts}, "auth_oidc", audit_before, audit_after,
+                  changed=bool(names))
+
+
+def _oidc_provider_is(conn: sqlite3.Connection, issuer: Any) -> None:
+    if not get_setting(conn, "auth_oidc_enabled") or issuer != get_setting(conn, "auth_oidc_issuer"):
+        raise store.InvalidTransition("sign-in through this provider is switched off or was changed")
+
+
+@action("auth.oidc_begin", "auth_session", secret=("state_sha256", "session_sha256", "nonce", "code_verifier"))
+def auth_oidc_begin(conn: sqlite3.Connection, ctx: Ctx, state_sha256: Any, session_sha256: Any, issuer: Any,
+                    nonce: Any, code_verifier: Any, purpose: Any, return_to: Any) -> Result:
+    """One authorization request about to be sent, kept for its callback (single use, 10 minutes, bound to the
+    pre-session). Drops long-expired flows. No audit row: anyone who opens the login page can begin one, and the
+    audit log is never pruned; what comes of it (claimed, refused, signed in) is audited. -> {flow_id}."""
+    _oidc_provider_is(conn, issuer)
+    if purpose not in OIDC_PURPOSES:
+        raise ValueError(f"purpose must be one of {', '.join(OIDC_PURPOSES)}")
+    if return_to not in OIDC_RETURN_TO:
+        raise ValueError("return_to is not a page of the dashboard")
+    if not all(isinstance(v, str) and 16 <= len(v) <= 256 for v in (nonce, code_verifier)):
+        raise ValueError("nonce and code_verifier must be the request's random values")
+    store.prune_oidc_flows(conn)
+    fid = store.add_oidc_flow(
+        conn, state_sha256=_sha256_hex(state_sha256, "state_sha256"),
+        session_sha256=_sha256_hex(session_sha256, "session_sha256"), issuer=issuer, nonce=nonce,
+        code_verifier=code_verifier, purpose=purpose, user_id=None, return_to=return_to,
+        expires_at=store.iso_ms(store._utcnow() + OIDC_FLOW_TTL))
+    return Result({"flow_id": fid}, fid, changed=False)
+
+
+@action("auth.oidc_claim_flow", "auth_session", secret=("state_sha256", "session_sha256"))
+def auth_oidc_claim_flow(conn: sqlite3.Connection, ctx: Ctx, state_sha256: Any, session_sha256: Any,
+                         purpose: Any) -> Result:
+    """The callback takes its flow: once, by the pre-session that began it, before it expires (NotFound else).
+    -> {flow_id, nonce, code_verifier, return_to, created_at}."""
+    row = store.claim_oidc_flow(conn, _sha256_hex(state_sha256, "state_sha256"),
+                                _sha256_hex(session_sha256, "session_sha256"), purpose,
+                                get_setting(conn, "auth_oidc_issuer"))
+    if row is None:
+        raise store.NotFound("there is no open sign-in to continue")
+    return Result({"flow_id": row["id"], "nonce": row["nonce"], "code_verifier": row["code_verifier"],
+                   "return_to": row["return_to"], "created_at": row["created_at"]}, row["id"], None, {"oidc_flow": row["id"], "used": True})
+
+
+def _claim_text(v: Any, limit: int = 200) -> str | None:
+    """A provider's claim as text to keep for display, or None."""
+    t = "".join(c for c in v if c.isprintable()).strip()[:limit] if isinstance(v, str) else ""
+    return t or None
+
+
+def _free_username(conn: sqlite3.Connection, preferred: Any) -> str:
+    base = re.sub(r"[^A-Za-z0-9._-]", "", preferred if isinstance(preferred, str) else "")
+    base = base.lstrip("._-")[:56] or "user"
+    name, n = base, 2
+    while store.find_person_login(conn, name) is not None:
+        name, n = f"{base}-{n}", n + 1
+    return name
+
+
+@action("auth.oidc_identity", "user")
+def auth_oidc_identity(conn: sqlite3.Connection, ctx: Ctx, issuer: Any, subject: Any, preferred_username: Any = None,
+                       display_name: Any = None, email: Any = None) -> Result:
+    """The person of a validated ID token: the one linked to (issuer, sub), else a new person without a password
+    and without any grant. Never matched by e-mail or username. A revoked person is refused; so is everyone
+    while the install has no owner (D-293). -> {user_id, created}."""
+    _oidc_provider_is(conn, issuer)
+    if not isinstance(subject, str) or not 1 <= len(subject) <= 255:
+        raise ValueError("sub must be 1-255 characters")
+    if not store.has_person_owner(conn):
+        raise OidcSetupNeeded("set this install up first: nobody owns it yet")
+    mail, shown = _claim_text(email), _claim_text(display_name)
+    identity = store.find_identity(conn, issuer, subject)
+    if identity is not None:
+        user = _person(conn, identity["user_id"], active=False)
+        uid = user["id"]
+        if user["revoked_at"] is not None:
+            raise OidcRevoked(uid)
+        store.touch_identity(conn, identity["id"], mail, shown)
+        return Result({"user_id": uid, "created": False}, uid, None, {}, changed=False)
+    username = _free_username(conn, preferred_username)
+    label = (shown or _claim_text(preferred_username) or username)[:LABEL_MAX]
+    uid = store.add_user(conn, "person", label, ctx.actor)["id"]
+    store.add_person_login(conn, uid, username, None)
+    store.add_identity(conn, uid, issuer, subject, mail, shown)
+    return Result({"user_id": uid, "created": True}, uid, None,
+                  {"user_id": uid, "username": username, "issuer": issuer, "sub": subject})
+
+
+@action("auth.oidc_refused", "auth_session")
+def auth_oidc_refused(conn: sqlite3.Connection, ctx: Ctx, code: Any, reason: Any, user_id: Any = None) -> Result:
+    """The audit row of a sign-in the callback refused: the code the browser was given and AFClaude's own short
+    reason, never the provider's text. -> {}."""
+    if not all(isinstance(v, str) and _OIDC_CODE_RE.match(v) for v in (code, reason)):
+        raise ValueError("code and reason must be short codes")
+    uid = None if user_id is None else _user_id(user_id)
+    return Result({}, uid or "auth_oidc", None, {"code": code, "reason": reason, "user_id": uid})
+
+
+@action("auth.oidc_backchannel_logout", "auth_session", secret=("jti", "sid"))
+def auth_oidc_backchannel_logout(conn: sqlite3.Connection, ctx: Ctx, issuer: Any, jti: Any, subject: Any = None,
+                                 sid: Any = None) -> Result:
+    """A validated back-channel logout token of the provider (§3.7): its `jti` is taken (LogoutReplayed when it
+    was before) and the sessions end, in one transaction. With `sid`: the sessions that began with that provider
+    session. With `subject` alone: every session of the person linked to (issuer, subject), and their remembered
+    devices, as for any "end this person's logins". A token that names nobody here ends nothing (no audit row).
+    -> {ended: [session ids], forgotten_devices: [ids]}."""
+    _oidc_provider_is(conn, issuer)
+    if not get_setting(conn, "auth_oidc_backchannel_logout"):
+        raise store.InvalidTransition("back-channel logout is switched off")
+    if not isinstance(jti, str) or not jti or subject is None and sid is None:
+        raise ValueError("a logout names a jti and a subject or a sid")
+    if not all(v is None or isinstance(v, str) and v for v in (subject, sid)):
+        raise ValueError("subject and sid must be non-empty text")
+    store.prune_logout_jtis(conn)
+    digest = hashlib.sha256(f"{issuer}\0{jti}".encode("utf-8", "surrogatepass")).hexdigest()
+    if not store.add_logout_jti(conn, digest, store.iso_ms(store._utcnow() + OIDC_JTI_KEEP)):
+        raise LogoutReplayed("this logout token was already used")
+    ended: list[int] = []
+    forgotten: list[int] = []
+    users: list[int] = []
+    if sid is not None:
+        for row in store.open_sessions_of_oidc_sid(conn, issuer, sid):
+            if store.end_auth_session(conn, row["id"], "revoked"):
+                ended.append(row["id"])
+                users.append(row["user_id"])
+    else:
+        identity = store.find_identity(conn, issuer, subject)
+        if identity is not None:
+            users = [identity["user_id"]]
+            ended, forgotten = _end_logins(conn, users[0], None)
+    target = f"user:{users[0]}" if len(set(users)) == 1 else "auth_oidc"
+    out = {"ended": ended, "forgotten_devices": forgotten}
+    return Result(out, target, {"open": ended, "remembered": forgotten},
+                  {"open": [], "remembered": [], "by": "sid" if sid is not None else "sub"},
+                  changed=bool(ended or forgotten))
 
 
 def _rename(conn: sqlite3.Connection, user: store.Row, label: Any, version: Any) -> Result:

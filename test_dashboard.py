@@ -260,9 +260,15 @@ class RouteTable(Base):
                   "setup_status", "setup_check", "setup_begin", "setup_confirm", "machines_register",
                   "auth_passkey_login_begin", "auth_passkey_login_finish", "auth_passkey_factor_begin",
                   "auth_passkey_factor_finish", "setup_passkey_begin", "setup_passkey_finish",
-                  "setup_passkey_confirm"}
+                  "setup_passkey_confirm",
+                  "auth_oidc_info", "auth_oidc_begin"}
         self.assertEqual({e.name for e in ENDPOINTS if e.access == "public"}, public)
         self.assertEqual(routes.PUBLIC_ALLOWED, frozenset(public))
+
+    def test_the_browser_routes_are_outside_the_api(self):
+        self.assertEqual({(r.name, r.path) for r in routes.BROWSER_ROUTES},
+                         {("auth_oidc_callback", "/auth/oidc/callback"),
+                          ("auth_oidc_backchannel_logout", "/auth/oidc/backchannel-logout")})
 
     def test_every_session_endpoint_refuses_without_a_session(self):
         for ep in ENDPOINTS:

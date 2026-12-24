@@ -136,6 +136,56 @@ class LogoutResponse(Model):
     signed_in: bool
 
 
+class OidcInfoResponse(Model):
+    """GET /api/v1/auth/oidc: what the sign-in page needs to offer the provider."""
+    enabled: bool
+    label: str
+
+
+class OidcBeginRequest(Model):
+    return_to: str = "/"    # a page of the dashboard (actions.OIDC_RETURN_TO)
+
+
+class OidcBeginResponse(Model):
+    url: str                # send the browser here
+
+
+class OidcGroupEntry(Model):
+    """A group of the provider and what its members get: "owner" or "project:<name>:<manager|editor|viewer>"."""
+    group: str
+    grant: str
+
+
+class OidcSettingsResponse(Model):
+    """GET /api/v1/auth/oidc/settings (owners). The client secret is never in an answer."""
+    enabled: bool
+    issuer: str
+    client_id: str
+    client_secret_set: bool
+    label: str
+    scopes: str
+    groups_claim: str
+    group_map: list[OidcGroupEntry]
+    backchannel_logout: bool
+    backchannel_logout_supported: bool | None   # the provider's discovery says so; None: not known right now
+    redirect_uri: str       # to register at the provider
+    backchannel_logout_uri: str     # likewise
+    docs: dict[str, str]    # field -> what the setting does
+
+
+class OidcSettingsRequest(Model):
+    """Only the fields present are changed; null sets the default again (client_secret: removes it)."""
+    enabled: bool | None = None
+    issuer: str | None = None
+    client_id: str | None = None
+    client_secret: str | None = None
+    label: str | None = None
+    scopes: str | None = None
+    groups_claim: str | None = None
+    group_map: list[OidcGroupEntry] | None = None
+    backchannel_logout: bool | None = None
+
+
 class AccountSession(Model):
     """A browser signed in as this person."""
     id: int
