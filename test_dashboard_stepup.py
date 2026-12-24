@@ -27,7 +27,7 @@ if not SKIP:
     from dashboard import api_types, credentials, routes, sessions
     from dashboard.app import create_app
 
-# the auth_* and account_* writes that need no step-up, and why
+# the auth_* and account_* writes and those of a session that need no step-up, and why
 NO_STEP_UP = {
     "auth_login": "the sign-in itself", "auth_factor": "the sign-in's second step",
     "auth_passkey_login_begin": "the sign-in itself", "auth_passkey_login_finish": "the sign-in itself",
@@ -45,9 +45,9 @@ NO_STEP_UP = {
 
 @unittest.skipIf(bool(SKIP), SKIP)
 class Table(unittest.TestCase):
-    def test_every_sign_in_write_asks_for_a_step_up_or_says_why_not(self):
-        writes = {e.name: e.step_up for e in routes.ENDPOINTS
-                  if e.method != "GET" and e.name.startswith(("auth_", "account_"))}
+    def test_every_sign_in_or_signed_in_write_asks_for_a_step_up_or_says_why_not(self):
+        writes = {e.name: e.step_up for e in routes.ENDPOINTS if e.method != "GET"
+                  and (e.access == "session" or e.name.startswith(("auth_", "account_")))}
         self.assertEqual(sorted(n for n, flagged in writes.items() if not flagged), sorted(NO_STEP_UP))
 
 
@@ -99,6 +99,31 @@ class StepUp(Case):
         self.clock.advance(minutes=9, seconds=59)
         self.assertEqual(self.high_impact(c, token).status_code, 200)
         self.clock.advance(seconds=2)
+        self.error(self.high_impact(c, token), 403, "step_up_required")
+
+    def test_a_clock_set_back_keeps_no_window_open(self):
+        c, token = self.signed_browser()
+        self.clock.advance(minutes=-5)
+        self.error(self.high_impact(c, token), 403, "step_up_required")
+
+    def test_with_too_old_a_list_a_hardware_passkey_is_offered_as_one_factor(self):
+        """Password and a hardware passkey, no code: it must not end in a method that is refused."""
+        auth = self.added()
+        self.clock.advance(days=200)
+        c, token = self.late()
+        with store.transaction(self.conn):
+            self.conn.execute("DELETE FROM credentials WHERE kind IN ('totp', 'recovery_pepper')")
+        self.assertEqual(self.methods(c, token), {"methods": ["factor"], "factors": ["password", "passkey_synced"]})
+        self.error(self.passkey_up(c, auth, token), 422, "validation")
+        self.passed(c, self.factor_up(c, token, password=base.PW, passkey=self.assertion(c, auth, token, counter=2)))
+
+    def test_a_sign_in_s_challenge_is_no_step_up_s(self):
+        auth = self.added()
+        c, token = self.late()
+        r = self.post(c, "auth/passkeys/login/begin", {}, token)
+        self.assertEqual(r.status_code, 200, r.text)
+        credential = auth.get(r.json(), pk.PUBLIC, counter=1, **auth.flags)
+        self.error(self.post(c, "auth/stepup/passkey/finish", {"credential": credential}, token), 409, "conflict")
         self.error(self.high_impact(c, token), 403, "step_up_required")
 
     def test_the_answer_names_what_this_person_can_use(self):

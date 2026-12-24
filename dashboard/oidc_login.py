@@ -40,7 +40,8 @@ from dashboard.security import PublicUrl, read_body
 if TYPE_CHECKING:
     from dashboard.routes import Session, SessionBackend
     # a step-up's rotation (stepup.rotate, bound by the route): -> (the new session, its Set-Cookie value)
-    Rotate = Callable[[Session, Callable[[sqlite3.Connection], None]], Awaitable[tuple[Session, str]]]
+    # `sid`: the provider's session id of the ID token
+    Rotate = Callable[[Session, Callable[[sqlite3.Connection], None], str | None], Awaitable[tuple[Session, str]]]
 
 log = logging.getLogger("dashboard")
 
@@ -71,10 +72,10 @@ FIELDS = {"enabled": "auth_oidc_enabled", "issuer": "auth_oidc_issuer", "client_
 ERROR_CODES = ("oidc_expired", "oidc_provider", "oidc_rejected", "oidc_groups", "oidc_revoked", "oidc_setup",
                "oidc_disabled", "oidc_rate_limited", "oidc_failed", "oidc_not_fresh", "oidc_other_account")
 _PROVIDER_FAILURES = frozenset({"timeout", "http", "http_status", "too_large", "not_json"})
-# refusals nobody at the browser caused: audited, but not counted against the address (a provider that is down must
-# not lock the password sign-in too)
 _STALE = frozenset({"auth_time_missing", "auth_time_too_old"})
-_UNCOUNTED = frozenset({"oidc_provider", "oidc_expired", "oidc_disabled"})
+# refusals nobody at the browser caused: audited, but not counted against the address (a provider that is down, or
+# never asks again for a step-up, must not lock the password sign-in too)
+_UNCOUNTED = frozenset({"oidc_provider", "oidc_expired", "oidc_disabled", "oidc_not_fresh"})
 T = TypeVar("T")
 
 
@@ -352,6 +353,13 @@ def failed(code: str, page: str = "/login") -> Response:
     return _redirect(f"{page}?error={code}")
 
 
+def failure_page(request: Request) -> str:
+    """Where this callback's unexpected failure sends the browser: a step-up's own page once `callback` knows it is
+    one (its dialog waits for that page's word), else /login."""
+    page: str = getattr(request.state, "oidc_page", "/login")
+    return page
+
+
 async def callback(service: OidcService, db_path: str | None, public: PublicUrl, sessions: SessionBackend,
                    guard: login.LoginGuard, request: Request, rotate: Rotate) -> Response:
     """GET /auth/oidc/callback: finish the sign-in or step-up this browser began, or send it to /login (a
@@ -375,7 +383,7 @@ async def callback(service: OidcService, db_path: str | None, public: PublicUrl,
         is_open = store.oidc_flow_open(conn, state, session.id_sha256, purpose)
         return purpose, "" if is_open else "oidc_expired"
     purpose, nothing = await login._db(db_path, look)
-    page = actions.OIDC_STEPUP_RETURN if purpose == "stepup" else "/login"
+    page = request.state.oidc_page = actions.OIDC_STEPUP_RETURN if purpose == "stepup" else "/login"
     if nothing:
         return failed(nothing, page)
     limits = await login.address_limits(db_path, request)
@@ -443,8 +451,8 @@ def _began(flow: dict[str, Any]) -> float:
 def _fresh(token: oidc.IdToken, flow: dict[str, Any]) -> bool:
     """Whether the person authenticated at the provider during this flow (its `auth_time`, compared as strictly as
     a step-up). A provider with a session of its own answers silently: such a sign-in is a login, but no proof that
-    its owner sits at the browser, so it opens no re-auth window."""
-    return token.auth_time is not None and token.auth_time >= int(_began(flow))
+    its owner sits at the browser, so it opens no re-auth window. Nor does one later than the token itself."""
+    return token.auth_time is not None and int(_began(flow)) <= token.auth_time <= token.iat + oidc.LEEWAY_S
 
 
 async def _complete(service: OidcService, db_path: str | None, public: PublicUrl, sessions: SessionBackend,
@@ -536,8 +544,8 @@ async def _complete(service: OidcService, db_path: str | None, public: PublicUrl
 
 async def _step_up(rotate: Rotate, session: Session, uid: int, token: oidc.IdToken,
                    who: Callable[[sqlite3.Connection], object]) -> str:
-    """The session keeps its factors and provider session (one begun with a password stays the person's own,
-    D-447), and only the signed-in user's own identity passes. -> the Set-Cookie value."""
+    """The session keeps its factors and one begun through the provider takes on the new provider session (one begun
+    with a password stays the person's own, D-447), and only the signed-in user's own identity passes. -> the Set-Cookie value."""
     if session.principal is None or session.principal.user_id != uid:
         raise RuntimeError("a step-up flow of another session")
 
@@ -550,7 +558,7 @@ async def _step_up(rotate: Rotate, session: Session, uid: int, token: oidc.IdTok
         except (store.NotFound, store.InvalidTransition) as e:    # not an ended session: the rotation reads them so
             raise RuntimeError("a step-up's writes were refused") from e
     try:
-        _new, cookie = await rotate(session, change)
+        _new, cookie = await rotate(session, change, token.sid)
     except ApiError as e:
         if e.code not in ("unauthenticated", "conflict"):
             raise

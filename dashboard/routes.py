@@ -165,7 +165,8 @@ class SessionBackend(Protocol):
         ...
 
     async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,
-                     change: Callable[[sqlite3.Connection], None] | None = None) -> tuple[Session, str]:
+                     change: Callable[[sqlite3.Connection], None] | None = None,
+                     oidc_sid: str | None = None) -> tuple[Session, str]:
         """A new id for the session (a step-up or a factor change, whose writes are `change`, in the same
         transaction) and its Set-Cookie value."""
         ...
@@ -197,7 +198,8 @@ class NoSessions:
         raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
 
     async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,
-                     change: Callable[[sqlite3.Connection], None] | None = None) -> tuple[Session, str]:
+                     change: Callable[[sqlite3.Connection], None] | None = None,
+                     oidc_sid: str | None = None) -> tuple[Session, str]:
         raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
 
     async def logout(self, session: Session) -> str:
@@ -506,7 +508,7 @@ async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response
     principal = session.principal if session is not None else None
     check_access(ep, principal)
     if ep.step_up and session is not None:      # check_access: a session endpoint has one by now
-        await stepup.require_fresh(ctx.db_path, session)
+        await stepup.require_fresh(ctx.passkeys, ctx.db_path, session)
     params = parse_params(ep, request)
     body = parse_body(ep.request, await read_body(request)) if is_write else None
     key = _idempotency_key(request) if ep.idempotent else None
@@ -581,12 +583,14 @@ class BrowserRoute:
     handler: Callable[[Request, AppContext], Awaitable[Response]]
     summary: str
     method: str = "GET"                                         # the only one it answers
-    failed: Callable[[AppContext], Response] = lambda ctx: oidc_login.failed("oidc_failed")   # after an error
+    # after an error
+    failed: Callable[[AppContext, Request], Response] = lambda _ctx, request: oidc_login.failed(
+        "oidc_failed", oidc_login.failure_page(request))
 
 
 def browser_endpoint(route: BrowserRoute, ctx: AppContext) -> Callable[[Request], Awaitable[Response]]:
     """The Starlette endpoint of `route`: an unexpected failure is logged (a database error reported) and answered
-    by route.failed (a browser lands on /login), never with an error text."""
+    by route.failed (a browser lands on /login, a step-up on /auth/done), never with an error text."""
     async def run(request: Request) -> Response:
         if request.method != route.method:                      # Starlette lets HEAD through with GET
             return error_response(ApiError(405, "method_not_allowed", f"use {route.method}",
@@ -597,14 +601,15 @@ def browser_endpoint(route: BrowserRoute, ctx: AppContext) -> Callable[[Request]
             if isinstance(e, (sqlite3.Error, store.DBError)):
                 _report_db_error(route.name, ctx, store.as_db_error(e))
             log.exception("internal error in %s", route.name)
-            return route.failed(ctx)
+            return route.failed(ctx, request)
     return run
 
 
 async def _oidc_callback(request: Request, ctx: AppContext) -> Response:
     return await oidc_login.callback(
         ctx.oidc, ctx.db_path, ctx.public, ctx.sessions, ctx.logins, request,
-        lambda session, change: stepup.rotate(ctx.sessions, ctx.apps, ctx.codes, session, change=change))
+        lambda session, change, sid: stepup.rotate(ctx.sessions, ctx.apps, ctx.codes, session, change=change,
+                                                   oidc_sid=sid))
 
 
 async def _oidc_logout(request: Request, ctx: AppContext) -> Response:
@@ -616,7 +621,7 @@ BROWSER_ROUTES = (
                  "the sign-in provider's answer: a session, or /login?error= (a step-up: /auth/done)"),
     BrowserRoute("auth_oidc_backchannel_logout", oidc_login.LOGOUT_PATH, _oidc_logout,
                  "the sign-in provider ends sessions (form post of a logout_token): 200, or 400", "POST",
-                 lambda ctx: oidc_login.logout_failed(ctx.logins)),
+                 lambda ctx, _request: oidc_login.logout_failed(ctx.logins)),
 )
 
 

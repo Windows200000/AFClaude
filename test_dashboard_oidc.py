@@ -802,9 +802,12 @@ class StepUp(Base):
         self.assertEqual(self.high_impact(c).status_code, 200)
         [after] = self.open_sessions()
         self.assertEqual((after["oidc_sid"], after["factors"], after["created_at"]),
-                         ("sid-1", before["factors"], before["created_at"]))
+                         ("sid-new", before["factors"], before["created_at"]))
         self.assertGreater(after["authenticated_at"], before["authenticated_at"])
-        self.assertEqual(self.logout(sid="sid-1").status_code, 200)
+        self.assertNotIn("sid-new", str([tuple(r) for r in self.rows("SELECT * FROM audit_log")]))
+        self.assertEqual(self.logout(sid="sid-1").status_code, 200)     # the provider's old session: replaced
+        self.assertIsNotNone(self.me(c)["user"])
+        self.assertEqual(self.logout(sid="sid-new").status_code, 200)
         self.assertIsNone(self.me(c)["user"])
 
     def test_a_provider_that_ignores_max_age_is_refused(self):
@@ -816,6 +819,37 @@ class StepUp(Base):
                 self.not_done(self.step_up(c, auth_time=auth_time), "oidc_not_fresh")
                 self.error(self.high_impact(c), 403, "step_up_required")
         self.assertEqual(self.audit("auth.oidc_refused")[-1]["code"], "oidc_not_fresh")
+        self.assertEqual(self.rows("SELECT * FROM auth_failures"), [])      # it locks nobody's password sign-in
+
+    def test_an_auth_time_in_the_future_is_no_proof(self):
+        ms = int(self.clock().timestamp()) * 1000
+        c = self.browser()
+        self.assertEqual(self.login_oidc(c, auth_time=ms).headers["location"], "/")
+        self.error(self.high_impact(c), 403, "step_up_required")
+        self.not_done(self.step_up(c, auth_time=ms), "oidc_rejected")
+        self.error(self.high_impact(c), 403, "step_up_required")
+
+    def test_an_unexpected_failure_still_reaches_the_dialog(self):
+        c = self.signed_in_at_provider()
+        self.stale(c)
+        with mock.patch.object(oidc_login, "_complete", side_effect=RuntimeError("boom")), \
+                self.assertLogs(level="ERROR"):
+            self.not_done(self.step_up(c), "oidc_failed")
+
+    def test_a_sign_in_s_answer_confirms_nothing_for_the_old_session(self):
+        """A sign-in begun from a signed-in browser is a sign-in: silent at the provider, it opens no window."""
+        c = self.signed_in_at_provider()
+        self.stale(c)
+        self.assertEqual(self.login_oidc(c).headers["location"], "/")
+        self.error(self.high_impact(c), 403, "step_up_required")
+
+    def test_who_lost_the_group_loses_the_role_with_the_step_up(self):
+        self.configure(group_map=[{"group": "admins", "grant": "owner"}])
+        c = self.signed_in_at_provider(groups=["admins"])
+        self.assertEqual(self.me(c)["user"]["role"], "owner")
+        self.stale(c)
+        self.assertEqual(self.step_up(c, groups=["others"]).headers["location"], "/auth/done")
+        self.assertNotEqual(self.me(c)["user"]["role"], "owner")
 
     def test_another_account_at_the_provider_confirms_nothing(self):
         c = self.signed_in_at_provider()
