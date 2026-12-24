@@ -560,3 +560,16 @@ test("the account page's other states add no box in a box either (D-442)", async
     actions: new Proxy({}, { get: () => nothing }) as StepUpActions }));
   assert.deepEqual(await nested(parse(dialog)), []);
 });
+
+// On a phone a page wider than the screen zooms the view out, and the bottom menu lands below what is visible.
+test("nothing widens a phone's page, and pinch zoom in still works", async () => {
+  for (const path of ["../index.template.html", "../preview/index.template.html"]) {
+    const html = await readFile(new URL(path, import.meta.url), "utf8");
+    const viewport = /<meta name="viewport" content="([^"]*)"/.exec(html)?.[1] ?? "";
+    assert.match(viewport, /(^|, )minimum-scale=1(,|$)/, path);
+    assert.ok(!/maximum-scale|user-scalable/.test(viewport), path);
+  }
+  const css = await readFile(new URL("../styles.css", import.meta.url), "utf8");
+  const shell = /\n\.shell \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(shell, /overflow-x: clip;/);
+});

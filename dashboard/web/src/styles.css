@@ -136,6 +136,9 @@ sup {
 
 .shell {
   min-height: 100vh;
+  /* nothing sticks out sideways, not even a bubble while tooltip.ts measures it: on a phone a wider page zooms
+     the view out and the bottom menu lands below the screen. clip, not hidden: hidden breaks the sticky bar. */
+  overflow-x: clip;
 }
 
 .topbar {
@@ -1269,7 +1272,7 @@ h3 {
   left: 50%;
   z-index: 50;
   width: max-content;
-  max-width: min(260px, calc(100vw - 16px));
+  max-width: min(260px, calc(100vw - 32px));
   margin-bottom: 6px;
   padding: 0.4rem 0.6rem;
   transform: translateX(calc(-50% + var(--tip-shift, 0px)));
@@ -1300,9 +1303,10 @@ h3 {
   }
 }
 
-/* wider than the others: a shorter bubble finds room more easily */
+/* wider than the others: a shorter bubble finds room more easily. 32px: a narrow window's scrollbar counts in
+   100vw, and what sticks out of .shell is cut off */
 .tile > .tooltip-bubble {
-  max-width: min(320px, calc(100vw - 16px));
+  max-width: min(320px, calc(100vw - 32px));
 }
 
 .tooltip[data-tip-side="below"] > .tooltip-bubble {
