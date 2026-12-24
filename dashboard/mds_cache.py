@@ -57,7 +57,7 @@ class MdsHeld(mds.MdsError):
 def held(conn: sqlite3.Connection, now: datetime) -> bool:
     """Whether a held fetch is still waiting for its next try."""
     retry = store.mds_retry(conn)
-    return retry is not None and store.iso_ms(now) < retry["next_try"]
+    return retry is not None and not store.mds_retry_due(retry, now)
 
 
 def refresh(conn: sqlite3.Connection, *, actor: str, via: str, autonomous: bool = False,
@@ -83,7 +83,7 @@ def refresh(conn: sqlite3.Connection, *, actor: str, via: str, autonomous: bool 
         raise
     except Exception as exc:
         if isinstance(exc, mds.MdsError) and exc.transient:
-            _hold(conn, exc, at, alert, who)
+            _hold(conn, exc, at, alert, who, state)
         elif store.mds_retry(conn) is not None:     # it alerted: the held retries are over
             actions.perform(conn, "auth.mds_retry", {"failures": 0}, **who)
         raise
@@ -97,9 +97,12 @@ def refresh(conn: sqlite3.Connection, *, actor: str, via: str, autonomous: bool 
 
 
 def _hold(conn: sqlite3.Connection, exc: mds.MdsError, now: datetime, alert: Optional[mds.AlertFn],
-          who: dict[str, Any]) -> None:
+          who: dict[str, Any], state: Optional[store.Row]) -> None:
     """Count a transient failure and raise MdsHeld with the next try; at the cap, alert, end the retries and
-    return (the caller raises the failure itself). A fetch ahead of the held try (by hand) doesn't count."""
+    return (the caller raises the failure itself). A fetch ahead of the held try (by hand) doesn't count, nor does
+    one that another process's successful check overtook (state: the stored list's before the fetch)."""
+    if store.mds_state(conn) != state:      # a retry held now would come within FIDO's hour, and fail for that
+        raise MdsHeld(exc.code, f"{exc.detail} (another process checked the list meanwhile)", transient=True) from exc
     retry = store.mds_retry(conn)
     cap = len(mds.RETRY_BACKOFF) + 1
     if retry is not None and held(conn, now):
@@ -165,8 +168,9 @@ class Keeper:
                     if store.mds_state(conn) is None:
                         raise
                 except MdsHeld as exc:
-                    log.warning("no FIDO metadata list yet: %s", exc)
-                    return None
+                    if store.mds_state(conn) is None:
+                        log.warning("no FIDO metadata list yet: %s", exc)
+                        return None
                 except mds.MdsError:
                     log.exception("no FIDO metadata list: the first fetch failed")
                     return None

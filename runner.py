@@ -346,7 +346,7 @@ def _mds_refresh_pending(conn: Any, now: datetime) -> bool:
         return False
     retry = store.mds_retry(conn)
     if retry is not None:
-        return bool(retry["next_try"] <= store.iso_ms(now))
+        return store.mds_retry_due(retry, now)
     state = store.mds_state(conn)
     return state is not None and state["checked_at"] <= store.iso_ms(now - timedelta(hours=24))
 

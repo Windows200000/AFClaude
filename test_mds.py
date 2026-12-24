@@ -519,6 +519,45 @@ class Retries(unittest.TestCase):
         self.assertEqual(self.alerts, [])
         self.assertFalse(self.pending())
 
+    def test_a_clock_put_back_does_not_stop_the_checks(self):
+        self.assertEqual(store.MDS_RETRY_MAX_WAIT, max(mds.RETRY_BACKOFF))
+        self.stored()
+        right, self.now = self.now, self.now + timedelta(days=400)
+        self.answer = 503
+        self.held()
+        self.assertFalse(self.pending())
+        self.now = right
+        self.assertTrue(self.pending())
+        self.held()                                                      # counted, and due soon again
+        retry = store.mds_retry(self.conn)
+        self.assertEqual((retry["failures"], retry["next_try"]), (2, store.iso_ms(right + timedelta(hours=2))))
+
+    def test_a_failure_overtaken_by_another_process_holds_nothing(self):
+        self.stored()
+        for _ in range(len(mds.RETRY_BACKOFF)):                          # the next one would be the cap's
+            self.answer = 503
+            self.held()
+            self.now = store.parse_iso(store.mds_retry(self.conn)["next_try"])
+
+        def overtaken():
+            self.answer = 200
+            self.refresh()
+            raise mds.MdsError("timeout", "GET: not done", transient=True)
+        with self.assertRaises(mds_cache.MdsHeld):
+            mds_cache.refresh(self.conn, actor="runner:mds", via="runner", now=self.now, fetcher=overtaken,
+                              root=self.pki.root, alert=lambda s, b: self.alerts.append((s, b)))
+        self.assertIsNone(store.mds_retry(self.conn))
+        self.assertEqual((self.alerts, self.pending()), ([], False))
+
+    def test_a_dead_address_is_given_up_early(self):
+        seen = []
+
+        def handler(req):
+            seen.append(req.extensions["timeout"])
+            return httpx2.Response(200, content=b"x")
+        mds.fetch("https://mds.example.test/", transport=httpx2.MockTransport(handler))
+        self.assertEqual((seen[0]["connect"], seen[0]["read"]), (mds.CONNECT_TIMEOUT_S, mds.FETCH_TIMEOUT_S))
+
     def test_backoff_then_one_alert_at_the_cap(self):
         self.stored()
         self.answer = None

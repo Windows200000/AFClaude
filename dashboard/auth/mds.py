@@ -53,6 +53,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MDS_URL = "https://mds.fidoalliance.org/"   # mds3.fidoalliance.org answers 301 to this one
 MDS_HOST = "mds.fidoalliance.org"           # the name the signing certificate must carry
 FETCH_TIMEOUT_S = 30.0                      # the whole GET, not per read (D-234)
+CONNECT_TIMEOUT_S = 10.0                    # per address tried: several dead ones stay within the runner job's time
 FETCH_MAX_BYTES = 64 * 1024 * 1024          # the blob is ~10 MB (October 2026)
 MIN_FETCH_INTERVAL = timedelta(hours=1)     # FIDO's rate limit
 # D-367: the waits after the 1st, 2nd, ... transient fetch failure in a row; the one after the last wait (the 6th,
@@ -142,7 +143,8 @@ def fetch(url: str = MDS_URL, *, timeout: float = FETCH_TIMEOUT_S, max_bytes: in
     deadline = time.monotonic() + timeout
     body = bytearray()
     try:
-        with httpx2.Client(timeout=timeout, follow_redirects=False, transport=transport) as client:
+        limits = httpx2.Timeout(timeout, connect=min(timeout, CONNECT_TIMEOUT_S))
+        with httpx2.Client(timeout=limits, follow_redirects=False, transport=transport) as client:
             with client.stream("GET", url, headers={"Accept": "application/jwt, */*"}) as resp:
                 if resp.status_code != 200:
                     raise MdsError("http_status", f"GET {url}: HTTP {resp.status_code}",
@@ -154,8 +156,7 @@ def fetch(url: str = MDS_URL, *, timeout: float = FETCH_TIMEOUT_S, max_bytes: in
                     if time.monotonic() > deadline:
                         raise MdsError("timeout", f"GET {url}: not done after {timeout:.0f} s", transient=True)
     except httpx2.TimeoutException as exc:
-        raise MdsError("timeout", f"GET {url}: {type(exc).__name__} after {timeout:.0f} s",
-                       transient=True) from exc
+        raise MdsError("timeout", f"GET {url}: {type(exc).__name__}", transient=True) from exc
     except httpx2.HTTPError as exc:
         connection = isinstance(exc, (httpx2.NetworkError, httpx2.RemoteProtocolError, httpx2.ProxyError))
         raise MdsError("fetch", f"GET {url}: {type(exc).__name__}: {exc}",

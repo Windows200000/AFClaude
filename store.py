@@ -4396,6 +4396,7 @@ def mds_row(conn: sqlite3.Connection) -> Row | None:
 
 
 MDS_RETRY_KEY = "mds_retry"      # meta: the held fetch of the metadata list (D-367), "" = none
+MDS_RETRY_MAX_WAIT = timedelta(hours=8)     # the longest wait of dashboard.auth.mds.RETRY_BACKOFF (a test keeps them equal)
 
 
 def mds_retry(conn: sqlite3.Connection) -> Row | None:
@@ -4403,6 +4404,12 @@ def mds_retry(conn: sqlite3.Connection) -> Row | None:
     None. In the DB, so a restart keeps the backoff."""
     raw = get_meta(conn, MDS_RETRY_KEY)
     return json.loads(raw) if raw else None
+
+
+def mds_retry_due(retry: Row, now: datetime) -> bool:
+    """Whether a held fetch is due. A next try further ahead than any wait was set under a clock that has been
+    put back since: due too, or the checks would stand still, unnoticed, until that date."""
+    return not iso_ms(now) < retry["next_try"] <= iso_ms(now + MDS_RETRY_MAX_WAIT)
 
 
 def set_mds_retry(conn: sqlite3.Connection, retry: Row | None) -> None:
