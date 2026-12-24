@@ -98,9 +98,10 @@ CALLER_VIAS = VIAS[:-1]
 # user:<id>: a person signed in to the dashboard (5a's users.id; phase 6a W5's sessions write as it).
 # setup: an anonymous browser spending a one-time setup/reset code (phase 6a W7) -- the one write a
 # pre-session makes, before there is a user_id to act as.
+# web: the web process itself (permissions.py: only storing the metadata list of security keys).
 # machine:<id>, task-manager:<session>, agent:<session>[:<agent id>] (phase 5a A2, identity.py): who an
 # AFClaude session or a machine user is; the audit row's session column holds the session behind them.
-ACTOR_RE = re.compile(r"^(owner|cli|dispatcher|keepalive|setup|login|runner(:[a-z0-9_-]{1,32})?"
+ACTOR_RE = re.compile(r"^(owner|cli|dispatcher|keepalive|setup|login|web|runner(:[a-z0-9_-]{1,32})?"
                       r"|mcp(:[A-Za-z0-9._-]{1,64})?|user:[1-9][0-9]{0,17}|machine:[1-9][0-9]{0,17}"
                       r"|task-manager:[A-Za-z0-9._-]{1,64}|agent:[A-Za-z0-9._-]{1,64}(:[A-Za-z0-9._-]{1,64})?)\Z")       # \Z, not $: that lets a trailing newline through
 KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,128}\Z")

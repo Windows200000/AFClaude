@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 import types
-from typing import Any, ClassVar, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, ClassVar, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, model_validator
 
@@ -385,3 +385,169 @@ class MachineRegisterResponse(Model):
     user_id: int
     label: str
     reissued: bool
+
+
+# --- passkeys (phase 6b §3.3-§3.5) ---------------------------------------------------------------------------
+# The browser's own JSON forms (PublicKeyCredential.toJSON() / parse...OptionsFromJSON), hence camelCase;
+# binary fields are base64url without padding.
+
+B64URL = r"^[A-Za-z0-9_-]*={0,2}$"
+CredentialId = Annotated[str, Field(min_length=1, max_length=1368, pattern=B64URL)]
+ClientData = Annotated[str, Field(min_length=1, max_length=8192, pattern=B64URL)]
+PasskeyLabel = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")]
+PasskeyKind = Literal["hardware", "synced"]
+
+
+class PasskeyAttestation(Model):
+    clientDataJSON: ClientData
+    attestationObject: str = Field(min_length=1, max_length=60000, pattern=B64URL)
+    transports: list[Annotated[str, Field(max_length=32)]] = Field(default_factory=list, max_length=8)
+    authenticatorData: str | None = Field(default=None, max_length=60000)      # sent by browsers, not used
+    publicKey: str | None = Field(default=None, max_length=4096)
+    publicKeyAlgorithm: int | None = None
+
+
+class PasskeyCredProps(Model):
+    rk: bool | None = None
+
+
+class PasskeyExtensionResults(Model):
+    credProps: PasskeyCredProps | None = None
+
+
+class RegistrationCredential(Model):
+    id: CredentialId
+    rawId: CredentialId
+    type: Literal["public-key"]
+    response: PasskeyAttestation
+    clientExtensionResults: PasskeyExtensionResults = PasskeyExtensionResults()
+    authenticatorAttachment: str | None = Field(default=None, max_length=32)
+
+
+class PasskeyAssertion(Model):
+    clientDataJSON: ClientData
+    authenticatorData: str = Field(min_length=1, max_length=4096, pattern=B64URL)
+    signature: str = Field(min_length=1, max_length=2048, pattern=B64URL)
+    userHandle: str | None = Field(default=None, max_length=128, pattern=B64URL)
+
+
+class AssertionCredential(Model):
+    id: CredentialId
+    rawId: CredentialId
+    type: Literal["public-key"]
+    response: PasskeyAssertion
+    clientExtensionResults: PasskeyExtensionResults = PasskeyExtensionResults()
+    authenticatorAttachment: str | None = Field(default=None, max_length=32)
+
+
+class PasskeyRp(Model):
+    id: str
+    name: str
+
+
+class PasskeyUser(Model):
+    id: str
+    name: str
+    displayName: str
+
+
+class PasskeyParam(Model):
+    type: Literal["public-key"]
+    alg: int
+
+
+class PasskeyDescriptor(Model):
+    type: Literal["public-key"]
+    id: str
+    transports: list[str]
+
+
+class PasskeySelection(Model):
+    residentKey: Literal["required"]
+    requireResidentKey: bool
+    userVerification: Literal["required"]
+
+
+class PasskeyExtensionsAsked(Model):
+    credProps: bool
+
+
+class CreationOptions(Model):
+    rp: PasskeyRp
+    user: PasskeyUser
+    challenge: str
+    pubKeyCredParams: list[PasskeyParam]
+    timeout: int
+    excludeCredentials: list[PasskeyDescriptor]
+    authenticatorSelection: PasskeySelection
+    attestation: Literal["direct"]
+    extensions: PasskeyExtensionsAsked
+
+
+class RequestOptions(Model):
+    challenge: str
+    rpId: str
+    timeout: int
+    userVerification: Literal["required"]
+    allowCredentials: list[PasskeyDescriptor]
+
+
+class PasskeyRegisterFinishRequest(Model):
+    credential: RegistrationCredential
+    label: PasskeyLabel | None = None
+
+
+class PasskeySignInRequest(Model):
+    """A signed challenge, as the only way in or as the second step."""
+    credential: AssertionCredential
+    remember_device: bool = False
+
+
+class PasskeyRenameRequest(Model):
+    id: int = Field(ge=1, le=2**53)
+    label: PasskeyLabel
+
+
+class PasskeyView(Model):
+    id: int
+    label: str
+    kind: PasskeyKind
+    message: str                        # why it counts as it does
+    model: str | None                   # the authenticator's model, as the FIDO list names it
+    created_at: str
+    last_used_at: str | None
+    pending_until: str | None           # a synced one not confirmed yet: it is gone after this time
+    disabled_at: str | None
+    disabled_why: str | None
+
+
+class PasskeysResponse(Model):
+    passkeys: list[PasskeyView]
+
+
+class PasskeyRegisteredResponse(Model):
+    """`warning` set (a synced passkey): show it and send passkeys/confirm, or the passkey is dropped."""
+    passkey: PasskeyView
+    warning: str | None
+
+
+class SetupPasskeyBeginRequest(Model):
+    token: str = Field(max_length=TOKEN_INPUT_MAX)
+    username: str | None = Field(default=None, max_length=64)
+
+
+class SetupPasskeyBeginResponse(Model):
+    username: str
+    kind: LinkKind
+    options: CreationOptions
+
+
+class SetupPasskeyResponse(Model):
+    """`complete`: a hardware passkey, the account is set up and signs in with it. Otherwise (synced) nothing is
+    written yet: show `warning`, add the authenticator and send a code to setup/passkey/confirm."""
+    username: str
+    complete: bool
+    warning: str | None = None
+    provisioning_uri: str | None = None
+    seed_base32: str | None = None
+    qr_svg: str | None = None

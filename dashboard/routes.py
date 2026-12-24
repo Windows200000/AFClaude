@@ -46,7 +46,7 @@ from starlette.responses import Response
 
 import actions
 import store
-from dashboard import account, login, machines, registration
+from dashboard import account, login, machines, registration, setup, webauthn
 from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaResponse, AppBeginResponse,
                                  AppConfirmRequest, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
                                  LogoutResponse, MachineRegisterRequest, MachineRegisterResponse, MeResponse,
@@ -55,6 +55,9 @@ from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaRespon
                                  RotatedResponse, SetupBeginRequest, SetupBeginResponse, SetupCheckRequest,
                                  SetupCheckResponse, SetupConfirmRequest, SetupConfirmResponse,
                                  SetupStatusResponse, StepUpRequest, TimeZoneRequest, TimeZoneResponse)
+from dashboard.api_types import (CreationOptions, PasskeyRegisteredResponse, PasskeyRegisterFinishRequest,
+                                 PasskeyRenameRequest, PasskeySignInRequest, PasskeysResponse, RequestOptions,
+                                 SetupPasskeyBeginRequest, SetupPasskeyBeginResponse, SetupPasskeyResponse)
 from dashboard.errors import ApiError, error_response, internal
 from dashboard.security import WRITE_METHODS, PublicUrl, csrf_guard, pre_session_ok, read_body, write_guard
 
@@ -69,7 +72,9 @@ API_PREFIX = "/api/v1/"
 # §9.4: the only endpoints reachable without a session (W6/W7/6b/5a add theirs by name). `me` answers
 # an anonymous browser too: it starts the pre-session whose CSRF token the login and setup posts carry.
 PUBLIC_ALLOWED = frozenset({"health", "me", "auth_login", "auth_factor", "setup_status", "setup_check",
-                            "setup_begin", "setup_confirm", "machines_register"})
+                            "setup_begin", "setup_confirm", "machines_register", "auth_passkey_login_begin",
+                            "auth_passkey_login_finish", "auth_passkey_factor_begin", "auth_passkey_factor_finish",
+                            "setup_passkey_begin", "setup_passkey_finish", "setup_passkey_confirm"})
 # The least a session endpoint needs: "signed_in" = any signed-in person, a grant or not (the "no
 # access yet" view, sign out); then 5a's roles, each including the ones before it.
 MinRole = Literal["signed_in", "viewer", "editor", "manager", "owner"]
@@ -222,6 +227,10 @@ class AppContext:
     apps: account.Pending[account.PendingApp] = field(default_factory=account.Pending[account.PendingApp])
     codes: account.Pending[account.PendingCodes] = field(default_factory=account.Pending[account.PendingCodes])
     reported: dict[tuple[str, str], float] = field(default_factory=dict)     # _report_db_error
+    passkeys: webauthn.Passkeys = field(init=False)                          # bound to the public origin
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "passkeys", webauthn.Passkeys(self.public.origin))
 
 
 @dataclass(frozen=True)
@@ -687,6 +696,126 @@ async def machine_register(call: Call) -> Reply:
                                          label=done["label"], reissued=done["reissued"]))
 
 
+# --- passkeys (phase 6b §3.3-§3.5) ---------------------------------------------------------------------------
+
+def _any_session(call: Call) -> Session:
+    """The session or pre-session a challenge is bound to."""
+    if call.session is None:
+        raise RuntimeError("a passkey write without a session")
+    return call.session
+
+
+def _half(call: Call) -> HalfLogin:
+    half = call.session.half if call.session is not None else None
+    if half is None:
+        raise ApiError(401, "unauthenticated", "sign in with name and password first")
+    return half
+
+
+def _passkey_reply(done: login.SignIn, device: str | None) -> Reply:
+    if device is None:
+        return _sign_in_reply(done)
+    return _sign_in_reply(done, f"{DEVICE_COOKIE}={device}; Path=/; Max-Age={done.remember_days * 86400}; "
+                                "Secure; HttpOnly; SameSite=Strict")
+
+
+async def auth_passkey_login_begin(call: Call) -> Reply:
+    ctx = call.ctx
+    return Reply(await webauthn.login_begin(ctx.passkeys, ctx.db_path, call.request, _any_session(call).id_sha256))
+
+
+async def auth_passkey_login_finish(call: Call) -> Reply:
+    body = call.json_body(PasskeySignInRequest)
+    ctx = call.ctx
+    done, device = await webauthn.login_finish(ctx.passkeys, ctx.sessions, ctx.logins, ctx.db_path, call.request,
+                                               _any_session(call).id_sha256, body.credential, body.remember_device,
+                                               _device_cookie(call))
+    if done.session.half is not None and call.session is not None and call.principal is not None:
+        await ctx.sessions.logout(call.session)          # as auth_login does: its cookie is taken over
+    return _passkey_reply(done, device)
+
+
+async def auth_passkey_factor_begin(call: Call) -> Reply:
+    ctx = call.ctx
+    half = _half(call)
+    return Reply(await webauthn.factor_begin(ctx.passkeys, ctx.db_path, call.request,
+                                             _any_session(call).id_sha256, half))
+
+
+async def auth_passkey_factor_finish(call: Call) -> Reply:
+    body = call.json_body(PasskeySignInRequest)
+    ctx = call.ctx
+    half = _half(call)
+    done, device = await webauthn.factor_finish(ctx.passkeys, ctx.sessions, ctx.logins, ctx.db_path, call.request,
+                                                _any_session(call).id_sha256, half, body.credential,
+                                                body.remember_device)
+    return _passkey_reply(done, device)
+
+
+async def auth_passkey_register_begin(call: Call) -> Reply:
+    session, uid = _signed_in(call)
+    ctx = call.ctx
+    return Reply(await webauthn.register_begin(ctx.passkeys, ctx.logins, ctx.db_path, call.request,
+                                               session.id_sha256, uid))
+
+
+async def auth_passkey_register_finish(call: Call) -> Reply:
+    body = call.json_body(PasskeyRegisterFinishRequest)
+    session, uid = _signed_in(call)
+    view, warning = await webauthn.register_finish(call.ctx.passkeys, call.ctx.db_path, session.id_sha256, uid,
+                                                   body.credential, body.label)
+    return Reply(PasskeyRegisteredResponse(passkey=view, warning=warning))
+
+
+async def auth_passkey_confirm(call: Call) -> Reply:
+    body = call.json_body(RemoveRequest)
+    _, uid = _signed_in(call)
+    return Reply(await webauthn.confirm(call.ctx.db_path, uid, body.id))
+
+
+async def account_passkeys(call: Call) -> Reply:
+    _, uid = _signed_in(call)
+    return Reply(await webauthn.account_list(call.ctx.db_path, uid))
+
+
+async def account_passkey_rename(call: Call) -> Reply:
+    body = call.json_body(PasskeyRenameRequest)
+    _, uid = _signed_in(call)
+    return Reply(await webauthn.rename(call.ctx.db_path, uid, body.id, body.label))
+
+
+async def account_passkey_remove(call: Call) -> Reply:
+    body = call.json_body(RemoveRequest)
+    _, uid = _signed_in(call)
+    return Reply(await webauthn.remove(call.ctx.db_path, uid, body.id))
+
+
+async def setup_passkey_begin(call: Call) -> Reply:
+    body = call.json_body(SetupPasskeyBeginRequest)
+    session = _setup_session(call)
+    ctx = call.ctx
+    link, name = await registration.open_link(ctx.logins, ctx.db_path, call.request, body.token, body.username)
+    if link.kind is None:
+        raise RuntimeError("an open setup link without a kind")
+    options = await webauthn.setup_begin(ctx.passkeys, ctx.logins, ctx.db_path, call.request, session,
+                                         setup.hash_token(body.token), link, name)
+    return Reply(SetupPasskeyBeginResponse(username=name, kind=link.kind, options=options))
+
+
+async def setup_passkey_finish(call: Call) -> Reply:
+    body = call.json_body(PasskeyRegisterFinishRequest)
+    session = _setup_session(call)
+    return Reply(await webauthn.setup_finish(call.ctx.passkeys, call.ctx.db_path, session, body.credential,
+                                             body.label))
+
+
+async def setup_passkey_confirm(call: Call) -> Reply:
+    body = call.json_body(SetupConfirmRequest)
+    session = _setup_session(call)
+    username, codes = await webauthn.setup_confirm(call.ctx.passkeys, call.ctx.db_path, session, body.code)
+    return Reply(SetupConfirmResponse(username=username, recovery_codes=codes))
+
+
 async def setup_status(call: Call) -> Reply:
     done = await registration.status(call.ctx.db_path)
     return Reply(SetupStatusResponse(status="done" if done else "open"))
@@ -850,6 +979,49 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("auth_factor", "POST", "/api/v1/auth/factor", "public", FactorRequest, LoginResponse, auth_factor,
              "The code after the password (authenticator or recovery code). 401: start over, 422: wrong code, "
              "429 too many tries."),
+    Endpoint("auth_passkey_login_begin", "POST", "/api/v1/auth/passkeys/login/begin", "public", None,
+             RequestOptions, auth_passkey_login_begin,
+             "A challenge to sign in with a passkey. 429 too many from this address."),
+    Endpoint("auth_passkey_login_finish", "POST", "/api/v1/auth/passkeys/login/finish", "public",
+             PasskeySignInRequest, LoginResponse, auth_passkey_login_finish,
+             "Sign in with a passkey: a hardware one alone, a synced one then needs a code unless the device is "
+             "remembered. 401: refused, 409: start again, 429 too many tries."),
+    Endpoint("auth_passkey_factor_begin", "POST", "/api/v1/auth/passkeys/factor/begin", "public", None,
+             RequestOptions, auth_passkey_factor_begin,
+             "A challenge to use a passkey as the second step. 401: start over, 409: no passkey for it."),
+    Endpoint("auth_passkey_factor_finish", "POST", "/api/v1/auth/passkeys/factor/finish", "public",
+             PasskeySignInRequest, LoginResponse, auth_passkey_factor_finish,
+             "The passkey as the second step. 401: refused or start over, 409: start again, 429 too many tries."),
+    Endpoint("auth_passkey_register_begin", "POST", "/api/v1/auth/passkeys/register/begin", "session", None,
+             CreationOptions, auth_passkey_register_begin,
+             "The options to make a passkey with. 503: the list of security keys is missing or out of date.",
+             role="signed_in", step_up=True),
+    Endpoint("auth_passkey_register_finish", "POST", "/api/v1/auth/passkeys/register/finish", "session",
+             PasskeyRegisterFinishRequest, PasskeyRegisteredResponse, auth_passkey_register_finish,
+             "Save the new passkey. 409: start again or registered already, 422: refused.",
+             role="signed_in", step_up=True),
+    Endpoint("auth_passkey_confirm", "POST", "/api/v1/auth/passkeys/confirm", "session", RemoveRequest,
+             PasskeysResponse, auth_passkey_confirm, "Keep a synced passkey after its warning.",
+             role="signed_in", step_up=True),
+    Endpoint("account_passkeys", "GET", "/api/v1/account/passkeys", "session", None, PasskeysResponse,
+             account_passkeys, "Your passkeys.", role="signed_in"),
+    Endpoint("account_passkey_rename", "POST", "/api/v1/account/passkeys/rename", "session", PasskeyRenameRequest,
+             PasskeysResponse, account_passkey_rename, "Name one of your passkeys.", role="signed_in"),
+    Endpoint("account_passkey_remove", "POST", "/api/v1/account/passkeys/remove", "session", RemoveRequest,
+             PasskeysResponse, account_passkey_remove, "Remove one of your passkeys.", role="signed_in",
+             step_up=True),
+    Endpoint("setup_passkey_begin", "POST", "/api/v1/setup/passkey/begin", "public", SetupPasskeyBeginRequest,
+             SetupPasskeyBeginResponse, setup_passkey_begin,
+             "Set up the link's account with a passkey instead of a password. 404 dead link, 503: no current list "
+             "of security keys."),
+    Endpoint("setup_passkey_finish", "POST", "/api/v1/setup/passkey/finish", "public",
+             PasskeyRegisterFinishRequest, SetupPasskeyResponse, setup_passkey_finish,
+             "The new passkey: a hardware one completes the setup, a synced one needs setup/passkey/confirm. 409 "
+             "start over, 422 refused."),
+    Endpoint("setup_passkey_confirm", "POST", "/api/v1/setup/passkey/confirm", "public", SetupConfirmRequest,
+             SetupConfirmResponse, setup_passkey_confirm,
+             "A code of the authenticator app that goes with a synced passkey: the account is written and the "
+             "recovery codes shown once."),
     Endpoint("auth_logout", "POST", "/api/v1/auth/logout", "session", None, LogoutResponse, auth_logout,
              "Sign out: ends this session.", role="signed_in"),
     Endpoint("account_time_zone", "POST", "/api/v1/account/time-zone", "session", TimeZoneRequest,

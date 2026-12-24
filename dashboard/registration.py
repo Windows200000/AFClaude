@@ -105,23 +105,31 @@ async def check(guard: login.LoginGuard, db_path: str | None, request: Request, 
     return setup.UNKNOWN
 
 
-async def begin(regs: Registrations, guard: login.LoginGuard, db_path: str | None, request: Request,
-                session_id: str, token: str, username: str | None, password: str) -> Begun:
-    """Check the link, the name and the password; keep the registration for `confirm`. Nothing is written."""
+async def open_link(guard: login.LoginGuard, db_path: str | None, request: Request, token: str,
+                    username: str | None) -> tuple[setup.Link, str]:
+    """The open link `token` leads to, and the account's sign-in name (chosen now for the first owner)."""
     link = await check(guard, db_path, request, token)
     if link.state != "open" or link.kind is None:
         raise _dead(link)
     if link.username is not None:               # a reset link: the account has its name
         if username is not None and username.casefold() != link.username.casefold():
             raise ApiError(422, "validation", "this link is for another account")
-        name = link.username
-    else:
-        if username is None or not actions.USERNAME_RE.match(username):
-            raise ApiError(422, "validation", "a username is 1-64 ASCII letters, digits, dots, dashes or "
-                                              "underscores, starting with a letter or digit")
-        name = username
-        if await login._db(db_path, lambda conn: store.find_person_login(conn, name)) is not None:
-            raise _name_taken()
+        return link, link.username
+    if username is None or not actions.USERNAME_RE.match(username):
+        raise ApiError(422, "validation", "a username is 1-64 ASCII letters, digits, dots, dashes or "
+                                          "underscores, starting with a letter or digit")
+    name: str = username
+    if await login._db(db_path, lambda conn: store.find_person_login(conn, name)) is not None:
+        raise _name_taken()
+    return link, name
+
+
+async def begin(regs: Registrations, guard: login.LoginGuard, db_path: str | None, request: Request,
+                session_id: str, token: str, username: str | None, password: str) -> Begun:
+    """Check the link, the name and the password; keep the registration for `confirm`. Nothing is written."""
+    link, name = await open_link(guard, db_path, request, token, username)
+    if link.kind is None:
+        raise RuntimeError("an open setup link without a kind")
     try:
         passwords.check_rule(password)
     except passwords.PasswordRuleError as e:

@@ -200,6 +200,14 @@ def flags(*, up: bool = True, uv: bool = True, be: bool = False, bs: bool = Fals
     return f
 
 
+def b64text(data: bytes) -> str:
+    return b64url(data).decode("ascii")
+
+
+def _client_data(kind: str, challenge: str, origin: str) -> bytes:
+    return json.dumps({"type": kind, "challenge": challenge, "origin": origin, "crossOrigin": False}).encode()
+
+
 class SoftAuthenticator:
     def __init__(self, aaguid: bytes = b"\x11" * 16, ca: Optional[AttestationCa] = None) -> None:
         self.aaguid, self.ca = aaguid, ca
@@ -210,13 +218,17 @@ class SoftAuthenticator:
     def register(self, *, fmt: str = "packed", self_attest: bool = False, uv: bool = True, be: bool = False,
                  bs: bool = False, counter: int = 0, tamper: bool = False) -> tuple[AttestationObject, bytes]:
         cdh = os.urandom(32)
+        return self._attest(cdh, fmt, self_attest, flags(uv=uv, be=be, bs=bs, at=True), counter, tamper), cdh
+
+    def _attest(self, cdh: bytes, fmt: str, self_attest: bool, bits: AuthenticatorData.FLAG, counter: int,
+                tamper: bool) -> AttestationObject:
         cred = AttestedCredentialData.create(self.aaguid, self.cred_id,
                                              ES256.from_cryptography_key(self.cred_key.public_key()))
-        ad = AuthenticatorData.create(self.rp_hash, flags(uv=uv, be=be, bs=bs, at=True), counter, cred)
+        ad = AuthenticatorData.create(self.rp_hash, bits, counter, cred)
         if fmt == "none":
-            return AttestationObject.create("none", ad, {}), cdh
+            return AttestationObject.create("none", ad, {})
         if fmt != "packed":
-            return AttestationObject.create(fmt, ad, {"alg": -7, "sig": b"x"}), cdh
+            return AttestationObject.create(fmt, ad, {"alg": -7, "sig": b"x"})
         signer = self.cred_key if self_attest or self.ca is None else self.ca.key
         sig = signer.sign(bytes(ad) + cdh, ec.ECDSA(hashes.SHA256()))
         if tamper:
@@ -224,7 +236,30 @@ class SoftAuthenticator:
         stmt: dict[str, Any] = {"alg": -7, "sig": sig}
         if not (self_attest or self.ca is None):
             stmt["x5c"] = [der(self.ca.cert)]
-        return AttestationObject.create("packed", ad, stmt), cdh
+        return AttestationObject.create("packed", ad, stmt)
+
+    # as the browser answers (PublicKeyCredential.toJSON()), for the endpoints: `options` as they were sent
+
+    def create(self, options: dict[str, Any], origin: str, *, fmt: str = "packed", uv: bool = True,
+               be: bool = False, bs: bool = False) -> dict[str, Any]:
+        client = _client_data("webauthn.create", options["challenge"], origin)
+        made = self._attest(hashlib.sha256(client).digest(), fmt, False, flags(uv=uv, be=be, bs=bs, at=True), 0, False)
+        self.handle: str = options["user"]["id"]
+        return self._credential({"clientDataJSON": b64text(client), "attestationObject": b64text(bytes(made)),
+                                 "transports": ["usb"]}, {"credProps": {"rk": True}})
+
+    def get(self, options: dict[str, Any], origin: str, *, counter: int = 1, uv: bool = True, be: bool = False,
+            bs: bool = False, handle: Optional[str] = None) -> dict[str, Any]:
+        client = _client_data("webauthn.get", options["challenge"], origin)
+        data = bytes(self.assertion(counter=counter, uv=uv, be=be, bs=bs))
+        sig = self.cred_key.sign(data + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+        return self._credential({"clientDataJSON": b64text(client), "authenticatorData": b64text(data),
+                                 "signature": b64text(sig), "userHandle": handle or self.handle}, {})
+
+    def _credential(self, response: dict[str, Any], extensions: dict[str, Any]) -> dict[str, Any]:
+        cred_id = b64text(self.cred_id)
+        return {"id": cred_id, "rawId": cred_id, "type": "public-key", "response": response,
+                "clientExtensionResults": extensions}
 
     def assertion(self, *, counter: int, uv: bool = True, be: bool = False, bs: bool = False) -> AuthenticatorData:
         return AuthenticatorData.create(self.rp_hash, flags(uv=uv, be=be, bs=bs), counter)

@@ -190,6 +190,117 @@
     "title": "AppConfirmRequest",
     "type": "object"
    },
+   "AssertionCredential": {
+    "additionalProperties": false,
+    "properties": {
+     "authenticatorAttachment": {
+      "anyOf": [
+       {
+        "maxLength": 32,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Authenticatorattachment"
+     },
+     "clientExtensionResults": {
+      "$ref": "#/components/schemas/PasskeyExtensionResults",
+      "default": {
+       "credProps": null
+      }
+     },
+     "id": {
+      "maxLength": 1368,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]*={0,2}$",
+      "title": "Id",
+      "type": "string"
+     },
+     "rawId": {
+      "maxLength": 1368,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]*={0,2}$",
+      "title": "Rawid",
+      "type": "string"
+     },
+     "response": {
+      "$ref": "#/components/schemas/PasskeyAssertion"
+     },
+     "type": {
+      "const": "public-key",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "rawId",
+     "type",
+     "response"
+    ],
+    "title": "AssertionCredential",
+    "type": "object"
+   },
+   "CreationOptions": {
+    "additionalProperties": false,
+    "properties": {
+     "attestation": {
+      "const": "direct",
+      "title": "Attestation",
+      "type": "string"
+     },
+     "authenticatorSelection": {
+      "$ref": "#/components/schemas/PasskeySelection"
+     },
+     "challenge": {
+      "title": "Challenge",
+      "type": "string"
+     },
+     "excludeCredentials": {
+      "items": {
+       "$ref": "#/components/schemas/PasskeyDescriptor"
+      },
+      "title": "Excludecredentials",
+      "type": "array"
+     },
+     "extensions": {
+      "$ref": "#/components/schemas/PasskeyExtensionsAsked"
+     },
+     "pubKeyCredParams": {
+      "items": {
+       "$ref": "#/components/schemas/PasskeyParam"
+      },
+      "title": "Pubkeycredparams",
+      "type": "array"
+     },
+     "rp": {
+      "$ref": "#/components/schemas/PasskeyRp"
+     },
+     "timeout": {
+      "title": "Timeout",
+      "type": "integer"
+     },
+     "user": {
+      "$ref": "#/components/schemas/PasskeyUser"
+     }
+    },
+    "required": [
+     "rp",
+     "user",
+     "challenge",
+     "pubKeyCredParams",
+     "timeout",
+     "excludeCredentials",
+     "authenticatorSelection",
+     "attestation",
+     "extensions"
+    ],
+    "title": "CreationOptions",
+    "type": "object"
+   },
    "ErrorBody": {
     "additionalProperties": false,
     "properties": {
@@ -353,7 +464,7 @@
    },
    "LoginResponse": {
     "additionalProperties": false,
-    "description": "What a sign-in step ends with. `csrf_token` replaces the one before (the session id changed);\nafter `signed_in`, `me` says who. Else one of `second_factors` is owed (auth/factor).\n`remember_days`: how long \"remember this device\" lasts (0: not offered).",
+    "description": "What a sign-in step ends with. `csrf_token` replaces the one before (the session id changed);\nafter `signed_in`, `me` says who. Else a second step is owed: one of `second_factors` (auth/factor), or,\nwhere `second_factor_passkey`, a passkey (auth/passkeys/factor).\n`remember_days`: how long \"remember this device\" lasts (0: not offered).",
     "properties": {
      "csrf_token": {
       "title": "Csrf Token",
@@ -362,6 +473,11 @@
      "remember_days": {
       "title": "Remember Days",
       "type": "integer"
+     },
+     "second_factor_passkey": {
+      "default": false,
+      "title": "Second Factor Passkey",
+      "type": "boolean"
      },
      "second_factors": {
       "items": {
@@ -383,7 +499,8 @@
      "signed_in",
      "csrf_token",
      "second_factors",
-     "remember_days"
+     "remember_days",
+     "second_factor_passkey"
     ],
     "title": "LoginResponse",
     "type": "object"
@@ -541,6 +658,505 @@
     "title": "MeUser",
     "type": "object"
    },
+   "PasskeyAssertion": {
+    "additionalProperties": false,
+    "properties": {
+     "authenticatorData": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]*={0,2}$",
+      "title": "Authenticatordata",
+      "type": "string"
+     },
+     "clientDataJSON": {
+      "maxLength": 8192,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]*={0,2}$",
+      "title": "Clientdatajson",
+      "type": "string"
+     },
+     "signature": {
+      "maxLength": 2048,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]*={0,2}$",
+      "title": "Signature",
+      "type": "string"
+     },
+     "userHandle": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9_-]*={0,2}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Userhandle"
+     }
+    },
+    "required": [
+     "clientDataJSON",
+     "authenticatorData",
+     "signature"
+    ],
+    "title": "PasskeyAssertion",
+    "type": "object"
+   },
+   "PasskeyAttestation": {
+    "additionalProperties": false,
+    "properties": {
+     "attestationObject": {
+      "maxLength": 60000,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]*={0,2}$",
+      "title": "Attestationobject",
+      "type": "string"
+     },
+     "authenticatorData": {
+      "anyOf": [
+       {
+        "maxLength": 60000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Authenticatordata"
+     },
+     "clientDataJSON": {
+      "maxLength": 8192,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]*={0,2}$",
+      "title": "Clientdatajson",
+      "type": "string"
+     },
+     "publicKey": {
+      "anyOf": [
+       {
+        "maxLength": 4096,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Publickey"
+     },
+     "publicKeyAlgorithm": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Publickeyalgorithm"
+     },
+     "transports": {
+      "items": {
+       "maxLength": 32,
+       "type": "string"
+      },
+      "maxItems": 8,
+      "title": "Transports",
+      "type": "array"
+     }
+    },
+    "required": [
+     "clientDataJSON",
+     "attestationObject"
+    ],
+    "title": "PasskeyAttestation",
+    "type": "object"
+   },
+   "PasskeyCredProps": {
+    "additionalProperties": false,
+    "properties": {
+     "rk": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Rk"
+     }
+    },
+    "title": "PasskeyCredProps",
+    "type": "object"
+   },
+   "PasskeyDescriptor": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "transports": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Transports",
+      "type": "array"
+     },
+     "type": {
+      "const": "public-key",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "id",
+     "transports"
+    ],
+    "title": "PasskeyDescriptor",
+    "type": "object"
+   },
+   "PasskeyExtensionResults": {
+    "additionalProperties": false,
+    "properties": {
+     "credProps": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PasskeyCredProps"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     }
+    },
+    "title": "PasskeyExtensionResults",
+    "type": "object"
+   },
+   "PasskeyExtensionsAsked": {
+    "additionalProperties": false,
+    "properties": {
+     "credProps": {
+      "title": "Credprops",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "credProps"
+    ],
+    "title": "PasskeyExtensionsAsked",
+    "type": "object"
+   },
+   "PasskeyParam": {
+    "additionalProperties": false,
+    "properties": {
+     "alg": {
+      "title": "Alg",
+      "type": "integer"
+     },
+     "type": {
+      "const": "public-key",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "alg"
+    ],
+    "title": "PasskeyParam",
+    "type": "object"
+   },
+   "PasskeyRegisterFinishRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "credential": {
+      "$ref": "#/components/schemas/RegistrationCredential"
+     },
+     "label": {
+      "anyOf": [
+       {
+        "maxLength": 100,
+        "minLength": 1,
+        "pattern": "^[^\\x00-\\x1f]+$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Label"
+     }
+    },
+    "required": [
+     "credential"
+    ],
+    "title": "PasskeyRegisterFinishRequest",
+    "type": "object"
+   },
+   "PasskeyRegisteredResponse": {
+    "additionalProperties": false,
+    "description": "`warning` set (a synced passkey): show it and send passkeys/confirm, or the passkey is dropped.",
+    "properties": {
+     "passkey": {
+      "$ref": "#/components/schemas/PasskeyView"
+     },
+     "warning": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Warning"
+     }
+    },
+    "required": [
+     "passkey",
+     "warning"
+    ],
+    "title": "PasskeyRegisteredResponse",
+    "type": "object"
+   },
+   "PasskeyRenameRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "maximum": 9007199254740992,
+      "minimum": 1,
+      "title": "Id",
+      "type": "integer"
+     },
+     "label": {
+      "maxLength": 100,
+      "minLength": 1,
+      "pattern": "^[^\\x00-\\x1f]+$",
+      "title": "Label",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "label"
+    ],
+    "title": "PasskeyRenameRequest",
+    "type": "object"
+   },
+   "PasskeyRp": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name"
+    ],
+    "title": "PasskeyRp",
+    "type": "object"
+   },
+   "PasskeySelection": {
+    "additionalProperties": false,
+    "properties": {
+     "requireResidentKey": {
+      "title": "Requireresidentkey",
+      "type": "boolean"
+     },
+     "residentKey": {
+      "const": "required",
+      "title": "Residentkey",
+      "type": "string"
+     },
+     "userVerification": {
+      "const": "required",
+      "title": "Userverification",
+      "type": "string"
+     }
+    },
+    "required": [
+     "residentKey",
+     "requireResidentKey",
+     "userVerification"
+    ],
+    "title": "PasskeySelection",
+    "type": "object"
+   },
+   "PasskeySignInRequest": {
+    "additionalProperties": false,
+    "description": "A signed challenge, as the only way in or as the second step.",
+    "properties": {
+     "credential": {
+      "$ref": "#/components/schemas/AssertionCredential"
+     },
+     "remember_device": {
+      "default": false,
+      "title": "Remember Device",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "credential"
+    ],
+    "title": "PasskeySignInRequest",
+    "type": "object"
+   },
+   "PasskeyUser": {
+    "additionalProperties": false,
+    "properties": {
+     "displayName": {
+      "title": "Displayname",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "displayName"
+    ],
+    "title": "PasskeyUser",
+    "type": "object"
+   },
+   "PasskeyView": {
+    "additionalProperties": false,
+    "properties": {
+     "created_at": {
+      "title": "Created At",
+      "type": "string"
+     },
+     "disabled_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Disabled At"
+     },
+     "disabled_why": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Disabled Why"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "kind": {
+      "enum": [
+       "hardware",
+       "synced"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "last_used_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Used At"
+     },
+     "message": {
+      "title": "Message",
+      "type": "string"
+     },
+     "model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Model"
+     },
+     "pending_until": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Pending Until"
+     }
+    },
+    "required": [
+     "id",
+     "label",
+     "kind",
+     "message",
+     "model",
+     "created_at",
+     "last_used_at",
+     "pending_until",
+     "disabled_at",
+     "disabled_why"
+    ],
+    "title": "PasskeyView",
+    "type": "object"
+   },
+   "PasskeysResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "passkeys": {
+      "items": {
+       "$ref": "#/components/schemas/PasskeyView"
+      },
+      "title": "Passkeys",
+      "type": "array"
+     }
+    },
+    "required": [
+     "passkeys"
+    ],
+    "title": "PasskeysResponse",
+    "type": "object"
+   },
    "PasswordChangeRequest": {
     "additionalProperties": false,
     "description": "POST /api/v1/account/password.",
@@ -602,6 +1218,60 @@
     "title": "RecoveryCodesConfirmRequest",
     "type": "object"
    },
+   "RegistrationCredential": {
+    "additionalProperties": false,
+    "properties": {
+     "authenticatorAttachment": {
+      "anyOf": [
+       {
+        "maxLength": 32,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Authenticatorattachment"
+     },
+     "clientExtensionResults": {
+      "$ref": "#/components/schemas/PasskeyExtensionResults",
+      "default": {
+       "credProps": null
+      }
+     },
+     "id": {
+      "maxLength": 1368,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]*={0,2}$",
+      "title": "Id",
+      "type": "string"
+     },
+     "rawId": {
+      "maxLength": 1368,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]*={0,2}$",
+      "title": "Rawid",
+      "type": "string"
+     },
+     "response": {
+      "$ref": "#/components/schemas/PasskeyAttestation"
+     },
+     "type": {
+      "const": "public-key",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "rawId",
+     "type",
+     "response"
+    ],
+    "title": "RegistrationCredential",
+    "type": "object"
+   },
    "RemoveRequest": {
     "additionalProperties": false,
     "description": "The session to end or the remembered device to forget, by the account page's id.",
@@ -631,6 +1301,44 @@
      "removed"
     ],
     "title": "RemovedResponse",
+    "type": "object"
+   },
+   "RequestOptions": {
+    "additionalProperties": false,
+    "properties": {
+     "allowCredentials": {
+      "items": {
+       "$ref": "#/components/schemas/PasskeyDescriptor"
+      },
+      "title": "Allowcredentials",
+      "type": "array"
+     },
+     "challenge": {
+      "title": "Challenge",
+      "type": "string"
+     },
+     "rpId": {
+      "title": "Rpid",
+      "type": "string"
+     },
+     "timeout": {
+      "title": "Timeout",
+      "type": "integer"
+     },
+     "userVerification": {
+      "const": "required",
+      "title": "Userverification",
+      "type": "string"
+     }
+    },
+    "required": [
+     "challenge",
+     "rpId",
+     "timeout",
+     "userVerification",
+     "allowCredentials"
+    ],
+    "title": "RequestOptions",
     "type": "object"
    },
    "RotatedResponse": {
@@ -829,6 +1537,133 @@
      "recovery_codes"
     ],
     "title": "SetupConfirmResponse",
+    "type": "object"
+   },
+   "SetupPasskeyBeginRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "token": {
+      "maxLength": 64,
+      "title": "Token",
+      "type": "string"
+     },
+     "username": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Username"
+     }
+    },
+    "required": [
+     "token"
+    ],
+    "title": "SetupPasskeyBeginRequest",
+    "type": "object"
+   },
+   "SetupPasskeyBeginResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "enum": [
+       "first_owner",
+       "reset"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "options": {
+      "$ref": "#/components/schemas/CreationOptions"
+     },
+     "username": {
+      "title": "Username",
+      "type": "string"
+     }
+    },
+    "required": [
+     "username",
+     "kind",
+     "options"
+    ],
+    "title": "SetupPasskeyBeginResponse",
+    "type": "object"
+   },
+   "SetupPasskeyResponse": {
+    "additionalProperties": false,
+    "description": "`complete`: a hardware passkey, the account is set up and signs in with it. Otherwise (synced) nothing is\nwritten yet: show `warning`, add the authenticator and send a code to setup/passkey/confirm.",
+    "properties": {
+     "complete": {
+      "title": "Complete",
+      "type": "boolean"
+     },
+     "provisioning_uri": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Provisioning Uri"
+     },
+     "qr_svg": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Qr Svg"
+     },
+     "seed_base32": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Seed Base32"
+     },
+     "username": {
+      "title": "Username",
+      "type": "string"
+     },
+     "warning": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Warning"
+     }
+    },
+    "required": [
+     "username",
+     "complete",
+     "warning",
+     "provisioning_uri",
+     "seed_base32",
+     "qr_svg"
+    ],
+    "title": "SetupPasskeyResponse",
     "type": "object"
    },
    "SetupStatusResponse": {
@@ -1085,6 +1920,116 @@
      }
     },
     "summary": "Forget all your remembered devices.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/passkeys": {
+   "get": {
+    "operationId": "account_passkeys",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PasskeysResponse"
+        }
+       }
+      },
+      "description": "Your passkeys."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Your passkeys.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/passkeys/remove": {
+   "post": {
+    "operationId": "account_passkey_remove",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RemoveRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PasskeysResponse"
+        }
+       }
+      },
+      "description": "Remove one of your passkeys."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Remove one of your passkeys.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/passkeys/rename": {
+   "post": {
+    "operationId": "account_passkey_rename",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PasskeyRenameRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PasskeysResponse"
+        }
+       }
+      },
+      "description": "Name one of your passkeys."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Name one of your passkeys.",
     "x-access": "session",
     "x-role": "signed_in"
    }
@@ -1417,6 +2362,252 @@
     "x-role": "signed_in"
    }
   },
+  "/api/v1/auth/passkeys/confirm": {
+   "post": {
+    "operationId": "auth_passkey_confirm",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RemoveRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PasskeysResponse"
+        }
+       }
+      },
+      "description": "Keep a synced passkey after its warning."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Keep a synced passkey after its warning.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/auth/passkeys/factor/begin": {
+   "post": {
+    "operationId": "auth_passkey_factor_begin",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RequestOptions"
+        }
+       }
+      },
+      "description": "A challenge to use a passkey as the second step. 401: start over, 409: no passkey for it."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A challenge to use a passkey as the second step. 401: start over, 409: no passkey for it.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/auth/passkeys/factor/finish": {
+   "post": {
+    "operationId": "auth_passkey_factor_finish",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PasskeySignInRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LoginResponse"
+        }
+       }
+      },
+      "description": "The passkey as the second step. 401: refused or start over, 409: start again, 429 too many tries."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The passkey as the second step. 401: refused or start over, 409: start again, 429 too many tries.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/auth/passkeys/login/begin": {
+   "post": {
+    "operationId": "auth_passkey_login_begin",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RequestOptions"
+        }
+       }
+      },
+      "description": "A challenge to sign in with a passkey. 429 too many from this address."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A challenge to sign in with a passkey. 429 too many from this address.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/auth/passkeys/login/finish": {
+   "post": {
+    "operationId": "auth_passkey_login_finish",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PasskeySignInRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LoginResponse"
+        }
+       }
+      },
+      "description": "Sign in with a passkey: a hardware one alone, a synced one then needs a code unless the device is remembered. 401: refused, 409: start again, 429 too many tries."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Sign in with a passkey: a hardware one alone, a synced one then needs a code unless the device is remembered. 401: refused, 409: start again, 429 too many tries.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/auth/passkeys/register/begin": {
+   "post": {
+    "operationId": "auth_passkey_register_begin",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CreationOptions"
+        }
+       }
+      },
+      "description": "The options to make a passkey with. 503: the list of security keys is missing or out of date."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The options to make a passkey with. 503: the list of security keys is missing or out of date.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/auth/passkeys/register/finish": {
+   "post": {
+    "operationId": "auth_passkey_register_finish",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PasskeyRegisterFinishRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PasskeyRegisteredResponse"
+        }
+       }
+      },
+      "description": "Save the new passkey. 409: start again or registered already, 422: refused."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Save the new passkey. 409: start again or registered already, 422: refused.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
   "/api/v1/auth/stepup/factor": {
    "post": {
     "operationId": "auth_stepup_factor",
@@ -1708,6 +2899,123 @@
      }
     },
     "summary": "A code of the new authenticator: the account is written and the recovery codes shown once. 404 dead link, 409 start over, 422 wrong code.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/setup/passkey/begin": {
+   "post": {
+    "operationId": "setup_passkey_begin",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SetupPasskeyBeginRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupPasskeyBeginResponse"
+        }
+       }
+      },
+      "description": "Set up the link's account with a passkey instead of a password. 404 dead link, 503: no current list of security keys."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Set up the link's account with a passkey instead of a password. 404 dead link, 503: no current list of security keys.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/setup/passkey/confirm": {
+   "post": {
+    "operationId": "setup_passkey_confirm",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SetupConfirmRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupConfirmResponse"
+        }
+       }
+      },
+      "description": "A code of the authenticator app that goes with a synced passkey: the account is written and the recovery codes shown once."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A code of the authenticator app that goes with a synced passkey: the account is written and the recovery codes shown once.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/setup/passkey/finish": {
+   "post": {
+    "operationId": "setup_passkey_finish",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PasskeyRegisterFinishRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupPasskeyResponse"
+        }
+       }
+      },
+      "description": "The new passkey: a hardware one completes the setup, a synced one needs setup/passkey/confirm. 409 start over, 422 refused."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The new passkey: a hardware one completes the setup, a synced one needs setup/passkey/confirm. 409 start over, 422 refused.",
     "x-access": "public"
    }
   },

@@ -76,6 +76,27 @@ export interface AppConfirmRequest {
   readonly code: string;
 }
 
+export interface AssertionCredential {
+  readonly id: string;
+  readonly rawId: string;
+  readonly type: "public-key";
+  readonly response: PasskeyAssertion;
+  readonly clientExtensionResults?: PasskeyExtensionResults;
+  readonly authenticatorAttachment?: string | null;
+}
+
+export interface CreationOptions {
+  readonly rp: PasskeyRp;
+  readonly user: PasskeyUser;
+  readonly challenge: string;
+  readonly pubKeyCredParams: readonly PasskeyParam[];
+  readonly timeout: number;
+  readonly excludeCredentials: readonly PasskeyDescriptor[];
+  readonly authenticatorSelection: PasskeySelection;
+  readonly attestation: "direct";
+  readonly extensions: PasskeyExtensionsAsked;
+}
+
 export interface ErrorBody {
   readonly code: "unauthenticated" | "step_up_required" | "forbidden" | "not_found" | "gone" | "method_not_allowed" | "conflict" | "validation" | "payload_too_large" | "rate_limited" | "maintenance" | "unavailable" | "internal";
   readonly message: string;
@@ -124,7 +145,8 @@ export interface LoginRequest {
 
 /**
  * What a sign-in step ends with. `csrf_token` replaces the one before (the session id changed);
- * after `signed_in`, `me` says who. Else one of `second_factors` is owed (auth/factor).
+ * after `signed_in`, `me` says who. Else a second step is owed: one of `second_factors` (auth/factor), or,
+ * where `second_factor_passkey`, a passkey (auth/passkeys/factor).
  * `remember_days`: how long "remember this device" lasts (0: not offered).
  */
 export interface LoginResponse {
@@ -132,6 +154,7 @@ export interface LoginResponse {
   readonly csrf_token: string;
   readonly second_factors: readonly ("totp" | "recovery_code")[];
   readonly remember_days: number;
+  readonly second_factor_passkey: boolean;
 }
 
 /**
@@ -180,6 +203,105 @@ export interface MeUser {
   readonly time_zone_moves_run_hours: boolean;
 }
 
+export interface PasskeyAssertion {
+  readonly clientDataJSON: string;
+  readonly authenticatorData: string;
+  readonly signature: string;
+  readonly userHandle?: string | null;
+}
+
+export interface PasskeyAttestation {
+  readonly clientDataJSON: string;
+  readonly attestationObject: string;
+  readonly transports?: readonly string[];
+  readonly authenticatorData?: string | null;
+  readonly publicKey?: string | null;
+  readonly publicKeyAlgorithm?: number | null;
+}
+
+export interface PasskeyCredProps {
+  readonly rk?: boolean | null;
+}
+
+export interface PasskeyDescriptor {
+  readonly type: "public-key";
+  readonly id: string;
+  readonly transports: readonly string[];
+}
+
+export interface PasskeyExtensionResults {
+  readonly credProps?: PasskeyCredProps | null;
+}
+
+export interface PasskeyExtensionsAsked {
+  readonly credProps: boolean;
+}
+
+export interface PasskeyParam {
+  readonly type: "public-key";
+  readonly alg: number;
+}
+
+export interface PasskeyRegisterFinishRequest {
+  readonly credential: RegistrationCredential;
+  readonly label?: string | null;
+}
+
+/**
+ * `warning` set (a synced passkey): show it and send passkeys/confirm, or the passkey is dropped.
+ */
+export interface PasskeyRegisteredResponse {
+  readonly passkey: PasskeyView;
+  readonly warning: string | null;
+}
+
+export interface PasskeyRenameRequest {
+  readonly id: number;
+  readonly label: string;
+}
+
+export interface PasskeyRp {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface PasskeySelection {
+  readonly residentKey: "required";
+  readonly requireResidentKey: boolean;
+  readonly userVerification: "required";
+}
+
+/**
+ * A signed challenge, as the only way in or as the second step.
+ */
+export interface PasskeySignInRequest {
+  readonly credential: AssertionCredential;
+  readonly remember_device?: boolean;
+}
+
+export interface PasskeyUser {
+  readonly id: string;
+  readonly name: string;
+  readonly displayName: string;
+}
+
+export interface PasskeyView {
+  readonly id: number;
+  readonly label: string;
+  readonly kind: "hardware" | "synced";
+  readonly message: string;
+  readonly model: string | null;
+  readonly created_at: string;
+  readonly last_used_at: string | null;
+  readonly pending_until: string | null;
+  readonly disabled_at: string | null;
+  readonly disabled_why: string | null;
+}
+
+export interface PasskeysResponse {
+  readonly passkeys: readonly PasskeyView[];
+}
+
 /**
  * POST /api/v1/account/password.
  */
@@ -203,6 +325,15 @@ export interface RecoveryCodesConfirmRequest {
   readonly set_id: string;
 }
 
+export interface RegistrationCredential {
+  readonly id: string;
+  readonly rawId: string;
+  readonly type: "public-key";
+  readonly response: PasskeyAttestation;
+  readonly clientExtensionResults?: PasskeyExtensionResults;
+  readonly authenticatorAttachment?: string | null;
+}
+
 /**
  * The session to end or the remembered device to forget, by the account page's id.
  */
@@ -212,6 +343,14 @@ export interface RemoveRequest {
 
 export interface RemovedResponse {
   readonly removed: number;
+}
+
+export interface RequestOptions {
+  readonly challenge: string;
+  readonly rpId: string;
+  readonly timeout: number;
+  readonly userVerification: "required";
+  readonly allowCredentials: readonly PasskeyDescriptor[];
 }
 
 /**
@@ -285,6 +424,30 @@ export interface SetupConfirmResponse {
   readonly recovery_codes: readonly string[];
 }
 
+export interface SetupPasskeyBeginRequest {
+  readonly token: string;
+  readonly username?: string | null;
+}
+
+export interface SetupPasskeyBeginResponse {
+  readonly username: string;
+  readonly kind: "first_owner" | "reset";
+  readonly options: CreationOptions;
+}
+
+/**
+ * `complete`: a hardware passkey, the account is set up and signs in with it. Otherwise (synced) nothing is
+ * written yet: show `warning`, add the authenticator and send a code to setup/passkey/confirm.
+ */
+export interface SetupPasskeyResponse {
+  readonly username: string;
+  readonly complete: boolean;
+  readonly warning: string | null;
+  readonly provisioning_uri: string | null;
+  readonly seed_base32: string | null;
+  readonly qr_svg: string | null;
+}
+
 /**
  * GET /api/v1/setup/status (public): `done` once a person is an owner. A reset link works either way.
  */
@@ -324,6 +487,19 @@ export const ENDPOINTS = {
   setup_confirm: { method: "POST", path: "/api/v1/setup/confirm", access: "public", role: null, idempotent: false },
   machines_register: { method: "POST", path: "/api/v1/machines/register", access: "public", role: null, idempotent: false },
   auth_factor: { method: "POST", path: "/api/v1/auth/factor", access: "public", role: null, idempotent: false },
+  auth_passkey_login_begin: { method: "POST", path: "/api/v1/auth/passkeys/login/begin", access: "public", role: null, idempotent: false },
+  auth_passkey_login_finish: { method: "POST", path: "/api/v1/auth/passkeys/login/finish", access: "public", role: null, idempotent: false },
+  auth_passkey_factor_begin: { method: "POST", path: "/api/v1/auth/passkeys/factor/begin", access: "public", role: null, idempotent: false },
+  auth_passkey_factor_finish: { method: "POST", path: "/api/v1/auth/passkeys/factor/finish", access: "public", role: null, idempotent: false },
+  auth_passkey_register_begin: { method: "POST", path: "/api/v1/auth/passkeys/register/begin", access: "session", role: "signed_in", idempotent: false },
+  auth_passkey_register_finish: { method: "POST", path: "/api/v1/auth/passkeys/register/finish", access: "session", role: "signed_in", idempotent: false },
+  auth_passkey_confirm: { method: "POST", path: "/api/v1/auth/passkeys/confirm", access: "session", role: "signed_in", idempotent: false },
+  account_passkeys: { method: "GET", path: "/api/v1/account/passkeys", access: "session", role: "signed_in", idempotent: false },
+  account_passkey_rename: { method: "POST", path: "/api/v1/account/passkeys/rename", access: "session", role: "signed_in", idempotent: false },
+  account_passkey_remove: { method: "POST", path: "/api/v1/account/passkeys/remove", access: "session", role: "signed_in", idempotent: false },
+  setup_passkey_begin: { method: "POST", path: "/api/v1/setup/passkey/begin", access: "public", role: null, idempotent: false },
+  setup_passkey_finish: { method: "POST", path: "/api/v1/setup/passkey/finish", access: "public", role: null, idempotent: false },
+  setup_passkey_confirm: { method: "POST", path: "/api/v1/setup/passkey/confirm", access: "public", role: null, idempotent: false },
   auth_logout: { method: "POST", path: "/api/v1/auth/logout", access: "session", role: "signed_in", idempotent: false },
   account_time_zone: { method: "POST", path: "/api/v1/account/time-zone", access: "session", role: "signed_in", idempotent: false },
   account_overview: { method: "GET", path: "/api/v1/account", access: "session", role: "signed_in", idempotent: false },
@@ -351,6 +527,19 @@ export interface EndpointTypes {
   readonly setup_confirm: { readonly params: null; readonly request: SetupConfirmRequest; readonly response: SetupConfirmResponse };
   readonly machines_register: { readonly params: null; readonly request: MachineRegisterRequest; readonly response: MachineRegisterResponse };
   readonly auth_factor: { readonly params: null; readonly request: FactorRequest; readonly response: LoginResponse };
+  readonly auth_passkey_login_begin: { readonly params: null; readonly request: null; readonly response: RequestOptions };
+  readonly auth_passkey_login_finish: { readonly params: null; readonly request: PasskeySignInRequest; readonly response: LoginResponse };
+  readonly auth_passkey_factor_begin: { readonly params: null; readonly request: null; readonly response: RequestOptions };
+  readonly auth_passkey_factor_finish: { readonly params: null; readonly request: PasskeySignInRequest; readonly response: LoginResponse };
+  readonly auth_passkey_register_begin: { readonly params: null; readonly request: null; readonly response: CreationOptions };
+  readonly auth_passkey_register_finish: { readonly params: null; readonly request: PasskeyRegisterFinishRequest; readonly response: PasskeyRegisteredResponse };
+  readonly auth_passkey_confirm: { readonly params: null; readonly request: RemoveRequest; readonly response: PasskeysResponse };
+  readonly account_passkeys: { readonly params: null; readonly request: null; readonly response: PasskeysResponse };
+  readonly account_passkey_rename: { readonly params: null; readonly request: PasskeyRenameRequest; readonly response: PasskeysResponse };
+  readonly account_passkey_remove: { readonly params: null; readonly request: RemoveRequest; readonly response: PasskeysResponse };
+  readonly setup_passkey_begin: { readonly params: null; readonly request: SetupPasskeyBeginRequest; readonly response: SetupPasskeyBeginResponse };
+  readonly setup_passkey_finish: { readonly params: null; readonly request: PasskeyRegisterFinishRequest; readonly response: SetupPasskeyResponse };
+  readonly setup_passkey_confirm: { readonly params: null; readonly request: SetupConfirmRequest; readonly response: SetupConfirmResponse };
   readonly auth_logout: { readonly params: null; readonly request: null; readonly response: LogoutResponse };
   readonly account_time_zone: { readonly params: null; readonly request: TimeZoneRequest; readonly response: TimeZoneResponse };
   readonly account_overview: { readonly params: null; readonly request: null; readonly response: AccountResponse };

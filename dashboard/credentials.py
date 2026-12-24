@@ -299,6 +299,11 @@ def device_key(token: str) -> str:
     return masterkey.mac(FAILURE_PURPOSE, b"device\0" + token.encode("utf-8", "surrogatepass"))
 
 
+def passkey_key(credential_id: bytes) -> str:
+    """The limit's account key of a passkey sign-in with a credential nobody has."""
+    return masterkey.mac(FAILURE_PURPOSE, b"passkey\0" + credential_id)
+
+
 def _known_key(username: str, place: str) -> str:
     return masterkey.mac(FAILURE_PURPOSE, b"known\0" + (account_key(username) + place).encode("ascii"))
 
