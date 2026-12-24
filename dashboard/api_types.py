@@ -393,6 +393,7 @@ class MachineRegisterResponse(Model):
 
 B64URL = r"^[A-Za-z0-9_-]*={0,2}$"
 CredentialId = Annotated[str, Field(min_length=1, max_length=1368, pattern=B64URL)]
+Transport = Annotated[str, Field(max_length=32, pattern=r"^[a-z0-9-]+$")]
 ClientData = Annotated[str, Field(min_length=1, max_length=8192, pattern=B64URL)]
 PasskeyLabel = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")]
 PasskeyKind = Literal["hardware", "synced"]
@@ -401,7 +402,7 @@ PasskeyKind = Literal["hardware", "synced"]
 class PasskeyAttestation(Model):
     clientDataJSON: ClientData
     attestationObject: str = Field(min_length=1, max_length=60000, pattern=B64URL)
-    transports: list[Annotated[str, Field(min_length=1, max_length=32, pattern=r"^[a-z0-9-]+$")]] = Field(default_factory=list, max_length=8)
+    transports: list[Transport] = Field(default_factory=list, max_length=8)
     authenticatorData: str | None = Field(default=None, max_length=60000)      # sent by browsers, not used
     publicKey: str | None = Field(default=None, max_length=4096)
     publicKeyAlgorithm: int | None = None
@@ -525,8 +526,16 @@ class PasskeysResponse(Model):
     passkeys: list[PasskeyView]
 
 
+class PasskeysChangedResponse(Model):
+    """The passkeys after one was confirmed or removed. The session id changed with them, so the CSRF token did."""
+    csrf_token: str
+    passkeys: list[PasskeyView]
+
+
 class PasskeyRegisteredResponse(Model):
-    """`warning` set (a synced passkey): show it and send passkeys/confirm, or the passkey is dropped."""
+    """`warning` set (a synced passkey): show it and send passkeys/confirm, or the passkey is dropped. The
+    session id changed with it, so the CSRF token did."""
+    csrf_token: str
     passkey: PasskeyView
     warning: str | None
 

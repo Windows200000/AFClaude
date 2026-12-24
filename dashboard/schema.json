@@ -763,7 +763,6 @@
      "transports": {
       "items": {
        "maxLength": 32,
-       "minLength": 1,
        "pattern": "^[a-z0-9-]+$",
        "type": "string"
       },
@@ -908,8 +907,12 @@
    },
    "PasskeyRegisteredResponse": {
     "additionalProperties": false,
-    "description": "`warning` set (a synced passkey): show it and send passkeys/confirm, or the passkey is dropped.",
+    "description": "`warning` set (a synced passkey): show it and send passkeys/confirm, or the passkey is dropped. The\nsession id changed with it, so the CSRF token did.",
     "properties": {
+     "csrf_token": {
+      "title": "Csrf Token",
+      "type": "string"
+     },
      "passkey": {
       "$ref": "#/components/schemas/PasskeyView"
      },
@@ -926,6 +929,7 @@
      }
     },
     "required": [
+     "csrf_token",
      "passkey",
      "warning"
     ],
@@ -1140,6 +1144,29 @@
      "disabled_why"
     ],
     "title": "PasskeyView",
+    "type": "object"
+   },
+   "PasskeysChangedResponse": {
+    "additionalProperties": false,
+    "description": "The passkeys after one was confirmed or removed. The session id changed with them, so the CSRF token did.",
+    "properties": {
+     "csrf_token": {
+      "title": "Csrf Token",
+      "type": "string"
+     },
+     "passkeys": {
+      "items": {
+       "$ref": "#/components/schemas/PasskeyView"
+      },
+      "title": "Passkeys",
+      "type": "array"
+     }
+    },
+    "required": [
+     "csrf_token",
+     "passkeys"
+    ],
+    "title": "PasskeysChangedResponse",
     "type": "object"
    },
    "PasskeysResponse": {
@@ -1974,11 +2001,11 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/PasskeysResponse"
+         "$ref": "#/components/schemas/PasskeysChangedResponse"
         }
        }
       },
-      "description": "Remove one of your passkeys."
+      "description": "Remove one of your passkeys: a new cookie and CSRF token, the other sessions end."
      },
      "default": {
       "content": {
@@ -1991,7 +2018,7 @@
       "description": "error (the one error shape, §8)"
      }
     },
-    "summary": "Remove one of your passkeys.",
+    "summary": "Remove one of your passkeys: a new cookie and CSRF token, the other sessions end.",
     "x-access": "session",
     "x-role": "signed_in"
    }
@@ -2382,11 +2409,11 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/PasskeysResponse"
+         "$ref": "#/components/schemas/PasskeysChangedResponse"
         }
        }
       },
-      "description": "Keep a synced passkey after its warning."
+      "description": "Keep a synced passkey after its warning: a new cookie and CSRF token, the other sessions end."
      },
      "default": {
       "content": {
@@ -2399,7 +2426,7 @@
       "description": "error (the one error shape, §8)"
      }
     },
-    "summary": "Keep a synced passkey after its warning.",
+    "summary": "Keep a synced passkey after its warning: a new cookie and CSRF token, the other sessions end.",
     "x-access": "session",
     "x-role": "signed_in"
    }
@@ -2592,7 +2619,7 @@
         }
        }
       },
-      "description": "Save the new passkey. 409: start again or registered already, 422: refused."
+      "description": "Save the new passkey: a new cookie and CSRF token, and a usable one ends the other sessions. 409: start again or registered already, 422: refused."
      },
      "default": {
       "content": {
@@ -2605,7 +2632,7 @@
       "description": "error (the one error shape, §8)"
      }
     },
-    "summary": "Save the new passkey. 409: start again or registered already, 422: refused.",
+    "summary": "Save the new passkey: a new cookie and CSRF token, and a usable one ends the other sessions. 409: start again or registered already, 422: refused.",
     "x-access": "session",
     "x-role": "signed_in"
    }

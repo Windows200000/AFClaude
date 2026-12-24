@@ -83,7 +83,7 @@ class Case(base.Case):
         auth = kit.SoftAuthenticator() if synced else self.key()
         r = self.add(c, token, auth, **({"fmt": "none", "be": True, "bs": True} if synced else {}))
         self.assertEqual(r.status_code, 200, r.text)
-        auth.id = r.json()["passkey"]["id"]
+        auth.id, token = r.json()["passkey"]["id"], r.json()["csrf_token"]
         if synced and confirm:
             r = self.post(c, "auth/passkeys/confirm", {"id": auth.id}, token)
             self.assertEqual(r.status_code, 200, r.text)
@@ -127,7 +127,7 @@ class Account(Case):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual((r.json()["passkey"]["kind"], r.json()["warning"]), ("hardware", None))
         self.assertEqual(self.fetches, 1)                       # the first list, fetched for this
-        pid = r.json()["passkey"]["id"]
+        pid, token = r.json()["passkey"]["id"], r.json()["csrf_token"]
         renamed = self.post(c, "account/passkeys/rename", {"id": pid, "label": "Blue key"}, token)
         self.assertEqual(renamed.json()["passkeys"][0]["label"], "Blue key", renamed.text)
         listed = c.get("/api/v1/account/passkeys", headers={"Sec-Fetch-Site": "same-origin"})
@@ -137,6 +137,7 @@ class Account(Case):
         self.error(self.add(c, token, auth), 422, "validation")   # registered already
         removed = self.post(c, "account/passkeys/remove", {"id": pid}, token)
         self.assertEqual(removed.json()["passkeys"], [], removed.text)
+        token = removed.json()["csrf_token"]
         self.error(self.post(c, "account/passkeys/remove", {"id": pid}, token), 404, "not_found")
         self.assertEqual(self.fetches, 1)
 
@@ -145,9 +146,59 @@ class Account(Case):
         r = self.add(c, token, kit.SoftAuthenticator(), fmt="none", be=True, bs=True)
         self.assertEqual(r.json()["warning"], passkeys.SYNCED_WARNING, r.text)
         self.assertIsNotNone(r.json()["passkey"]["pending_until"])
-        done = self.post(c, "auth/passkeys/confirm", {"id": r.json()["passkey"]["id"]}, token)
+        done = self.post(c, "auth/passkeys/confirm", {"id": r.json()["passkey"]["id"]}, r.json()["csrf_token"])
         self.assertIsNone(done.json()["passkeys"][0]["pending_until"], done.text)
-        self.error(self.post(c, "auth/passkeys/confirm", {"id": r.json()["passkey"]["id"]}, token), 409, "conflict")
+        self.error(self.post(c, "auth/passkeys/confirm", {"id": r.json()["passkey"]["id"]},
+                             done.json()["csrf_token"]), 409, "conflict")
+
+    def test_a_changed_passkey_renews_this_session_and_ends_the_others(self):
+        """As a new password does (6a); a pending passkey changes nothing about who gets in, so it ends none."""
+        auth = self.added(synced=True)
+        device = self.browser()
+        first = self.login_with(auth, device)
+        self.factor(device, first.json()["csrf_token"], "recovery_code", self.recovery.pop(), remember_device=True)
+        c, token = self.signed_browser()
+
+        def devices():
+            return self.conn.execute("SELECT COUNT(*) FROM remembered_devices WHERE revoked_at IS NULL").fetchone()[0]
+
+        def change(send, ends):
+            other = self.browser()
+            self.signed_in(other)
+            old = c.cookies[base.SESSION]
+            self.alerts.clear()
+            r = send()
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertNotEqual(c.cookies[base.SESSION], old)
+            self.assertEqual(self.me(c)["csrf_token"], r.json()["csrf_token"])
+            self.assertEqual(self.me(other)["user"] is None, ends)
+            stale = self.browser()
+            stale.cookies.set(base.SESSION, old)
+            self.assertIsNone(self.me(stale)["user"])
+            self.assertEqual(devices(), 0)
+            [(_, body)] = self.alerts
+            self.assertEqual("signed out everywhere else" in body, ends, body)
+            return r.json()
+
+        self.assertEqual(devices(), 1)
+        added = change(lambda: self.add(c, token, kit.SoftAuthenticator(), fmt="none", be=True, bs=True), False)
+        pid = {"id": added["passkey"]["id"]}
+        done = change(lambda: self.post(c, "auth/passkeys/confirm", pid, added["csrf_token"]), True)
+        done = change(lambda: self.post(c, "account/passkeys/remove", pid, done["csrf_token"]), True)
+        done = change(lambda: self.add(c, done["csrf_token"], self.key()), True)
+        waiting = change(lambda: self.add(c, done["csrf_token"], kit.SoftAuthenticator(), fmt="none", be=True,
+                                          bs=True), False)
+        change(lambda: self.post(c, "account/passkeys/remove", {"id": waiting["passkey"]["id"]},
+                                 waiting["csrf_token"]), False)
+
+    def test_a_refused_change_leaves_the_session_as_it_was(self):
+        c, token = self.signed_browser()
+        old = c.cookies[base.SESSION]
+        self.error(self.post(c, "account/passkeys/remove", {"id": 99}, token), 404, "not_found")
+        self.error(self.post(c, "auth/passkeys/confirm", {"id": 99}, token), 404, "not_found")
+        self.error(self.add(c, token, self.key(), uv=False), 422, "validation")
+        self.assertEqual((c.cookies[base.SESSION], self.me(c)["csrf_token"]), (old, token))
+        self.assertEqual(self.alerts, [])
 
     def test_refusals(self):
         c, token = self.signed_browser()
@@ -333,6 +384,7 @@ class SignIn(Case):
         self.assertEqual(self.error(r, 401, "unauthenticated")["message"],
                          passkeys.MESSAGES["counter_not_increased"])
         self.assertIsNotNone(store.get_passkey(self.conn, auth.id)["disabled_at"])
+        self.assertEqual(store.open_auth_sessions(self.conn, self.ann), [])     # one may be the clone's
 
     def test_an_expired_challenge_and_a_wrong_origin_are_refused(self):
         auth = self.added()

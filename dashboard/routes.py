@@ -56,7 +56,8 @@ from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaRespon
                                  SetupCheckResponse, SetupConfirmRequest, SetupConfirmResponse,
                                  SetupStatusResponse, StepUpRequest, TimeZoneRequest, TimeZoneResponse)
 from dashboard.api_types import (CreationOptions, PasskeyRegisteredResponse, PasskeyRegisterFinishRequest,
-                                 PasskeyRenameRequest, PasskeySignInRequest, PasskeysResponse, RequestOptions,
+                                 PasskeyRenameRequest, PasskeysChangedResponse, PasskeySignInRequest,
+                                 PasskeysResponse, RequestOptions,
                                  SetupPasskeyBeginRequest, SetupPasskeyBeginResponse, SetupPasskeyResponse)
 from dashboard.errors import ApiError, error_response, internal
 from dashboard.security import WRITE_METHODS, PublicUrl, csrf_guard, pre_session_ok, read_body, write_guard
@@ -762,15 +763,16 @@ async def auth_passkey_register_begin(call: Call) -> Reply:
 async def auth_passkey_register_finish(call: Call) -> Reply:
     body = call.json_body(PasskeyRegisterFinishRequest)
     session, uid = _signed_in(call)
-    view, warning = await webauthn.register_finish(call.ctx.passkeys, call.ctx.db_path, session.id_sha256, uid,
-                                                   body.credential, body.label)
-    return Reply(PasskeyRegisteredResponse(passkey=view, warning=warning))
+    reply, cookie = await webauthn.register_finish(call.ctx.passkeys, call.ctx.sessions, call.ctx.db_path, session,
+                                                   uid, body.credential, body.label)
+    return Reply(reply, cookies=(cookie,))
 
 
 async def auth_passkey_confirm(call: Call) -> Reply:
     body = call.json_body(RemoveRequest)
-    _, uid = _signed_in(call)
-    return Reply(await webauthn.confirm(call.ctx.db_path, uid, body.id))
+    session, uid = _signed_in(call)
+    reply, cookie = await webauthn.confirm(call.ctx.sessions, call.ctx.db_path, session, uid, body.id)
+    return Reply(reply, cookies=(cookie,))
 
 
 async def account_passkeys(call: Call) -> Reply:
@@ -786,8 +788,9 @@ async def account_passkey_rename(call: Call) -> Reply:
 
 async def account_passkey_remove(call: Call) -> Reply:
     body = call.json_body(RemoveRequest)
-    _, uid = _signed_in(call)
-    return Reply(await webauthn.remove(call.ctx.db_path, uid, body.id))
+    session, uid = _signed_in(call)
+    reply, cookie = await webauthn.remove(call.ctx.sessions, call.ctx.db_path, session, uid, body.id)
+    return Reply(reply, cookies=(cookie,))
 
 
 async def setup_passkey_begin(call: Call) -> Reply:
@@ -998,18 +1001,21 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              role="signed_in", step_up=True),
     Endpoint("auth_passkey_register_finish", "POST", "/api/v1/auth/passkeys/register/finish", "session",
              PasskeyRegisterFinishRequest, PasskeyRegisteredResponse, auth_passkey_register_finish,
-             "Save the new passkey. 409: start again or registered already, 422: refused.",
+             "Save the new passkey: a new cookie and CSRF token, and a usable one ends the other sessions. 409: start "
+             "again or registered already, 422: refused.",
              role="signed_in", step_up=True),
     Endpoint("auth_passkey_confirm", "POST", "/api/v1/auth/passkeys/confirm", "session", RemoveRequest,
-             PasskeysResponse, auth_passkey_confirm, "Keep a synced passkey after its warning.",
+             PasskeysChangedResponse, auth_passkey_confirm,
+             "Keep a synced passkey after its warning: a new cookie and CSRF token, the other sessions end.",
              role="signed_in", step_up=True),
     Endpoint("account_passkeys", "GET", "/api/v1/account/passkeys", "session", None, PasskeysResponse,
              account_passkeys, "Your passkeys.", role="signed_in"),
     Endpoint("account_passkey_rename", "POST", "/api/v1/account/passkeys/rename", "session", PasskeyRenameRequest,
              PasskeysResponse, account_passkey_rename, "Name one of your passkeys.", role="signed_in"),
     Endpoint("account_passkey_remove", "POST", "/api/v1/account/passkeys/remove", "session", RemoveRequest,
-             PasskeysResponse, account_passkey_remove, "Remove one of your passkeys.", role="signed_in",
-             step_up=True),
+             PasskeysChangedResponse, account_passkey_remove,
+             "Remove one of your passkeys: a new cookie and CSRF token, the other sessions end.",
+             role="signed_in", step_up=True),
     Endpoint("setup_passkey_begin", "POST", "/api/v1/setup/passkey/begin", "public", SetupPasskeyBeginRequest,
              SetupPasskeyBeginResponse, setup_passkey_begin,
              "Set up the link's account with a passkey instead of a password. 404 dead link, 503: no current list "

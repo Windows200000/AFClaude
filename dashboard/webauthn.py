@@ -33,10 +33,11 @@ from starlette.requests import Request
 
 import actions
 import store
-from dashboard import credentials, login, mds_cache, passkey_store, setup
+from dashboard import account, credentials, login, mds_cache, passkey_store, setup
 from dashboard.api_types import (AssertionCredential, CreationOptions, PasskeyDescriptor, PasskeyExtensionsAsked,
-                                 PasskeyParam, PasskeyRp, PasskeySelection, PasskeysResponse, PasskeyUser,
-                                 PasskeyView, RegistrationCredential, RequestOptions, SetupPasskeyResponse)
+                                 PasskeyParam, PasskeyRegisteredResponse, PasskeyRp, PasskeysChangedResponse,
+                                 PasskeySelection, PasskeysResponse, PasskeyUser, PasskeyView,
+                                 RegistrationCredential, RequestOptions, SetupPasskeyResponse)
 from dashboard.auth import factors, mds, passkeys, totp
 from dashboard.errors import ApiError
 from dashboard.security import client_address
@@ -232,12 +233,22 @@ def _verify_registration(pk: Passkeys, claimed: passkey_store.Claimed, sent: Reg
     return _Verified(found, made.credential_id, public_key, tuple(sent.response.transports))
 
 
+def _unsent(_subject: str, _body: str) -> None:
+    """passkey_store's `send` inside a transaction: the alerts wait for _announce."""
+
+
+def _announce(later: list[dict[str, Any]]) -> None:
+    for result in later:
+        actions.deliver_alerts(result, login.send_alert)
+
+
 def _store(conn: sqlite3.Connection, user_id: int, verified: _Verified, label: str | None, *,
-           setup_link: bool = False, send: Callable[[str, str], object] | None = None) -> dict[str, Any]:
+           setup_link: bool = False, keep: str | None = None) -> dict[str, Any]:
+    """Inside the caller's transaction: _announce the result after its commit."""
     try:
         return passkey_store.register(conn, user_id, verified.found, credential_id=verified.credential_id,
                                       public_key=verified.public_key, transports=verified.transports, label=label,
-                                      setup=setup_link, send=send)
+                                      setup=setup_link, keep=keep, send=_unsent)
     except actions.Conflict:
         raise ApiError(409, "conflict", "this passkey is registered already") from None
 
@@ -280,35 +291,65 @@ async def register_begin(pk: Passkeys, guard: login.LoginGuard, db_path: str | N
     return await login._db(db_path, work)
 
 
-async def register_finish(pk: Passkeys, db_path: str | None, session_id: str, user_id: int,
-                          sent: RegistrationCredential, label: str | None) -> tuple[PasskeyView, str | None]:
-    """-> (the stored passkey, the warning to confirm when it is a synced one)."""
-    def work(conn: sqlite3.Connection) -> tuple[PasskeyView, str | None]:
-        claimed = _claim(conn, session_id, "register", user_id)
-        verified = _verify_registration(pk, claimed, sent, conn, pk.keeper.current(conn))
-        out = _store(conn, user_id, verified, label)
-        view = _row_view(conn, out["passkey"]["id"])
-        return view, verified.found.warning
+async def _change(sessions: SessionBackend, session: Session,
+                  work: Callable[[sqlite3.Connection], dict[str, Any]]) -> tuple[Session, str]:
+    """A change of the person's passkeys, `work`, in the transaction that renews this session's id, as a new
+    password's (dashboard.account); it signs them out everywhere else. The alerts go out after the commit."""
+    done: list[dict[str, Any]] = []
 
-    return await login._db(db_path, work)
+    def change(conn: sqlite3.Connection) -> None:
+        done[:] = [work(conn)]          # replaced when the transaction is tried again
+
+    rotated = await account._rotate(sessions, session, change=change)
+    _announce(done)
+    return rotated
 
 
-def _mine(work: Callable[[], object]) -> None:
+async def register_finish(pk: Passkeys, sessions: SessionBackend, db_path: str | None, session: Session,
+                          user_id: int, sent: RegistrationCredential, label: str | None
+                          ) -> tuple[PasskeyRegisteredResponse, str]:
+    """-> (the stored passkey, with the warning to confirm when it is a synced one, and the new cookie)."""
+    def verify(conn: sqlite3.Connection) -> _Verified:
+        claimed = _claim(conn, session.id_sha256, "register", user_id)
+        return _verify_registration(pk, claimed, sent, conn, pk.keeper.current(conn))
+
+    verified = await login._db(db_path, verify)
+    views: list[PasskeyView] = []
+
+    def work(conn: sqlite3.Connection) -> dict[str, Any]:
+        out = _store(conn, user_id, verified, label, keep=session.id_sha256)
+        views[:] = [_row_view(conn, out["passkey"]["id"])]
+        return out
+
+    renewed, cookie = await _change(sessions, session, work)
+    return PasskeyRegisteredResponse(csrf_token=renewed.csrf_token, passkey=views[0],
+                                     warning=verified.found.warning), cookie
+
+
+def _mine(work: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     try:
-        work()
+        return work()
     except store.NotFound:
         raise ApiError(404, "not_found", "you have no such passkey") from None
 
 
-async def confirm(db_path: str | None, user_id: int, passkey_id: int) -> PasskeysResponse:
-    def work(conn: sqlite3.Connection) -> None:
+async def _changed_list(sessions: SessionBackend, db_path: str | None, session: Session, user_id: int,
+                        work: Callable[[sqlite3.Connection], dict[str, Any]]) -> tuple[PasskeysChangedResponse, str]:
+    renewed, cookie = await _change(sessions, session, work)
+    listed = await account_list(db_path, user_id)
+    return PasskeysChangedResponse(csrf_token=renewed.csrf_token, passkeys=listed.passkeys), cookie
+
+
+async def confirm(sessions: SessionBackend, db_path: str | None, session: Session, user_id: int,
+                  passkey_id: int) -> tuple[PasskeysChangedResponse, str]:
+    def work(conn: sqlite3.Connection) -> dict[str, Any]:
         try:
-            _mine(lambda: passkey_store.confirm(conn, user_id, passkey_id))
+            return _mine(lambda: passkey_store.confirm(conn, user_id, passkey_id, keep=session.id_sha256,
+                                                       send=_unsent))
         except actions.Conflict:
             raise ApiError(409, "conflict", "this passkey isn't waiting for a confirmation any more") from None
 
-    await login._db(db_path, work)
-    return await account_list(db_path, user_id)
+    return await _changed_list(sessions, db_path, session, user_id, work)
 
 
 async def rename(db_path: str | None, user_id: int, passkey_id: int, label: str) -> PasskeysResponse:
@@ -316,9 +357,10 @@ async def rename(db_path: str | None, user_id: int, passkey_id: int, label: str)
     return await account_list(db_path, user_id)
 
 
-async def remove(db_path: str | None, user_id: int, passkey_id: int) -> PasskeysResponse:
-    await login._db(db_path, lambda conn: _mine(lambda: passkey_store.remove(conn, user_id, passkey_id)))
-    return await account_list(db_path, user_id)
+async def remove(sessions: SessionBackend, db_path: str | None, session: Session, user_id: int,
+                 passkey_id: int) -> tuple[PasskeysChangedResponse, str]:
+    return await _changed_list(sessions, db_path, session, user_id, lambda conn: _mine(
+        lambda: passkey_store.remove(conn, user_id, passkey_id, keep=session.id_sha256, send=_unsent)))
 
 
 # --- signing in ------------------------------------------------------------------------------------------------
@@ -564,11 +606,11 @@ def _write_setup(conn: sqlite3.Connection, pending: SetupPending, verified: _Ver
                           webauthn_handle=pending.handle.hex())["user_id"]
         if not isinstance(user_id, int):
             raise RuntimeError("the setup link names no user")
-        out = _store(conn, user_id, verified, pending.label, setup_link=True, send=lambda _s, _b: None)
+        out = _store(conn, user_id, verified, pending.label, setup_link=True)
         later.append(out)
         if step is not None:
             passkey_id = out["passkey"]["id"]
-            later.append(passkey_store.confirm(conn, user_id, passkey_id, setup=True, send=lambda _s, _b: None))
+            later.append(passkey_store.confirm(conn, user_id, passkey_id, setup=True, send=_unsent))
             codes, sealed_pepper, hashes = credentials.make_recovery_codes(user_id)
             act("auth.set_totp", user_id=user_id, sealed=credentials.seal_seed(user_id, pending.seed), step=step,
                 version=0)
@@ -577,11 +619,6 @@ def _write_setup(conn: sqlite3.Connection, pending: SetupPending, verified: _Ver
             later.append(act("grant.set", user_id=user_id, scope="owner"))      # last: it closes the setup
         store.end_spending_link(conn)
     return codes, later
-
-
-def _announce(later: list[dict[str, Any]]) -> None:
-    for result in later:
-        actions.deliver_alerts(result, login.send_alert)
 
 
 async def setup_finish(pk: Passkeys, db_path: str | None, session: Session, sent: RegistrationCredential,

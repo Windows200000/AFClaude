@@ -5952,36 +5952,39 @@ def _own_passkey(conn: sqlite3.Connection, ctx: Ctx, what: str, user_id: Any, pa
     return uid, row
 
 
-def _passkey_changed(conn: sqlite3.Connection, uid: int, what: str) -> tuple[list[int], list[dict[str, str]]]:
-    """After a passkey was added, confirmed, removed or disabled: forget the person's remembered devices and
-    alert the owner (deliver_alerts). -> (the devices, the alerts)."""
-    forgotten = store.revoke_remembered_devices(conn, uid)
+def _passkey_result(conn: sqlite3.Connection, uid: int, pid: int, what: str, before: Mapping[str, Any] | None, *,
+                    keep: Any = None, factor: bool = True) -> Result:
+    """After a passkey was added, confirmed, removed or disabled: end the person's sessions but `keep` as any
+    factor change does (factor False: a pending passkey, which signs nobody in, came or went), forget their
+    remembered devices and alert the owner (deliver_alerts)."""
+    if factor:
+        ended, forgotten = _end_logins(conn, uid, keep)
+        effect = "the account was signed out everywhere" + ("" if keep is None else " else")
+    else:
+        ended, forgotten = [], store.revoke_remembered_devices(conn, uid)
+        effect = "the account's remembered browsers were forgotten"
     login = store.get_person_login(conn, uid)
     name = login["username"] if login else _user(conn, uid)["label"]
-    body = (f"{what} of the account {name} on the dashboard, and the account's remembered browsers were "
-            "forgotten. If its owner didn't do that, someone else is in the account: reset its sign-in from a "
-            "terminal on the server.")
-    return forgotten, [{"subject": "The sign-in to the dashboard was changed", "body": body}]
-
-
-def _passkey_result(conn: sqlite3.Connection, uid: int, pid: int, what: str,
-                    before: Mapping[str, Any] | None) -> Result:
-    forgotten, alerts = _passkey_changed(conn, uid, what)
+    body = (f"{what} of the account {name} on the dashboard, and {effect}. If its owner didn't do that, someone "
+            "else is in the account: reset its sign-in from a terminal on the server.")
     row = store.get_passkey(conn, pid)
     view = None if row is None else _passkey_view(row)
-    return Result({"passkey": view, "forgotten_devices": forgotten, "alerts": alerts}, pid, before,
-                  {**(view or {"removed": pid}), "forgotten_devices": forgotten}, changed=True)
+    logins = {"ended_sessions": ended, "forgotten_devices": forgotten}
+    return Result({"passkey": view, **logins,
+                   "alerts": [{"subject": "The sign-in to the dashboard was changed", "body": body}]}, pid, before,
+                  {**(view or {"removed": pid}), **logins}, changed=True)
 
 
-@action("passkey.register", "passkey", secret=("credential_id", "public_key"))
+@action("passkey.register", "passkey", secret=("credential_id", "public_key", "keep"))
 def passkey_register(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, credential_id: Any, public_key: Any,
                      sign_count: Any, aaguid: Any, kind: Any, reason: Any, backup_eligible: Any, backed_up: Any,
                      attestation_format: Any, mds_serial: Any = None, mds_description: Any = None,
-                     mds_key_id: Any = None, transports: Any = None, label: Any = None) -> Result:
+                     mds_key_id: Any = None, transports: Any = None, label: Any = None,
+                     keep: Any = None) -> Result:
     """Save a checked registration (dashboard.auth.passkeys.classify): a hardware passkey is usable at once; a
     synced one is pending until passkey.confirm, for PASSKEY_PENDING at most. A credential id that is
-    registered already, to anyone, is refused.
-    -> {passkey, forgotten_devices, alerts}."""
+    registered already, to anyone, is refused. keep: the session (id hash) a usable one doesn't end.
+    -> {passkey, ended_sessions, forgotten_devices, alerts}."""
     _refuse_autonomous(conn, ctx, "passkey.register")
     uid = _person(conn, user_id)["id"]
     if ctx.actor != "setup":
@@ -6013,18 +6016,18 @@ def passkey_register(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, credentia
                             transports=json.dumps(names_), label=name, pending_until=pending)
     what = ("A synced passkey was added, waiting for its confirmation, to the sign-in" if pending else
             f"A {'hardware' if kind == 'hardware' else 'synced'} passkey was added to the sign-in")
-    return _passkey_result(conn, uid, pid, what, None)
+    return _passkey_result(conn, uid, pid, what, None, keep=keep, factor=pending is None)
 
 
-@action("passkey.confirm", "passkey")
-def passkey_confirm(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id: Any) -> Result:
-    """The person confirmed the warning: the pending synced passkey becomes usable, if its time isn't up.
-    -> {passkey, forgotten_devices, alerts}."""
+@action("passkey.confirm", "passkey", secret=("keep",))
+def passkey_confirm(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id: Any, keep: Any = None) -> Result:
+    """The person confirmed the warning: the pending synced passkey becomes usable, if its time isn't up. keep:
+    the session (id hash) it doesn't end. -> {passkey, ended_sessions, forgotten_devices, alerts}."""
     uid, row = _own_passkey(conn, ctx, "passkey.confirm", user_id, passkey_id, pages=("setup",))
     if not store.confirm_passkey(conn, row["id"], store.iso_ms(store._utcnow())):
         raise Conflict("this passkey isn't waiting for a confirmation")
     return _passkey_result(conn, uid, row["id"], "A synced passkey was confirmed for the sign-in",
-                           _passkey_view(row))
+                           _passkey_view(row), keep=keep)
 
 
 @action("passkey.rename", "passkey")
@@ -6037,24 +6040,27 @@ def passkey_rename(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id:
                   {"label": name})
 
 
-@action("passkey.remove", "passkey")
-def passkey_remove(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id: Any) -> Result:
+@action("passkey.remove", "passkey", secret=("keep",))
+def passkey_remove(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id: Any, keep: Any = None) -> Result:
     """Delete one's own passkey (also how a pending one is cancelled). Refusing to remove the last way in is
-    the factors page's rule (6b P8), not this action's. -> {passkey: None, forgotten_devices, alerts}."""
+    the factors page's rule (6b P8), not this action's. keep: the session (id hash) it doesn't end.
+    -> {passkey: None, ended_sessions, forgotten_devices, alerts}."""
     uid, row = _own_passkey(conn, ctx, "passkey.remove", user_id, passkey_id)
     store.delete_passkey(conn, row["id"])
-    return _passkey_result(conn, uid, row["id"], "A passkey was removed from the sign-in", _passkey_view(row))
+    return _passkey_result(conn, uid, row["id"], "A passkey was removed from the sign-in", _passkey_view(row),
+                           keep=keep, factor=row["pending_until"] is None)
 
 
 @action("passkey.disable", "passkey")
 def passkey_disable(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, passkey_id: Any, reason: Any) -> Result:
     """Switch a passkey off after a failed check (dashboard.auth.passkeys.check_assertion: a clone, a changed
-    backup state), by the login page or the signed-in person; it stays listed with the reason. A no-op on one
-    that is off already. -> {passkey, forgotten_devices, alerts}."""
+    backup state), by the login page or the signed-in person; it stays listed with the reason. Every session
+    ends: one of them may be the clone's. A no-op on one that is off already.
+    -> {passkey, ended_sessions, forgotten_devices, alerts}."""
     uid, row = _own_passkey(conn, ctx, "passkey.disable", user_id, passkey_id, pages=("login",))
     why = _printable(reason, "reason")
     if not store.disable_passkey(conn, row["id"], why):
-        return Result({"passkey": _passkey_view(row), "forgotten_devices": [], "alerts": []}, row["id"], None,
+        return Result({"passkey": _passkey_view(row), "ended_sessions": [], "forgotten_devices": [], "alerts": []}, row["id"], None,
                       None, changed=False)
     return _passkey_result(conn, uid, row["id"], f"A passkey was switched off ({why}) in the sign-in",
                            _passkey_view(row))

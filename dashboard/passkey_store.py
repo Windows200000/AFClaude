@@ -76,10 +76,11 @@ def claim_challenge(conn: sqlite3.Connection, *, session_id: str, purpose: str,
 
 def register(conn: sqlite3.Connection, user_id: int, found: passkeys.Classification, *, credential_id: bytes,
              public_key: bytes, transports: Sequence[str] = (), label: Optional[str] = None, setup: bool = False,
-             send: Optional[Send] = None) -> dict[str, Any]:
+             keep: Optional[str] = None, send: Optional[Send] = None) -> dict[str, Any]:
     """Save a classified registration. public_key: the COSE key's CBOR. setup: called by the setup page,
-    inside the transaction that spends its link. A refused classification raises ValueError.
-    -> the action's {passkey, forgotten_devices, alerts}; passkey["pending_until"] set = synced, to be
+    inside the transaction that spends its link. keep: the session id hash a usable one leaves signed in. A
+    refused classification raises ValueError.
+    -> the action's {passkey, ended_sessions, forgotten_devices, alerts}; passkey["pending_until"] set = synced, to be
     confirmed (show passkeys.SYNCED_WARNING)."""
     if found.kind == "refused":
         raise ValueError(f"this passkey was refused: {found.reason}")
@@ -88,14 +89,14 @@ def register(conn: sqlite3.Connection, user_id: int, found: passkeys.Classificat
               "backup_eligible": found.backup_eligible, "backed_up": found.backed_up,
               "attestation_format": found.attestation_format, "mds_serial": found.mds_serial,
               "mds_description": found.mds_description, "mds_key_id": found.mds_key_id,
-              "transports": list(transports), "label": label}
+              "transports": list(transports), "label": label, "keep": keep}
     return _alerted(_perform(conn, "passkey.register", params, "setup" if setup else f"user:{user_id}"), send)
 
 
 def confirm(conn: sqlite3.Connection, user_id: int, passkey_id: int, *, setup: bool = False,
-            send: Optional[Send] = None) -> dict[str, Any]:
+            keep: Optional[str] = None, send: Optional[Send] = None) -> dict[str, Any]:
     """Make a pending synced passkey usable (actions.Conflict after its time)."""
-    return _alerted(_perform(conn, "passkey.confirm", {"user_id": user_id, "passkey_id": passkey_id},
+    return _alerted(_perform(conn, "passkey.confirm", {"user_id": user_id, "passkey_id": passkey_id, "keep": keep},
                              "setup" if setup else f"user:{user_id}"), send)
 
 
@@ -105,10 +106,10 @@ def rename(conn: sqlite3.Connection, user_id: int, passkey_id: int, label: str) 
     return out
 
 
-def remove(conn: sqlite3.Connection, user_id: int, passkey_id: int, *,
+def remove(conn: sqlite3.Connection, user_id: int, passkey_id: int, *, keep: Optional[str] = None,
            send: Optional[Send] = None) -> dict[str, Any]:
     """Delete one's own passkey (a pending one: cancel)."""
-    return _alerted(_perform(conn, "passkey.remove", {"user_id": user_id, "passkey_id": passkey_id},
+    return _alerted(_perform(conn, "passkey.remove", {"user_id": user_id, "passkey_id": passkey_id, "keep": keep},
                              f"user:{user_id}"), send)
 
 

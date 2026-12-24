@@ -248,9 +248,11 @@ export interface PasskeyRegisterFinishRequest {
 }
 
 /**
- * `warning` set (a synced passkey): show it and send passkeys/confirm, or the passkey is dropped.
+ * `warning` set (a synced passkey): show it and send passkeys/confirm, or the passkey is dropped. The
+ * session id changed with it, so the CSRF token did.
  */
 export interface PasskeyRegisteredResponse {
+  readonly csrf_token: string;
   readonly passkey: PasskeyView;
   readonly warning: string | null;
 }
@@ -296,6 +298,14 @@ export interface PasskeyView {
   readonly pending_until: string | null;
   readonly disabled_at: string | null;
   readonly disabled_why: string | null;
+}
+
+/**
+ * The passkeys after one was confirmed or removed. The session id changed with them, so the CSRF token did.
+ */
+export interface PasskeysChangedResponse {
+  readonly csrf_token: string;
+  readonly passkeys: readonly PasskeyView[];
 }
 
 export interface PasskeysResponse {
@@ -533,10 +543,10 @@ export interface EndpointTypes {
   readonly auth_passkey_factor_finish: { readonly params: null; readonly request: PasskeySignInRequest; readonly response: LoginResponse };
   readonly auth_passkey_register_begin: { readonly params: null; readonly request: null; readonly response: CreationOptions };
   readonly auth_passkey_register_finish: { readonly params: null; readonly request: PasskeyRegisterFinishRequest; readonly response: PasskeyRegisteredResponse };
-  readonly auth_passkey_confirm: { readonly params: null; readonly request: RemoveRequest; readonly response: PasskeysResponse };
+  readonly auth_passkey_confirm: { readonly params: null; readonly request: RemoveRequest; readonly response: PasskeysChangedResponse };
   readonly account_passkeys: { readonly params: null; readonly request: null; readonly response: PasskeysResponse };
   readonly account_passkey_rename: { readonly params: null; readonly request: PasskeyRenameRequest; readonly response: PasskeysResponse };
-  readonly account_passkey_remove: { readonly params: null; readonly request: RemoveRequest; readonly response: PasskeysResponse };
+  readonly account_passkey_remove: { readonly params: null; readonly request: RemoveRequest; readonly response: PasskeysChangedResponse };
   readonly setup_passkey_begin: { readonly params: null; readonly request: SetupPasskeyBeginRequest; readonly response: SetupPasskeyBeginResponse };
   readonly setup_passkey_finish: { readonly params: null; readonly request: PasskeyRegisterFinishRequest; readonly response: SetupPasskeyResponse };
   readonly setup_passkey_confirm: { readonly params: null; readonly request: SetupConfirmRequest; readonly response: SetupConfirmResponse };
