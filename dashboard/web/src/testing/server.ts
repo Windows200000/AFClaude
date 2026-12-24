@@ -2,7 +2,7 @@
 // sessions, its CSRF tokens and its refusals, so that the flow is tested against what the server does
 // and not only against made-up answers. Only tests import it.
 import { clientFromCore, RequestCore, type Client, type Transport } from "../api/client.ts";
-import type { ErrorCode, JsonValue, MeUser } from "../api/types.gen.ts";
+import type { ErrorCode, JsonValue, MeUser, PasskeyView } from "../api/types.gen.ts";
 import { CREATION, REQUEST } from "./passkeys.ts";
 
 export const PASSWORD = "made up one";
@@ -31,6 +31,8 @@ export class FakeServer {
     time_zone_moves_run_hours: false };
   time_zone = "Europe/Berlin";
   remember_days = 7;
+  /** The signed-in person's passkeys; a new one is of `passkeyKind`. */
+  passkeys: PasskeyView[] = [];
   /** The outside sign-in's label; null: none is set up. */
   provider: string | null = null;
   /** What the passkey that signs in is (a synced one still owes a code). */
@@ -102,6 +104,34 @@ export class FakeServer {
 
   private rotated(): Response {
     return answer(200, { csrf_token: this.renew({ kind: "in" }) });
+  }
+
+  /** Adding, naming and removing passkeys (dashboard/webauthn.py); what changes them gives a new session. */
+  private passkey(name: string, sent: Record<string, unknown>): Response {
+    if (name !== "passkeys/rename" && !this.fresh) return refused(403, "step_up_required", "confirm it's you");
+    if (name === "register/begin") return answer(200, CREATION);
+    if (name === "register/finish") {
+      const synced = this.passkeyKind === "synced";
+      const added: PasskeyView = { id: this.passkeys.length + 1, label: "New passkey", kind: this.passkeyKind,
+        message: synced ? "made-up synced" : "made-up hardware", model: null, created_at: "2027-03-17T10:00:00Z",
+        last_used_at: null, pending_until: synced ? "2027-03-17T10:05:00Z" : null, disabled_at: null,
+        disabled_why: null };
+      this.passkeys = [...this.passkeys, added];
+      return answer(200, { csrf_token: this.renew({ kind: "in" }), passkey: added,
+        warning: synced ? "made-up synced warning" : null });
+    }
+    if (!this.passkeys.some((item) => item.id === sent["id"])) {
+      return refused(404, "not_found", "you have no such passkey");
+    }
+    if (name === "passkeys/rename") {
+      this.passkeys = this.passkeys.map((item) => item.id === sent["id"]
+        ? { ...item, label: String(sent["label"]) } : item);
+      return answer(200, { passkeys: this.passkeys });
+    }
+    this.passkeys = name === "confirm"
+      ? this.passkeys.map((item) => item.id === sent["id"] ? { ...item, pending_until: null } : item)
+      : this.passkeys.filter((item) => item.id !== sent["id"]);
+    return answer(200, { csrf_token: this.renew({ kind: "in" }), passkeys: this.passkeys });
   }
 
   /** The first step was right and a second one is owed. */
@@ -203,6 +233,10 @@ export class FakeServer {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");
       return answer(200, { name: this.user.name, app_added_at: this.app_added_at, codes_left: this.codesLeft,
         sessions: this.sessions, devices: this.devices });
+    }
+    if (path === "/api/v1/account/passkeys" && method === "GET") {
+      if (this.who.kind !== "in") return refused(401, "unauthenticated");
+      return answer(200, { passkeys: this.passkeys });
     }
     if (path === "/api/v1/setup/status") return answer(200, { status: this.owned ? "done" : "open" });
     if (path === "/api/v1/auth/oidc") {
@@ -311,6 +345,12 @@ export class FakeServer {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");
       this.who = { kind: "none" };
       return answer(200, { signed_in: false });
+    }
+    const passkey = /^\/api\/v1\/(?:auth\/passkeys\/(register\/begin|register\/finish|confirm)|account\/(passkeys\/(?:rename|remove)))$/
+      .exec(path);
+    if (passkey !== null) {
+      if (this.who.kind !== "in") return refused(401, "unauthenticated");
+      return this.passkey(passkey[1] ?? passkey[2] ?? "", sent);
     }
     if (path === "/api/v1/auth/stepup/factor" || path.startsWith("/api/v1/account/")) {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");

@@ -3,8 +3,9 @@
 // only while their screen is open; a password is never kept: it is read from its form when sent. Whoever
 // is signed out, or finds another person signed in, is handed back to the sign-in with nothing left here.
 import type { ApiResult, Client } from "./api/client.ts";
-import type { AccountResponse, StepUpRequest } from "./api/types.gen.ts";
-import { failureOf, staleSession } from "./session.ts";
+import type { AccountResponse, PasskeyView, StepUpRequest } from "./api/types.gen.ts";
+import { createPasskey, type CredentialSource } from "./auth/webauthn.ts";
+import { failureOf, serverRefusal, staleSession } from "./session.ts";
 import type { AppSecret } from "./views/auth.ts";
 import type { Failure, Refused, Reply } from "./views/forms.ts";
 
@@ -33,13 +34,17 @@ export interface AccountState {
   readonly password?: Reply;
   readonly app?: AppChange;
   readonly codes?: CodesChange;
+  /** Loaded with the overview. */
+  readonly passkeys: readonly PasskeyView[];
+  /** A synced passkey that is kept only once its warning is read (D-159). */
+  readonly synced?: { readonly id: number; readonly warning: string };
   /** Set while the server wants password and code again before it goes on. */
   readonly step_up?: { readonly error?: Failure };
 }
 
 type Patch = { readonly [K in keyof AccountState]?: AccountState[K] | undefined };
 
-const EMPTY: AccountState = { overview: null, busy: false, problem: null };
+const EMPTY: AccountState = { overview: null, busy: false, problem: null, passkeys: [] };
 
 export interface NewPasswordValues {
   readonly current: string;
@@ -57,16 +62,23 @@ export class AccountPage {
   private readonly client: Client;
   private readonly user: { readonly id: number; readonly name: string };
   private readonly onLeave: () => void;
+  private readonly credentials: CredentialSource | null;
   private readonly listeners = new Set<(state: AccountState) => void>();
   /** The change that waits for the step-up. */
   private waiting: (() => Promise<void>) | null = null;
   private closed = false;
 
   /** `onLeave`: this person isn't signed in here any more. */
-  constructor(client: Client, user: { readonly id: number; readonly name: string }, onLeave: () => void) {
+  constructor(client: Client, user: { readonly id: number; readonly name: string }, onLeave: () => void,
+              credentials: CredentialSource | null = null) {
     this.client = client;
     this.user = user;
     this.onLeave = onLeave;
+    this.credentials = credentials;
+  }
+
+  get canPasskey(): boolean {
+    return this.credentials !== null;
   }
 
   get state(): AccountState {
@@ -156,6 +168,54 @@ export class AccountPage {
     if (!this.current.busy) this.set({ codes: undefined });
   }
 
+  async addPasskey(): Promise<void> {
+    const credentials = this.credentials;
+    if (credentials === null) return;
+    const failed = (error: Refusal): void => this.set({ problem: serverRefusal(error) });
+    await this.change(() => this.client.api.auth_passkey_register_begin(null), async (options) => {
+      const made = await createPasskey(credentials, options);
+      if (this.closed) return;
+      if (!made.ok) return this.set({ problem: { kind: "refused", message: made.message } });
+      await this.attempt(() => this.client.api.auth_passkey_register_finish({ credential: made.credential }),
+        async (value) => {
+          if (value.warning !== null) this.set({ synced: { id: value.passkey.id, warning: value.warning } });
+          await this.reload();
+        }, async (error) => {
+          failed(error);
+          // whether it was stored isn't known without an answer
+          await this.reload();
+        }, true);
+    }, failed, { synced: undefined });
+  }
+
+  /** The warning again, for a synced passkey that is still waiting. */
+  reviewPasskey(id: number): void {
+    const passkey = this.current.passkeys.find((item) => item.id === id);
+    if (this.current.busy || passkey === undefined || passkey.pending_until === null) return;
+    this.set({ synced: { id, warning: passkey.message } });
+  }
+
+  /** The warning was read: the passkey counts from now on. */
+  async keepPasskey(): Promise<void> {
+    const at = this.current.synced;
+    if (at === undefined) return;
+    await this.remove(() => this.client.api.auth_passkey_confirm({ id: at.id }), { synced: undefined });
+  }
+
+  async dropPasskey(): Promise<void> {
+    const at = this.current.synced;
+    if (at === undefined) return;
+    await this.remove(() => this.client.api.account_passkey_remove({ id: at.id }), { synced: undefined });
+  }
+
+  async renamePasskey(id: number, label: string): Promise<void> {
+    await this.remove(() => this.client.api.account_passkey_rename({ id, label }));
+  }
+
+  async removePasskey(id: number): Promise<void> {
+    await this.remove(() => this.client.api.account_passkey_remove({ id }));
+  }
+
   async endSession(id: number): Promise<void> {
     await this.remove(() => this.client.api.account_session_end({ id }));
   }
@@ -192,12 +252,12 @@ export class AccountPage {
     this.set({ step_up: undefined });
   }
 
-  private async remove(send: () => Promise<ApiResult<unknown>>): Promise<void> {
+  private async remove(send: () => Promise<ApiResult<unknown>>, clear: Patch = {}): Promise<void> {
     // the list is loaded again either way: what a failed call did isn't known
     await this.change(send, () => this.reload(), async (error) => {
       this.set({ problem: explained(error) });
       await this.reload();
-    });
+    }, clear);
   }
 
   private async change<T>(send: () => Promise<ApiResult<T>>, done: (value: T) => void | Promise<void>,
@@ -242,7 +302,7 @@ export class AccountPage {
     const result = await this.call(() => this.client.api.account_overview(null));
     if (result === null) return;
     // never the list from before shown as today's
-    if (!result.ok) return this.set({ overview: null, problem: failureOf(result) });
+    if (!result.ok) return this.set({ overview: null, passkeys: [], problem: failureOf(result) });
     // reads need no token: another tab may have signed another person in
     if (result.value.name !== this.user.name) {
       const me = await this.client.api.me(null);
@@ -251,7 +311,11 @@ export class AccountPage {
         return;
       }
     }
-    this.set({ overview: result.value });
+    // after the overview, not beside it: a change may give a new session in between
+    const keys = await this.call(() => this.client.api.account_passkeys(null));
+    if (keys === null) return;
+    if (!keys.ok) return this.set({ overview: null, passkeys: [], problem: failureOf(keys) });
+    this.set({ overview: result.value, passkeys: keys.value.passkeys });
   }
 
   private leave(): null {

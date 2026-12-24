@@ -35,7 +35,8 @@ const SETUP_STATES: readonly SetupState[] = [{ step: "checking" }, { step: "dead
 const ACTIONS: AccountActions = { changePassword: nothing, replaceApp: nothing, confirmApp: nothing, cancelApp: nothing,
   newCodes: nothing, codesSaved: nothing, cancelCodes: nothing, stepUp: nothing, cancelStepUp: nothing,
   signOut: nothing, endSession: nothing, endOtherSessions: nothing, forgetDevice: nothing, forgetAllDevices: nothing,
-  timeZone: nothing };
+  addPasskey: nothing, reviewPasskey: nothing, keepPasskey: nothing, dropPasskey: nothing, renamePasskey: nothing,
+  removePasskey: nothing, timeZone: nothing };
 const account = (more: Partial<AccountData> = {}): string =>
   render(h(Account, { data: { ...sampleAccount("owner", NOW, "Europe/Berlin"), ...more }, actions: ACTIONS }));
 
@@ -187,7 +188,7 @@ test("the preview shows each screen by its address", () => {
     return render(h(PreviewApp, { env }));
   };
   assert.ok(at("/login").includes(">Sign in</h1>") && !at("/login").includes("topbar"));
-  assert.ok(at("/setup").includes("Step 1 of 3"));
+  assert.ok(at("/setup").includes("Save a passkey"));
   assert.ok(at("/account").includes("Recovery codes") && at("/account").includes("topbar"));
   const demo = (node: VNode<never>): string => render(node);
   assert.ok(demo(h(SignInDemo, { answer: "works", onSignedIn: nothing }) as VNode<never>).includes("Sign in"));

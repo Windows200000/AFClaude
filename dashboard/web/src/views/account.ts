@@ -1,14 +1,17 @@
-// The account page (design F11): your own sign-in. Passkeys and outside sign-in come with phase
+// The account page (design F11): your own sign-in. Linking an outside sign-in comes later in phase
 // 6b. A function of its props; accountPage.ts holds the state and talks to the server.
 import { h, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import type { AppChange, CodesChange, NewPasswordValues } from "../accountPage.ts";
-import type { StepUpRequest } from "../api/types.gen.ts";
+import type { PasskeyView, StepUpRequest } from "../api/types.gen.ts";
+import { UNSUPPORTED } from "../auth/webauthn.ts";
 import { Dialog } from "../components/dialog.ts";
+import { Tooltip } from "../components/tooltip.ts";
 import { AppStep, RecoveryCodes, ZoneSelect } from "./auth.ts";
 import { Button, CodeInput, ErrorText, failureText, Form, Input, MAX_PASSWORD_INPUT, NewPassword,
   RecoveryInput, Submit, type Failure, type Refused, type Reply } from "./forms.ts";
 import { Age, type Clock } from "./parts.ts";
+import { PhoneNote, SyncedWarning } from "./passkeys.ts";
 import type { Role } from "./types.ts";
 
 /** A browser that is signed in. */
@@ -39,6 +42,11 @@ export interface AccountData {
   readonly password?: Reply;
   readonly app?: AppChange;
   readonly codes?: CodesChange;
+  readonly passkeys: readonly PasskeyView[];
+  /** False: this browser can't make passkeys. */
+  readonly canPasskey: boolean;
+  /** A new or waiting synced passkey's warning is open (D-159). */
+  readonly synced?: { readonly warning: string };
   /** Set while password and code are asked for again. */
   readonly stepUp?: { readonly error?: Failure };
   /** The last change that has no form of its own (a button, the time zone) failed. */
@@ -58,6 +66,12 @@ export interface AccountActions {
   readonly codesSaved: () => void;
   /** Keeps the old codes. */
   readonly cancelCodes: () => void;
+  readonly addPasskey: () => void;
+  readonly reviewPasskey: (id: number) => void;
+  readonly keepPasskey: () => void;
+  readonly dropPasskey: () => void;
+  readonly renamePasskey: (id: number, label: string) => void;
+  readonly removePasskey: (id: number) => void;
   readonly stepUp: (password: string, kind: StepUpRequest["kind"], code: string) => void;
   readonly cancelStepUp: () => void;
   readonly signOut: () => void;
@@ -103,6 +117,51 @@ function Devices(props: { readonly rows: readonly Row[]; readonly action: string
 
 function Done(props: { readonly text: string }) {
   return h("p", { className: "form-done", role: "status" }, props.text);
+}
+
+const MAX_LABEL = 100;
+
+function Passkey(props: { readonly passkey: PasskeyView; readonly clock: Clock; readonly busy: boolean | undefined;
+  readonly actions: AccountActions }) {
+  const { passkey, clock, busy, actions } = props;
+  const [renaming, setRenaming] = useState(false);
+  if (renaming) {
+    return h("li", null, h(Form, {
+      answer: null,
+      busy,
+      label: `Rename ${passkey.label}`,
+      onSend: (value) => {
+        setRenaming(false);
+        actions.renamePasskey(passkey.id, value("label").trim());
+      },
+      children: [
+        h(Input, { label: "Name", name: "label", autocomplete: "off", maxlength: MAX_LABEL,
+          value: passkey.label }),
+        h("div", { className: "account-row" }, [
+          h(Submit, { text: "Save", busy }),
+          h(Button, { text: "Cancel", onClick: () => setRenaming(false) }),
+        ]),
+      ],
+    }));
+  }
+  const pending = passkey.pending_until !== null;
+  const off = passkey.disabled_at !== null;
+  return h("li", null, [
+    h("span", { className: "device-name" }, passkey.label),
+    h("span", { className: "tag" }, h(Tooltip, { short: passkey.message,
+      children: passkey.kind === "hardware" ? "Hardware" : "Synced" })),
+    off ? h("span", { className: "tag tag-warn" }, h(Tooltip, {
+      short: passkey.disabled_why ?? "It can't be used to sign in.", children: "Switched off" })) : null,
+    pending ? h("span", { className: "tag tag-warn" }, "Not kept yet") : null,
+    h("span", { className: "device-age" }, passkey.last_used_at === null
+      ? ["added ", h(Age, { at: passkey.created_at, clock }), " ago"]
+      : ["used ", h(Age, { at: passkey.last_used_at, clock }), " ago"]),
+    pending ? h(Button, { text: "Review", label: `Review ${passkey.label}`, busy,
+      onClick: () => actions.reviewPasskey(passkey.id) }) : null,
+    h(Button, { text: "Rename", label: `Rename ${passkey.label}`, busy, onClick: () => setRenaming(true) }),
+    h(Button, { text: "Remove", label: `Remove ${passkey.label}`, busy,
+      onClick: () => actions.removePasskey(passkey.id) }),
+  ]);
 }
 
 /** Password and a code again, for the changes that need a sign-in just made. */
@@ -208,6 +267,16 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
         codes?.step === "done" ? h(Done, { text: "New codes in use." }) : null,
         codes?.step === "failed" ? h(ErrorText, { of: codes.error, text: failureText(codes.error, "") }) : null,
       ]) }),
+    h(Part, { title: "Passkeys", children: h("div", null, [
+      data.passkeys.length === 0 ? h("p", { className: "empty" }, "No passkey yet.")
+        : h("ul", { className: "devices" }, data.passkeys.map((passkey) =>
+          h(Passkey, { key: passkey.id, passkey, clock, busy, actions }))),
+      data.canPasskey ? h("div", { className: "account-row" }, h(Button, { text: "Add a passkey", busy,
+        onClick: actions.addPasskey })) : h("p", { className: "empty" }, UNSUPPORTED),
+      data.canPasskey ? h(PhoneNote, {}) : null,
+    ]) }),
+    data.synced === undefined ? null : h(SyncedWarning, { warning: data.synced.warning, keep: "Keep it",
+      drop: "Remove it", busy, onKeep: actions.keepPasskey, onDrop: actions.dropPasskey }),
     h(Part, { title: "Signed in", children: h(Devices, {
       rows: data.sessions.map((item) => ({ id: item.id, label: item.label,
         detail: item.current ? null : h(Age, { at: item.lastSeen, clock }) })),

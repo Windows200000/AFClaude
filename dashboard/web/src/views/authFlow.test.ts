@@ -118,6 +118,7 @@ test("setup: away at first can be retried; the app step leads back; a wrong code
   assert.notEqual(offline.alert(), first);
 
   const page = mount(h(SetupDemo, { answer: "wrong_code", onDone: nothing }));
+  await page.press(page.button("Use a password instead"));
   await page.send(CREDENTIALS);
   assert.ok(page.text().includes("Step 2 of 3"));
   assert.equal(page.document.activeElement?.textContent, "Add your app");
@@ -125,6 +126,7 @@ test("setup: away at first can be retried; the app step leads back; a wrong code
   assert.equal(page.field("code").value, "");
   assert.equal(page.alert()?.textContent, "That code is wrong.");
   await page.press(page.button("Start over"));
+  await page.press(page.button("Use a password instead"));
   assert.ok(page.text().includes("Step 1 of 3"));
   assert.equal(page.field("password").value, "", "the password of the earlier try is gone");
 });
@@ -132,6 +134,7 @@ test("setup: away at first can be retried; the app step leads back; a wrong code
 test("setup: the codes go on only after the saved tick, and busy steps send nothing", async () => {
   let done = 0;
   const page = mount(h(SetupDemo, { answer: "new", onDone: () => { done += 1; } }));
+  await page.press(page.button("Use a password instead"));
   await page.send(CREDENTIALS);
   await page.send({ code: "123456" });
   assert.equal(page.document.activeElement?.textContent, "Save your recovery codes");
@@ -199,9 +202,12 @@ test("account: while busy no button acts", async () => {
     confirmApp: note("confirm"), cancelApp: note("cancel"), newCodes: note("codes"), codesSaved: note("saved"),
     cancelCodes: note("keep"), stepUp: note("step-up"), cancelStepUp: note("no step-up"), signOut: note("out"),
     endSession: note("session"), endOtherSessions: note("sessions"), forgetDevice: note("forget"),
-    forgetAllDevices: note("devices"), timeZone: note("zone") };
+    forgetAllDevices: note("devices"), addPasskey: note("add"), reviewPasskey: note("review"),
+    keepPasskey: note("keep-passkey"), dropPasskey: note("drop-passkey"), renamePasskey: note("rename"),
+    removePasskey: note("remove-passkey"), timeZone: note("zone") };
   const page = mount(h(Account, { data: { ...sampleAccount("owner", NOW, "Europe/Berlin"), busy: true }, actions }));
   for (const text of ["Replace", "Make new codes", "Forget", "Sign out"]) await page.press(page.button(text));
+  for (const text of ["Add a passkey", "Remove"]) await page.press(page.button(text));
   await page.send({ current: "old made up one", password: "new made up one" });
   assert.deepEqual(pressed, []);
 });

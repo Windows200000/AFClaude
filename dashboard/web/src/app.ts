@@ -62,11 +62,13 @@ export interface AccountScreenProps {
   readonly onTimeZone: (zone: string) => void;
   /** This person isn't signed in here any more. */
   readonly onLeave: () => void;
+  /** Makes passkeys; null or left out: this browser can't. */
+  readonly credentials?: CredentialSource | null;
 }
 
 /** The account page while it is open: what it holds is dropped when it closes. */
 export function AccountScreen(props: AccountScreenProps) {
-  const [page] = useState(() => new AccountPage(props.client, props.user, props.onLeave));
+  const [page] = useState(() => new AccountPage(props.client, props.user, props.onLeave, props.credentials ?? null));
   const [state, setState] = useState(page.state);
   useEffect(() => {
     const stop = page.subscribe(setState);
@@ -98,6 +100,9 @@ export function AccountScreen(props: AccountScreenProps) {
       ...(state.password === undefined ? {} : { password: state.password }),
       ...(state.app === undefined ? {} : { app: state.app }),
       ...(state.codes === undefined ? {} : { codes: state.codes }),
+      passkeys: state.passkeys,
+      canPasskey: page.canPasskey,
+      ...(state.synced === undefined ? {} : { synced: state.synced }),
       ...(state.step_up === undefined ? {} : { stepUp: state.step_up }),
     },
     actions: {
@@ -108,6 +113,12 @@ export function AccountScreen(props: AccountScreenProps) {
       newCodes: () => void page.newCodes(),
       codesSaved: () => void page.codesSaved(),
       cancelCodes: () => page.cancelCodes(),
+      addPasskey: () => void page.addPasskey(),
+      reviewPasskey: (id) => page.reviewPasskey(id),
+      keepPasskey: () => void page.keepPasskey(),
+      dropPasskey: () => void page.dropPasskey(),
+      renamePasskey: (id, label) => void page.renamePasskey(id, label),
+      removePasskey: (id) => void page.removePasskey(id),
       stepUp: (password, kind, code) => void page.stepUp(password, kind, code),
       cancelStepUp: () => page.cancelStepUp(),
       signOut: props.onSignOut,
@@ -126,7 +137,7 @@ function signedInEnv(env: NavigationEnv): NavigationEnv {
 }
 
 function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client; readonly session: SignInSession;
-  readonly role: Role;
+  readonly role: Role; readonly credentials: CredentialSource | null;
   readonly state: Extract<SessionState, { readonly step: "signed_in" }> }) {
   const { user, time_zone, problem, zone_error: zoneError, busy } = props.state;
   const [browser] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -140,6 +151,7 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
   return h(Fragment, null, [
     h(Shell, { env, state: { ...PLACEHOLDER_STATE, role: props.role },
       account: h(AccountScreen, { client: props.client, user, role: props.role, timeZone: time_zone,
+        credentials: props.credentials,
         problem: problem ?? zoneError ?? null, busy, onSignOut: () => void props.session.signOut(),
         onTimeZone: save, onLeave: () => void props.session.load() }) }),
     user.time_zone_set || dismissed ? null : h(TimeZonePopup, { browser, current: time_zone,
@@ -206,7 +218,7 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
   }
   if (state.step === "signed_in" && state.user.role !== null) {
     // another person in this browser starts with a fresh app: nothing of the one before stays
-    return h(SignedIn, { key: state.user.id, env: props.env, client: props.client, session, role: state.user.role,
+    return h(SignedIn, { key: state.user.id, env: props.env, client: props.client, credentials, session, role: state.user.role,
       state });
   }
   return h("main", { className: "bare", "data-view": "login" }, h(SessionScreen, { session, state,

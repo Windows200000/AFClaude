@@ -5,6 +5,7 @@
 import { h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { clientFromCore, RequestCore, type Client, type Transport } from "../api/client.ts";
+import type { CredentialSource } from "../auth/webauthn.ts";
 import { ENDPOINTS, type ErrorCode, type JsonValue } from "../api/types.gen.ts";
 import { SessionScreen, useSession } from "../app.ts";
 import { SignInSession } from "../session.ts";
@@ -24,6 +25,9 @@ export const SIGN_IN_ANSWERS = [
   { id: "broken", label: "Server error" },
   { id: "no_second_factor", label: "No second step set up" },
   { id: "no_access", label: "No access yet" },
+  { id: "passkey_synced", label: "The passkey is a synced one" },
+  { id: "passkey_cancelled", label: "Passkey cancelled" },
+  { id: "provider_failed", label: "Back from the provider with an error" },
 ] as const;
 
 export const SETUP_ANSWERS = [
@@ -33,6 +37,9 @@ export const SETUP_ANSWERS = [
   { id: "dead", label: "Old or used link" },
   { id: "away", label: "Server away on Next" },
   { id: "offline", label: "Server away at first" },
+  { id: "synced", label: "The passkey is a synced one" },
+  { id: "cancelled", label: "Passkey cancelled" },
+  { id: "lost", label: "Answer lost after the passkey" },
 ] as const;
 
 export const ACCOUNT_ANSWERS = [
@@ -40,6 +47,8 @@ export const ACCOUNT_ANSWERS = [
   { id: "wrong", label: "Wrong password or code" },
   { id: "step_up", label: "Asks to confirm it's you" },
   { id: "away", label: "Server away" },
+  { id: "synced", label: "A new passkey is a synced one" },
+  { id: "no_passkeys", label: "Browser without passkeys" },
 ] as const;
 
 export type Answer = (typeof SIGN_IN_ANSWERS | typeof SETUP_ANSWERS | typeof ACCOUNT_ANSWERS)[number]["id"];
@@ -63,6 +72,20 @@ const reply = (status: number, body: unknown): Response =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const refuse = (status: number, code: ErrorCode, message: string, details: JsonValue = null): Response =>
   reply(status, { error: { code, message, details } });
+
+/** Stands in for the browser's passkey prompt: a made-up passkey, or a cancelled one. */
+function sampleAuthenticator(cancel: boolean): CredentialSource {
+  const answer = async (): Promise<Credential> => {
+    if (cancel) throw new DOMException("cancelled in the preview", "NotAllowedError");
+    const bytes = new Uint8Array([1, 2, 3]).buffer;
+    return {
+      id: "AQID", rawId: bytes, type: "public-key", authenticatorAttachment: null,
+      response: { clientDataJSON: bytes, authenticatorData: bytes, signature: bytes, userHandle: bytes },
+      getClientExtensionResults: () => ({}),
+    } as unknown as Credential;
+  };
+  return { create: answer, get: answer };
+}
 
 /** The server of the sign-in demo, as far as the chosen answer goes. */
 function signInClient(answer: Answer): Client {
@@ -91,6 +114,20 @@ function signInClient(answer: Answer): Client {
         }
         return reply(200, FIXTURES.auth_login);
       }
+      if (path === ENDPOINTS.auth_oidc_info.path) return reply(200, FIXTURES.auth_oidc_info);
+      if (path === ENDPOINTS.auth_oidc_begin.path) return reply(200, FIXTURES.auth_oidc_begin);
+      if (path === ENDPOINTS.auth_passkey_login_begin.path) return reply(200, FIXTURES.auth_passkey_login_begin);
+      if (path === ENDPOINTS.auth_passkey_factor_begin.path) return reply(200, FIXTURES.auth_passkey_factor_begin);
+      if (path === ENDPOINTS.auth_passkey_login_finish.path) {
+        // a synced one still owes the app's code
+        if (answer === "passkey_synced") return reply(200, FIXTURES.auth_login);
+        signedIn = true;
+        return reply(200, FIXTURES.auth_passkey_login_finish);
+      }
+      if (path === ENDPOINTS.auth_passkey_factor_finish.path) {
+        signedIn = true;
+        return reply(200, FIXTURES.auth_passkey_factor_finish);
+      }
       if (path === ENDPOINTS.auth_factor.path) {
         if (answer === "wrong_code") return refuse(422, "validation", "that code is wrong");
         if (answer === "expired") {
@@ -108,32 +145,52 @@ function signInClient(answer: Answer): Client {
 
 export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn: () => void }) {
   const [session] = useState(() => new SignInSession(signInClient(props.answer),
-    { step: "password", error: null, busy: false }));
+    { step: "password", error: null, busy: false }, {
+      credentials: sampleAuthenticator(props.answer === "passkey_cancelled"),
+      ...(props.answer === "provider_failed" ? { providerError: "oidc_provider" } : {}),
+    }));
   const state = useSession(session);
   const inside = state.step === "signed_in" && state.user.role !== null;
   useEffect(() => {
     if (inside) props.onSignedIn();
   }, [inside]);
-  return h(SessionScreen, { session, state });
+  useEffect(() => {
+    void session.askProvider();
+  }, []);
+  // the preview has no provider to go to: leaving for it is being signed in
+  return h(SessionScreen, { session, state, leave: () => props.onSignedIn() });
 }
 
 export function SetupDemo(props: { readonly answer: Answer; readonly onDone: () => void }) {
-  const account: SetupState = props.answer === "reset"
-    ? { step: "account", name: "sam", reset: true } : { step: "account", reset: false };
+  const name = props.answer === "reset" ? { name: "sam", reset: true } : { reset: false };
+  const offer: SetupState = { step: "offer", ...name };
+  const account: SetupState = { step: "account", ...name, passkey: true };
   const offline = (): SetupState => ({ step: "checking", error: { kind: "away" } });
   const [state, setState] = useState<SetupState>(props.answer === "dead" ? { step: "dead" }
-    : props.answer === "offline" ? offline() : account);
+    : props.answer === "offline" ? offline() : offer);
+  const passkey = (): void => {
+    if (state.step !== "offer") return;
+    if (props.answer === "away") return setState({ ...state, error: { kind: "away" } });
+    if (props.answer === "cancelled") {
+      return setState({ ...state, error: { kind: "refused",
+        message: "Nothing was done: the passkey request was cancelled or took too long." } });
+    }
+    if (props.answer === "synced" || props.answer === "wrong_code") {
+      return setState({ step: "app", app: APP, warning: SYNCED });
+    }
+    setState(props.answer === "lost" ? { step: "done", unsure: true } : { step: "done" });
+  };
   return h(Setup, {
     state,
     onAccount: () => setState(props.answer === "away" && state.step === "account"
       ? { ...state, error: { kind: "away" } } : { step: "app", app: APP }),
+    onPasskey: passkey,
+    onChoose: (chosen) => setState(chosen ? offer : account),
     onCode: () => setState(props.answer === "wrong_code"
       ? { step: "app", app: APP, error: { kind: "wrong" } } : { step: "codes", codes: CODES }),
-    onPasskey: () => setState({ step: "app", app: APP, warning: SYNCED }),
-    onChoose: () => setState(account),
     onRetry: () => setState(offline()),
-    onStartOver: () => setState(account),
-    onSignOut: () => setState(account),
+    onStartOver: () => setState(offer),
+    onSignOut: () => setState(offer),
     onDone: props.onDone,
   });
 }
@@ -154,16 +211,25 @@ export function sampleAccount(role: Role, now: string, timeZone: string): Accoun
       { id: 2, label: "Safari on iPhone", lastSeen: ago(3), current: false },
     ],
     devices: [{ id: 3, label: "Chrome on Windows", added: ago(50) }],
+    passkeys: [
+      { ...FIXTURES.auth_passkey_register_finish.passkey, id: 4, label: "Security key", kind: "hardware",
+        message: "A security key: it signs you in by itself.", created_at: ago(24 * 20), last_used_at: ago(30),
+        pending_until: null, disabled_at: null, disabled_why: null },
+      { ...FIXTURES.auth_passkey_register_finish.passkey, id: 5, label: "Phone", kind: "synced", message: SYNCED,
+        created_at: ago(24 * 3), last_used_at: null, pending_until: null, disabled_at: null, disabled_why: null },
+    ],
+    canPasskey: true,
   };
 }
 
 export function AccountDemo(props: { readonly answer: Answer; readonly role: Role; readonly now: string;
   readonly timeZone: string; readonly onSignOut: () => void; readonly onTimeZone: (zone: string) => void }) {
-  const [data, setData] = useState(() => sampleAccount(props.role, props.now, props.timeZone));
+  const [data, setData] = useState(() => ({ ...sampleAccount(props.role, props.now, props.timeZone),
+    ...(props.answer === "no_passkeys" ? { canPasskey: false } : {}) } as AccountData));
   const [waiting, setWaiting] = useState<{ readonly then: () => void } | null>(null);
   const failed = failure(props.answer);
   /** Drops a part, which `exactOptionalPropertyTypes` won't let be set to nothing. */
-  const drop = (part: "app" | "codes" | "problem" | "stepUp", next: Partial<AccountData> = {}): void =>
+  const drop = (part: "app" | "codes" | "problem" | "stepUp" | "synced", next: Partial<AccountData> = {}): void =>
     setData((current) => {
       const rest: Record<string, unknown> = { ...current, ...next };
       delete rest[part];
@@ -184,7 +250,26 @@ export function AccountDemo(props: { readonly answer: Answer; readonly role: Rol
     setWaiting({ then: done });
     change({ stepUp: {} });
   };
+  const passkeys = (keep: (id: number) => boolean): AccountData["passkeys"] =>
+    data.passkeys.filter((item) => keep(item.id));
+  const addPasskey = (): void => {
+    const synced = props.answer === "synced";
+    const added = { ...FIXTURES.auth_passkey_register_finish.passkey, id: Math.max(0, ...data.passkeys.map(
+      (item) => item.id)) + 1, label: "New passkey", kind: synced ? "synced" as const : "hardware" as const,
+      message: synced ? SYNCED : "A security key: it signs you in by itself.", created_at: props.now,
+      last_used_at: null, pending_until: synced ? props.now : null, disabled_at: null, disabled_why: null };
+    change({ passkeys: [...data.passkeys, added], ...(synced ? { synced: { warning: SYNCED } } : {}) });
+  };
+  const waitingId = data.passkeys.find((item) => item.pending_until !== null)?.id;
   const actions: AccountActions = {
+    addPasskey: () => press(() => guarded(addPasskey)),
+    reviewPasskey: () => change({ synced: { warning: SYNCED } }),
+    keepPasskey: () => press(() => drop("synced", { passkeys: data.passkeys.map((item) =>
+      item.id === waitingId ? { ...item, pending_until: null } : item) })),
+    dropPasskey: () => press(() => drop("synced", { passkeys: passkeys((id) => id !== waitingId) })),
+    renamePasskey: (renamed, label) => press(() => change({ passkeys: data.passkeys.map((item) =>
+      item.id === renamed ? { ...item, label } : item) })),
+    removePasskey: (removed) => press(() => guarded(() => change({ passkeys: passkeys((id) => id !== removed) }))),
     changePassword: () => guarded(() => change({ password: failed ?? { kind: "changed" } })),
     replaceApp: () => press(() => guarded(() => change({ app: { step: "adding", app: APP } }))),
     confirmApp: () => {

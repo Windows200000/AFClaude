@@ -6,20 +6,22 @@ import { test } from "node:test";
 import { h } from "preact";
 import { AccountPage } from "./accountPage.ts";
 import { App } from "./app.ts";
+import type { CredentialSource } from "./auth/webauthn.ts";
 import { clientFromCore, RequestCore, type Transport } from "./api/client.ts";
 import { browser, mount } from "./testing/mount.ts";
+import { FakeAuthenticator } from "./testing/passkeys.ts";
 import { FakeServer, PASSWORD, refused, TOO_LONG, TOTP } from "./testing/server.ts";
 
 const USER = { id: 1, name: "alex" };
 const NEW_PASSWORD = "another made up one";
 
 /** A page already signed in, loaded. */
-async function loaded(server = new FakeServer()) {
+async function loaded(server = new FakeServer(), credentials: CredentialSource | null = null) {
   server.signInElsewhere(server.user);
   const client = server.client();
   client.setCsrfToken((await ask(client)) ?? "");
   let left = 0;
-  const page = new AccountPage(client, USER, () => { left += 1; });
+  const page = new AccountPage(client, USER, () => { left += 1; }, credentials);
   await page.load();
   return { server, client, page, left: () => left };
 }
@@ -122,7 +124,7 @@ test("a lost answer to the codes' confirmation leads to the sign-in, never to a 
   server.expire();
   await page.codesSaved();
   assert.equal(left(), 1);
-  assert.deepEqual(page.state, { overview: null, busy: false, problem: null });
+  assert.deepEqual(page.state, { overview: null, busy: false, problem: null, passkeys: [] });
 });
 
 test("a confirmation whose cookie came but not its answer says so when it is sent again", async () => {
@@ -222,7 +224,7 @@ test("a closed page keeps nothing and takes no late answer", async () => {
   const under = page.newCodes();
   page.close();
   await under;
-  assert.deepEqual(page.state, { overview: null, busy: false, problem: null });
+  assert.deepEqual(page.state, { overview: null, busy: false, problem: null, passkeys: [] });
 });
 
 test("nothing goes out beside a request that gives the browser another session", async () => {
@@ -327,4 +329,67 @@ test("in the app: the account page loads, confirms it's you, and signs out to th
   await page.press(page.button("Sign out"));
   await page.until(() => at.path() === "/login");
   assert.ok(!page.text().includes("Safari on iPhone"));
+});
+
+test("passkeys: added, renamed and removed, each after the other, with the new token", async () => {
+  const server = new FakeServer();
+  const key = new FakeAuthenticator();
+  const { page } = await loaded(server, key);
+  assert.ok(server.calls.indexOf("GET /api/v1/account") < server.calls.indexOf("GET /api/v1/account/passkeys"));
+  await page.addPasskey();
+  assert.equal(key.asked.length, 1);
+  assert.equal(page.state.synced, undefined);
+  assert.deepEqual(page.state.passkeys.map((item) => item.kind), ["hardware"]);
+  await page.renamePasskey(1, "Blue key");
+  assert.equal(page.state.passkeys[0]?.label, "Blue key");
+  await page.removePasskey(1);
+  assert.deepEqual(page.state.passkeys, []);
+  assert.equal(page.state.problem, null);
+});
+
+test("passkeys: a synced one is kept only once confirmed, or removed", async () => {
+  const server = new FakeServer();
+  server.passkeyKind = "synced";
+  const { page } = await loaded(server, new FakeAuthenticator());
+  await page.addPasskey();
+  assert.deepEqual(page.state.synced, { id: 1, warning: "made-up synced warning" });
+  await page.keepPasskey();
+  assert.equal(page.state.synced, undefined);
+  assert.equal(page.state.passkeys[0]?.pending_until, null);
+  await page.addPasskey();
+  await page.dropPasskey();
+  assert.deepEqual(page.state.passkeys.map((item) => item.id), [1]);
+});
+
+test("passkeys: cancelled, already registered, step-up first, and a browser without them", async () => {
+  const server = new FakeServer();
+  const key = new FakeAuthenticator();
+  const { page } = await loaded(server, key);
+  key.refuse = "NotAllowedError";
+  await page.addPasskey();
+  assert.ok(page.state.problem?.kind === "refused" && page.state.problem.message.includes("cancelled"));
+  key.refuse = "InvalidStateError";
+  await page.addPasskey();
+  assert.ok(page.state.problem?.kind === "refused" && page.state.problem.message.includes("already holds"));
+  assert.equal(server.count("POST /api/v1/auth/passkeys/register/finish"), 0);
+
+  key.refuse = null;
+  server.fresh = false;
+  await page.addPasskey();
+  assert.deepEqual(page.state.step_up, {});
+  await page.stepUp(PASSWORD, "totp", TOTP);
+  assert.equal(page.state.passkeys.length, 1);
+
+  const bare = await loaded(new FakeServer());
+  assert.equal(bare.page.canPasskey, false);
+  await bare.page.addPasskey();
+  assert.equal(bare.server.count("POST /api/v1/auth/passkeys/register/begin"), 0);
+});
+
+test("passkeys: a list that can't be loaded shows no page", async () => {
+  const server = new FakeServer();
+  server.override.set("/api/v1/account/passkeys", "offline");
+  const { page } = await loaded(server);
+  assert.equal(page.state.overview, null);
+  assert.deepEqual(page.state.problem, { kind: "away" });
 });
