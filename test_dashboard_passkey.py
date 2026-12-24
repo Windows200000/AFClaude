@@ -7,6 +7,7 @@ Needs the venv: .venv/bin/python -m unittest test_dashboard_passkey
 import base64
 import functools
 import importlib.util
+import json
 import os
 import secrets
 import sys
@@ -25,8 +26,10 @@ import test_dashboard_login as base  # noqa: E402
 
 SKIP = base.SKIP or ("" if importlib.util.find_spec("fido2") else "needs fido2 (the venv)")
 if not SKIP:
+    from fido2 import cbor
+
     import auth_testkit as kit
-    from dashboard import credentials, mds_cache, passkey_store, setup, webauthn
+    from dashboard import api_types, credentials, mds_cache, passkey_store, security, setup, webauthn
     from dashboard.auth import mds, passkeys, totp
 
 PUBLIC = base.PUBLIC
@@ -95,6 +98,21 @@ class Case(base.Case):
         c = c or self.browser()
         options = self.begin(c)
         return self.finish(c, auth.get(options, PUBLIC, counter=counter, **auth.flags), **more)
+
+
+@unittest.skipIf(bool(SKIP), SKIP)
+class Sizes(unittest.TestCase):
+    def test_a_tpm_attestation_fits_the_body_limit(self):
+        """The largest real statement there is (a TPM's, two certificates), as a browser sends it."""
+        v = kit.VECTORS["tpm"]
+        attestation = cbor.encode({"fmt": "tpm", "attStmt": v["statement"], "authData": v["auth_data"]})
+        cred_id = kit.b64text(bytes(32))
+        body = json.dumps({"label": "x" * 100, "credential": {
+            "id": cred_id, "rawId": cred_id, "type": "public-key", "clientExtensionResults": {},
+            "response": {"clientDataJSON": kit.b64text(bytes(400)), "attestationObject": kit.b64text(attestation),
+                         "authenticatorData": kit.b64text(v["auth_data"]), "transports": ["internal", "hybrid"]}}})
+        api_types.PasskeyRegisterFinishRequest.model_validate_json(body)
+        self.assertLess(len(body), security.BODY_MAX // 4)
 
 
 class Account(Case):
@@ -261,6 +279,15 @@ class SignIn(Case):
         self.assertEqual(self.error(r, 401, "unauthenticated")["message"],
                          passkeys.MESSAGES["counter_not_increased"])
         self.assertIsNotNone(store.get_passkey(self.conn, auth.id)["disabled_at"])
+
+    def test_an_expired_challenge_and_a_wrong_origin_are_refused(self):
+        auth = self.added()
+        c = self.browser()
+        options = self.begin(c)
+        self.clock.advance(minutes=6)
+        self.error(self.finish(c, auth.get(options, PUBLIC)), 409, "conflict")
+        options = self.begin(c)
+        self.error(self.finish(c, auth.get(options, "https://evil.example.test")), 401, "unauthenticated")
 
     def test_a_challenge_serves_one_finish(self):
         auth = self.added()

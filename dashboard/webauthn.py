@@ -53,7 +53,7 @@ BEGIN_ADDRESSES_MAX = 10000             # past it, addresses whose window is ove
 SETUP_PENDING_TTL_S = 600
 REPEAT_MISSES = 5                       # wrong codes after which a finished setup stops repeating its answer
 # what an assertion for an unknown credential id is checked against, so it costs what a known one costs
-_DUMMY_KEY = ES256.from_cryptography_key(     # type: ignore[no-untyped-call]
+_DUMMY_KEY = ES256.from_cryptography_key(     # type: ignore[no-untyped-call]  # fido2 leaves this one unannotated
     ec.generate_private_key(ec.SECP256R1()).public_key())
 # what a parser may raise on bytes a client made up
 _BAD_INPUT = (ValueError, TypeError, KeyError, IndexError, AssertionError, OverflowError, RecursionError,

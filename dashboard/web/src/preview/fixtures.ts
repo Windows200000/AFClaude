@@ -3,7 +3,33 @@
 // schema change that adds, removes or reshapes an endpoint fails this file's typecheck -- the
 // build breaks loudly instead of the preview quietly showing a stale or missing response for a
 // route it no longer (or not yet) matches. Dummy data only; never a real id, name or secret.
-import type { EndpointName, EndpointTypes } from "../api/types.gen.ts";
+import type { CreationOptions, EndpointName, EndpointTypes, PasskeyView, RequestOptions } from "../api/types.gen.ts";
+
+const CREATION: CreationOptions = {
+  rp: { id: "example.test", name: "AFClaude" },
+  user: { id: "c2FtcGxl", name: "sample", displayName: "sample" },
+  challenge: "c2FtcGxl",
+  pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+  timeout: 300000,
+  excludeCredentials: [],
+  authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+  attestation: "direct",
+  extensions: { credProps: true },
+};
+const REQUEST: RequestOptions = {
+  challenge: "c2FtcGxl",
+  rpId: "example.test",
+  timeout: 300000,
+  userVerification: "required",
+  allowCredentials: [],
+};
+const PASSKEY: PasskeyView = {
+  id: 1, label: "Sample key", kind: "hardware", message: "A sample security key.", model: "Sample Key 5",
+  created_at: "2026-10-01T08:00:00.000Z", last_used_at: null, pending_until: null, disabled_at: null,
+  disabled_why: null,
+};
+const SIGNED_IN = { signed_in: true, csrf_token: "preview-sample-csrf-token", second_factors: [],
+  second_factor_passkey: false, remember_days: 7 };
 
 export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["response"] } = {
   health: { status: "ok", db: "ok" },
@@ -27,9 +53,11 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
     signed_in: false,
     csrf_token: "preview-sample-csrf-token",
     second_factors: ["totp", "recovery_code"],
+    second_factor_passkey: false,
     remember_days: 7,
   },
-  auth_factor: { signed_in: true, csrf_token: "preview-sample-csrf-token", second_factors: [], remember_days: 7 },
+  auth_factor: { signed_in: true, csrf_token: "preview-sample-csrf-token", second_factors: [], second_factor_passkey: false,
+    remember_days: 7 },
   auth_logout: { signed_in: false },
   account_time_zone: { time_zone: "Europe/Berlin" },
   account_overview: {
@@ -54,5 +82,19 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   account_sessions_end_others: { removed: 1 },
   account_device_forget: { removed: 1 },
   account_devices_forget_all: { removed: 1 },
+  auth_passkey_login_begin: REQUEST,
+  auth_passkey_login_finish: SIGNED_IN,
+  auth_passkey_factor_begin: REQUEST,
+  auth_passkey_factor_finish: SIGNED_IN,
+  auth_passkey_register_begin: CREATION,
+  auth_passkey_register_finish: { passkey: PASSKEY, warning: null },
+  auth_passkey_confirm: { passkeys: [PASSKEY] },
+  account_passkeys: { passkeys: [PASSKEY] },
+  account_passkey_rename: { passkeys: [PASSKEY] },
+  account_passkey_remove: { passkeys: [] },
+  setup_passkey_begin: { username: "sample", kind: "first_owner", options: CREATION },
+  setup_passkey_finish: { username: "sample", complete: true, warning: null, provisioning_uri: null,
+    seed_base32: null, qr_svg: null },
+  setup_passkey_confirm: { username: "sample", recovery_codes: ["sample-code-1", "sample-code-2"] },
   machines_register: { token: "preview-sample-token", token_id: 1, user_id: 2, label: "sample", reissued: false },
 };

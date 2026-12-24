@@ -230,13 +230,14 @@ export class FakeServer {
           + "reset its sign-in on the server", this.reasons ? { reason: "no_second_factor" } : null);
       }
       return answer(200, { signed_in: false, csrf_token: this.renew({ kind: "half" }), second_factors: this.owed,
+        second_factor_passkey: false,
         remember_days: this.remember_days });
     }
     if (path === "/api/v1/auth/factor") {
       if (this.who.kind !== "half") return refused(401, "unauthenticated", "sign in with name and password first");
       const good = sent["kind"] === "totp" ? TOTP : RECOVERY;
       if (sent["code"] !== good) return refused(422, "validation", "that code is wrong");
-      return answer(200, { signed_in: true, csrf_token: this.renew({ kind: "in" }), second_factors: [],
+      return answer(200, { signed_in: true, csrf_token: this.renew({ kind: "in" }), second_factors: [], second_factor_passkey: false,
         remember_days: this.remember_days });
     }
     if (path === "/api/v1/account/time-zone") {

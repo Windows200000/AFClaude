@@ -502,12 +502,16 @@ class _Req:
 
 
 BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup_confirm", "account_time_zone",
-               "machines_register")
+               "machines_register",
+               # the passkey ceremonies before a session: test_dashboard_passkey
+               "auth_passkey_login_begin", "auth_passkey_login_finish", "auth_passkey_factor_begin",
+               "auth_passkey_factor_finish", "setup_passkey_begin", "setup_passkey_finish", "setup_passkey_confirm")
 # the person's own sign-in: the made-up principals have no rows, so only who is refused (the rest: test_dashboard_account)
 OWN_SIGN_IN = ("account_overview", "auth_stepup_factor", "account_password", "account_app_begin",
                "account_app_confirm", "account_recovery_codes_begin", "account_recovery_codes_confirm",
                "account_session_end", "account_sessions_end_others", "account_device_forget",
-               "account_devices_forget_all")
+               "account_devices_forget_all", "auth_passkey_register_begin", "auth_passkey_register_finish",
+               "auth_passkey_confirm", "account_passkeys", "account_passkey_rename", "account_passkey_remove")
 
 
 @unittest.skipIf(bool(SKIP), SKIP)
