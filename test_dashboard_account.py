@@ -263,7 +263,7 @@ class Account(Case):
         seed = self.begin(here, token)
         self.error(self.confirm(there, there_token, self.app_code(seed)), 409, "conflict")   # not their session's
         # the old app works until the new one is confirmed
-        self.signed_in(self.browser(), "totp", self.code(-30))
+        self.signed_in(self.browser(), "totp")
         before = self.stored()
         self.error(self.confirm(here, token, self.code()), 422, "validation")
         self.assertEqual(self.stored(), before)

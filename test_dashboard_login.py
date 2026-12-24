@@ -102,6 +102,8 @@ class Case(unittest.TestCase):
         return create_app(PUBLIC, self.dist, sessions.SessionStore(self.db), db_path=self.db)
 
     def code(self, offset=0):
+        """The code `offset` seconds from now. The server reads the real clock (not self.clock): the previous
+        step's code (-30) is refused once a step edge passes before it arrives, as it can during a password check."""
         return totp.code_at(self.seed, totp.step_at(time.time() + offset))
 
     def browser(self, address=HOME, app=None):
