@@ -58,6 +58,7 @@ import store
 from dashboard.access import Access
 from dashboard.auth import factors as auth_factors
 from dashboard.credentials import PasswordRef
+from dashboard.login import client_key
 from dashboard.routes import HalfLogin, Principal, Session
 
 log = logging.getLogger("dashboard")
@@ -285,7 +286,7 @@ class SessionStore:
                 actions.perform(conn, "auth.session_login",
                                 {"user_id": user_id, "id_sha256": id_sha256(raw), "csrf_sha256": csrf_sha256(raw),
                                  "factors": names, "replaces": id_sha256(old) if old is not None else None,
-                                 "user_agent": _user_agent(request),
+                                 "user_agent": _user_agent(request), "address_key": client_key(conn, request),
                                  "password_id": None if password is None else password.id,
                                  "password_version": None if password is None else password.version},
                                 actor=f"user:{user_id}", via="dashboard")

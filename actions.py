@@ -5164,6 +5164,7 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 USER_AGENT_MAX = 200
 TOUCH_EVERY = timedelta(minutes=1)
 SESSION_PRUNE_RETENTION = timedelta(days=7)
+KNOWN_ADDRESS_KEEP = timedelta(days=30)   # how long a full sign-in's address keeps its own failure counter
 
 
 class AuthLifetimes:
@@ -5255,16 +5256,17 @@ def _open_session(conn: sqlite3.Connection, id_sha256: Any) -> store.Row:
     return row
 
 
-@action("auth.session_login", "auth_session", secret=("id_sha256", "csrf_sha256", "replaces"))
+@action("auth.session_login", "auth_session", secret=("id_sha256", "csrf_sha256", "replaces", "address_key"))
 def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha256: Any, csrf_sha256: Any,
                        factors: Any, replaces: Any = None, user_agent: Any = None, password_id: Any = None,
-                       password_version: Any = None) -> Result:
+                       password_version: Any = None, address_key: Any = None) -> Result:
     """A completed login (the factor rule is the caller's, dashboard.auth.factors) of an active person: a new
     full session with a fresh id. `replaces`: the id hash of the session this browser had (its pre-session),
     ended 'rotated'. password_id / password_version: the password the login was checked against, refused
     (Conflict) when it changed since. The re-auth window (authenticated_at) starts only when `factors` are a
     complete login by themselves: one that a remembered device stood in for never counts as a step-up (D-179).
-    -> {session_id, ended: {row id: reason}}."""
+    address_key: dashboard.credentials.address_key of where it came from; a complete login makes it known for
+    KNOWN_ADDRESS_KEEP. -> {session_id, ended: {row id: reason}}."""
     from dashboard.auth import factors as rule
     uid = _user_id(user_id)
     _acting_user(ctx, uid)
@@ -5272,6 +5274,7 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
     _same_password(conn, uid, password_id, password_version)
     new_hash, csrf = _sha256_hex(id_sha256, "id_sha256"), _sha256_hex(csrf_sha256, "csrf_sha256")
     done, agent = _factor_list(factors), _user_agent(user_agent)
+    place = None if address_key is None else _sha256_hex(address_key, "address_key")
     lifetimes = AuthLifetimes(conn)
     now = store._utcnow()
     store.prune_ended_sessions(conn, store.iso_ms(now - SESSION_PRUNE_RETENTION),
@@ -5292,8 +5295,12 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
     for row in still_open[:max(0, len(still_open) + 1 - lifetimes.max_sessions)]:
         store.end_auth_session(conn, row["id"], "evicted")
         ended[str(row["id"])] = "evicted"
+    complete = rule.is_complete(done)
     sid = store.add_auth_session(conn, new_hash, uid, csrf, factors=done, user_agent=agent,
-                                 authenticated_at=store.now_iso() if rule.is_complete(done) else None)
+                                 authenticated_at=store.now_iso() if complete else None)
+    store.prune_known_addresses(conn, store.iso_ms(now - KNOWN_ADDRESS_KEEP))
+    if complete and place is not None:
+        store.put_known_address(conn, uid, place)
     return Result({"session_id": sid, "ended": ended}, sid, None,
                   {"user_id": uid, "factors": done, "ended": ended})
 
@@ -5619,16 +5626,18 @@ def auth_forget_devices(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, device
 
 @action("auth.clear_factors", "user")
 def auth_clear_factors(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Result:
-    """Remove a person's password, authenticator and recovery codes, end all their sessions and forget their
-    devices (`admin reset-auth`, on the host). -> {user_id, factors, ended_sessions, forgotten_devices}."""
+    """Remove a person's password, authenticator and recovery codes, end all their sessions, forget their
+    devices and known addresses (`admin reset-auth`, on the host).
+    -> {user_id, factors, ended_sessions, forgotten_devices}."""
     _refuse_autonomous(conn, ctx, "auth.clear_factors")
     uid = _person(conn, user_id, active=False)["id"]
     kinds = store.delete_credentials(conn, uid)
     ended, forgotten = _end_logins(conn, uid, None)
+    places = store.delete_known_addresses(conn, uid)
     out = {"user_id": uid, "factors": kinds, "ended_sessions": ended, "forgotten_devices": forgotten}
     return Result(out, uid, {"factors": kinds},
                   {"factors": [], "ended_sessions": ended, "forgotten_devices": forgotten},
-                  changed=bool(kinds or ended or forgotten))
+                  changed=bool(kinds or ended or forgotten or places))
 
 
 @action("auth.clear_failures", "user", secret=("keys",))
@@ -5951,6 +5960,7 @@ def _revoke(conn: sqlite3.Connection, user: store.Row, version: Any) -> Result:
         return Result({**user, "unchanged": True}, user["id"], user, user, changed=False)
     before_owners = _owner_state(conn)
     store.revoke_user_row(conn, user["id"])
+    store.delete_known_addresses(conn, user["id"])
     tokens = store.revoke_machine_tokens(conn, user["id"]) if user["kind"] == "machine" else []
     ended = [r["id"] for r in store.open_auth_sessions(conn, user["id"])]
     for sid in ended:
