@@ -5860,12 +5860,14 @@ def auth_forget_devices(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, device
 @action("auth.clear_factors", "user")
 def auth_clear_factors(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Result:
     """Remove a person's password, authenticator, recovery codes and provider links, end all their sessions, forget
-    their devices and known addresses (`admin reset-auth`, on the host).
+    their devices and known addresses (`admin reset-auth`, on the host). A revoked person keeps the provider links:
+    without them the same account at the provider would come back as a new person, with its groups' roles.
     -> {user_id, factors, ended_sessions, forgotten_devices}."""
     _refuse_autonomous(conn, ctx, "auth.clear_factors")
     uid = _person(conn, user_id, active=False)["id"]
+    user = _person(conn, uid, active=False)
     kinds = store.delete_credentials(conn, uid)
-    if store.delete_identities(conn, uid):
+    if user["revoked_at"] is None and store.delete_identities(conn, uid):
         kinds = sorted(kinds + ["oidc"])
     ended, forgotten = _end_logins(conn, uid, None)
     places = store.delete_known_addresses(conn, uid)
@@ -6208,13 +6210,29 @@ def oidc_config_allowed(ctx: Ctx) -> bool:
         ctx.via == "dashboard" and roles.parse_actor(ctx.actor).kind == "user")
 
 
+def _drop_ungiven_group_grants(conn: sqlite3.Connection, group_map: Any) -> list[dict[str, Any]]:
+    """Remove every `oidc:` grant that no entry of this map gives (grant.sync_groups only sees a person at their next
+    sign-in, and one who never comes back would keep the role). -> the removed ones."""
+    from dashboard.auth import oidc_groups as og
+    given = {(f"{roles.OIDC_PREFIX}{e.group}", e.scope,
+              None if e.project is None else int(_project(conn, e.project)["id"]), e.level)
+             for e in og.parse_group_map(group_map)}
+    gone = [g for g in store.list_grants(conn) if g["source"].startswith(roles.OIDC_PREFIX)
+            and (g["source"], g["scope"], g["project_id"], g["level"]) not in given]
+    for g in gone:
+        store.delete_grant(conn, g["id"])
+    return [{k: g[k] for k in ("user_id", "scope", "project_id", "level", "source")} for g in gone]
+
+
 @action("auth.oidc_configure", "setting", secret=("client_secret",))
 def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_secret: Any = None) -> Result:
     """Change the sign-in provider's settings together, after the caller ran discovery against the result
     (dashboard.oidc_login.save). values: {auth_oidc_* key: value, None = the default}; a key left out stays.
     client_secret: None = unchanged, False = remove it, else the value masterkey.seal made. A new issuer needs
     the secret given again (the old one must not be sent to another provider). Open sign-ins are dropped when
-    the provider or client changes. -> {changed, alerts}."""
+    the provider or client changes. Roles that came from a provider group end at once when the map stops giving
+    them, the issuer changes or the sign-in is switched off; a sign-in brings back what still holds (D-183: the
+    owner who isn't one through a group stays). -> {changed, alerts}."""
     if not oidc_config_allowed(ctx):
         raise Forbidden("the sign-in provider is changed by a signed-in owner on the dashboard only")
     _refuse_autonomous(conn, ctx, "auth.oidc_configure")
@@ -6249,6 +6267,10 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
         store.put_oidc_client_secret(conn, None, ctx.actor)
     if secret_change or {"auth_oidc_issuer", "auth_oidc_client_id", "auth_oidc_enabled"} & set(changed):
         store.delete_oidc_flows(conn)
+    gone: list[dict[str, Any]] = []
+    if {"auth_oidc_issuer", "auth_oidc_group_map", "auth_oidc_enabled"} & set(changed):
+        same = after["auth_oidc_enabled"] and "auth_oidc_issuer" not in changed
+        gone = _drop_ungiven_group_grants(conn, after["auth_oidc_group_map"] if same else [])
     names = changed + ([OIDC_SECRET_KEY] if secret_change else [])
     alerts = []
     if names:
@@ -6256,6 +6278,9 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
         owner = ""
         if "auth_oidc_group_map" in changed and og.maps_owner(og.parse_group_map(after["auth_oidc_group_map"])):
             owner = " A provider group now gives the owner role: everyone in it can do everything."
+        if gone:
+            owner += (f" {len(gone)} role(s) that came from provider groups ended; a new sign-in brings back those the "
+                      "settings still give.")
         alerts = [{"subject": "dashboard sign-in settings changed",
                    "body": f"{ctx.actor} changed {', '.join(names)}.{owner}"}]
     audit_before: dict[str, Any] = {k: before[k] for k in changed}
@@ -6263,6 +6288,8 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
     if secret_change:
         audit_before["client_secret_set"], audit_after["client_secret_set"] = had_secret, has_secret
         audit_after["client_secret"] = secret_change
+    if gone:
+        audit_after["grants_removed"] = gone
     return Result({"changed": names, "alerts": alerts}, "auth_oidc", audit_before, audit_after,
                   changed=bool(names))
 

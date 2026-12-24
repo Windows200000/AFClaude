@@ -172,13 +172,13 @@ def settings_view(conn: sqlite3.Connection, public: PublicUrl) -> OidcSettingsRe
 async def save(service: OidcService, db_path: str | None, user_id: int, changes: dict[str, Any]) -> None:
     """Save the settings the owner changed (request field -> value, None = the default; client_secret: None = remove
     it). With an issuer set, turning the sign-in on or changing the issuer first runs discovery against it: an
-    unreachable or unusable provider is refused and nothing is saved."""
+    unreachable or unusable provider is refused and nothing is saved. Any other change (above all taking a group's
+    role away) works while the provider is down."""
     secret = changes.get("client_secret")
     values = {FIELDS[f]: v for f, v in changes.items() if f != "client_secret"}
     now = await login._db(db_path, read_config)
     issuer = values.get("auth_oidc_issuer", now.issuer) or ""
-    enabled = values.get("auth_oidc_enabled", now.enabled)
-    if issuer and (enabled or issuer != now.issuer):
+    if issuer and (values.get("auth_oidc_enabled") or issuer != now.issuer):
         try:
             await service.call(lambda: service.discover(issuer))
         except oidc.OidcError as e:

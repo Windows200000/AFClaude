@@ -180,6 +180,35 @@ class SignIn(Base):
                     self.assertEqual(r.json()["error"]["code"], "step_up_required")
 
 
+    def test_a_revoked_users_reset_does_not_let_them_back_in(self):
+        self.login_oidc(self.browser(), groups=["team-x"])
+        uid = self.rows("SELECT user_id FROM identities")[0][0]
+        actions.perform(self.conn, "user.revoke", {"user_id": uid}, actor="cli", via="cli")
+        actions.perform(self.conn, "auth.clear_factors", {"user_id": uid}, actor="cli", via="cli")
+        self.refused(self.login_oidc(self.browser()), "oidc_revoked")
+        self.assertEqual(len(self.rows("SELECT * FROM identities")), 1)
+
+    def test_a_groups_role_ends_with_its_map_entry_its_provider_or_the_switch(self):
+        admins = {"group": "afclaude-admins", "grant": "owner"}
+        team = {"group": "team-x", "grant": "project:demo:editor"}
+        both = {"groups": ["afclaude-admins", "team-x"]}
+        editor = ("project", self.project, "editor", "oidc:team-x")
+        for change, left in (({"group_map": [team]}, [editor]),
+                             ({"group_map": [admins, team | {"grant": "project:demo:viewer"}]},
+                              [("owner", None, None, "oidc:afclaude-admins")]),
+                             ({"group_map": [admins, team], "issuer": "https://other.example.test"}, []),
+                             ({"group_map": [admins, team], "enabled": False}, [])):
+            with self.subTest(change=change):
+                self.configure(group_map=[admins, team])
+                c = self.browser()
+                self.assertEqual(self.login_oidc(c, **both).headers["location"], "/")
+                self.assertEqual(len(self.grants("alice")), 2)
+                self.configure(**change)
+                self.assertEqual(self.grants("alice"), left)
+                self.assertEqual(len(self.audit("auth.oidc_configure")[-1]["grants_removed"]), 2 - len(left))
+        self.assertEqual(self.grants("ann"), [("owner", None, None, "manual")])
+
+
 class Refusals(Base):
     def test_a_state_works_once_and_only_in_its_browser(self):
         c = self.browser()
@@ -434,6 +463,12 @@ class Settings(Base):
         r = self.save(c, {"issuer": "https://new.example.test", "client_secret": "x"}, token)
         self.assertEqual(r.status_code, 422, r.text)
         self.assertEqual(self.get(c)["issuer"], idp.ISSUER)
+
+    def test_a_role_can_be_taken_from_a_group_while_the_provider_is_down(self):
+        c, token = self.owner()
+        self.provider.down = True
+        r = self.save(c, {"group_map": []}, token)
+        self.assertEqual((r.status_code, r.json().get("group_map")), (200, []), r.text)
 
     def test_refused_values(self):
         c, token = self.owner()
