@@ -5454,7 +5454,8 @@ def _open_session(conn: sqlite3.Connection, id_sha256: Any) -> store.Row:
         secret=("id_sha256", "csrf_sha256", "replaces", "address_key", "oidc_sid"))
 def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha256: Any, csrf_sha256: Any,
                        factors: Any, replaces: Any = None, user_agent: Any = None, password_id: Any = None,
-                       password_version: Any = None, address_key: Any = None, oidc_sid: Any = None) -> Result:
+                       password_version: Any = None, address_key: Any = None, oidc_sid: Any = None,
+                       oidc_fresh: Any = False) -> Result:
     """A completed login (the factor rule is the caller's, dashboard.auth.factors) of an active person: a new
     full session with a fresh id. `replaces`: the id hash of the session this browser had (its pre-session),
     ended 'rotated'. password_id / password_version: the password the login was checked against, refused
@@ -5462,6 +5463,8 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
     complete login by themselves: one that a remembered device stood in for never counts as a step-up (D-179).
     address_key: dashboard.credentials.address_key of where it came from; a complete login makes it known for
     KNOWN_ADDRESS_KEEP. oidc_sid: the provider's session id of an OIDC login (for back-channel logout).
+    oidc_fresh: the person proved themselves to the provider during this very sign-in; without it an OIDC login
+    leaves the re-auth window closed (a provider that is still signed in answers without asking anyone).
     -> {session_id, ended: {row id: reason}}."""
     from dashboard.auth import factors as rule
     uid = _user_id(user_id)
@@ -5493,9 +5496,12 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
         ended[str(row["id"])] = "evicted"
     if oidc_sid is not None and ("oidc" not in done or not isinstance(oidc_sid, str) or not 1 <= len(oidc_sid) <= 255):
         raise ValueError("oidc_sid is the provider session id of an oidc login")
+    if not isinstance(oidc_fresh, bool):
+        raise ValueError("oidc_fresh is true or false")
     complete = rule.is_complete(done)
+    fresh = complete and ("oidc" not in done or oidc_fresh)
     sid = store.add_auth_session(conn, new_hash, uid, csrf, factors=done, user_agent=agent,
-                                 authenticated_at=store.now_iso() if complete else None, oidc_sid=oidc_sid)
+                                 authenticated_at=store.now_iso() if fresh else None, oidc_sid=oidc_sid)
     store.prune_known_addresses(conn, store.iso_ms(now - KNOWN_ADDRESS_KEEP))
     if complete and place is not None:
         store.put_known_address(conn, uid, place)
@@ -6264,14 +6270,14 @@ def auth_oidc_begin(conn: sqlite3.Connection, ctx: Ctx, state_sha256: Any, sessi
 def auth_oidc_claim_flow(conn: sqlite3.Connection, ctx: Ctx, state_sha256: Any, session_sha256: Any,
                          purpose: Any) -> Result:
     """The callback takes its flow: once, by the pre-session that began it, before it expires (NotFound else).
-    -> {flow_id, nonce, code_verifier, return_to}."""
+    -> {flow_id, nonce, code_verifier, return_to, created_at}."""
     row = store.claim_oidc_flow(conn, _sha256_hex(state_sha256, "state_sha256"),
                                 _sha256_hex(session_sha256, "session_sha256"), purpose,
                                 get_setting(conn, "auth_oidc_issuer"))
     if row is None:
         raise store.NotFound("there is no open sign-in to continue")
     return Result({"flow_id": row["id"], "nonce": row["nonce"], "code_verifier": row["code_verifier"],
-                   "return_to": row["return_to"]}, row["id"], None, {"oidc_flow": row["id"], "used": True})
+                   "return_to": row["return_to"], "created_at": row["created_at"]}, row["id"], None, {"oidc_flow": row["id"], "used": True})
 
 
 def _claim_text(v: Any, limit: int = 200) -> str | None:

@@ -297,20 +297,21 @@ class SessionStore:
         return Session(id_sha256(raw), csrf_token(raw), None, tuple(names)), cookie_header(raw, max_age)
 
     async def login_with(self, request: Request, done: Sequence[str],
-                         who: Callable[[sqlite3.Connection], tuple[int, str | None]]) -> tuple[Session, str]:
+                         who: Callable[[sqlite3.Connection], tuple[int, str | None, bool]]) -> tuple[Session, str]:
         """login() for a sign-in whose user comes out of writes of its own (OIDC: the identity and its groups).
-        `who` makes them and returns (user id, the provider's session id), in the same transaction as the new
-        session, so a refusal of either leaves nothing behind."""
+        `who` makes them and returns (user id, the provider's session id, whether the person authenticated there
+        during this sign-in: only then the re-auth window opens), in the same transaction as the new session, so a
+        refusal of either leaves nothing behind."""
         names, old, raw = _factor_names(done), cookie_id(request), new_id()
 
         def write(conn: sqlite3.Connection) -> None:
             with store.transaction(conn):
-                user_id, oidc_sid = who(conn)
+                user_id, oidc_sid, oidc_fresh = who(conn)
                 actions.perform(conn, "auth.session_login",
                                 {"user_id": user_id, "id_sha256": id_sha256(raw), "csrf_sha256": csrf_sha256(raw),
                                  "factors": names, "replaces": id_sha256(old) if old is not None else None,
                                  "user_agent": _user_agent(request), "address_key": client_key(conn, request),
-                                 "oidc_sid": oidc_sid}, actor=f"user:{user_id}", via="dashboard")
+                                 "oidc_sid": oidc_sid, "oidc_fresh": oidc_fresh}, actor=f"user:{user_id}", via="dashboard")
 
         def run() -> int:
             conn = self._connect()

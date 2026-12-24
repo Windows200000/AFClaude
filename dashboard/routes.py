@@ -148,8 +148,9 @@ class SessionBackend(Protocol):
         ...
 
     async def login_with(self, request: Request, done: Sequence[str],
-                         who: Callable[[sqlite3.Connection], tuple[int, str | None]]) -> tuple[Session, str]:
-        """login() whose user is what `who` writes and returns (user id, OIDC sid), in one transaction."""
+                         who: Callable[[sqlite3.Connection], tuple[int, str | None, bool]]) -> tuple[Session, str]:
+        """login() whose user is what `who` writes and returns (user id, OIDC sid, freshly
+        authenticated at the provider), in one transaction."""
         ...
 
     async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,
@@ -180,7 +181,7 @@ class NoSessions:
         raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
 
     async def login_with(self, request: Request, done: Sequence[str],
-                         who: Callable[[sqlite3.Connection], tuple[int, str | None]]) -> tuple[Session, str]:
+                         who: Callable[[sqlite3.Connection], tuple[int, str | None, bool]]) -> tuple[Session, str]:
         raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
 
     async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,

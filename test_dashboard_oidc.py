@@ -165,6 +165,20 @@ class SignIn(Base):
         self.assertEqual(self.rows("SELECT * FROM identities"), [])
 
 
+    def test_only_an_authentication_during_the_flow_opens_the_step_up_window(self):
+        now = int(self.clock().timestamp())
+        for auth_time, opened in ((now - 5, False), (None, False), (now, True)):
+            with self.subTest(auth_time=auth_time):
+                c = self.browser()
+                self.assertEqual(self.login_oidc(c, auth_time=auth_time).headers["location"], "/")
+                at = self.rows("SELECT authenticated_at FROM auth_sessions ORDER BY id DESC LIMIT 1")[0][0]
+                self.assertEqual(at is not None, opened)
+                r = self.post(c, "auth/oidc/settings", {"label": "x"}, self.me(c)["csrf_token"])
+                self.assertEqual(r.status_code, 200 if opened else 403, r.text)
+                if not opened:
+                    self.assertEqual(r.json()["error"]["code"], "step_up_required")
+
+
 class Refusals(Base):
     def test_a_state_works_once_and_only_in_its_browser(self):
         c = self.browser()

@@ -306,6 +306,16 @@ def _claim(claims: dict[str, Any], name: str) -> str | None:
     return value[:CLAIM_MAX] if isinstance(value, str) else None
 
 
+def _fresh(token: oidc.IdToken, flow: dict[str, Any]) -> bool:
+    """Whether the person authenticated at the provider during this flow (its `auth_time`, compared as strictly as
+    a step-up). A provider with a session of its own answers silently: such a sign-in is a login, but no proof that
+    its owner sits at the browser, so it opens no re-auth window."""
+    began = store.parse_iso(flow["created_at"])
+    if began is None:
+        raise RuntimeError("a sign-in flow without a start time")
+    return token.auth_time is not None and token.auth_time >= int(began.timestamp())
+
+
 async def _complete(service: OidcService, db_path: str | None, public: PublicUrl, sessions: SessionBackend,
                     request: Request, session: Session) -> Response:
     params = _params(request)
@@ -360,7 +370,7 @@ async def _complete(service: OidcService, db_path: str | None, public: PublicUrl
 
     alerts: list[dict[str, str]] = []
 
-    def who(conn: sqlite3.Connection) -> tuple[int, str | None]:
+    def who(conn: sqlite3.Connection) -> tuple[int, str | None, bool]:
         """In the session's transaction: the person of this identity, their roles from the groups."""
         alerts.clear()                              # a retried transaction starts over
         try:
@@ -378,7 +388,7 @@ async def _complete(service: OidcService, db_path: str | None, public: PublicUrl
                                  {"user_id": uid, "groups": sorted(groups), "provider": config.label,
                                   "group_map": config.group_map}, actor=f"user:{uid}", via="dashboard")
         alerts.extend(synced.get("alerts") or [])
-        return uid, token.sid
+        return uid, token.sid, _fresh(token, flow)
 
     _new, cookie = await sessions.login_with(request, ("oidc",), who)
     _send(alerts)
