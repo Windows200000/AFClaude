@@ -236,6 +236,7 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 - **Build:** `machines/register` on 5a's `register_machine`, `afclaude machine register <URL> <code>`.
 - **Tests:** used, expired and unknown codes get the same answer (410); rate-limited; the token is returned once and never logged; no session or CSRF cookie involved; plain http refused except on localhost.
 - **Done when:** a second DB-less checkout registers against a test server.
+- [x] **Built** (`dashboard/machines.py`, `machine_remote.py`, `test_machine_register.py`). The public endpoint has its own per-address counter (10 refused codes in 15 minutes); 5a's install-wide limit stays with the command line, so strangers can't lock registration for everyone. A code made by a user or machine that is no owner any more is refused. Only the session and CSRF checks are skipped (`Endpoint.no_session`): the Origin and content-type checks of every write stay.
 
 **S11: master-key rotation. Extra security review.** D-161, D-235, D-379.
 - **Build:** `afclaude key rotate`: refuses while services run, re-seals every sealed value in one transaction, then replaces the key file; a list of sealed columns that a test compares with the schema.

@@ -22,6 +22,7 @@ ErrorCode = Literal[
     "step_up_required",     # 403: a high-impact write without a fresh authentication (auth/stepup/factor)
     "forbidden",            # 403: the role doesn't allow it, or a CSRF / Host check failed
     "not_found",            # 404
+    "gone",                 # 410: a one-time code that can't be used (machines/register)
     "method_not_allowed",   # 405
     "conflict",             # 409: version mismatch or state conflict; details carry the current row
     "validation",           # 400 / 422: malformed or invalid request
@@ -366,3 +367,19 @@ class SetupConfirmResponse(Model):
     (sent again within ten minutes, the same browser gets the same answer: the first may be lost)."""
     username: str
     recovery_codes: list[str]
+
+
+class MachineRegisterRequest(Model):
+    """POST /api/v1/machines/register: the one-time code of `machine code` and the computer's host name (the one
+    its MCP registration will send)."""
+    code: str = Field(max_length=64, pattern=r"^[A-Za-z0-9 -]*$")
+    hostname: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._-]+$")     # it reaches owners
+
+
+class MachineRegisterResponse(Model):
+    """The machine token, sent this once (only its hash is stored); `label` names the machine user."""
+    token: str
+    token_id: int
+    user_id: int
+    label: str
+    reissued: bool

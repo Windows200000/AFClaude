@@ -501,7 +501,8 @@ class _Req:
         self.client = SimpleNamespace(host="192.0.2.10")
 
 
-BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup_confirm", "account_time_zone")
+BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup_confirm", "account_time_zone",
+               "machines_register")
 # the person's own sign-in: the made-up principals have no rows, so only who is refused (the rest: test_dashboard_account)
 OWN_SIGN_IN = ("account_overview", "auth_stepup_factor", "account_password", "account_app_begin",
                "account_app_confirm", "account_recovery_codes_begin", "account_recovery_codes_confirm",
@@ -551,7 +552,7 @@ class RoleMatrix(unittest.TestCase):
                          {"api_schema": "viewer", "auth_logout": "signed_in", "account_time_zone": "signed_in",
                           **dict.fromkeys(OWN_SIGN_IN, "signed_in")})
         for ep in ENDPOINTS + EXTRA:
-            if ep.name in BODY_WRITES:          # public writes with a body: test_dashboard_login, test_dashboard_setup
+            if ep.name in BODY_WRITES:          # writes with a body: the login, setup and machine registration tests
                 continue
             for who in (*PRINCIPALS, "nobody"):
                 self.who = who
@@ -633,7 +634,7 @@ class RealRows(DbCase):
     def test_route_by_role_matrix(self):
         for ep in self.ENDPOINTS_UNDER_TEST:
             if ep.name.startswith("auth_") or ep.name in BODY_WRITES:   # a body, and sign-out ends the session:
-                continue                                                # test_dashboard_login, test_dashboard_setup
+                continue                                                # the login, setup and machine registration tests
             for who in (*self.users, "nobody"):
                 if ep.name == "me":
                     want = 403 if who == "machine" else 200

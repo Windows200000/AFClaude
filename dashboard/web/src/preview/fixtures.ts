@@ -54,4 +54,5 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   account_sessions_end_others: { removed: 1 },
   account_device_forget: { removed: 1 },
   account_devices_forget_all: { removed: 1 },
+  machines_register: { token: "preview-sample-token", token_id: 1, user_id: 2, label: "sample", reissued: false },
 };

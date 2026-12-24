@@ -7,6 +7,7 @@ export const ERROR_CODES = [
   "step_up_required",
   "forbidden",
   "not_found",
+  "gone",
   "method_not_allowed",
   "conflict",
   "validation",
@@ -76,7 +77,7 @@ export interface AppConfirmRequest {
 }
 
 export interface ErrorBody {
-  readonly code: "unauthenticated" | "step_up_required" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "validation" | "payload_too_large" | "rate_limited" | "maintenance" | "unavailable" | "internal";
+  readonly code: "unauthenticated" | "step_up_required" | "forbidden" | "not_found" | "gone" | "method_not_allowed" | "conflict" | "validation" | "payload_too_large" | "rate_limited" | "maintenance" | "unavailable" | "internal";
   readonly message: string;
   readonly details: { readonly [key: string]: JsonValue } | null;
 }
@@ -138,6 +139,26 @@ export interface LoginResponse {
  */
 export interface LogoutResponse {
   readonly signed_in: boolean;
+}
+
+/**
+ * POST /api/v1/machines/register: the one-time code of `machine code` and the computer's host name (the one
+ * its MCP registration will send).
+ */
+export interface MachineRegisterRequest {
+  readonly code: string;
+  readonly hostname: string;
+}
+
+/**
+ * The machine token, sent this once (only its hash is stored); `label` names the machine user.
+ */
+export interface MachineRegisterResponse {
+  readonly token: string;
+  readonly token_id: number;
+  readonly user_id: number;
+  readonly label: string;
+  readonly reissued: boolean;
 }
 
 /**
@@ -301,6 +322,7 @@ export const ENDPOINTS = {
   setup_check: { method: "POST", path: "/api/v1/setup/check", access: "public", role: null, idempotent: false },
   setup_begin: { method: "POST", path: "/api/v1/setup/begin", access: "public", role: null, idempotent: false },
   setup_confirm: { method: "POST", path: "/api/v1/setup/confirm", access: "public", role: null, idempotent: false },
+  machines_register: { method: "POST", path: "/api/v1/machines/register", access: "public", role: null, idempotent: false },
   auth_factor: { method: "POST", path: "/api/v1/auth/factor", access: "public", role: null, idempotent: false },
   auth_logout: { method: "POST", path: "/api/v1/auth/logout", access: "session", role: "signed_in", idempotent: false },
   account_time_zone: { method: "POST", path: "/api/v1/account/time-zone", access: "session", role: "signed_in", idempotent: false },
@@ -327,6 +349,7 @@ export interface EndpointTypes {
   readonly setup_check: { readonly params: null; readonly request: SetupCheckRequest; readonly response: SetupCheckResponse };
   readonly setup_begin: { readonly params: null; readonly request: SetupBeginRequest; readonly response: SetupBeginResponse };
   readonly setup_confirm: { readonly params: null; readonly request: SetupConfirmRequest; readonly response: SetupConfirmResponse };
+  readonly machines_register: { readonly params: null; readonly request: MachineRegisterRequest; readonly response: MachineRegisterResponse };
   readonly auth_factor: { readonly params: null; readonly request: FactorRequest; readonly response: LoginResponse };
   readonly auth_logout: { readonly params: null; readonly request: null; readonly response: LogoutResponse };
   readonly account_time_zone: { readonly params: null; readonly request: TimeZoneRequest; readonly response: TimeZoneResponse };

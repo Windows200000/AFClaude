@@ -6426,6 +6426,15 @@ def machine_code(conn: sqlite3.Connection, ctx: Ctx, code_sha256: Any, user_id: 
                   {"user_id": uid, "expires_at": expires})
 
 
+def _code_void(conn: sqlite3.Connection, reg: store.Row) -> bool:
+    """Whether a code has lost its ground since it was made: the user (a person or a machine) who made it may not
+    make one any more (revoked, no owner now), or the machine it re-issues was revoked."""
+    by = str(reg["created_by"])
+    if by.startswith(("user:", "machine:")) and permissions.check(conn, "machine.code", {}, by).outcome != "allowed":
+        return True
+    return reg["user_id"] is not None and store._user_row(conn, reg["user_id"])["revoked_at"] is not None
+
+
 @action("machine.register", "user", secret=("code_sha256", "token_sha256"))
 def machine_register(conn: sqlite3.Connection, ctx: Ctx, code_sha256: Any, token_sha256: Any,
                      hostname: Any, label: Any = None) -> Result:
@@ -6433,16 +6442,18 @@ def machine_register(conn: sqlite3.Connection, ctx: Ctx, code_sha256: Any, token
     register_machine(), which makes the token and records a refusal for the rate limit). A new machine
     gets a user (label: the given one, else the hostname) with no grants (D-195); a re-issue (the code was minted for a machine)
     revokes that machine's old tokens in the same transaction. Only the sha256 of the token's random part
-    arrives here and is stored. Refused unseen after REGISTER_MAX_FAILURES refusals in REGISTER_WINDOW.
+    arrives here and is stored. Refused unseen after REGISTER_MAX_FAILURES refusals in REGISTER_WINDOW (not
+    via=dashboard: the web API counts per client address instead, dashboard.machines, so strangers' junk codes
+    can't lock registering). A code that lost its ground since (_code_void) is refused like a used one.
     -> {user_id, token_id, label, reissued, revoked_tokens}: the caller joins token_id and its secret
     (roles.format_token)."""
     code_h, tok_h, host = _sha256_hex(code_sha256, "code_sha256"), _sha256_hex(token_sha256, "token_sha256"), _hostname(hostname)
     since = store.iso_ms(store._utcnow() - REGISTER_WINDOW)
-    if store.count_audit_since(conn, "machine.register_failed", since) >= REGISTER_MAX_FAILURES:
+    if ctx.via != "dashboard" and store.count_audit_since(conn, "machine.register_failed", since) >= REGISTER_MAX_FAILURES:
         raise RateLimited(f"too many refused registrations: wait {int(REGISTER_WINDOW.total_seconds() // 60)} minutes")
     reg = store.get_machine_registration(conn, code_h)
     now = store.now_iso()
-    if reg is None or not store.claim_machine_registration(conn, reg["id"], now):
+    if reg is None or _code_void(conn, reg) or not store.claim_machine_registration(conn, reg["id"], now):
         raise RegistrationRefused("the registration code is not valid (unknown, already used or expired)")
     revoked: list[int] = []
     if reg["user_id"] is None:
@@ -6460,7 +6471,9 @@ def register_machine(conn: sqlite3.Connection, code: str, hostname: str, *, acto
                      label: str | None = None) -> dict[str, Any]:
     """The registration as callers use it: makes the token's secret, performs machine.register and returns
     its result plus the raw `token` (shown once by the caller, never stored). A refused code is recorded
-    (machine.register_failed, no code in it) for the rate limit; a rate-limited attempt is not."""
+    (machine.register_failed, no code in it) for the rate limit; a rate-limited attempt is not. Via the
+    dashboard: machine.register_refused, at most one per REFUSAL_AUDIT_EVERY (it must not feed that limit,
+    and strangers must not grow the audit log)."""
     secret = roles.new_token_secret()
     try:
         r = perform(conn, "machine.register", {"code_sha256": roles.code_sha256(code),
@@ -6470,8 +6483,14 @@ def register_machine(conn: sqlite3.Connection, code: str, hostname: str, *, acto
     except RegistrationRefused:
         def record() -> None:
             with store.transaction(conn):
-                store.add_audit(conn, actor, via, "machine.register_failed", "machine_registration", None, None,
-                                {"hostname": str(hostname)[:HOSTNAME_MAX]})
+                after = {"hostname": str(hostname)[:HOSTNAME_MAX]}
+                name = "machine.register_failed"
+                if via == "dashboard":
+                    name, after["key"] = "machine.register_refused", "register-refused"
+                    since = store.iso_ms(store._utcnow() - REFUSAL_AUDIT_EVERY)
+                    if store.refusal_audited_since(conn, after["key"], since, actor=actor):
+                        return
+                store.add_audit(conn, actor, via, name, "machine_registration", None, None, after)
         store.retrying(record, conn)
         raise
     return {**r, "token": roles.format_token(r["token_id"], secret)}
