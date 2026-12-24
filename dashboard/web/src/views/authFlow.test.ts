@@ -145,7 +145,7 @@ test("setup: the codes go on only after the saved tick, and busy steps send noth
 
   let sent = 0;
   const state: SetupState = { step: "app", app: { qr: null, secret: "ABCD" } };
-  const busy = mount(h(Setup, { state, busy: true, onAccount: nothing, onCode: () => { sent += 1; },
+  const busy = mount(h(Setup, { state, busy: true, onAccount: nothing, onPasskey: nothing, onChoose: nothing, onCode: () => { sent += 1; },
     onRetry: nothing, onStartOver: nothing, onSignOut: nothing, onDone: nothing }));
   await busy.send({ code: "123456" });
   assert.equal(sent, 0);

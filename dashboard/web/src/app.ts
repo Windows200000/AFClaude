@@ -150,8 +150,9 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
 }
 
 /** The setup link's page, from the link to the sign-in. */
-function SetupPage(props: { readonly env: NavigationEnv; readonly client: Client; readonly onDone: () => void }) {
-  const [setup] = useState(() => new SetupSession(props.client));
+function SetupPage(props: { readonly env: NavigationEnv; readonly client: Client; readonly onDone: () => void;
+  readonly credentials: CredentialSource | null }) {
+  const [setup] = useState(() => new SetupSession(props.client, props.credentials));
   const [view, setView] = useState(setup.state);
   useEffect(() => {
     const stop = setup.subscribe(setView);
@@ -165,6 +166,8 @@ function SetupPage(props: { readonly env: NavigationEnv; readonly client: Client
   }, [setup]);
   return h("main", { className: "bare", "data-view": "setup" }, h(Setup, { state: view.setup, busy: view.busy,
     onAccount: (name, password) => void setup.begin(name, password),
+    onPasskey: (name) => void setup.passkey(name),
+    onChoose: (passkey) => setup.choose(passkey),
     onCode: (code) => void setup.confirm(code),
     onRetry: () => void setup.check(),
     onStartOver: () => void setup.check(),
@@ -196,7 +199,7 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
     }
   }, [state.step]);
   if (setup) {
-    return h(SetupPage, { env: props.env, client: props.client, onDone: () => {
+    return h(SetupPage, { env: props.env, client: props.client, credentials, onDone: () => {
       props.env.replaceState(href("login"));
       setSetup(false);
     } });

@@ -8,6 +8,7 @@ import { Dialog } from "../components/dialog.ts";
 import type { FactorRequest } from "../api/types.gen.ts";
 import { Button, Check, CodeInput, ErrorText, failureText, Form, Input, MAX_NAME, MAX_PASSWORD_INPUT, NewPassword,
   RecoveryInput, Submit, type Failure, type Refused, type Reply } from "./forms.ts";
+import { PhoneNote, SyncedWarning } from "./passkeys.ts";
 
 /** One centred column under the name. Each new step takes the keyboard and the screen reader along:
  * to its first field (`toField`), else to its heading, so nothing is scrolled past. */
@@ -213,8 +214,15 @@ export type SetupState =
   | { readonly step: "no_link" }
   /** A link is for someone who isn't signed in. */
   | { readonly step: "signed_in"; readonly error?: Failure }
-  | { readonly step: "account"; readonly name?: string; readonly reset: boolean; readonly error?: SetupError }
-  | { readonly step: "app"; readonly app: AppSecret; readonly error?: Failure }
+  /** A passkey is offered first (D-293); `name`: a reset link's account has its name already. */
+  | { readonly step: "offer"; readonly name?: string; readonly reset: boolean; readonly error?: SetupError }
+  /** `passkey`: a passkey may be used instead of the password. */
+  | { readonly step: "account"; readonly name?: string; readonly reset: boolean; readonly error?: SetupError;
+      readonly passkey?: boolean }
+  /** `warning`: a synced passkey waits for the app's code (D-159). */
+  | { readonly step: "app"; readonly app: AppSecret; readonly error?: Failure; readonly warning?: string }
+  /** A hardware passkey needs nothing else. `unsure`: the answer got lost, but the link is used up. */
+  | { readonly step: "done"; readonly unsure?: boolean }
   | { readonly step: "codes"; readonly codes: readonly string[] };
 
 export type SetupError = Exclude<Reply, { readonly kind: "changed" }>;
@@ -223,6 +231,10 @@ export interface SetupProps {
   readonly state: SetupState;
   readonly busy?: boolean;
   readonly onAccount: (name: string, password: string) => void;
+  /** Makes a passkey for the name. */
+  readonly onPasskey: (name: string) => void;
+  /** Between the passkey offer and the password. */
+  readonly onChoose: (passkey: boolean) => void;
   readonly onCode: (code: string) => void;
   /** Asks again whether the link works, after the server couldn't be reached. */
   readonly onRetry: () => void;
@@ -268,36 +280,82 @@ export function Setup(props: SetupProps) {
         h(Button, { text: "Sign out", busy: props.busy, onClick: props.onSignOut }),
       ] });
     }
+    case "offer": {
+      const error = state.error ?? null;
+      return h(AuthCard, {
+        title: state.reset ? "New sign-in" : "Set up AFClaude",
+        toField: state.name === undefined,
+        children: [
+          h(Form, {
+            answer: error,
+            busy: props.busy,
+            onSend: (value) => props.onPasskey(value("username")),
+            children: [
+              h(Input, { label: "Name", name: "username", autocomplete: "username", maxlength: MAX_NAME,
+                ...(state.name === undefined ? {} : { value: state.name, readOnly: true }) }),
+              h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That name was refused.") }),
+              h(Submit, { text: "Save a passkey", busy: props.busy }),
+            ],
+          }),
+          h(PhoneNote, {}),
+          h("p", { className: "auth-links" },
+            h("button", { type: "button", className: "link-button", onClick: () => props.onChoose(false) },
+              "Use a password instead")),
+        ],
+      });
+    }
     case "account": {
       const error = state.error ?? null;
       return h(AuthCard, {
         title: state.reset ? "New sign-in" : "Set up AFClaude",
         step: "Step 1 of 3",
         toField: true,
-        children: h(Form, {
-          answer: error,
-          busy: props.busy,
-          onSend: (value) => props.onAccount(value("username"), value("password")),
-          children: [
-            h(Input, { label: "Name", name: "username", autocomplete: "username", maxlength: MAX_NAME,
-              ...(state.name === undefined ? {} : { value: state.name, readOnly: true }) }),
-            h(NewPassword, { label: state.reset ? "New password" : "Password" }),
-            h(ErrorText, { of: error,
-              text: error === null ? null : failureText(error, "Name or password was refused.") }),
-            h(Submit, { text: "Next", busy: props.busy }),
-          ],
-        }),
+        children: [
+          h(Form, {
+            answer: error,
+            busy: props.busy,
+            onSend: (value) => props.onAccount(value("username"), value("password")),
+            children: [
+              h(Input, { label: "Name", name: "username", autocomplete: "username", maxlength: MAX_NAME,
+                ...(state.name === undefined ? {} : { value: state.name, readOnly: true }) }),
+              h(NewPassword, { label: state.reset ? "New password" : "Password" }),
+              h(ErrorText, { of: error,
+                text: error === null ? null : failureText(error, "Name or password was refused.") }),
+              h(Submit, { text: "Next", busy: props.busy }),
+            ],
+          }),
+          state.passkey === true ? h("p", { className: "auth-links" },
+            h("button", { type: "button", className: "link-button", onClick: () => props.onChoose(true) },
+              "Use a passkey instead")) : null,
+        ],
       });
     }
     case "app":
-      return h(AuthCard, { title: "Add your app", step: "Step 2 of 3",
-        children: h(AppStep, { app: state.app, button: "Next", busy: props.busy, onCode: props.onCode,
+      return h(AuthCard, { title: "Add your app", step: "Step 2 of 3", children: [
+        state.warning === undefined ? null
+          : h(SetupWarning, { warning: state.warning, onDrop: props.onStartOver }),
+        h(AppStep, { app: state.app, button: "Next", busy: props.busy, onCode: props.onCode,
           back: { text: "Start over", onClick: props.onStartOver },
-          ...(state.error === undefined ? {} : { error: state.error }) }) });
+          ...(state.error === undefined ? {} : { error: state.error }) }),
+      ] });
+    case "done":
+      return h(AuthCard, { title: state.unsure === true ? "Try signing in" : "Your passkey is saved", children: [
+        h("p", null, state.unsure === true
+          ? "AFClaude's answer got lost, and the link is used up: your passkey should be saved. Sign in with it."
+          : "Sign in with it from now on."),
+        h(Button, { text: "Sign in", quiet: false, onClick: props.onDone }),
+      ] });
     case "codes":
       return h(AuthCard, { title: "Save your recovery codes", step: "Step 3 of 3",
         children: h(RecoveryCodes, { codes: state.codes, onDone: props.onDone }) });
   }
+}
+
+/** The warning over the app step, until it is read. */
+function SetupWarning(props: { readonly warning: string; readonly onDrop: () => void }) {
+  const [read, setRead] = useState(false);
+  return read ? null : h(SyncedWarning, { warning: props.warning, keep: "Use it anyway", drop: "Start over",
+    onKeep: () => setRead(true), onDrop: props.onDrop });
 }
 
 /** A signed-in person whom nobody has given a role yet (design §2). */

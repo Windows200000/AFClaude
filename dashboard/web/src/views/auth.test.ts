@@ -25,7 +25,7 @@ const second = (props: { error?: Failure; remember_days?: number; second_factors
   = {}): string => render(h(SecondStep, { second_factors: ["totp", "recovery_code"], remember_days: 7, onCode: nothing,
   onStartOver: nothing, ...props }));
 const setup = (state: SetupState): string =>
-  render(h(Setup, { state, onAccount: nothing, onCode: nothing, onRetry: nothing, onStartOver: nothing,
+  render(h(Setup, { state, onAccount: nothing, onPasskey: nothing, onChoose: nothing, onCode: nothing, onRetry: nothing, onStartOver: nothing,
     onSignOut: nothing, onDone: nothing }));
 const APP = { qr: null, secret: "ABCDEFGHJKMN" };
 const SETUP_STATES: readonly SetupState[] = [{ step: "checking" }, { step: "dead" }, { step: "dead", expired: true },

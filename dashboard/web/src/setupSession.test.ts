@@ -5,13 +5,15 @@ import { h } from "preact";
 import { App } from "./app.ts";
 import type { NavigationEnv } from "./router.ts";
 import { mount } from "./testing/mount.ts";
+import type { CredentialSource } from "./auth/webauthn.ts";
+import { FakeAuthenticator } from "./testing/passkeys.ts";
 import { FakeServer, LINK, refused, TOO_LONG, TOTP } from "./testing/server.ts";
 
 /** The made-up server's rule for a new one is the real one's: at least 12 characters. */
 const LONG = "a made up password";
 
 /** An address bar on /setup with a fragment; `paste` puts another link into the open page. */
-function open(fragment: string, server = new FakeServer()) {
+function open(fragment: string, server = new FakeServer(), credentials: CredentialSource | null = null) {
   let path = "/setup";
   let hash = fragment;
   let changed = (): void => {};
@@ -30,7 +32,7 @@ function open(fragment: string, server = new FakeServer()) {
       return () => {};
     },
   };
-  const page = mount(h(App, { env, client: server.client() }));
+  const page = mount(h(App, { env, client: server.client(), credentials }));
   const shows = (text: string): Promise<void> => page.until(() => page.text().includes(text));
   return {
     server,
@@ -194,3 +196,89 @@ test("the recovery codes are shown whatever else was pressed meanwhile, and anot
   assert.equal(server.calls.length, calls);
   assert.equal(hash(), "", "still taken off the address");
 });
+
+test("a passkey is offered first, with the phone note; a hardware one finishes the setup", async () => {
+  const key = new FakeAuthenticator();
+  const { server, page, shows, path } = open(LINK, new FakeServer(), key);
+  await shows("Save a passkey");
+  assert.ok(page.text().includes("Using a phone?"), page.text());
+  assert.ok(!page.text().includes("Step 1 of 3"));
+  await page.send({ username: "alex" });
+  await shows("Your passkey is saved");
+  assert.equal(key.asked.length, 1);
+  assert.equal(server.count("POST /api/v1/setup/passkey/finish"), 1);
+  await page.press(page.button("Sign in"));
+  await shows("Password");
+  assert.equal(path(), "/login");
+});
+
+test("a synced passkey is warned about, and is kept only with the app's code", async () => {
+  const server = new FakeServer();
+  server.passkeyKind = "synced";
+  const { page, shows } = open(LINK, server, new FakeAuthenticator());
+  await shows("Save a passkey");
+  await page.send({ username: "alex" });
+  await shows("This passkey can be copied");
+  assert.ok(page.text().includes("made-up synced warning"));
+  await page.press(page.button("Use it anyway"));
+  await page.until(() => !page.text().includes("This passkey can be copied"));
+  await page.send({ code: "000000" });
+  await page.until(() => page.alert() !== undefined);
+  await page.send({ code: TOTP });
+  await shows("AAAA-BBBB-CCCC-DDDD");
+  assert.equal(server.count("POST /api/v1/setup/passkey/confirm"), 2);
+  assert.equal(server.count("POST /api/v1/setup/confirm"), 0);
+});
+
+test("a synced passkey that isn't wanted goes back to the start", async () => {
+  const server = new FakeServer();
+  server.passkeyKind = "synced";
+  const { page, shows } = open(LINK, server, new FakeAuthenticator());
+  await shows("Save a passkey");
+  await page.send({ username: "alex" });
+  await shows("This passkey can be copied");
+  await page.press(page.button("Start over"));
+  await page.until(() => !page.text().includes("This passkey can be copied"));
+  await shows("Save a passkey");
+});
+
+test("a cancelled or already registered passkey is said, and the password still works", async () => {
+  const key = new FakeAuthenticator();
+  key.refuse = "NotAllowedError";
+  const { server, page, shows } = open(LINK, new FakeServer(), key);
+  await shows("Save a passkey");
+  await page.send({ username: "alex" });
+  await shows("was cancelled or took too long");
+  key.refuse = "InvalidStateError";
+  await page.send({ username: "alex" });
+  await shows("already holds a passkey");
+  assert.equal(server.count("POST /api/v1/setup/passkey/finish"), 0);
+  await page.press(page.button("Use a password instead"));
+  await shows("Step 1 of 3");
+  await page.press(page.button("Use a passkey instead"));
+  await shows("Save a passkey");
+  await page.press(page.button("Use a password instead"));
+  await page.send({ username: "alex", password: LONG });
+  await shows("Step 2 of 3");
+});
+
+test("the answer to finishing is lost: a written account is offered the sign-in, an unwritten one starts over",
+  async () => {
+    const server = new FakeServer();
+    server.override.set("/api/v1/setup/passkey/finish", "lost");
+    const written = open(LINK, server, new FakeAuthenticator());
+    await written.shows("Save a passkey");
+    await written.page.send({ username: "alex" });
+    await written.shows("Try signing in");
+    await written.page.press(written.page.button("Sign in"));
+    await written.shows("Password");
+
+    const away = new FakeServer();
+    away.override.set("/api/v1/setup/passkey/finish", "offline");
+    const unsent = open(LINK, away, new FakeAuthenticator());
+    await unsent.shows("Save a passkey");
+    await unsent.page.send({ username: "alex" });
+    await unsent.page.until(() => away.count("POST /api/v1/setup/check") === 2);
+    await unsent.shows("Save a passkey");
+    assert.ok(unsent.page.alert() !== undefined, unsent.page.text());
+  });

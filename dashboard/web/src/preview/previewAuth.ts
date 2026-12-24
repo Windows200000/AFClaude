@@ -45,6 +45,7 @@ export const ACCOUNT_ANSWERS = [
 export type Answer = (typeof SIGN_IN_ANSWERS | typeof SETUP_ANSWERS | typeof ACCOUNT_ANSWERS)[number]["id"];
 
 const APP: AppSecret = { qr: null, secret: "MADEUPKEYMADEUPKEYMADEUPKEY23456" };
+const SYNCED = "This passkey is synced between your devices, so it counts only together with a code from your app.";
 const CODES: readonly string[] = [
   "DEMO-AAAA-2345-CDEF", "DEMO-BBBB-6723-GHJK", "DEMO-CCCC-4567-MNPQ", "DEMO-DDDD-7234-RSTV",
   "DEMO-EEEE-3456-WXYZ", "DEMO-FFFF-5672-ABCD", "DEMO-GGGG-2367-EFGH", "DEMO-HHHH-4523-JKMN",
@@ -128,6 +129,8 @@ export function SetupDemo(props: { readonly answer: Answer; readonly onDone: () 
       ? { ...state, error: { kind: "away" } } : { step: "app", app: APP }),
     onCode: () => setState(props.answer === "wrong_code"
       ? { step: "app", app: APP, error: { kind: "wrong" } } : { step: "codes", codes: CODES }),
+    onPasskey: () => setState({ step: "app", app: APP, warning: SYNCED }),
+    onChoose: () => setState(account),
     onRetry: () => setState(offline()),
     onStartOver: () => setState(account),
     onSignOut: () => setState(account),

@@ -1,9 +1,10 @@
 // The setup link's page as the browser knows it (docs/phase6a_plan.md §3.5): what the link is, then its
 // three steps, over the typed client. The link's token and the new secrets stay in memory, only as long
 // as they are needed; the token is never put into a title, an address or a message.
-import type { ApiResult, Client } from "./api/client.ts";
+import { inServerWords, type ApiResult, type Client } from "./api/client.ts";
 import type { MeResponse } from "./api/types.gen.ts";
-import { failureOf, staleSession } from "./session.ts";
+import { createPasskey, type CredentialSource } from "./auth/webauthn.ts";
+import { failureOf, serverRefusal, staleSession } from "./session.ts";
 import type { SetupError, SetupState } from "./views/auth.ts";
 
 type Refusal = Extract<ApiResult<never>, { readonly ok: false }>;
@@ -25,13 +26,17 @@ export class SetupSession {
   private readonly client: Client;
   private readonly listeners = new Set<(view: SetupView) => void>();
   private token = "";
+  private readonly credentials: CredentialSource | null;
+  /** The answer to finishing a passkey setup got lost: the account may be written. */
+  private lost = false;
   /** The first step as the last check of the link left it. */
   private account: AccountStep = { step: "account", reset: false };
   /** Counts the checks of the link: the answer to anything sent before the last one is dropped. */
   private round = 0;
 
-  constructor(client: Client) {
+  constructor(client: Client, credentials: CredentialSource | null = null) {
     this.client = client;
+    this.credentials = credentials;
   }
 
   get state(): SetupView {
@@ -72,8 +77,12 @@ export class SetupSession {
     }
     const { state, kind, username } = result.value;
     if (state === "open") {
-      this.account = { step: "account", reset: kind === "reset", ...(username === null ? {} : { name: username }) };
-      return this.show(this.account);
+      this.account = { step: "account", reset: kind === "reset", ...(username === null ? {} : { name: username }),
+        ...(this.credentials === null ? {} : { passkey: true }) };
+      const lost = this.lost;
+      this.lost = false;
+      // the link is still open, so the lost finish didn't write the account: say why we are back here
+      return this.show(lost ? { ...this.first(), error: { kind: "away" } } : this.first());
     }
     this.token = "";
     if (state === "expired") return this.show({ step: "dead", expired: true });
@@ -96,12 +105,61 @@ export class SetupSession {
     this.show({ ...at, error: accountError(result) });
   }
 
+  /** From the passkey offer to the password, or back. */
+  choose(passkey: boolean): void {
+    const at = this.current.setup;
+    if ((at.step !== "offer" && at.step !== "account") || this.current.busy) return;
+    this.show(passkey ? this.first() : this.account);
+  }
+
+  async passkey(name: string): Promise<void> {
+    const at = this.current.setup;
+    if (at.step !== "offer" || this.current.busy || this.credentials === null) return;
+    const round = this.round;
+    this.show(at, true);
+    const failed = (error: SetupError): void => this.show({ ...at, error });
+    const username = at.name === undefined ? name : null;
+    const begun = await this.post(() => this.client.api.setup_passkey_begin({ token: this.token, username }));
+    if (round !== this.round) return;
+    if (!begun.ok) {
+      if (begun.code === "not_found") return this.check();
+      if (begun.code === "conflict" && await this.signedIn()) return this.show({ step: "signed_in" });
+      if (round !== this.round) return;
+      return failed(serverRefusal(begun));
+    }
+    const made = await createPasskey(this.credentials, begun.value.options);
+    if (round !== this.round) return;
+    if (!made.ok) return failed({ kind: "refused", message: made.message });
+    // sent once: the challenge is used up by it, so a second try could only be refused
+    const result = await this.client.api.setup_passkey_finish({ credential: made.credential });
+    if (result.ok) {
+      const { complete, warning, qr_svg, seed_base32 } = result.value;
+      if (complete) {
+        this.round += 1;
+        this.token = "";
+        return this.show({ step: "done" });
+      }
+      if (round !== this.round) return;
+      if (seed_base32 === null) return failed({ kind: "error" });
+      return this.show({ step: "app", app: { qr: qr_svg, secret: seed_base32 }, warning: warning ?? "" });
+    }
+    if (round !== this.round) return;
+    // no word from the server: a hardware passkey may have written the account. Ask what the link is now.
+    if (!inServerWords(result)) {
+      this.lost = true;
+      return this.check();
+    }
+    if (result.code === "not_found") return this.check();
+    failed(serverRefusal(result));
+  }
+
   async confirm(code: string): Promise<void> {
     const at = this.current.setup;
     if (at.step !== "app" || this.current.busy) return;
     const round = this.round;
     this.show(at, true);
-    const result = await this.post(() => this.client.api.setup_confirm({ code }));
+    const send = at.warning === undefined ? this.client.api.setup_confirm : this.client.api.setup_passkey_confirm;
+    const result = await this.post(() => send({ code }));
     if (result.ok) {
       // the account is written: whatever was pressed or opened meanwhile, the codes come first
       this.round += 1;
@@ -115,7 +173,7 @@ export class SetupSession {
       // the started setup ran out, or the name was taken meanwhile: from the first step again
       if (await this.signedIn()) return this.show({ step: "signed_in" });
       if (round !== this.round) return;
-      return this.show({ ...this.account, error: accountError(result) });
+      return this.show({ ...(at.warning === undefined ? this.account : this.first()), error: accountError(result) });
     }
     this.show({ ...at, error: failureOf(result) });
   }
@@ -137,8 +195,16 @@ export class SetupSession {
     const status = await this.client.api.setup_status(null);
     if (round !== this.round) return;
     if (!status.ok) return this.unchecked(status);
+    if (used && this.lost && status.value.status === "done") return this.show({ step: "done", unsure: true });
     if (status.value.status === "done") return this.show({ step: "closed", link: used });
     this.show({ step: used ? "dead" : "no_link" });
+  }
+
+  /** Where an open link starts: the passkey offer, where the browser can. */
+  private first(): Extract<SetupState, { readonly step: "offer" | "account" }> {
+    if (this.credentials === null) return this.account;
+    const { reset, name } = this.account;
+    return { step: "offer", reset, ...(name === undefined ? {} : { name }) };
   }
 
   private unchecked(error: Refusal): void {

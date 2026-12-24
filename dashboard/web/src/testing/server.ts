@@ -3,7 +3,7 @@
 // and not only against made-up answers. Only tests import it.
 import { clientFromCore, RequestCore, type Client, type Transport } from "../api/client.ts";
 import type { ErrorCode, JsonValue, MeUser } from "../api/types.gen.ts";
-import { REQUEST } from "./passkeys.ts";
+import { CREATION, REQUEST } from "./passkeys.ts";
 
 export const PASSWORD = "made up one";
 export const TOTP = "123456";
@@ -238,6 +238,35 @@ export class FakeServer {
       this.link = null;
       this.owned = true;
       return answer(200, { username: "alex", recovery_codes: ["AAAA-BBBB-CCCC-DDDD", "EEEE-FFFF-GGGG-HHHH"] });
+    }
+    if (path === "/api/v1/setup/passkey/begin") {
+      if (this.who.kind === "in") return refused(409, "conflict", "sign out first");
+      if (sent["token"] !== LINK || this.link?.state !== "open") {
+        return refused(404, "not_found", "this link no longer works");
+      }
+      this.begun = true;
+      return answer(200, { username: this.link.username ?? sent["username"], kind: this.link.kind,
+        options: CREATION });
+    }
+    if (path === "/api/v1/setup/passkey/finish") {
+      if (!this.begun) return refused(409, "conflict", "this setup has run out: start over");
+      if (this.passkeyKind === "synced") {
+        return answer(200, { username: "alex", complete: false, warning: "made-up synced warning",
+          provisioning_uri: "otpauth://totp/x", seed_base32: "ABCDEFGHJKMNPQRS", qr_svg: "data:image/svg+xml,x" });
+      }
+      this.begun = false;
+      this.link = null;
+      this.owned = true;
+      return answer(200, { username: "alex", complete: true, warning: null, provisioning_uri: null,
+        seed_base32: null, qr_svg: null });
+    }
+    if (path === "/api/v1/setup/passkey/confirm") {
+      if (!this.begun) return refused(409, "conflict", "this setup has run out: start over");
+      if (sent["code"] !== TOTP) return refused(422, "validation", "the code is wrong");
+      this.begun = false;
+      this.link = null;
+      this.owned = true;
+      return answer(200, { username: "alex", recovery_codes: ["AAAA-BBBB-CCCC-DDDD"] });
     }
     if (path === "/api/v1/auth/login") {
       if (sent["password"] !== PASSWORD) return refused(422, "validation", "name or password is wrong");
