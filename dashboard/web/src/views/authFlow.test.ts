@@ -223,3 +223,21 @@ test("the time-zone popup opens as a modal, says a failure and is closed when it
   await page.redraw(null);
   assert.equal(dialog?.open, false);
 });
+
+test("account: passkeys show their kind, the phone note and a synced one's warning", async () => {
+  const data = sampleAccount("owner", NOW, "Europe/Berlin");
+  const actions = new Proxy({}, { get: () => nothing }) as AccountActions;
+  const page = mount(h(Account, { data, actions }));
+  for (const text of ["Hardware", "Synced", "Using a phone?", "Add a passkey"]) assert.ok(page.text().includes(text), text);
+  await page.redraw(h(Account, { data: { ...data, synced: { warning: "made-up warning" } }, actions }));
+  assert.equal(page.root.querySelector("dialog")?.open, true);
+  assert.ok(page.text().includes("made-up warning"));
+  await page.redraw(h(Account, { data: { ...data, canPasskey: false }, actions }));
+  assert.ok(page.text().includes("can't use passkeys") && !page.text().includes("Add a passkey"));
+});
+
+test("the preview's sign-in offers a passkey and the provider", async () => {
+  const page = mount(h(SignInDemo, { answer: "works", onSignedIn: nothing }));
+  await page.until(() => page.text().includes("Sign in with Single sign-on"));
+  assert.ok(page.text().includes("Sign in with a passkey"));
+});
