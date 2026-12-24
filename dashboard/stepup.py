@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from fido2.webauthn import AuthenticatorData
@@ -20,7 +21,7 @@ from starlette.requests import Request
 
 import actions
 import store
-from dashboard import account, credentials, login, oidc_login, passkey_store, webauthn
+from dashboard import account, credentials, login, mds_cache, oidc_login, passkey_store, webauthn
 from dashboard.api_types import AssertionCredential, RequestOptions
 from dashboard.auth import factors
 from dashboard.errors import ApiError
@@ -38,15 +39,18 @@ def _user_id(session: Session) -> int:
     return session.principal.user_id
 
 
-def methods(conn: sqlite3.Connection, user_id: int) -> dict[str, JsonValue]:
+def methods(pk: webauthn.Passkeys, conn: sqlite3.Connection, user_id: int) -> dict[str, JsonValue]:
     """The 403's details: `methods` this person can confirm with ("passkey", "factor", "oidc") and `factors`,
-    what they have for the two-factor one."""
+    what they have for the two-factor one. While the list of security keys is missing or too old, a hardware
+    passkey is one factor, as passkeys.check_assertion counts it: named "passkey_synced" like that one."""
+    listed = pk.keeper.current(conn)
+    alone = listed is not None and not listed.too_old_for_hardware_login(store._utcnow(), mds_cache.max_age_days(conn))
     keys = store.list_passkeys(conn, user_id, usable=True)
     password = store.get_credential(conn, user_id, "password") is not None
     codes = login._second_factors(conn, user_id)
-    synced = any(k["kind"] == "synced" for k in keys)
+    synced = any(k["kind"] == "synced" or not alone for k in keys)
     found: list[JsonValue] = []
-    if any(k["kind"] == "hardware" for k in keys):
+    if alone and any(k["kind"] == "hardware" for k in keys):
         found.append("passkey")
     if password + bool(codes) + synced >= 2:
         found.append("factor")
@@ -57,25 +61,27 @@ def methods(conn: sqlite3.Connection, user_id: int) -> dict[str, JsonValue]:
     return {"methods": found, "factors": have}
 
 
-async def require_fresh(db_path: str | None, session: Session) -> None:
-    """403 step_up_required unless this session had a full sign-in or step-up within the re-auth window."""
+async def require_fresh(pk: webauthn.Passkeys, db_path: str | None, session: Session) -> None:
+    """403 step_up_required unless this session had a full sign-in or step-up within the re-auth window. One in
+    the future (the clock was set back) doesn't count: the window would stay open as long as the jump."""
     reauth = await login._db(db_path, lambda conn: actions.AuthLifetimes(conn).reauth)
     at = None if session.authenticated_at is None else store.parse_iso(session.authenticated_at)
-    if at is not None and store._utcnow() - at <= reauth:
+    if at is not None and timedelta(0) <= store._utcnow() - at <= reauth:
         return
     uid = _user_id(session)
-    details = await login._db(db_path, lambda conn: methods(conn, uid))
+    details = await login._db(db_path, lambda conn: methods(pk, conn, uid))
     raise ApiError(403, "step_up_required", "confirm that it's you first", details)
 
 
 async def rotate(sessions: SessionBackend, apps: account.Pending[account.PendingApp],
                  codes: account.Pending[account.PendingCodes], session: Session,
                  done: tuple[factors.Factor, ...] | None = None,
-                 change: Callable[[sqlite3.Connection], None] | None = None) -> tuple[Session, str]:
+                 change: Callable[[sqlite3.Connection], None] | None = None,
+                 oidc_sid: str | None = None) -> tuple[Session, str]:
     """A passed step-up: a new session id with a fresh window, taking its open account changes along. `done`: the
     factors just shown, None to keep the session's (the provider's way, whose checks `change` makes in the
-    rotation's transaction)."""
-    new, cookie = await account._rotate(sessions, session, done, step_up=True, change=change)
+    rotation's transaction; `oidc_sid`: the provider session it ended up in)."""
+    new, cookie = await account._rotate(sessions, session, done, step_up=True, change=change, oidc_sid=oidc_sid)
     apps.move(session.id_sha256, new.id_sha256)
     codes.move(session.id_sha256, new.id_sha256)
     return new, cookie

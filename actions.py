@@ -5555,15 +5555,19 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
                   {"user_id": uid, "factors": done, "ended": ended})
 
 
-@action("auth.session_rotate", "auth_session", secret=("id_sha256", "new_id_sha256", "new_csrf_sha256"))
+@action("auth.session_rotate", "auth_session",
+        secret=("id_sha256", "new_id_sha256", "new_csrf_sha256", "oidc_sid"))
 def auth_session_rotate(conn: sqlite3.Connection, ctx: Ctx, id_sha256: Any, new_id_sha256: Any,
-                        new_csrf_sha256: Any, factors: Any = None, authenticated: Any = False) -> Result:
+                        new_csrf_sha256: Any, factors: Any = None, authenticated: Any = False,
+                        oidc_sid: Any = None) -> Result:
     """A new id for a live full session (a step-up or a factor change, §3.5): the old row ends
     'rotated', the new one keeps the login time (the absolute lifetime goes on counting).
     `factors`: the session's factors from now on (default: unchanged); `authenticated`: this was a
     full authentication (a step-up), which restarts the re-auth window. The provider's sid stays, and so
     does the factor "oidc" of a session that began through the provider: proving it's them again with a
     password or passkey doesn't take the session out of the provider's logout (D-447).
+    `oidc_sid`: the provider session a step-up there ended up in. It replaces that of a session begun through the
+    provider (a later logout names the new one) and is ignored for one begun here, which stays the person's own.
     -> {session_id, factors}."""
     row = _open_session(conn, id_sha256)
     if row["kind"] != "full":
@@ -5576,12 +5580,15 @@ def auth_session_rotate(conn: sqlite3.Connection, ctx: Ctx, id_sha256: Any, new_
     done = row["factors"] if factors is None else _factor_list(factors)
     if "oidc" in row["factors"] and "oidc" not in done:
         done = [*done, "oidc"]
+    if oidc_sid is not None and (not isinstance(oidc_sid, str) or not 1 <= len(oidc_sid) <= 255):
+        raise ValueError("oidc_sid is the provider's session id")
+    provider_sid = oidc_sid if oidc_sid is not None and "oidc" in row["factors"] else row["oidc_sid"]
     store.end_auth_session(conn, row["id"], "rotated")
     sid = store.add_auth_session(conn, _sha256_hex(new_id_sha256, "new_id_sha256"), row["user_id"],
                                  _sha256_hex(new_csrf_sha256, "new_csrf_sha256"), factors=done,
                                  user_agent=row["user_agent"], created_at=row["created_at"],
                                  authenticated_at=store.now_iso() if authenticated else row["authenticated_at"],
-                                 oidc_sid=row["oidc_sid"])
+                                 oidc_sid=provider_sid)
     return Result({"session_id": sid, "factors": done}, sid, {"session_id": row["id"], "factors": row["factors"]},
                   {"session_id": sid, "factors": done, "step_up": authenticated})
 

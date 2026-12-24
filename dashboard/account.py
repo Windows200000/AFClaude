@@ -150,10 +150,11 @@ def overview(conn: sqlite3.Connection, user_id: int, current: str) -> AccountRes
 
 async def _rotate(sessions: SessionBackend, session: Session, done: tuple[str, ...] | None = None,
                   step_up: bool = False,
-                  change: Callable[[sqlite3.Connection], None] | None = None) -> tuple[Session, str]:
+                  change: Callable[[sqlite3.Connection], None] | None = None,
+                  oidc_sid: str | None = None) -> tuple[Session, str]:
     """SessionBackend.rotate, its refusals as API errors (nothing was written then)."""
     try:
-        return await sessions.rotate(session, done, step_up=step_up, change=change)
+        return await sessions.rotate(session, done, step_up=step_up, change=change, oidc_sid=oidc_sid)
     except actions.Conflict:            # another request replaced the same factor meanwhile
         raise ApiError(409, "conflict", "your sign-in was changed meanwhile: try again") from None
     except (store.InvalidTransition, store.NotFound):

@@ -577,7 +577,7 @@ def validate_id_token(id_token: str, *, keys: JwksCache, meta: ProviderMetadata,
     """Verify an ID token from the token endpoint. `nonce`: the flow's (a token from another flow
     fails). `access_token`: the token response's, for at_hash. `auth_time_after` (step-up): the
     flow's start; `auth_time` must be present and not before it (a provider that ignores
-    `max_age=0` fails here, §3.8). `trusted_audiences`: audiences besides the client id that may
+    `max_age=0` fails here, §3.8) nor in the future. `trusted_audiences`: audiences besides the client id that may
     appear (none by default: OIDC Core's ID-token validation refuses untrusted extra audiences). `now`: epoch
     seconds."""
     if not nonce:
@@ -620,6 +620,8 @@ def validate_id_token(id_token: str, *, keys: JwksCache, meta: ProviderMetadata,
             raise OidcError("auth_time_missing", "step-up needs auth_time")
         if auth_time < int(auth_time_after):
             raise OidcError("auth_time_too_old", f"auth_time {int(auth_time)} before the flow began {int(auth_time_after)}")
+        if auth_time > now + LEEWAY_S:          # e.g. milliseconds: it would count as fresh forever
+            raise OidcError("claim_invalid", "auth_time is in the future")
     amr = payload.get("amr", [])
     if not isinstance(amr, list) or not all(isinstance(a, str) for a in amr):
         raise OidcError("claim_invalid", "amr is not an array of strings")
