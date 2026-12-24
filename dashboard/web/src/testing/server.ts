@@ -66,6 +66,7 @@ export class FakeServer {
   appKept = false;
   codesKept: string | null = null;
   codesLeft = 3;
+  hasPassword = true;
   app_added_at = "2026-10-01T08:00:00.000Z";
   sessions = [
     { id: 1, label: "Firefox on Linux", last_seen_at: "2026-10-02T08:00:00.000Z", current: true },
@@ -260,8 +261,8 @@ export class FakeServer {
     }
     if (path === "/api/v1/account" && method === "GET") {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");
-      return answer(200, { name: this.user.name, app_added_at: this.app_added_at, codes_left: this.codesLeft,
-        sessions: this.sessions, devices: this.devices });
+      return answer(200, { name: this.user.name, has_password: this.hasPassword,
+        app_added_at: this.app_added_at, codes_left: this.codesLeft, sessions: this.sessions, devices: this.devices });
     }
     if (path === "/api/v1/account/passkeys" && method === "GET") {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");

@@ -36,6 +36,7 @@ export interface AccountDevice {
  */
 export interface AccountResponse {
   readonly name: string;
+  readonly has_password: boolean;
   readonly app_added_at: string | null;
   readonly codes_left: number;
   readonly sessions: readonly AccountSession[];

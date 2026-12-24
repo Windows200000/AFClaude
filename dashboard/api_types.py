@@ -207,6 +207,7 @@ class AccountDevice(Model):
 class AccountResponse(Model):
     """GET /api/v1/account: the signed-in person's own sign-in."""
     name: str
+    has_password: bool          # False: signs in with passkeys or the provider only, so there is none to change
     app_added_at: str | None    # when the authenticator app was set up
     codes_left: int             # unused recovery codes
     sessions: list[AccountSession]

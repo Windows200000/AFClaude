@@ -81,13 +81,16 @@ class Account(Case):
         here, _ = self.login(remember_device=True)
         self.login(PHONE)
         a = self.overview(here)
-        self.assertEqual((a["name"], a["codes_left"]), ("ann", 8))
+        self.assertEqual((a["name"], a["has_password"], a["codes_left"]), ("ann", True, 8))
         self.assertEqual(a["app_added_at"], store.get_credential(self.conn, self.ann, "totp")["updated_at"])
         self.assertEqual(sorted((s["label"], s["current"]) for s in a["sessions"]),
                          [("Firefox on Linux", True), ("Safari on iPhone", False)])
         self.assertEqual([d["label"] for d in a["devices"]], ["Firefox on Linux"])
         self.assertLess(a["devices"][0]["added_at"], a["devices"][0]["expires_at"])
         self.assertNotIn("Mozilla", str(a))
+        with self.conn:         # someone who signs in with a passkey or the provider only
+            self.conn.execute("DELETE FROM credentials WHERE user_id=? AND kind='password'", (self.ann,))
+        self.assertIs(self.overview(here)["has_password"], False)
 
     def test_labels(self):
         for agent, label in ((None, "Unknown browser"), ("<script>", "Unknown browser"),

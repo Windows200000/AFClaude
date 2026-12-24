@@ -94,6 +94,7 @@ export function AccountScreen(props: AccountScreenProps) {
       role: props.role,
       now: new Date().toISOString(),
       timeZone: props.timeZone,
+      hasPassword: overview.has_password,
       appSince: overview.app_added_at,
       codesLeft: overview.codes_left,
       sessions: overview.sessions.map((item) => ({ id: item.id, label: item.label, lastSeen: item.last_seen_at,

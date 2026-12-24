@@ -33,6 +33,8 @@ export interface AccountData {
   readonly role: Role;
   readonly now: string;
   readonly timeZone: string;
+  /** False: there is none to change. */
+  readonly hasPassword: boolean;
   readonly appSince: string | null;
   readonly codesLeft: number;
   readonly sessions: readonly SignedInBrowser[];
@@ -46,7 +48,6 @@ export interface AccountData {
   readonly canPasskey: boolean;
   /** A new or waiting synced passkey's warning is open (D-159). */
   readonly synced?: { readonly warning: string };
-  /** Set while password and code are asked for again. */
   /** The last change that has no form of its own (a button, the time zone) failed. */
   readonly problem?: Failure | Refused;
   /** Something is being sent. */
@@ -192,7 +193,7 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
       h("span", { className: "spacer" }),
       h(Button, { text: "Sign out", busy, onClick: actions.signOut }),
     ]),
-    h(Part, { title: "Password", children: h(Form, {
+    data.hasPassword ? h(Part, { title: "Password", children: h(Form, {
       answer: password,
       busy,
       label: "Change password",
@@ -210,7 +211,7 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
         h(Submit, { text: "Change password", busy }),
         h("p", { className: "entry-hint" }, "Your other devices have to sign in again."),
       ],
-    }) }),
+    }) }) : null,
     h(Part, { title: "Authenticator app", children: app?.step === "adding"
       ? h(AppStep, { app: app.app, button: "Use this app", busy, onCode: actions.confirmApp,
         back: { text: "Cancel", onClick: actions.cancelApp },

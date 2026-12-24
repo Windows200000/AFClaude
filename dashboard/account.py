@@ -138,7 +138,8 @@ def overview(conn: sqlite3.Connection, user_id: int, current: str) -> AccountRes
         raise RuntimeError(f"user {user_id} has no sign-in")
     app = store.get_credential(conn, user_id, "totp")
     return AccountResponse(
-        name=row["username"], app_added_at=None if app is None else app["updated_at"],
+        name=row["username"], has_password=store.get_credential(conn, user_id, "password") is not None,
+        app_added_at=None if app is None else app["updated_at"],
         codes_left=store.unused_recovery_codes(conn, user_id),
         sessions=[AccountSession(id=s["id"], label=device_label(s["user_agent"]), last_seen_at=s["last_seen_at"],
                                  current=s["current"])

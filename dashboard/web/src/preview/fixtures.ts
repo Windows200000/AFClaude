@@ -70,6 +70,7 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   account_time_zone: { time_zone: "Europe/Berlin" },
   account_overview: {
     name: "sample",
+    has_password: true,
     app_added_at: "2026-10-01T08:00:00.000Z",
     codes_left: 10,
     sessions: [{ id: 1, label: "Firefox on Linux", last_seen_at: "2026-10-02T08:00:00.000Z", current: true }],

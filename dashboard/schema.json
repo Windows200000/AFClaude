@@ -57,6 +57,10 @@
       "title": "Devices",
       "type": "array"
      },
+     "has_password": {
+      "title": "Has Password",
+      "type": "boolean"
+     },
      "name": {
       "title": "Name",
       "type": "string"
@@ -71,6 +75,7 @@
     },
     "required": [
      "name",
+     "has_password",
      "app_added_at",
      "codes_left",
      "sessions",

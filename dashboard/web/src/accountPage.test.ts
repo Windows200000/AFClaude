@@ -348,6 +348,16 @@ test("nothing goes out beside a request that gives the browser another session",
   await Promise.all([first, rotating, after]);
 });
 
+test("in the app: without a password there is no form to change one", async () => {
+  const server = new FakeServer();
+  server.signInElsewhere(server.user);
+  server.hasPassword = false;
+  const page = mount(h(App, { env: browser("/account").env, client: server.client() }));
+  await page.until(() => page.text().includes("Safari on iPhone"));
+  assert.ok(!page.text().includes("Change password") && !page.text().includes("Current password"));
+  page.button("Make new codes");
+});
+
 test("leaving the page takes new codes and the new app's key out of the document", async () => {
   const server = new FakeServer();
   server.signInElsewhere(server.user);

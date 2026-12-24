@@ -212,6 +212,7 @@ export function sampleAccount(role: Role, now: string, timeZone: string): Accoun
     role,
     now,
     timeZone,
+    hasPassword: true,
     appSince: ago(24 * 40),
     codesLeft: 9,
     sessions: [
