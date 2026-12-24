@@ -3,6 +3,7 @@
 // and not only against made-up answers. Only tests import it.
 import { clientFromCore, RequestCore, type Client, type Transport } from "../api/client.ts";
 import type { ErrorCode, JsonValue, MeUser } from "../api/types.gen.ts";
+import { REQUEST } from "./passkeys.ts";
 
 export const PASSWORD = "made up one";
 export const TOTP = "123456";
@@ -32,6 +33,10 @@ export class FakeServer {
   remember_days = 7;
   /** The outside sign-in's label; null: none is set up. */
   provider: string | null = null;
+  /** What the passkey that signs in is (a synced one still owes a code). */
+  passkeyKind: "hardware" | "synced" = "hardware";
+  /** Another passkey may be the second step. */
+  otherPasskey = false;
   /** The one setup link that exists; null: none does. */
   link: { readonly state: "open" | "expired"; readonly kind: "first_owner" | "reset"; readonly username: string | null }
     | null = { state: "open", kind: "first_owner", username: null };
@@ -97,6 +102,12 @@ export class FakeServer {
 
   private rotated(): Response {
     return answer(200, { csrf_token: this.renew({ kind: "in" }) });
+  }
+
+  /** The first step was right and a second one is owed. */
+  private half(): Response {
+    return answer(200, { signed_in: false, csrf_token: this.renew({ kind: "half" }), second_factors: this.owed,
+      second_factor_passkey: this.otherPasskey, remember_days: this.remember_days });
   }
 
   /** The account page's changes (dashboard/account.py). */
@@ -230,13 +241,29 @@ export class FakeServer {
     }
     if (path === "/api/v1/auth/login") {
       if (sent["password"] !== PASSWORD) return refused(422, "validation", "name or password is wrong");
-      if (this.owed.length === 0) {
+      if (this.owed.length === 0 && !this.otherPasskey) {
         return refused(403, "forbidden", "this account has no second sign-in step set up, so it can't sign in: "
           + "reset its sign-in on the server", this.reasons ? { reason: "no_second_factor" } : null);
       }
-      return answer(200, { signed_in: false, csrf_token: this.renew({ kind: "half" }), second_factors: this.owed,
-        second_factor_passkey: false,
-        remember_days: this.remember_days });
+      return this.half();
+    }
+    if (path === "/api/v1/auth/oidc/begin") {
+      if (this.provider === null) return refused(409, "conflict", "there is no sign-in provider");
+      return answer(200, { url: "https://provider.example/authorize?state=made-up" });
+    }
+    if (path === "/api/v1/auth/passkeys/login/begin") return answer(200, REQUEST);
+    if (path === "/api/v1/auth/passkeys/login/finish") {
+      if (this.passkeyKind === "synced") return this.half();
+      return answer(200, { signed_in: true, csrf_token: this.renew({ kind: "in" }), second_factors: [],
+        second_factor_passkey: false, remember_days: this.remember_days });
+    }
+    if (path === "/api/v1/auth/passkeys/factor/begin") {
+      if (this.who.kind !== "half") return refused(401, "unauthenticated", "sign in with name and password first");
+      return answer(200, REQUEST);
+    }
+    if (path === "/api/v1/auth/passkeys/factor/finish") {
+      return answer(200, { signed_in: true, csrf_token: this.renew({ kind: "in" }), second_factors: [],
+        second_factor_passkey: false, remember_days: this.remember_days });
     }
     if (path === "/api/v1/auth/factor") {
       if (this.who.kind !== "half") return refused(401, "unauthenticated", "sign in with name and password first");
