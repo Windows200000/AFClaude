@@ -3,7 +3,7 @@
 // the caller sends its write again, once, and only after a yes. Nothing here is kept beyond the dialog.
 import type { ApiResult, Client } from "../api/client.ts";
 import type { AssertionCredential, MeResponse } from "../api/types.gen.ts";
-import { failureOf, providerRefusal, serverRefusal, staleSession } from "../session.ts";
+import { failureOf, passkeyRefusal, providerRefusal, serverRefusal, staleSession } from "../session.ts";
 import type { Failure, Refused } from "../views/forms.ts";
 import { getPasskey, type CredentialSource } from "./webauthn.ts";
 
@@ -160,6 +160,8 @@ interface Round {
   view: StepUpView;
   /** The writes that wait for this dialog. */
   waiting: number;
+  /** The CSRF token of the session that was refused: a confirmed one has another. */
+  readonly token: string | null;
   readonly answer: Promise<boolean>;
   readonly settle: (confirmed: boolean) => void;
 }
@@ -273,7 +275,11 @@ export class StepUp {
         code: pair.kind === null ? null : code, ...(passkey === null ? {} : { passkey }) });
     });
     if (result === null) return;
-    if (!result.ok) return this.set(round, { busy: false, error: failureOf(result) });
+    if (!result.ok) {
+      // with a passkey the server says more than "wrong": it may just have been switched off
+      const said = result.code === "conflict" || (pair.passkey && result.code === "validation");
+      return this.set(round, { busy: false, error: said ? serverRefusal(result) : failureOf(result) });
+    }
     this.finish(true);
   }
 
@@ -343,28 +349,31 @@ export class StepUp {
     };
   }
 
+  /** A page of this site says how a sign-in at the provider ended. It may be another window's than the last one
+   * opened here, or another tab's, so it only makes this ask the server, and a refusal ends no later success. */
   private async heard(round: Round, channel: StepUpChannel, data: unknown): Promise<void> {
     const message = record(data);
-    const state = round.view.provider?.state;
-    if (round !== this.round || message["type"] !== DONE || (state !== "waiting" && state !== "silent")) return;
+    if (round !== this.round || message["type"] !== DONE) return;
     channel.post({ type: HEARD });
     const error = message["error"];
     if (typeof error === "string") {
-      return this.set(round, { busy: false, error: providerRefusal(error),
-        provider: this.providerIn(round, "idle") });
+      const { busy, asking, provider } = round.view;
+      // the person went another way by now, or no window of this dialog is open
+      if (busy || asking || (provider?.state !== "waiting" && provider?.state !== "silent")) return;
+      return this.set(round, { error: providerRefusal(error), provider: this.providerIn(round, "idle") });
     }
-    this.stopAsking();
-    this.set(round, { busy: true, asking: false, error: null });
-    // the message is only a hint: the new session's token, and who it belongs to, come from the server
     const me = await this.client.api.me(null);
     if (round !== this.round) return;
     if (!me.ok) {
-      return this.set(round, { busy: false, error: failureOf(me), provider: this.providerIn(round, "silent") });
+      if (round.view.busy) return;
+      return this.set(round, { error: failureOf(me), provider: this.providerIn(round, "silent") });
     }
     if (me.value.user?.id !== this.userId) {
       this.leave();
       return;
     }
+    // still the session that was refused: nothing was confirmed
+    if (me.value.csrf_token === round.token) return;
     this.client.setCsrfToken(me.value.csrf_token);
     this.onMe(me.value);
     this.finish(true);
@@ -389,7 +398,7 @@ export class StepUp {
     if (this.asking !== asking) return null;
     this.asking = null;
     if (!signed.ok) {
-      this.set(round, { asking: false, error: { kind: "refused", message: signed.message } });
+      this.set(round, { asking: false, error: passkeyRefusal(signed) });
       return null;
     }
     this.set(round, { busy: true, asking: false });
@@ -431,7 +440,7 @@ export class StepUp {
       view: { passkey: ways.passkey, pairs: ways.pairs, pair: 0, unsupported: ways.unsupported,
         provider: ways.provider ? { label: "your sign-in provider", state: "idle" } : null,
         busy: false, asking: false, error: null },
-      waiting: 0, answer, settle,
+      waiting: 0, token: this.client.csrfToken(), answer, settle,
     };
     this.round = round;
     this.emit();
@@ -454,7 +463,8 @@ export class StepUp {
     this.stopAsking();
     this.unlisten?.();
     this.unlisten = null;
-    if (!confirmed) this.popup?.close();
+    // also one that never got to the provider, when another way was quicker
+    this.popup?.close();
     this.popup = null;
     this.emit();
     round.settle(confirmed);

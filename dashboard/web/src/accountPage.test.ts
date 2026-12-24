@@ -483,9 +483,11 @@ test("passkeys: cancelled, already registered, step-up first, and a browser with
   key.refuse = "NotAllowedError";
   await page.addPasskey();
   assert.ok(page.state.problem?.kind === "refused" && page.state.problem.message.includes("cancelled"));
+  assert.equal(page.state.problem.calm, true);
   key.refuse = "InvalidStateError";
   await page.addPasskey();
   assert.ok(page.state.problem?.kind === "refused" && page.state.problem.message.includes("already holds"));
+  assert.equal(page.state.problem.calm, undefined);
   assert.equal(server.count("POST /api/v1/auth/passkeys/register/finish"), 0);
 
   key.refuse = null;

@@ -4,7 +4,7 @@
 import { inServerWords, type ApiResult, type Client } from "./api/client.ts";
 import type { MeResponse } from "./api/types.gen.ts";
 import { createPasskey, type CredentialSource } from "./auth/webauthn.ts";
-import { failureOf, serverRefusal, staleSession } from "./session.ts";
+import { failureOf, passkeyRefusal, serverRefusal, staleSession } from "./session.ts";
 import type { SetupError, SetupState } from "./views/auth.ts";
 
 type Refusal = Extract<ApiResult<never>, { readonly ok: false }>;
@@ -139,7 +139,7 @@ export class SetupSession {
     if (round !== this.round) return;
     this.asking = null;
     this.show(at, true);
-    if (!made.ok) return failed({ kind: "refused", message: made.message });
+    if (!made.ok) return failed(passkeyRefusal(made));
     // sent once: the challenge is used up by it, so a second try could only be refused
     const result = await this.client.api.setup_passkey_finish({ credential: made.credential });
     if (result.ok) {

@@ -86,6 +86,11 @@ export class RequestCore {
     this.csrfToken = token;
   }
 
+  /** Another one than before means another session id. */
+  get token(): string | null {
+    return this.csrfToken;
+  }
+
   /** `alone`: after everything sent before it, and nothing beside it. */
   send<T>(method: string, path: string, body: JsonValue | null,
           options: { readonly idempotent: boolean; readonly retryKey?: string; readonly alone?: boolean }):
@@ -167,6 +172,8 @@ export type ApiClient = {
 export interface Client {
   readonly api: ApiClient;
   setCsrfToken(token: string | null): void;
+  /** The token in use: a new one means that the session got a new id. */
+  csrfToken(): string | null;
 }
 
 /**
@@ -188,10 +195,13 @@ export function clientFromCore(core: RequestCore): ApiClient {
   return Object.fromEntries(entries) as ApiClient;
 }
 
+/** `core` as the pages use it. */
+export function clientOver(core: RequestCore): Client {
+  return { api: clientFromCore(core), setCsrfToken: (token) => core.setCsrfToken(token), csrfToken: () => core.token };
+}
+
 const browserFetch: Transport = { fetch: (input, init) => fetch(input, init) };
 
 export function createClient(transport: Transport = browserFetch): Client {
-  const core = new RequestCore(transport);
-  const api = clientFromCore(core);
-  return { api, setCsrfToken: (token) => core.setCsrfToken(token) };
+  return clientOver(new RequestCore(transport));
 }

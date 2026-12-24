@@ -1,7 +1,7 @@
 // The sign-in API as the client meets it (dashboard/routes.py, login.py, security.py), faked: its
 // sessions, its CSRF tokens and its refusals, so that the flow is tested against what the server does
 // and not only against made-up answers. Only tests import it.
-import { clientFromCore, RequestCore, type Client, type Transport } from "../api/client.ts";
+import { clientOver, RequestCore, type Client, type Transport } from "../api/client.ts";
 import type { ErrorCode, JsonValue, MeUser, PasskeyView } from "../api/types.gen.ts";
 import { CREATION, REQUEST } from "./passkeys.ts";
 
@@ -406,6 +406,6 @@ export class FakeServer {
 
   client(): Client {
     const core = new RequestCore(this.transport);
-    return { api: clientFromCore(core), setCsrfToken: (token) => core.setCsrfToken(token) };
+    return clientOver(core);
   }
 }

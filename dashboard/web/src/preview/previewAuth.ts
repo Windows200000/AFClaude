@@ -4,7 +4,7 @@
 // against made-up answers.
 import { Fragment, h } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { clientFromCore, RequestCore, type Client, type Transport } from "../api/client.ts";
+import { clientOver, RequestCore, type Client, type Transport } from "../api/client.ts";
 import { StepUp, stepUpDoneMessage, type StepUpEnv } from "../auth/stepup.ts";
 import type { CredentialSource } from "../auth/webauthn.ts";
 import { ENDPOINTS, type ErrorCode, type JsonValue } from "../api/types.gen.ts";
@@ -148,7 +148,7 @@ function signInClient(answer: Answer): Client {
     },
   };
   const core = new RequestCore(transport);
-  return { api: clientFromCore(core), setCsrfToken: (token) => core.setCsrfToken(token) };
+  return clientOver(core);
 }
 
 export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn: () => void }) {
@@ -181,7 +181,7 @@ export function SetupDemo(props: { readonly answer: Answer; readonly onDone: () 
     if (props.answer === "away") return setState({ ...state, error: { kind: "away" } });
     if (props.answer === "cancelled") {
       return setState({ ...state, error: { kind: "refused",
-        message: "Nothing was done: the passkey request was cancelled or took too long." } });
+        message: "Nothing was done: the passkey request was cancelled or took too long.", calm: true } });
     }
     if (props.answer === "synced" || props.answer === "wrong_code") {
       return setState({ step: "app", app: APP, warning: SYNCED });
@@ -289,7 +289,7 @@ function sampleStepUp(answer: Answer): StepUp {
     },
   };
   const core = new RequestCore(transport);
-  return new StepUp({ api: clientFromCore(core), setCsrfToken: (token) => core.setCsrfToken(token) }, 1,
+  return new StepUp(clientOver(core), 1,
     sampleAuthenticator(false), sampleStepUpEnv(answer), () => {}, () => {});
 }
 

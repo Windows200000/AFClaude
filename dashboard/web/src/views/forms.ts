@@ -16,8 +16,9 @@ export type Failure =
   | { readonly kind: "away" }
   | { readonly kind: "error" };
 
-/** A refusal that only the server can explain: it carries the server's own sentence. */
-export type Refused = { readonly kind: "refused"; readonly message: string };
+/** A refusal that only the server can explain: it carries the server's own sentence. `calm`: nothing went wrong,
+ * the person closed the browser's own request; said, but not as an error. */
+export type Refused = { readonly kind: "refused"; readonly message: string; readonly calm?: true };
 
 /** What came back for what a form sent. A new object each time, so that the same refusal twice is
  * noticed twice. */
@@ -55,8 +56,10 @@ export function ErrorText(props: { readonly text: string | null; readonly of?: o
   const seen = useRef<{ of: object | null; count: number }>({ of: null, count: 0 });
   const of = props.of ?? null;
   if (of !== seen.current.of) seen.current = { of, count: seen.current.count + 1 };
-  return props.text === null ? null
-    : h("p", { key: seen.current.count, className: "form-error", role: "alert" }, props.text);
+  if (props.text === null) return null;
+  const calm = of !== null && "calm" in of;
+  return h("p", { key: seen.current.count, className: calm ? "form-note" : "form-error",
+    role: calm ? "status" : "alert" }, props.text);
 }
 
 export type FormValues = (name: string) => string;
@@ -64,9 +67,10 @@ export type FormValues = (name: string) => string;
 const SECRETS: readonly string[] = ["password", "current", "code"];
 
 /** Empties the passwords and codes an answer has used up, and after a refusal goes to the first of
- * them. A server that couldn't be reached used nothing: what was typed stays for another try. */
+ * them. A server that couldn't be reached, or a passkey request that was cancelled before anything
+ * was sent, used nothing: what was typed stays for another try. */
 function clearSecrets(form: HTMLFormElement, reply: Reply): void {
-  if (reply.kind === "away") return;
+  if (reply.kind === "away" || (reply.kind === "refused" && reply.calm === true)) return;
   const used = [...form.querySelectorAll("input")].filter((input) => SECRETS.includes(input.name));
   for (const input of used) input.value = "";
   if (reply.kind !== "changed") used[0]?.focus();

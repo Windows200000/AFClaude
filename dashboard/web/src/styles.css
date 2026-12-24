@@ -1456,6 +1456,10 @@ select {
   font-weight: 600;
 }
 
+.form-note {
+  color: var(--muted);
+}
+
 .form-done {
   color: var(--status-ok);
   font-weight: 600;
@@ -1575,11 +1579,16 @@ select {
   display: none;
 }
 
-.account-problem .form-error {
+.account-problem .form-error,
+.account-problem .form-note {
   padding: 0.6rem 0.75rem;
   border: 1px solid var(--status-error);
   border-radius: var(--radius);
   background: var(--bg);
+}
+
+.account-problem .form-note {
+  border-color: var(--border);
 }
 
 .account-you,

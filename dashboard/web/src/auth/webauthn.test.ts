@@ -64,6 +64,13 @@ test("the browser's refusals read as what happened", async () => {
     assert.ok(!result.ok);
     return result.message;
   };
+  const cancelled = async (name: string): Promise<boolean> => {
+    authenticator.refuse = name;
+    const result = await createPasskey(authenticator, CREATION, OPEN);
+    return !result.ok && result.cancelled;
+  };
+  assert.deepEqual([await cancelled("NotAllowedError"), await cancelled("AbortError"), await cancelled("SecurityError"),
+    await cancelled("InvalidStateError")], [true, true, false, false]);
   assert.match(await said("NotAllowedError"), /cancelled or took too long/);
   assert.match(await said("InvalidStateError"), /already holds a passkey/);
   assert.match(await said("ConstraintError"), /can't be used/);
@@ -94,7 +101,8 @@ test("what browsers and password managers leave out or write their own way", asy
 
 test("no answer from the browser is said too", async () => {
   const none: CredentialSource = { create: async () => null, get: async () => null };
-  assert.deepEqual(await getPasskey(none, REQUEST, OPEN), { ok: false, message: "The browser gave no passkey back." });
+  assert.deepEqual(await getPasskey(none, REQUEST, OPEN), { ok: false, message: "The browser gave no passkey back.",
+    cancelled: false });
 });
 
 test("no passkey support is seen", () => {

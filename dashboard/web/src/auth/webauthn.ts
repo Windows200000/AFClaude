@@ -11,7 +11,8 @@ export interface CredentialSource {
 }
 
 export type Ceremony<T> = { readonly ok: true; readonly credential: T }
-  | { readonly ok: false; readonly message: string };
+  /** `cancelled`: the person closed the browser's request, or let it run out. */
+  | { readonly ok: false; readonly message: string; readonly cancelled: boolean };
 
 export const UNSUPPORTED = "This browser can't use passkeys on this page.";
 
@@ -104,9 +105,11 @@ export function assertionCredential(credential: PublicKeyCredential): AssertionC
   };
 }
 
-/** What the browser's refusal means to the person. It cancels and times out under the same name. */
-function refusal(error: unknown): string {
-  const name = error instanceof Error ? error.name : "unknown error";
+/** The browser cancels and times out under the same name. */
+const CANCELLED: readonly string[] = ["NotAllowedError", "AbortError"];
+
+/** What the browser's refusal means to the person. */
+function refusal(name: string): string {
   switch (name) {
     case "NotAllowedError":
     case "AbortError": return "Nothing was done: the passkey request was cancelled or took too long.";
@@ -123,10 +126,11 @@ async function ceremony<T>(run: () => Promise<Credential | null>,
   convert: (credential: PublicKeyCredential) => T): Promise<Ceremony<T>> {
   try {
     const credential = await run();
-    if (credential === null) return { ok: false, message: "The browser gave no passkey back." };
+    if (credential === null) return { ok: false, message: "The browser gave no passkey back.", cancelled: false };
     return { ok: true, credential: convert(credential as PublicKeyCredential) };
   } catch (error) {
-    return { ok: false, message: refusal(error) };
+    const name = error instanceof Error ? error.name : "unknown error";
+    return { ok: false, message: refusal(name), cancelled: CANCELLED.includes(name) };
   }
 }
 

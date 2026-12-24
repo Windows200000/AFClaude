@@ -64,6 +64,11 @@ export function serverRefusal(error: Refusal): Failure | Refused {
   return { kind: "refused", message: error.message };
 }
 
+/** The browser gave no passkey: closing its request is no error (`calm`). */
+export function passkeyRefusal(failed: Extract<Ceremony<never>, { readonly ok: false }>): Refused {
+  return { kind: "refused", message: failed.message, ...(failed.cancelled ? { calm: true as const } : {}) };
+}
+
 // why the provider sent the browser back to /login?error= (dashboard/oidc_login.py ERROR_CODES)
 const PROVIDER_ERRORS: Readonly<Record<string, string>> = {
   oidc_expired: "the sign-in took too long, or another tab took it over: try again",
@@ -221,7 +226,7 @@ export class SignInSession {
     if (!begin.ok) return failed(serverRefusal(begin));
     const signed = await this.ask(this.credentials, at, begin.value);
     if (signed === null) return;
-    if (!signed.ok) return failed({ kind: "refused", message: signed.message });
+    if (!signed.ok) return failed(passkeyRefusal(signed));
     // a device is remembered at the code step, where that is asked
     const result = await this.client.api.auth_passkey_login_finish({ credential: signed.credential,
       remember_device: false });
@@ -239,7 +244,7 @@ export class SignInSession {
     if (!begin.ok) return failed(serverRefusal(begin));
     const signed = await this.ask(this.credentials, at, begin.value);
     if (signed === null) return;
-    if (!signed.ok) return failed({ kind: "refused", message: signed.message });
+    if (!signed.ok) return failed(passkeyRefusal(signed));
     const result = await this.client.api.auth_passkey_factor_finish({ credential: signed.credential,
       remember_device });
     if (!result.ok) return failed(serverRefusal(result));

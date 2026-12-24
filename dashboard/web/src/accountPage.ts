@@ -5,7 +5,7 @@
 import type { ApiResult, Client } from "./api/client.ts";
 import type { AccountResponse, PasskeyView } from "./api/types.gen.ts";
 import { createPasskey, type CredentialSource } from "./auth/webauthn.ts";
-import { failureOf, forbiddenReason, serverRefusal, staleSession } from "./session.ts";
+import { failureOf, forbiddenReason, passkeyRefusal, serverRefusal, staleSession } from "./session.ts";
 import type { AppSecret } from "./views/auth.ts";
 import type { Failure, Refused, Reply } from "./views/forms.ts";
 
@@ -189,7 +189,7 @@ export class AccountPage {
       const made = await createPasskey(credentials, options, this.asking.signal);
       this.asking = null;
       if (this.closed) return;
-      if (!made.ok) return this.set({ problem: { kind: "refused", message: made.message } });
+      if (!made.ok) return this.set({ problem: passkeyRefusal(made) });
       await this.attempt(() => this.client.api.auth_passkey_register_finish({ credential: made.credential }),
         async (value) => {
           if (value.warning !== null) this.set({ synced: { id: value.passkey.id, warning: value.warning } });
@@ -307,6 +307,7 @@ export class AccountPage {
     const lost = (error: Refusal): boolean => error.code === "unauthenticated" || staleSession(error);
     if (!this.closed && !result.ok && lost(result)) {
       const me = await this.client.api.me(null);
+      if (this.closed) return null;
       if (!me.ok) result = me;
       else if (me.value.user?.id !== this.user.id) return this.leave();
       else {

@@ -251,6 +251,99 @@ test("provider: its refusals are said, nothing is confirmed, and the address's c
   }
 });
 
+test("provider: a message that nothing stands behind only makes the page ask, and the real one still counts", async () => {
+  const { server, stepUp, ask, confirmed, roles, windows, tell, comeBack, listening } = await signedIn();
+  ask();
+  // the page opened by hand, or another tab's: also before a window was opened here
+  tell(stepUpDoneMessage(""));
+  tell(stepUpDoneMessage("oidc_failed"));
+  await settle();
+  assert.equal(stepUp.view?.error, null);
+  stepUp.provider();
+  await until(() => windows[0]?.url !== null);
+  const asked = server.count("GET /api/v1/me");
+  tell(stepUpDoneMessage(""));
+  await until(() => server.count("GET /api/v1/me") === asked + 1);
+  await settle();
+  assert.deepEqual([confirmed, roles, stepUp.view?.busy, stepUp.view?.provider?.state], [[], [], false, "waiting"]);
+  comeBack();
+  assert.equal(stepUp.view?.provider?.state, "silent");
+  // an older window's refusal doesn't end what the last one is still to say
+  tell(stepUpDoneMessage("oidc_failed"));
+  assert.equal(stepUp.view?.provider?.state, "idle");
+  server.provided();
+  tell(stepUpDoneMessage(""));
+  await until(() => confirmed.length === 1);
+  assert.deepEqual([confirmed, listening()], [[true], 0]);
+});
+
+test("provider: a message during another way is no answer to that one", async () => {
+  const key = new FakeAuthenticator();
+  key.hold = true;
+  const { stepUp, ask, confirmed, windows, tell } = await signedIn({ key });
+  ask();
+  stepUp.provider();
+  await until(() => windows[0]?.url !== null);
+  const running = stepUp.passkey();
+  await until(() => stepUp.view?.asking === true);
+  tell(stepUpDoneMessage("oidc_failed"));
+  tell(stepUpDoneMessage(""));
+  await settle();
+  assert.deepEqual([stepUp.view?.busy, stepUp.view?.asking, stepUp.view?.error, key.aborted], [false, true, null, 0]);
+  stepUp.cancel();
+  await running;
+  assert.deepEqual(confirmed, [false]);
+});
+
+test("provider: confirmed another way, its window is closed too", async () => {
+  const { stepUp, ask, confirmed, windows } = await signedIn();
+  ask();
+  stepUp.provider();
+  await until(() => windows[0]?.url !== null);
+  await stepUp.factors(() => ({ password: PASSWORD, code: TOTP }));
+  await settle();
+  assert.deepEqual([confirmed, windows[0]?.closed], [[true], true]);
+});
+
+test("a passkey as one of two: the server's reason is said when it isn't just a wrong entry", async () => {
+  const { server, stepUp, ask, confirmed } = await signedIn();
+  ask();
+  const pair = stepUp.view?.pairs.findIndex((item) => item.passkey) ?? -1;
+  assert.ok(pair >= 0);
+  stepUp.choosePair(pair);
+  for (const [status, code, words] of [[422, "validation", "that passkey is switched off"],
+    [409, "conflict", "this took too long: start again"]] as const) {
+    server.override.set("/api/v1/auth/stepup/factor", refused(status, code, words));
+    await stepUp.factors(() => ({ password: PASSWORD, code: TOTP }));
+    assert.deepEqual(stepUp.view?.error, { kind: "refused", message: words });
+  }
+  assert.deepEqual(confirmed, []);
+});
+
+test("in the app: closing the browser's passkey prompt is said, but not as an error, and keeps what was typed", async () => {
+  const server = new FakeServer();
+  server.signInElsewhere(server.user);
+  server.fresh = false;
+  server.ways = ALL;
+  const key = new FakeAuthenticator();
+  key.refuse = "NotAllowedError";
+  const page = mount(h(App, { env: browser("/account").env, client: server.client(), credentials: key }));
+  await page.until(() => page.text().includes("Safari on iPhone"));
+  await page.press(page.button("Make new codes"));
+  await page.until(() => page.text().includes("Confirm it"));
+  const dialog = page.root.querySelector("dialog");
+  const password = [...dialog?.querySelectorAll("input") ?? []].find((input) => input.name === "current");
+  assert.ok(password !== undefined);
+  password.value = PASSWORD;
+  const use = [...dialog?.querySelectorAll("button") ?? []].find((item) => item.textContent === "Use a passkey");
+  assert.ok(use !== undefined);
+  use.dispatch("click");
+  await page.until(() => page.text().includes("was cancelled"));
+  const note = [...dialog?.querySelectorAll("p") ?? []].find((item) => item.textContent?.includes("was cancelled"));
+  assert.deepEqual([note?.className, note?.getAttribute("role")], ["form-note", "status"]);
+  assert.equal(password.value, PASSWORD);
+});
+
 test("provider: a window closed without a word is not done, and can be tried again", async () => {
   const { server, stepUp, ask, confirmed, windows, comeBack } = await signedIn();
   ask();
