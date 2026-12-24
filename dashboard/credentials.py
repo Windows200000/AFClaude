@@ -287,6 +287,11 @@ def address_key(address: str) -> str:
     return masterkey.mac(FAILURE_PURPOSE, b"address\0" + name.encode("utf-8", "surrogatepass"))
 
 
+def register_key(address: str) -> str:
+    """The key of an address's refused machine registrations: a counter apart from the sign-in's."""
+    return masterkey.mac(FAILURE_PURPOSE, b"register\0" + address_key(address).encode())
+
+
 def device_key(token: str) -> str:
     """The limit's account key of a browser with a live remembered device: its own counter, so others' failures
     under the account's name can't lock it out."""

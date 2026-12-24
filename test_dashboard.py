@@ -256,7 +256,7 @@ class Base(unittest.TestCase):
 class RouteTable(Base):
     def test_only_the_allowed_endpoints_are_public(self):
         public = {"health", "me", "auth_login", "auth_factor",
-                  "setup_status", "setup_check", "setup_begin", "setup_confirm"}
+                  "setup_status", "setup_check", "setup_begin", "setup_confirm", "machines_register"}
         self.assertEqual({e.name for e in ENDPOINTS if e.access == "public"}, public)
         self.assertEqual(routes.PUBLIC_ALLOWED, frozenset(public))
 

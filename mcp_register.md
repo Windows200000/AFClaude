@@ -17,7 +17,15 @@ Check: `claude mcp list` shows `afclaude … ✓ Connected`; `/mcp` inside a ses
 
 ## Another machine: HTTP
 
-A machine that is not this host registers its user on the host (`afclaude machine code`, then `afclaude machine register CODE` there) and gets the token copied over a channel you trust. Before 8d (the reverse-proxy route) the port is reachable only through your own tunnel: `docker/compose.tunnel.yml` publishes it on this host's loopback (`127.0.0.1:8000`), and you forward that port (`ssh -L`, a VPN). On that machine:
+A machine that is not this host takes a one-time code made on the host (`afclaude machine code`, valid 15 minutes). Where the dashboard is reachable from it, it registers itself from a checkout of this repo, without a database. The URL is the dashboard's public address (`AFCLAUDE_PUBLIC_URL`; a request under any other address is refused), so https, or http on localhost when the install is configured that way and you forward that same port:
+
+```sh
+python3 afclaude.py machine register <dashboard URL> [CODE]     # without CODE it is asked for, so it stays out of the shell history
+```
+
+That stores the token in `~/.config/afclaude/machine.json` (0600) and prints the registration line. If the answer is lost after the code was used, make a new code; the machine left over on the host is removed with `afclaude machine list` and `afclaude machine revoke <id>`. Where the dashboard isn't reachable, register on the host instead (`afclaude machine register CODE` there) and copy the token over a channel you trust. Either way the machine has no rights until an owner grants them.
+
+Before 8d (the reverse-proxy route) the port is reachable only through your own tunnel: `docker/compose.tunnel.yml` publishes it on this host's loopback (`127.0.0.1:8000`), and you forward that port (`ssh -L`, a VPN). On that machine:
 
 ```sh
 claude mcp add --scope user --transport http afclaude http://127.0.0.1:8000/mcp \

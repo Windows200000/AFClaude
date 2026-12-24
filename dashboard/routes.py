@@ -46,14 +46,15 @@ from starlette.responses import Response
 
 import actions
 import store
-from dashboard import account, login, registration
+from dashboard import account, login, machines, registration
 from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaResponse, AppBeginResponse,
                                  AppConfirmRequest, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
-                                 LogoutResponse, MeResponse, MeUser, Model, Params, PasswordChangeRequest,
-                                 RecoveryCodesBeginResponse, RecoveryCodesConfirmRequest, RemovedResponse, RemoveRequest, Role, RotatedResponse,
-                                 SetupBeginRequest, SetupBeginResponse, SetupCheckRequest, SetupCheckResponse,
-                                 SetupConfirmRequest, SetupConfirmResponse, SetupStatusResponse, StepUpRequest,
-                                 TimeZoneRequest, TimeZoneResponse)
+                                 LogoutResponse, MachineRegisterRequest, MachineRegisterResponse, MeResponse,
+                                 MeUser, Model, Params, PasswordChangeRequest, RecoveryCodesBeginResponse,
+                                 RecoveryCodesConfirmRequest, RemovedResponse, RemoveRequest, Role,
+                                 RotatedResponse, SetupBeginRequest, SetupBeginResponse, SetupCheckRequest,
+                                 SetupCheckResponse, SetupConfirmRequest, SetupConfirmResponse,
+                                 SetupStatusResponse, StepUpRequest, TimeZoneRequest, TimeZoneResponse)
 from dashboard.errors import ApiError, error_response, internal
 from dashboard.security import WRITE_METHODS, PublicUrl, csrf_guard, pre_session_ok, read_body, write_guard
 
@@ -68,7 +69,7 @@ API_PREFIX = "/api/v1/"
 # §9.4: the only endpoints reachable without a session (W6/W7/6b/5a add theirs by name). `me` answers
 # an anonymous browser too: it starts the pre-session whose CSRF token the login and setup posts carry.
 PUBLIC_ALLOWED = frozenset({"health", "me", "auth_login", "auth_factor", "setup_status", "setup_check",
-                            "setup_begin", "setup_confirm"})
+                            "setup_begin", "setup_confirm", "machines_register"})
 # The least a session endpoint needs: "signed_in" = any signed-in person, a grant or not (the "no
 # access yet" view, sign out); then 5a's roles, each including the ones before it.
 MinRole = Literal["signed_in", "viewer", "editor", "manager", "owner"]
@@ -294,6 +295,9 @@ class Endpoint:
     project: str | ProjectOf | None = None
     no_project_data: bool = False       # viewer/editor/manager only: nothing of any project is read or written
     step_up: bool = False               # session only: needs a full sign-in within auth_reauth_window_min
+    # public writes of a program, not a browser: no session or CSRF token is read or set; the body carries
+    # the credential. The write guard still applies.
+    no_session: bool = False
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]*", self.name):
@@ -305,6 +309,8 @@ class Endpoint:
         is_write = self.method in WRITE_METHODS
         if self.step_up and self.access != "session":
             raise ValueError(f"{self.name}: step_up needs a session")
+        if self.no_session and not (self.access == "public" and is_write):
+            raise ValueError(f"{self.name}: no_session is for a public write")
         self._check_project(is_write)
         if not is_write and (self.request is not None or self.idempotent):
             raise ValueError(f"{self.name}: a {self.method} takes no body and no idempotency key")
@@ -465,8 +471,8 @@ async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response
     is_write = ep.method in WRITE_METHODS
     if is_write:
         write_guard(request, ctx.public)
-    session = await ctx.sessions.authenticate(request)
-    if is_write and (session is not None or ep.access == "public"):
+    session = None if ep.no_session else await ctx.sessions.authenticate(request)
+    if is_write and not ep.no_session and (session is not None or ep.access == "public"):
         csrf_guard(request, session.csrf_token if session is not None else None)
     principal = session.principal if session is not None else None
     check_access(ep, principal)
@@ -668,6 +674,13 @@ async def auth_factor(call: Call) -> Reply:
                                 "Secure; HttpOnly; SameSite=Strict")
 
 
+async def machine_register(call: Call) -> Reply:
+    body = call.json_body(MachineRegisterRequest)
+    done = await machines.register(call.ctx.logins, call.ctx.db_path, call.request, body.code, body.hostname)
+    return Reply(MachineRegisterResponse(token=done["token"], token_id=done["token_id"], user_id=done["user_id"],
+                                         label=done["label"], reissued=done["reissued"]))
+
+
 async def setup_status(call: Call) -> Reply:
     done = await registration.status(call.ctx.db_path)
     return Reply(SetupStatusResponse(status="done" if done else "open"))
@@ -823,6 +836,11 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              SetupConfirmResponse, setup_confirm,
              "A code of the new authenticator: the account is written and the recovery codes shown once. 404 dead "
              "link, 409 start over, 422 wrong code."),
+    Endpoint("machines_register", "POST", "/api/v1/machines/register", "public", MachineRegisterRequest,
+             MachineRegisterResponse, machine_register,
+             "Another computer spends a one-time code (machine code) and gets its machine token, once. No session, "
+             "no cookie. 410 the code can't be used, 429 too many refused codes from this address.",
+             no_session=True),
     Endpoint("auth_factor", "POST", "/api/v1/auth/factor", "public", FactorRequest, LoginResponse, auth_factor,
              "The code after the password (authenticator or recovery code). 401: start over, 422: wrong code, "
              "429 too many tries."),
