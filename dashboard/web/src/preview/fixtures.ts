@@ -35,7 +35,8 @@ const OIDC_SETTINGS: EndpointTypes["auth_oidc_settings"]["response"] = {
   enabled: false, issuer: "https://idp.example.test", client_id: "afclaude", client_secret_set: true,
   label: "Single sign-on", scopes: "openid profile email groups", groups_claim: "groups",
   group_map: [{ group: "afclaude-admins", grant: "owner" }], backchannel_logout: true,
-  redirect_uri: "https://afc.example.test/auth/oidc/callback", docs: {},
+  backchannel_logout_supported: true, redirect_uri: "https://afc.example.test/auth/oidc/callback",
+  backchannel_logout_uri: "https://afc.example.test/auth/oidc/backchannel-logout", docs: {},
 };
 
 export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["response"] } = {
