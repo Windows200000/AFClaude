@@ -6,17 +6,19 @@ D-179): the signed-in person's own sign-in, never anyone else's (every id is loo
   starts it). `step_up` opens the window again with password and code, under the sign-in's limits and lockout.
 - A change of a factor ends the other sessions and remembered devices (the auth.* actions) and gives this
   session a new id, in one transaction.
-- Until the new authenticator's first code arrives only this process's memory holds its seed: the old one
-  keeps working, and a restart just means starting over."""
+- Until the new authenticator's first code arrives only this process's memory holds its seed, and until new
+  recovery codes are confirmed as saved only it holds their hashes: the old ones keep working, and a restart
+  just means starting over."""
 from __future__ import annotations
 
 import base64
 import re
+import secrets
 import sqlite3
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 import segno
 from starlette.concurrency import run_in_threadpool
@@ -48,21 +50,39 @@ class PendingApp:
     expires_at: float           # unix seconds
 
 
-class PendingApps:
-    """The authenticators of one app that wait for their first code, by session."""
+@dataclass(frozen=True)
+class PendingCodes:
+    """New recovery codes that wait to be confirmed as saved: only what gets stored, never the codes."""
+    user_id: int
+    set_id: str                 # says which set a confirmation means: asking again replaces the one before
+    sealed_pepper: str
+    hashes: tuple[str, ...]
+    version: int                # of the codes they replace
+    expires_at: float
+
+
+P = TypeVar("P", PendingApp, PendingCodes)
+
+
+class Pending(Generic[P]):
+    """What one kind of change holds back until it is confirmed, by session."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._pending: dict[str, PendingApp] = {}
+        self._pending: dict[str, P] = {}
 
-    def get(self, session_id: str, now: float) -> PendingApp | None:
+    def _sweep(self, now: float) -> None:
+        for key in [k for k, p in self._pending.items() if p.expires_at <= now]:
+            del self._pending[key]
+
+    def get(self, session_id: str, now: float) -> P | None:
         with self._lock:
-            for key in [k for k, p in self._pending.items() if p.expires_at <= now]:
-                del self._pending[key]
+            self._sweep(now)
             return self._pending.get(session_id)
 
-    def put(self, session_id: str, pending: PendingApp) -> None:
+    def put(self, session_id: str, pending: P) -> None:
         with self._lock:
+            self._sweep(_now())
             self._pending[session_id] = pending
 
     def drop(self, session_id: str) -> None:
@@ -135,8 +155,9 @@ async def _rotate(sessions: SessionBackend, session: Session, done: tuple[str, .
         raise ApiError(401, "unauthenticated", "your session has ended: sign in again") from None
 
 
-async def step_up(sessions: SessionBackend, guard: login.LoginGuard, apps: PendingApps, db_path: str | None,
-                  request: Request, session: Session, password: str, kind: login.CodeKind, code: str,
+async def step_up(sessions: SessionBackend, guard: login.LoginGuard, apps: Pending[PendingApp],
+                  codes: Pending[PendingCodes], db_path: str | None, request: Request, session: Session,
+                  password: str, kind: login.CodeKind, code: str,
                   device: str | None) -> tuple[Session, str]:
     """A full authentication again (password and code): the session gets a new id and a fresh window."""
     uid = _user_id(session)
@@ -151,6 +172,7 @@ async def step_up(sessions: SessionBackend, guard: login.LoginGuard, apps: Pendi
             raise ApiError(422, "validation", "password or code is wrong")
     new, cookie = await _rotate(sessions, session, ("password", kind), step_up=True)
     apps.move(session.id_sha256, new.id_sha256)
+    codes.move(session.id_sha256, new.id_sha256)
     return new, cookie
 
 
@@ -176,7 +198,7 @@ async def change_password(sessions: SessionBackend, guard: login.LoginGuard, db_
         conn, uid, phc, session.id_sha256, version))
 
 
-async def app_begin(apps: PendingApps, db_path: str | None, session: Session) -> tuple[str, str, str]:
+async def app_begin(apps: Pending[PendingApp], db_path: str | None, session: Session) -> tuple[str, str, str]:
     """A new authenticator to add; nothing is written. -> (the otpauth URI, the seed, the QR code)."""
     uid = _user_id(session)
 
@@ -194,7 +216,7 @@ async def app_begin(apps: PendingApps, db_path: str | None, session: Session) ->
     return uri, base64.b32encode(seed).decode("ascii"), qr
 
 
-async def app_confirm(sessions: SessionBackend, apps: PendingApps, db_path: str | None, session: Session,
+async def app_confirm(sessions: SessionBackend, apps: Pending[PendingApp], db_path: str | None, session: Session,
                       code: str) -> tuple[Session, str]:
     """A code of the new authenticator: from now on it is the one."""
     uid = _user_id(session)
@@ -214,16 +236,39 @@ async def app_confirm(sessions: SessionBackend, apps: PendingApps, db_path: str 
     return new, cookie
 
 
-async def new_codes(sessions: SessionBackend, session: Session) -> tuple[list[str], Session, str]:
-    """-> (the new recovery codes, the session with its new id, its cookie)."""
+async def codes_begin(pending: Pending[PendingCodes], db_path: str | None,
+                      session: Session) -> tuple[list[str], str]:
+    """A new set of recovery codes to save; nothing is written. -> (the codes, the id their confirmation
+    names)."""
     uid = _user_id(session)
-    codes: list[str] = []
+
+    def look(conn: sqlite3.Connection) -> int:
+        row = store.get_credential(conn, uid, "recovery_pepper")
+        return 0 if row is None else int(row["version"])
+
+    version = await login._db(db_path, look)
+    codes, sealed_pepper, hashes = await run_in_threadpool(credentials.make_recovery_codes, uid)
+    set_id = secrets.token_urlsafe(16)
+    pending.put(session.id_sha256, PendingCodes(uid, set_id, sealed_pepper, tuple(hashes), version,
+                                                _now() + PENDING_TTL_S))
+    return codes, set_id
+
+
+async def codes_confirm(sessions: SessionBackend, pending: Pending[PendingCodes], session: Session,
+                        set_id: str) -> tuple[Session, str]:
+    """The new codes are saved: from now on they are the ones."""
+    uid = _user_id(session)
+    held = pending.get(session.id_sha256, _now())
+    if held is None or held.user_id != uid or held.set_id != set_id:
+        raise ApiError(409, "conflict", "this has run out: start over")
 
     def change(conn: sqlite3.Connection) -> None:
-        codes.extend(credentials.new_recovery_codes(conn, uid, session.id_sha256))
+        credentials.store_recovery_codes(conn, uid, held.sealed_pepper, held.hashes, session.id_sha256,
+                                         held.version)
 
     new, cookie = await _rotate(sessions, session, change=change)
-    return codes, new, cookie
+    pending.drop(session.id_sha256)
+    return new, cookie
 
 
 def _act(conn: sqlite3.Connection, user_id: int, name: str, /, **params: object) -> dict[str, list[int]]:

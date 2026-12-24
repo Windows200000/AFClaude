@@ -168,11 +168,18 @@ export interface PasswordChangeRequest {
 }
 
 /**
- * The new recovery codes, only this once (the old ones are gone), and the new CSRF token.
+ * A new set of recovery codes, only this once. The old ones work until this set is confirmed.
  */
-export interface RecoveryCodesResponse {
+export interface RecoveryCodesBeginResponse {
   readonly recovery_codes: readonly string[];
-  readonly csrf_token: string;
+  readonly set_id: string;
+}
+
+/**
+ * POST /api/v1/account/recovery-codes/confirm: the codes of this set are saved.
+ */
+export interface RecoveryCodesConfirmRequest {
+  readonly set_id: string;
 }
 
 /**
@@ -302,7 +309,8 @@ export const ENDPOINTS = {
   account_password: { method: "POST", path: "/api/v1/account/password", access: "session", role: "signed_in", idempotent: false },
   account_app_begin: { method: "POST", path: "/api/v1/account/app/begin", access: "session", role: "signed_in", idempotent: false },
   account_app_confirm: { method: "POST", path: "/api/v1/account/app/confirm", access: "session", role: "signed_in", idempotent: false },
-  account_recovery_codes: { method: "POST", path: "/api/v1/account/recovery-codes", access: "session", role: "signed_in", idempotent: false },
+  account_recovery_codes_begin: { method: "POST", path: "/api/v1/account/recovery-codes/begin", access: "session", role: "signed_in", idempotent: false },
+  account_recovery_codes_confirm: { method: "POST", path: "/api/v1/account/recovery-codes/confirm", access: "session", role: "signed_in", idempotent: false },
   account_session_end: { method: "POST", path: "/api/v1/account/sessions/end", access: "session", role: "signed_in", idempotent: false },
   account_sessions_end_others: { method: "POST", path: "/api/v1/account/sessions/end-others", access: "session", role: "signed_in", idempotent: false },
   account_device_forget: { method: "POST", path: "/api/v1/account/devices/forget", access: "session", role: "signed_in", idempotent: false },
@@ -327,7 +335,8 @@ export interface EndpointTypes {
   readonly account_password: { readonly params: null; readonly request: PasswordChangeRequest; readonly response: RotatedResponse };
   readonly account_app_begin: { readonly params: null; readonly request: null; readonly response: AppBeginResponse };
   readonly account_app_confirm: { readonly params: null; readonly request: AppConfirmRequest; readonly response: RotatedResponse };
-  readonly account_recovery_codes: { readonly params: null; readonly request: null; readonly response: RecoveryCodesResponse };
+  readonly account_recovery_codes_begin: { readonly params: null; readonly request: null; readonly response: RecoveryCodesBeginResponse };
+  readonly account_recovery_codes_confirm: { readonly params: null; readonly request: RecoveryCodesConfirmRequest; readonly response: RotatedResponse };
   readonly account_session_end: { readonly params: null; readonly request: RemoveRequest; readonly response: RemovedResponse };
   readonly account_sessions_end_others: { readonly params: null; readonly request: null; readonly response: RemovedResponse };
   readonly account_device_forget: { readonly params: null; readonly request: RemoveRequest; readonly response: RemovedResponse };

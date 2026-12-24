@@ -188,10 +188,15 @@ class AppBeginResponse(Model):
     qr_svg: str             # a data: image
 
 
-class RecoveryCodesResponse(Model):
-    """The new recovery codes, only this once (the old ones are gone), and the new CSRF token."""
+class RecoveryCodesBeginResponse(Model):
+    """A new set of recovery codes, only this once. The old ones work until this set is confirmed."""
     recovery_codes: list[str]
-    csrf_token: str
+    set_id: str             # what the confirmation names
+
+
+class RecoveryCodesConfirmRequest(Model):
+    """POST /api/v1/account/recovery-codes/confirm: the codes of this set are saved."""
+    set_id: str = Field(max_length=64)
 
 
 class RemoveRequest(Model):

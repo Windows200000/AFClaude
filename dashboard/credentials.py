@@ -15,6 +15,7 @@ import ipaddress
 import secrets
 import sqlite3
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -188,9 +189,15 @@ def new_recovery_codes(conn: sqlite3.Connection, user_id: int, keep: str | None 
     """Replace the user's recovery codes. -> the new ones, the only time they exist in clear."""
     version = _version(conn, user_id, "recovery_pepper")
     codes, sealed_pepper, hashes = make_recovery_codes(user_id)
-    _do(conn, user_id, "auth.set_recovery_codes", sealed_pepper=sealed_pepper, hashes=hashes, keep=keep,
-        version=version)
+    store_recovery_codes(conn, user_id, sealed_pepper, hashes, keep, version)
     return codes
+
+
+def store_recovery_codes(conn: sqlite3.Connection, user_id: int, sealed_pepper: str, hashes: Sequence[str],
+                         keep: str | None, version: int) -> Any:
+    """Store a set made by make_recovery_codes. version: of the set it replaces (refused when changed)."""
+    return _do(conn, user_id, "auth.set_recovery_codes", sealed_pepper=sealed_pepper, hashes=list(hashes),
+               keep=keep, version=version)
 
 
 def use_recovery_code(conn: sqlite3.Connection, user_id: int, code: str) -> bool:

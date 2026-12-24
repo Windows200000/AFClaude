@@ -502,27 +502,43 @@
     "title": "PasswordChangeRequest",
     "type": "object"
    },
-   "RecoveryCodesResponse": {
+   "RecoveryCodesBeginResponse": {
     "additionalProperties": false,
-    "description": "The new recovery codes, only this once (the old ones are gone), and the new CSRF token.",
+    "description": "A new set of recovery codes, only this once. The old ones work until this set is confirmed.",
     "properties": {
-     "csrf_token": {
-      "title": "Csrf Token",
-      "type": "string"
-     },
      "recovery_codes": {
       "items": {
        "type": "string"
       },
       "title": "Recovery Codes",
       "type": "array"
+     },
+     "set_id": {
+      "title": "Set Id",
+      "type": "string"
      }
     },
     "required": [
      "recovery_codes",
-     "csrf_token"
+     "set_id"
     ],
-    "title": "RecoveryCodesResponse",
+    "title": "RecoveryCodesBeginResponse",
+    "type": "object"
+   },
+   "RecoveryCodesConfirmRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/account/recovery-codes/confirm: the codes of this set are saved.",
+    "properties": {
+     "set_id": {
+      "maxLength": 64,
+      "title": "Set Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "set_id"
+    ],
+    "title": "RecoveryCodesConfirmRequest",
     "type": "object"
    },
    "RemoveRequest": {
@@ -1052,19 +1068,19 @@
     "x-role": "signed_in"
    }
   },
-  "/api/v1/account/recovery-codes": {
+  "/api/v1/account/recovery-codes/begin": {
    "post": {
-    "operationId": "account_recovery_codes",
+    "operationId": "account_recovery_codes_begin",
     "responses": {
      "200": {
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/RecoveryCodesResponse"
+         "$ref": "#/components/schemas/RecoveryCodesBeginResponse"
         }
        }
       },
-      "description": "New recovery codes, shown once; the old ones stop working and your other sessions and remembered devices end. 403 step_up_required."
+      "description": "New recovery codes to save, shown once; nothing changes yet. 403 step_up_required."
      },
      "default": {
       "content": {
@@ -1077,7 +1093,47 @@
       "description": "error (the one error shape, §8)"
      }
     },
-    "summary": "New recovery codes, shown once; the old ones stop working and your other sessions and remembered devices end. 403 step_up_required.",
+    "summary": "New recovery codes to save, shown once; nothing changes yet. 403 step_up_required.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/recovery-codes/confirm": {
+   "post": {
+    "operationId": "account_recovery_codes_confirm",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RecoveryCodesConfirmRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RotatedResponse"
+        }
+       }
+      },
+      "description": "The codes are saved: they replace the old ones; ends your other sessions and remembered devices. 403 step_up_required, 409 start over."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The codes are saved: they replace the old ones; ends your other sessions and remembered devices. 403 step_up_required, 409 start over.",
     "x-access": "session",
     "x-role": "signed_in"
    }

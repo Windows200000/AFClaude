@@ -10,6 +10,7 @@ import base64
 import logging
 import time
 import unittest
+from unittest import mock
 
 from test_dashboard_login import DEVICE, OTHER, PUBLIC, PW, PW2, SESSION, SKIP, Case
 
@@ -23,10 +24,12 @@ PHONE = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605
          "Version/17.0 Mobile/15E148 Safari/604.1")
 # every write of the account page with a body it would accept
 WRITES = {"account/password": {"current_password": PW, "new_password": PW2}, "account/app/begin": {},
-          "account/app/confirm": {"code": "123456"}, "account/recovery-codes": {}, "account/sessions/end": {"id": 1},
+          "account/app/confirm": {"code": "123456"}, "account/recovery-codes/begin": {},
+          "account/recovery-codes/confirm": {"set_id": "made-up"}, "account/sessions/end": {"id": 1},
           "account/sessions/end-others": {}, "account/devices/forget": {"id": 1}, "account/devices/forget-all": {},
           "auth/stepup/factor": {"password": PW, "kind": "totp", "code": "123456"}}
-STEP_UP = ("account/password", "account/app/begin", "account/app/confirm", "account/recovery-codes")
+STEP_UP = ("account/password", "account/app/begin", "account/app/confirm", "account/recovery-codes/begin",
+           "account/recovery-codes/confirm")
 
 
 @unittest.skipIf(bool(SKIP), SKIP)
@@ -290,24 +293,100 @@ class Account(Case):
         self.error(self.confirm(c, token, self.app_code(seed)), 409, "conflict")
         self.assertEqual(self.stored(), before)
 
+    def new_codes(self, c, token):
+        """Begun, not yet confirmed. -> (the codes, the set's id)."""
+        r = self.post(c, "account/recovery-codes/begin", {}, token)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["recovery_codes"], r.json()["set_id"]
+
+    def keep_codes(self, c, token, set_id):
+        return self.post(c, "account/recovery-codes/confirm", {"set_id": set_id}, token)
+
+    def code_works(self, code):
+        """Whether a sign-in takes this recovery code (it is then used up)."""
+        c = self.browser()
+        step = self.sign_in(c).json()["csrf_token"]
+        return self.factor(c, step, "recovery_code", code).status_code == 200
+
     def test_new_recovery_codes(self):
         here, token = self.login(remember_device=True)
         there, _ = self.login(PHONE)
-        unused = self.recovery.pop()
-        old = here.cookies[SESSION]
-        r = self.post(here, "account/recovery-codes", {}, token)
-        self.assertEqual(r.status_code, 200, r.text)
-        codes = r.json()["recovery_codes"]
+        unused, spare = self.recovery.pop(), self.recovery.pop()
+        before = self.stored()
+        codes, set_id = self.new_codes(here, token)
         self.assertEqual((len(codes), len(set(codes))), (10, 10))
+        # nothing changed yet: a lost answer or a closed tab leaves the old codes working
+        self.assertEqual(self.stored(), before)
+        self.assertEqual((self.signed_in_as(there), self.me(here)["csrf_token"]), (self.ann, token))
+        self.assertTrue(self.code_works(spare))
+        self.assertFalse(self.code_works(codes[0]))
+        old = here.cookies[SESSION]
+        r = self.keep_codes(here, token, set_id)
+        self.assertEqual(r.status_code, 200, r.text)
         self.assertNotEqual(here.cookies[SESSION], old)
-        self.assertEqual(self.me(here)["csrf_token"], r.json()["csrf_token"])
+        token = r.json()["csrf_token"]
+        self.assertEqual(self.me(here)["csrf_token"], token)
         self.assertEqual((self.signed_in_as(here), self.signed_in_as(there)), (self.ann, None))
         a = self.overview(here)
         self.assertEqual((a["codes_left"], a["devices"]), (10, []))
-        c = self.browser()
-        step = self.sign_in(c).json()["csrf_token"]
-        self.error(self.factor(c, step, "recovery_code", unused), 422, "validation")
-        self.assertEqual(self.factor(c, step, "recovery_code", codes[0]).status_code, 200)
+        self.assertFalse(self.code_works(unused))
+        self.assertTrue(self.code_works(codes[0]))
+        self.error(self.keep_codes(here, token, set_id), 409, "conflict")          # spent
+
+    def test_new_codes_that_are_gone_or_not_ones_own(self):
+        here, token = self.login()
+        there, there_token = self.login(PHONE)
+        before = self.stored()[:2]
+        self.error(self.keep_codes(here, token, "made-up"), 409, "conflict")       # nothing begun
+        first, first_id = self.new_codes(here, token)
+        self.error(self.keep_codes(there, there_token, first_id), 409, "conflict")  # not their session's
+        # asking again gives another set, and only that one can be confirmed
+        second, second_id = self.new_codes(here, token)
+        self.assertFalse(set(first) & set(second))
+        self.error(self.keep_codes(here, token, first_id), 409, "conflict")
+        self.clock.advance(seconds=account.PENDING_TTL_S + 1)
+        token = self.step_up(here, token).json()["csrf_token"]
+        self.error(self.keep_codes(here, token, second_id), 409, "conflict")       # run out
+        self.assertEqual(self.stored()[:1], before[:1])
+        self.assertEqual(self.overview(here)["codes_left"], 7)
+
+    def test_new_codes_survive_a_step_up_and_not_a_sign_out(self):
+        self.set("auth_reauth_window_min", 1)
+        c, token = self.login()
+        codes, set_id = self.new_codes(c, token)
+        self.clock.advance(minutes=2)
+        self.error(self.keep_codes(c, token, set_id), 403, "step_up_required")
+        token = self.step_up(c, token).json()["csrf_token"]
+        self.assertEqual(self.keep_codes(c, token, set_id).status_code, 200)
+        self.assertTrue(self.code_works(codes[1]))
+
+        self.set("auth_reauth_window_min", 60)
+        holders, put = set(), account.Pending.put
+
+        def spy(holder, session_id, pending):
+            holders.add(holder)
+            put(holder, session_id, pending)
+
+        patched = mock.patch.object(account.Pending, "put", spy)
+        patched.start()
+        self.addCleanup(patched.stop)
+        other = self.browser()
+        step = self.sign_in(other).json()["csrf_token"]
+        token = self.factor(other, step, "recovery_code", codes[2]).json()["csrf_token"]
+        self.new_codes(other, token)
+        self.post(other, "account/app/begin", {}, token)
+        self.assertEqual([len(h._pending) for h in holders], [1, 1])
+        self.assertEqual(self.post(other, "auth/logout", {}, token).status_code, 200)
+        self.assertEqual([len(h._pending) for h in holders], [0, 0])
+
+    def test_codes_replaced_meanwhile_are_not_overwritten(self):
+        c, token = self.login()
+        _, set_id = self.new_codes(c, token)
+        current = self.conn.execute("SELECT id_sha256 FROM auth_sessions WHERE ended_at IS NULL").fetchone()[0]
+        credentials.new_recovery_codes(self.conn, self.ann, keep=current)
+        before = self.stored()
+        self.error(self.keep_codes(c, token, set_id), 409, "conflict")
+        self.assertEqual(self.stored(), before)
 
     def test_a_change_and_the_rotation_happen_together_or_not_at_all(self):
         self.login()
@@ -336,10 +415,12 @@ class Account(Case):
         code = self.app_code(seed)
         token = self.confirm(c, token, code).json()["csrf_token"]
         r = self.post(c, "account/password", {"current_password": PW, "new_password": PW2}, token)
-        codes = self.post(c, "account/recovery-codes", {}, r.json()["csrf_token"]).json()["recovery_codes"]
+        codes, set_id = self.new_codes(c, r.json()["csrf_token"])
+        self.assertEqual(self.keep_codes(c, r.json()["csrf_token"], set_id).status_code, 200)
         secrets += [base64.b32encode(seed).decode("ascii").rstrip("="), *codes]
         rows = [str(tuple(row)) for row in self.conn.execute("SELECT * FROM audit_log")]
         self.assertTrue(any("auth.set_totp" in row for row in rows))
+        self.assertTrue(any("auth.set_recovery_codes" in row for row in rows))
         text = "\n".join(records + rows + [str(a) for a in self.alerts])
         for secret in secrets:
             self.assertNotIn(secret, text)

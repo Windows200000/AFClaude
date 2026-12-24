@@ -50,7 +50,7 @@ from dashboard import account, login, registration
 from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaResponse, AppBeginResponse,
                                  AppConfirmRequest, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
                                  LogoutResponse, MeResponse, MeUser, Model, Params, PasswordChangeRequest,
-                                 RecoveryCodesResponse, RemovedResponse, RemoveRequest, Role, RotatedResponse,
+                                 RecoveryCodesBeginResponse, RecoveryCodesConfirmRequest, RemovedResponse, RemoveRequest, Role, RotatedResponse,
                                  SetupBeginRequest, SetupBeginResponse, SetupCheckRequest, SetupCheckResponse,
                                  SetupConfirmRequest, SetupConfirmResponse, SetupStatusResponse, StepUpRequest,
                                  TimeZoneRequest, TimeZoneResponse)
@@ -213,7 +213,8 @@ class AppContext:
     sessions: SessionBackend = no_sessions
     logins: login.LoginGuard = field(default_factory=login.LoginGuard)
     registrations: registration.Registrations = field(default_factory=registration.Registrations)
-    apps: account.PendingApps = field(default_factory=account.PendingApps)
+    apps: account.Pending[account.PendingApp] = field(default_factory=account.Pending[account.PendingApp])
+    codes: account.Pending[account.PendingCodes] = field(default_factory=account.Pending[account.PendingCodes])
     reported: dict[tuple[str, str], float] = field(default_factory=dict)     # _report_db_error
 
 
@@ -709,6 +710,9 @@ async def auth_logout(call: Call) -> Reply:
     if call.session is None:
         raise RuntimeError("auth_logout without a session")
     cookie = await call.ctx.sessions.logout(call.session)
+    # what this session began and never confirmed goes with it
+    call.ctx.apps.drop(call.session.id_sha256)
+    call.ctx.codes.drop(call.session.id_sha256)
     return Reply(LogoutResponse(signed_in=False), cookies=(cookie,))
 
 
@@ -731,7 +735,7 @@ async def account_overview(call: Call) -> Reply:
 async def auth_stepup_factor(call: Call) -> Reply:
     body = call.json_body(StepUpRequest)
     session, _ = _signed_in(call)
-    return _rotated(await account.step_up(call.ctx.sessions, call.ctx.logins, call.ctx.apps, call.ctx.db_path,
+    return _rotated(await account.step_up(call.ctx.sessions, call.ctx.logins, call.ctx.apps, call.ctx.codes, call.ctx.db_path,
                                           call.request, session, body.password, body.kind, body.code,
                                           _device_cookie(call)))
 
@@ -757,10 +761,16 @@ async def account_app_confirm(call: Call) -> Reply:
                                               body.code))
 
 
-async def account_recovery_codes(call: Call) -> Reply:
+async def account_recovery_codes_begin(call: Call) -> Reply:
     session, _ = _signed_in(call)
-    codes, new, cookie = await account.new_codes(call.ctx.sessions, session)
-    return Reply(RecoveryCodesResponse(recovery_codes=codes, csrf_token=new.csrf_token), cookies=(cookie,))
+    codes, set_id = await account.codes_begin(call.ctx.codes, call.ctx.db_path, session)
+    return Reply(RecoveryCodesBeginResponse(recovery_codes=codes, set_id=set_id))
+
+
+async def account_recovery_codes_confirm(call: Call) -> Reply:
+    body = call.json_body(RecoveryCodesConfirmRequest)
+    session, _ = _signed_in(call)
+    return _rotated(await account.codes_confirm(call.ctx.sessions, call.ctx.codes, session, body.set_id))
 
 
 async def account_session_end(call: Call) -> Reply:
@@ -838,10 +848,13 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              RotatedResponse, account_app_confirm, "A code of the new authenticator: it replaces the old one; ends "
              "your other sessions and remembered devices. 403 step_up_required, 409 start over, 422 wrong code.",
              role="signed_in", step_up=True),
-    Endpoint("account_recovery_codes", "POST", "/api/v1/account/recovery-codes", "session", None,
-             RecoveryCodesResponse, account_recovery_codes, "New recovery codes, shown once; the old ones stop "
-             "working and your other sessions and remembered devices end. 403 step_up_required.",
-             role="signed_in", step_up=True),
+    Endpoint("account_recovery_codes_begin", "POST", "/api/v1/account/recovery-codes/begin", "session", None,
+             RecoveryCodesBeginResponse, account_recovery_codes_begin, "New recovery codes to save, shown once; "
+             "nothing changes yet. 403 step_up_required.", role="signed_in", step_up=True),
+    Endpoint("account_recovery_codes_confirm", "POST", "/api/v1/account/recovery-codes/confirm", "session",
+             RecoveryCodesConfirmRequest, RotatedResponse, account_recovery_codes_confirm, "The codes are saved: "
+             "they replace the old ones; ends your other sessions and remembered devices. 403 step_up_required, "
+             "409 start over.", role="signed_in", step_up=True),
     Endpoint("account_session_end", "POST", "/api/v1/account/sessions/end", "session", RemoveRequest,
              RemovedResponse, account_session_end, "End one of your other sessions. 404 unknown, 409 this one.",
              role="signed_in"),
