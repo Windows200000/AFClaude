@@ -2,13 +2,15 @@
 // (docs/phase6a_plan.md §3.4). The setup link's page needs no sign-in (§3.5) and leads to it.
 import { Fragment, h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { AccountPage } from "./accountPage.ts";
 import type { Client } from "./api/client.ts";
 import { href, resolve, type NavigationEnv } from "./router.ts";
 import { SignInSession, type SessionState } from "./session.ts";
 import { SetupSession } from "./setupSession.ts";
 import { PLACEHOLDER_STATE, Shell } from "./shell.ts";
-import { SignOutOnly } from "./views/account.ts";
+import { Account, AccountLoading } from "./views/account.ts";
 import { Checking, NoAccess, SecondStep, Setup, SignIn, TimeZonePopup } from "./views/auth.ts";
+import type { Failure } from "./views/forms.ts";
 import type { Role } from "./views/types.ts";
 
 export function useSession(session: SignInSession): SessionState {
@@ -41,12 +43,83 @@ export function SessionScreen(props: { readonly session: SignInSession; readonly
   }
 }
 
+export interface AccountScreenProps {
+  readonly client: Client;
+  readonly user: { readonly id: number; readonly name: string };
+  readonly role: Role;
+  readonly timeZone: string;
+  /** The sign-out or the time zone failed. */
+  readonly problem: Failure | null;
+  readonly busy: boolean;
+  readonly onSignOut: () => void;
+  readonly onTimeZone: (zone: string) => void;
+  /** This person isn't signed in here any more. */
+  readonly onLeave: () => void;
+}
+
+/** The account page while it is open: what it holds is dropped when it closes. */
+export function AccountScreen(props: AccountScreenProps) {
+  const [page] = useState(() => new AccountPage(props.client, props.user, props.onLeave));
+  const [state, setState] = useState(page.state);
+  useEffect(() => {
+    const stop = page.subscribe(setState);
+    void page.load();
+    return () => {
+      stop();
+      page.close();
+    };
+  }, [page]);
+  const busy = state.busy || props.busy;
+  const problem = state.problem ?? props.problem;
+  const overview = state.overview;
+  if (overview === null) {
+    return h(AccountLoading, { problem, busy, onRetry: () => void page.load(), onSignOut: props.onSignOut });
+  }
+  return h(Account, {
+    data: {
+      name: overview.name,
+      role: props.role,
+      now: new Date().toISOString(),
+      timeZone: props.timeZone,
+      appSince: overview.app_added_at,
+      codesLeft: overview.codes_left,
+      sessions: overview.sessions.map((item) => ({ id: item.id, label: item.label, lastSeen: item.last_seen_at,
+        current: item.current })),
+      devices: overview.devices.map((item) => ({ id: item.id, label: item.label, added: item.added_at })),
+      busy,
+      ...(problem === null ? {} : { problem }),
+      ...(state.password === undefined ? {} : { password: state.password }),
+      ...(state.app === undefined ? {} : { app: state.app }),
+      ...(state.codes === undefined ? {} : { codes: state.codes }),
+      ...(state.step_up === undefined ? {} : { stepUp: state.step_up }),
+    },
+    actions: {
+      changePassword: (read) => void page.changePassword(read),
+      replaceApp: () => void page.replaceApp(),
+      confirmApp: (code) => void page.confirmApp(code),
+      cancelApp: () => page.cancelApp(),
+      newCodes: () => void page.newCodes(),
+      codesSaved: () => void page.codesSaved(),
+      cancelCodes: () => page.cancelCodes(),
+      stepUp: (password, kind, code) => void page.stepUp(password, kind, code),
+      cancelStepUp: () => page.cancelStepUp(),
+      signOut: props.onSignOut,
+      endSession: (id) => void page.endSession(id),
+      endOtherSessions: () => void page.endOtherSessions(),
+      forgetDevice: (id) => void page.forgetDevice(id),
+      forgetAllDevices: () => void page.forgetAllDevices(),
+      timeZone: props.onTimeZone,
+    },
+  });
+}
+
 /** The sign-in's address shows the home page once signed in. */
 function signedInEnv(env: NavigationEnv): NavigationEnv {
   return { ...env, pathname: () => env.pathname() === href("login") ? href("inbox") : env.pathname() };
 }
 
-function SignedIn(props: { readonly env: NavigationEnv; readonly session: SignInSession; readonly role: Role;
+function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client; readonly session: SignInSession;
+  readonly role: Role;
   readonly state: Extract<SessionState, { readonly step: "signed_in" }> }) {
   const { user, time_zone, problem, zone_error: zoneError, busy } = props.state;
   const [browser] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -59,7 +132,9 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly session: SignIn
   }, []);
   return h(Fragment, null, [
     h(Shell, { env, state: { ...PLACEHOLDER_STATE, role: props.role },
-      account: h(SignOutOnly, { problem, busy, onSignOut: () => void props.session.signOut() }) }),
+      account: h(AccountScreen, { client: props.client, user, role: props.role, timeZone: time_zone,
+        problem: problem ?? zoneError ?? null, busy, onSignOut: () => void props.session.signOut(),
+        onTimeZone: save, onLeave: () => void props.session.load() }) }),
     user.time_zone_set || dismissed ? null : h(TimeZonePopup, { browser, current: time_zone,
       movesRunHours: user.time_zone_moves_run_hours, busy, onSave: save,
       onKeep: () => (zoneError === undefined ? save(time_zone) : setDismissed(true)),
@@ -113,7 +188,9 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
     } });
   }
   if (state.step === "signed_in" && state.user.role !== null) {
-    return h(SignedIn, { env: props.env, session, role: state.user.role, state });
+    // another person in this browser starts with a fresh app: nothing of the one before stays
+    return h(SignedIn, { key: state.user.id, env: props.env, client: props.client, session, role: state.user.role,
+      state });
   }
   return h("main", { className: "bare", "data-view": "login" }, h(SessionScreen, { session, state }));
 }

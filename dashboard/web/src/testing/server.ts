@@ -8,6 +8,8 @@ export const PASSWORD = "made up one";
 export const TOTP = "123456";
 export const RECOVERY = "ABCD-EFGH-2345-6723";
 export const LINK = "made-up-link-token";
+/** dashboard/auth/passwords.py's sentence. */
+export const TOO_LONG = "The password can have at most 128 characters.";
 
 type Factor = "totp" | "recovery_code";
 type Who = { readonly kind: "pre" } | { readonly kind: "half" } | { readonly kind: "in" } | { readonly kind: "none" };
@@ -42,6 +44,27 @@ export class FakeServer {
   /** Set: a reply of its own for the next calls of that path, or "offline"; "lost": done, but the answer
    * never arrives. */
   readonly override = new Map<string, Response | "offline" | "lost">();
+  /** The sign-in is recent enough for the changes that ask for it (dashboard/account.py). */
+  fresh = true;
+  /** A new app begun and not yet confirmed. */
+  appBegun = false;
+  /** The new recovery codes waiting to be confirmed, by their set's id. */
+  pendingCodes: string | null = null;
+  /** What was confirmed last can be confirmed again, until something newer is begun (dashboard/account.py). */
+  appKept = false;
+  codesKept: string | null = null;
+  codesLeft = 3;
+  app_added_at = "2026-10-01T08:00:00.000Z";
+  sessions = [
+    { id: 1, label: "Firefox on Linux", last_seen_at: "2026-10-02T08:00:00.000Z", current: true },
+    { id: 2, label: "Safari on iPhone", last_seen_at: "2026-10-01T08:00:00.000Z", current: false },
+    { id: 3, label: "Edge on Windows", last_seen_at: "2026-10-01T08:00:00.000Z", current: false },
+  ];
+  devices = [
+    { id: 4, label: "Chrome on Windows", added_at: "2026-10-01T08:00:00.000Z",
+      expires_at: "2026-10-08T08:00:00.000Z" },
+    { id: 5, label: "Safari on iPad", added_at: "2026-10-01T08:00:00.000Z", expires_at: "2026-10-08T08:00:00.000Z" },
+  ];
   /** Every call, as "METHOD path". */
   readonly calls: string[] = [];
   readonly bodies: unknown[] = [];
@@ -70,6 +93,89 @@ export class FakeServer {
     return this.token;
   }
 
+  private rotated(): Response {
+    return answer(200, { csrf_token: this.renew({ kind: "in" }) });
+  }
+
+  /** The account page's changes (dashboard/account.py). */
+  private account(path: string, sent: Record<string, unknown>): Response {
+    if (path === "/api/v1/auth/stepup/factor") {
+      const good = sent["kind"] === "totp" ? TOTP : RECOVERY;
+      if (sent["password"] !== PASSWORD || sent["code"] !== good) {
+        return refused(422, "validation", "password or code is wrong");
+      }
+      this.fresh = true;
+      return this.rotated();
+    }
+    const name = path.slice("/api/v1/account/".length);
+    const guarded = ["password", "app/begin", "app/confirm", "recovery-codes/begin", "recovery-codes/confirm"];
+    if (guarded.includes(name) && !this.fresh) return refused(403, "step_up_required", "confirm it's you");
+    switch (name) {
+      case "password": {
+        if (sent["current_password"] !== PASSWORD) {
+          return refused(422, "validation", "the password is wrong", { field: "current_password" });
+        }
+        if (String(sent["new_password"]).startsWith("password")) {
+          return refused(422, "validation", "That password is too common.", { field: "new_password" });
+        }
+        if (String(sent["new_password"]).length > 128) return refused(422, "validation", TOO_LONG, { field: "new_password" });
+        return this.rotated();
+      }
+      case "app/begin":
+        this.appBegun = true;
+        this.appKept = false;
+        return answer(200, { provisioning_uri: "otpauth://totp/x", seed_base32: "NEWAPPKEY",
+          qr_svg: "data:image/svg+xml,x" });
+      case "app/confirm":
+        if (this.appKept) return this.rotated();
+        if (!this.appBegun) return refused(409, "conflict", "this has run out: start over");
+        if (sent["code"] !== TOTP) return refused(422, "validation", "the code is wrong");
+        this.appBegun = false;
+        this.appKept = true;
+        this.app_added_at = "2026-10-03T08:00:00.000Z";
+        return this.rotated();
+      case "recovery-codes/begin":
+        this.pendingCodes = `set-${this.made}`;
+        this.codesKept = null;
+        return answer(200, { recovery_codes: ["NEW1-NEW1-NEW1-NEW1", "NEW2-NEW2-NEW2-NEW2"],
+          set_id: this.pendingCodes });
+      case "recovery-codes/confirm":
+        if (this.codesKept !== null && sent["set_id"] === this.codesKept) return this.rotated();
+        if (this.pendingCodes === null || sent["set_id"] !== this.pendingCodes) {
+          return refused(409, "conflict", "this has run out: start over");
+        }
+        this.codesKept = this.pendingCodes;
+        this.pendingCodes = null;
+        this.codesLeft = 10;
+        return this.rotated();
+      case "sessions/end": {
+        const found = this.sessions.find((item) => item.id === sent["id"]);
+        if (found === undefined) return refused(404, "not_found", "no such session");
+        if (found.current) return refused(409, "conflict", "sign out instead");
+        this.sessions = this.sessions.filter((item) => item !== found);
+        return answer(200, { removed: 1 });
+      }
+      case "sessions/end-others": {
+        const before = this.sessions.length;
+        this.sessions = this.sessions.filter((item) => item.current);
+        return answer(200, { removed: before - this.sessions.length });
+      }
+      case "devices/forget": {
+        const found = this.devices.find((item) => item.id === sent["id"]);
+        if (found === undefined) return refused(404, "not_found", "no such device");
+        this.devices = this.devices.filter((item) => item !== found);
+        return answer(200, { removed: 1 });
+      }
+      case "devices/forget-all": {
+        const before = this.devices.length;
+        this.devices = [];
+        return answer(200, { removed: before });
+      }
+      default:
+        throw new Error(`no such call: ${path}`);
+    }
+  }
+
   private forbidden(reason: string): Response {
     return refused(403, "forbidden", "reload the page", this.reasons ? { reason } : null);
   }
@@ -79,6 +185,11 @@ export class FakeServer {
       if (this.who.kind === "none") this.renew({ kind: "pre" });
       return answer(200, { user: this.who.kind === "in" ? this.user : null, csrf_token: this.token,
         time_zone: this.time_zone });
+    }
+    if (path === "/api/v1/account" && method === "GET") {
+      if (this.who.kind !== "in") return refused(401, "unauthenticated");
+      return answer(200, { name: this.user.name, app_added_at: this.app_added_at, codes_left: this.codesLeft,
+        sessions: this.sessions, devices: this.devices });
     }
     if (path === "/api/v1/setup/status") return answer(200, { status: this.owned ? "done" : "open" });
     if (method !== "POST") throw new Error(`no such call: ${method} ${path}`);
@@ -98,6 +209,7 @@ export class FakeServer {
       if (String(sent["password"]).length < 12) {
         return refused(422, "validation", "The password needs at least 12 characters.");
       }
+      if (String(sent["password"]).length > 128) return refused(422, "validation", TOO_LONG);
       this.begun = true;
       return answer(200, { username: this.link.username ?? sent["username"], kind: this.link.kind,
         provisioning_uri: "otpauth://totp/x", seed_base32: "ABCDEFGHJKMNPQRS", qr_svg: "data:image/svg+xml,x" });
@@ -137,6 +249,10 @@ export class FakeServer {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");
       this.who = { kind: "none" };
       return answer(200, { signed_in: false });
+    }
+    if (path === "/api/v1/auth/stepup/factor" || path.startsWith("/api/v1/account/")) {
+      if (this.who.kind !== "in") return refused(401, "unauthenticated");
+      return this.account(path, sent);
     }
     throw new Error(`no such call: ${method} ${path}`);
   }

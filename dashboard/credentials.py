@@ -15,6 +15,7 @@ import ipaddress
 import secrets
 import sqlite3
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -109,10 +110,21 @@ def set_password(conn: sqlite3.Connection, user_id: int, password: str, keep: st
 
 def change_password(conn: sqlite3.Connection, user_id: int, current: str, new: str, keep: str) -> Any:
     """The account page's change: the current password first. WrongCredential when it is not it."""
+    phc, version = prepare_password(conn, user_id, current, new)
+    return store_password(conn, user_id, phc, keep, version)
+
+
+def prepare_password(conn: sqlite3.Connection, user_id: int, current: str, new: str) -> tuple[str, int]:
+    """The change's slow part, outside any write lock: the current password (WrongCredential when it is not it),
+    then the new one's hash. -> (the hash, the version it replaces)."""
     row = store.get_credential(conn, user_id, "password")
     if row is None or not passwords.verify_password(current, row["secret"]):
         raise WrongCredential("the current password is wrong")
-    return set_password(conn, user_id, new, keep, row["version"])
+    return passwords.hash_password(new), row["version"]
+
+
+def store_password(conn: sqlite3.Connection, user_id: int, phc: str, keep: str, version: int) -> Any:
+    return _do(conn, user_id, "auth.set_password", phc=phc, keep=keep, version=version)
 
 
 def rehash_if_needed(conn: sqlite3.Connection, user_id: int, password: str) -> bool:
@@ -136,10 +148,11 @@ def seal_seed(user_id: int, seed: bytes) -> str:
 
 
 def replace_totp(conn: sqlite3.Connection, user_id: int, seed: bytes, code: str, keep: str | None = None,
-                 now: float | None = None) -> Any:
+                 now: float | None = None, version: int | None = None) -> Any:
     """Set a new authenticator once the user has typed a code of it (WrongCredential otherwise); that code
-    counts as used."""
-    version = _version(conn, user_id, "totp")
+    counts as used. version: of the one it replaces (default: today's)."""
+    if version is None:
+        version = _version(conn, user_id, "totp")
     step = totp.verify(seed, code, time.time() if now is None else now, None)
     if step is None:
         raise WrongCredential("the code is wrong")
@@ -176,9 +189,15 @@ def new_recovery_codes(conn: sqlite3.Connection, user_id: int, keep: str | None 
     """Replace the user's recovery codes. -> the new ones, the only time they exist in clear."""
     version = _version(conn, user_id, "recovery_pepper")
     codes, sealed_pepper, hashes = make_recovery_codes(user_id)
-    _do(conn, user_id, "auth.set_recovery_codes", sealed_pepper=sealed_pepper, hashes=hashes, keep=keep,
-        version=version)
+    store_recovery_codes(conn, user_id, sealed_pepper, hashes, keep, version)
     return codes
+
+
+def store_recovery_codes(conn: sqlite3.Connection, user_id: int, sealed_pepper: str, hashes: Sequence[str],
+                         keep: str | None, version: int) -> Any:
+    """Store a set made by make_recovery_codes. version: of the set it replaces (refused when changed)."""
+    return _do(conn, user_id, "auth.set_recovery_codes", sealed_pepper=sealed_pepper, hashes=list(hashes),
+               keep=keep, version=version)
 
 
 def use_recovery_code(conn: sqlite3.Connection, user_id: int, code: str) -> bool:
@@ -274,9 +293,29 @@ def device_key(token: str) -> str:
     return masterkey.mac(FAILURE_PURPOSE, b"device\0" + token.encode("utf-8", "surrogatepass"))
 
 
+def _known_key(username: str, place: str) -> str:
+    return masterkey.mac(FAILURE_PURPOSE, b"known\0" + (account_key(username) + place).encode("ascii"))
+
+
+def sign_in_keys(conn: sqlite3.Connection, user_id: int, username: str) -> list[str]:
+    """Every key sign_in_key can give for this person today (admin reset-auth clears them)."""
+    return [account_key(username), *(_known_key(username, place) for place in store.known_addresses(conn, user_id))]
+
+
+def sign_in_key(conn: sqlite3.Connection, user_id: int | None, username: str, address: str) -> str:
+    """The limit's account key of a sign-in under `username` from `address`: the name's, or, where this person
+    completed a full sign-in within actions.KNOWN_ADDRESS_KEEP, a counter of name and address alone, so others'
+    failures under the name can't lock them out there."""
+    place = address_key(address)
+    since = store.iso_ms(store._utcnow() - actions.KNOWN_ADDRESS_KEEP)
+    if user_id is None or not store.address_known(conn, user_id, place, since):
+        return account_key(username)
+    return _known_key(username, place)
+
+
 def record_failure(conn: sqlite3.Connection, username: str, address: str, account: str | None = None) -> None:
     """One failed attempt the rate limit let through. account: the account key to count it under, when it is
-    not the name's (device_key)."""
+    not the name's (device_key, sign_in_key)."""
     actions.perform(conn, "auth.record_failure", {"keys": [account or account_key(username), address_key(address)]},
                     actor="login", via="dashboard")
 

@@ -58,6 +58,7 @@ import store
 from dashboard.access import Access
 from dashboard.auth import factors as auth_factors
 from dashboard.credentials import PasswordRef
+from dashboard.login import client_key
 from dashboard.routes import HalfLogin, Principal, Session
 
 log = logging.getLogger("dashboard")
@@ -285,7 +286,7 @@ class SessionStore:
                 actions.perform(conn, "auth.session_login",
                                 {"user_id": user_id, "id_sha256": id_sha256(raw), "csrf_sha256": csrf_sha256(raw),
                                  "factors": names, "replaces": id_sha256(old) if old is not None else None,
-                                 "user_agent": _user_agent(request),
+                                 "user_agent": _user_agent(request), "address_key": client_key(conn, request),
                                  "password_id": None if password is None else password.id,
                                  "password_version": None if password is None else password.version},
                                 actor=f"user:{user_id}", via="dashboard")
@@ -295,22 +296,30 @@ class SessionStore:
         max_age = await run_in_threadpool(run)
         return Session(id_sha256(raw), csrf_token(raw), None, tuple(names)), cookie_header(raw, max_age)
 
-    async def rotate(self, session: Session, done: Sequence[str] | None = None, *,
-                     step_up: bool = False) -> tuple[Session, str]:
+    async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,
+                     change: Callable[[sqlite3.Connection], None] | None = None) -> tuple[Session, str]:
         """A new id for the session (a step-up, `step_up=True`, or a factor change, `done` = the
-        factors from now on). -> the new session and its Set-Cookie value."""
+        factors from now on). change: the factor change's writes, in the rotation's transaction, so both
+        happen or neither. -> the new session and its Set-Cookie value."""
         if session.principal is None:
             raise ValueError("a pre-session has no login to rotate")
         user_id, raw = session.principal.user_id, new_id()
         names = _factor_names(done) if done is not None else None
 
+        def write(conn: sqlite3.Connection) -> None:
+            with store.transaction(conn):
+                if change is not None:
+                    change(conn)
+                actions.perform(conn, "auth.session_rotate",
+                                {"id_sha256": session.id_sha256, "new_id_sha256": id_sha256(raw),
+                                 "new_csrf_sha256": csrf_sha256(raw), "factors": names,
+                                 "authenticated": step_up}, actor=f"user:{user_id}", via="dashboard")
+
         def run() -> int:
             conn = self._connect()
             try:
-                actions.perform(conn, "auth.session_rotate",
-                                {"id_sha256": session.id_sha256, "new_id_sha256": id_sha256(raw),
-                                 "new_csrf_sha256": csrf_sha256(raw), "factors": names, "authenticated": step_up},
-                                actor=f"user:{user_id}", via="dashboard")
+                # the transaction is the unit to repeat: inside it perform has one try only
+                store.retrying(lambda: write(conn), conn)
                 return _max_age(conn)
             finally:
                 conn.close()

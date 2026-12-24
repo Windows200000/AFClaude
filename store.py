@@ -102,6 +102,8 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                confirmed_by (an owner-confirmed task-manager entry is protected, D-104).
                person_logins, credentials, recovery_codes, remembered_devices, auth_failures (phase
                6a S4, additive the same way, CREDENTIAL_SCHEMA): the dashboard's local login.
+               auth_known_addresses (6a S7c, additive the same way, CREDENTIAL_SCHEMA): the addresses whose
+               sign-in failures are counted apart.
                setup_codes (phase 6a W7, additive the same way, SETUP_SCHEMA): the one-time setup
                code (first owner) and admin reset-auth codes (dashboard/setup.py; actions.py's
                setup.mint_code / setup.claim_code write it; only a code's hash is ever stored).
@@ -1025,6 +1027,9 @@ CREATE INDEX IF NOT EXISTS setup_codes_open ON setup_codes(kind, user_id, used_a
 # that compares both can't write over a newer secret; last_step is the last accepted TOTP step. recovery_codes: the
 # peppered hashes, single use. remembered_devices: the sha256 of the device cookie's token. auth_failures: one
 # row per failed login and key (a hash of the account or address), pruned after the rate limit's horizon.
+# auth_known_addresses: where a person completed a full sign-in from lately (the keyed address auth_failures counts
+# under, never the address itself; its own table because session rows are pruned sooner), pruned after
+# actions.KNOWN_ADDRESS_KEEP.
 # Written only through actions.py (user.create_person, user.set_display_tz, auth.*; audited, never a secret or
 # hash in the audit row). Additive, no schema_version bump.
 CREDENTIAL_SCHEMA = """
@@ -1069,6 +1074,12 @@ CREATE TABLE IF NOT EXISTS auth_failures (
 );
 CREATE INDEX IF NOT EXISTS auth_failures_key ON auth_failures(key_hash, at);
 CREATE INDEX IF NOT EXISTS auth_failures_at ON auth_failures(at);
+CREATE TABLE IF NOT EXISTS auth_known_addresses (
+    user_id      INTEGER NOT NULL REFERENCES users(id),
+    address_key  TEXT NOT NULL,
+    at           TEXT NOT NULL,           -- the last completed full sign-in from there
+    PRIMARY KEY (user_id, address_key)
+);
 """
 
 # ---- typed messages (goal 12 usage split S2, docs/usage_split_plan.md §3.1, D-138): one row per message
@@ -4126,6 +4137,28 @@ def auth_failure_times(conn: sqlite3.Connection, key_hash: str, since: str) -> l
 
 def prune_auth_failures(conn: sqlite3.Connection, before: str) -> int:
     return conn.execute("DELETE FROM auth_failures WHERE at < ?", (before,)).rowcount
+
+
+def put_known_address(conn: sqlite3.Connection, user_id: int, address_key: str) -> None:
+    conn.execute("INSERT INTO auth_known_addresses(user_id, address_key, at) VALUES (?, ?, ?) "
+                 "ON CONFLICT(user_id, address_key) DO UPDATE SET at=excluded.at", (user_id, address_key, now_iso()))
+
+
+def address_known(conn: sqlite3.Connection, user_id: int, address_key: str, since: str) -> bool:
+    return conn.execute("SELECT 1 FROM auth_known_addresses WHERE user_id=? AND address_key=? AND at > ?",
+                        (user_id, address_key, since)).fetchone() is not None
+
+
+def known_addresses(conn: sqlite3.Connection, user_id: int) -> list[str]:
+    return [str(r[0]) for r in conn.execute("SELECT address_key FROM auth_known_addresses WHERE user_id=?", (user_id,))]
+
+
+def prune_known_addresses(conn: sqlite3.Connection, before: str) -> int:
+    return conn.execute("DELETE FROM auth_known_addresses WHERE at <= ?", (before,)).rowcount
+
+
+def delete_known_addresses(conn: sqlite3.Connection, user_id: int) -> int:
+    return conn.execute("DELETE FROM auth_known_addresses WHERE user_id=?", (user_id,)).rowcount
 
 
 def delete_auth_failures(conn: sqlite3.Connection, key_hashes: Sequence[str]) -> int:

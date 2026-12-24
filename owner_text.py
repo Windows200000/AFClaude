@@ -178,6 +178,9 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
     (r"^owner role given to",
      "Full owner rights over AFClaude were given to another user or machine. If that wasn't you, tell the "
      "task-manager right away."),
+    (r"^the sign-in to the dashboard was changed",
+     "A password, authenticator app or set of recovery codes for the dashboard was changed. If that wasn't you, "
+     "reset the sign-in from a terminal on the server."),
     (r"^role refusal:", "AFClaude blocked one of its agents from doing something it isn't allowed to do."),
     (r"^a refusal (?:could not be audited|alert could not be sent)|^the read filter failed",
      "AFClaude's permission check for its agents failed, so it holds work to stay on the safe side."),

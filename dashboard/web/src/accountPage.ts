@@ -1,0 +1,275 @@
+// The account page as the browser knows it (docs/phase6a_plan.md §5 S7b, §7): the person's own sign-in,
+// its changes and the step-up some of them ask for, over the typed client. New secrets stay in memory
+// only while their screen is open; a password is never kept: it is read from its form when sent. Whoever
+// is signed out, or finds another person signed in, is handed back to the sign-in with nothing left here.
+import type { ApiResult, Client } from "./api/client.ts";
+import type { AccountResponse, StepUpRequest } from "./api/types.gen.ts";
+import { failureOf, staleSession } from "./session.ts";
+import type { AppSecret } from "./views/auth.ts";
+import type { Failure, Refused, Reply } from "./views/forms.ts";
+
+type Refusal = Extract<ApiResult<never>, { readonly ok: false }>;
+
+/** The authenticator app being replaced, or how that ended. */
+export type AppChange =
+  | { readonly step: "adding"; readonly app: AppSecret; readonly error?: Failure }
+  | { readonly step: "done" }
+  | { readonly step: "failed"; readonly error: Failure };
+
+/** New recovery codes waiting to be saved, or how that ended. */
+export type CodesChange =
+  | { readonly step: "saving"; readonly codes: readonly string[]; readonly set_id: string;
+      readonly error?: Failure }
+  | { readonly step: "done" }
+  | { readonly step: "failed"; readonly error: Failure };
+
+export interface AccountState {
+  /** Null until it is loaded, and again when it couldn't be loaded. */
+  readonly overview: AccountResponse | null;
+  readonly busy: boolean;
+  /** The last change without a form of its own (or the loading) failed. */
+  readonly problem: Failure | Refused | null;
+  /** The answer to the last password change. */
+  readonly password?: Reply;
+  readonly app?: AppChange;
+  readonly codes?: CodesChange;
+  /** Set while the server wants password and code again before it goes on. */
+  readonly step_up?: { readonly error?: Failure };
+}
+
+type Patch = { readonly [K in keyof AccountState]?: AccountState[K] | undefined };
+
+const EMPTY: AccountState = { overview: null, busy: false, problem: null };
+
+export interface NewPasswordValues {
+  readonly current: string;
+  readonly next: string;
+}
+
+function explained(error: Refusal): Failure | Refused {
+  return error.code === "not_found" || error.code === "conflict"
+    ? { kind: "refused", message: error.message } : failureOf(error);
+}
+
+/** One account page. Each change does nothing while another is under way. */
+export class AccountPage {
+  private current: AccountState = EMPTY;
+  private readonly client: Client;
+  private readonly user: { readonly id: number; readonly name: string };
+  private readonly onLeave: () => void;
+  private readonly listeners = new Set<(state: AccountState) => void>();
+  /** The change that waits for the step-up. */
+  private waiting: (() => Promise<void>) | null = null;
+  private closed = false;
+
+  /** `onLeave`: this person isn't signed in here any more. */
+  constructor(client: Client, user: { readonly id: number; readonly name: string }, onLeave: () => void) {
+    this.client = client;
+    this.user = user;
+    this.onLeave = onLeave;
+  }
+
+  get state(): AccountState {
+    return this.current;
+  }
+
+  subscribe(listener: (state: AccountState) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  /** The screen closed: codes and keys are dropped, and late answers change nothing. */
+  close(): void {
+    this.closed = true;
+    this.waiting = null;
+    this.listeners.clear();
+    this.current = EMPTY;
+  }
+
+  /** Also "Try again". */
+  async load(): Promise<void> {
+    if (this.current.busy) return;
+    this.set({ busy: true, problem: null });
+    await this.reload();
+    this.set({ busy: false });
+  }
+
+  async changePassword(read: () => NewPasswordValues): Promise<void> {
+    await this.change(() => {
+      const { current, next } = read();
+      return this.client.api.account_password({ current_password: current, new_password: next });
+    }, async () => {
+      this.set({ password: { kind: "changed" } });
+      await this.reload();
+    }, (error) => {
+      if (error.code === "conflict" || error.details?.["field"] === "new_password") {
+        this.set({ password: { kind: "refused", message: error.message } });
+      } else this.set({ password: failureOf(error) });
+    }, { password: undefined });
+  }
+
+  async replaceApp(): Promise<void> {
+    await this.change(() => this.client.api.account_app_begin(null),
+      (value) => this.set({ app: { step: "adding", app: { qr: value.qr_svg, secret: value.seed_base32 } } }),
+      (error) => this.set({ problem: explained(error) }), { app: undefined });
+  }
+
+  async confirmApp(code: string): Promise<void> {
+    const at = this.current.app;
+    if (at?.step !== "adding") return;
+    await this.change(() => this.client.api.account_app_confirm({ code }), async () => {
+      this.set({ app: { step: "done" } });
+      await this.reload();
+    }, (error) => this.set({ app: error.code === "conflict"
+      ? { step: "failed", error: { kind: "expired" } }
+      : { step: "adding", app: at.app, error: failureOf(error) } }));
+  }
+
+  /** Keeps the old app. */
+  cancelApp(): void {
+    if (!this.current.busy) this.set({ app: undefined });
+  }
+
+  async newCodes(): Promise<void> {
+    await this.change(() => this.client.api.account_recovery_codes_begin(null),
+      (value) => this.set({ codes: { step: "saving", codes: value.recovery_codes, set_id: value.set_id } }),
+      (error) => this.set({ problem: explained(error) }), { codes: undefined });
+  }
+
+  /** "I saved them": from now on they are the codes. */
+  async codesSaved(): Promise<void> {
+    const at = this.current.codes;
+    if (at?.step !== "saving") return;
+    const { codes, set_id } = at;
+    await this.change(() => this.client.api.account_recovery_codes_confirm({ set_id }), async () => {
+      this.set({ codes: { step: "done" } });
+      await this.reload();
+    }, (error) => this.set({ codes: error.code === "conflict"
+      ? { step: "failed", error: { kind: "expired" } }
+      : { step: "saving", codes, set_id, error: failureOf(error) } }));
+  }
+
+  /** Keeps the old codes. */
+  cancelCodes(): void {
+    if (!this.current.busy) this.set({ codes: undefined });
+  }
+
+  async endSession(id: number): Promise<void> {
+    await this.remove(() => this.client.api.account_session_end({ id }));
+  }
+
+  async endOtherSessions(): Promise<void> {
+    await this.remove(() => this.client.api.account_sessions_end_others(null));
+  }
+
+  async forgetDevice(id: number): Promise<void> {
+    await this.remove(() => this.client.api.account_device_forget({ id }));
+  }
+
+  async forgetAllDevices(): Promise<void> {
+    await this.remove(() => this.client.api.account_devices_forget_all(null));
+  }
+
+  /** Password and code, then the change that asked for them, once. */
+  async stepUp(password: string, kind: StepUpRequest["kind"], code: string): Promise<void> {
+    const waiting = this.waiting;
+    if (waiting === null || this.current.busy) return;
+    this.set({ busy: true });
+    const result = await this.call(() => this.client.api.auth_stepup_factor({ password, kind, code }));
+    if (result === null) return;
+    if (!result.ok) return this.set({ busy: false, step_up: { error: failureOf(result) } });
+    this.waiting = null;
+    this.set({ step_up: undefined });
+    await waiting();
+  }
+
+  /** Back to the page, with nothing changed. */
+  cancelStepUp(): void {
+    if (this.current.busy) return;
+    this.waiting = null;
+    this.set({ step_up: undefined });
+  }
+
+  private async remove(send: () => Promise<ApiResult<unknown>>): Promise<void> {
+    // the list is loaded again either way: what a failed call did isn't known
+    await this.change(send, () => this.reload(), async (error) => {
+      this.set({ problem: explained(error) });
+      await this.reload();
+    });
+  }
+
+  private async change<T>(send: () => Promise<ApiResult<T>>, done: (value: T) => void | Promise<void>,
+                          failed: (error: Refusal) => void | Promise<void>, clear: Patch = {}): Promise<void> {
+    if (this.current.busy || this.current.step_up !== undefined) return;
+    this.set({ ...clear, problem: null });
+    await this.attempt(send, done, failed, true);
+  }
+
+  private async attempt<T>(send: () => Promise<ApiResult<T>>, done: (value: T) => void | Promise<void>,
+                           failed: (error: Refusal) => void | Promise<void>, mayStepUp: boolean): Promise<void> {
+    this.set({ busy: true });
+    const result = await this.call(send);
+    if (result === null) return;
+    if (!result.ok && result.code === "step_up_required" && mayStepUp) {
+      this.waiting = () => this.attempt(send, done, failed, false);
+      return this.set({ busy: false, step_up: {} });
+    }
+    if (result.ok) await done(result.value);
+    else await failed(result);
+    this.set({ busy: false });
+  }
+
+  /** A call as this person. Null: the screen closed, or they aren't signed in any more. A dead token or
+   * cookie asks `me` who is there, and the same person's call is sent once more. */
+  private async call<T>(send: () => Promise<ApiResult<T>>): Promise<ApiResult<T> | null> {
+    let result = await send();
+    const lost = (error: Refusal): boolean => error.code === "unauthenticated" || staleSession(error);
+    if (!this.closed && !result.ok && lost(result)) {
+      const me = await this.client.api.me(null);
+      if (!me.ok) result = me;
+      else if (me.value.user?.id !== this.user.id) return this.leave();
+      else {
+        result = await send();
+        if (!result.ok && lost(result)) return this.leave();
+      }
+    }
+    return this.closed ? null : result;
+  }
+
+  private async reload(): Promise<void> {
+    const result = await this.call(() => this.client.api.account_overview(null));
+    if (result === null) return;
+    // never the list from before shown as today's
+    if (!result.ok) return this.set({ overview: null, problem: failureOf(result) });
+    // reads need no token: another tab may have signed another person in
+    if (result.value.name !== this.user.name) {
+      const me = await this.client.api.me(null);
+      if (!me.ok || me.value.user?.id !== this.user.id) {
+        this.leave();
+        return;
+      }
+    }
+    this.set({ overview: result.value });
+  }
+
+  private leave(): null {
+    if (this.closed) return null;
+    this.waiting = null;
+    this.current = EMPTY;
+    for (const listener of this.listeners) listener(this.current);
+    this.onLeave();
+    return null;
+  }
+
+  private set(patch: Patch): void {
+    if (this.closed) return;
+    const next: Record<string, unknown> = { ...this.current, ...patch };
+    for (const [key, value] of Object.entries(next)) {
+      if (value === undefined) delete next[key];
+    }
+    this.current = next as unknown as AccountState;
+    for (const listener of this.listeners) listener(this.current);
+  }
+}

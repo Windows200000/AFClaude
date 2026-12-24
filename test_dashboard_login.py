@@ -7,6 +7,7 @@ a pre-session outlive a restart.
 Needs the venv: .venv/bin/python -m unittest test_dashboard_login
 """
 import importlib.util
+import logging
 import os
 import shutil
 import sys
@@ -587,6 +588,145 @@ class Address(Case):
         self.set("auth_trusted_proxies", ["10.0.0.0/8", "fc00::/7", "2001:db8::1", "192.0.2.1"])
         self.assertEqual(actions.effective_setting(self.conn, "auth_trusted_proxies")[0],
                          ["10.0.0.0/8", "fc00::/7", "2001:db8::1/128", "192.0.2.1/32"])
+
+
+class KnownAddress(Case):
+    """6a S7c: failures on someone's name elsewhere don't lock them out where they signed in lately."""
+    def lock_from_elsewhere(self, address=OTHER):
+        c = self.browser(address)
+        for _ in range(5):
+            self.sign_in(c, password=PW2)
+        self.error(self.sign_in(c), 429, "rate_limited")
+
+    def places(self):
+        return [r[0] for r in self.conn.execute("SELECT address_key FROM auth_known_addresses WHERE user_id=?",
+                                                (self.ann,))]
+
+    def test_both_steps_still_work_from_a_known_address(self):
+        self.signed_in(self.browser())
+        self.assertEqual(self.places(), [credentials.address_key(HOME)])
+        self.lock_from_elsewhere()
+        self.signed_in(self.browser())
+        self.error(self.sign_in(self.browser("203.0.113.5")), 429, "rate_limited")    # an unknown one stays locked
+
+    def test_step_up_and_password_change_too(self):
+        c = self.browser()
+        token = self.signed_in(c).json()["csrf_token"]
+        self.lock_from_elsewhere()
+        r = self.post(c, "auth/stepup/factor", {"password": PW, "kind": "recovery_code",
+                                                 "code": self.recovery.pop()}, token)
+        self.assertEqual(r.status_code, 200, r.text)
+        r = self.post(c, "account/password", {"current_password": PW, "new_password": PW2}, r.json()["csrf_token"])
+        self.assertEqual(r.status_code, 200, r.text)
+
+    def test_a_known_address_has_its_own_full_limit(self):
+        self.signed_in(self.browser())
+        c = self.browser()
+        for _ in range(5):
+            self.error(self.sign_in(c, "ANN", password=PW2), 422, "validation")       # any case: one counter
+        self.assertEqual(self.error(self.sign_in(c), 429, "rate_limited")["details"], {"retry_after_s": 60})
+        self.assertEqual(self.failures(credentials.account_key("ann")), 0)
+        self.assertEqual(self.failures(credentials.address_key(HOME)), 5)
+        self.assertEqual(self.sign_in(self.browser(OTHER)).status_code, 200)
+        self.assertIn("ann", self.alerts[0][1])
+
+    def test_wrong_codes_and_wrong_current_passwords_count_there_as_well(self):
+        c = self.browser()
+        token = self.signed_in(c).json()["csrf_token"]
+        key = credentials.sign_in_key(self.conn, self.ann, "ann", HOME)
+        self.assertNotEqual(key, credentials.account_key("ann"))
+        d = self.browser()
+        half = self.sign_in(d).json()["csrf_token"]
+        self.error(self.factor(d, half, "recovery_code", "aaaaa-aaaaa"), 422, "validation")
+        self.post(c, "account/password", {"current_password": PW2, "new_password": PW2}, token)
+        self.post(c, "auth/stepup/factor", {"password": PW2, "kind": "totp", "code": "123456"}, token)
+        self.assertEqual((self.failures(key), self.failures(credentials.account_key("ann"))), (3, 0))
+
+    def test_after_30_days_without_a_sign_in_it_is_unknown_again(self):
+        self.signed_in(self.browser())
+        self.clock.advance(days=29)
+        self.lock_from_elsewhere()
+        self.assertEqual(self.sign_in(self.browser()).status_code, 200)
+        self.clock.advance(days=2)
+        self.lock_from_elsewhere()
+        self.error(self.sign_in(self.browser()), 429, "rate_limited")
+        self.clock.advance(days=1)
+        self.signed_in(self.browser("203.0.113.5"))                          # any full sign-in prunes the old ones
+        self.assertEqual(self.places(), [credentials.address_key("203.0.113.5")])
+
+    def test_it_survives_the_pruning_of_old_sessions(self):
+        self.signed_in(self.browser())
+        self.clock.advance(days=25)
+        self.signed_in(self.browser(OTHER))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM auth_sessions").fetchone()[0], 1)
+        self.assertIn(credentials.address_key(HOME), self.places())
+
+    def test_only_a_complete_sign_in_counts_not_the_password_alone_or_a_remembered_device(self):
+        c = self.browser()
+        r = self.signed_in(c, remember_device=True)
+        self.post(c, "auth/logout", {}, r.json()["csrf_token"])
+        self.assertEqual(self.sign_in(self.browser("203.0.113.5")).status_code, 200)        # half way
+        moved = self.browser(OTHER)
+        moved.cookies.set(DEVICE, c.cookies[DEVICE], domain="afc.example.test", path="/")
+        self.assertEqual(self.sign_in(moved).json()["signed_in"], True)
+        self.assertEqual(self.places(), [credentials.address_key(HOME)])
+
+    def test_an_ipv6_client_is_its_64(self):
+        self.signed_in(self.browser("2001:db8:1:2::1"))
+        self.lock_from_elsewhere()
+        self.error(self.sign_in(self.browser("2001:db8:1:3::1")), 429, "rate_limited")
+        self.assertEqual(self.sign_in(self.browser("2001:db8:1:2:ffff::9")).status_code, 200)
+
+    def test_behind_a_proxy_the_clients_address_is_what_is_known(self):
+        self.set("auth_trusted_proxies", ["192.0.2.0/24"])
+        c = self.browser()
+        c.headers["X-Forwarded-For"] = "203.0.113.5"
+        self.signed_in(c)
+        self.assertEqual(self.places(), [credentials.address_key("203.0.113.5")])
+
+    def test_resetting_or_revoking_clears_it(self):
+        self.signed_in(self.browser())
+        actions.perform(self.conn, "auth.clear_factors", {"user_id": self.ann}, actor="cli", via="cli")
+        self.assertEqual(self.places(), [])
+        bo = self.person("bo")
+        store.put_known_address(self.conn, bo, credentials.address_key(HOME))
+        actions.perform(self.conn, "user.revoke", {"user_id": bo}, actor="cli", via="cli")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM auth_known_addresses").fetchone()[0], 0)
+
+    def test_the_persons_own_changes_keep_it(self):
+        """A known address opens nothing, it only keeps others' failures from locking the person out: forgetting it
+        when they change something (an attack is when they do) would hand the lock-out back."""
+        c = self.browser()
+        token = self.signed_in(c, remember_device=True).json()["csrf_token"]
+        for path, body in (("account/sessions/end-others", {}), ("account/devices/forget-all", {}),
+                           ("account/password", {"current_password": PW, "new_password": PW + "!"})):
+            self.assertEqual(self.post(c, path, body, token).status_code, 200, path)
+            self.assertEqual(self.places(), [credentials.address_key(HOME)], path)
+        self.lock_from_elsewhere()
+        self.assertEqual(self.sign_in(self.browser(), password=PW + "!").status_code, 200)
+
+    def test_no_plain_address_in_the_database_the_audit_log_or_the_log(self):
+        with self.assertLogs(level="DEBUG") as logs:
+            logging.getLogger("dashboard").debug("start")
+            self.signed_in(self.browser())
+            self.lock_from_elsewhere()
+        dump = "\n".join(self.conn.iterdump())
+        for address in (HOME, OTHER):
+            self.assertNotIn(address, dump)
+            self.assertNotIn(address, "\n".join(x for x in logs.output if "httpx" not in x))
+        audit = str([tuple(r) for r in self.conn.execute("SELECT * FROM audit_log")])
+        self.assertNotIn(credentials.address_key(HOME), audit)
+
+    def test_an_older_database_gains_the_table_and_keeps_its_rows(self):
+        self.signed_in(self.browser())
+        self.conn.execute("DROP TABLE auth_known_addresses")          # as before S7c
+        sessions_before = self.conn.execute("SELECT COUNT(*) FROM auth_sessions").fetchone()[0]
+        conn = store.connect(self.db)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM auth_sessions").fetchone()[0], sessions_before)
+        self.assertEqual(int(store.get_meta(conn, "schema_version")), store.SCHEMA_VERSION)
+        self.signed_in(self.browser())
+        self.assertEqual(self.places(), [credentials.address_key(HOME)])
 
 
 class Remembered(Case):

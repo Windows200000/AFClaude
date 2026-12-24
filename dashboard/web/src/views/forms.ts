@@ -92,9 +92,9 @@ export function Form(props: { readonly onSend: (value: FormValues) => void; read
       if (props.busy === true) return;
       const form = event.currentTarget;
       if (!(form instanceof HTMLFormElement)) return;
-      const data = new FormData(form);
+      // reads the form each time it is called, so a caller that has to send again needs no copy of a password
       props.onSend((name) => {
-        const value = data.get(name);
+        const value = new FormData(form).get(name);
         return typeof value === "string" ? value : "";
       });
     },
@@ -147,7 +147,8 @@ export const MAX_NAME = 64;
 export const MAX_PASSWORD_INPUT = 512;
 export const MAX_CODE = 64;
 
-/** A new password, typed once: it can be shown to check it. */
+/** A new password, typed once: it can be shown to check it. It takes more than the server's rule allows
+ * (dashboard/auth/passwords.py): the browser would cut a pasted one without a word, the server says why not. */
 export function NewPassword(props: { readonly label: string }) {
   const [shown, setShown] = useState(false);
   return h("div", { className: "new-password" }, [

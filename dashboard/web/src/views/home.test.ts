@@ -9,11 +9,13 @@ import render from "preact-render-to-string";
 import { pickSide, setVerboseTooltips } from "../components/tooltip.ts";
 import { applyAction } from "../preview/previewActions.ts";
 import { PreviewApp, shellState } from "../preview/previewApp.ts";
+import { sampleAccount } from "../preview/previewAuth.ts";
 import { sample, SCENARIOS, type Scenario } from "../preview/samples.ts";
 import { ROUTES, type NavigationEnv } from "../router.ts";
 import { Shell } from "../shell.ts";
 import { cssRules, drawsBox } from "../testing/css.ts";
 import { FakeElement, fakeDom, settle } from "../testing/dom.ts";
+import { Account, type AccountActions } from "./account.ts";
 import { Home } from "./home.ts";
 import { Bubbles, isQueued, NOTED_MS, Queued, SendState, ThreadCard } from "./messages.ts";
 import type { HomeData, HomeActions, Thread } from "./types.ts";
@@ -537,5 +539,16 @@ test("no internal word is shown anywhere, short or longer tooltips", () => {
     }
   } finally {
     setVerboseTooltips(false);
+  }
+});
+
+test("the account page's other states add no box in a box either (D-442)", async () => {
+  const actions = new Proxy({}, { get: () => nothing }) as AccountActions;
+  const app = { qr: "data:image/svg+xml,x", secret: "ABCD" };
+  const data = sampleAccount("owner", sample("typical").now, "Europe/Berlin");
+  for (const more of [{ app: { step: "adding", app } }, { codes: { step: "saving", codes: ["AAAA"], set_id: "a" } },
+    { stepUp: { error: { kind: "wrong" } } }] as const) {
+    const html = render(h(Account, { data: { ...data, ...more }, actions }));
+    assert.deepEqual(await nested(parse(html)), [], Object.keys(more).join());
   }
 });

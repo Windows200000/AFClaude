@@ -415,6 +415,8 @@ class Links(base.Case if not SKIP else unittest.TestCase):
             self.error(self.begin(c, token, username=name), 422, "validation")
         self.error(self.begin(c, token, username="ANN"), 409, "conflict")
         self.error(self.begin(c, token, password="short"), 422, "validation")
+        self.assertEqual(self.error(self.begin(c, token, password="abcd" * 32 + "x"), 422, "validation")["message"],
+                         "The password can have at most 128 characters.")
         self.assertEqual(self.check(c, token)["state"], "open")
 
     def test_a_signed_in_browser_is_told_to_sign_out(self):
@@ -553,6 +555,22 @@ class Links(base.Case if not SKIP else unittest.TestCase):
         self.assertEqual(self.owners(), [(self.ann,)])
         self.assertNotEqual(self.sign_in(self.browser(), "ann", PW).status_code, 200)
         self.assertEqual(self.check(c, token)["state"], "unknown")
+
+    def test_a_reset_unlocks_the_addresses_the_person_signed_in_from_too(self):
+        places = [base.HOME, base.OTHER, "203.0.113.5", "203.0.113.6", "203.0.113.7"]
+        for place in places:
+            self.signed_in(self.browser(place))
+        for _ in range(5):
+            self.sign_in(self.browser(), password=PW2 + "x")
+        self.error(self.sign_in(self.browser()), 429, "rate_limited")
+        keys = [credentials.sign_in_key(self.conn, self.ann, "ann", place) for place in places]
+        self.assertEqual(self.failures(keys[0]), 5)
+        c, token = self.browser(), self.reset(self.ann)
+        self.assertEqual([self.failures(key) for key in keys], [0] * 5)
+        seed = self.begun(c, token, username=None)
+        self.assertEqual(self.confirm(c, self.now_code(seed)).status_code, 200)
+        self.assertEqual(self.log_in(c, "ann", PW2, seed)["id"], self.ann)       # known here again
+        self.assertEqual(self.sign_in(self.browser(), password=PW2).status_code, 200)
 
     def test_a_reset_that_is_refused_changes_nothing(self):
         def left():

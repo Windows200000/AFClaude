@@ -197,7 +197,9 @@ test("account: while busy no button acts", async () => {
   const note = (what: string) => (): void => { pressed.push(what); };
   const actions: AccountActions = { changePassword: note("password"), replaceApp: note("replace"),
     confirmApp: note("confirm"), cancelApp: note("cancel"), newCodes: note("codes"), codesSaved: note("saved"),
-    signOut: note("out"), endSession: note("session"), forgetDevice: note("forget"), timeZone: note("zone") };
+    cancelCodes: note("keep"), stepUp: note("step-up"), cancelStepUp: note("no step-up"), signOut: note("out"),
+    endSession: note("session"), endOtherSessions: note("sessions"), forgetDevice: note("forget"),
+    forgetAllDevices: note("devices"), timeZone: note("zone") };
   const page = mount(h(Account, { data: { ...sampleAccount("owner", NOW, "Europe/Berlin"), busy: true }, actions }));
   for (const text of ["Replace", "Make new codes", "Forget", "Sign out"]) await page.press(page.button(text));
   await page.send({ current: "old made up one", password: "new made up one" });

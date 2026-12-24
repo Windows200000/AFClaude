@@ -32,6 +32,11 @@ const STATUS_CODES: Readonly<Partial<Record<number, ErrorCode>>> = {
   504: "unavailable",
 };
 
+/** The requests that give the browser another session. One sent beside them with the old cookie gets a new
+ * pre-session's cookie back, which could overwrite the new one: each goes alone. */
+const ALONE: ReadonlySet<EndpointName> = new Set<EndpointName>(["auth_login", "auth_factor", "auth_logout",
+  "auth_stepup_factor", "account_password", "account_app_confirm", "account_recovery_codes_confirm"]);
+
 function isRecord(value: unknown): value is Readonly<Record<string, JsonValue>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -49,6 +54,10 @@ export class RequestCore {
   private csrfToken: string | null;
   private readonly transport: Transport;
   private readonly retryKeys: Map<string, string>;
+  /** Settles when the last request that goes alone is done. */
+  private alone: Promise<unknown> = Promise.resolve();
+  /** The others that are under way, or waiting. */
+  private readonly others = new Set<Promise<unknown>>();
 
   constructor(transport: Transport) {
     this.transport = transport;
@@ -56,13 +65,31 @@ export class RequestCore {
     this.retryKeys = new Map();
   }
 
-  /** The session's CSRF token (W5's `me`); kept in memory only, never in web storage. */
+  /** The session's CSRF token; kept in memory only, never in web storage. Every answer that carries one
+   * replaces it here, before the next request leaves. */
   setCsrfToken(token: string | null): void {
     this.csrfToken = token;
   }
 
-  async send<T>(method: string, path: string, body: JsonValue | null,
-                options: { readonly idempotent: boolean; readonly retryKey?: string }): Promise<ApiResult<T>> {
+  /** `alone`: after everything sent before it, and nothing beside it. */
+  send<T>(method: string, path: string, body: JsonValue | null,
+          options: { readonly idempotent: boolean; readonly retryKey?: string; readonly alone?: boolean }):
+      Promise<ApiResult<T>> {
+    const before = options.alone === true ? Promise.all([this.alone, ...this.others]) : this.alone;
+    const result = before.then(() => this.exchange<T>(method, path, body, options));
+    const settled: Promise<void> = result.then(() => undefined, () => undefined);
+    if (options.alone === true) {
+      this.alone = settled;
+    } else {
+      this.others.add(settled);
+      void settled.then(() => this.others.delete(settled));
+    }
+    return result;
+  }
+
+  private async exchange<T>(method: string, path: string, body: JsonValue | null,
+                            options: { readonly idempotent: boolean; readonly retryKey?: string }):
+      Promise<ApiResult<T>> {
     const headers: Record<string, string> = { accept: "application/json" };
     const init: RequestInit = { method, headers, credentials: "same-origin" };
     const isWrite = method !== "GET" && method !== "HEAD";
@@ -101,6 +128,9 @@ export class RequestCore {
       // the action went through: a later retry under this key would be a *new* action
       this.retryKeys.delete(options.retryKey ?? path);
     }
+    if (isRecord(parsed) && typeof parsed["csrf_token"] === "string") {
+      this.csrfToken = parsed["csrf_token"];
+    }
     return { ok: true, value: parsed as T };
   }
 
@@ -136,7 +166,8 @@ export function clientFromCore(core: RequestCore): ApiClient {
   const entries = (Object.keys(ENDPOINTS) as EndpointName[]).map((name) => {
     const endpoint = ENDPOINTS[name];
     const call = (request: EndpointTypes[typeof name]["request"]): Promise<ApiResult<EndpointTypes[typeof name]["response"]>> =>
-      core.send(endpoint.method, endpoint.path, request as JsonValue | null, { idempotent: endpoint.idempotent });
+      core.send(endpoint.method, endpoint.path, request as JsonValue | null,
+        { idempotent: endpoint.idempotent, alone: ALONE.has(name) });
     return [name, call] as const;
   });
   return Object.fromEntries(entries) as ApiClient;

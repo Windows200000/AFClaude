@@ -38,6 +38,7 @@ export const SETUP_ANSWERS = [
 export const ACCOUNT_ANSWERS = [
   { id: "works", label: "Changes work" },
   { id: "wrong", label: "Wrong password or code" },
+  { id: "step_up", label: "Asks to confirm it's you" },
   { id: "away", label: "Server away" },
 ] as const;
 
@@ -146,17 +147,25 @@ export function sampleAccount(role: Role, now: string, timeZone: string): Accoun
     appSince: ago(24 * 40),
     codesLeft: 9,
     sessions: [
-      { id: "here", label: "Firefox on Linux", lastUsed: now, current: true },
-      { id: "phone", label: "Safari on iPhone", lastUsed: ago(3), current: false },
+      { id: 1, label: "Firefox on Linux", lastSeen: now, current: true },
+      { id: 2, label: "Safari on iPhone", lastSeen: ago(3), current: false },
     ],
-    remembered: [{ id: "laptop", label: "Chrome on Windows", lastUsed: ago(50), current: false }],
+    devices: [{ id: 3, label: "Chrome on Windows", added: ago(50) }],
   };
 }
 
 export function AccountDemo(props: { readonly answer: Answer; readonly role: Role; readonly now: string;
   readonly timeZone: string; readonly onSignOut: () => void; readonly onTimeZone: (zone: string) => void }) {
   const [data, setData] = useState(() => sampleAccount(props.role, props.now, props.timeZone));
+  const [waiting, setWaiting] = useState<{ readonly then: () => void } | null>(null);
   const failed = failure(props.answer);
+  /** Drops a part, which `exactOptionalPropertyTypes` won't let be set to nothing. */
+  const drop = (part: "app" | "codes" | "problem" | "stepUp", next: Partial<AccountData> = {}): void =>
+    setData((current) => {
+      const rest: Record<string, unknown> = { ...current, ...next };
+      delete rest[part];
+      return rest as unknown as AccountData;
+    });
   const change = (next: Partial<AccountData>): void => setData((current) => ({ ...current, ...next }));
   /** A change made with a button: with the server away it fails and says so. */
   const press = (done: () => void): void => {
@@ -166,25 +175,40 @@ export function AccountDemo(props: { readonly answer: Answer; readonly role: Rol
       done();
     }
   };
-  /** Drops a part, which `exactOptionalPropertyTypes` won't let be set to nothing. */
-  const drop = (part: "app" | "newCodes" | "problem", next: Partial<AccountData> = {}): void => setData((current) => {
-    const rest: Record<string, unknown> = { ...current, ...next };
-    delete rest[part];
-    return rest as unknown as AccountData;
-  });
+  /** A change the server may want password and code for first. */
+  const guarded = (done: () => void): void => {
+    if (props.answer !== "step_up") return done();
+    setWaiting({ then: done });
+    change({ stepUp: {} });
+  };
   const actions: AccountActions = {
-    changePassword: () => change({ password: failed ?? { kind: "changed" } }),
-    replaceApp: () => press(() => change({ app: { app: APP } })),
+    changePassword: () => guarded(() => change({ password: failed ?? { kind: "changed" } })),
+    replaceApp: () => press(() => guarded(() => change({ app: { step: "adding", app: APP } }))),
     confirmApp: () => {
-      if (failed === null) drop("app", { appSince: props.now });
-      else change({ app: { app: APP, error: failed } });
+      if (failed === null) change({ app: { step: "done" }, appSince: props.now });
+      else change({ app: { step: "adding", app: APP, error: failed } });
     },
     cancelApp: () => drop("app"),
-    newCodes: () => press(() => change({ newCodes: CODES })),
-    codesSaved: () => drop("newCodes", { codesLeft: CODES.length }),
+    newCodes: () => press(() => guarded(() => change({ codes: { step: "saving", codes: CODES, set_id: "demo" } }))),
+    codesSaved: () => {
+      if (failed === null) change({ codes: { step: "done" }, codesLeft: CODES.length });
+      else change({ codes: { step: "saving", codes: CODES, set_id: "demo", error: failed } });
+    },
+    cancelCodes: () => drop("codes"),
+    stepUp: () => {
+      drop("stepUp");
+      waiting?.then();
+      setWaiting(null);
+    },
+    cancelStepUp: () => {
+      drop("stepUp");
+      setWaiting(null);
+    },
     signOut: () => press(props.onSignOut),
     endSession: (id) => press(() => change({ sessions: data.sessions.filter((item) => item.id !== id) })),
-    forgetDevice: (id) => press(() => change({ remembered: data.remembered.filter((item) => item.id !== id) })),
+    endOtherSessions: () => press(() => change({ sessions: data.sessions.filter((item) => item.current) })),
+    forgetDevice: (id) => press(() => change({ devices: data.devices.filter((item) => item.id !== id) })),
+    forgetAllDevices: () => press(() => change({ devices: [] })),
     timeZone: (zone) => press(() => {
       change({ timeZone: zone });
       props.onTimeZone(zone);

@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, model_v
 # §8's codes plus the ones every API needs (§8 says "codes such as"; docs/phase6a_plan.md §0).
 ErrorCode = Literal[
     "unauthenticated",      # 401: no (valid) session
-    "step_up_required",     # 401: a high-impact write without a fresh authentication (6b)
+    "step_up_required",     # 403: a high-impact write without a fresh authentication (auth/stepup/factor)
     "forbidden",            # 403: the role doesn't allow it, or a CSRF / Host check failed
     "not_found",            # 404
     "method_not_allowed",   # 405
@@ -131,6 +131,81 @@ class LoginResponse(Model):
 class LogoutResponse(Model):
     """POST /api/v1/auth/logout: always false."""
     signed_in: bool
+
+
+class AccountSession(Model):
+    """A browser signed in as this person."""
+    id: int
+    label: str              # from its user agent ("Firefox on Linux")
+    last_seen_at: str
+    current: bool
+
+
+class AccountDevice(Model):
+    """A browser that may skip the code."""
+    id: int
+    label: str
+    added_at: str
+    expires_at: str
+
+
+class AccountResponse(Model):
+    """GET /api/v1/account: the signed-in person's own sign-in."""
+    name: str
+    app_added_at: str | None    # when the authenticator app was set up
+    codes_left: int             # unused recovery codes
+    sessions: list[AccountSession]
+    devices: list[AccountDevice]
+
+
+class StepUpRequest(Model):
+    """POST /api/v1/auth/stepup/factor: prove it's you again, for the changes that ask for it."""
+    password: str = Field(max_length=PASSWORD_INPUT_MAX)
+    kind: SecondFactor
+    code: str = Field(max_length=64)
+
+
+class PasswordChangeRequest(Model):
+    """POST /api/v1/account/password."""
+    current_password: str = Field(max_length=PASSWORD_INPUT_MAX)
+    new_password: str = Field(max_length=PASSWORD_INPUT_MAX)
+
+
+class AppConfirmRequest(Model):
+    """POST /api/v1/account/app/confirm: a code of the new authenticator."""
+    code: str = Field(max_length=64)
+
+
+class RotatedResponse(Model):
+    """The session has a new id: `csrf_token` replaces the one before."""
+    csrf_token: str
+
+
+class AppBeginResponse(Model):
+    """The new authenticator to add; the old one works until a code of this one is confirmed."""
+    provisioning_uri: str
+    seed_base32: str
+    qr_svg: str             # a data: image
+
+
+class RecoveryCodesBeginResponse(Model):
+    """A new set of recovery codes, only this once. The old ones work until this set is confirmed."""
+    recovery_codes: list[str]
+    set_id: str             # what the confirmation names
+
+
+class RecoveryCodesConfirmRequest(Model):
+    """POST /api/v1/account/recovery-codes/confirm: the codes of this set are saved."""
+    set_id: str = Field(max_length=64)
+
+
+class RemoveRequest(Model):
+    """The session to end or the remembered device to forget, by the account page's id."""
+    id: int = Field(ge=1, le=2**53)
+
+
+class RemovedResponse(Model):
+    removed: int
 
 
 class ApiSchemaResponse(Model):

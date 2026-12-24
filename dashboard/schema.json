@@ -1,6 +1,114 @@
 {
  "components": {
   "schemas": {
+   "AccountDevice": {
+    "additionalProperties": false,
+    "description": "A browser that may skip the code.",
+    "properties": {
+     "added_at": {
+      "title": "Added At",
+      "type": "string"
+     },
+     "expires_at": {
+      "title": "Expires At",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "label",
+     "added_at",
+     "expires_at"
+    ],
+    "title": "AccountDevice",
+    "type": "object"
+   },
+   "AccountResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/account: the signed-in person's own sign-in.",
+    "properties": {
+     "app_added_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "App Added At"
+     },
+     "codes_left": {
+      "title": "Codes Left",
+      "type": "integer"
+     },
+     "devices": {
+      "items": {
+       "$ref": "#/components/schemas/AccountDevice"
+      },
+      "title": "Devices",
+      "type": "array"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "sessions": {
+      "items": {
+       "$ref": "#/components/schemas/AccountSession"
+      },
+      "title": "Sessions",
+      "type": "array"
+     }
+    },
+    "required": [
+     "name",
+     "app_added_at",
+     "codes_left",
+     "sessions",
+     "devices"
+    ],
+    "title": "AccountResponse",
+    "type": "object"
+   },
+   "AccountSession": {
+    "additionalProperties": false,
+    "description": "A browser signed in as this person.",
+    "properties": {
+     "current": {
+      "title": "Current",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "last_seen_at": {
+      "title": "Last Seen At",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "label",
+     "last_seen_at",
+     "current"
+    ],
+    "title": "AccountSession",
+    "type": "object"
+   },
    "ApiSchemaResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/schema.json (session): the OpenAPI 3.1 document of this API (codegen.openapi()).",
@@ -39,6 +147,47 @@
      "components"
     ],
     "title": "ApiSchemaResponse",
+    "type": "object"
+   },
+   "AppBeginResponse": {
+    "additionalProperties": false,
+    "description": "The new authenticator to add; the old one works until a code of this one is confirmed.",
+    "properties": {
+     "provisioning_uri": {
+      "title": "Provisioning Uri",
+      "type": "string"
+     },
+     "qr_svg": {
+      "title": "Qr Svg",
+      "type": "string"
+     },
+     "seed_base32": {
+      "title": "Seed Base32",
+      "type": "string"
+     }
+    },
+    "required": [
+     "provisioning_uri",
+     "seed_base32",
+     "qr_svg"
+    ],
+    "title": "AppBeginResponse",
+    "type": "object"
+   },
+   "AppConfirmRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/account/app/confirm: a code of the new authenticator.",
+    "properties": {
+     "code": {
+      "maxLength": 64,
+      "title": "Code",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code"
+    ],
+    "title": "AppConfirmRequest",
     "type": "object"
    },
    "ErrorBody": {
@@ -331,6 +480,113 @@
     "title": "MeUser",
     "type": "object"
    },
+   "PasswordChangeRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/account/password.",
+    "properties": {
+     "current_password": {
+      "maxLength": 512,
+      "title": "Current Password",
+      "type": "string"
+     },
+     "new_password": {
+      "maxLength": 512,
+      "title": "New Password",
+      "type": "string"
+     }
+    },
+    "required": [
+     "current_password",
+     "new_password"
+    ],
+    "title": "PasswordChangeRequest",
+    "type": "object"
+   },
+   "RecoveryCodesBeginResponse": {
+    "additionalProperties": false,
+    "description": "A new set of recovery codes, only this once. The old ones work until this set is confirmed.",
+    "properties": {
+     "recovery_codes": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Recovery Codes",
+      "type": "array"
+     },
+     "set_id": {
+      "title": "Set Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "recovery_codes",
+     "set_id"
+    ],
+    "title": "RecoveryCodesBeginResponse",
+    "type": "object"
+   },
+   "RecoveryCodesConfirmRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/account/recovery-codes/confirm: the codes of this set are saved.",
+    "properties": {
+     "set_id": {
+      "maxLength": 64,
+      "title": "Set Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "set_id"
+    ],
+    "title": "RecoveryCodesConfirmRequest",
+    "type": "object"
+   },
+   "RemoveRequest": {
+    "additionalProperties": false,
+    "description": "The session to end or the remembered device to forget, by the account page's id.",
+    "properties": {
+     "id": {
+      "maximum": 9007199254740992,
+      "minimum": 1,
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "RemoveRequest",
+    "type": "object"
+   },
+   "RemovedResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "removed": {
+      "title": "Removed",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "removed"
+    ],
+    "title": "RemovedResponse",
+    "type": "object"
+   },
+   "RotatedResponse": {
+    "additionalProperties": false,
+    "description": "The session has a new id: `csrf_token` replaces the one before.",
+    "properties": {
+     "csrf_token": {
+      "title": "Csrf Token",
+      "type": "string"
+     }
+    },
+    "required": [
+     "csrf_token"
+    ],
+    "title": "RotatedResponse",
+    "type": "object"
+   },
    "SanitizedHtml": {
     "description": "HTML rendered from markdown on the server and allowlist-sanitised (dashboard.markdown.render(),\ndocs/phase6c_plan.md §0, design §9.8): the only HTML a response may carry. Validation always\nrefuses, so a handler can't pass a plain string where a response field is SanitizedHtml; render()\nis the only place that makes one (model_construct, checked by a test). The schema names it with\n`x-brand`, and the generated TS type is branded, so the frontend's one raw-HTML sink takes\nnothing else. Responses only: never a request field.",
     "title": "SanitizedHtml",
@@ -533,6 +789,37 @@
     "title": "SetupStatusResponse",
     "type": "object"
    },
+   "StepUpRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/auth/stepup/factor: prove it's you again, for the changes that ask for it.",
+    "properties": {
+     "code": {
+      "maxLength": 64,
+      "title": "Code",
+      "type": "string"
+     },
+     "kind": {
+      "enum": [
+       "totp",
+       "recovery_code"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "password": {
+      "maxLength": 512,
+      "title": "Password",
+      "type": "string"
+     }
+    },
+    "required": [
+     "password",
+     "kind",
+     "code"
+    ],
+    "title": "StepUpRequest",
+    "type": "object"
+   },
    "TimeZoneRequest": {
     "additionalProperties": false,
     "description": "POST /api/v1/account/time-zone: the zone to show times in (an IANA name); the first owner's first\nchoice is also the run windows' (docs/phase6a_plan.md §S8, D-446).",
@@ -571,6 +858,356 @@
  },
  "openapi": "3.1.0",
  "paths": {
+  "/api/v1/account": {
+   "get": {
+    "operationId": "account_overview",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AccountResponse"
+        }
+       }
+      },
+      "description": "Your own sign-in: name, authenticator, recovery codes left, sessions, remembered devices."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Your own sign-in: name, authenticator, recovery codes left, sessions, remembered devices.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/app/begin": {
+   "post": {
+    "operationId": "account_app_begin",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AppBeginResponse"
+        }
+       }
+      },
+      "description": "A new authenticator to add; nothing changes yet. 403 step_up_required."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A new authenticator to add; nothing changes yet. 403 step_up_required.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/app/confirm": {
+   "post": {
+    "operationId": "account_app_confirm",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AppConfirmRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RotatedResponse"
+        }
+       }
+      },
+      "description": "A code of the new authenticator: it replaces the old one; ends your other sessions and remembered devices. 403 step_up_required, 409 start over, 422 wrong code."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A code of the new authenticator: it replaces the old one; ends your other sessions and remembered devices. 403 step_up_required, 409 start over, 422 wrong code.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/devices/forget": {
+   "post": {
+    "operationId": "account_device_forget",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RemoveRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RemovedResponse"
+        }
+       }
+      },
+      "description": "Forget one remembered device. 404 unknown."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Forget one remembered device. 404 unknown.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/devices/forget-all": {
+   "post": {
+    "operationId": "account_devices_forget_all",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RemovedResponse"
+        }
+       }
+      },
+      "description": "Forget all your remembered devices."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Forget all your remembered devices.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/password": {
+   "post": {
+    "operationId": "account_password",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PasswordChangeRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RotatedResponse"
+        }
+       }
+      },
+      "description": "Change your password; ends your other sessions and remembered devices. 403 step_up_required, 422 wrong current password or password rule (details.field), 429, 503."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Change your password; ends your other sessions and remembered devices. 403 step_up_required, 422 wrong current password or password rule (details.field), 429, 503.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/recovery-codes/begin": {
+   "post": {
+    "operationId": "account_recovery_codes_begin",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RecoveryCodesBeginResponse"
+        }
+       }
+      },
+      "description": "New recovery codes to save, shown once; nothing changes yet. 403 step_up_required."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "New recovery codes to save, shown once; nothing changes yet. 403 step_up_required.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/recovery-codes/confirm": {
+   "post": {
+    "operationId": "account_recovery_codes_confirm",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RecoveryCodesConfirmRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RotatedResponse"
+        }
+       }
+      },
+      "description": "The codes are saved: they replace the old ones; ends your other sessions and remembered devices. 403 step_up_required, 409 start over."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The codes are saved: they replace the old ones; ends your other sessions and remembered devices. 403 step_up_required, 409 start over.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/sessions/end": {
+   "post": {
+    "operationId": "account_session_end",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RemoveRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RemovedResponse"
+        }
+       }
+      },
+      "description": "End one of your other sessions. 404 unknown, 409 this one."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "End one of your other sessions. 404 unknown, 409 this one.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/sessions/end-others": {
+   "post": {
+    "operationId": "account_sessions_end_others",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RemovedResponse"
+        }
+       }
+      },
+      "description": "End all your other sessions."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "End all your other sessions.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
   "/api/v1/account/time-zone": {
    "post": {
     "operationId": "account_time_zone",
@@ -715,6 +1352,46 @@
      }
     },
     "summary": "Sign out: ends this session.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/auth/stepup/factor": {
+   "post": {
+    "operationId": "auth_stepup_factor",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/StepUpRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RotatedResponse"
+        }
+       }
+      },
+      "description": "Password and code again, for the changes that answer step_up_required. 422 wrong, 429 too many tries, 503 busy."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Password and code again, for the changes that answer step_up_required. 422 wrong, 429 too many tries, 503 busy.",
     "x-access": "session",
     "x-role": "signed_in"
    }

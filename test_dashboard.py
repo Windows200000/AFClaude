@@ -10,6 +10,7 @@ Needs the project venv (Starlette, pydantic; Python 3.12):
     .venv/bin/python -m unittest test_dashboard
 """
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -275,6 +276,16 @@ class RouteTable(Base):
         dup = Endpoint("health", "GET", "/api/v1/other", "session", None, routes.HealthResponse, routes.health, "x")
         with self.assertRaisesRegex(ValueError, "duplicate"):
             routes.check_table(ENDPOINTS + (dup,))
+
+    def test_the_client_sends_every_request_alone_that_gives_the_browser_another_session(self):
+        """client.ts keeps the list by hand: one that is missing there can lose the new session to a request sent
+        beside it. `me` only gives a cookie to a browser without a session."""
+        with open(os.path.join(HERE, "dashboard", "web", "src", "api", "client.ts"), encoding="utf-8") as fh:
+            found = re.search(r"const ALONE:.*?new Set<EndpointName>\(\[(.*?)\]\)", fh.read(), re.S)
+        assert found is not None
+        ways = ("_rotated(", "_sign_in_reply(", "cookies=", "set-cookie", "set_cookie")
+        sets = {e.name for e in ENDPOINTS if any(way in inspect.getsource(e.handler) for way in ways)}
+        self.assertEqual(set(re.findall(r'"(\w+)"', found[1])), sets - {"me"})
         with self.assertRaises(ValueError):
             Endpoint("x", "GET", "/api/v1/x", "session", routes.HealthResponse, routes.HealthResponse, routes.health, "x")
         with self.assertRaises(ValueError):

@@ -23,6 +23,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 from datetime import datetime, timedelta, timezone
 
@@ -338,6 +339,11 @@ class PreToken(unittest.TestCase):
 class App(DbCase):
     def setUp(self):
         super().setUp()
+        import masterkey
+        with mock.patch.dict(os.environ):       # a sign-in keys the client's address
+            os.environ.pop("AFCLAUDE_MASTER_KEY", None)
+            masterkey.ensure(self.tmp, self.conn)
+        self.addCleanup(masterkey.forget)
         self.principals = {7: Principal(7, role="editor"), 9: Principal(9, kind="machine")}
 
         async def roles(user_id):
@@ -487,13 +493,19 @@ class App(DbCase):
 
 
 class _Req:
-    """The part of a Starlette request the store reads (cookies, headers)."""
+    """The part of a Starlette request the store reads (cookies, headers, peer address)."""
     def __init__(self, raw):
         self.cookies = {sessions.COOKIE: raw} if raw else {}
         self.headers = {"user-agent": "test"}
+        self.client = SimpleNamespace(host="192.0.2.10")
 
 
 BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup_confirm", "account_time_zone")
+# the person's own sign-in: the made-up principals have no rows, so only who is refused (the rest: test_dashboard_account)
+OWN_SIGN_IN = ("account_overview", "auth_stepup_factor", "account_password", "account_app_begin",
+               "account_app_confirm", "account_recovery_codes_begin", "account_recovery_codes_confirm",
+               "account_session_end", "account_sessions_end_others", "account_device_forget",
+               "account_devices_forget_all")
 
 
 @unittest.skipIf(bool(SKIP), SKIP)
@@ -535,12 +547,15 @@ class RoleMatrix(unittest.TestCase):
 
     def test_matrix(self):
         self.assertEqual({e.name: e.role for e in ENDPOINTS if e.access == "session"},
-                         {"api_schema": "viewer", "auth_logout": "signed_in", "account_time_zone": "signed_in"})
+                         {"api_schema": "viewer", "auth_logout": "signed_in", "account_time_zone": "signed_in",
+                          **dict.fromkeys(OWN_SIGN_IN, "signed_in")})
         for ep in ENDPOINTS + EXTRA:
             if ep.name in BODY_WRITES:          # public writes with a body: test_dashboard_login, test_dashboard_setup
                 continue
             for who in (*PRINCIPALS, "nobody"):
                 self.who = who
+                if ep.name in OWN_SIGN_IN and self.expected(ep, who) == 200:
+                    continue
                 if ep.method == "GET":
                     r = self.c.get(ep.path)
                 else:
@@ -629,6 +644,8 @@ class RealRows(DbCase):
                     want = 403
                 else:
                     want = 200 if routes.role_allows(self.ROLES[who], ep.role) else 403
+                if ep.name in OWN_SIGN_IN and want == 200:   # these users have no sign-in: test_dashboard_account
+                    continue
                 r = self.call(who, ep)
                 self.assertEqual(r.status_code, want, (ep.name, who, r.text))
 

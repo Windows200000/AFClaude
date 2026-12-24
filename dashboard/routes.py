@@ -46,12 +46,14 @@ from starlette.responses import Response
 
 import actions
 import store
-from dashboard import login, registration
-from dashboard.api_types import (PARAM_NAME_RE, ApiSchemaResponse, FactorRequest, HealthResponse, LoginRequest,
-                                 LoginResponse, LogoutResponse, MeResponse, MeUser, Model, Params, Role,
+from dashboard import account, login, registration
+from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaResponse, AppBeginResponse,
+                                 AppConfirmRequest, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
+                                 LogoutResponse, MeResponse, MeUser, Model, Params, PasswordChangeRequest,
+                                 RecoveryCodesBeginResponse, RecoveryCodesConfirmRequest, RemovedResponse, RemoveRequest, Role, RotatedResponse,
                                  SetupBeginRequest, SetupBeginResponse, SetupCheckRequest, SetupCheckResponse,
-                                 SetupConfirmRequest, SetupConfirmResponse, SetupStatusResponse, TimeZoneRequest,
-                                 TimeZoneResponse)
+                                 SetupConfirmRequest, SetupConfirmResponse, SetupStatusResponse, StepUpRequest,
+                                 TimeZoneRequest, TimeZoneResponse)
 from dashboard.errors import ApiError, error_response, internal
 from dashboard.security import WRITE_METHODS, PublicUrl, csrf_guard, pre_session_ok, read_body, write_guard
 
@@ -142,6 +144,12 @@ class SessionBackend(Protocol):
         """A completed login: a new full session and its Set-Cookie value."""
         ...
 
+    async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,
+                     change: Callable[[sqlite3.Connection], None] | None = None) -> tuple[Session, str]:
+        """A new id for the session (a step-up or a factor change, whose writes are `change`, in the same
+        transaction) and its Set-Cookie value."""
+        ...
+
     async def logout(self, session: Session) -> str:
         """End the session. -> the Set-Cookie value that clears the cookie."""
         ...
@@ -161,6 +169,10 @@ class NoSessions:
 
     async def login(self, request: Request, user_id: int, done: Sequence[str],
                     password: PasswordRef | None = None) -> tuple[Session, str]:
+        raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
+
+    async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,
+                     change: Callable[[sqlite3.Connection], None] | None = None) -> tuple[Session, str]:
         raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
 
     async def logout(self, session: Session) -> str:
@@ -201,6 +213,8 @@ class AppContext:
     sessions: SessionBackend = no_sessions
     logins: login.LoginGuard = field(default_factory=login.LoginGuard)
     registrations: registration.Registrations = field(default_factory=registration.Registrations)
+    apps: account.Pending[account.PendingApp] = field(default_factory=account.Pending[account.PendingApp])
+    codes: account.Pending[account.PendingCodes] = field(default_factory=account.Pending[account.PendingCodes])
     reported: dict[tuple[str, str], float] = field(default_factory=dict)     # _report_db_error
 
 
@@ -279,6 +293,7 @@ class Endpoint:
     # name of a required int field of `params` or `request`, or a ProjectOf resolving an item's id)
     project: str | ProjectOf | None = None
     no_project_data: bool = False       # viewer/editor/manager only: nothing of any project is read or written
+    step_up: bool = False               # session only: needs a full sign-in within auth_reauth_window_min
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]*", self.name):
@@ -288,6 +303,8 @@ class Endpoint:
         if self.role not in ROLE_RANK:
             raise ValueError(f"{self.name}: unknown role {self.role!r}")
         is_write = self.method in WRITE_METHODS
+        if self.step_up and self.access != "session":
+            raise ValueError(f"{self.name}: step_up needs a session")
         self._check_project(is_write)
         if not is_write and (self.request is not None or self.idempotent):
             raise ValueError(f"{self.name}: a {self.method} takes no body and no idempotency key")
@@ -453,6 +470,8 @@ async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response
         csrf_guard(request, session.csrf_token if session is not None else None)
     principal = session.principal if session is not None else None
     check_access(ep, principal)
+    if ep.step_up and session is not None:      # check_access: a session endpoint has one by now
+        await account.require_fresh_sign_in(ctx.db_path, session)
     params = parse_params(ep, request)
     body = parse_body(ep.request, await read_body(request)) if is_write else None
     key = _idempotency_key(request) if ep.idempotent else None
@@ -620,11 +639,14 @@ def _sign_in_reply(done: login.SignIn, *more: str) -> Reply:
                  cookies=(*done.cookies, *more))
 
 
+def _device_cookie(call: Call) -> str | None:
+    device = call.request.cookies.get(DEVICE_COOKIE)
+    return device if device is not None and DEVICE_RE.fullmatch(device) else None
+
+
 async def auth_login(call: Call) -> Reply:
     body = call.json_body(LoginRequest)
-    device = call.request.cookies.get(DEVICE_COOKIE)
-    if device is not None and not DEVICE_RE.fullmatch(device):
-        device = None
+    device = _device_cookie(call)
     done = await login.password_step(call.ctx.sessions, call.ctx.logins, call.ctx.db_path, call.request,
                                      body.username, body.password, device)
     if done.second_factors and call.session is not None and call.principal is not None:
@@ -688,7 +710,93 @@ async def auth_logout(call: Call) -> Reply:
     if call.session is None:
         raise RuntimeError("auth_logout without a session")
     cookie = await call.ctx.sessions.logout(call.session)
+    # what this session began and never confirmed goes with it
+    call.ctx.apps.drop(call.session.id_sha256)
+    call.ctx.codes.drop(call.session.id_sha256)
     return Reply(LogoutResponse(signed_in=False), cookies=(cookie,))
+
+
+def _signed_in(call: Call) -> tuple[Session, int]:
+    if call.session is None or call.principal is None:
+        raise RuntimeError("an account endpoint without a signed-in session")
+    return call.session, call.principal.user_id
+
+
+def _rotated(rotated: tuple[Session, str]) -> Reply:
+    session, cookie = rotated
+    return Reply(RotatedResponse(csrf_token=session.csrf_token), cookies=(cookie,))
+
+
+async def account_overview(call: Call) -> Reply:
+    session, uid = _signed_in(call)
+    return Reply(await login._db(call.ctx.db_path, lambda conn: account.overview(conn, uid, session.id_sha256)))
+
+
+async def auth_stepup_factor(call: Call) -> Reply:
+    body = call.json_body(StepUpRequest)
+    session, _ = _signed_in(call)
+    return _rotated(await account.step_up(call.ctx.sessions, call.ctx.logins, call.ctx.apps, call.ctx.codes, call.ctx.db_path,
+                                          call.request, session, body.password, body.kind, body.code,
+                                          _device_cookie(call)))
+
+
+async def account_password(call: Call) -> Reply:
+    body = call.json_body(PasswordChangeRequest)
+    session, _ = _signed_in(call)
+    return _rotated(await account.change_password(call.ctx.sessions, call.ctx.logins, call.ctx.db_path,
+                                                  call.request, session, body.current_password,
+                                                  body.new_password, _device_cookie(call)))
+
+
+async def account_app_begin(call: Call) -> Reply:
+    session, _ = _signed_in(call)
+    uri, seed, qr = await account.app_begin(call.ctx.apps, call.ctx.db_path, session)
+    return Reply(AppBeginResponse(provisioning_uri=uri, seed_base32=seed, qr_svg=qr))
+
+
+async def account_app_confirm(call: Call) -> Reply:
+    body = call.json_body(AppConfirmRequest)
+    session, _ = _signed_in(call)
+    return _rotated(await account.app_confirm(call.ctx.sessions, call.ctx.apps, call.ctx.db_path, session,
+                                              body.code))
+
+
+async def account_recovery_codes_begin(call: Call) -> Reply:
+    session, _ = _signed_in(call)
+    codes, set_id = await account.codes_begin(call.ctx.codes, call.ctx.db_path, session)
+    return Reply(RecoveryCodesBeginResponse(recovery_codes=codes, set_id=set_id))
+
+
+async def account_recovery_codes_confirm(call: Call) -> Reply:
+    body = call.json_body(RecoveryCodesConfirmRequest)
+    session, _ = _signed_in(call)
+    return _rotated(await account.codes_confirm(call.ctx.sessions, call.ctx.codes, session, body.set_id))
+
+
+async def account_session_end(call: Call) -> Reply:
+    body = call.json_body(RemoveRequest)
+    session, uid = _signed_in(call)
+    return Reply(RemovedResponse(removed=await login._db(
+        call.ctx.db_path, lambda conn: account.end_session(conn, uid, session.id_sha256, body.id))))
+
+
+async def account_sessions_end_others(call: Call) -> Reply:
+    session, uid = _signed_in(call)
+    return Reply(RemovedResponse(removed=await login._db(
+        call.ctx.db_path, lambda conn: account.end_other_sessions(conn, uid, session.id_sha256))))
+
+
+async def account_device_forget(call: Call) -> Reply:
+    body = call.json_body(RemoveRequest)
+    _, uid = _signed_in(call)
+    return Reply(RemovedResponse(removed=await login._db(
+        call.ctx.db_path, lambda conn: account.forget_device(conn, uid, body.id))))
+
+
+async def account_devices_forget_all(call: Call) -> Reply:
+    _, uid = _signed_in(call)
+    return Reply(RemovedResponse(removed=await login._db(
+        call.ctx.db_path, lambda conn: account.forget_device(conn, uid, None))))
 
 
 ENDPOINTS: tuple[Endpoint, ...] = (
@@ -723,4 +831,38 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("account_time_zone", "POST", "/api/v1/account/time-zone", "session", TimeZoneRequest,
              TimeZoneResponse, account_time_zone, "Set your display time zone; the first owner's first choice "
              "also sets the run windows'. 422: unknown zone.", role="signed_in"),
+    Endpoint("account_overview", "GET", "/api/v1/account", "session", None, AccountResponse, account_overview,
+             "Your own sign-in: name, authenticator, recovery codes left, sessions, remembered devices.",
+             role="signed_in"),
+    Endpoint("auth_stepup_factor", "POST", "/api/v1/auth/stepup/factor", "session", StepUpRequest,
+             RotatedResponse, auth_stepup_factor, "Password and code again, for the changes that answer "
+             "step_up_required. 422 wrong, 429 too many tries, 503 busy.", role="signed_in"),
+    Endpoint("account_password", "POST", "/api/v1/account/password", "session", PasswordChangeRequest,
+             RotatedResponse, account_password, "Change your password; ends your other sessions and remembered "
+             "devices. 403 step_up_required, 422 wrong current password or password rule (details.field), 429, "
+             "503.", role="signed_in", step_up=True),
+    Endpoint("account_app_begin", "POST", "/api/v1/account/app/begin", "session", None, AppBeginResponse,
+             account_app_begin, "A new authenticator to add; nothing changes yet. 403 step_up_required.",
+             role="signed_in", step_up=True),
+    Endpoint("account_app_confirm", "POST", "/api/v1/account/app/confirm", "session", AppConfirmRequest,
+             RotatedResponse, account_app_confirm, "A code of the new authenticator: it replaces the old one; ends "
+             "your other sessions and remembered devices. 403 step_up_required, 409 start over, 422 wrong code.",
+             role="signed_in", step_up=True),
+    Endpoint("account_recovery_codes_begin", "POST", "/api/v1/account/recovery-codes/begin", "session", None,
+             RecoveryCodesBeginResponse, account_recovery_codes_begin, "New recovery codes to save, shown once; "
+             "nothing changes yet. 403 step_up_required.", role="signed_in", step_up=True),
+    Endpoint("account_recovery_codes_confirm", "POST", "/api/v1/account/recovery-codes/confirm", "session",
+             RecoveryCodesConfirmRequest, RotatedResponse, account_recovery_codes_confirm, "The codes are saved: "
+             "they replace the old ones; ends your other sessions and remembered devices. 403 step_up_required, "
+             "409 start over.", role="signed_in", step_up=True),
+    Endpoint("account_session_end", "POST", "/api/v1/account/sessions/end", "session", RemoveRequest,
+             RemovedResponse, account_session_end, "End one of your other sessions. 404 unknown, 409 this one.",
+             role="signed_in"),
+    Endpoint("account_sessions_end_others", "POST", "/api/v1/account/sessions/end-others", "session", None,
+             RemovedResponse, account_sessions_end_others, "End all your other sessions.", role="signed_in"),
+    Endpoint("account_device_forget", "POST", "/api/v1/account/devices/forget", "session", RemoveRequest,
+             RemovedResponse, account_device_forget, "Forget one remembered device. 404 unknown.",
+             role="signed_in"),
+    Endpoint("account_devices_forget_all", "POST", "/api/v1/account/devices/forget-all", "session", None,
+             RemovedResponse, account_devices_forget_all, "Forget all your remembered devices.", role="signed_in"),
 )

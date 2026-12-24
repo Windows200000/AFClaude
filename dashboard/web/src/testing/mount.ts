@@ -2,6 +2,20 @@
 import assert from "node:assert/strict";
 import { render, type VNode } from "preact";
 import { fakeDom, settle, type FakeElement } from "./dom.ts";
+import type { NavigationEnv } from "../router.ts";
+
+export function browser(start: string): { readonly env: NavigationEnv; path: () => string } {
+  let path = start;
+  return {
+    env: {
+      pathname: () => path,
+      pushState: (next) => { path = next; },
+      replaceState: (next) => { path = next; },
+      onPopState: () => () => {},
+    },
+    path: () => path,
+  };
+}
 
 export function mount(node: unknown) {
   const dom = fakeDom();
