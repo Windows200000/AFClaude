@@ -29,12 +29,20 @@ delays them to its next message).
 D-417 (docs/chat_run_plan.md step 3): when the keep-alive's watch has noted that the task-manager's chat is a run now,
 the session's next prompt (a worker's report or a timer's end runs this hook too) carries the run's pace and the
 window's end once (keepalive.note_chat_run writes the text, pace_notice deletes it), so nothing is typed for it.
+
+D-441: a prompt that is a subagent's report (is_agent_report: the agent's hand-back message, or an agent's task
+notification with its result; not a background command's, a monitor's or an owner message) tells the project's
+task-manager to update the progress first, with the age of its own last progress entry (the runners' notes don't
+count), the stages in progress and when the goals last changed (prompts/report_progress.md). One read-only query on
+a session matched by its current id; no other prompt reaches the database for it.
 """
 import json
 import os
+import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 # default: the checkout this hook file lives in (phase 5e G3: no host path in the code; the hook is registered by the path of
 # the checkout it belongs to, so the default follows a move of the checkout)
@@ -63,8 +71,29 @@ NOTED_SQL = "SELECT 1 FROM inbox_messages WHERE status = 'noted' AND session_id 
 INBOX_BUSY_NOTE = "AFClaude: the owner's noted inbox messages wait for the next prompt (the database was busy)"
 PACE_SQL = "SELECT payload FROM runner_state WHERE component = 'keepalive' AND path = ?"      # D-417: ["pace_notes", session]
 PACE_BUSY_NOTE = "AFClaude: the run's pace waits for the next prompt (the database was busy)"
+PROGRESS_BUSY_NOTE = "AFClaude: update the progress first; its details are left out (the database was busy)"
 LOCAL_PREFIXES = ("/", "!", "#")    # a slash command, bash mode, a memory note: no model turn (D-235: never marked unseen)
 INBOX_ACTOR = "runner:hook"        # the harness's hook, not the agent (as tasks.py run-hook)
+# D-441: the harness's two ways to hand over a subagent's report. The hand-back message comes with its first line when
+# it starts a turn and without it mid-turn, and the harness's own notes stand indented above its header; the
+# notification that only points at that message is not a second report
+HANDBACK = re.compile(r'\s*(?:Another Claude session sent a message[^\n]*:\s*)?(?:<agent-message from="[^"]*">\n'
+                      r'(?:(?:[ \t][^\n]*)?\n)*)?\[Subagent hand-back\]')
+NOTIFICATION = re.compile(r"<task-notification>(.*?)(?:</task-notification>|\Z)", re.S)
+AGENT_SUMMARY = re.compile(r'<summary>Agent "')
+POINTS_AT_HANDBACK = "<result>This agent's report was delivered to you as a message"
+# the task-manager's project: its own last progress entry, the goals' last entry, one row per open stage (or one
+# row without a stage); no row for any other session
+PROGRESS_SQL = (
+    "SELECT (SELECT e.ts FROM docs d JOIN doc_entries e ON e.doc_id = d.id WHERE d.project_id = p.id "
+    "AND d.name = 'progress' AND e.author LIKE 'task-manager:%' ORDER BY e.id DESC LIMIT 1) AS progress_ts, "
+    "(SELECT e.ts FROM docs d JOIN doc_entries e ON e.doc_id = d.id WHERE d.project_id = p.id "
+    "AND d.name = 'goals' ORDER BY e.id DESC LIMIT 1) AS goals_ts, t.id, t.title, t.status "
+    "FROM projects p LEFT JOIN tasks t ON t.project_id = p.id AND t.status IN ('in_progress', 'finishing') "
+    "WHERE p.id = (SELECT id FROM projects WHERE manager_session = ? ORDER BY id LIMIT 1) "
+    "ORDER BY t.stage_seq, t.id")
+STAGES_NAMED = 6        # per status; more are counted
+TITLE_MAX = 50
 
 
 def run_notice(session, prompt=""):
@@ -199,6 +228,70 @@ def pace_notice(session, prompt):
     return note["text"] if taken and not text.startswith("[keep-alive]") else ""
 
 
+def is_agent_report(prompt):
+    """D-441: is this prompt a subagent's report? Matched at its start, so a message that quotes one is not."""
+    text = prompt or ""
+    if HANDBACK.match(text):
+        return True
+    if not text.lstrip().startswith("<task-notification>"):
+        return False
+    return any(AGENT_SUMMARY.search(block) and POINTS_AT_HANDBACK not in block for block in NOTIFICATION.findall(text))
+
+
+def when_text(ts, now):
+    """'23.12. 22:52 (7 min ago)' for a stored UTC time (Berlin), 'never' for none."""
+    if ts is None:
+        return "never"
+    at = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    minutes = max(0, int((now - at).total_seconds() // 60))
+    if minutes < 60:
+        age = f"{minutes} min"
+    elif minutes < 48 * 60:
+        age = f"{minutes // 60} h {minutes % 60} min"
+    else:
+        age = f"{minutes // (24 * 60)} days"
+    return f"{at.astimezone(ZoneInfo('Europe/Berlin')):%d.%m. %H:%M} ({age} ago)"
+
+
+def stages_text(rows):
+    """'#45 Title, #46 Title; finishing: #42 Title' from PROGRESS_SQL's rows, 'none' without an open stage."""
+    parts = []
+    for status, head in (("in_progress", ""), ("finishing", "finishing: ")):
+        named = [f"#{r['id']} " + (r["title"] if len(r["title"]) <= TITLE_MAX else r["title"][:TITLE_MAX - 1] + "\u2026")
+                 for r in rows if r["status"] == status]
+        if len(named) > STAGES_NAMED:
+            named = named[:STAGES_NAMED] + [f"+{len(named) - STAGES_NAMED} more"]
+        if named:
+            parts.append(head + ", ".join(named))
+    return "; ".join(parts) or "none"
+
+
+def progress_notice(session, prompt):
+    """D-441: for a subagent's report to a task-manager, the text that says to update the progress first, else ''.
+    Read-only; every DB wait is BUSY s with no retry."""
+    if not session or not is_agent_report(prompt):
+        return ""
+    db = db_path()
+    if db is None:
+        return ""
+    ro = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=BUSY)
+    try:
+        ro.row_factory = sqlite3.Row
+        rows = ro.execute(PROGRESS_SQL, (session,)).fetchall()
+        if not rows:
+            return ""
+        sys.path.insert(0, REPO)
+        import prompts
+        import store
+        now = datetime.now(timezone.utc)
+        with store.quick_waits(BUSY):       # the owner's edit of the prompt is read from the same database
+            return prompts.render_in(ro, "report_progress", None, {
+                "last_progress": when_text(rows[0]["progress_ts"], now), "stages": stages_text(rows),
+                "goals": when_text(rows[0]["goals_ts"], now)}).strip()
+    finally:
+        ro.close()
+
+
 def busy(e):
     """A lock the hook did not wait out (D-331: a short note, the notice comes with a later call)."""
     text = str(e).lower()
@@ -220,6 +313,13 @@ def main():
         data = {}
     if is_afclaude(data.get("cwd") or os.getcwd()):
         context = REMINDER
+        try:
+            progress = progress_notice(data.get("session_id"), data.get("prompt"))
+        except Exception as e:      # noqa: BLE001 - shown, not swallowed (D-235); the prompt still goes through
+            progress = PROGRESS_BUSY_NOTE if busy(e) else f"AFClaude: the progress reminder failed: {type(e).__name__}: {e}"
+            print(progress, file=sys.stderr)
+        if progress:
+            context += "\n" + progress
         try:
             notice = run_notice(data.get("session_id"), data.get("prompt"))
         except Exception as e:      # noqa: BLE001 - shown, not swallowed (D-235, D-331); the prompt still goes through

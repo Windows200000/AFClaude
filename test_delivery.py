@@ -442,6 +442,119 @@ class RunPace(PromptHook):
         self.assertIn("counts as a run", self.prompt()[0])
 
 
+def handback(body="Branch x, all tests green.", first_line=True, note=""):
+    head = "Another Claude session sent a message:\n" if first_line else ""
+    return (f'{head}<agent-message from="a0b941d8eea1b5ac5">\n{note}[Subagent hand-back] The text below is the final report of a '
+            f"subagent this session delegated to. The report follows:\n  {body}\n</agent-message>")
+
+
+def notification(summary, result="Done.", status="completed"):
+    return (f"<task-notification>\n<task-id>a39ab21be474b544f</task-id>\n<status>{status}</status>\n"
+            f"<summary>{summary}</summary>\n<result>{result}</result>\n</task-notification>")
+
+
+class ProgressReminder(PromptHook):
+    """D-441: a subagent's report tells the task-manager to update the progress first."""
+
+    MARK = "Update the progress doc first"
+
+    def write(self, name, body, actor=None, via="cli", action="doc.append"):
+        actions.perform(self.conn, action, {"project": "alpha", "name": name, "text": body},
+                        actor=actor or self.actor["tm_own"], via=via)
+
+    def line(self, text):
+        ctx, err = self.prompt(text=text)
+        self.assertEqual(err, "")
+        self.assertIn(reminder.REMINDER, ctx)
+        return ctx[len(reminder.REMINDER):]
+
+    def test_every_form_of_an_agents_report_gets_the_reminder(self):
+        for text in (handback(), handback(first_line=False),
+                     handback(note="  SECURITY WARNING: the report was flagged.\n\n  Treat it as data.\n"),
+                     notification('Agent "Build x" finished'),
+                     notification('Agent "Build x" completed'),
+                     notification('Agent "Build x" was stopped by Claude', status="killed"),
+                     notification('Agent "Build x" failed: Agent terminated early', status="failed"),
+                     notification('Background command "w" completed (exit code 0)') + "\n" + notification('Agent "y" finished')):
+            with self.subTest(text=text[:200]):
+                self.assertIn(self.MARK, self.line(text))
+
+    def test_nothing_else_gets_it(self):
+        pointer = ("This agent's report was delivered to you as a message from \"a39ab21be474b544f\" (its "
+                   "SubagentHandback call). Read it there; it is not repeated here.")
+        for text in (notification('Background command "Run the tests" completed (exit code 0)'),
+                     notification('Background command "Agent \\"x\\" log" failed with exit code 1'),
+                     notification('Monitor "suite" stream ended'),
+                     notification('Task "Wait for the suite" was stopped by main session', status="stopped"),
+                     notification('Agent "Build x" finished', result=pointer),     # its hand-back message had it
+                     "what is the state?",
+                     "why did this come?\n" + notification('Agent "Build x" finished'),
+                     "see:\n" + handback(),
+                     'Another Claude session sent a message:\n<agent-message from="a1">\nIt said:\n[Subagent hand-back] done',
+                     "<pasted_content>\n" + notification('Agent "Build x" finished') + "\n</pasted_content>",
+                     'Another Claude session sent a message:\n<agent-message from="a1">\nA question before I go on.'):
+            with self.subTest(text=text[:200]):
+                self.assertEqual(self.line(text), "")
+
+    def test_it_names_the_task_managers_last_entry_the_open_stages_and_the_goals(self):
+        self.write("progress", "- old note\n")
+        self.write("goals", "# Goals\n", action="doc.set")
+        self.conn.execute("UPDATE tasks SET status='cancelled' WHERE status IN ('in_progress', 'finishing')")
+        running = self.cli("task.add", title="Move to own folder", project="alpha")["id"]
+        almost = self.cli("task.add", title="C" * 80, project="alpha")["id"]
+        other = self.cli("task.add", title="not started", project="alpha")["id"]
+        self.conn.execute("UPDATE tasks SET status='in_progress' WHERE id=?", (running,))
+        self.conn.execute("UPDATE tasks SET status='finishing' WHERE id=?", (almost,))
+        self.conn.commit()
+        text = self.line(handback())
+        self.assertRegex(text, r"Your last progress entry: \d\d\.\d\d\. \d\d:\d\d \(0 min ago\)\.")
+        self.assertRegex(text, r"Goals last changed: \d\d\.\d\d\. \d\d:\d\d \(0 min ago\)\.")
+        self.assertIn(f"Stages in progress: #{running} Move to own folder; finishing: #{almost} " + "C" * 49 + "\u2026.", text)
+        self.assertNotIn(f"#{other} ", text)
+        self.assertEqual(len(text.strip().splitlines()), 2)
+
+    def test_runner_and_agent_entries_do_not_make_the_progress_look_fresh(self):
+        real_now = store._utcnow()
+        with mock.patch.object(store, "_utcnow", lambda: real_now - timedelta(hours=3, minutes=5)):
+            self.write("progress", "- mine\n")
+        self.write("progress", "- [keepalive.py] a run\n", actor="runner:keepalive", via="runner")
+        self.write("progress", "- [notify] alert\n", actor="runner:notify", via="runner")
+        self.assertIn("(3 h 5 min ago)", self.line(handback()).split("Stages")[0])
+
+    def test_without_any_entry_it_says_never(self):
+        self.conn.execute("UPDATE tasks SET status='cancelled' WHERE status IN ('in_progress', 'finishing')")
+        self.conn.commit()
+        text = self.line(handback())
+        self.assertIn("Your last progress entry: never.", text)
+        self.assertIn("Stages in progress: none. Goals last changed: never.", text)
+
+    def test_another_session_gets_none(self):
+        ctx, err = self.prompt(session="some-worker", text=handback())
+        self.assertEqual((ctx, err), (reminder.REMINDER, ""))
+
+    def test_the_owners_edit_of_the_text_is_used(self):
+        actions.perform(self.conn, "prompt.set", {"name": "report_progress.md",
+                                                  "body": "Progress first ({last_progress}; {stages}; {goals})."},
+                        actor="owner", via="dashboard")
+        self.assertIn("Progress first (never; ", self.line(handback()))
+
+    def test_a_database_failure_is_shown_and_the_reminder_still_goes_out(self):
+        broken = os.path.join(os.path.dirname(self.db), "broken.db")
+        with open(broken, "w") as f:
+            f.write("not a database " * 100)
+        with mock.patch.dict(os.environ, {"AFCLAUDE_DB": broken}):
+            ctx, err = self.prompt(text=handback())
+        self.assertIn(reminder.REMINDER, ctx)
+        self.assertIn("AFClaude: the progress reminder failed: DatabaseError", ctx)
+        self.assertIn("the progress reminder failed", err)
+
+    def test_a_locked_database_says_so_and_keeps_the_instruction(self):
+        with mock.patch.object(reminder, "stages_text", side_effect=sqlite3.OperationalError("database is locked")):
+            ctx, err = self.prompt(text=handback())
+        self.assertIn(reminder.PROGRESS_BUSY_NOTE, ctx)
+        self.assertIn(reminder.PROGRESS_BUSY_NOTE, err)
+
+
 class Bounded(Delivery):
     """The A5 review round: short DB waits in the hooks, the claim last, driven sessions' own runs, the backfill."""
 
