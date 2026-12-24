@@ -2,16 +2,18 @@
 // (docs/phase6a_plan.md §3.4). The setup link's page needs no sign-in (§3.5) and leads to it.
 import { Fragment, h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { AccountPage } from "./accountPage.ts";
+import { AccountPage, type ConfirmStepUp } from "./accountPage.ts";
 import type { Client } from "./api/client.ts";
+import { announceStepUp, browserStepUpEnv, StepUp, type StepUpEnv } from "./auth/stepup.ts";
 import { browserCredentials, type CredentialSource } from "./auth/webauthn.ts";
-import { href, resolve, type NavigationEnv } from "./router.ts";
+import { href, resolve, STEP_UP_DONE_PATH, type NavigationEnv } from "./router.ts";
 import { SignInSession, type SessionState } from "./session.ts";
 import { SetupSession } from "./setupSession.ts";
 import { PLACEHOLDER_STATE, Shell } from "./shell.ts";
 import { Account, AccountLoading } from "./views/account.ts";
 import { Checking, NoAccess, SecondStep, Setup, SignIn, TimeZonePopup } from "./views/auth.ts";
 import type { Failure } from "./views/forms.ts";
+import { StepUpDialog, StepUpDone } from "./views/stepUp.ts";
 import type { Role } from "./views/types.ts";
 
 export function useSession(session: SignInSession): SessionState {
@@ -60,15 +62,17 @@ export interface AccountScreenProps {
   readonly busy: boolean;
   readonly onSignOut: () => void;
   readonly onTimeZone: (zone: string) => void;
-  /** This person isn't signed in here any more. */
-  readonly onLeave: () => void;
+  /** This person isn't signed in here any more; true: a change may have been saved all the same. */
+  readonly onLeave: (changeUnanswered: boolean) => void;
+  readonly confirm: ConfirmStepUp;
   /** Makes passkeys; null or left out: this browser can't. */
   readonly credentials?: CredentialSource | null;
 }
 
 /** The account page while it is open: what it holds is dropped when it closes. */
 export function AccountScreen(props: AccountScreenProps) {
-  const [page] = useState(() => new AccountPage(props.client, props.user, props.onLeave, props.credentials ?? null));
+  const [page] = useState(() => new AccountPage(props.client, props.user, props.onLeave, props.confirm,
+    props.credentials ?? null));
   const [state, setState] = useState(page.state);
   useEffect(() => {
     const stop = page.subscribe(setState);
@@ -103,7 +107,6 @@ export function AccountScreen(props: AccountScreenProps) {
       passkeys: state.passkeys,
       canPasskey: page.canPasskey,
       ...(state.synced === undefined ? {} : { synced: state.synced }),
-      ...(state.step_up === undefined ? {} : { stepUp: state.step_up }),
     },
     actions: {
       changePassword: (read) => void page.changePassword(read),
@@ -119,8 +122,6 @@ export function AccountScreen(props: AccountScreenProps) {
       dropPasskey: () => void page.dropPasskey(),
       renamePasskey: (id, label) => void page.renamePasskey(id, label),
       removePasskey: (id) => void page.removePasskey(id),
-      stepUp: (password, kind, code) => void page.stepUp(password, kind, code),
-      cancelStepUp: () => page.cancelStepUp(),
       signOut: props.onSignOut,
       endSession: (id) => void page.endSession(id),
       endOtherSessions: () => void page.endOtherSessions(),
@@ -131,13 +132,45 @@ export function AccountScreen(props: AccountScreenProps) {
   });
 }
 
+/** The step-up dialog while something waits for it. */
+export function StepUpLayer(props: { readonly stepUp: StepUp; readonly name: string }) {
+  const { stepUp, name } = props;
+  const [view, setView] = useState(stepUp.view);
+  useEffect(() => {
+    const stop = stepUp.subscribe(setView);
+    setView(stepUp.view);
+    return stop;
+  }, [stepUp]);
+  if (view === null) return null;
+  return h(StepUpDialog, { view, name, actions: {
+    passkey: () => void stepUp.passkey(),
+    choosePair: (pair) => stepUp.choosePair(pair),
+    factors: (read) => void stepUp.factors(read),
+    provider: () => stepUp.provider(),
+    fullPage: () => void stepUp.fullPage(),
+    cancel: () => stepUp.cancel(),
+  } });
+}
+
+/** `/auth/done`: tells the dialog that waits and closes; asks the server for nothing. */
+function StepUpDonePage(props: { readonly env: StepUpEnv; readonly error: string }) {
+  const [heard, setHeard] = useState<boolean | null>(null);
+  useEffect(() => {
+    void announceStepUp(props.env, props.error).then((answered) => {
+      setHeard(answered);
+      if (answered && props.error === "") props.env.closeWindow();
+    });
+  }, []);
+  return h("main", { className: "bare", "data-view": "login" }, h(StepUpDone, { error: props.error, heard }));
+}
+
 /** The sign-in's address shows the home page once signed in. */
 function signedInEnv(env: NavigationEnv): NavigationEnv {
   return { ...env, pathname: () => env.pathname() === href("login") ? href("inbox") : env.pathname() };
 }
 
 function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client; readonly session: SignInSession;
-  readonly role: Role; readonly credentials: CredentialSource | null;
+  readonly role: Role; readonly credentials: CredentialSource | null; readonly stepUpEnv: StepUpEnv;
   readonly state: Extract<SessionState, { readonly step: "signed_in" }> }) {
   const { user, time_zone, problem, zone_error: zoneError, busy } = props.state;
   const [browser] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -145,6 +178,12 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
   const [dismissed, setDismissed] = useState(false);
   const save = (zone: string): void => void props.session.saveTimeZone(zone);
   const [env] = useState(() => signedInEnv(props.env));
+  // one for every page: two changes that need it share its dialog
+  const [stepUp] = useState(() => new StepUp(props.client, user.id, props.credentials, props.stepUpEnv,
+    () => void props.session.load()));
+  useEffect(() => () => stepUp.close(), [stepUp]);
+  const [confirm] = useState(() => (refusal: Parameters<ConfirmStepUp>[0], signal: AbortSignal) =>
+    stepUp.confirm(refusal, signal));
   useEffect(() => {
     if (props.env.pathname() === href("login")) props.env.replaceState(href("inbox"));
   }, []);
@@ -153,7 +192,10 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
       account: h(AccountScreen, { client: props.client, user, role: props.role, timeZone: time_zone,
         credentials: props.credentials,
         problem: problem ?? zoneError ?? null, busy, onSignOut: () => void props.session.signOut(),
-        onTimeZone: save, onLeave: () => void props.session.load() }) }),
+        confirm, onTimeZone: save,
+        onLeave: (unanswered) => void (unanswered ? props.session.loadAfterUnansweredChange()
+          : props.session.load()) }) }),
+    h(StepUpLayer, { stepUp, name: user.name }),
     user.time_zone_set || dismissed ? null : h(TimeZonePopup, { browser, current: time_zone,
       movesRunHours: user.time_zone_moves_run_hours, busy, onSave: save,
       onKeep: () => (zoneError === undefined ? save(time_zone) : setDismissed(true)),
@@ -189,14 +231,20 @@ function SetupPage(props: { readonly env: NavigationEnv; readonly client: Client
 
 export function App(props: { readonly env: NavigationEnv; readonly client: Client;
   /** A test's authenticator; absent: the browser's, where it has one. */
-  readonly credentials?: CredentialSource | null }) {
+  readonly credentials?: CredentialSource | null;
+  /** A test's window and channel; absent: the browser's. */
+  readonly stepUpEnv?: StepUpEnv }) {
   const [credentials] = useState(() => props.credentials === undefined ? browserCredentials() : props.credentials);
+  const [stepUpEnv] = useState(() => props.stepUpEnv ?? browserStepUpEnv());
+  // read before the sign-in takes the address's error for itself
+  const [done] = useState(() => props.env.pathname() === STEP_UP_DONE_PATH
+    ? { error: props.env.takeError?.() ?? "" } : null);
   const [session] = useState(() => new SignInSession(props.client, undefined,
     { credentials, providerError: props.env.takeError?.() ?? "" }));
   const state = useSession(session);
   const [setup, setSetup] = useState(() => resolve(props.env.pathname()) === "setup");
   useEffect(() => {
-    if (!setup) void session.load();
+    if (!setup && done === null) void session.load();
   }, [session, setup]);
   useEffect(() => {
     if (state.step === "password") void session.askProvider();
@@ -210,6 +258,7 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
       props.env.replaceState(href("login"));
     }
   }, [state.step]);
+  if (done !== null) return h(StepUpDonePage, { env: stepUpEnv, error: done.error });
   if (setup) {
     return h(SetupPage, { env: props.env, client: props.client, credentials, onDone: () => {
       props.env.replaceState(href("login"));
@@ -218,8 +267,8 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
   }
   if (state.step === "signed_in" && state.user.role !== null) {
     // another person in this browser starts with a fresh app: nothing of the one before stays
-    return h(SignedIn, { key: state.user.id, env: props.env, client: props.client, credentials, session, role: state.user.role,
-      state });
+    return h(SignedIn, { key: state.user.id, env: props.env, client: props.client, credentials, stepUpEnv, session,
+      role: state.user.role, state });
   }
   return h("main", { className: "bare", "data-view": "login" }, h(SessionScreen, { session, state,
     leave: props.env.leave }));

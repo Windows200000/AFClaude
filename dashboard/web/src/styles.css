@@ -1526,6 +1526,14 @@ select {
   background: rgba(0, 0, 0, 0.6);
 }
 
+/* one way to confirm it's you, inside the step-up dialog: no box of its own (D-442) */
+.stepup-way {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
 .account {
   display: flex;
   flex-direction: column;

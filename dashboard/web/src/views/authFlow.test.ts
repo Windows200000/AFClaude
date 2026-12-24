@@ -200,7 +200,7 @@ test("account: while busy no button acts", async () => {
   const note = (what: string) => (): void => { pressed.push(what); };
   const actions: AccountActions = { changePassword: note("password"), replaceApp: note("replace"),
     confirmApp: note("confirm"), cancelApp: note("cancel"), newCodes: note("codes"), codesSaved: note("saved"),
-    cancelCodes: note("keep"), stepUp: note("step-up"), cancelStepUp: note("no step-up"), signOut: note("out"),
+    cancelCodes: note("keep"), signOut: note("out"),
     endSession: note("session"), endOtherSessions: note("sessions"), forgetDevice: note("forget"),
     forgetAllDevices: note("devices"), addPasskey: note("add"), reviewPasskey: note("review"),
     keepPasskey: note("keep-passkey"), dropPasskey: note("drop-passkey"), renamePasskey: note("rename"),

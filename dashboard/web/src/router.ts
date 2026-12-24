@@ -64,6 +64,9 @@ export function href(name: KnownView): string {
 
 /** The parts of `window.history`/`window.location` the router needs, injected so tests never
  * touch a real DOM (there isn't one under node:test). */
+/** Where the provider sends the browser back after a step-up: a page of its own, outside the app's routes. */
+export const STEP_UP_DONE_PATH = "/auth/done";
+
 export interface NavigationEnv {
   pathname(): string;
   pushState(path: string): void;

@@ -33,7 +33,7 @@ const SETUP_STATES: readonly SetupState[] = [{ step: "checking" }, { step: "dead
   { step: "account", reset: false }, { step: "account", name: "sam", reset: true }, { step: "app", app: APP },
   { step: "codes", codes: ["AAAA-BBBB-CCCC-DDDD"] }];
 const ACTIONS: AccountActions = { changePassword: nothing, replaceApp: nothing, confirmApp: nothing, cancelApp: nothing,
-  newCodes: nothing, codesSaved: nothing, cancelCodes: nothing, stepUp: nothing, cancelStepUp: nothing,
+  newCodes: nothing, codesSaved: nothing, cancelCodes: nothing,
   signOut: nothing, endSession: nothing, endOtherSessions: nothing, forgetDevice: nothing, forgetAllDevices: nothing,
   addPasskey: nothing, reviewPasskey: nothing, keepPasskey: nothing, dropPasskey: nothing, renamePasskey: nothing,
   removePasskey: nothing, timeZone: nothing };
@@ -164,7 +164,6 @@ test("account: every part, its failures, and the devices' buttons named", () => 
   const saving = account({ codes: { step: "saving", codes: ["AAAA"], set_id: "a" } });
   assert.ok(saving.includes("I saved them") && saving.includes("old codes work until"));
   assert.ok(account({ codes: { step: "failed", error: { kind: "expired" } } }).includes('role="alert"'));
-  assert.ok(account({ stepUp: {} }).includes("Confirm it") && !account().includes("Confirm it"));
   const alone = account({ sessions: [{ id: 1, label: "Here", lastSeen: NOW, current: true }], devices: [] });
   assert.ok(alone.includes("Every device is asked for a code.") && !alone.includes("Sign out all others"));
 });

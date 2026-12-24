@@ -1,9 +1,9 @@
 // The account page as the browser knows it (docs/phase6a_plan.md §5 S7b, §7): the person's own sign-in,
-// its changes and the step-up some of them ask for, over the typed client. New secrets stay in memory
+// its changes (some ask for a step-up first, auth/stepup.ts), over the typed client. New secrets stay in memory
 // only while their screen is open; a password is never kept: it is read from its form when sent. Whoever
 // is signed out, or finds another person signed in, is handed back to the sign-in with nothing left here.
 import type { ApiResult, Client } from "./api/client.ts";
-import type { AccountResponse, PasskeyView, StepUpRequest } from "./api/types.gen.ts";
+import type { AccountResponse, PasskeyView } from "./api/types.gen.ts";
 import { createPasskey, type CredentialSource } from "./auth/webauthn.ts";
 import { failureOf, serverRefusal, staleSession } from "./session.ts";
 import type { AppSecret } from "./views/auth.ts";
@@ -38,8 +38,6 @@ export interface AccountState {
   readonly passkeys: readonly PasskeyView[];
   /** A synced passkey that is kept only once its warning is read (D-159). */
   readonly synced?: { readonly id: number; readonly warning: string };
-  /** Set while the server wants password and code again before it goes on. */
-  readonly step_up?: { readonly error?: Failure };
 }
 
 type Patch = { readonly [K in keyof AccountState]?: AccountState[K] | undefined };
@@ -51,9 +49,14 @@ export interface NewPasswordValues {
   readonly next: string;
 }
 
+/** Asks the person to confirm it's them after `refusal` (auth/stepup.ts). True: send the change again. */
+export type ConfirmStepUp = (refusal: Refusal, signal: AbortSignal) => Promise<boolean>;
+
+// refusals whose words are written for the person
+const SAID: readonly Refusal["code"][] = ["not_found", "conflict", "last_way_in", "passkey_limit"];
+
 function explained(error: Refusal): Failure | Refused {
-  return error.code === "not_found" || error.code === "conflict"
-    ? { kind: "refused", message: error.message } : failureOf(error);
+  return SAID.includes(error.code) ? { kind: "refused", message: error.message } : failureOf(error);
 }
 
 /** One account page. Each change does nothing while another is under way. */
@@ -61,21 +64,26 @@ export class AccountPage {
   private current: AccountState = EMPTY;
   private readonly client: Client;
   private readonly user: { readonly id: number; readonly name: string };
-  private readonly onLeave: () => void;
+  private readonly onLeave: (changeUnanswered: boolean) => void;
+  private readonly confirm: ConfirmStepUp;
   private readonly credentials: CredentialSource | null;
   private readonly listeners = new Set<(state: AccountState) => void>();
-  /** The change that waits for the step-up. */
-  private waiting: (() => Promise<void>) | null = null;
+  /** Aborted when the screen closes: a step-up it waits for ends with it. */
+  private readonly gone = new AbortController();
+  /** A change that may replace the session got no answer, and the session hasn't answered since. */
+  private unsure = false;
   private closed = false;
   /** The browser's passkey request that is open. */
   private asking: AbortController | null = null;
 
-  /** `onLeave`: this person isn't signed in here any more. */
-  constructor(client: Client, user: { readonly id: number; readonly name: string }, onLeave: () => void,
+  /** `onLeave`: this person isn't signed in here any more; true: a change may have been saved all the same. */
+  constructor(client: Client, user: { readonly id: number; readonly name: string },
+              onLeave: (changeUnanswered: boolean) => void, confirm: ConfirmStepUp,
               credentials: CredentialSource | null = null) {
     this.client = client;
     this.user = user;
     this.onLeave = onLeave;
+    this.confirm = confirm;
     this.credentials = credentials;
   }
 
@@ -98,7 +106,7 @@ export class AccountPage {
   close(): void {
     this.closed = true;
     this.asking?.abort();
-    this.waiting = null;
+    this.gone.abort();
     this.listeners.clear();
     this.current = EMPTY;
   }
@@ -118,7 +126,8 @@ export class AccountPage {
     }, async () => {
       this.set({ password: { kind: "changed" } });
       await this.reload();
-    }, (error) => {
+    }, async (error) => {
+      if (await this.unanswered(error)) return;
       if (error.code === "conflict" || error.details?.["field"] === "new_password") {
         this.set({ password: { kind: "refused", message: error.message } });
       } else this.set({ password: failureOf(error) });
@@ -186,10 +195,11 @@ export class AccountPage {
           if (value.warning !== null) this.set({ synced: { id: value.passkey.id, warning: value.warning } });
           await this.reload();
         }, async (error) => {
+          if (await this.unanswered(error)) return;
           failed(error);
           // whether it was stored isn't known without an answer
           await this.reload();
-        }, true);
+        });
     }, failed, { synced: undefined });
   }
 
@@ -206,13 +216,13 @@ export class AccountPage {
   async keepPasskey(): Promise<void> {
     const at = this.current.synced;
     if (at === undefined) return;
-    await this.remove(() => this.client.api.auth_passkey_confirm({ id: at.id }), { synced: undefined });
+    await this.remove(() => this.client.api.auth_passkey_confirm({ id: at.id }), { synced: undefined }, true);
   }
 
   async dropPasskey(): Promise<void> {
     const at = this.current.synced;
     if (at === undefined) return;
-    await this.remove(() => this.client.api.account_passkey_remove({ id: at.id }), { synced: undefined });
+    await this.remove(() => this.client.api.account_passkey_remove({ id: at.id }), { synced: undefined }, true);
   }
 
   async renamePasskey(id: number, label: string): Promise<void> {
@@ -220,7 +230,7 @@ export class AccountPage {
   }
 
   async removePasskey(id: number): Promise<void> {
-    await this.remove(() => this.client.api.account_passkey_remove({ id }));
+    await this.remove(() => this.client.api.account_passkey_remove({ id }), {}, true);
   }
 
   async endSession(id: number): Promise<void> {
@@ -239,29 +249,11 @@ export class AccountPage {
     await this.remove(() => this.client.api.account_devices_forget_all(null));
   }
 
-  /** Password and code, then the change that asked for them, once. */
-  async stepUp(password: string, kind: StepUpRequest["kind"], code: string): Promise<void> {
-    const waiting = this.waiting;
-    if (waiting === null || this.current.busy) return;
-    this.set({ busy: true });
-    const result = await this.call(() => this.client.api.auth_stepup_factor({ password, kind, code }));
-    if (result === null) return;
-    if (!result.ok) return this.set({ busy: false, step_up: { error: failureOf(result) } });
-    this.waiting = null;
-    this.set({ step_up: undefined });
-    await waiting();
-  }
-
-  /** Back to the page, with nothing changed. */
-  cancelStepUp(): void {
-    if (this.current.busy) return;
-    this.waiting = null;
-    this.set({ step_up: undefined });
-  }
-
-  private async remove(send: () => Promise<ApiResult<unknown>>, clear: Patch = {}): Promise<void> {
+  /** `replaces`: the change gives the person a new session. */
+  private async remove(send: () => Promise<ApiResult<unknown>>, clear: Patch = {}, replaces = false): Promise<void> {
     // the list is loaded again either way: what a failed call did isn't known
     await this.change(send, () => this.reload(), async (error) => {
+      if (replaces && await this.unanswered(error)) return;
       this.set({ problem: explained(error) });
       await this.reload();
     }, clear);
@@ -269,23 +261,43 @@ export class AccountPage {
 
   private async change<T>(send: () => Promise<ApiResult<T>>, done: (value: T) => void | Promise<void>,
                           failed: (error: Refusal) => void | Promise<void>, clear: Patch = {}): Promise<void> {
-    if (this.current.busy || this.current.step_up !== undefined) return;
+    if (this.current.busy) return;
     this.set({ ...clear, problem: null });
-    await this.attempt(send, done, failed, true);
+    await this.attempt(send, done, failed);
   }
 
   private async attempt<T>(send: () => Promise<ApiResult<T>>, done: (value: T) => void | Promise<void>,
-                           failed: (error: Refusal) => void | Promise<void>, mayStepUp: boolean): Promise<void> {
+                           failed: (error: Refusal) => void | Promise<void>): Promise<void> {
     this.set({ busy: true });
-    const result = await this.call(send);
+    let result = await this.call(send);
     if (result === null) return;
-    if (!result.ok && result.code === "step_up_required" && mayStepUp) {
-      this.waiting = () => this.attempt(send, done, failed, false);
-      return this.set({ busy: false, step_up: {} });
+    if (!result.ok && result.code === "step_up_required") {
+      // once: after the step-up a second refusal is shown like any other
+      const confirmed = await this.confirm(result, this.gone.signal);
+      if (this.closed) return;
+      if (!confirmed) return this.set({ busy: false });
+      result = await this.call(send);
+      if (result === null) return;
     }
     if (result.ok) await done(result.value);
     else await failed(result);
     this.set({ busy: false });
+  }
+
+  /** After a change that replaces the session: with no usable answer it may have been saved and the cookie
+   * here be dead. True: it is, and this person was handed back to the sign-in. */
+  private async unanswered(error: Refusal): Promise<boolean> {
+    if (error.code !== "unavailable" && error.code !== "internal") return false;
+    this.unsure = true;
+    const me = await this.client.api.me(null);
+    // no answer either: it stays unsure until something answers
+    if (this.closed || !me.ok) return false;
+    if (me.value.user?.id === this.user.id) {
+      this.unsure = false;
+      return false;
+    }
+    this.leave();
+    return true;
   }
 
   /** A call as this person. Null: the screen closed, or they aren't signed in any more. A dead token or
@@ -322,15 +334,16 @@ export class AccountPage {
     const keys = await this.call(() => this.client.api.account_passkeys(null));
     if (keys === null) return;
     if (!keys.ok) return this.set({ overview: null, passkeys: [], problem: failureOf(keys) });
+    // the session answers: a change that got no answer didn't end it
+    this.unsure = false;
     this.set({ overview: result.value, passkeys: keys.value.passkeys });
   }
 
   private leave(): null {
     if (this.closed) return null;
-    this.waiting = null;
     this.current = EMPTY;
     for (const listener of this.listeners) listener(this.current);
-    this.onLeave();
+    this.onLeave(this.unsure);
     return null;
   }
 

@@ -8,6 +8,7 @@ import { AccountPage, type AccountState } from "./accountPage.ts";
 import { App } from "./app.ts";
 import type { CredentialSource } from "./auth/webauthn.ts";
 import { clientFromCore, RequestCore, type Transport } from "./api/client.ts";
+import { settle } from "./testing/dom.ts";
 import { browser, mount } from "./testing/mount.ts";
 import { FakeAuthenticator } from "./testing/passkeys.ts";
 import { FakeServer, PASSWORD, refused, TOO_LONG, TOTP } from "./testing/server.ts";
@@ -21,9 +22,23 @@ async function loaded(server = new FakeServer(), credentials: CredentialSource |
   const client = server.client();
   client.setCsrfToken((await ask(client)) ?? "");
   let left = 0;
-  const page = new AccountPage(client, USER, () => { left += 1; }, credentials);
+  const unanswered: boolean[] = [];
+  // the step-up dialog's answer, given by the test (auth/stepup.test.ts has the dialog itself)
+  const asked: ((confirmed: boolean) => void)[] = [];
+  const page = new AccountPage(client, USER, (unsure) => {
+    left += 1;
+    unanswered.push(unsure);
+  }, () => new Promise((answer) => asked.push(answer)), credentials);
   await page.load();
-  return { server, client, page, left: () => left };
+  return { server, client, page, left: () => left, unanswered, asked };
+}
+
+/** Waits until the made-up server has been asked and has answered. */
+async function until(done: () => boolean): Promise<void> {
+  for (let tries = 0; !done(); tries += 1) {
+    assert.ok(tries < 200, "never happened");
+    await settle();
+  }
 }
 
 async function ask(client: ReturnType<FakeServer["client"]>): Promise<string | null> {
@@ -148,39 +163,113 @@ test("a confirmation whose cookie came but not its answer says so when it is sen
   assert.equal(left(), 0);
 });
 
-test("step-up in the middle: asked, then the change goes through once with the new token", async () => {
-  const { server, page } = await loaded();
+test("step-up in the middle: asked, then the change goes through once more", async () => {
+  const { server, page, asked } = await loaded();
   server.fresh = false;
-  await page.changePassword(values());
-  assert.deepEqual(page.state.step_up, {});
+  const changing = page.changePassword(values());
+  await until(() => asked.length === 1);
+  assert.equal(page.state.busy, true);
   assert.equal(page.state.password, undefined);
   // nothing else is started meanwhile
   await page.newCodes();
   assert.equal(server.count("POST /api/v1/account/recovery-codes/begin"), 0);
-  await page.stepUp("not it", "totp", TOTP);
-  assert.deepEqual(page.state.step_up, { error: { kind: "wrong" } });
-  await page.stepUp(PASSWORD, "totp", TOTP);
-  assert.equal(page.state.step_up, undefined);
+  server.fresh = true;
+  asked[0]?.(true);
+  await changing;
   assert.deepEqual(page.state.password, { kind: "changed" });
   assert.equal(server.count("POST /api/v1/account/password"), 2);
   assert.ok(!JSON.stringify(page.state).includes(PASSWORD));
 });
 
-test("step-up: cancelled, nothing happens; asked again right after, it isn't looped", async () => {
-  const { server, page } = await loaded();
+test("step-up: cancelled, nothing happens; refused again right after, it isn't looped", async () => {
+  const { server, page, asked } = await loaded();
   server.fresh = false;
-  await page.newCodes();
-  page.cancelStepUp();
-  assert.equal(page.state.step_up, undefined);
+  const first = page.newCodes();
+  await until(() => asked.length === 1);
+  asked[0]?.(false);
+  await first;
+  assert.equal(page.state.busy, false);
+  assert.equal(page.state.problem, null);
   assert.equal(page.state.codes, undefined);
   assert.equal(server.count("POST /api/v1/account/recovery-codes/begin"), 1);
 
-  await page.replaceApp();
-  server.override.set("/api/v1/account/app/begin", refused(403, "step_up_required", "confirm it's you"));
-  await page.stepUp(PASSWORD, "totp", TOTP);
-  assert.equal(page.state.step_up, undefined);
+  const second = page.replaceApp();
+  await until(() => asked.length === 2);
+  asked[1]?.(true);
+  await second;
+  assert.equal(asked.length, 2);
   assert.deepEqual(page.state.problem, { kind: "error" });
   assert.equal(server.count("POST /api/v1/account/app/begin"), 2);
+});
+
+test("step-up: the page closes while it waits: nothing is sent", async () => {
+  const { server, page, asked } = await loaded();
+  server.fresh = false;
+  const changing = page.newCodes();
+  await until(() => asked.length === 1);
+  page.close();
+  asked[0]?.(true);
+  await changing;
+  assert.equal(server.count("POST /api/v1/account/recovery-codes/begin"), 1);
+});
+
+test("an answer that never arrived and a session that is gone: the sign-in is told", async () => {
+  const lost: readonly [string, (page: AccountPage) => Promise<void>][] = [
+    ["/api/v1/account/password", (page) => page.changePassword(values())],
+    ["/api/v1/account/passkeys/remove", (page) => page.removePasskey(1)],
+    ["/api/v1/auth/passkeys/register/finish", (page) => page.addPasskey()],
+    ["/api/v1/auth/passkeys/confirm", async (page) => {
+      page.reviewPasskey(1);
+      await page.keepPasskey();
+    }],
+  ];
+  for (const [path, change] of lost) {
+    for (const gone of [true, false]) {
+      const server = new FakeServer();
+      server.passkeys = [{ id: 1, label: "Old one", kind: "synced", message: "made-up synced", model: null,
+        created_at: "2027-03-17T10:00:00Z", last_used_at: null, pending_until: "2027-03-17T10:05:00Z",
+        disabled_at: null, disabled_why: null }];
+      const { page, left, unanswered } = await loaded(server, new FakeAuthenticator());
+      server.override.set(path, "lost");
+      // gone: the new session's cookie went with the answer
+      if (gone) {
+        const fetch = server.transport.fetch;
+        server.transport.fetch = async (to, init) => {
+          if (to === path) server.expire();
+          return fetch(to, init);
+        };
+        server.override.set(path, "offline");
+      }
+      await change(page);
+      assert.equal(left(), gone ? 1 : 0, path);
+      assert.deepEqual(unanswered, gone ? [true] : [], path);
+    }
+  }
+});
+
+test("an answer that never arrived, then no network: told once the session is found gone", async () => {
+  const { server, page, unanswered } = await loaded();
+  server.override.set("/api/v1/account/password", "offline");
+  server.override.set("/api/v1/me", "offline");
+  await page.changePassword(values());
+  assert.deepEqual(page.state.password, { kind: "away" });
+  server.override.clear();
+  server.expire();
+  await page.load();
+  assert.deepEqual(unanswered, [true]);
+});
+
+test("the sign-in that can't be removed and the passkey too many are said plainly", async () => {
+  const { server, page } = await loaded(new FakeServer(), new FakeAuthenticator());
+  server.override.set("/api/v1/account/passkeys/remove",
+    refused(409, "last_way_in", "this is your only way to sign in: add another one first"));
+  await page.removePasskey(1);
+  assert.deepEqual(page.state.problem,
+    { kind: "refused", message: "this is your only way to sign in: add another one first" });
+  server.override.set("/api/v1/auth/passkeys/register/begin",
+    refused(409, "passkey_limit", "you have 20 passkeys, the most an account can have: remove one first"));
+  await page.addPasskey();
+  assert.ok(page.state.problem?.kind === "refused" && page.state.problem.message.includes("20 passkeys"));
 });
 
 test("a session that ran out, and another person: everything is dropped", async () => {
@@ -380,7 +469,7 @@ test("passkeys: leaving the page ends the browser's request", async () => {
 test("passkeys: cancelled, already registered, step-up first, and a browser without them", async () => {
   const server = new FakeServer();
   const key = new FakeAuthenticator();
-  const { page } = await loaded(server, key);
+  const { page, asked } = await loaded(server, key);
   key.refuse = "NotAllowedError";
   await page.addPasskey();
   assert.ok(page.state.problem?.kind === "refused" && page.state.problem.message.includes("cancelled"));
@@ -391,9 +480,11 @@ test("passkeys: cancelled, already registered, step-up first, and a browser with
 
   key.refuse = null;
   server.fresh = false;
-  await page.addPasskey();
-  assert.deepEqual(page.state.step_up, {});
-  await page.stepUp(PASSWORD, "totp", TOTP);
+  const adding = page.addPasskey();
+  await until(() => asked.length === 1);
+  server.fresh = true;
+  asked[0]?.(true);
+  await adding;
   assert.equal(page.state.passkeys.length, 1);
 
   const bare = await loaded(new FakeServer());

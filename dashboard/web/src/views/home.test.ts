@@ -9,6 +9,8 @@ import render from "preact-render-to-string";
 import { pickSide, setVerboseTooltips } from "../components/tooltip.ts";
 import { applyAction } from "../preview/previewActions.ts";
 import { PreviewApp, shellState } from "../preview/previewApp.ts";
+import type { StepUpView } from "../auth/stepup.ts";
+import { StepUpDialog, type StepUpActions } from "./stepUp.ts";
 import { sampleAccount } from "../preview/previewAuth.ts";
 import { sample, SCENARIOS, type Scenario } from "../preview/samples.ts";
 import { ROUTES, type NavigationEnv } from "../router.ts";
@@ -546,9 +548,15 @@ test("the account page's other states add no box in a box either (D-442)", async
   const actions = new Proxy({}, { get: () => nothing }) as AccountActions;
   const app = { qr: "data:image/svg+xml,x", secret: "ABCD" };
   const data = sampleAccount("owner", sample("typical").now, "Europe/Berlin");
-  for (const more of [{ app: { step: "adding", app } }, { codes: { step: "saving", codes: ["AAAA"], set_id: "a" } },
-    { stepUp: { error: { kind: "wrong" } } }] as const) {
+  const states = [{ app: { step: "adding", app } }, { codes: { step: "saving", codes: ["AAAA"], set_id: "a" } }] as const;
+  for (const more of states) {
     const html = render(h(Account, { data: { ...data, ...more }, actions }));
     assert.deepEqual(await nested(parse(html)), [], Object.keys(more).join());
   }
+  const view: StepUpView = { passkey: true, pairs: [{ password: true, kind: "totp", passkey: false },
+    { password: true, kind: "recovery_code", passkey: false }], pair: 0, provider: { label: "SSO", state: "blocked" },
+    unsupported: false, busy: false, asking: false, error: { kind: "wrong" } };
+  const dialog = render(h(StepUpDialog, { view, name: "alex",
+    actions: new Proxy({}, { get: () => nothing }) as StepUpActions }));
+  assert.deepEqual(await nested(parse(dialog)), []);
 });

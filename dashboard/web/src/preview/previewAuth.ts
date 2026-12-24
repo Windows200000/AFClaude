@@ -2,12 +2,13 @@
 // through their steps with made-up data and keeps nothing. Any name, password and code work,
 // unless the banner asks for one of the failures. The sign-in runs the app's own steps (session.ts)
 // against made-up answers.
-import { h } from "preact";
+import { Fragment, h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { clientFromCore, RequestCore, type Client, type Transport } from "../api/client.ts";
+import { StepUp, stepUpDoneMessage, type StepUpEnv } from "../auth/stepup.ts";
 import type { CredentialSource } from "../auth/webauthn.ts";
 import { ENDPOINTS, type ErrorCode, type JsonValue } from "../api/types.gen.ts";
-import { SessionScreen, useSession } from "../app.ts";
+import { SessionScreen, StepUpLayer, useSession } from "../app.ts";
 import { SignInSession } from "../session.ts";
 import { Account, type AccountActions, type AccountData } from "../views/account.ts";
 import { Setup, type AppSecret, type SetupState } from "../views/auth.ts";
@@ -46,6 +47,13 @@ export const ACCOUNT_ANSWERS = [
   { id: "works", label: "Changes work" },
   { id: "wrong", label: "Wrong password or code" },
   { id: "step_up", label: "Asks to confirm it's you" },
+  { id: "step_up_wrong", label: "Confirm it: wrong password or code" },
+  { id: "step_up_synced", label: "Confirm it: the passkey is a synced one" },
+  { id: "step_up_blocked", label: "Confirm it: sign-in window blocked" },
+  { id: "step_up_closed", label: "Confirm it: sign-in window closed" },
+  { id: "step_up_other", label: "Confirm it: other account at the provider" },
+  { id: "step_up_not_fresh", label: "Confirm it: provider didn't ask again" },
+  { id: "step_up_none", label: "Confirm it: nothing can" },
   { id: "away", label: "Server away" },
   { id: "synced", label: "A new passkey is a synced one" },
   { id: "no_passkeys", label: "Browser without passkeys" },
@@ -222,14 +230,80 @@ export function sampleAccount(role: Role, now: string, timeZone: string): Accoun
   };
 }
 
+/** A window that comes back by itself after a moment, as the chosen answer has it. */
+function sampleStepUpEnv(answer: Answer): StepUpEnv {
+  let message: ((data: unknown) => void) | null = null;
+  let focus: (() => void) | null = null;
+  const later = (run: () => void, ms: number): (() => void) => {
+    const timer = setTimeout(run, ms);
+    return () => clearTimeout(timer);
+  };
+  const error = answer === "step_up_other" ? "oidc_other_account"
+    : answer === "step_up_not_fresh" ? "oidc_not_fresh" : "";
+  return {
+    openWindow: () => answer === "step_up_blocked" ? null : {
+      go: () => {
+        later(() => answer === "step_up_closed" ? focus?.() : message?.(stepUpDoneMessage(error)), 1200);
+      },
+      close: () => {},
+    },
+    leave: () => {},
+    channel: () => ({
+      post: () => {},
+      listen: (listener) => {
+        message = listener;
+      },
+      close: () => {
+        message = null;
+      },
+    }),
+    onFocus: (listener) => {
+      focus = listener;
+      return () => {
+        focus = null;
+      };
+    },
+    later,
+    closeWindow: () => {},
+  };
+}
+
+/** The step-up of the account demo: the app's own dialog against made-up answers. */
+function sampleStepUp(answer: Answer): StepUp {
+  const transport: Transport = {
+    fetch: async (path) => {
+      if (path === ENDPOINTS.me.path) return reply(200, { ...FIXTURES.me, user: { id: 1, role: "owner" } });
+      if (path === ENDPOINTS.auth_oidc_info.path) return reply(200, FIXTURES.auth_oidc_info);
+      if (path === ENDPOINTS.auth_stepup_oidc_begin.path) return reply(200, FIXTURES.auth_stepup_oidc_begin);
+      if (path === ENDPOINTS.auth_stepup_passkey_begin.path) return reply(200, FIXTURES.auth_stepup_passkey_begin);
+      if (path === ENDPOINTS.auth_stepup_passkey_finish.path) {
+        return answer === "step_up_synced" ? refuse(422, "validation", "this passkey doesn't confirm it on its "
+          + "own: use it together with your password or a code") : reply(200, FIXTURES.auth_stepup_passkey_finish);
+      }
+      if (path === ENDPOINTS.auth_stepup_factor.path) {
+        return answer === "step_up_wrong" ? refuse(422, "validation", "password, code or passkey is wrong")
+          : reply(200, FIXTURES.auth_stepup_factor);
+      }
+      throw new Error(`preview step-up: no answer for ${path}`);
+    },
+  };
+  const core = new RequestCore(transport);
+  return new StepUp({ api: clientFromCore(core), setCsrfToken: (token) => core.setCsrfToken(token) }, 1,
+    sampleAuthenticator(false), sampleStepUpEnv(answer), () => {});
+}
+
+const STEP_UP_WAYS = { methods: ["passkey", "factor", "oidc"],
+  factors: ["password", "totp", "recovery_code", "passkey_synced"] };
+
 export function AccountDemo(props: { readonly answer: Answer; readonly role: Role; readonly now: string;
   readonly timeZone: string; readonly onSignOut: () => void; readonly onTimeZone: (zone: string) => void }) {
   const [data, setData] = useState(() => ({ ...sampleAccount(props.role, props.now, props.timeZone),
     ...(props.answer === "no_passkeys" ? { canPasskey: false } : {}) } as AccountData));
-  const [waiting, setWaiting] = useState<{ readonly then: () => void } | null>(null);
+  const [stepUp] = useState(() => sampleStepUp(props.answer));
+  useEffect(() => () => stepUp.close(), [stepUp]);
   const failed = failure(props.answer);
   /** Drops a part, which `exactOptionalPropertyTypes` won't let be set to nothing. */
-  const drop = (part: "app" | "codes" | "problem" | "stepUp" | "synced", next: Partial<AccountData> = {}): void =>
+  const drop = (part: "app" | "codes" | "problem" | "synced", next: Partial<AccountData> = {}): void =>
     setData((current) => {
       const rest: Record<string, unknown> = { ...current, ...next };
       delete rest[part];
@@ -244,11 +318,14 @@ export function AccountDemo(props: { readonly answer: Answer; readonly role: Rol
       done();
     }
   };
-  /** A change the server may want password and code for first. */
+  /** A change the server may want a step-up for first. */
   const guarded = (done: () => void): void => {
-    if (props.answer !== "step_up") return done();
-    setWaiting({ then: done });
-    change({ stepUp: {} });
+    if (!props.answer.startsWith("step_up")) return done();
+    const details = props.answer === "step_up_none" ? { methods: [], factors: [] } : STEP_UP_WAYS;
+    void stepUp.confirm({ ok: false, code: "step_up_required", message: "confirm it's you", details })
+      .then((confirmed) => {
+        if (confirmed) done();
+      });
   };
   const passkeys = (keep: (id: number) => boolean): AccountData["passkeys"] =>
     data.passkeys.filter((item) => keep(item.id));
@@ -283,15 +360,6 @@ export function AccountDemo(props: { readonly answer: Answer; readonly role: Rol
       else change({ codes: { step: "saving", codes: CODES, set_id: "demo", error: failed } });
     },
     cancelCodes: () => drop("codes"),
-    stepUp: () => {
-      drop("stepUp");
-      waiting?.then();
-      setWaiting(null);
-    },
-    cancelStepUp: () => {
-      drop("stepUp");
-      setWaiting(null);
-    },
     signOut: () => press(props.onSignOut),
     endSession: (id) => press(() => change({ sessions: data.sessions.filter((item) => item.id !== id) })),
     endOtherSessions: () => press(() => change({ sessions: data.sessions.filter((item) => item.current) })),
@@ -302,5 +370,5 @@ export function AccountDemo(props: { readonly answer: Answer; readonly role: Rol
       props.onTimeZone(zone);
     }),
   };
-  return h(Account, { data, actions });
+  return h(Fragment, null, [h(Account, { data, actions }), h(StepUpLayer, { stepUp, name: data.name })]);
 }

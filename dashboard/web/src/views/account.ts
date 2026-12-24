@@ -3,13 +3,12 @@
 import { h, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import type { AppChange, CodesChange, NewPasswordValues } from "../accountPage.ts";
-import type { PasskeyView, StepUpRequest } from "../api/types.gen.ts";
+import type { PasskeyView } from "../api/types.gen.ts";
 import { UNSUPPORTED } from "../auth/webauthn.ts";
-import { Dialog } from "../components/dialog.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { AppStep, RecoveryCodes, ZoneSelect } from "./auth.ts";
-import { Button, CodeInput, ErrorText, failureText, Form, Input, MAX_PASSWORD_INPUT, NewPassword,
-  RecoveryInput, Submit, type Failure, type Refused, type Reply } from "./forms.ts";
+import { Button, ErrorText, failureText, Form, Input, MAX_PASSWORD_INPUT, NewPassword,
+  Submit, type Failure, type Refused, type Reply } from "./forms.ts";
 import { Age, type Clock } from "./parts.ts";
 import { KindNote, SyncedWarning } from "./passkeys.ts";
 import type { Role } from "./types.ts";
@@ -48,7 +47,6 @@ export interface AccountData {
   /** A new or waiting synced passkey's warning is open (D-159). */
   readonly synced?: { readonly warning: string };
   /** Set while password and code are asked for again. */
-  readonly stepUp?: { readonly error?: Failure };
   /** The last change that has no form of its own (a button, the time zone) failed. */
   readonly problem?: Failure | Refused;
   /** Something is being sent. */
@@ -72,8 +70,6 @@ export interface AccountActions {
   readonly dropPasskey: () => void;
   readonly renamePasskey: (id: number, label: string) => void;
   readonly removePasskey: (id: number) => void;
-  readonly stepUp: (password: string, kind: StepUpRequest["kind"], code: string) => void;
-  readonly cancelStepUp: () => void;
   readonly signOut: () => void;
   readonly endSession: (id: number) => void;
   readonly endOtherSessions: () => void;
@@ -162,34 +158,6 @@ function Passkey(props: { readonly passkey: PasskeyView; readonly clock: Clock; 
     h(Button, { text: "Remove", label: `Remove ${passkey.label}`, busy,
       onClick: () => actions.removePasskey(passkey.id) }),
   ]);
-}
-
-/** Password and a code again, for the changes that need a sign-in just made. */
-function StepUp(props: { readonly name: string; readonly error: Failure | null; readonly busy: boolean | undefined;
-  readonly app: boolean; readonly codes: boolean; readonly actions: AccountActions }) {
-  const [recovery, setRecovery] = useState(!props.app);
-  const { error, busy, actions } = props;
-  return h(Dialog, { title: "Confirm it's you", onClose: actions.cancelStepUp, children: [
-    h(Form, {
-      answer: error,
-      busy,
-      onSend: (value) => actions.stepUp(value("current"), recovery ? "recovery_code" : "totp", value("code")),
-      children: [
-        h("input", { type: "text", name: "username", autocomplete: "username", defaultValue: props.name,
-          readOnly: true, className: "unseen", tabIndex: -1, "aria-hidden": "true" }),
-        h(Input, { label: "Password", name: "current", type: "password", autocomplete: "current-password",
-          maxlength: MAX_PASSWORD_INPUT }),
-        recovery ? h(RecoveryInput, { key: "recovery" }) : h(CodeInput, { key: "app" }),
-        h(ErrorText, { of: error, text: error === null ? null : failureText(error, "Password or code is wrong.") }),
-        h(Submit, { text: "Confirm", busy }),
-      ],
-    }),
-    h("p", { className: "auth-links" }, [
-      props.app && props.codes ? h("button", { type: "button", className: "link-button",
-        onClick: () => setRecovery(!recovery) }, recovery ? "Use your app" : "Use a recovery code") : null,
-      h("button", { type: "button", className: "link-button", onClick: actions.cancelStepUp }, "Cancel"),
-    ]),
-  ] });
 }
 
 /** The page before its data is there, or when it couldn't be loaded. */
@@ -289,7 +257,5 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
       onRemove: actions.forgetDevice, onRemoveAll: actions.forgetAllDevices }) }),
     h(Part, { title: "Time zone", children: h(ZoneSelect, { label: "Show times in", value: data.timeZone,
       onChange: actions.timeZone }) }),
-    data.stepUp === undefined ? null : h(StepUp, { name: data.name, error: data.stepUp.error ?? null, busy,
-      app: data.appSince !== null, codes: data.codesLeft > 0, actions }),
   ]);
 }

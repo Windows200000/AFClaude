@@ -55,6 +55,9 @@ export class FakeServer {
   readonly override = new Map<string, Response | "offline" | "lost">();
   /** The sign-in is recent enough for the changes that ask for it (dashboard/account.py). */
   fresh = true;
+  /** What a refused change offers to confirm with (dashboard/stepup.py methods()). */
+  ways: { methods: string[]; factors: string[] } = { methods: ["factor"],
+    factors: ["password", "totp", "recovery_code"] };
   /** A new app begun and not yet confirmed. */
   appBegun = false;
   /** The new recovery codes waiting to be confirmed, by their set's id. */
@@ -102,13 +105,23 @@ export class FakeServer {
     return this.token;
   }
 
+  /** The provider's callback confirmed the step-up: a new session, whose token `me` gives. */
+  provided(): void {
+    this.fresh = true;
+    this.renew({ kind: "in" });
+  }
+
+  private stale(): Response {
+    return refused(403, "step_up_required", "confirm it's you", this.ways);
+  }
+
   private rotated(): Response {
     return answer(200, { csrf_token: this.renew({ kind: "in" }) });
   }
 
   /** Adding, naming and removing passkeys (dashboard/webauthn.py); what changes them gives a new session. */
   private passkey(name: string, sent: Record<string, unknown>): Response {
-    if (name !== "passkeys/rename" && !this.fresh) return refused(403, "step_up_required", "confirm it's you");
+    if (name !== "passkeys/rename" && !this.fresh) return this.stale();
     if (name === "register/begin") return answer(200, CREATION);
     if (name === "register/finish") {
       const synced = this.passkeyKind === "synced";
@@ -143,16 +156,32 @@ export class FakeServer {
   /** The account page's changes (dashboard/account.py). */
   private account(path: string, sent: Record<string, unknown>): Response {
     if (path === "/api/v1/auth/stepup/factor") {
-      const good = sent["kind"] === "totp" ? TOTP : RECOVERY;
-      if (sent["password"] !== PASSWORD || sent["code"] !== good) {
-        return refused(422, "validation", "password or code is wrong");
+      const password = sent["password"] === null ? null : sent["password"] === PASSWORD;
+      const code = sent["code"] === null ? null : sent["code"] === (sent["kind"] === "totp" ? TOTP : RECOVERY);
+      const passkey = sent["passkey"] === undefined ? null : true;
+      const given = [password, code, passkey].filter((factor) => factor !== null);
+      if (given.length !== 2 || given.includes(false)) {
+        return refused(422, "validation", "password, code or passkey is wrong");
       }
       this.fresh = true;
       return this.rotated();
     }
+    if (path === "/api/v1/auth/stepup/passkey/begin") return answer(200, REQUEST);
+    if (path === "/api/v1/auth/stepup/passkey/finish") {
+      if (this.passkeyKind === "synced") {
+        return refused(422, "validation", "this passkey doesn't confirm it on its own: use it together with "
+          + "your password or a code");
+      }
+      this.fresh = true;
+      return this.rotated();
+    }
+    if (path === "/api/v1/auth/stepup/oidc/begin") {
+      if (this.provider === null) return refused(409, "conflict", "there is no sign-in provider");
+      return answer(200, { url: "https://provider.example/authorize?state=step-up" });
+    }
     const name = path.slice("/api/v1/account/".length);
     const guarded = ["password", "app/begin", "app/confirm", "recovery-codes/begin", "recovery-codes/confirm"];
-    if (guarded.includes(name) && !this.fresh) return refused(403, "step_up_required", "confirm it's you");
+    if (guarded.includes(name) && !this.fresh) return this.stale();
     switch (name) {
       case "password": {
         if (sent["current_password"] !== PASSWORD) {
@@ -352,7 +381,7 @@ export class FakeServer {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");
       return this.passkey(passkey[1] ?? passkey[2] ?? "", sent);
     }
-    if (path === "/api/v1/auth/stepup/factor" || path.startsWith("/api/v1/account/")) {
+    if (path.startsWith("/api/v1/auth/stepup/") || path.startsWith("/api/v1/account/")) {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");
       return this.account(path, sent);
     }

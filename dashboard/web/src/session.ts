@@ -74,6 +74,11 @@ const PROVIDER_ERRORS: Readonly<Record<string, string>> = {
   oidc_setup: "AFClaude isn't set up yet: open the setup link first",
   oidc_disabled: "signing in with a provider is switched off",
   oidc_rate_limited: "too many tries: try again later",
+  // the step-up's own (`/auth/done`)
+  oidc_not_fresh: "the sign-in provider didn't ask you to sign in again, so it doesn't confirm it's you: "
+    + "try again, or use another way",
+  oidc_other_account: "you signed in there with a different account than the one linked here: "
+    + "use the linked one",
 };
 
 export function providerRefusal(code: string): Refused {
@@ -134,6 +139,12 @@ export class SignInSession {
 
   /** Asks `me` who is signed in, which also gets the token the next post needs (a new pre-session
    * after one ran out). Also "Try again" and "Start over". */
+  /** Signed out after a change got no answer: the sign-in's page says that it may have been saved. */
+  async loadAfterUnansweredChange(): Promise<void> {
+    this.notice = { kind: "refused", message: "your change may have been saved: sign in again" };
+    await this.load();
+  }
+
   async load(): Promise<void> {
     if (this.current.busy) return;
     this.stopAsking();
