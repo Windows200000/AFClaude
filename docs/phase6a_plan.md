@@ -249,8 +249,8 @@ Found when S2's screens and S6's login API were put on one branch; nothing is co
 
 **Sign-in: change the server (S7b or S8)**
 - A 403 `forbidden` means two things the client can only tell apart by the message: no or expired session (`security.py:178`; an expired half login or pre-session answers this, not 401, because `sessions.py:209-211` finds no session) and "no second sign-in step set up" (`login.py:243`). Add a `details.reason` to both.
-- `me` has no name (`api_types.py:65-67`; `web/views/auth.ts:215` and `web/views/account.ts:18` need it).
-- `me.time_zone` is the run windows' zone (`routes.py:527-535`), not the person's display zone, and nothing says whether the person has chosen one yet (`web/views/auth.ts:247`, popup once per person). No endpoint sets it.
+- [x] `me` has no name (`api_types.py:65-67`; `web/views/auth.ts:215` and `web/views/account.ts:18` need it). S8b: `user.name`.
+- [x] `me.time_zone` is the run windows' zone (`routes.py:527-535`), not the person's display zone, and nothing says whether the person has chosen one yet (`web/views/auth.ts:247`, popup once per person). No endpoint sets it. S8b: `me.time_zone` is the person's own zone (else the run windows'), `user.time_zone_set` says whether they chose, `POST /api/v1/account/time-zone` sets it (an owner's also sets `window_tz`).
 
 **Sign-in: change the screens or the client (S8)**
 - [x] Code kinds are `app` / `recovery` on the screen (`web/views/auth.ts:58,76`), `totp` / `recovery_code` in the API (`api_types.py:80,91`); `remember` is `remember_device`, `rememberDays` is `remember_days`. Use the API's names.

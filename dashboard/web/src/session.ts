@@ -14,7 +14,10 @@ export type SessionState =
   | { readonly step: "code"; readonly second_factors: readonly SecondFactor[]; readonly remember_days: number;
       readonly error: Failure | null; readonly busy: boolean }
   /** `problem`: the last sign-out failed. A role of null is "no access yet". */
-  | { readonly step: "signed_in"; readonly user: MeUser; readonly problem: Failure | null; readonly busy: boolean };
+  | { readonly step: "signed_in"; readonly user: MeUser; readonly time_zone: string; readonly problem: Failure | null;
+      readonly busy: boolean;
+      /** The last try to save the time zone failed. */
+      readonly zone_error?: Failure };
 
 /** `details.reason` of a 403, when the server gives one ("no_session", "csrf_token", "no_second_factor"). */
 export function forbiddenReason(error: Refusal): string | null {
@@ -140,6 +143,21 @@ export class SignInSession {
     this.apply(await this.me());
   }
 
+  /** The display time zone, asked for once (D-148). */
+  async saveTimeZone(time_zone: string): Promise<void> {
+    const at = this.current;
+    if (at.step !== "signed_in" || at.busy) return;
+    this.set({ ...at, busy: true });
+    let result = await this.client.api.account_time_zone({ time_zone });
+    if (!result.ok && (result.code === "unauthenticated" || staleSession(result))) {
+      const me = await this.me();
+      if (me.ok && me.value.user === null) return this.apply(me);
+      result = me.ok ? await this.client.api.account_time_zone({ time_zone }) : me;
+    }
+    if (!result.ok) return this.set({ ...at, zone_error: failureOf(result), busy: false });
+    this.apply(await this.me());
+  }
+
   /** After the last step: `me` says who it is. */
   private async enter(): Promise<void> {
     const me = await this.me();
@@ -157,7 +175,9 @@ export class SignInSession {
   private apply(me: ApiResult<MeResponse>): void {
     if (!me.ok) this.set({ step: "checking", error: failureOf(me), busy: false });
     else if (me.value.user === null) this.set({ step: "password", error: null, busy: false });
-    else this.set({ step: "signed_in", user: me.value.user, problem: null, busy: false });
+    else {
+      this.set({ step: "signed_in", user: me.value.user, time_zone: me.value.time_zone, problem: null, busy: false });
+    }
   }
 
   private set(next: SessionState): void {

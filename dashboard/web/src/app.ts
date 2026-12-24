@@ -1,6 +1,6 @@
 // The real app: the sign-in screens until `me` names a signed-in person with a role, then the shell
 // (docs/phase6a_plan.md §3.4). The setup link's page needs no sign-in (§3.5) and leads to it.
-import { h } from "preact";
+import { Fragment, h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Client } from "./api/client.ts";
 import { href, resolve, type NavigationEnv } from "./router.ts";
@@ -8,7 +8,7 @@ import { SignInSession, type SessionState } from "./session.ts";
 import { SetupSession } from "./setupSession.ts";
 import { PLACEHOLDER_STATE, Shell } from "./shell.ts";
 import { SignOutOnly } from "./views/account.ts";
-import { Checking, NoAccess, SecondStep, Setup, SignIn } from "./views/auth.ts";
+import { Checking, NoAccess, SecondStep, Setup, SignIn, TimeZonePopup } from "./views/auth.ts";
 import type { Role } from "./views/types.ts";
 
 export function useSession(session: SignInSession): SessionState {
@@ -47,14 +47,24 @@ function signedInEnv(env: NavigationEnv): NavigationEnv {
 }
 
 function SignedIn(props: { readonly env: NavigationEnv; readonly session: SignInSession; readonly role: Role;
-  readonly problem: Extract<SessionState, { readonly step: "signed_in" }>["problem"]; readonly busy: boolean }) {
+  readonly state: Extract<SessionState, { readonly step: "signed_in" }> }) {
+  const { user, time_zone, problem, zone_error: zoneError, busy } = props.state;
+  const [browser] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  // closed while it can't be saved: asked again the next time the page is opened
+  const [dismissed, setDismissed] = useState(false);
+  const save = (zone: string): void => void props.session.saveTimeZone(zone);
   const [env] = useState(() => signedInEnv(props.env));
   useEffect(() => {
     if (props.env.pathname() === href("login")) props.env.replaceState(href("inbox"));
   }, []);
-  return h(Shell, { env, state: { ...PLACEHOLDER_STATE, role: props.role },
-    account: h(SignOutOnly, { problem: props.problem, busy: props.busy,
-      onSignOut: () => void props.session.signOut() }) });
+  return h(Fragment, null, [
+    h(Shell, { env, state: { ...PLACEHOLDER_STATE, role: props.role },
+      account: h(SignOutOnly, { problem, busy, onSignOut: () => void props.session.signOut() }) }),
+    user.time_zone_set || dismissed ? null : h(TimeZonePopup, { browser, current: time_zone,
+      owner: props.role === "owner", busy, onSave: save,
+      onKeep: () => (zoneError === undefined ? save(time_zone) : setDismissed(true)),
+      ...(zoneError === undefined ? {} : { error: zoneError }) }),
+  ]);
 }
 
 /** The setup link's page, from the link to the sign-in. */
@@ -103,7 +113,7 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
     } });
   }
   if (state.step === "signed_in" && state.user.role !== null) {
-    return h(SignedIn, { env: props.env, session, role: state.user.role, problem: state.problem, busy: state.busy });
+    return h(SignedIn, { env: props.env, session, role: state.user.role, state });
   }
   return h("main", { className: "bare", "data-view": "login" }, h(SessionScreen, { session, state }));
 }

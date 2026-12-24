@@ -412,7 +412,7 @@ class App(DbCase):
         self.assertNotEqual(token, sessions.csrf_token(self.pre_raw))
         self.assertNotEqual(self.c.cookies.get(sessions.COOKIE), self.pre_raw)
         self.assertIsNone(self.store_row(self.pre_raw))              # the pre-session was never a row
-        self.assertEqual(self.me().json()["user"], {"id": 7, "role": "editor"})
+        self.assertEqual(self.me().json()["user"], {"id": 7, "role": "editor", "name": "login7", "time_zone_set": True})
 
     def test_csrf_token(self):
         self.me()
@@ -492,7 +492,7 @@ class _Req:
         self.headers = {"user-agent": "test"}
 
 
-BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup_confirm")
+BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup_confirm", "account_time_zone")
 
 
 @unittest.skipIf(bool(SKIP), SKIP)
@@ -503,6 +503,10 @@ class RoleMatrix(unittest.TestCase):
         self.who = None
 
         test = self
+        # the made-up principals have no rows: `me` names them anyway (what it says is RealRows' to check)
+        patched = mock.patch.object(store, "get_user", lambda conn, uid: {"label": "made up"})
+        patched.start()
+        self.addCleanup(patched.stop)
 
         class Fake:
             async def authenticate(self, request):
@@ -530,7 +534,7 @@ class RoleMatrix(unittest.TestCase):
 
     def test_matrix(self):
         self.assertEqual({e.name: e.role for e in ENDPOINTS if e.access == "session"},
-                         {"api_schema": "viewer", "auth_logout": "signed_in"})
+                         {"api_schema": "viewer", "auth_logout": "signed_in", "account_time_zone": "signed_in"})
         for ep in ENDPOINTS + EXTRA:
             if ep.name in BODY_WRITES:          # public writes with a body: test_dashboard_login, test_dashboard_setup
                 continue
@@ -630,7 +634,7 @@ class RealRows(DbCase):
     def test_me_shows_the_highest_role_and_nobody_for_a_revoked_or_unknown_user(self):
         for who, role in self.ROLES.items():
             user = self.get(who, "/api/v1/me").json()["user"]
-            self.assertEqual(user, {"id": self.users[who], "role": role}, who)
+            self.assertEqual(user, {"id": self.users[who], "role": role, "name": "u", "time_zone_set": True}, who)
         for who in self.SIGNED_OUT:
             r = self.get(who, "/api/v1/me")
             self.assertIsNone(r.json()["user"], who)

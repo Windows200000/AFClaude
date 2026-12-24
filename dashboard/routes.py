@@ -50,7 +50,8 @@ from dashboard import login, registration
 from dashboard.api_types import (PARAM_NAME_RE, ApiSchemaResponse, FactorRequest, HealthResponse, LoginRequest,
                                  LoginResponse, LogoutResponse, MeResponse, MeUser, Model, Params, Role,
                                  SetupBeginRequest, SetupBeginResponse, SetupCheckRequest, SetupCheckResponse,
-                                 SetupConfirmRequest, SetupConfirmResponse, SetupStatusResponse)
+                                 SetupConfirmRequest, SetupConfirmResponse, SetupStatusResponse, TimeZoneRequest,
+                                 TimeZoneResponse)
 from dashboard.errors import ApiError, error_response, internal
 from dashboard.security import WRITE_METHODS, PublicUrl, csrf_guard, pre_session_ok, read_body, write_guard
 
@@ -528,15 +529,57 @@ async def api_schema(call: Call) -> Reply:
     return Reply(ApiSchemaResponse.model_validate(dict(call.ctx.schema), strict=False))
 
 
-def _display_tz(db_path: str | None) -> str:
-    conn = store.connect(db_path)
-    try:
-        value, source = actions.effective_setting(conn, "window_tz")
-    finally:
-        conn.close()
+def _window_tz(conn: sqlite3.Connection) -> str:
+    value, source = actions.effective_setting(conn, "window_tz")
     if source.startswith("invalid") or not isinstance(value, str):
         raise ValueError(f"setting window_tz is {source}")
     return value
+
+
+def _me(db_path: str | None, user_id: int | None, role: Role | None) -> tuple[str, MeUser | None]:
+    """The display time zone and, for a signed-in person, who they are."""
+    conn = store.connect(db_path)
+    try:
+        if user_id is None:
+            return _window_tz(conn), None
+        row = store.get_person_login(conn, user_id)
+        if row is None:     # no sign-in of its own: nowhere to keep a zone, so none is asked for
+            user = store.get_user(conn, user_id)
+            if user is None:
+                raise RuntimeError(f"the session's user {user_id} is gone")
+            return _window_tz(conn), MeUser(id=user_id, role=role, name=user["label"], time_zone_set=True)
+        chosen = row["display_tz"]
+        return chosen or _window_tz(conn), MeUser(id=user_id, role=role, name=row["username"],
+                                                  time_zone_set=chosen is not None)
+    finally:
+        conn.close()
+
+
+def _set_time_zone(db_path: str | None, user_id: int, owner: bool, zone: str) -> None:
+    conn = store.connect(db_path)
+    try:
+        with store.transaction(conn):
+            def act(name: str, **params: object) -> None:
+                actions.perform(conn, name, params, actor=f"user:{user_id}", via="dashboard")
+
+            act("user.set_display_tz", user_id=user_id, tz=zone)
+            if owner and zone != _window_tz(conn):
+                act("setting.set", key="window_tz", value=zone)
+    finally:
+        conn.close()
+
+
+async def account_time_zone(call: Call) -> Reply:
+    body = call.json_body(TimeZoneRequest)
+    p = call.principal
+    if p is None:
+        raise RuntimeError("a signed-in write without a principal")
+    try:
+        actions.SETTINGS["window_tz"].check(body.time_zone, None)
+    except ValueError:
+        raise ApiError(422, "validation", "unknown time zone") from None
+    await run_in_threadpool(_set_time_zone, call.ctx.db_path, p.user_id, p.role == "owner", body.time_zone)
+    return Reply(TimeZoneResponse(time_zone=body.time_zone))
 
 
 async def me(call: Call) -> Reply:
@@ -552,8 +595,8 @@ async def me(call: Call) -> Reply:
     p = session.principal
     if p is not None and p.kind != "person":
         raise ApiError(403, "forbidden", "machine users can't sign in to the dashboard")
-    tz = await run_in_threadpool(_display_tz, call.ctx.db_path)
-    user = MeUser(id=p.user_id, role=p.role) if p is not None else None
+    tz, user = await run_in_threadpool(_me, call.ctx.db_path, p.user_id if p is not None else None,
+                                       p.role if p is not None else None)
     return Reply(MeResponse(user=user, csrf_token=session.csrf_token, time_zone=tz),
                  cookies=(cookie,) if cookie is not None else ())
 
@@ -664,4 +707,7 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "429 too many tries."),
     Endpoint("auth_logout", "POST", "/api/v1/auth/logout", "session", None, LogoutResponse, auth_logout,
              "Sign out: ends this session.", role="signed_in"),
+    Endpoint("account_time_zone", "POST", "/api/v1/account/time-zone", "session", TimeZoneRequest,
+             TimeZoneResponse, account_time_zone, "Set your display time zone; an owner's moves the run windows "
+             "too. 422: unknown zone.", role="signed_in"),
 )

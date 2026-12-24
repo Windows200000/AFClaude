@@ -275,6 +275,49 @@ class Steps(Case):
         return self.post(c, "auth/login", {"username": "ANN", "password": PW}, token)
 
 
+class TimeZone(Case):
+    """`me` names the person and their display zone; account/time-zone sets it (D-148, plan §S8)."""
+
+    def zone(self, c, zone):
+        return self.post(c, "account/time-zone", {"time_zone": zone}, self.me(c)["csrf_token"])
+
+    def window_tz(self):
+        return actions.effective_setting(self.conn, "window_tz")[0]
+
+    def test_me_before_and_after_choosing(self):
+        c = self.browser()
+        self.signed_in(c)
+        body = self.me(c)
+        self.assertEqual((body["user"]["name"], body["user"]["time_zone_set"], body["time_zone"]),
+                         ("ann", False, "Europe/Berlin"))
+        r = self.zone(c, "Pacific/Auckland")
+        self.assertEqual((r.status_code, r.json()), (200, {"time_zone": "Pacific/Auckland"}), r.text)
+        body = self.me(c)
+        self.assertEqual((body["user"]["time_zone_set"], body["time_zone"]), (True, "Pacific/Auckland"))
+        self.assertEqual(self.window_tz(), "Europe/Berlin", "not an owner: the run windows stay")
+
+    def test_an_owner_moves_the_run_windows_too(self):
+        actions.perform(self.conn, "grant.set", {"user_id": self.ann, "scope": "owner"}, actor="cli", via="cli")
+        c = self.browser()
+        self.signed_in(c)
+        self.assertEqual(self.zone(c, "Pacific/Auckland").status_code, 200)
+        self.assertEqual(self.window_tz(), "Pacific/Auckland")
+        anonymous = self.browser()
+        self.assertEqual(self.me(anonymous)["time_zone"], "Pacific/Auckland")
+        actors = [r["actor"] for r in self.conn.execute(
+            "SELECT actor FROM audit_log WHERE action IN ('user.set_display_tz', 'setting.set')")]
+        self.assertEqual(actors, [f"user:{self.ann}"] * 2)
+
+    def test_unknown_zones_and_signed_out_browsers_change_nothing(self):
+        anonymous = self.browser()
+        self.error(self.zone(anonymous, "UTC"), 401, "unauthenticated")
+        c = self.browser()
+        self.signed_in(c)
+        for zone in ("Mars/Olympus", "", "../etc/passwd"):
+            self.error(self.zone(c, zone), 422, "validation")
+        self.assertFalse(self.me(c)["user"]["time_zone_set"])
+
+
 class Guessing(Case):
     def test_unknown_revoked_and_wrong_password_answer_alike(self):
         gone = self.person("gone")

@@ -95,7 +95,8 @@ export interface LogoutResponse {
 
 /**
  * GET /api/v1/me (public): the signed-in user or null, the session's CSRF token (the client keeps
- * it in memory only and sends it as X-CSRF-Token on every write) and the display time zone.
+ * it in memory only and sends it as X-CSRF-Token on every write) and the display time zone: the
+ * signed-in person's own, else the run windows'.
  */
 export interface MeResponse {
   readonly user: MeUser | null;
@@ -106,6 +107,8 @@ export interface MeResponse {
 export interface MeUser {
   readonly id: number;
   readonly role: "viewer" | "editor" | "manager" | "owner" | null;
+  readonly name: string;
+  readonly time_zone_set: boolean;
 }
 
 /**
@@ -178,6 +181,18 @@ export interface SetupStatusResponse {
   readonly status: "open" | "done";
 }
 
+/**
+ * POST /api/v1/account/time-zone: the zone to show times in (an IANA name); an owner's is also the run
+ * windows' (docs/phase6a_plan.md §S8).
+ */
+export interface TimeZoneRequest {
+  readonly time_zone: string;
+}
+
+export interface TimeZoneResponse {
+  readonly time_zone: string;
+}
+
 export const ENDPOINTS = {
   health: { method: "GET", path: "/api/v1/health", access: "public", role: null, idempotent: false },
   api_schema: { method: "GET", path: "/api/v1/schema.json", access: "session", role: "viewer", idempotent: false },
@@ -189,6 +204,7 @@ export const ENDPOINTS = {
   setup_confirm: { method: "POST", path: "/api/v1/setup/confirm", access: "public", role: null, idempotent: false },
   auth_factor: { method: "POST", path: "/api/v1/auth/factor", access: "public", role: null, idempotent: false },
   auth_logout: { method: "POST", path: "/api/v1/auth/logout", access: "session", role: "signed_in", idempotent: false },
+  account_time_zone: { method: "POST", path: "/api/v1/account/time-zone", access: "session", role: "signed_in", idempotent: false },
 } as const;
 export type EndpointName = keyof typeof ENDPOINTS;
 
@@ -203,4 +219,5 @@ export interface EndpointTypes {
   readonly setup_confirm: { readonly params: null; readonly request: SetupConfirmRequest; readonly response: SetupConfirmResponse };
   readonly auth_factor: { readonly params: null; readonly request: FactorRequest; readonly response: LoginResponse };
   readonly auth_logout: { readonly params: null; readonly request: null; readonly response: LogoutResponse };
+  readonly account_time_zone: { readonly params: null; readonly request: TimeZoneRequest; readonly response: TimeZoneResponse };
 }

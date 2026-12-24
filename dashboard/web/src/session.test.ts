@@ -44,7 +44,7 @@ test("right password, then code, then signed in; every post carries the latest t
   assert.deepEqual(code.second_factors, ["totp", "recovery_code"]);
   assert.equal(code.remember_days, 7);
   await session.sendCode("totp", TOTP, true);
-  assert.deepEqual(at(session, "signed_in").user, { id: 1, role: "owner" });
+  assert.deepEqual(at(session, "signed_in").user, { id: 1, role: "owner", name: "alex", time_zone_set: true });
   assert.deepEqual(server.bodies[server.calls.indexOf(FACTOR)], { kind: "totp", code: TOTP, remember_device: true });
   assert.deepEqual(server.calls, [ME, LOGIN, FACTOR, ME]);
 });

@@ -63,7 +63,7 @@ test("a page opened signed out asks for the sign-in and then shows that page", a
 
 test("no role yet: only that, and the way out", async () => {
   const server = new FakeServer();
-  server.user = { id: 2, role: null };
+  server.user = { id: 2, role: null, name: "kim", time_zone_set: false };
   const { page } = open("/", server);
   await signIn(page);
   await page.until(() => page.text().includes("No access yet"));
@@ -82,3 +82,35 @@ test("a server that can't be reached: said, and tried again", async () => {
   await page.until(() => page.text().includes("Password"));
 });
 
+
+test("a person without a time zone is asked once, the browser's offered first (D-148)", async () => {
+  const server = new FakeServer();
+  server.user = { ...server.user, time_zone_set: false };
+  server.time_zone = "Pacific/Auckland";
+  const { page } = open("/login", server);
+  await signIn(page);
+  await page.until(() => page.text().includes("Your time zone"));
+  assert.ok(page.text().includes("The run hours use it too."));
+  server.override.set("/api/v1/account/time-zone", "offline");
+  await page.press(page.button("Save"));
+  await page.until(() => page.text().includes("Can't reach AFClaude."));
+  server.override.clear();
+  await page.press(page.button("Save"));
+  await page.until(() => !page.text().includes("Your time zone"));
+  assert.deepEqual(server.bodies[server.calls.lastIndexOf("POST /api/v1/account/time-zone")],
+    { time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+});
+
+test("keeping the zone in use saves that one", async () => {
+  const server = new FakeServer();
+  server.user = { ...server.user, role: "viewer", time_zone_set: false };
+  server.time_zone = "Pacific/Auckland";
+  const { page } = open("/login", server);
+  await signIn(page);
+  await page.until(() => page.text().includes("Your time zone"));
+  assert.ok(!page.text().includes("The run hours use it too."));
+  await page.press(page.button("Keep Pacific/Auckland"));
+  await page.until(() => !page.text().includes("Your time zone"));
+  assert.equal(server.time_zone, "Pacific/Auckland");
+  assert.equal(server.count("POST /api/v1/account/time-zone"), 1);
+});

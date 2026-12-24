@@ -24,7 +24,8 @@ export class FakeServer {
   /** The browser's cookie, as the server reads it. */
   who: Who = { kind: "none" };
   owed: readonly Factor[] = ["totp", "recovery_code"];
-  user: MeUser = { id: 1, role: "owner" };
+  user: MeUser = { id: 1, role: "owner", name: "alex", time_zone_set: true };
+  time_zone = "Europe/Berlin";
   remember_days = 7;
   /** The one setup link that exists; null: none does. */
   link: { readonly state: "open" | "expired"; readonly kind: "first_owner" | "reset"; readonly username: string | null }
@@ -67,7 +68,7 @@ export class FakeServer {
     if (path === "/api/v1/me") {
       if (this.who.kind === "none") this.renew({ kind: "pre" });
       return answer(200, { user: this.who.kind === "in" ? this.user : null, csrf_token: this.token,
-        time_zone: "Europe/Berlin" });
+        time_zone: this.time_zone });
     }
     if (path === "/api/v1/setup/status") return answer(200, { status: this.owned ? "done" : "open" });
     if (method !== "POST") throw new Error(`no such call: ${method} ${path}`);
@@ -114,6 +115,12 @@ export class FakeServer {
       if (sent["code"] !== good) return refused(422, "validation", "that code is wrong");
       return answer(200, { signed_in: true, csrf_token: this.renew({ kind: "in" }), second_factors: [],
         remember_days: this.remember_days });
+    }
+    if (path === "/api/v1/account/time-zone") {
+      if (this.who.kind !== "in") return refused(401, "unauthenticated");
+      this.time_zone = String(sent["time_zone"]);
+      this.user = { ...this.user, time_zone_set: true };
+      return answer(200, { time_zone: this.time_zone });
     }
     if (path === "/api/v1/auth/logout") {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");

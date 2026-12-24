@@ -255,7 +255,7 @@
    },
    "MeResponse": {
     "additionalProperties": false,
-    "description": "GET /api/v1/me (public): the signed-in user or null, the session's CSRF token (the client keeps\nit in memory only and sends it as X-CSRF-Token on every write) and the display time zone.",
+    "description": "GET /api/v1/me (public): the signed-in user or null, the session's CSRF token (the client keeps\nit in memory only and sends it as X-CSRF-Token on every write) and the display time zone: the\nsigned-in person's own, else the run windows'.",
     "properties": {
      "csrf_token": {
       "title": "Csrf Token",
@@ -291,6 +291,10 @@
       "title": "Id",
       "type": "integer"
      },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
      "role": {
       "anyOf": [
        {
@@ -307,11 +311,17 @@
        }
       ],
       "title": "Role"
+     },
+     "time_zone_set": {
+      "title": "Time Zone Set",
+      "type": "boolean"
      }
     },
     "required": [
      "id",
-     "role"
+     "role",
+     "name",
+     "time_zone_set"
     ],
     "title": "MeUser",
     "type": "object"
@@ -517,6 +527,36 @@
     ],
     "title": "SetupStatusResponse",
     "type": "object"
+   },
+   "TimeZoneRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/account/time-zone: the zone to show times in (an IANA name); an owner's is also the run\nwindows' (docs/phase6a_plan.md §S8).",
+    "properties": {
+     "time_zone": {
+      "maxLength": 64,
+      "title": "Time Zone",
+      "type": "string"
+     }
+    },
+    "required": [
+     "time_zone"
+    ],
+    "title": "TimeZoneRequest",
+    "type": "object"
+   },
+   "TimeZoneResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "time_zone": {
+      "title": "Time Zone",
+      "type": "string"
+     }
+    },
+    "required": [
+     "time_zone"
+    ],
+    "title": "TimeZoneResponse",
+    "type": "object"
    }
   }
  },
@@ -526,6 +566,46 @@
  },
  "openapi": "3.1.0",
  "paths": {
+  "/api/v1/account/time-zone": {
+   "post": {
+    "operationId": "account_time_zone",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TimeZoneRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TimeZoneResponse"
+        }
+       }
+      },
+      "description": "Set your display time zone; an owner's moves the run windows too. 422: unknown zone."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Set your display time zone; an owner's moves the run windows too. 422: unknown zone.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
   "/api/v1/auth/factor": {
    "post": {
     "operationId": "auth_factor",

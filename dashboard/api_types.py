@@ -76,13 +76,26 @@ Role = Literal["viewer", "editor", "manager", "owner"]
 class MeUser(Model):
     id: int
     role: Role | None       # the highest role any grant gives (null = no grant yet)
+    name: str               # the sign-in name (without one, the user's label)
+    time_zone_set: bool     # false until the person chose a display time zone: the app asks once (D-148)
 
 
 class MeResponse(Model):
     """GET /api/v1/me (public): the signed-in user or null, the session's CSRF token (the client keeps
-    it in memory only and sends it as X-CSRF-Token on every write) and the display time zone."""
+    it in memory only and sends it as X-CSRF-Token on every write) and the display time zone: the
+    signed-in person's own, else the run windows'."""
     user: MeUser | None
     csrf_token: str
+    time_zone: str
+
+
+class TimeZoneRequest(Model):
+    """POST /api/v1/account/time-zone: the zone to show times in (an IANA name); an owner's is also the run
+    windows' (docs/phase6a_plan.md §S8)."""
+    time_zone: str = Field(max_length=64)
+
+
+class TimeZoneResponse(Model):
     time_zone: str
 
 
