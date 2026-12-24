@@ -232,7 +232,9 @@ export interface OidcSettingsResponse {
   readonly groups_claim: string;
   readonly group_map: readonly OidcGroupEntry[];
   readonly backchannel_logout: boolean;
+  readonly backchannel_logout_supported: boolean | null;
   readonly redirect_uri: string;
+  readonly backchannel_logout_uri: string;
   readonly docs: { readonly [key: string]: string };
 }
 

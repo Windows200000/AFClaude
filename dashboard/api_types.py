@@ -165,7 +165,9 @@ class OidcSettingsResponse(Model):
     groups_claim: str
     group_map: list[OidcGroupEntry]
     backchannel_logout: bool
+    backchannel_logout_supported: bool | None   # the provider's discovery says so; None: not known right now
     redirect_uri: str       # to register at the provider
+    backchannel_logout_uri: str     # likewise
     docs: dict[str, str]    # field -> what the setting does
 
 

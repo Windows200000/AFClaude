@@ -739,6 +739,7 @@ MATRIX: dict[str, Perm] = {
     "auth.oidc_claim_flow": Perm(human=None, kinds=("login",)),
     "auth.oidc_identity": Perm(human=None, kinds=("login",)),
     "auth.oidc_refused": Perm(human=None, kinds=("login",)),
+    "auth.oidc_backchannel_logout": Perm(human=None, kinds=("login",)),
     "auth.clear_factors": Perm(human=None, note="admin reset-auth, on the host"),
     "auth.clear_failures": Perm(human=None, note="admin reset-auth, on the host"),
     "auth.record_failure": Perm(human=None, kinds=("login",)),

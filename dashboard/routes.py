@@ -554,30 +554,34 @@ def endpoint_app(ep: Endpoint, ctx: AppContext) -> Callable[[Request], Awaitable
 
 
 # --- browser routes ---------------------------------------------------------------------------
-# What a browser opens itself (a redirect back from the sign-in provider), so not part of the JSON API: no CSRF
-# token or Origin to check, the route's own secret (OIDC: the single-use state) stands for both.
+# What a browser opens itself (a redirect back from the sign-in provider) or the provider posts to us, so not part of
+# the JSON API: no CSRF token or Origin to check, the route's own secret (OIDC: the single-use state; the logout
+# token's signature) stands for both. Every one is public.
 
 @dataclass(frozen=True)
 class BrowserRoute:
     name: str
-    path: str                                                   # GET only; outside /api
+    path: str                                                   # outside /api
     handler: Callable[[Request, AppContext], Awaitable[Response]]
     summary: str
+    method: str = "GET"                                         # the only one it answers
+    failed: Callable[[AppContext], Response] = lambda ctx: oidc_login.failed("oidc_failed")   # after an error
 
 
 def browser_endpoint(route: BrowserRoute, ctx: AppContext) -> Callable[[Request], Awaitable[Response]]:
-    """The Starlette endpoint of `route`: an unexpected failure is logged (a database error reported) and the
-    browser lands on /login, never on an error text."""
+    """The Starlette endpoint of `route`: an unexpected failure is logged (a database error reported) and answered
+    by route.failed (a browser lands on /login), never with an error text."""
     async def run(request: Request) -> Response:
-        if request.method != "GET":                             # Starlette lets HEAD through with GET
-            return error_response(ApiError(405, "method_not_allowed", "use GET", headers={"Allow": "GET"}))
+        if request.method != route.method:                      # Starlette lets HEAD through with GET
+            return error_response(ApiError(405, "method_not_allowed", f"use {route.method}",
+                                           headers={"Allow": route.method}))
         try:
             return await route.handler(request, ctx)
         except Exception as e:
             if isinstance(e, (sqlite3.Error, store.DBError)):
                 _report_db_error(route.name, ctx, store.as_db_error(e))
             log.exception("internal error in %s", route.name)
-            return oidc_login.failed("oidc_failed")
+            return route.failed(ctx)
     return run
 
 
@@ -585,9 +589,16 @@ async def _oidc_callback(request: Request, ctx: AppContext) -> Response:
     return await oidc_login.callback(ctx.oidc, ctx.db_path, ctx.public, ctx.sessions, ctx.logins, request)
 
 
+async def _oidc_logout(request: Request, ctx: AppContext) -> Response:
+    return await oidc_login.backchannel_logout(ctx.oidc, ctx.db_path, ctx.logins, request)
+
+
 BROWSER_ROUTES = (
     BrowserRoute("auth_oidc_callback", oidc_login.CALLBACK_PATH, _oidc_callback,
                  "the sign-in provider's answer: a session, or /login?error="),
+    BrowserRoute("auth_oidc_backchannel_logout", oidc_login.LOGOUT_PATH, _oidc_logout,
+                 "the sign-in provider ends sessions (form post of a logout_token): 200, or 400", "POST",
+                 lambda ctx: oidc_login.logout_failed(ctx.logins)),
 )
 
 
@@ -798,7 +809,7 @@ async def auth_oidc_begin(call: Call) -> Reply:
 
 async def auth_oidc_settings(call: Call) -> Reply:
     public = call.ctx.public
-    return Reply(await login._db(call.ctx.db_path, lambda conn: oidc_login.settings_view(conn, public)))
+    return Reply(await oidc_login.settings(call.ctx.oidc, call.ctx.db_path, public))
 
 
 async def auth_oidc_settings_save(call: Call) -> Reply:
@@ -807,7 +818,7 @@ async def auth_oidc_settings_save(call: Call) -> Reply:
     changes = body.model_dump(include=body.model_fields_set)
     await oidc_login.save(call.ctx.oidc, call.ctx.db_path, uid, changes)
     public = call.ctx.public
-    return Reply(await login._db(call.ctx.db_path, lambda conn: oidc_login.settings_view(conn, public)))
+    return Reply(await oidc_login.settings(call.ctx.oidc, call.ctx.db_path, public))
 
 
 def _signed_in(call: Call) -> tuple[Session, int]:

@@ -264,7 +264,8 @@ class RouteTable(Base):
 
     def test_the_browser_routes_are_outside_the_api(self):
         self.assertEqual({(r.name, r.path) for r in routes.BROWSER_ROUTES},
-                         {("auth_oidc_callback", "/auth/oidc/callback")})
+                         {("auth_oidc_callback", "/auth/oidc/callback"),
+                          ("auth_oidc_backchannel_logout", "/auth/oidc/backchannel-logout")})
 
     def test_every_session_endpoint_refuses_without_a_session(self):
         for ep in ENDPOINTS:

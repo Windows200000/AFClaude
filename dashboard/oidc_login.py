@@ -1,6 +1,7 @@
 """Sign-in through the owner's OpenID Connect provider (phase 6b P5, docs/phase6b_plan.md §3.6): the save of its
-settings with the discovery check, the begin of a sign-in and its callback. The protocol is dashboard/auth/oidc.py,
-the group map dashboard/auth/oidc_groups.py; every write goes through actions.py.
+settings with the discovery check, the begin of a sign-in and its callback, and the provider's back-channel logout
+(P6, §3.7). The protocol is dashboard/auth/oidc.py, the group map dashboard/auth/oidc_groups.py; every write goes
+through actions.py.
 
 Every call to the provider runs in a worker thread, at most PROVIDER_SLOTS at once: a provider that hangs holds
 those threads until oidc's deadline, never the event loop or the rest of the pool; another call waits
@@ -16,6 +17,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
+from urllib.parse import parse_qsl
 
 import httpx2
 from starlette.concurrency import run_in_threadpool
@@ -29,7 +31,7 @@ from dashboard import credentials, login
 from dashboard.api_types import OidcGroupEntry, OidcSettingsResponse
 from dashboard.auth import oidc, oidc_groups, ratelimit
 from dashboard.errors import ApiError
-from dashboard.security import PublicUrl
+from dashboard.security import PublicUrl, read_body
 
 if TYPE_CHECKING:
     from dashboard.routes import Session, SessionBackend
@@ -37,6 +39,14 @@ if TYPE_CHECKING:
 log = logging.getLogger("dashboard")
 
 CALLBACK_PATH = "/auth/oidc/callback"
+LOGOUT_PATH = "/auth/oidc/backchannel-logout"
+LOGOUT_PER_MINUTE = 60              # per address (§3.10)
+LOGOUT_BODY_MAX = 16 * 1024         # a logout token is a KB or two
+LOGOUT_FIELDS_MAX = 20
+LOGOUT_SLOTS = 2                    # its own: a flood of made-up tokens can't take the sign-ins' slots
+LOGOUT_PAUSE_S = 10.0               # after the provider failed, this long no token is checked (or keys fetched)
+# what a logout token can be refused for by itself; any other code is the provider failing to give its keys
+_TOKEN_CODES = frozenset({"logout_malformed", "logout_claims", "alg_not_allowed", "bad_signature", "unknown_kid"})
 PROVIDER_SLOTS = 4
 SLOT_WAIT_S = 5.0
 PROVIDER_CACHE_S = 3600.0
@@ -106,14 +116,18 @@ class OidcService:
     def __init__(self, transport: httpx2.BaseTransport | None = None, timeout: float = oidc.HTTP_TIMEOUT_S) -> None:
         self.transport, self.timeout = transport, timeout
         self.slots = threading.BoundedSemaphore(PROVIDER_SLOTS)
+        self.logout_slots = threading.BoundedSemaphore(LOGOUT_SLOTS)
+        self.logout_paused_until = 0.0
         self._lock = threading.Lock()
         self._providers: dict[str, tuple[float, oidc.ProviderMetadata, oidc.JwksCache]] = {}
         self._begins: dict[str, list[float]] = {}
+        self._logouts: dict[str, list[float]] = {}
 
-    async def call(self, work: Callable[[], T]) -> T:
+    async def call(self, work: Callable[[], T], slots: threading.BoundedSemaphore | None = None) -> T:
         """`work` (which talks to the provider) in a worker thread, once one of the slots is free."""
+        slots = slots or self.slots
         deadline = time.monotonic() + SLOT_WAIT_S
-        while not self.slots.acquire(blocking=False):       # polled: no thread is held while waiting
+        while not slots.acquire(blocking=False):       # polled: no thread is held while waiting
             if time.monotonic() >= deadline:
                 raise oidc.OidcError("timeout", "the provider is not answering: every slot is busy")
             await asyncio.sleep(0.05)
@@ -122,7 +136,7 @@ class OidcService:
             try:
                 return work()
             finally:
-                self.slots.release()
+                slots.release()
         return await run_in_threadpool(run)
 
     def discover(self, issuer: str) -> oidc.ProviderMetadata:
@@ -146,25 +160,47 @@ class OidcService:
 
     def begin_wait(self, key: str, now: float) -> float:
         """0: this address may begin a sign-in (and it is counted); else the seconds to wait."""
+        return self._wait(self._begins, BEGIN_PER_MINUTE, key, now)
+
+    def logout_wait(self, key: str, now: float) -> float:
+        """As begin_wait, for the back-channel logout."""
+        return self._wait(self._logouts, LOGOUT_PER_MINUTE, key, now)
+
+    def _wait(self, seen: dict[str, list[float]], per_minute: int, key: str, now: float) -> float:
         with self._lock:
-            if len(self._begins) >= BEGIN_KEYS_MAX:
-                self._begins = {k: v for k, v in self._begins.items() if v[-1] > now - 60}
-            times = [t for t in self._begins.get(key, []) if t > now - 60]
-            if len(times) >= BEGIN_PER_MINUTE:
+            if len(seen) >= BEGIN_KEYS_MAX:
+                for old in [k for k, v in seen.items() if v[-1] <= now - 60]:
+                    del seen[old]
+            times = [t for t in seen.get(key, []) if t > now - 60]
+            if len(times) >= per_minute:
                 return times[0] + 60 - now
-            self._begins[key] = [*times, now]
+            seen[key] = [*times, now]
         return 0
 
 
 # ---- the settings -----------------------------------------------------------------------------
 
-def settings_view(conn: sqlite3.Connection, public: PublicUrl) -> OidcSettingsResponse:
+async def settings(service: OidcService, db_path: str | None, public: PublicUrl) -> OidcSettingsResponse:
+    """The settings page's answer, with what the saved provider says about back-channel logout (§3.7)."""
+    issuer = (await login._db(db_path, read_config)).issuer
+    supported: bool | None = None          # unknown: no provider set, or it can't be asked just now
+    if issuer:
+        try:
+            supported = (await service.call(lambda: service.provider(issuer)))[0].backchannel_logout_supported
+        except oidc.OidcError as e:        # the settings must stay readable (and changeable) while it is down
+            log.warning("sign-in settings: the provider can't be asked: %s", e)
+    return await login._db(db_path, lambda conn: settings_view(conn, public, supported))
+
+
+def settings_view(conn: sqlite3.Connection, public: PublicUrl,
+                  logout_supported: bool | None) -> OidcSettingsResponse:
     c = read_config(conn)
     return OidcSettingsResponse(
         enabled=c.enabled, issuer=c.issuer, client_id=c.client_id,
         client_secret_set=store.get_oidc_client_secret(conn) is not None, label=c.label, scopes=" ".join(c.scopes),
         groups_claim=c.groups_claim, group_map=[OidcGroupEntry(**e) for e in c.group_map],
-        backchannel_logout=c.backchannel_logout, redirect_uri=redirect_uri(public),
+        backchannel_logout=c.backchannel_logout, backchannel_logout_supported=logout_supported,
+        redirect_uri=redirect_uri(public), backchannel_logout_uri=public.origin + LOGOUT_PATH,
         docs={field: actions.SETTINGS[key].doc for field, key in FIELDS.items()}
         | {"client_secret": actions.SETTINGS[actions.OIDC_SECRET_KEY].doc})
 
@@ -421,3 +457,93 @@ async def _complete(service: OidcService, db_path: str | None, public: PublicUrl
     _new, cookie = await sessions.login_with(request, ("oidc",), who)
     _send(alerts)
     return _redirect(flow["return_to"], cookie)
+
+
+# ---- back-channel logout (P6, §3.7) -----------------------------------------------------------
+
+def _logout_answer(status: int, retry_after: int | None = None) -> Response:
+    """No body: the caller learns only whether it worked (nothing that helps a guesser)."""
+    headers = {"Cache-Control": "no-store"}
+    if retry_after is not None:
+        headers["Retry-After"] = str(retry_after)
+    return Response(status_code=status, headers=headers)
+
+
+def logout_failed(guard: login.LoginGuard) -> Response:
+    """AFClaude itself failed (logged by the route): the provider gets "not done", the owner an alert."""
+    if guard.alert_due("oidc logout error", login._now()):
+        login.send_alert("A sign-out from your sign-in provider failed",
+                         "AFClaude could not handle a back-channel logout because of an error of its own (see the "
+                         "dashboard's log). The sessions it was about may still be signed in.")
+    return _logout_answer(400)
+
+
+async def _logout_token(request: Request) -> str | None:
+    """The `logout_token` of a form post, or None when the request isn't one, or too large."""
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+        return None
+    try:
+        body = await read_body(request, LOGOUT_BODY_MAX)
+        items = parse_qsl(body.decode("ascii"), strict_parsing=True, max_num_fields=LOGOUT_FIELDS_MAX)
+    except (ApiError, ValueError):          # too large; not ASCII or not a form (ValueError)
+        return None
+    tokens = [v for k, v in items if k == "logout_token"]
+    return tokens[0] if len(tokens) == 1 else None
+
+
+async def backchannel_logout(service: OidcService, db_path: str | None, guard: login.LoginGuard,
+                             request: Request) -> Response:
+    """POST /auth/oidc/backchannel-logout: the provider, server to server, says that a session or a person signed
+    out there. No cookie and no CSRF token: the signed token is the whole proof. 200 done, 400 not done, 429 slow
+    down. Anyone can call this, so a refusal is only logged (never the token): no audit row, nothing counted against
+    the address's sign-in tries, and no key fetch beyond oidc.JwksCache's own limit and LOGOUT_PAUSE_S."""
+    def look(conn: sqlite3.Connection) -> tuple[Config, str]:
+        return read_config(conn), login.client_key(conn, request)
+    config, address = await login._db(db_path, look)
+    now = login._now()
+    wait = service.logout_wait(address, now)
+    if wait:
+        return _logout_answer(429, int(wait) + 1)
+
+    def refused(why: object) -> Response:
+        log.warning("back-channel logout refused: %s", why)
+        return _logout_answer(400)
+    if not (config.enabled and config.backchannel_logout):
+        return refused("switched off")
+    token = await _logout_token(request)
+    if token is None:
+        return refused("no readable logout_token form")
+    if now < service.logout_paused_until:
+        return refused("the provider failed a moment ago")
+
+    def verify() -> oidc.LogoutToken:
+        meta, keys = service.provider(config.issuer)
+        return oidc.validate_logout_token(token, keys=keys, meta=meta, client_id=config.client_id, now=now)
+
+    try:
+        out = await service.call(verify, service.logout_slots)
+    except oidc.OidcError as e:
+        if e.code not in _TOKEN_CODES:
+            service.logout_paused_until = now + LOGOUT_PAUSE_S
+            if guard.alert_due("oidc provider", now):
+                login.send_alert("The dashboard's sign-in provider doesn't answer",
+                                 "A sign-out from your sign-in provider could not be checked because the provider "
+                                 "didn't give its keys. The sessions it was about may still be signed in.")
+        elif e.code == "logout_claims" and guard.alert_due("oidc logout", now):
+            # the provider's own signature: its real sign-outs may be failing, not someone's guess
+            login.send_alert("A sign-out from your sign-in provider was refused",
+                             "Your sign-in provider signed a back-channel logout that AFClaude refused (the "
+                             "dashboard's log says why). The sessions it was about may still be signed in.")
+        return refused(e)
+
+    def write(conn: sqlite3.Connection) -> dict[str, Any]:
+        done: dict[str, Any] = actions.perform(
+            conn, "auth.oidc_backchannel_logout",
+            {"issuer": out.issuer, "jti": out.jti, "subject": out.sub, "sid": out.sid}, actor="login", via="dashboard")
+        return done
+    try:
+        done = await login._db(db_path, write)
+    except store.InvalidTransition as e:        # used before, or switched off or changed meanwhile
+        return refused(e)
+    log.info("back-channel logout: %d session(s) ended", len(done["ended"]))
+    return _logout_answer(200)

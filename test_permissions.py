@@ -93,7 +93,8 @@ CLASSES = [
     (["user.create_person", "auth.forget_devices", "auth.oidc_configure"], OWNER_GLOBAL),
     (("user.set_display_tz auth.set_password auth.rehash_password auth.set_totp auth.use_totp_step "
       "auth.set_recovery_codes auth.use_recovery_code auth.remember_device auth.clear_factors auth.record_failure "
-      "auth.clear_failures auth.oidc_begin auth.oidc_claim_flow auth.oidc_identity auth.oidc_refused"
+      "auth.clear_failures auth.oidc_begin auth.oidc_claim_flow auth.oidc_identity auth.oidc_refused "
+      "auth.oidc_backchannel_logout"
       ).split(), exp("ARRRRRRRRRRRR")),
 ]
 SEPARATE = {"handoff.write", "grant.sync_groups", "setup.claim_code"}       # tested on their own below

@@ -566,6 +566,54 @@ class RsaProvider(IdTokenChecks):
     alg = "RS256"
 
 
+class LogoutTokenChecks(Base):
+    """validate_logout_token (P6, §3.7)."""
+
+    def claims(self, **over):
+        c = {"iss": ISSUER, "aud": CLIENT_ID, "iat": NOW, "exp": NOW + 120, "jti": "j-1", "sub": "user-1",
+             "sid": "sid-1", "events": {oidc.LOGOUT_EVENT: {}}}
+        c.update(over)
+        return {k: v for k, v in c.items() if v is not None}
+
+    def logout(self, token, now=NOW):
+        return oidc.validate_logout_token(token, keys=self.keys, meta=self.meta, client_id=CLIENT_ID, now=now)
+
+    def test_a_good_token(self):
+        out = self.logout(self.p.sign(self.claims(), header={"typ": "logout+jwt"}))
+        self.assertEqual((out.issuer, out.jti, out.sub, out.sid), (ISSUER, "j-1", "user-1", "sid-1"))
+        for over, want in (({"sub": None}, (None, "sid-1")), ({"sid": None}, ("user-1", None))):
+            out = self.logout(self.p.sign(self.claims(**over)))
+            self.assertEqual((out.sub, out.sid), want)
+        self.logout(self.p.sign(self.claims(exp=None, aud=[CLIENT_ID], azp=CLIENT_ID)))
+        self.logout(self.p.sign(self.claims(iat=NOW - oidc.LOGOUT_MAX_AGE_S, exp=None)))
+
+    def test_claims_that_are_refused(self):
+        event = oidc.LOGOUT_EVENT
+        for over in ({"iss": ISSUER + "/"}, {"iss": None}, {"aud": "else"}, {"aud": None}, {"aud": []},
+                     {"aud": [CLIENT_ID, "else"]}, {"azp": "else"}, {"iat": None}, {"iat": str(NOW)},
+                     {"iat": NOW - oidc.LOGOUT_MAX_AGE_S - 1}, {"iat": NOW + oidc.LEEWAY_S + 1},
+                     {"iat": float("nan")}, {"exp": NOW - oidc.LEEWAY_S - 1}, {"exp": "soon"}, {"events": None},
+                     {"events": [event]}, {"events": {}}, {"events": {event + "x": {}}},
+                     {"events": {event: {}, "other": {}}}, {"events": {event: True}}, {"nonce": "n-1"},
+                     {"nonce": ""}, {"sub": None, "sid": None}, {"sub": ""}, {"sub": "x" * (oidc.SUB_MAX + 1)},
+                     {"sid": 7}, {"jti": None}, {"jti": ""}, {"jti": 1}, {"jti": "x" * (oidc.JTI_MAX + 1)}):
+            with self.subTest(over=over):
+                self.refused("logout_claims", self.logout, self.p.sign(self.claims(**over)))
+
+    def test_signatures_that_are_refused(self):
+        stranger = ECKey.import_key(kit.ec_key(), parameters={"kid": self.p.current})
+        self.refused("bad_signature", self.logout, self.p.sign(self.claims(), key=stranger))
+        head, body, _sig = self.p.sign(self.claims()).split(".")
+        none = b64url(json.dumps({"alg": "none", "kid": self.p.current}).encode())
+        self.refused("alg_not_allowed", self.logout, f"{none}.{body}.")
+        hmac = jwt.encode({"alg": "HS256", "kid": self.p.current}, self.claims(),
+                          OctKey.import_key("k" * 64), algorithms=["HS256"])
+        self.refused("alg_not_allowed", self.logout, hmac)
+        for junk in ("", "x", "a.b.c", "\u00e9.\u00e9.\u00e9", head + "." + body):
+            with self.subTest(junk=junk):
+                self.refused("logout_malformed", self.logout, junk)
+
+
 @unittest.skipIf(bool(SKIP), SKIP)
 class SecondFactor(unittest.TestCase):
     def token(self, amr=(), acr=None):

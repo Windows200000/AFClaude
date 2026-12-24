@@ -410,6 +410,207 @@ class Unreachable(Base):
         self.assertEqual(asyncio.run(freed()), "done")
 
 
+class BackChannelLogout(Base):
+    """POST /auth/oidc/backchannel-logout (P6, §3.7): the provider says who signed out there."""
+
+    def token(self, sign=None, **over):
+        self.jtis = getattr(self, "jtis", 0) + 1
+        now = int(self.clock().timestamp())
+        c = {"iss": idp.ISSUER, "aud": idp.CLIENT_ID, "iat": now, "exp": now + 120, "jti": f"j-{self.jtis}",
+             "events": {idp.oidc.LOGOUT_EVENT: {}}}
+        c.update(over)
+        return self.provider.sign({k: v for k, v in c.items() if v is not None}, **(sign or {}))
+
+    def logout(self, token=None, c=None, **claims):
+        """As the provider calls: no cookie, no CSRF token, no Origin."""
+        c = c or self.browser("198.51.100.7")
+        r = c.post(oidc_login.LOGOUT_PATH, data={"logout_token": token or self.token(**claims)})
+        self.assertEqual(r.content, b"")
+        self.assertEqual(r.headers["cache-control"], "no-store")
+        self.assertNotIn("set-cookie", r.headers)
+        return r
+
+    def three_sign_ins(self):
+        """alice twice (two provider sessions), bob once, and ann with her password."""
+        browsers = []
+        for claims in ({"sid": "sid-1"}, {"sid": "sid-2"},
+                       {"sub": "user-2", "sid": "sid-3", "preferred_username": "bob"}):
+            c = self.browser()
+            self.assertEqual(self.login_oidc(c, **claims).headers["location"], "/")
+            browsers.append(c)
+        c = self.browser()
+        self.signed_in(c)
+        return [*browsers, c]
+
+    def signed(self, browsers):
+        return [self.me(c)["user"] is not None for c in browsers]
+
+    def test_a_sid_ends_that_session_and_no_other(self):
+        browsers = self.three_sign_ins()
+        self.assertEqual(self.logout(sid="sid-1", sub="user-1").status_code, 200)
+        self.assertEqual(self.signed(browsers), [False, True, True, True])
+        rows = self.rows("SELECT oidc_sid, end_reason FROM auth_sessions WHERE ended_at IS NOT NULL")
+        self.assertEqual([tuple(r) for r in rows], [("sid-1", "revoked")])
+        self.assertEqual([a["by"] for a in self.audit("auth.oidc_backchannel_logout")], ["sid"])
+        dump = "".join(str(tuple(r)) for r in self.rows(
+            "SELECT * FROM audit_log WHERE action='auth.oidc_backchannel_logout'"))
+        self.assertNotIn("sid-1", dump)
+        self.assertNotIn("j-1", dump)
+
+    def test_a_subject_ends_every_session_of_that_person_only(self):
+        browsers = self.three_sign_ins()
+        self.assertEqual(self.logout(sub="user-1").status_code, 200)
+        self.assertEqual(self.signed(browsers), [False, False, True, True])
+        self.assertEqual([a["by"] for a in self.audit("auth.oidc_backchannel_logout")], ["sub"])
+
+    def test_nobody_known_is_done_and_changes_nothing(self):
+        browsers = self.three_sign_ins()
+        for claims in ({"sid": "sid-9"}, {"sub": "nobody"}):
+            self.assertEqual(self.logout(**claims).status_code, 200, claims)
+        self.assertEqual(self.signed(browsers), [True] * 4)
+        self.assertEqual(self.audit("auth.oidc_backchannel_logout"), [])
+
+    def test_a_token_works_once_even_after_a_restart(self):
+        c = self.browser()
+        self.login_oidc(c)
+        token = self.token(sub="user-1")
+        self.assertEqual(self.logout(token).status_code, 200)
+        again = self.browser()
+        self.login_oidc(again)
+        with self.assertLogs("dashboard", "WARNING") as logs:
+            self.assertEqual(self.logout(token).status_code, 400)
+        self.assertNotIn(token, "\n".join(logs.output))
+        self.app = self.new_app()
+        self.assertEqual(self.logout(token).status_code, 400)
+        again = self.browser()
+        self.login_oidc(again)
+        self.assertEqual(self.logout(token).status_code, 400)
+        self.assertIsNotNone(self.me(again)["user"])
+        self.assertEqual(len(self.audit("auth.oidc_backchannel_logout")), 1)
+        # after its day the jti is forgotten (the token itself is long too old by then)
+        self.clock.advance(minutes=25 * 60)
+        self.assertEqual(self.logout(token).status_code, 400)
+        self.assertEqual(self.logout(sub="user-1").status_code, 200)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM oidc_logout_jtis")[0][0], 1)
+
+    def test_a_bad_token_is_a_bare_400_that_writes_nothing(self):
+        c = self.browser()
+        self.login_oidc(c)
+        before = self.rows("SELECT COUNT(*) FROM audit_log")[0][0]
+        stranger = idp.ECKey.import_key(idp.kit.ec_key(), parameters={"kid": self.provider.current})
+        old = int(self.clock().timestamp()) - 400
+        with self.assertLogs("dashboard", "WARNING"):
+            for token in (self.token(sub="user-1", nonce="n"), self.token(sub="user-1", events={}),
+                          self.token(sub="user-1", iat=old), self.token(sub="user-1", aud="else"),
+                          self.token(sub="user-1", iss="https://else.example.test"),
+                          self.token(sub="user-1", sign={"key": stranger}), "junk"):
+                self.assertEqual(self.logout(token).status_code, 400)
+        self.assertIsNotNone(self.me(c)["user"])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM audit_log")[0][0], before)
+        self.assertEqual(self.rows("SELECT * FROM auth_failures"), [])
+        self.assertEqual(self.rows("SELECT * FROM oidc_logout_jtis"), [])
+        # the provider's own signature on claims we refuse: the owner hears of it, once
+        self.assertEqual(len([s for s, _ in self.alerts if "sign-out" in s]), 1, self.alerts)
+
+    def test_made_up_tokens_alert_nobody_and_fetch_the_keys_once(self):
+        stranger = idp.ECKey.import_key(idp.kit.ec_key(), parameters={"kid": "zz"})
+        self.alerts.clear()
+        with self.assertLogs("dashboard", "WARNING"):
+            for _ in range(8):
+                token = self.token(sub="user-1", sign={"key": stranger, "kid": "zz"})
+                self.assertEqual(self.logout(token).status_code, 400)
+        self.assertLessEqual(self.provider.hits["jwks"], 2)
+        self.assertEqual(self.alerts, [])
+
+    def test_a_provider_that_is_down_is_asked_once_per_pause(self):
+        calls = []
+
+        def hang(request):
+            calls.append(request.url.path)
+            return httpx2.Response(503)
+        self.app = create_app(tl.PUBLIC, self.dist, tl.sessions.SessionStore(self.db), db_path=self.db,
+                              oidc_transport=httpx2.MockTransport(hang))
+        with self.assertLogs("dashboard", "WARNING"):
+            for _ in range(5):
+                self.assertEqual(self.logout(sub="user-1").status_code, 400)
+            self.assertEqual(len(calls), 1)
+            self.clock.advance(minutes=1)
+            self.assertEqual(self.logout(sub="user-1").status_code, 400)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len([s for s, _ in self.alerts if "provider" in s]), 1, self.alerts)
+
+    def test_switched_off(self):
+        c = self.browser()
+        self.login_oidc(c)
+        for values in ({"auth_oidc_backchannel_logout": False},
+                       {"auth_oidc_backchannel_logout": True, "auth_oidc_enabled": False}):
+            actions.perform(self.conn, "auth.oidc_configure", {"values": values}, actor=f"user:{self.ann}",
+                            via="dashboard")
+            self.app = self.new_app()
+            hits = dict(self.provider.hits)
+            with self.assertLogs("dashboard", "WARNING"):
+                self.assertEqual(self.logout(sub="user-1").status_code, 400)
+            self.assertEqual(self.provider.hits, hits)
+        self.assertEqual(len(self.rows("SELECT * FROM auth_sessions WHERE ended_at IS NULL")), 1)
+
+    def test_only_a_small_form_with_one_token(self):
+        c = self.browser()
+        token = self.token(sub="user-1")
+        form = {"content-type": "application/x-www-form-urlencoded"}
+        with self.assertLogs("dashboard", "WARNING"):
+            for kw in ({"json": {"logout_token": token}}, {"data": {}}, {"data": {"logout_token": [token, token]}},
+                       {"content": f"logout_token={token}".encode()},
+                       {"content": b"logout_token=%s&x=%s" % (token.encode(), b"y" * 20_000), "headers": form},
+                       {"content": b"logout_token=\xff", "headers": form},
+                       {"content": "&".join(f"a{i}=1" for i in range(50)).encode(), "headers": form}):
+                self.assertEqual(c.post(oidc_login.LOGOUT_PATH, **kw).status_code, 400, list(kw))
+        self.assertEqual(self.rows("SELECT * FROM oidc_logout_jtis"), [])
+
+    def test_the_rate_limit_is_per_address_and_locks_no_sign_in(self):
+        c = self.browser()
+        with self.assertLogs("dashboard", "WARNING"):
+            for _ in range(oidc_login.LOGOUT_PER_MINUTE):
+                self.assertEqual(c.post(oidc_login.LOGOUT_PATH, data={"logout_token": "x"}).status_code, 400)
+            r = c.post(oidc_login.LOGOUT_PATH, data={"logout_token": "x"})
+        self.assertEqual(r.status_code, 429, r.text)
+        self.assertGreater(int(r.headers["retry-after"]), 0)
+        self.assertEqual(self.logout(sub="nobody").status_code, 200)        # another address
+        self.assertEqual(self.login_oidc(c).headers["location"], "/")       # the same one signs in
+        self.clock.advance(minutes=2)
+        self.assertEqual(self.logout(c=c, sub="nobody").status_code, 200)
+
+    def test_our_own_error_is_a_400_and_an_alert(self):
+        with mock.patch.object(idp.oidc, "validate_logout_token", side_effect=RuntimeError("boom")):
+            with self.assertLogs("afclaude.web", "ERROR"):
+                r = self.logout(sub="user-1")
+        self.assertEqual(r.status_code, 400)
+        self.assertIsNone(r.headers.get("location"))
+        self.assertEqual(len([s for s, _ in self.alerts if "sign-out" in s]), 1, self.alerts)
+
+    def test_the_settings_say_whether_the_provider_offers_it(self):
+        c = self.browser()
+        self.signed_in(c)
+
+        def view():
+            r = c.get("/api/v1/auth/oidc/settings", headers={"Sec-Fetch-Site": "same-origin"})
+            self.assertEqual(r.status_code, 200, r.text)
+            return r.json()
+        self.assertEqual((view()["backchannel_logout_supported"], view()["backchannel_logout_uri"]),
+                         (True, tl.PUBLIC + oidc_login.LOGOUT_PATH))
+        del self.provider.meta["backchannel_logout_supported"]
+        self.clock.advance(minutes=1)
+        self.app = self.new_app()
+        c = self.browser()
+        self.signed_in(c)
+        self.assertIs(view()["backchannel_logout_supported"], False)
+        self.provider.down = True
+        self.app = self.new_app()
+        c = self.browser()
+        self.signed_in(c)
+        with self.assertLogs("dashboard", "WARNING"):
+            self.assertIsNone(view()["backchannel_logout_supported"])
+
+
 class Settings(Base):
     def save(self, c, body, token=None):
         return self.post(c, "auth/oidc/settings", body, token)

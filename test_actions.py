@@ -1352,7 +1352,8 @@ class EveryAction(Base):
                                                  "install.validation",      # excluded: needs a restore record (test_validate_restore)
                                                  # the sign-in provider's: need a set-up provider (test_dashboard_oidc)
                                                  "auth.oidc_configure", "auth.oidc_begin", "auth.oidc_claim_flow",
-                                                 "auth.oidc_identity", "auth.oidc_refused"})
+                                                 "auth.oidc_identity", "auth.oidc_refused",
+                                                 "auth.oidc_backchannel_logout"})
         extra = 0                               # decision.confirm also audits the deletion of what it replaces
         for i, (name, params) in enumerate(script, 1):
             if name == "grant.sync_groups":     # a person user, as phase 6a will create them

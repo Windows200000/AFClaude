@@ -106,6 +106,8 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                sign-in failures are counted apart.
                identities, oidc_flows, oidc_client_secret and auth_sessions.oidc_sid (phase 6b P5, additive the
                same way, OIDC_SCHEMA): sign-in through an OIDC provider (dashboard/oidc_login.py).
+               oidc_logout_jtis (6b P6, additive the same way, OIDC_LOGOUT_SCHEMA): back-channel logout
+               tokens already taken.
                setup_codes (phase 6a W7, additive the same way, SETUP_SCHEMA): the one-time setup
                code (first owner) and admin reset-auth codes (dashboard/setup.py; actions.py's
                setup.mint_code / setup.claim_code write it; only a code's hash is ever stored).
@@ -1131,6 +1133,15 @@ CREATE TABLE IF NOT EXISTS oidc_client_secret (
   updated_by TEXT NOT NULL);
 """
 
+# phase 6b P6 (§3.7): the `jti` of every back-channel logout token taken, as sha256(issuer, jti), for a day, so a
+# token can't be used twice, not even after a restart.
+OIDC_LOGOUT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS oidc_logout_jtis (
+  jti_sha256 TEXT PRIMARY KEY,
+  expires_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS oidc_logout_jtis_expires ON oidc_logout_jtis(expires_at);
+"""
+
 TYPED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS typed_messages (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1844,6 +1855,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(ROLES_SCHEMA)
     conn.executescript(CREDENTIAL_SCHEMA)
     conn.executescript(OIDC_SCHEMA)
+    conn.executescript(OIDC_LOGOUT_SCHEMA)
     with transaction(conn):    # BEGIN IMMEDIATE: concurrent connects add each column once
         _init_decisions_fts(conn)
         conn.execute("INSERT OR IGNORE INTO accounts(id, label, created_at) VALUES (?, ?, ?)",
@@ -4121,6 +4133,25 @@ def prune_oidc_flows(conn: sqlite3.Connection) -> int:
 
 def delete_oidc_flows(conn: sqlite3.Connection) -> int:
     return conn.execute("DELETE FROM oidc_flows").rowcount
+
+
+def add_logout_jti(conn: sqlite3.Connection, jti_sha256: str, expires_at: str) -> bool:
+    """Remember a logout token's `jti`. -> False when it is there already (the token was used)."""
+    return conn.execute("INSERT OR IGNORE INTO oidc_logout_jtis(jti_sha256, expires_at) VALUES (?, ?)",
+                        (jti_sha256, expires_at)).rowcount == 1
+
+
+def prune_logout_jtis(conn: sqlite3.Connection) -> int:
+    """Drop the `jti`s past their day."""
+    return conn.execute("DELETE FROM oidc_logout_jtis WHERE expires_at<?", (now_iso(),)).rowcount
+
+
+def open_sessions_of_oidc_sid(conn: sqlite3.Connection, issuer: str, sid: str) -> list[Row]:
+    """The open sessions that began with the provider session `sid`, of people who sign in through `issuer`
+    (a `sid` is only unique at its own provider)."""
+    rows = conn.execute("SELECT * FROM auth_sessions WHERE oidc_sid=? AND ended_at IS NULL "
+                        "AND user_id IN (SELECT user_id FROM identities WHERE issuer=?) ORDER BY id", (sid, issuer))
+    return [r for r in (_auth_session(x) for x in rows) if r is not None]
 
 
 def get_oidc_client_secret(conn: sqlite3.Connection) -> str | None:

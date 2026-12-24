@@ -734,6 +734,21 @@
       "title": "Backchannel Logout",
       "type": "boolean"
      },
+     "backchannel_logout_supported": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Backchannel Logout Supported"
+     },
+     "backchannel_logout_uri": {
+      "title": "Backchannel Logout Uri",
+      "type": "string"
+     },
      "client_id": {
       "title": "Client Id",
       "type": "string"
@@ -791,7 +806,9 @@
      "groups_claim",
      "group_map",
      "backchannel_logout",
+     "backchannel_logout_supported",
      "redirect_uri",
+     "backchannel_logout_uri",
      "docs"
     ],
     "title": "OidcSettingsResponse",

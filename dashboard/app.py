@@ -72,7 +72,7 @@ def create_app(public_url: str, static_dir: str, sessions: SessionBackend, *, db
 
     routes: list[BaseRoute] = [Route(ep.path, endpoint_app(ep, ctx), methods=[ep.method])
                                for ep in table]
-    routes += [Route(r.path, browser_endpoint(r, ctx), methods=["GET"]) for r in BROWSER_ROUTES]
+    routes += [Route(r.path, browser_endpoint(r, ctx), methods=[r.method]) for r in BROWSER_ROUTES]
     routes += [
         Route("/api", api_unknown, methods=ALL_METHODS),
         Route("/api/{rest:path}", api_unknown, methods=ALL_METHODS),

@@ -6190,10 +6190,15 @@ OIDC_PURPOSES = ("login",)          # 'link' and 'stepup' are not built yet
 OIDC_FLOW_TTL = timedelta(minutes=10)
 OIDC_SETTINGS = tuple(k for k in SETTINGS if k.startswith("auth_oidc_") and k != OIDC_SECRET_KEY)
 _OIDC_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,39}\Z")
+OIDC_JTI_KEEP = timedelta(days=1)   # far longer than a logout token is accepted (oidc.LOGOUT_MAX_AGE_S)
 
 
 class OidcSetupNeeded(Forbidden):
     """An OIDC sign-in on an install without an owner: the first owner is the setup link's holder (D-293)."""
+
+
+class LogoutReplayed(store.InvalidTransition):
+    """A back-channel logout token that was already taken."""
 
 
 class OidcRevoked(store.InvalidTransition):
@@ -6387,6 +6392,45 @@ def auth_oidc_refused(conn: sqlite3.Connection, ctx: Ctx, code: Any, reason: Any
         raise ValueError("code and reason must be short codes")
     uid = None if user_id is None else _user_id(user_id)
     return Result({}, uid or "auth_oidc", None, {"code": code, "reason": reason, "user_id": uid})
+
+
+@action("auth.oidc_backchannel_logout", "auth_session", secret=("jti", "sid"))
+def auth_oidc_backchannel_logout(conn: sqlite3.Connection, ctx: Ctx, issuer: Any, jti: Any, subject: Any = None,
+                                 sid: Any = None) -> Result:
+    """A validated back-channel logout token of the provider (§3.7): its `jti` is taken (LogoutReplayed when it
+    was before) and the sessions end, in one transaction. With `sid`: the sessions that began with that provider
+    session. With `subject` alone: every session of the person linked to (issuer, subject), and their remembered
+    devices, as for any "end this person's logins". A token that names nobody here ends nothing (no audit row).
+    -> {ended: [session ids], forgotten_devices: [ids]}."""
+    _oidc_provider_is(conn, issuer)
+    if not get_setting(conn, "auth_oidc_backchannel_logout"):
+        raise store.InvalidTransition("back-channel logout is switched off")
+    if not isinstance(jti, str) or not jti or subject is None and sid is None:
+        raise ValueError("a logout names a jti and a subject or a sid")
+    if not all(v is None or isinstance(v, str) and v for v in (subject, sid)):
+        raise ValueError("subject and sid must be non-empty text")
+    store.prune_logout_jtis(conn)
+    digest = hashlib.sha256(f"{issuer}\0{jti}".encode("utf-8", "surrogatepass")).hexdigest()
+    if not store.add_logout_jti(conn, digest, store.iso_ms(store._utcnow() + OIDC_JTI_KEEP)):
+        raise LogoutReplayed("this logout token was already used")
+    ended: list[int] = []
+    forgotten: list[int] = []
+    users: list[int] = []
+    if sid is not None:
+        for row in store.open_sessions_of_oidc_sid(conn, issuer, sid):
+            if store.end_auth_session(conn, row["id"], "revoked"):
+                ended.append(row["id"])
+                users.append(row["user_id"])
+    else:
+        identity = store.find_identity(conn, issuer, subject)
+        if identity is not None:
+            users = [identity["user_id"]]
+            ended, forgotten = _end_logins(conn, users[0], None)
+    target = f"user:{users[0]}" if len(set(users)) == 1 else "auth_oidc"
+    out = {"ended": ended, "forgotten_devices": forgotten}
+    return Result(out, target, {"open": ended, "remembered": forgotten},
+                  {"open": [], "remembered": [], "by": "sid" if sid is not None else "sub"},
+                  changed=bool(ended or forgotten))
 
 
 def _rename(conn: sqlite3.Connection, user: store.Row, label: Any, version: Any) -> Result:
