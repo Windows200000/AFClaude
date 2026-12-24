@@ -296,6 +296,32 @@ class SessionStore:
         max_age = await run_in_threadpool(run)
         return Session(id_sha256(raw), csrf_token(raw), None, tuple(names)), cookie_header(raw, max_age)
 
+    async def login_with(self, request: Request, done: Sequence[str],
+                         who: Callable[[sqlite3.Connection], tuple[int, str | None]]) -> tuple[Session, str]:
+        """login() for a sign-in whose user comes out of writes of its own (OIDC: the identity and its groups).
+        `who` makes them and returns (user id, the provider's session id), in the same transaction as the new
+        session, so a refusal of either leaves nothing behind."""
+        names, old, raw = _factor_names(done), cookie_id(request), new_id()
+
+        def write(conn: sqlite3.Connection) -> None:
+            with store.transaction(conn):
+                user_id, oidc_sid = who(conn)
+                actions.perform(conn, "auth.session_login",
+                                {"user_id": user_id, "id_sha256": id_sha256(raw), "csrf_sha256": csrf_sha256(raw),
+                                 "factors": names, "replaces": id_sha256(old) if old is not None else None,
+                                 "user_agent": _user_agent(request), "address_key": client_key(conn, request),
+                                 "oidc_sid": oidc_sid}, actor=f"user:{user_id}", via="dashboard")
+
+        def run() -> int:
+            conn = self._connect()
+            try:
+                store.retrying(lambda: write(conn), conn)
+                return _max_age(conn)
+            finally:
+                conn.close()
+        max_age = await run_in_threadpool(run)
+        return Session(id_sha256(raw), csrf_token(raw), None, tuple(names)), cookie_header(raw, max_age)
+
     async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,
                      change: Callable[[sqlite3.Connection], None] | None = None) -> tuple[Session, str]:
         """A new id for the session (a step-up, `step_up=True`, or a factor change, `done` = the

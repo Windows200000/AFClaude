@@ -180,6 +180,62 @@ export interface MeUser {
   readonly time_zone_moves_run_hours: boolean;
 }
 
+export interface OidcBeginRequest {
+  readonly return_to?: string;
+}
+
+export interface OidcBeginResponse {
+  readonly url: string;
+}
+
+/**
+ * A group of the provider and what its members get: "owner" or "<project>:<manager|editor|viewer>".
+ */
+export interface OidcGroupEntry {
+  readonly group: string;
+  readonly grant: string;
+}
+
+/**
+ * GET /api/v1/auth/oidc: what the sign-in page needs to offer the provider.
+ */
+export interface OidcInfoResponse {
+  readonly enabled: boolean;
+  readonly label: string;
+}
+
+/**
+ * Only the fields present are changed; null sets the default again (client_secret: removes it).
+ */
+export interface OidcSettingsRequest {
+  readonly enabled?: boolean | null;
+  readonly issuer?: string | null;
+  readonly client_id?: string | null;
+  readonly client_secret?: string | null;
+  readonly label?: string | null;
+  readonly scopes?: string | null;
+  readonly groups_claim?: string | null;
+  readonly group_map?: readonly OidcGroupEntry[] | null;
+  readonly backchannel_logout?: boolean | null;
+}
+
+/**
+ * GET /api/v1/auth/oidc/settings (owners). The client secret is never in an answer.
+ */
+export interface OidcSettingsResponse {
+  readonly enabled: boolean;
+  readonly issuer: string;
+  readonly client_id: string;
+  readonly client_secret_set: boolean;
+  readonly label: string;
+  readonly scopes: string;
+  readonly groups_claim: string;
+  readonly group_map: readonly OidcGroupEntry[];
+  readonly backchannel_logout: boolean;
+  readonly redirect_uri: string;
+  readonly docs: { readonly [key: string]: string };
+}
+
 /**
  * POST /api/v1/account/password.
  */
@@ -318,6 +374,10 @@ export const ENDPOINTS = {
   api_schema: { method: "GET", path: "/api/v1/schema.json", access: "session", role: "viewer", idempotent: false },
   me: { method: "GET", path: "/api/v1/me", access: "public", role: null, idempotent: false },
   auth_login: { method: "POST", path: "/api/v1/auth/login", access: "public", role: null, idempotent: false },
+  auth_oidc_info: { method: "GET", path: "/api/v1/auth/oidc", access: "public", role: null, idempotent: false },
+  auth_oidc_begin: { method: "POST", path: "/api/v1/auth/oidc/begin", access: "public", role: null, idempotent: false },
+  auth_oidc_settings: { method: "GET", path: "/api/v1/auth/oidc/settings", access: "session", role: "owner", idempotent: false },
+  auth_oidc_settings_save: { method: "POST", path: "/api/v1/auth/oidc/settings", access: "session", role: "owner", idempotent: false },
   setup_status: { method: "GET", path: "/api/v1/setup/status", access: "public", role: null, idempotent: false },
   setup_check: { method: "POST", path: "/api/v1/setup/check", access: "public", role: null, idempotent: false },
   setup_begin: { method: "POST", path: "/api/v1/setup/begin", access: "public", role: null, idempotent: false },
@@ -345,6 +405,10 @@ export interface EndpointTypes {
   readonly api_schema: { readonly params: null; readonly request: null; readonly response: ApiSchemaResponse };
   readonly me: { readonly params: null; readonly request: null; readonly response: MeResponse };
   readonly auth_login: { readonly params: null; readonly request: LoginRequest; readonly response: LoginResponse };
+  readonly auth_oidc_info: { readonly params: null; readonly request: null; readonly response: OidcInfoResponse };
+  readonly auth_oidc_begin: { readonly params: null; readonly request: OidcBeginRequest; readonly response: OidcBeginResponse };
+  readonly auth_oidc_settings: { readonly params: null; readonly request: null; readonly response: OidcSettingsResponse };
+  readonly auth_oidc_settings_save: { readonly params: null; readonly request: OidcSettingsRequest; readonly response: OidcSettingsResponse };
   readonly setup_status: { readonly params: null; readonly request: null; readonly response: SetupStatusResponse };
   readonly setup_check: { readonly params: null; readonly request: SetupCheckRequest; readonly response: SetupCheckResponse };
   readonly setup_begin: { readonly params: null; readonly request: SetupBeginRequest; readonly response: SetupBeginResponse };

@@ -29,7 +29,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, Optional
+from typing import Any, Final, Literal, Optional
 
 import afclaude_config
 import host
@@ -553,6 +553,10 @@ def _proj(scope: str = "project_strict", human: roles.Role = "editor", **kw: Any
 
 
 OWNER = Perm()                                                       # global, owner only: nobody else
+# Who may change the sign-in provider (the owner's decision is open): True = only a signed-in human owner on the
+# dashboard; False = whoever the matrix counts as owner (Claude chats acting as owner too).
+OIDC_CONFIG_HUMAN_ONLY: Final = True
+
 SELF = Perm(human=None, kinds=("user",), kinds_if="self_user", note="a person's own account")
 LINK_FACTOR = Perm(human=None, kinds=("user", "setup"), kinds_if="self_or_link",
                    note="a person's own account, or the setup page spending a link for it")
@@ -729,6 +733,12 @@ MATRIX: dict[str, Perm] = {
     "auth.use_recovery_code": SELF,
     "auth.remember_device": SELF,
     "auth.forget_devices": Perm(kinds=("user",), kinds_if="self_user", note="an owner, or one's own"),
+    # phase 6b P5: the sign-in provider (narrowed in actions.py by OIDC_CONFIG_HUMAN_ONLY) and its sign-in's steps
+    "auth.oidc_configure": OWNER,
+    "auth.oidc_begin": Perm(human=None, kinds=("login",)),
+    "auth.oidc_claim_flow": Perm(human=None, kinds=("login",)),
+    "auth.oidc_identity": Perm(human=None, kinds=("login",)),
+    "auth.oidc_refused": Perm(human=None, kinds=("login",)),
     "auth.clear_factors": Perm(human=None, note="admin reset-auth, on the host"),
     "auth.clear_failures": Perm(human=None, note="admin reset-auth, on the host"),
     "auth.record_failure": Perm(human=None, kinds=("login",)),

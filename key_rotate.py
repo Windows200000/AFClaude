@@ -122,22 +122,23 @@ def _own_file(path: str) -> None:
                           "could not read the new key; nothing was changed")
 
 
-def _unlisted(conn: sqlite3.Connection, old: bytes, listed: int) -> None:
+def _unlisted(conn: sqlite3.Connection, old: bytes, listed: dict[tuple[str, str], int]) -> None:
     """Stop when the database holds a value sealed under the current key that this code does not re-seal (a newer
     version's, or one left out of masterkey.SEALED_COLUMNS): after the rotation nothing could open it any more."""
     mark = f"{masterkey.VERSION}:{masterkey.key_id(old)}:"
     for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
         for col in [c[1] for c in conn.execute(f'PRAGMA table_info("{table}")')]:
             n = conn.execute(f'SELECT count(*) FROM "{table}" WHERE instr("{col}", ?)', (mark,)).fetchone()[0]
-            if n != (listed if (table, col) in masterkey.SEALED_COLUMNS else 0):
+            if n != (listed.get((table, col), 0) if (table, col) in masterkey.SEALED_COLUMNS else 0):
                 raise RotateError(f"{table}.{col} holds {n} value(s) sealed under the current key and this version would "
                                   "not re-seal all of them: rotate with the AFClaude version that wrote them; nothing "
                                   "was changed")
 
 
-def _reseal(conn: sqlite3.Connection, old: bytes, new: bytes) -> list[list[Any]]:
-    """[[credential id, sealed now, sealed under `new`]] for every sealed row; one that the current key cannot
-    open stops the rotation before anything is written."""
+def _reseal(conn: sqlite3.Connection, old: bytes, new: bytes) -> tuple[list[list[Any]], list[str] | None]:
+    """[[credential id, sealed now, sealed under `new`]] for every sealed row, and [sealed now, sealed under `new`]
+    of the OIDC client secret (None when none is set); one that the current key cannot open stops the rotation
+    before anything is written."""
     values: list[list[Any]] = []
     for row in store.sealed_credentials(conn):
         purpose, context = masterkey.SEALED_KINDS[row["kind"]], str(row["user_id"])
@@ -147,8 +148,18 @@ def _reseal(conn: sqlite3.Connection, old: bytes, new: bytes) -> list[list[Any]]
             raise RotateError(f"credential row {row['id']} (user {row['user_id']}, {row['kind']}) can't be opened "
                               f"with the current key: {e}; nothing was changed") from e
         values.append([row["id"], row["secret"], masterkey.seal_with(new, purpose, plain, context)])
-    _unlisted(conn, old, len(values))
-    return values
+    oidc_secret = None
+    sealed = store.get_oidc_client_secret(conn)
+    if sealed is not None:
+        try:
+            plain = masterkey.open_with(old, masterkey.OIDC_SECRET_PURPOSE, sealed)
+        except masterkey.MasterKeyError as e:
+            raise RotateError(f"the OIDC client secret can't be opened with the current key: {e}; "
+                              "nothing was changed") from e
+        oidc_secret = [sealed, masterkey.seal_with(new, masterkey.OIDC_SECRET_PURPOSE, plain)]
+    _unlisted(conn, old, {("credentials", "secret"): len(values),
+                          ("oidc_client_secret", "secret"): 0 if oidc_secret is None else 1})
+    return values, oidc_secret
 
 
 def _rotate(conn: sqlite3.Connection, db: str, data_dir: str, actor: str) -> dict[str, Any]:
@@ -181,17 +192,19 @@ def _rotate(conn: sqlite3.Connection, db: str, data_dir: str, actor: str) -> dic
     if pending is not None:                         # an earlier run that never committed: its key sealed nothing
         os.unlink(os.path.join(data_dir, masterkey.NEW_KEY_FILE))
     new = os.urandom(masterkey.KEY_BYTES)
-    values = _reseal(conn, old, new)
+    values, oidc_secret = _reseal(conn, old, new)
     _write_new(data_dir, new)
     try:
         actions.perform(conn, "masterkey.rotate", {"old_check": have, "check": masterkey.check_value(new),
-                                                   "key_id": masterkey.key_id(new), "values": values},
+                                                   "key_id": masterkey.key_id(new), "values": values,
+                                                   "oidc_secret": oidc_secret},
                         actor=actor, via="cli")
     except BaseException:
         _drop_uncommitted(db, data_dir, have)
         raise
     _install(data_dir)
-    return {"finished": False, "key_id": masterkey.key_id(new), "resealed": len(values)}
+    return {"finished": False, "key_id": masterkey.key_id(new),
+            "resealed": len(values) + (oidc_secret is not None)}
 
 
 def rotate(db: str, actor: str) -> dict[str, Any]:

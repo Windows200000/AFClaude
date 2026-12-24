@@ -68,11 +68,13 @@ PURPOSE_RE: Final = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 ACTOR: Final = "runner:masterkey"
 TOTP_PURPOSE: Final = "totp-seed"
 PEPPER_PURPOSE: Final = "recovery-pepper"
+OIDC_SECRET_PURPOSE: Final = "oidc-client-secret"
 # What the database holds sealed: credentials.secret, by row kind, under this purpose with str(user_id) as the
 # context. A rotation re-seals exactly these (store.SEALED_CREDENTIAL_KINDS; test_key_rotate.py checks that
 # every sealed column of the schema is here).
 SEALED_KINDS: Final = {"totp": TOTP_PURPOSE, "recovery_pepper": PEPPER_PURPOSE}
-SEALED_COLUMNS: Final = (("credentials", "secret"),)      # (table, column); a new one needs its re-seal too
+# (table, column); a new one needs its re-seal too
+SEALED_COLUMNS: Final = (("credentials", "secret"), ("oidc_client_secret", "secret"))
 
 
 class MasterKeyError(Exception):

@@ -1,0 +1,405 @@
+"""Tests of the sign-in through an OIDC provider (dashboard/oidc_login.py, phase 6b P5): the flow and its single
+use, the group map, refusals, the settings and their secret. The provider is test_oidc's, in process; the app and
+its harness are test_dashboard_login's."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import unittest
+from unittest import mock
+from urllib.parse import urlencode
+
+import testenv  # noqa: E402,F401  (temp DB first)
+import actions
+import masterkey
+import store
+import test_dashboard_login as tl
+
+SKIP = tl.SKIP
+if not SKIP:
+    import httpx2
+
+    import permissions
+    import test_oidc as idp
+    from dashboard import oidc_login
+    from dashboard.app import create_app
+
+SECRET_FIELD = "client_secret"
+
+
+@unittest.skipIf(bool(SKIP), SKIP)
+class Base(tl.Case):
+    """ann is an owner and has set the provider up, with admins as owners."""
+    def setUp(self):
+        self.provider = idp.FakeProvider()
+        super().setUp()
+        actions.perform(self.conn, "grant.set", {"user_id": self.ann, "scope": "owner"}, actor="cli", via="cli")
+        self.project = store.add_project(self.conn, "demo")["id"]
+        self.configure()
+
+    def new_app(self):
+        return create_app(tl.PUBLIC, self.dist, tl.sessions.SessionStore(self.db), db_path=self.db,
+                          oidc_transport=self.provider.transport())
+
+    def configure(self, enabled=True, group_map=None, issuer=None, secret=None, actor=None, via="dashboard"):
+        values = {"auth_oidc_enabled": enabled, "auth_oidc_issuer": issuer or idp.ISSUER,
+                  "auth_oidc_client_id": idp.CLIENT_ID,
+                  "auth_oidc_group_map": [{"group": "afclaude-admins", "grant": "owner"}]
+                  if group_map is None else group_map}
+        sealed = masterkey.seal(masterkey.OIDC_SECRET_PURPOSE, (secret or idp.SECRET).encode())
+        return actions.perform(self.conn, "auth.oidc_configure", {"values": values, "client_secret": sealed},
+                               actor=actor or f"user:{self.ann}", via=via)
+
+    def begin(self, c, return_to="/"):
+        r = self.post(c, "auth/oidc/begin", {"return_to": return_to})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["url"]
+
+    def answer(self, url, **claims):
+        now = int(self.clock().timestamp())
+        return self.provider.authorize(url, **{"exp": now + 300, "iat": now, "auth_time": now - 5} | claims)
+
+    def callback(self, c, params):
+        return c.get(f"{oidc_login.CALLBACK_PATH}?{urlencode(params)}", follow_redirects=False,
+                     headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})
+
+    def login_oidc(self, c, return_to="/", **claims):
+        return self.callback(c, self.answer(self.begin(c, return_to), **claims))
+
+    def refused(self, r, code):
+        self.assertEqual((r.status_code, r.headers.get("location")), (303, f"/login?error={code}"), r.text)
+        self.assertNotIn(tl.SESSION, r.headers.get("set-cookie", ""))
+
+    def rows(self, sql, *args):
+        return self.conn.execute(sql, args).fetchall()
+
+    def audit(self, action):
+        return [json.loads(r["after"] or "null") for r in
+                self.rows("SELECT after FROM audit_log WHERE action=? ORDER BY id", action)]
+
+    def grants(self, username):
+        return sorted((r["scope"], r["project_id"], r["level"], r["source"]) for r in self.rows(
+            "SELECT g.* FROM grants g JOIN person_logins p ON p.user_id=g.user_id WHERE p.username=?", username))
+
+
+class SignIn(Base):
+    def test_first_sign_in_makes_the_user_with_the_groups_roles(self):
+        c = self.browser()
+        r = self.login_oidc(c, "/queue")
+        self.assertEqual((r.status_code, r.headers["location"]), (303, "/queue"), r.text)
+        self.assertIn(tl.SESSION, r.headers["set-cookie"])
+        self.assertEqual(r.headers["cache-control"], "no-store")
+        self.assertIsNotNone(self.me(c)["user"])
+        self.assertEqual(self.grants("alice"), [("owner", None, None, "oidc:afclaude-admins")])
+        sid = self.rows("SELECT oidc_sid, factors FROM auth_sessions")[0]
+        self.assertEqual(sid["oidc_sid"], "sid-1")
+        self.assertIn("oidc", sid["factors"])
+        self.assertEqual(len(self.rows("SELECT * FROM identities WHERE sub='user-1'")), 1)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM oidc_flows WHERE used_at IS NULL")[0][0], 0)
+        self.assertTrue(any("owner" in (s + b).lower() for s, b in self.alerts), self.alerts)
+        # the second time: the same user, no second alert about a new owner
+        self.alerts.clear()
+        r = self.login_oidc(self.browser())
+        self.assertEqual(r.status_code, 303, r.text)
+        self.assertEqual(len(self.rows("SELECT * FROM person_logins WHERE username LIKE 'alice%'")), 1)
+        self.assertEqual(self.alerts, [])
+
+    def test_an_email_or_name_never_links_to_an_existing_account(self):
+        r = self.login_oidc(self.browser(), preferred_username="ann", email="ann@example.test", sub="other")
+        self.assertEqual(r.headers["location"], "/", r.text)
+        uid = self.rows("SELECT user_id FROM identities")[0][0]
+        self.assertNotEqual(uid, self.ann)
+        self.assertEqual(len(self.rows("SELECT * FROM person_logins WHERE username='ann-2'")), 1)
+
+    def test_a_login_without_a_matching_group_has_no_access(self):
+        c = self.browser()
+        r = self.login_oidc(c, groups=["team-x"])
+        self.assertEqual(r.headers["location"], "/", r.text)
+        self.assertIsNotNone(self.me(c)["user"])
+        self.assertEqual(self.grants("alice"), [])
+        self.assertEqual(c.get("/api/v1/auth/oidc/settings",
+                               headers={"Sec-Fetch-Site": "same-origin"}).status_code, 403)
+
+    def test_the_grants_follow_the_groups_at_every_sign_in(self):
+        self.configure(group_map=[{"group": "afclaude-admins", "grant": "owner"},
+                                  {"group": "team-x", "grant": "project:demo:editor"}])
+        self.login_oidc(self.browser())
+        self.assertEqual([g[0] for g in self.grants("alice")], ["owner", "project"])
+        self.login_oidc(self.browser(), groups=["team-x"])
+        self.assertEqual(self.grants("alice"), [("project", self.project, "editor", "oidc:team-x")])
+
+    def test_groups_from_userinfo_when_the_id_token_has_none(self):
+        self.provider.userinfo_claims = {"groups": ["afclaude-admins"]}
+        r = self.login_oidc(self.browser(), groups=None)
+        self.assertEqual(r.headers["location"], "/", r.text)
+        self.assertEqual(self.grants("alice"), [("owner", None, None, "oidc:afclaude-admins")])
+
+    def test_no_groups_anywhere_is_refused_and_leaves_nothing(self):
+        self.refused(self.login_oidc(self.browser(), groups=None), "oidc_groups")
+        self.assertEqual(self.rows("SELECT * FROM identities"), [])
+        self.assertEqual(self.rows("SELECT * FROM auth_sessions"), [])
+
+    def test_no_owner_yet_means_no_sign_in_through_the_provider(self):
+        url = self.begin(c := self.browser())
+        self.conn.execute("DELETE FROM grants")
+        self.conn.commit()
+        self.refused(self.callback(c, self.answer(url)), "oidc_setup")
+        self.assertEqual(self.rows("SELECT * FROM grants"), [])
+        self.assertEqual(self.rows("SELECT * FROM identities"), [])
+        self.assertEqual(self.post(self.browser(), "auth/oidc/begin", {}).status_code, 409)
+
+    def test_a_revoked_user_stays_out(self):
+        self.login_oidc(self.browser(), groups=["team-x"])
+        uid = self.rows("SELECT user_id FROM identities")[0][0]
+        actions.perform(self.conn, "user.revoke", {"user_id": uid}, actor="cli", via="cli")
+        self.refused(self.login_oidc(self.browser()), "oidc_revoked")
+        self.assertEqual(self.grants("alice"), [])
+
+    def test_reset_auth_removes_the_identity_links(self):
+        self.login_oidc(self.browser(), groups=["team-x"])
+        uid = self.rows("SELECT user_id FROM identities")[0][0]
+        actions.perform(self.conn, "auth.clear_factors", {"user_id": uid}, actor="cli", via="cli")
+        self.assertEqual(self.rows("SELECT * FROM identities"), [])
+
+
+class Refusals(Base):
+    def test_a_state_works_once_and_only_in_its_browser(self):
+        c = self.browser()
+        params = self.answer(self.begin(c))
+        other = self.browser()
+        self.me(other)
+        self.refused(self.callback(other, params), "oidc_expired")
+        self.assertEqual(self.callback(c, params).headers["location"], "/")
+        self.refused(self.callback(c, params), "oidc_expired")
+        self.refused(self.callback(c, {"code": "x"}), "oidc_expired")
+        self.refused(self.callback(c, {"code": "x", "state": "nobody"}), "oidc_expired")
+
+    def test_an_old_flow_has_expired(self):
+        c = self.browser()
+        params = self.answer(self.begin(c))
+        self.clock.advance(minutes=11)
+        self.refused(self.callback(c, params), "oidc_expired")
+
+    def test_a_browser_without_a_pre_session_is_neither_counted_nor_recorded(self):
+        self.refused(self.callback(self.browser(), {"code": "x", "state": "y"}), "oidc_expired")
+        self.assertEqual(self.audit("auth.oidc_refused"), [])
+        self.assertEqual(self.rows("SELECT * FROM auth_failures"), [])
+
+    def test_two_callbacks_on_one_flow_have_one_winner(self):
+        c = self.browser()
+        params = self.answer(self.begin(c))
+        results, go = [], threading.Barrier(2)
+
+        def run():
+            other = self.browser()
+            other.cookies = c.cookies
+            go.wait()
+            results.append(self.callback(other, params).headers["location"])
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertEqual(sorted(results), ["/", "/login?error=oidc_expired"])
+        self.assertEqual(len(self.rows("SELECT * FROM auth_sessions")), 1)
+
+    def test_a_token_that_fails_a_check_is_refused_and_recorded(self):
+        for claims in ({"nonce": "other"}, {"aud": "someone-else"}, {"exp": 1}, {"iss": "https://x.example.test"}):
+            with self.subTest(claims=claims):
+                c = self.browser()
+                params = self.answer(self.begin(c), **{k: v for k, v in claims.items() if k != "nonce"})
+                if "nonce" in claims:
+                    self.provider.codes[params["code"]]["nonce"] = claims["nonce"]
+                self.refused(self.callback(c, params), "oidc_rejected")
+        self.assertEqual(self.rows("SELECT * FROM identities"), [])
+        self.assertEqual(len(self.audit("auth.oidc_refused")), 4)
+        self.assertTrue(self.rows("SELECT * FROM auth_failures"))
+
+    def test_the_providers_error_text_is_never_echoed(self):
+        c = self.browser()
+        params = self.answer(self.begin(c))
+        r = self.callback(c, {"state": params["state"], "iss": idp.ISSUER, "error": "<script>alert(1)</script>",
+                              "error_description": "<b>boom</b>"})
+        self.refused(r, "oidc_rejected")
+        self.assertNotIn("script", r.text + r.headers["location"])
+        self.assertNotIn("boom", json.dumps(self.audit("auth.oidc_refused")))
+
+    def test_repeated_or_oversized_parameters(self):
+        c = self.browser()
+        self.begin(c)
+        for query in ("state=a&state=b&code=c", "state=a&code=" + "x" * 5000):
+            r = c.get(f"{oidc_login.CALLBACK_PATH}?{query}", follow_redirects=False)
+            self.refused(r, "oidc_rejected")
+
+    def test_head_is_not_a_callback(self):
+        c = self.browser()
+        params = self.answer(self.begin(c))
+        self.assertEqual(c.head(f"{oidc_login.CALLBACK_PATH}?{urlencode(params)}").status_code, 405)
+        self.assertEqual(self.callback(c, params).headers["location"], "/")
+
+    def test_many_refusals_slow_the_address_down_and_alert_once(self):
+        seen = []
+        for _ in range(30):
+            c = self.browser()
+            self.me(c)
+            seen.append(self.callback(c, {"code": "x", "state": "nobody"}).headers["location"])
+        self.assertIn("/login?error=oidc_rate_limited", seen)
+        self.assertEqual(len([s for s, _ in self.alerts if "provider" in s]), 1, self.alerts)
+
+    def test_return_to_is_one_of_the_dashboards_pages(self):
+        for bad in ("https://evil.example.test/", "//evil.example.test", "/api/v1/me", "/queue?x=1", ""):
+            r = self.post(self.browser(), "auth/oidc/begin", {"return_to": bad})
+            self.assertEqual(r.status_code, 422, f"{bad!r} {r.text}")
+
+    def test_begin_needs_the_csrf_token_and_is_rate_limited(self):
+        c = self.browser()
+        self.assertEqual(c.post("/api/v1/auth/oidc/begin", json={}, headers={"Origin": tl.PUBLIC}).status_code, 403)
+        codes = [self.post(c, "auth/oidc/begin", {}).status_code for _ in range(oidc_login.BEGIN_PER_MINUTE + 1)]
+        self.assertEqual(codes[-2:], [200, 429])
+        # an earlier flow of the same browser is dropped, not piled up
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM oidc_flows")[0][0], 1)
+
+    def test_switched_off(self):
+        c = self.browser()
+        params = self.answer(self.begin(c))
+        actions.perform(self.conn, "auth.oidc_configure", {"values": {"auth_oidc_enabled": False},
+                                                           "client_secret": None},
+                        actor=f"user:{self.ann}", via="dashboard")
+        self.refused(self.callback(c, params), "oidc_disabled")
+        self.assertEqual(self.post(c, "auth/oidc/begin", {}).status_code, 409)
+        r = c.get("/api/v1/auth/oidc", headers={"Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(r.json()["enabled"], False)
+
+
+class Unreachable(Base):
+    def test_a_provider_that_is_down_is_a_clear_refusal(self):
+        self.provider.down = True
+        r = self.post(self.browser(), "auth/oidc/begin", {})
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (503, "unavailable"), r.text)
+
+    def test_down_at_the_callback(self):
+        c = self.browser()
+        params = self.answer(self.begin(c))
+        self.provider.down = True
+        self.refused(self.callback(c, params), "oidc_provider")
+
+    def test_a_timeout_is_a_refusal(self):
+        def hang(request):
+            raise httpx2.ReadTimeout("no answer", request=request)
+        app = create_app(tl.PUBLIC, self.dist, tl.sessions.SessionStore(self.db), db_path=self.db,
+                         oidc_transport=httpx2.MockTransport(hang))
+        r = self.post(self.browser(app=app), "auth/oidc/begin", {})
+        self.assertEqual(r.status_code, 503, r.text)
+
+    def test_past_the_slots_the_provider_is_busy_without_a_call(self):
+        service = oidc_login.OidcService(self.provider.transport())
+        for _ in range(oidc_login.PROVIDER_SLOTS):
+            service.slots.acquire()
+        import asyncio
+        with self.assertRaises(idp.oidc.OidcError):
+            asyncio.run(service.call(lambda: self.fail("called")))
+
+
+class Settings(Base):
+    def save(self, c, body, token=None):
+        return self.post(c, "auth/oidc/settings", body, token)
+
+    def owner(self):
+        c = self.browser()
+        r = self.signed_in(c)
+        return c, r.json()["csrf_token"]
+
+    def get(self, c):
+        r = c.get("/api/v1/auth/oidc/settings", headers={"Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_read_and_change(self):
+        c, token = self.owner()
+        view = self.get(c)
+        self.assertEqual((view["client_secret_set"], view["redirect_uri"]),
+                         (True, tl.PUBLIC + oidc_login.CALLBACK_PATH))
+        self.assertNotIn(SECRET_FIELD, view)
+        self.assertTrue(all(view["docs"].values()))
+        r = self.save(c, {"label": "Company login", "scopes": "openid groups"}, token)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((r.json()["label"], r.json()["client_id"]), ("Company login", idp.CLIENT_ID))
+        self.assertEqual(self.save(c, {"label": None}, token).json()["label"], "Single sign-on")
+
+    def test_the_secret_is_in_no_answer_log_or_audit_row(self):
+        c, token = self.owner()
+        new = "another-s3cret-value"
+        with self.assertLogs("dashboard", "DEBUG") as logs:
+            tl.logging.getLogger("dashboard").debug("start")
+            r = self.save(c, {"client_secret": new}, token)
+            self.assertEqual(r.status_code, 200, r.text)
+            bad = self.save(c, {"client_secret": new, "scopes": 1}, token)
+            self.assertEqual(bad.status_code, 422, bad.text)
+        dump = r.text + bad.text + "\n".join(logs.output) + "\n".join(
+            str(tuple(row)) for table in ("audit_log", "settings", "oidc_client_secret")
+            for row in self.rows(f"SELECT * FROM {table}"))
+        self.assertNotIn(new, dump)
+        self.assertNotIn(idp.SECRET, dump)
+        sealed = store.get_oidc_client_secret(self.conn)
+        self.assertEqual(masterkey.open(masterkey.OIDC_SECRET_PURPOSE, sealed), new.encode())
+        self.assertFalse(self.save(c, {"enabled": False, "client_secret": None}, token).json()["client_secret_set"])
+
+    def test_a_provider_that_fails_discovery_is_not_saved(self):
+        c, token = self.owner()
+        self.provider.meta["issuer"] = "https://else.example.test"
+        r = self.save(c, {"enabled": True}, token)
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (422, "validation"), r.text)
+        self.provider.down = True
+        r = self.save(c, {"issuer": "https://new.example.test", "client_secret": "x"}, token)
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(self.get(c)["issuer"], idp.ISSUER)
+
+    def test_refused_values(self):
+        c, token = self.owner()
+        for body in ({"issuer": "http://idp.example.test"}, {"issuer": "https://other.example.test"},
+                     {"scopes": "profile"}, {"group_map": [{"group": "g", "grant": "nope:editor"}]},
+                     {"group_map": [{"group": "g", "grant": "admin"}]}, {"client_id": ""}):
+            with self.subTest(body=body):
+                if body.get("issuer", "").startswith("https"):
+                    self.provider.meta.update(issuer=body["issuer"], **{
+                        k: body["issuer"] + p for k, p in (("authorization_endpoint", "/a"),
+                                                            ("token_endpoint", "/t"), ("jwks_uri", "/j"))})
+                r = self.save(c, body, token)
+                self.assertEqual(r.status_code, 422, f"{body} {r.text}")
+        self.assertEqual(self.get(c)["issuer"], idp.ISSUER)
+
+    def test_only_a_human_owner_changes_them(self):
+        self.assertTrue(permissions.OIDC_CONFIG_HUMAN_ONLY)
+        with self.assertRaises(actions.Forbidden):
+            self.configure(actor="cli", via="cli")
+        uid = self.person("bob")
+        with self.assertRaises(actions.Forbidden):
+            self.configure(actor=f"user:{uid}")
+        with self.assertRaises((actions.Forbidden, ValueError)):
+            self.set("auth_oidc_enabled", False)
+        c = self.browser()
+        self.me(c)
+        self.assertEqual(c.get("/api/v1/auth/oidc/settings",
+                               headers={"Sec-Fetch-Site": "same-origin"}).status_code, 401)
+
+    def test_saving_needs_a_fresh_sign_in(self):
+        c, token = self.owner()
+        self.clock.advance(minutes=20)
+        r = self.save(c, {"label": "x"}, token)
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (403, "step_up_required"), r.text)
+
+    def test_key_rotation_reseals_the_secret(self):
+        import key_rotate
+        before = store.get_oidc_client_secret(self.conn)
+        masterkey.forget()                  # as with the services stopped
+        key_rotate.rotate(self.db, "cli")
+        after = store.get_oidc_client_secret(self.conn)
+        masterkey.ensure(os.path.dirname(self.db), self.conn)
+        self.assertNotEqual(before, after)
+        self.assertEqual(masterkey.open(masterkey.OIDC_SECRET_PURPOSE, after), idp.SECRET.encode())
+        self.assertEqual(self.login_oidc(self.browser()).headers["location"], "/")
+
+
+if __name__ == "__main__":
+    unittest.main()

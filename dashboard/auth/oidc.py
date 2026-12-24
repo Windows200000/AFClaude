@@ -425,7 +425,8 @@ def exchange_code(meta: ProviderMetadata, *, code: str, code_verifier: str, clie
             err = _json_object(body, "token error").get("error")
         except OidcError:
             err = "(no JSON body)"        # the status is the error either way; the body only adds its code
-        raise OidcError("token_error", f"HTTP {status}, error={str(err)[:64]!r}")
+        raise OidcError("http_status" if status >= 500 else "token_error",   # 5xx: the provider's trouble
+                        f"HTTP {status}, error={str(err)[:64]!r}")
     data = _json_object(body, "token response")
     id_token, access_token = data.get("id_token"), data.get("access_token")
     token_type = data.get("token_type")

@@ -104,6 +104,8 @@ an older database gains them on its next connect(); bump SCHEMA_VERSION.
                6a S4, additive the same way, CREDENTIAL_SCHEMA): the dashboard's local login.
                auth_known_addresses (6a S7c, additive the same way, CREDENTIAL_SCHEMA): the addresses whose
                sign-in failures are counted apart.
+               identities, oidc_flows, oidc_client_secret and auth_sessions.oidc_sid (phase 6b P5, additive the
+               same way, OIDC_SCHEMA): sign-in through an OIDC provider (dashboard/oidc_login.py).
                setup_codes (phase 6a W7, additive the same way, SETUP_SCHEMA): the one-time setup
                code (first owner) and admin reset-auth codes (dashboard/setup.py; actions.py's
                setup.mint_code / setup.claim_code write it; only a code's hash is ever stored).
@@ -173,7 +175,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import FrameType
 from typing import Any, Literal, TypeVar, overload
 from zoneinfo import ZoneInfo
@@ -1091,6 +1093,44 @@ CREATE TABLE IF NOT EXISTS auth_known_addresses (
 # (usage_split.text_hash): the sampler matches a transcript prompt against it (same session, sent at
 # most usage_split.MATCH_WINDOW before the prompt) to learn who drove the turn. Append-only, additive,
 # no schema_version bump.
+# phase 6b P5 (§3.6): sign-in through the owner's OIDC provider. identities: which (issuer, sub) is which person
+# (never found by e-mail). oidc_flows: one row per authorization request sent, single use, bound to the browser's
+# pre-session cookie, deleted a day after it expired. oidc_client_secret: the one sealed client secret, apart from
+# `settings` so that reading the settings never reads it.
+OIDC_SCHEMA = """
+CREATE TABLE IF NOT EXISTS identities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  issuer TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  display_email TEXT,
+  display_name TEXT,
+  created_at TEXT NOT NULL,
+  last_login_at TEXT NOT NULL,
+  UNIQUE(issuer, sub));
+CREATE INDEX IF NOT EXISTS identities_user ON identities(user_id);
+CREATE TABLE IF NOT EXISTS oidc_flows (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  state_sha256 TEXT NOT NULL UNIQUE,
+  session_sha256 TEXT NOT NULL,
+  issuer TEXT NOT NULL,
+  nonce TEXT NOT NULL,
+  code_verifier TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('login', 'link', 'stepup')),
+  user_id INTEGER REFERENCES users(id),
+  return_to TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT);
+CREATE INDEX IF NOT EXISTS oidc_flows_session ON oidc_flows(session_sha256, purpose);
+CREATE INDEX IF NOT EXISTS oidc_flows_expires ON oidc_flows(expires_at);
+CREATE TABLE IF NOT EXISTS oidc_client_secret (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  secret TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT NOT NULL);
+"""
+
 TYPED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS typed_messages (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1413,6 +1453,8 @@ COLUMNS = {
     # phase 5a A5 part 1: when a closed run's summary reached its task-manager (the PostToolUse hook, a result's
     # notice or the UserPromptSubmit hook); set at close for a run with nothing to report. NULL = not delivered
     "agent_runs": [("delivered_at", "TEXT")],
+    # phase 6b P5: the provider's session id (`sid`) of an OIDC sign-in, kept for back-channel logout
+    "auth_sessions": [("oidc_sid", "TEXT")],
     "session_decisions": [VERSION_COL],
     "standing_rules": [VERSION_COL],
     # D-227: base_sha256 vs the current prompt_defaults.sha256, refreshed by prompt.defaults_sync
@@ -1801,6 +1843,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(REFUSALS_SCHEMA)
     conn.executescript(ROLES_SCHEMA)
     conn.executescript(CREDENTIAL_SCHEMA)
+    conn.executescript(OIDC_SCHEMA)
     with transaction(conn):    # BEGIN IMMEDIATE: concurrent connects add each column once
         _init_decisions_fts(conn)
         conn.execute("INSERT OR IGNORE INTO accounts(id, label, created_at) VALUES (?, ?, ?)",
@@ -3938,15 +3981,15 @@ def _auth_session(r: sqlite3.Row | None) -> Row | None:
 
 def add_auth_session(conn: sqlite3.Connection, id_sha256: str, user_id: int | None, csrf_sha256: str, *,
                      factors: Sequence[str] = (), user_agent: str | None = None, created_at: str | None = None,
-                     authenticated_at: str | None = None) -> int:
+                     authenticated_at: str | None = None, oidc_sid: str | None = None) -> int:
     """A new session row (kind 'full' with a user, else 'pre'). created_at: the login's time for a
     rotated row (default now); authenticated_at: the last full authentication (None for a pre-session)."""
     now = now_iso()
     cur = conn.execute(
         "INSERT INTO auth_sessions(id_sha256, user_id, kind, created_at, last_seen_at, authenticated_at, "
-        "factors, csrf_sha256, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "factors, csrf_sha256, user_agent, oidc_sid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (id_sha256, user_id, "pre" if user_id is None else "full", created_at or now, now,
-         authenticated_at, json.dumps(list(factors)), csrf_sha256, user_agent))
+         authenticated_at, json.dumps(list(factors)), csrf_sha256, user_agent, oidc_sid))
     return _rowid(cur)
 
 
@@ -4011,6 +4054,85 @@ def reseal_credential(conn: sqlite3.Connection, credential_id: int, old: str, ne
     unchanged, so version, last_step and updated_at stay. -> whether it was replaced."""
     return conn.execute("UPDATE credentials SET secret=? WHERE id=? AND secret=?",
                         (new, credential_id, old)).rowcount == 1
+
+
+# ---- OIDC sign-in (phase 6b P5) ----
+
+def find_identity(conn: sqlite3.Connection, issuer: str, subject: str) -> Row | None:
+    r = conn.execute("SELECT * FROM identities WHERE issuer=? AND sub=?", (issuer, subject)).fetchone()
+    return dict(r) if r else None
+
+
+def add_identity(conn: sqlite3.Connection, user_id: int, issuer: str, subject: str, email: str | None,
+                 name: str | None) -> int:
+    now = now_iso()
+    return _rowid(conn.execute(
+        "INSERT INTO identities(user_id, issuer, sub, display_email, display_name, created_at, last_login_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)", (user_id, issuer, subject, email, name, now, now)))
+
+
+def touch_identity(conn: sqlite3.Connection, identity_id: int, email: str | None, name: str | None) -> None:
+    conn.execute("UPDATE identities SET display_email=?, display_name=?, last_login_at=? WHERE id=?",
+                 (email, name, now_iso(), identity_id))
+
+
+def delete_identities(conn: sqlite3.Connection, user_id: int) -> int:
+    conn.execute("DELETE FROM oidc_flows WHERE user_id=?", (user_id,))
+    return conn.execute("DELETE FROM identities WHERE user_id=?", (user_id,)).rowcount
+
+
+def add_oidc_flow(conn: sqlite3.Connection, *, state_sha256: str, session_sha256: str, issuer: str, nonce: str,
+                  code_verifier: str, purpose: str, user_id: int | None, return_to: str, expires_at: str) -> int:
+    """A new flow; the same pre-session's earlier unused one of this purpose is dropped (one open per both)."""
+    conn.execute("DELETE FROM oidc_flows WHERE session_sha256=? AND purpose=? AND used_at IS NULL",
+                 (session_sha256, purpose))
+    return _rowid(conn.execute(
+        "INSERT INTO oidc_flows(state_sha256, session_sha256, issuer, nonce, code_verifier, purpose, user_id, "
+        "return_to, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (state_sha256, session_sha256, issuer, nonce, code_verifier, purpose, user_id, return_to, now_iso(),
+         expires_at)))
+
+
+def claim_oidc_flow(conn: sqlite3.Connection, state_sha256: str, session_sha256: str, purpose: str,
+                    issuer: str) -> Row | None:
+    """Mark the flow used and return it: only for the pre-session that began it, only once, only unexpired.
+    Of two requests racing on one flow, one gets the row and the other None."""
+    now = now_iso()
+    cur = conn.execute("UPDATE oidc_flows SET used_at=? WHERE state_sha256=? AND session_sha256=? AND purpose=? "
+                       "AND issuer=? AND used_at IS NULL AND expires_at>?",
+                       (now, state_sha256, session_sha256, purpose, issuer, now))
+    if cur.rowcount != 1:
+        return None
+    return dict(conn.execute("SELECT * FROM oidc_flows WHERE state_sha256=?", (state_sha256,)).fetchone())
+
+
+def prune_oidc_flows(conn: sqlite3.Connection) -> int:
+    """Delete the flows that expired more than a day ago (§3.6)."""
+    return conn.execute("DELETE FROM oidc_flows WHERE expires_at<?",
+                        (iso_ms(_utcnow() - timedelta(days=1)),)).rowcount
+
+
+def delete_oidc_flows(conn: sqlite3.Connection) -> int:
+    return conn.execute("DELETE FROM oidc_flows").rowcount
+
+
+def get_oidc_client_secret(conn: sqlite3.Connection) -> str | None:
+    """The sealed client secret, or None when none is set."""
+    r = conn.execute("SELECT secret FROM oidc_client_secret WHERE id=1").fetchone()
+    return None if r is None else str(r["secret"])
+
+
+def put_oidc_client_secret(conn: sqlite3.Connection, sealed: str | None, actor: str) -> None:
+    if sealed is None:
+        conn.execute("DELETE FROM oidc_client_secret")
+        return
+    conn.execute("INSERT OR REPLACE INTO oidc_client_secret(id, secret, updated_at, updated_by) VALUES (1, ?, ?, ?)",
+                 (sealed, now_iso(), actor))
+
+
+def reseal_oidc_client_secret(conn: sqlite3.Connection, old: str, new: str) -> bool:
+    return conn.execute("UPDATE oidc_client_secret SET secret=? WHERE id=1 AND secret=?",
+                        (new, old)).rowcount == 1
 
 
 def add_person_login(conn: sqlite3.Connection, user_id: int, username: str, display_tz: str | None) -> None:

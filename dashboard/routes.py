@@ -46,11 +46,12 @@ from starlette.responses import Response
 
 import actions
 import store
-from dashboard import account, login, machines, registration
+from dashboard import account, login, machines, oidc_login, registration
 from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaResponse, AppBeginResponse,
                                  AppConfirmRequest, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
                                  LogoutResponse, MachineRegisterRequest, MachineRegisterResponse, MeResponse,
-                                 MeUser, Model, Params, PasswordChangeRequest, RecoveryCodesBeginResponse,
+                                 MeUser, Model, OidcBeginRequest, OidcBeginResponse, OidcInfoResponse,
+                                 OidcSettingsRequest, OidcSettingsResponse, Params, PasswordChangeRequest, RecoveryCodesBeginResponse,
                                  RecoveryCodesConfirmRequest, RemovedResponse, RemoveRequest, Role,
                                  RotatedResponse, SetupBeginRequest, SetupBeginResponse, SetupCheckRequest,
                                  SetupCheckResponse, SetupConfirmRequest, SetupConfirmResponse,
@@ -69,7 +70,8 @@ API_PREFIX = "/api/v1/"
 # §9.4: the only endpoints reachable without a session (W6/W7/6b/5a add theirs by name). `me` answers
 # an anonymous browser too: it starts the pre-session whose CSRF token the login and setup posts carry.
 PUBLIC_ALLOWED = frozenset({"health", "me", "auth_login", "auth_factor", "setup_status", "setup_check",
-                            "setup_begin", "setup_confirm", "machines_register"})
+                            "setup_begin", "setup_confirm", "machines_register",
+    "auth_oidc_info", "auth_oidc_begin"})
 # The least a session endpoint needs: "signed_in" = any signed-in person, a grant or not (the "no
 # access yet" view, sign out); then 5a's roles, each including the ones before it.
 MinRole = Literal["signed_in", "viewer", "editor", "manager", "owner"]
@@ -145,6 +147,11 @@ class SessionBackend(Protocol):
         """A completed login: a new full session and its Set-Cookie value."""
         ...
 
+    async def login_with(self, request: Request, done: Sequence[str],
+                         who: Callable[[sqlite3.Connection], tuple[int, str | None]]) -> tuple[Session, str]:
+        """login() whose user is what `who` writes and returns (user id, OIDC sid), in one transaction."""
+        ...
+
     async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,
                      change: Callable[[sqlite3.Connection], None] | None = None) -> tuple[Session, str]:
         """A new id for the session (a step-up or a factor change, whose writes are `change`, in the same
@@ -170,6 +177,10 @@ class NoSessions:
 
     async def login(self, request: Request, user_id: int, done: Sequence[str],
                     password: PasswordRef | None = None) -> tuple[Session, str]:
+        raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
+
+    async def login_with(self, request: Request, done: Sequence[str],
+                         who: Callable[[sqlite3.Connection], tuple[int, str | None]]) -> tuple[Session, str]:
         raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
 
     async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,
@@ -217,6 +228,7 @@ class AppContext:
     apps: account.Pending[account.PendingApp] = field(default_factory=account.Pending[account.PendingApp])
     codes: account.Pending[account.PendingCodes] = field(default_factory=account.Pending[account.PendingCodes])
     reported: dict[tuple[str, str], float] = field(default_factory=dict)     # _report_db_error
+    oidc: oidc_login.OidcService = field(default_factory=oidc_login.OidcService)
 
 
 @dataclass(frozen=True)
@@ -501,19 +513,19 @@ async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response
     return response
 
 
-def _report_db_error(ep: Endpoint, ctx: AppContext, e: store.DBError) -> None:
+def _report_db_error(name: str, ctx: AppContext, e: store.DBError) -> None:
     """A database error no write path has reported goes the escalation's way (store.report_db_error: fallback
     record, an alert when it repeats), at most one per endpoint and kind every REPORT_EVERY_S. In a thread:
     the alert's push takes up to minutes."""
     if e.escalation is not None:
         return
-    now, key = time.monotonic(), (ep.name, e.kind)
+    now, key = time.monotonic(), (name, e.kind)
     last = ctx.reported.get(key)
     if last is not None and now - last < REPORT_EVERY_S:
         return
     ctx.reported[key] = now
     threading.Thread(target=store.report_db_error, args=(e,), name="db-error-report", daemon=True,
-                     kwargs={"actor": "dashboard", "action": f"dashboard.{ep.name}", "write": False,
+                     kwargs={"actor": "dashboard", "action": f"dashboard.{name}", "write": False,
                              "db_path": ctx.db_path}).start()
 
 
@@ -531,13 +543,51 @@ def endpoint_app(ep: Endpoint, ctx: AppContext) -> Callable[[Request], Awaitable
             if isinstance(e, (store.DBError, sqlite3.DatabaseError)):  # sqlite3: a plain read (session, grants)
                 error = store.as_db_error(e)
                 kind = error.kind
-                _report_db_error(ep, ctx, error)
+                _report_db_error(ep.name, ctx, error)
                 if kind in UNAVAILABLE_KINDS:
                     log.error("database error in %s: %s", ep.name, e)
                     return error_response(ApiError(503, "unavailable", "the database is unavailable", {"kind": kind}))
             log.exception("internal error in %s", ep.name)
             return error_response(internal())
     return run
+
+
+# --- browser routes ---------------------------------------------------------------------------
+# What a browser opens itself (a redirect back from the sign-in provider), so not part of the JSON API: no CSRF
+# token or Origin to check, the route's own secret (OIDC: the single-use state) stands for both.
+
+@dataclass(frozen=True)
+class BrowserRoute:
+    name: str
+    path: str                                                   # GET only; outside /api
+    handler: Callable[[Request, AppContext], Awaitable[Response]]
+    summary: str
+
+
+def browser_endpoint(route: BrowserRoute, ctx: AppContext) -> Callable[[Request], Awaitable[Response]]:
+    """The Starlette endpoint of `route`: an unexpected failure is logged (a database error reported) and the
+    browser lands on /login, never on an error text."""
+    async def run(request: Request) -> Response:
+        if request.method != "GET":                             # Starlette lets HEAD through with GET
+            return error_response(ApiError(405, "method_not_allowed", "use GET", headers={"Allow": "GET"}))
+        try:
+            return await route.handler(request, ctx)
+        except Exception as e:
+            if isinstance(e, (sqlite3.Error, store.DBError)):
+                _report_db_error(route.name, ctx, store.as_db_error(e))
+            log.exception("internal error in %s", route.name)
+            return oidc_login.failed("oidc_failed")
+    return run
+
+
+async def _oidc_callback(request: Request, ctx: AppContext) -> Response:
+    return await oidc_login.callback(ctx.oidc, ctx.db_path, ctx.public, ctx.sessions, ctx.logins, request)
+
+
+BROWSER_ROUTES = (
+    BrowserRoute("auth_oidc_callback", oidc_login.CALLBACK_PATH, _oidc_callback,
+                 "the sign-in provider's answer: a session, or /login?error="),
+)
 
 
 # --- handlers ---------------------------------------------------------------------------------
@@ -729,6 +779,36 @@ async def auth_logout(call: Call) -> Reply:
     return Reply(LogoutResponse(signed_in=False), cookies=(cookie,))
 
 
+async def auth_oidc_info(call: Call) -> Reply:
+    def read(conn: sqlite3.Connection) -> OidcInfoResponse:
+        config = oidc_login.read_config(conn)
+        return OidcInfoResponse(enabled=config.enabled and store.has_person_owner(conn), label=config.label)
+    return Reply(await login._db(call.ctx.db_path, read))
+
+
+async def auth_oidc_begin(call: Call) -> Reply:
+    body = call.json_body(OidcBeginRequest)
+    if call.session is None:
+        raise RuntimeError("auth_oidc_begin without a pre-session")
+    url = await oidc_login.begin(call.ctx.oidc, call.ctx.db_path, call.ctx.public, call.request, call.session,
+                                 body.return_to)
+    return Reply(OidcBeginResponse(url=url))
+
+
+async def auth_oidc_settings(call: Call) -> Reply:
+    public = call.ctx.public
+    return Reply(await login._db(call.ctx.db_path, lambda conn: oidc_login.settings_view(conn, public)))
+
+
+async def auth_oidc_settings_save(call: Call) -> Reply:
+    body = call.json_body(OidcSettingsRequest)
+    _session, uid = _signed_in(call)
+    changes = body.model_dump(include=body.model_fields_set)
+    await oidc_login.save(call.ctx.oidc, call.ctx.db_path, uid, changes)
+    public = call.ctx.public
+    return Reply(await login._db(call.ctx.db_path, lambda conn: oidc_login.settings_view(conn, public)))
+
+
 def _signed_in(call: Call) -> tuple[Session, int]:
     if call.session is None or call.principal is None:
         raise RuntimeError("an account endpoint without a signed-in session")
@@ -824,6 +904,17 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("auth_login", "POST", "/api/v1/auth/login", "public", LoginRequest, LoginResponse, auth_login,
              "Sign in with name and password. Signed in on a remembered device; else the codes owed. 422 wrong "
              "name or password, 429 too many tries (Retry-After), 503 busy."),
+    Endpoint("auth_oidc_info", "GET", "/api/v1/auth/oidc", "public", None, OidcInfoResponse, auth_oidc_info,
+             "Whether sign-in through the provider is offered, and its button label."),
+    Endpoint("auth_oidc_begin", "POST", "/api/v1/auth/oidc/begin", "public", OidcBeginRequest, OidcBeginResponse,
+             auth_oidc_begin, "Start a sign-in at the provider: go to the returned URL. 409 not available, 422 "
+             "return_to, 429 too many tries, 503 the provider can't be reached."),
+    Endpoint("auth_oidc_settings", "GET", "/api/v1/auth/oidc/settings", "session", None, OidcSettingsResponse,
+             auth_oidc_settings, "The sign-in provider's settings (never the client secret)."),
+    Endpoint("auth_oidc_settings_save", "POST", "/api/v1/auth/oidc/settings", "session", OidcSettingsRequest,
+             OidcSettingsResponse, auth_oidc_settings_save, "Change the sign-in provider's settings; a new or "
+             "enabled provider is checked first. 403 step_up_required, 422 a value or the provider refused.",
+             step_up=True),
     Endpoint("setup_status", "GET", "/api/v1/setup/status", "public", None, SetupStatusResponse, setup_status,
              "Whether the first owner is still to be set up."),
     Endpoint("setup_check", "POST", "/api/v1/setup/check", "public", SetupCheckRequest, SetupCheckResponse,
