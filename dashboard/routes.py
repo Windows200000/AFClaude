@@ -538,8 +538,10 @@ def _window_tz(conn: sqlite3.Connection) -> str:
 
 def _moves_run_hours(conn: sqlite3.Connection, user_id: int, chosen: str | None) -> bool:
     """Whether this person's choice of a zone also sets the run windows': only the first owner's, and only
-    the one made at the first sign-in (D-446, D-148). Every other choice is the person's own display."""
-    return chosen is None and store.first_person_owner(conn) == user_id
+    the one made at the first sign-in (D-446, D-148). Every other choice is the person's own display, also that
+    of a first owner who isn't one any more."""
+    return (chosen is None and any(g["scope"] == "owner" for g in store.list_grants(conn, user_id))
+            and store.first_person_owner(conn) == user_id)
 
 
 def _me(db_path: str | None, user_id: int | None, role: Role | None) -> tuple[str, MeUser | None]:

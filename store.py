@@ -4104,10 +4104,15 @@ def has_person_owner(conn: sqlite3.Connection) -> bool:
 
 
 def first_person_owner(conn: sqlite3.Connection) -> int | None:
-    """The first owner who has a sign-in: the holder of the earliest owner grant among them. A revoked one
-    keeps the place (its grants stay), so no later owner becomes the first by it."""
-    r = conn.execute("SELECT g.user_id FROM grants g JOIN person_logins p ON p.user_id = g.user_id "
-                     "WHERE g.scope='owner' ORDER BY g.id LIMIT 1").fetchone()
+    """Whoever was the first to have both a sign-in and the owner role (D-446). Read from the append-only audit
+    log, not from the grants: a first owner whose role was taken away or who was revoked keeps the place, so
+    nobody moves up to it."""
+    r = conn.execute(
+        "SELECT o.user_id FROM (SELECT id, ts, CASE action WHEN 'grant.set' THEN json_extract(after, '$.user_id') "
+        "ELSE CAST(target_id AS INTEGER) END AS user_id FROM audit_log WHERE (action='grant.set' "
+        "AND json_extract(after, '$.scope')='owner') OR (action='grant.sync_groups' AND EXISTS (SELECT 1 FROM "
+        "json_each(after, '$.added') WHERE json_extract(value, '$.scope')='owner'))) o "
+        "JOIN person_logins p ON p.user_id = o.user_id ORDER BY MAX(o.ts, p.created_at), o.id LIMIT 1").fetchone()
     return None if r is None else int(r[0])
 
 

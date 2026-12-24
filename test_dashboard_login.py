@@ -348,6 +348,60 @@ class TimeZone(Case):
         self.assertEqual(self.zone(c, "Pacific/Auckland").status_code, 200)
         self.assertEqual(self.window_tz(), "Europe/Berlin")
 
+    def test_nobody_moves_up_when_the_first_owners_role_is_taken_away(self):
+        """D-446: neither the next owner nor a third one, and the first owner is the first again with the role back."""
+        self.owner(self.ann)
+        bob, c = self.signed_in_as("bob")
+        cleo, d = self.signed_in_as("cleo")
+        self.owner(bob)
+        self.owner(cleo)
+        actions.perform(self.conn, "grant.remove", {"user_id": self.ann, "scope": "owner"}, actor="cli", via="cli")
+        for browser in (c, d):
+            self.assertFalse(self.moves(browser))
+            self.assertEqual(self.zone(browser, "Pacific/Auckland").status_code, 200)
+        self.assertEqual(self.window_tz(), "Europe/Berlin")
+        a = self.browser()
+        self.signed_in(a)
+        self.assertFalse(self.moves(a), "no owner now")
+        self.owner(self.ann)
+        self.assertTrue(self.moves(a))
+
+    def test_a_former_first_owner_can_still_set_their_display(self):
+        self.owner(self.ann)
+        bob, _ = self.signed_in_as("bob")
+        self.owner(bob)
+        actions.perform(self.conn, "grant.remove", {"user_id": self.ann, "scope": "owner"}, actor="cli", via="cli")
+        c = self.browser()
+        self.signed_in(c)
+        self.assertEqual(self.zone(c, "Pacific/Auckland").status_code, 200)
+        self.assertEqual((self.window_tz(), self.me(c)["time_zone"]), ("Europe/Berlin", "Pacific/Auckland"))
+
+    def test_an_owner_whose_sign_in_came_later_is_not_the_first(self):
+        early = actions.perform(self.conn, "user.create_person", {"label": "x", "username": "x"}, actor="cli",
+                                via="cli")["user_id"]
+        with store.transaction(self.conn):
+            login = store.get_person_login(self.conn, early)
+            self.conn.execute("DELETE FROM person_logins WHERE user_id=?", (early,))
+        self.owner(early)                                       # an owner without a sign-in of their own
+        self.owner(self.ann)
+        self.assertEqual(store.first_person_owner(self.conn), self.ann)
+        self.clock.advance(seconds=1)
+        store.add_person_login(self.conn, early, login["username"], None)
+        self.assertEqual(store.first_person_owner(self.conn), self.ann)
+
+    def test_an_owner_by_a_group_counts_as_the_first_too(self):
+        group = [{"group": "admins", "grant": "owner"}]
+
+        def sync(groups):
+            actions.perform(self.conn, "grant.sync_groups", {"user_id": self.ann, "groups": groups, "provider": "idp",
+                                                             "group_map": group}, actor=f"user:{self.ann}",
+                            via="dashboard")
+        sync(["admins"])
+        bob, _ = self.signed_in_as("bob")
+        self.owner(bob)
+        sync([])
+        self.assertEqual(store.first_person_owner(self.conn), self.ann)
+
     def test_unknown_zones_and_signed_out_browsers_change_nothing(self):
         anonymous = self.browser()
         self.error(self.zone(anonymous, "UTC"), 401, "unauthenticated")
