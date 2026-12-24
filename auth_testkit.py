@@ -204,8 +204,8 @@ def b64text(data: bytes) -> str:
     return b64url(data).decode("ascii")
 
 
-def _client_data(kind: str, challenge: str, origin: str) -> bytes:
-    return json.dumps({"type": kind, "challenge": challenge, "origin": origin, "crossOrigin": False}).encode()
+def _client_data(kind: str, challenge: str, origin: str, cross: bool) -> bytes:
+    return json.dumps({"type": kind, "challenge": challenge, "origin": origin, "crossOrigin": cross}).encode()
 
 
 class SoftAuthenticator:
@@ -214,6 +214,7 @@ class SoftAuthenticator:
         self.cred_key = ec_key()
         self.cred_id = os.urandom(32)
         self.rp_hash = hashlib.sha256(RP_ID.encode()).digest()
+        self.cross_origin = False
 
     def register(self, *, fmt: str = "packed", self_attest: bool = False, uv: bool = True, be: bool = False,
                  bs: bool = False, counter: int = 0, tamper: bool = False) -> tuple[AttestationObject, bytes]:
@@ -242,7 +243,7 @@ class SoftAuthenticator:
 
     def create(self, options: dict[str, Any], origin: str, *, fmt: str = "packed", uv: bool = True,
                be: bool = False, bs: bool = False) -> dict[str, Any]:
-        client = _client_data("webauthn.create", options["challenge"], origin)
+        client = _client_data("webauthn.create", options["challenge"], origin, self.cross_origin)
         made = self._attest(hashlib.sha256(client).digest(), fmt, False, flags(uv=uv, be=be, bs=bs, at=True), 0, False)
         self.handle: str = options["user"]["id"]
         return self._credential({"clientDataJSON": b64text(client), "attestationObject": b64text(bytes(made)),
@@ -250,7 +251,7 @@ class SoftAuthenticator:
 
     def get(self, options: dict[str, Any], origin: str, *, counter: int = 1, uv: bool = True, be: bool = False,
             bs: bool = False, handle: Optional[str] = None) -> dict[str, Any]:
-        client = _client_data("webauthn.get", options["challenge"], origin)
+        client = _client_data("webauthn.get", options["challenge"], origin, self.cross_origin)
         data = bytes(self.assertion(counter=counter, uv=uv, be=be, bs=bs))
         sig = self.cred_key.sign(data + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
         return self._credential({"clientDataJSON": b64text(client), "authenticatorData": b64text(data),

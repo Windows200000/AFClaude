@@ -21,11 +21,13 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 from urllib.parse import urlsplit
 
 import segno
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import ec
 from fido2 import cbor
 from fido2.cose import ES256, CoseKey
 from fido2.server import Fido2Server
-from fido2.webauthn import (AttestedCredentialData, AuthenticationResponse, AuthenticatorData,
+from fido2.webauthn import (AttestedCredentialData, AuthenticationResponse, AuthenticatorData, CollectedClientData,
                             PublicKeyCredentialRpEntity, RegistrationResponse)
 from starlette.requests import Request
 
@@ -49,15 +51,16 @@ TIMEOUT_MS = 300_000                    # the challenge lives this long too (act
 ALGORITHMS = (-7, -8, -257)             # ES256, EdDSA, RS256
 BEGIN_PER_ADDRESS = 30                  # challenges an address may ask for ...
 BEGIN_WINDOW_S = 60.0                   # ... in this time (§3.10): a stranger can't grow the table
-BEGIN_ADDRESSES_MAX = 10000             # past it, addresses whose window is over are dropped
+BEGIN_ADDRESSES_MAX = 10000             # addresses counted at once
 SETUP_PENDING_TTL_S = 600
 REPEAT_MISSES = 5                       # wrong codes after which a finished setup stops repeating its answer
 # what an assertion for an unknown credential id is checked against, so it costs what a known one costs
 _DUMMY_KEY = ES256.from_cryptography_key(     # type: ignore[no-untyped-call]  # fido2 leaves this one unannotated
     ec.generate_private_key(ec.SECP256R1()).public_key())
 # what a parser may raise on bytes a client made up
-_BAD_INPUT = (ValueError, TypeError, KeyError, IndexError, AssertionError, OverflowError, RecursionError,
-              struct.error)
+_BAD_INPUT = (ValueError, TypeError, KeyError, IndexError, AttributeError, AssertionError, OverflowError,
+              RecursionError, NotImplementedError, struct.error, UnsupportedAlgorithm, x509.InvalidVersion,
+              x509.DuplicateExtension, x509.ExtensionNotFound)
 FAILED = "the passkey sign-in didn't work: try again, or sign in with name and password"
 
 
@@ -89,6 +92,7 @@ class SetupPending:
     link: setup.Link
     username: str
     handle: bytes                       # the WebAuthn user handle the options carried
+    challenge: bytes
     expires_at: float
     verified: _Verified | None = None   # a synced passkey waiting for the authenticator app
     label: str | None = None
@@ -114,9 +118,9 @@ class Passkeys:
     def allow_begin(self, address_key: str, now: float) -> int:
         """0 and counted, or the seconds until this address may ask for another challenge."""
         with self._lock:
-            if len(self._begins) > BEGIN_ADDRESSES_MAX:
-                self._begins = {k: v for k, v in self._begins.items() if v[-1] > now - BEGIN_WINDOW_S}
-            times = [t for t in self._begins.get(address_key, []) if t > now - BEGIN_WINDOW_S]
+            times = [t for t in self._begins.pop(address_key, []) if t > now - BEGIN_WINDOW_S]
+            while len(self._begins) >= BEGIN_ADDRESSES_MAX:
+                del self._begins[next(iter(self._begins))]      # the one that asked longest ago
             if len(times) >= BEGIN_PER_ADDRESS:
                 self._begins[address_key] = times
                 return max(1, int(times[0] + BEGIN_WINDOW_S - now) + 1)
@@ -193,6 +197,12 @@ def _state(claimed: passkey_store.Claimed) -> dict[str, str]:
     return {"challenge": _b64(claimed.challenge), "user_verification": claimed.uv}
 
 
+def _own_page(client_data: CollectedClientData) -> None:
+    """Refuse an answer made inside another site's page (fido2 checks the origin alone, which is ours there too)."""
+    if client_data.cross_origin is not False:
+        raise ValueError("made in a cross-origin frame")
+
+
 def _verify_registration(pk: Passkeys, claimed: passkey_store.Claimed, sent: RegistrationCredential,
                          conn: sqlite3.Connection, mds_list: mds.MdsList | None) -> _Verified:
     try:
@@ -200,10 +210,15 @@ def _verify_registration(pk: Passkeys, claimed: passkey_store.Claimed, sent: Reg
             "id": sent.id, "rawId": sent.rawId, "type": sent.type, "clientExtensionResults": {},
             "response": {"clientDataJSON": sent.response.clientDataJSON,
                          "attestationObject": sent.response.attestationObject}})
+        _own_page(response.response.client_data)
         auth_data = pk.server.register_complete(_state(claimed), response)
         made = auth_data.credential_data
         if made is None or made.credential_id != response.raw_id:
             raise ValueError("no credential, or another id than the one sent")
+        if made.public_key.get(3) not in ALGORITHMS:        # 3: COSE's alg; fido2 doesn't hold it to the options
+            raise ValueError("a key of an algorithm that wasn't offered")
+        if len(made.credential_id) < actions.CREDENTIAL_ID_MIN:
+            raise ValueError("a credential id that is too short")
         public_key = cbor.encode(made.public_key)
         props = sent.clientExtensionResults.credProps
         found = passkeys.classify(response.response.attestation_object, response.response.client_data.hash,
@@ -334,6 +349,7 @@ def _signed(pk: Passkeys, claimed: passkey_store.Claimed, credential_id: bytes,
     key = _DUMMY_KEY if row is None else CoseKey.parse(
         cast("Mapping[int, Any]", cbor.decode(bytes(row["public_key"]))))
     try:
+        _own_page(response.response.client_data)
         pk.server.authenticate_complete(_state(claimed),
                                         [AttestedCredentialData.create(bytes(16), credential_id, key)], response)
         sent = response.response.user_handle
@@ -356,7 +372,7 @@ def _judge(pk: Passkeys, conn: sqlite3.Connection, row: store.Row,
                                      now=store._utcnow(), max_age_days=mds_cache.max_age_days(conn))
     try:
         passkey_store.assertion_checked(conn, row, check)
-    except actions.Conflict:
+    except (actions.Conflict, store.NotFound):      # used, switched off or removed since it was looked at
         # the signature was right, so whoever reads this holds the key: say why
         raise ApiError(401, "unauthenticated", FAILED if check.ok else check.message) from None
     if not check.ok:
@@ -409,8 +425,8 @@ async def login_finish(pk: Passkeys, sessions: SessionBackend, guard: login.Logi
                 raise RuntimeError(f"a usable passkey of user {uid} without a sign-in name")
             handle, name = store.webauthn_handle(conn, uid), person["username"]
             remembered = device is not None and credentials.device_remembered(conn, uid, device)
-            account = (credentials.device_key(device) if remembered and device is not None
-                       else credentials.sign_in_key(conn, uid, name, address))
+            if remembered and device is not None:
+                account = credentials.device_key(device)
         return _Looked(claimed, row, handle, name, account, address, login._limits(config, account, address),
                        remembered)
 
@@ -440,7 +456,7 @@ async def login_finish(pk: Passkeys, sessions: SessionBackend, guard: login.Logi
             raise ApiError(403, "forbidden", check.message + " This account has no second sign-in step set up: "
                                              "reset its sign-in on the server")
         session, cookie = await sessions.start_half(request, uid, None, passkey_id)
-    except actions.Conflict:            # the passkey changed since it was looked at
+    except (actions.Conflict, store.NotFound):      # the passkey or the account changed since it was looked at
         _refuse()
     return login.SignIn(session, (cookie,), owed, config.remember_days, others), None
 
@@ -502,17 +518,18 @@ async def setup_begin(pk: Passkeys, guard: login.LoginGuard, db_path: str | None
     await limit_begin(pk, db_path, request)
     session_id = session.id_sha256
 
-    def work(conn: sqlite3.Connection) -> tuple[CreationOptions, bytes]:
+    def work(conn: sqlite3.Connection) -> tuple[CreationOptions, bytes, bytes]:
         _registration_list(pk, guard, conn)
         uid = link.user_id
         handle = secrets.token_bytes(32) if uid is None else store.webauthn_handle(conn, uid)
         challenge = passkey_store.begin_challenge(conn, session_id=session_id, purpose="setup", uv="required",
                                                   user_id=uid)
         existing = [] if uid is None else store.list_passkeys(conn, uid)
-        return _creation_options(pk, handle, name, challenge, existing), handle
+        return _creation_options(pk, handle, name, challenge, existing), handle, challenge
 
-    options, handle = await login._db(db_path, work)
-    pk.put_setup(session_id, SetupPending(code_hash, link, name, handle, time.monotonic() + SETUP_PENDING_TTL_S))
+    options, handle, challenge = await login._db(db_path, work)
+    pk.put_setup(session_id, SetupPending(code_hash, link, name, handle, challenge,
+                                          time.monotonic() + SETUP_PENDING_TTL_S))
     return options
 
 
@@ -574,6 +591,8 @@ async def setup_finish(pk: Passkeys, db_path: str | None, session: Session, sent
 
     def work(conn: sqlite3.Connection) -> tuple[_Verified, list[dict[str, Any]] | None]:
         claimed = _claim(conn, session_id, "setup", pending.link.user_id)
+        if claimed.challenge != pending.challenge:      # two begins at once: this answer is another account's
+            raise ApiError(409, "conflict", "this setup was begun again: start over")
         verified = _verify_registration(pk, claimed, sent, conn, pk.keeper.current(conn))
         if verified.found.counts_alone:
             return verified, _write_setup(conn, replace(pending, label=label), verified, None)[1]

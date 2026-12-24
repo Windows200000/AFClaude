@@ -5790,10 +5790,12 @@ def auth_clear_factors(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Resu
 
 CHALLENGE_TTL = timedelta(minutes=5)
 CHALLENGE_KEEP = timedelta(days=1)             # past its expiry, a challenge row is deleted
+CHALLENGE_MAX = 20000                          # rows kept at most, the newest: a begin needs no sign-in
 CHALLENGE_PURPOSES = ("register", "login", "factor", "stepup", "setup")
 USER_VERIFICATION = ("required", "preferred", "discouraged")
 PASSKEY_PENDING = timedelta(minutes=10)        # a synced passkey waits this long for the confirmation
 PASSKEY_KINDS = ("hardware", "synced")
+CREDENTIAL_ID_MIN = 16                          # bytes (WebAuthn §13.2): it can't be guessed
 
 
 def _hex_bytes(v: Any, what: str, lo: int, hi: int) -> bytes:
@@ -5903,7 +5905,7 @@ def auth_challenge_begin(conn: sqlite3.Connection, ctx: Ctx, session_sha256: Any
     raw = _hex_bytes(challenge, "challenge", 16, 64)
     uv = store._enum(uv, USER_VERIFICATION, "uv")
     now = store._utcnow()
-    store.prune_challenges(conn, store.iso_ms(now - CHALLENGE_KEEP))
+    store.prune_challenges(conn, store.iso_ms(now - CHALLENGE_KEEP), CHALLENGE_MAX - 1)
     key = "auth-challenge-begin"
     due = _page_audit_due(conn, ctx, key)
     expires = store.iso_ms(now + CHALLENGE_TTL)
@@ -5988,7 +5990,7 @@ def passkey_register(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, credentia
     eligible, state = _bool_of(backup_eligible, "backup_eligible"), _bool_of(backed_up, "backed_up")
     if kind == "hardware" and (eligible or state):
         raise ValueError("a backup-eligible passkey is not a hardware one")
-    cred = _hex_bytes(credential_id, "credential_id", 16, 1023)
+    cred = _hex_bytes(credential_id, "credential_id", CREDENTIAL_ID_MIN, 1023)
     key = _hex_bytes(public_key, "public_key", 32, 4096)
     if transports is None:
         transports = []

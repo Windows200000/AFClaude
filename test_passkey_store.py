@@ -177,6 +177,15 @@ class Challenges(Case):
             self.begin(session="new", purpose="login")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM auth_challenges").fetchone()[0], 1)
 
+    def test_only_the_newest_are_kept(self):
+        with mock.patch.object(actions, "CHALLENGE_MAX", 3):
+            for i in range(6):
+                self.begin(session=f"s{i}", purpose="login")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM auth_challenges").fetchone()[0], 3)
+        self.claim(session="s5", purpose="login")
+        with self.assertRaises(actions.Conflict):
+            self.claim(session="s2", purpose="login")
+
     def test_public_pages_are_audited_once_an_hour(self):
         for i in range(5):
             self.begin(session=f"s{i}", purpose="login")

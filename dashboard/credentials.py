@@ -300,7 +300,8 @@ def device_key(token: str) -> str:
 
 
 def passkey_key(credential_id: bytes) -> str:
-    """The limit's account key of a passkey sign-in with a credential nobody has."""
+    """The limit's account key of a sign-in that starts with a passkey, whether anyone has the credential or not:
+    a counter apart from the name's, so passwords guessed under a name don't lock its passkeys out."""
     return masterkey.mac(FAILURE_PURPOSE, b"passkey\0" + credential_id)
 
 

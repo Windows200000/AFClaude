@@ -5,7 +5,9 @@ list a test one (no network).
 Needs the venv: .venv/bin/python -m unittest test_dashboard_passkey
 """
 import base64
+import copy
 import functools
+import hashlib
 import importlib.util
 import json
 import os
@@ -26,10 +28,12 @@ import test_dashboard_login as base  # noqa: E402
 
 SKIP = base.SKIP or ("" if importlib.util.find_spec("fido2") else "needs fido2 (the venv)")
 if not SKIP:
+    from cryptography import x509
+    from cryptography.exceptions import UnsupportedAlgorithm
     from fido2 import cbor
 
     import auth_testkit as kit
-    from dashboard import api_types, credentials, mds_cache, passkey_store, security, setup, webauthn
+    from dashboard import api_types, credentials, mds_cache, passkey_store, routes, security, setup, webauthn
     from dashboard.auth import mds, passkeys, totp
 
 PUBLIC = base.PUBLIC
@@ -162,6 +166,56 @@ class Account(Case):
         self.error(self.post(c, "auth/passkeys/register/finish", {"credential": junk}, token), 422, "validation")
         self.assertEqual(store.list_passkeys(self.conn, self.ann), [])
 
+    def test_what_fido2_leaves_to_us_is_refused(self):
+        """Each on its own, everything else in the answer being right."""
+        def another_rp(auth):
+            auth.rp_hash = hashlib.sha256(b"evil.example.test").digest()
+
+        def in_a_frame(auth):
+            auth.cross_origin = True
+
+        def short_id(auth):
+            auth.cred_id = b"x" * 15
+
+        c, token = self.signed_browser()
+        for spoil in (another_rp, in_a_frame, short_id):
+            with self.subTest(spoil.__name__):
+                auth = self.key()
+                spoil(auth)
+                self.error(self.add(c, token, auth), 422, "validation")
+        with mock.patch.object(webauthn, "ALGORITHMS", (-8,)):      # the testkit's keys are -7
+            self.error(self.add(c, token, self.key()), 422, "validation")
+        for transports in ([""], ["USB!"], ["x" * 33], ["usb"] * 9):
+            credential = self.key().create(self.begin(c, "register", token), PUBLIC)
+            credential["response"]["transports"] = transports
+            self.error(self.post(c, "auth/passkeys/register/finish", {"credential": credential}, token), 422,
+                       "validation")
+        self.assertEqual(store.list_passkeys(self.conn, self.ann), [])
+
+    def test_an_odd_certificate_is_a_refusal_not_a_server_error(self):
+        c, token = self.signed_browser()
+        for error in (UnsupportedAlgorithm("x"), x509.InvalidVersion("x", 9), NotImplementedError("x")):
+            with self.subTest(type(error).__name__), \
+                    mock.patch.object(passkeys, "classify", side_effect=error), self.assertLogs("dashboard.webauthn"):
+                self.error(self.add(c, token, self.key()), 422, "validation")
+
+    def test_another_site_reaches_no_passkey_route(self):
+        """The write guard comes before every one of them, with the right cookie and token too."""
+        c, token = self.signed_browser()
+        paths = [e.path for e in routes.ENDPOINTS if "passkey" in e.path and e.method == "POST"]
+        self.assertEqual(len(paths), 12)
+        with mock.patch.object(passkey_store, "begin_challenge", side_effect=AssertionError("reached")):
+            for path in paths:
+                for name, value in (("Origin", "https://evil.example.test"), ("Origin", "null"),
+                                    ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Site", "same-site")):
+                    with self.subTest(path=path, **{name: value}):
+                        r = self.post(c, path.removeprefix("/api/v1/"), {}, token, **{name: value})
+                        self.error(r, 403, "forbidden")
+                form = c.post(path, data={"id": "1"}, headers={"Origin": PUBLIC, "X-CSRF-Token": token})
+                self.assertIn(form.status_code, (400, 403, 415), path)
+                bare = c.post(path, json={}, headers={"Origin": PUBLIC})
+                self.error(bare, 403, "forbidden")
+
     def test_needs_a_sign_in_and_a_fresh_one_to_add(self):
         anonymous = self.browser()
         self.error(self.post(anonymous, "auth/passkeys/register/begin", {}), 401, "unauthenticated")
@@ -289,6 +343,104 @@ class SignIn(Case):
         options = self.begin(c)
         self.error(self.finish(c, auth.get(options, "https://evil.example.test")), 401, "unauthenticated")
 
+    def test_each_bad_assertion_alone_is_refused(self):
+        """Another RP ID, no user verification, a frame of another site, another key's signature, no handle."""
+        auth = self.added()
+        def another_rp(key):
+            key.rp_hash = hashlib.sha256(b"evil.example.test").digest()
+
+        def in_a_frame(key):
+            key.cross_origin = True
+
+        def another_key(key):
+            key.cred_key = kit.ec_key()
+
+        def nothing(key):
+            pass
+
+        for step in ("login", "factor"):
+            for spoil, how in ((another_rp, {}), (in_a_frame, {}), (another_key, {}), (nothing, {"uv": False}),
+                               (nothing, {"handle": kit.b64text(b"x" * 64)})):
+                with self.subTest(step=step, spoil=spoil.__name__, **how):
+                    c, key = self.browser(), copy.copy(auth)
+                    spoil(key)
+                    self.conn.execute("DELETE FROM auth_failures")
+                    self.conn.commit()
+                    token = self.sign_in(c).json()["csrf_token"] if step == "factor" else None
+                    r = self.finish(c, key.get(self.begin(c, step, token), PUBLIC, **how), step, token)
+                    self.assertEqual(self.error(r, 401, "unauthenticated")["message"], webauthn.FAILED)
+                    self.assertIsNone(self.me(c)["user"])
+        c = self.browser()
+        anonymous = auth.get(self.begin(c), PUBLIC)
+        anonymous["response"]["userHandle"] = None
+        self.error(self.finish(c, anonymous), 401, "unauthenticated")
+        self.assertIsNone(store.get_passkey(self.conn, auth.id)["last_used_at"])
+
+    def test_a_challenge_is_one_sessions_and_one_purposes(self):
+        auth = self.added()
+        mine, theirs = self.browser(), self.browser()
+        options = self.begin(mine)
+        self.error(self.finish(theirs, auth.get(options, PUBLIC)), 409, "conflict")     # none open there
+        self.begin(theirs)
+        self.error(self.finish(theirs, auth.get(options, PUBLIC)), 401, "unauthenticated")
+        token = self.sign_in(mine).json()["csrf_token"]
+        options = self.begin(mine, "factor", token)
+        self.error(self.finish(mine, auth.get(options, PUBLIC), "login", token), 409, "conflict")
+        c, token = self.signed_browser()
+        options = self.begin(c, "register", token)
+        self.error(self.finish(c, auth.get(options, PUBLIC), "login", token), 409, "conflict")
+        self.assertIsNone(self.me(mine)["user"])
+
+    def test_a_pending_passkey_and_a_revoked_users_sign_nobody_in(self):
+        waiting = self.added(synced=True, confirm=False)
+        c = self.browser()
+        self.error(self.login_with(waiting, c), 401, "unauthenticated")
+        self.assertFalse(self.sign_in(c).json()["second_factor_passkey"])
+        auth = self.added()
+        actions.perform(self.conn, "user.revoke", {"user_id": self.ann}, actor="cli", via="cli")
+        self.error(self.login_with(auth, c), 401, "unauthenticated")
+
+    def test_a_passkey_removed_or_disabled_while_it_is_checked_signs_nobody_in(self):
+        auth = self.added()
+        real = webauthn._signed
+        for sql in ("UPDATE passkeys SET disabled_at='2026-01-01T00:00:00.000Z', disabled_why='test'",
+                    "UPDATE passkeys SET disabled_at=NULL, disabled_why=NULL, sign_count=7",
+                    "DELETE FROM passkeys"):
+            def then_gone(*args, **how):
+                out = real(*args, **how)
+                conn = store.connect(self.db)               # another thread
+                with store.transaction(conn):
+                    conn.execute(sql)
+                conn.close()
+                return out
+            c = self.browser()
+            with self.subTest(sql), mock.patch.object(webauthn, "_signed", then_gone):
+                self.error(self.login_with(auth, c), 401, "unauthenticated")
+            self.assertIsNone(self.me(c)["user"])
+
+    def test_two_synced_passkeys_are_no_sign_in_and_one_is_not_two(self):
+        first, second = self.added(synced=True), self.added(synced=True)
+        c = self.browser()
+        r = self.login_with(first, c)
+        self.assertEqual((r.json()["signed_in"], r.json()["second_factor_passkey"]), (False, False), r.text)
+        token = r.json()["csrf_token"]
+        options = self.begin(c, "factor", token)
+        self.assertEqual([d["id"] for d in options["allowCredentials"]], [kit.b64text(second.cred_id)])
+        r = self.finish(c, first.get(options, PUBLIC, counter=2, **first.flags), "factor", token)
+        self.error(r, 401, "unauthenticated")                   # the one the first step used
+        options = self.begin(c, "factor", token)
+        self.error(self.finish(c, second.get(options, PUBLIC, **second.flags), "factor", token), 401,
+                   "unauthenticated")
+        self.assertIsNone(self.me(c)["user"])
+
+    def test_guessed_passwords_dont_lock_the_passkey_out(self):
+        auth = self.added()
+        for i in range(5):
+            credentials.record_failure(self.conn, "ann", f"203.0.113.{i}")
+        c = self.browser(base.OTHER)
+        self.error(self.sign_in(c), 429, "rate_limited")
+        self.assertTrue(self.login_with(auth, c).json()["signed_in"])
+
     def test_a_challenge_serves_one_finish(self):
         auth = self.added()
         c = self.browser()
@@ -317,6 +469,15 @@ class SignIn(Case):
             r = self.post(c, "auth/passkeys/login/begin", {})
         self.error(r, 429, "rate_limited")
         self.assertIn("retry-after", r.headers)
+
+    def test_the_begin_counter_is_bounded_and_keeps_the_recent_ones(self):
+        pk = webauthn.Passkeys(PUBLIC)
+        with mock.patch.object(webauthn, "BEGIN_ADDRESSES_MAX", 3), \
+                mock.patch.object(webauthn, "BEGIN_PER_ADDRESS", 2):
+            for address in ("a", "b", "a", "c", "d"):
+                self.assertEqual(pk.allow_begin(address, 100.0), 0)
+            self.assertEqual(list(pk._begins), ["a", "c", "d"])
+            self.assertGreater(pk.allow_begin("a", 100.0), 0)
 
     def test_an_old_list_makes_a_hardware_one_one_factor(self):
         auth = self.added()
@@ -393,6 +554,56 @@ class Setup(Case):
         self.assertEqual(len(store.recovery_code_rows(self.conn, uid)), len(done.json()["recovery_codes"]))
         auth.flags = {"be": True, "bs": True}
         self.assertEqual(self.login_with(auth).json()["second_factors"], ["totp", "recovery_code"])
+
+    def test_one_link_makes_one_owner(self):
+        before = self.people()
+        browsers = [self.browser(), self.browser()]
+        sent = [self.key().create(self.start(c, username=n)["options"], PUBLIC)
+                for c, n in zip(browsers, ("olive", "mallory"))]
+        tokens = [self.me(c)["csrf_token"] for c in browsers]
+        gate, results = threading.Barrier(2), []
+        def run(i):
+            gate.wait()
+            results.append(self.post(browsers[i], "setup/passkey/finish", {"credential": sent[i]},
+                                     tokens[i]).status_code)
+        threads = [threading.Thread(target=run, args=(i,)) for i in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertEqual(sorted(results), [200, 404])
+        self.assertEqual(self.people(), before + 1)
+
+    def test_an_answer_to_another_begin_is_refused(self):
+        """Two begins at once in one browser: the pending setup must be the one the challenge belongs to."""
+        c = self.browser()
+        puts, real = [], webauthn.Passkeys.put_setup
+        def noted(*args):
+            puts.append(args)
+            real(*args)
+        with mock.patch.object(webauthn.Passkeys, "put_setup", noted):
+            self.start(c)
+            options = self.start(c)["options"]
+        real(*puts[0])                                          # the first one's write came last
+        made = self.key().create(options, PUBLIC)
+        self.error(self.post(c, "setup/passkey/finish", {"credential": made}), 409, "conflict")
+        self.assertFalse(store.has_person_owner(self.conn))
+        r = self.post(c, "setup/passkey/finish",
+                      {"credential": self.key().create(self.start(c)["options"], PUBLIC)})
+        self.assertTrue(r.json()["complete"], r.text)
+
+    def test_a_restart_in_between_asks_to_start_over(self):
+        c = self.browser()
+        made = self.key().create(self.start(c)["options"], PUBLIC)
+        again = self.browser(app=self.new_app())
+        for name, value in c.cookies.items():
+            again.cookies.set(name, value)
+        before = self.people()
+        self.error(self.post(again, "setup/passkey/finish", {"credential": made}), 409, "conflict")
+        self.assertEqual(self.people(), before)
+        r = self.post(again, "setup/passkey/finish",
+                      {"credential": self.key().create(self.start(again)["options"], PUBLIC)})
+        self.assertTrue(r.json()["complete"], r.text)
 
     def test_a_reset_link_takes_a_passkey(self):
         token = self.link("reset", self.ann)

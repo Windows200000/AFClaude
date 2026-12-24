@@ -401,7 +401,7 @@ PasskeyKind = Literal["hardware", "synced"]
 class PasskeyAttestation(Model):
     clientDataJSON: ClientData
     attestationObject: str = Field(min_length=1, max_length=60000, pattern=B64URL)
-    transports: list[Annotated[str, Field(max_length=32)]] = Field(default_factory=list, max_length=8)
+    transports: list[Annotated[str, Field(min_length=1, max_length=32, pattern=r"^[a-z0-9-]+$")]] = Field(default_factory=list, max_length=8)
     authenticatorData: str | None = Field(default=None, max_length=60000)      # sent by browsers, not used
     publicKey: str | None = Field(default=None, max_length=4096)
     publicKeyAlgorithm: int | None = None

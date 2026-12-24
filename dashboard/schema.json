@@ -763,6 +763,8 @@
      "transports": {
       "items": {
        "maxLength": 32,
+       "minLength": 1,
+       "pattern": "^[a-z0-9-]+$",
        "type": "string"
       },
       "maxItems": 8,

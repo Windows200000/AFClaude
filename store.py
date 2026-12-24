@@ -4331,9 +4331,10 @@ def claim_challenge(conn: sqlite3.Connection, session_sha256: str, purpose: str,
     return dict(conn.execute("SELECT * FROM auth_challenges WHERE id=?", (r[0],)).fetchone())
 
 
-def prune_challenges(conn: sqlite3.Connection, before: str) -> int:
-    """Delete challenges that expired before `before`."""
-    return conn.execute("DELETE FROM auth_challenges WHERE expires_at < ?", (before,)).rowcount
+def prune_challenges(conn: sqlite3.Connection, before: str, newest: int) -> int:
+    """Delete challenges that expired before `before`, and all but the `newest` last ones."""
+    return conn.execute("DELETE FROM auth_challenges WHERE expires_at < ? "
+                        "OR id <= (SELECT MAX(id) FROM auth_challenges) - ?", (before, newest)).rowcount
 
 
 def delete_user_challenges(conn: sqlite3.Connection, user_id: int) -> int:
