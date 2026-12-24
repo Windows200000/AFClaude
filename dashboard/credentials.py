@@ -109,10 +109,21 @@ def set_password(conn: sqlite3.Connection, user_id: int, password: str, keep: st
 
 def change_password(conn: sqlite3.Connection, user_id: int, current: str, new: str, keep: str) -> Any:
     """The account page's change: the current password first. WrongCredential when it is not it."""
+    phc, version = prepare_password(conn, user_id, current, new)
+    return store_password(conn, user_id, phc, keep, version)
+
+
+def prepare_password(conn: sqlite3.Connection, user_id: int, current: str, new: str) -> tuple[str, int]:
+    """The change's slow part, outside any write lock: the current password (WrongCredential when it is not it),
+    then the new one's hash. -> (the hash, the version it replaces)."""
     row = store.get_credential(conn, user_id, "password")
     if row is None or not passwords.verify_password(current, row["secret"]):
         raise WrongCredential("the current password is wrong")
-    return set_password(conn, user_id, new, keep, row["version"])
+    return passwords.hash_password(new), row["version"]
+
+
+def store_password(conn: sqlite3.Connection, user_id: int, phc: str, keep: str, version: int) -> Any:
+    return _do(conn, user_id, "auth.set_password", phc=phc, keep=keep, version=version)
 
 
 def rehash_if_needed(conn: sqlite3.Connection, user_id: int, password: str) -> bool:
@@ -136,10 +147,11 @@ def seal_seed(user_id: int, seed: bytes) -> str:
 
 
 def replace_totp(conn: sqlite3.Connection, user_id: int, seed: bytes, code: str, keep: str | None = None,
-                 now: float | None = None) -> Any:
+                 now: float | None = None, version: int | None = None) -> Any:
     """Set a new authenticator once the user has typed a code of it (WrongCredential otherwise); that code
-    counts as used."""
-    version = _version(conn, user_id, "totp")
+    counts as used. version: of the one it replaces (default: today's)."""
+    if version is None:
+        version = _version(conn, user_id, "totp")
     step = totp.verify(seed, code, time.time() if now is None else now, None)
     if step is None:
         raise WrongCredential("the code is wrong")

@@ -212,6 +212,24 @@ async def address_limits(db_path: str | None, request: Request) -> Limits:
     return ((credentials.address_key(client_address(request, config.proxies)), config.address),)
 
 
+async def account_limits(db_path: str | None, request: Request, user_id: int,
+                         device: str | None) -> tuple[Limits, str, str]:
+    """For a signed-in person proving their password again (step-up, password change): the counters of their
+    sign-in, the remembered device's when the browser has one. -> (limits, sign-in name, client address)."""
+    def look(conn: sqlite3.Connection) -> tuple[_Config, str, bool]:
+        row = store.get_person_login(conn, user_id)
+        if row is None:
+            raise RuntimeError(f"user {user_id} has no sign-in")
+        return (_config(conn), row["username"],
+                device is not None and credentials.device_remembered(conn, user_id, device))
+
+    config, name, remembered = await _db(db_path, look)
+    address = client_address(request, config.proxies)
+    account = (credentials.device_key(device) if remembered and device is not None
+               else credentials.account_key(name))
+    return _limits(config, account, address), name, address
+
+
 def _second_factors(conn: sqlite3.Connection, user_id: int) -> tuple[CodeKind, ...]:
     found: list[CodeKind] = []
     if store.get_credential(conn, user_id, "totp") is not None:

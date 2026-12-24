@@ -295,10 +295,11 @@ class SessionStore:
         max_age = await run_in_threadpool(run)
         return Session(id_sha256(raw), csrf_token(raw), None, tuple(names)), cookie_header(raw, max_age)
 
-    async def rotate(self, session: Session, done: Sequence[str] | None = None, *,
-                     step_up: bool = False) -> tuple[Session, str]:
+    async def rotate(self, session: Session, done: Sequence[str] | None = None, *, step_up: bool = False,
+                     change: Callable[[sqlite3.Connection], None] | None = None) -> tuple[Session, str]:
         """A new id for the session (a step-up, `step_up=True`, or a factor change, `done` = the
-        factors from now on). -> the new session and its Set-Cookie value."""
+        factors from now on). change: the factor change's writes, in the rotation's transaction, so both
+        happen or neither. -> the new session and its Set-Cookie value."""
         if session.principal is None:
             raise ValueError("a pre-session has no login to rotate")
         user_id, raw = session.principal.user_id, new_id()
@@ -307,10 +308,13 @@ class SessionStore:
         def run() -> int:
             conn = self._connect()
             try:
-                actions.perform(conn, "auth.session_rotate",
-                                {"id_sha256": session.id_sha256, "new_id_sha256": id_sha256(raw),
-                                 "new_csrf_sha256": csrf_sha256(raw), "factors": names, "authenticated": step_up},
-                                actor=f"user:{user_id}", via="dashboard")
+                with store.transaction(conn):
+                    if change is not None:
+                        change(conn)
+                    actions.perform(conn, "auth.session_rotate",
+                                    {"id_sha256": session.id_sha256, "new_id_sha256": id_sha256(raw),
+                                     "new_csrf_sha256": csrf_sha256(raw), "factors": names,
+                                     "authenticated": step_up}, actor=f"user:{user_id}", via="dashboard")
                 return _max_age(conn)
             finally:
                 conn.close()

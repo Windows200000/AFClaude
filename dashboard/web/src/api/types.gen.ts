@@ -19,6 +19,37 @@ export const ERROR_CODES = [
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 /**
+ * A browser that may skip the code.
+ */
+export interface AccountDevice {
+  readonly id: number;
+  readonly label: string;
+  readonly added_at: string;
+  readonly expires_at: string;
+}
+
+/**
+ * GET /api/v1/account: the signed-in person's own sign-in.
+ */
+export interface AccountResponse {
+  readonly name: string;
+  readonly app_added_at: string | null;
+  readonly codes_left: number;
+  readonly sessions: readonly AccountSession[];
+  readonly devices: readonly AccountDevice[];
+}
+
+/**
+ * A browser signed in as this person.
+ */
+export interface AccountSession {
+  readonly id: number;
+  readonly label: string;
+  readonly last_seen_at: string;
+  readonly current: boolean;
+}
+
+/**
  * GET /api/v1/schema.json (session): the OpenAPI 3.1 document of this API (codegen.openapi()).
  */
 export interface ApiSchemaResponse {
@@ -26,6 +57,22 @@ export interface ApiSchemaResponse {
   readonly info: { readonly [key: string]: JsonValue };
   readonly paths: { readonly [key: string]: JsonValue };
   readonly components: { readonly [key: string]: JsonValue };
+}
+
+/**
+ * The new authenticator to add; the old one works until a code of this one is confirmed.
+ */
+export interface AppBeginResponse {
+  readonly provisioning_uri: string;
+  readonly seed_base32: string;
+  readonly qr_svg: string;
+}
+
+/**
+ * POST /api/v1/account/app/confirm: a code of the new authenticator.
+ */
+export interface AppConfirmRequest {
+  readonly code: string;
 }
 
 export interface ErrorBody {
@@ -113,6 +160,40 @@ export interface MeUser {
 }
 
 /**
+ * POST /api/v1/account/password.
+ */
+export interface PasswordChangeRequest {
+  readonly current_password: string;
+  readonly new_password: string;
+}
+
+/**
+ * The new recovery codes, only this once (the old ones are gone), and the new CSRF token.
+ */
+export interface RecoveryCodesResponse {
+  readonly recovery_codes: readonly string[];
+  readonly csrf_token: string;
+}
+
+/**
+ * The session to end or the remembered device to forget, by the account page's id.
+ */
+export interface RemoveRequest {
+  readonly id: number;
+}
+
+export interface RemovedResponse {
+  readonly removed: number;
+}
+
+/**
+ * The session has a new id: `csrf_token` replaces the one before.
+ */
+export interface RotatedResponse {
+  readonly csrf_token: string;
+}
+
+/**
  * HTML rendered from markdown on the server and allowlist-sanitised (dashboard.markdown.render(),
  * docs/phase6c_plan.md §0, design §9.8): the only HTML a response may carry. Validation always
  * refuses, so a handler can't pass a plain string where a response field is SanitizedHtml; render()
@@ -184,6 +265,15 @@ export interface SetupStatusResponse {
 }
 
 /**
+ * POST /api/v1/auth/stepup/factor: prove it's you again, for the changes that ask for it.
+ */
+export interface StepUpRequest {
+  readonly password: string;
+  readonly kind: "totp" | "recovery_code";
+  readonly code: string;
+}
+
+/**
  * POST /api/v1/account/time-zone: the zone to show times in (an IANA name); the first owner's first
  * choice is also the run windows' (docs/phase6a_plan.md §S8, D-446).
  */
@@ -207,6 +297,16 @@ export const ENDPOINTS = {
   auth_factor: { method: "POST", path: "/api/v1/auth/factor", access: "public", role: null, idempotent: false },
   auth_logout: { method: "POST", path: "/api/v1/auth/logout", access: "session", role: "signed_in", idempotent: false },
   account_time_zone: { method: "POST", path: "/api/v1/account/time-zone", access: "session", role: "signed_in", idempotent: false },
+  account_overview: { method: "GET", path: "/api/v1/account", access: "session", role: "signed_in", idempotent: false },
+  auth_stepup_factor: { method: "POST", path: "/api/v1/auth/stepup/factor", access: "session", role: "signed_in", idempotent: false },
+  account_password: { method: "POST", path: "/api/v1/account/password", access: "session", role: "signed_in", idempotent: false },
+  account_app_begin: { method: "POST", path: "/api/v1/account/app/begin", access: "session", role: "signed_in", idempotent: false },
+  account_app_confirm: { method: "POST", path: "/api/v1/account/app/confirm", access: "session", role: "signed_in", idempotent: false },
+  account_recovery_codes: { method: "POST", path: "/api/v1/account/recovery-codes", access: "session", role: "signed_in", idempotent: false },
+  account_session_end: { method: "POST", path: "/api/v1/account/sessions/end", access: "session", role: "signed_in", idempotent: false },
+  account_sessions_end_others: { method: "POST", path: "/api/v1/account/sessions/end-others", access: "session", role: "signed_in", idempotent: false },
+  account_device_forget: { method: "POST", path: "/api/v1/account/devices/forget", access: "session", role: "signed_in", idempotent: false },
+  account_devices_forget_all: { method: "POST", path: "/api/v1/account/devices/forget-all", access: "session", role: "signed_in", idempotent: false },
 } as const;
 export type EndpointName = keyof typeof ENDPOINTS;
 
@@ -222,4 +322,14 @@ export interface EndpointTypes {
   readonly auth_factor: { readonly params: null; readonly request: FactorRequest; readonly response: LoginResponse };
   readonly auth_logout: { readonly params: null; readonly request: null; readonly response: LogoutResponse };
   readonly account_time_zone: { readonly params: null; readonly request: TimeZoneRequest; readonly response: TimeZoneResponse };
+  readonly account_overview: { readonly params: null; readonly request: null; readonly response: AccountResponse };
+  readonly auth_stepup_factor: { readonly params: null; readonly request: StepUpRequest; readonly response: RotatedResponse };
+  readonly account_password: { readonly params: null; readonly request: PasswordChangeRequest; readonly response: RotatedResponse };
+  readonly account_app_begin: { readonly params: null; readonly request: null; readonly response: AppBeginResponse };
+  readonly account_app_confirm: { readonly params: null; readonly request: AppConfirmRequest; readonly response: RotatedResponse };
+  readonly account_recovery_codes: { readonly params: null; readonly request: null; readonly response: RecoveryCodesResponse };
+  readonly account_session_end: { readonly params: null; readonly request: RemoveRequest; readonly response: RemovedResponse };
+  readonly account_sessions_end_others: { readonly params: null; readonly request: null; readonly response: RemovedResponse };
+  readonly account_device_forget: { readonly params: null; readonly request: RemoveRequest; readonly response: RemovedResponse };
+  readonly account_devices_forget_all: { readonly params: null; readonly request: null; readonly response: RemovedResponse };
 }
