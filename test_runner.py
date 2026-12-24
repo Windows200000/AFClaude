@@ -2078,6 +2078,28 @@ class Inbox(Base):
         self.spawner.gates["inbox"].set()
         await r.tasks["inbox"]
 
+    async def test_a_held_metadata_fetch_is_due_again_at_its_next_try_not_a_day_later(self):
+        """D-367: the run that holds the fetch leaves the job's 24 h cooldown; the held time overrides it."""
+        actions.perform(self.conn, "user.create_person", {"label": "Ann", "username": "ann"}, actor="owner", via="cli")
+        actions.perform(self.conn, "auth.mds_store", {
+            "serial": 1, "fetched_at": store.iso_ms(self.now - timedelta(hours=25)), "next_update": "2027-01-01",
+            "sha256": "a" * 64, "payload": "eA==", "entry_count": 1}, actor="runner:mds", via="runner")
+        r = self.runner(owns={"mds_refresh"})
+        r.boot()
+        due, = r.plan(self.now)
+        next_try = self.now + timedelta(hours=1)
+        actions.perform(self.conn, "auth.mds_retry", {          # what the tick does for a transient failure
+            "failures": 1, "since": store.iso_ms(self.now), "next_try": store.iso_ms(next_try), "error": "timeout"},
+            actor="runner:mds", via="runner")
+        await self.run_due(r, due)
+        self.assertEqual(r.plan(self.now + timedelta(minutes=1)), [])
+        self.assertIsNone(self.next_due("mds_refresh"))
+        again = self.runner(owns={"mds_refresh"})               # a restart in between changes nothing
+        again.boot()
+        self.assertEqual(again.plan(next_try - timedelta(seconds=1)), [])
+        due, = again.plan(next_try)
+        self.assertEqual(due.job.name, "mds_refresh")
+
     def test_an_interrupted_poll_job_is_rerun(self):
         """on_interrupt=rerun (not keyed): it is simply due now, no alert (D-257 is for "fail" jobs)."""
         self.prev_boot(self.now - MIN)

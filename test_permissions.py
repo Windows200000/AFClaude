@@ -69,7 +69,7 @@ CLASSES = [
       "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
       "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune "
       "refusal.import refusal.followed notice.post_once start_insert.consume sprint.start sprint.update sprint.end "
-      "auth.mds_store").split(), INTERNAL),
+      "auth.mds_store auth.mds_retry").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
       "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
       "decision.add decision.edit decision.delete decision.expire decision.keywords decision.topics "
@@ -226,11 +226,11 @@ class Matrix(Base):
         self.assertEqual(permissions.check(self.conn, "setting.set", {}, "keepalive").outcome, "refused")
 
     def test_the_web_process_stores_the_metadata_list_and_nothing_else(self):
-        """6b P3: the actor "web" (the first fetch at a registration) takes auth.mds_store alone."""
+        """6b P3: the actor "web" (the first fetch at a registration) takes auth.mds_store and its retry alone."""
         def allowed(actor):
             return {n for n in actions.ACTIONS
                     if permissions.check(self.conn, n, self.params.get(n, {}), actor).outcome == "allowed"}
-        self.assertEqual(allowed("web") - allowed("nobody"), {"auth.mds_store"})
+        self.assertEqual(allowed("web") - allowed("nobody"), {"auth.mds_store", "auth.mds_retry"})
 
 
 class Rules(Base):

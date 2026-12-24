@@ -570,7 +570,8 @@ CHALLENGE = Perm(human=None, kinds=("user", "login", "setup"),
                  note="a sign-in ceremony: the action binds its purpose to the actor")
 DEPLOY = Perm(task_manager="self_project", runner=True, note="a deploy step (D-106)")
 INTERNAL = Perm(human=None, runner=True, note="a runner's own step")
-# The metadata list is the daily runner job's; the web process fetches it once, for a first registration.
+# The metadata list is the daily runner job's; the web process fetches it once, for a first registration (and
+# holds that fetch for a retry when it fails for a transient cause).
 MDS = Perm(human=None, runner=True, kinds=("web",), note="a runner's step, or the web process's first fetch")
 OWNER_RUNNER = Perm(runner=True, note="the owner and a runner: no task-manager, no agent")
 
@@ -754,6 +755,7 @@ MATRIX: dict[str, Perm] = {
     "auth.clear_failures": Perm(human=None, note="admin reset-auth, on the host"),
     "auth.record_failure": Perm(human=None, kinds=("login",)),
     "auth.mds_store": MDS,
+    "auth.mds_retry": MDS,
     "auth.challenge_begin": CHALLENGE,
     "auth.challenge_claim": CHALLENGE,
     "passkey.register": LINK_FACTOR,

@@ -10,16 +10,29 @@ AFCLAUDE_LIVE_MDS=1 (one GET; FIDO allows one an hour).
 Needs the project venv (fido2, cryptography, httpx2; Python 3.12):
     .venv/bin/python -m unittest test_mds
 """
+import functools
 import importlib.util
 import os
+import socket
+import ssl
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import date, datetime, timedelta, timezone
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import testenv  # noqa: E402,F401  (temp DB first)
+
+import actions  # noqa: E402
+import runner  # noqa: E402
+import runner_jobs  # noqa: E402
+import store  # noqa: E402
+
+REAL_CONNECT = store.connect
 # Like test_dashboard: under another interpreter every test here is skipped with the reason, so a
 # combined `python3 -m unittest discover` stays green.
 _MISSING = [m for m in ("fido2", "cryptography", "httpx2") if importlib.util.find_spec(m) is None]
@@ -31,9 +44,11 @@ if not SKIP:
     import hashlib
 
     import httpx2
+    from cryptography.hazmat.primitives import serialization
     from fido2.mds3 import MetadataBlobPayloadEntry
 
     import auth_testkit as kit
+    from dashboard import mds_cache
     from dashboard.auth import mds
 
 NOW = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
@@ -327,6 +342,58 @@ class Fetch(unittest.TestCase):
             raise httpx2.ConnectError("refused", request=req)
         self.failed("fetch", handler)
 
+    def transient(self, handler, **kw):
+        with self.assertRaises(mds.MdsError) as ctx:
+            self.fetch(handler, **kw)
+        return ctx.exception.transient
+
+    def test_transient_causes(self):
+        def raising(cls):
+            def handler(req):
+                raise cls("x", request=req)
+            return handler
+        for status in (429, 500, 502, 503, 504):
+            self.assertTrue(self.transient(lambda req: httpx2.Response(status)), status)
+        for status in (301, 403, 404):
+            self.assertFalse(self.transient(lambda req: httpx2.Response(status)), status)
+        for cls in (httpx2.ConnectError, httpx2.ReadError, httpx2.ReadTimeout, httpx2.ConnectTimeout,
+                    httpx2.RemoteProtocolError):
+            self.assertTrue(self.transient(raising(cls)), cls.__name__)
+        for cls in (httpx2.DecodingError, httpx2.UnsupportedProtocol):
+            self.assertFalse(self.transient(raising(cls)), cls.__name__)
+        self.assertFalse(self.transient(lambda req: httpx2.Response(200, content=b"x" * 2048), max_bytes=1024))
+
+    def test_a_wrong_certificate_is_not_transient(self):
+        """A real TLS handshake on the loopback: the server's certificate is under the test root, not trusted."""
+        pki = kit.Pki()
+        with tempfile.TemporaryDirectory() as tmp:
+            chain, key = os.path.join(tmp, "chain.pem"), os.path.join(tmp, "key.pem")
+            with open(chain, "wb") as fh:
+                fh.write(b"".join(c.public_bytes(serialization.Encoding.PEM) for c in pki.x5c))
+            with open(key, "wb") as fh:
+                fh.write(pki.leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                    serialization.NoEncryption()))
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(chain, key)
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            server.settimeout(10)
+
+            def serve():
+                conn, _ = server.accept()
+                try:
+                    context.wrap_socket(conn, server_side=True).close()
+                except OSError:
+                    conn.close()            # the client refuses the certificate
+
+            thread = threading.Thread(target=serve)
+            thread.start()
+            with mock.patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
+                with self.assertRaises(mds.MdsError) as ctx:
+                    mds.fetch(f"https://127.0.0.1:{server.getsockname()[1]}/", timeout=10)
+            thread.join(10)
+        self.assertIn("CERTIFICATE_VERIFY_FAILED", ctx.exception.detail)
+        self.assertEqual((ctx.exception.code, ctx.exception.transient), ("fetch", False))
+
     def test_rate_limit(self):
         self.assertTrue(mds.may_fetch(None, NOW))
         self.assertFalse(mds.may_fetch(NOW - timedelta(minutes=59), NOW))
@@ -373,12 +440,171 @@ class Refresh(unittest.TestCase):
             self.refresh(blob=kit.make_blob(kit.payload([]), kit.ec_key(), self.pki.x5c))
         self.assertEqual(len(self.alerts), 1)
 
+    def test_transient_failure_raises_without_alert(self):
+        def fetcher():
+            raise mds.MdsError("timeout", "GET: not done after 30 s", transient=True)
+        with self.assertRaises(mds.MdsError):
+            self.refresh(fetcher=fetcher)
+        self.assertEqual(self.alerts, [])
+
     def test_too_soon_no_fetch_no_alert(self):
         def fetcher():
             raise AssertionError("fetched")
         with self.assertRaises(mds.MdsTooSoon):
             self.refresh(last=NOW - timedelta(minutes=10), fetcher=fetcher)
         self.assertEqual(self.alerts, [])
+
+
+@unittest.skipIf(bool(SKIP), SKIP)
+class Retries(unittest.TestCase):
+    """D-367: mds_cache holds a transient failure; a fake clock and a fake transport, a throwaway DB."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = os.path.join(self.tmp.name, "tasks.db")
+        self.conn = store.connect(self.db, create=True)
+        self.addCleanup(lambda: self.conn.close())
+        actions.perform(self.conn, "user.create_person", {"label": "Ann", "username": "ann"}, actor="owner", via="cli")
+        self.assertTrue(store.has_person_login(self.conn))
+        self.pki = kit.Pki()
+        self.now = NOW
+        self.alerts, self.gets = [], 0
+        self.answer = 200
+        self.blob = self.make_blob(300)
+
+    def make_blob(self, no, key=None):
+        return kit.make_blob(kit.payload([kit.entry(aaguid=AAGUID)], no=no), key or self.pki.leaf_key, self.pki.x5c)
+
+    def fetcher(self):
+        def handler(req):
+            self.gets += 1
+            if self.answer is None:
+                raise httpx2.ConnectError("refused", request=req)
+            return httpx2.Response(self.answer, content=self.blob)
+        return mds.fetch("https://mds.example.test/", transport=httpx2.MockTransport(handler))
+
+    def refresh(self, **kw):
+        return mds_cache.refresh(self.conn, actor=kw.pop("actor", "runner:mds"), via="runner", now=self.now,
+                                 fetcher=self.fetcher, root=self.pki.root,
+                                 alert=lambda s, b: self.alerts.append((s, b)), **kw)
+
+    def held(self):
+        with self.assertRaises(mds_cache.MdsHeld):
+            self.refresh()
+
+    def stored(self):
+        """A list stored a day ago."""
+        self.refresh()
+        self.now += timedelta(hours=24)
+
+    def pending(self):
+        return runner._mds_refresh_pending(self.conn, self.now)
+
+    def test_hiccup_then_success(self):
+        self.stored()
+        self.assertTrue(self.pending())
+        before = store.mds_state(self.conn)
+        self.answer = 503
+        self.held()
+        self.assertEqual(store.mds_state(self.conn), before)             # the last good list stays
+        self.assertFalse(self.pending())
+        self.now += timedelta(minutes=59)
+        self.assertFalse(self.pending())
+        self.now += timedelta(minutes=1)
+        self.assertTrue(self.pending())
+        self.answer = 200
+        self.assertEqual(self.refresh().outcome, "unchanged")
+        self.assertIsNone(store.mds_retry(self.conn))
+        self.assertEqual(self.alerts, [])
+        self.assertFalse(self.pending())
+
+    def test_backoff_then_one_alert_at_the_cap(self):
+        self.stored()
+        self.answer = None
+        started, waits = self.now, []
+        for _ in range(len(mds.RETRY_BACKOFF)):
+            self.held()
+            due = store.parse_iso(store.mds_retry(self.conn)["next_try"])
+            waits.append(due - self.now)
+            self.now = due
+        self.assertEqual(tuple(waits), mds.RETRY_BACKOFF)
+        self.assertEqual(self.alerts, [])
+        with self.assertRaises(mds.MdsError) as ctx:
+            self.refresh()
+        self.assertNotIsInstance(ctx.exception, mds_cache.MdsHeld)       # the runner job fails: alert and pause
+        self.assertEqual([s for s, _ in self.alerts], [mds.ALERT_SUBJECT])
+        self.assertIn("6 tries in a row", self.alerts[0][1])
+        self.assertIsNone(store.mds_retry(self.conn))
+        self.assertLess(self.now - started, timedelta(days=1))
+        self.assertFalse(mds_cache.current_list(self.conn).too_old_for_hardware_login(self.now, mds.MAX_AGE_MIN_DAYS))
+
+    def test_bad_signature_alerts_at_once_and_ends_a_held_retry(self):
+        self.stored()
+        self.answer = 429
+        self.held()
+        self.now += timedelta(hours=1)
+        self.answer, self.blob = 200, self.make_blob(301, key=kit.ec_key())
+        with self.assertRaises(mds.MdsError) as ctx:
+            self.refresh()
+        self.assertEqual(ctx.exception.code, "bad_signature")
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIsNone(store.mds_retry(self.conn))
+        self.blob = self.make_blob(299)                                  # an older list: the same
+        self.now += timedelta(hours=1)
+        with self.assertRaises(mds.MdsRollback):
+            self.refresh()
+        self.assertEqual(len(self.alerts), 2)
+
+    def test_a_restart_keeps_the_count_and_the_next_try(self):
+        self.stored()
+        self.answer = None
+        self.held()
+        self.now += timedelta(hours=1)
+        self.held()
+        self.conn.close()
+        self.conn = store.connect(self.db)
+        self.assertEqual(store.mds_retry(self.conn)["failures"], 2)
+        self.now += timedelta(hours=1)
+        self.assertFalse(self.pending())
+        self.now += timedelta(hours=1)
+        self.assertTrue(self.pending())
+        self.held()
+        self.assertEqual(store.mds_retry(self.conn)["failures"], 3)
+
+    def test_a_fetch_before_the_next_try_does_not_count(self):
+        self.stored()
+        self.answer = None
+        self.held()
+        held = store.mds_retry(self.conn)
+        self.now += timedelta(minutes=5)
+        self.held()                                                      # by hand, ahead of the runner
+        self.assertEqual(store.mds_retry(self.conn), held)
+
+    def test_the_first_fetch_ever(self):
+        self.answer = None
+        self.assertFalse(self.pending())                                 # no list, nothing held
+        with mock.patch.object(store, "_utcnow", lambda: self.now):
+            keeper = mds_cache.Keeper(fetcher=self.fetcher, root=self.pki.root)
+            self.assertIsNone(keeper.ensure(self.conn))
+            self.assertIsNone(store.mds_state(self.conn))
+            self.assertEqual(store.mds_retry(self.conn)["failures"], 1)
+            self.assertIsNone(mds_cache.Keeper(fetcher=self.fetcher).ensure(self.conn))   # no fetch before it's due
+            self.assertEqual(self.gets, 1)
+        self.now += timedelta(hours=1)
+        self.assertTrue(self.pending())                                  # the runner's job takes it up
+        self.answer = 200
+        self.assertEqual(self.refresh().outcome, "new")
+        self.assertIsNone(store.mds_retry(self.conn))
+        self.assertEqual(self.alerts, [])
+
+    def test_the_runner_tick_reports_a_held_fetch_as_its_note(self):
+        with mock.patch.object(store, "connect", lambda *a: REAL_CONNECT(self.db)), \
+                mock.patch.object(mds_cache, "refresh",
+                                  functools.partial(mds_cache.refresh, fetcher=self.fetcher)):
+            self.answer = 503
+            self.assertIn("fetch held", runner_jobs.mds_refresh_tick())
+        self.assertEqual(store.mds_retry(self.conn)["failures"], 1)
 
 
 @unittest.skipIf(bool(SKIP) or not LIVE, SKIP or "live MDS check: set AFCLAUDE_LIVE_MDS=1 (one GET to FIDO)")

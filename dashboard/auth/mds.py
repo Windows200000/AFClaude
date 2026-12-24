@@ -10,7 +10,9 @@ authenticator models count as hardware-bound.
                  entry fido2 can't parse is skipped and kept as a warning: SkippedEntry)
   check_serial() the blob's serial against the stored one: lower = a rollback (refused), equal =
                  nothing new, higher = store it
-  refresh()      the three together; any failure alerts and raises (D-235), nothing is returned
+  refresh()      the three together; any failure alerts and raises (D-235), nothing is returned.
+                 A transient one (MdsError.transient: a timeout, the connection, 5xx, 429) raises
+                 without alerting: dashboard/mds_cache.py holds and retries it (RETRY_BACKOFF, D-367)
   MdsList        a verified list (from the cache record): look-ups, the two stale rules
   problem_statuses() / hardware_usable()  which entries refuse a passkey and which count as hardware
 
@@ -28,6 +30,7 @@ import binascii
 import hashlib
 import json
 import os
+import ssl
 import time
 import zlib
 from dataclasses import dataclass, field
@@ -52,6 +55,9 @@ MDS_HOST = "mds.fidoalliance.org"           # the name the signing certificate m
 FETCH_TIMEOUT_S = 30.0                      # the whole GET, not per read (D-234)
 FETCH_MAX_BYTES = 64 * 1024 * 1024          # the blob is ~10 MB (October 2026)
 MIN_FETCH_INTERVAL = timedelta(hours=1)     # FIDO's rate limit
+# D-367: the waits after the 1st, 2nd, ... transient fetch failure in a row; the one after the last wait (the 6th,
+# ~23 h after the first) alerts. Well inside the shortest auth_mds_max_age_days (7) of a daily checked list.
+RETRY_BACKOFF = tuple(timedelta(hours=h) for h in (1, 2, 4, 8, 8))
 STALE_GRACE = timedelta(days=7)             # registrations refused past nextUpdate + this
 MAX_AGE_DEFAULT_DAYS, MAX_AGE_MIN_DAYS, MAX_AGE_MAX_DAYS = 30, 7, 90   # auth_mds_max_age_days
 
@@ -79,12 +85,14 @@ ALERT_SUBJECT = "FIDO metadata refresh failed"   # stable (failstop: no numbers 
 
 
 class MdsError(Exception):
-    """The blob could not be fetched or did not verify; `code` is a fixed word for logs and tests."""
+    """The blob could not be fetched or did not verify; `code` is a fixed word for logs and tests.
+    transient: the server or the way to it failed (retried, D-367); never for what a blob or a certificate says."""
 
-    def __init__(self, code: str, detail: str) -> None:
+    def __init__(self, code: str, detail: str, *, transient: bool = False) -> None:
         super().__init__(f"{code}: {detail}")
         self.code = code
         self.detail = detail
+        self.transient = transient
 
 
 class MdsRollback(MdsError):
@@ -118,6 +126,15 @@ def may_fetch(last_fetched_at: Optional[datetime], now: datetime) -> bool:
     return last_fetched_at is None or utc(now) - utc(last_fetched_at) >= MIN_FETCH_INTERVAL
 
 
+def _certificate_refused(exc: Optional[BaseException]) -> bool:
+    """httpx2 reports a certificate that fails the check as a ConnectError: the reason is further down the chain."""
+    while exc is not None:
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 def fetch(url: str = MDS_URL, *, timeout: float = FETCH_TIMEOUT_S, max_bytes: int = FETCH_MAX_BYTES,
           transport: Optional[httpx2.BaseTransport] = None) -> bytes:
     """One GET of the blob. A timeout (of any phase or of the whole GET), a redirect, a status
@@ -128,17 +145,21 @@ def fetch(url: str = MDS_URL, *, timeout: float = FETCH_TIMEOUT_S, max_bytes: in
         with httpx2.Client(timeout=timeout, follow_redirects=False, transport=transport) as client:
             with client.stream("GET", url, headers={"Accept": "application/jwt, */*"}) as resp:
                 if resp.status_code != 200:
-                    raise MdsError("http_status", f"GET {url}: HTTP {resp.status_code}")
+                    raise MdsError("http_status", f"GET {url}: HTTP {resp.status_code}",
+                                   transient=resp.status_code == 429 or 500 <= resp.status_code < 600)
                 for chunk in resp.iter_bytes():
                     body += chunk
                     if len(body) > max_bytes:
                         raise MdsError("too_large", f"GET {url}: more than {max_bytes} bytes")
                     if time.monotonic() > deadline:
-                        raise MdsError("timeout", f"GET {url}: not done after {timeout:.0f} s")
+                        raise MdsError("timeout", f"GET {url}: not done after {timeout:.0f} s", transient=True)
     except httpx2.TimeoutException as exc:
-        raise MdsError("timeout", f"GET {url}: {type(exc).__name__} after {timeout:.0f} s") from exc
+        raise MdsError("timeout", f"GET {url}: {type(exc).__name__} after {timeout:.0f} s",
+                       transient=True) from exc
     except httpx2.HTTPError as exc:
-        raise MdsError("fetch", f"GET {url}: {type(exc).__name__}: {exc}") from exc
+        connection = isinstance(exc, (httpx2.NetworkError, httpx2.RemoteProtocolError, httpx2.ProxyError))
+        raise MdsError("fetch", f"GET {url}: {type(exc).__name__}: {exc}",
+                       transient=connection and not _certificate_refused(exc)) from exc
     return bytes(body)
 
 
@@ -438,12 +459,20 @@ def _notify_alert(subject: str, body: str) -> object:
     return notify.notify(subject, body)
 
 
+def alert_body(exc: BaseException, failures: int = 1) -> str:
+    """The alert's text for a failed refresh (failures: transient ones in a row, at the cap)."""
+    times = f" ({failures} tries in a row)" if failures > 1 else ""
+    return (f"{type(exc).__name__}: {exc}{times}. New hardware passkeys are refused once the stored list is past "
+            "nextUpdate + 7 days; see docs/phase6b_plan.md §3.2.")
+
+
 def refresh(*, stored_serial: Optional[int], last_fetched_at: Optional[datetime], now: datetime,
             fetcher: Callable[[], bytes] = fetch, alert: AlertFn = _notify_alert,
             root: Optional[x509.Certificate] = None, host: str = MDS_HOST) -> RefreshResult:
     """Fetch, verify, compare: the record to store (outcome "new"), or "unchanged" (the caller
     records the confirmation time). Any failure alerts and raises (D-235); a runner job also pauses
-    through failstop (its wrapper, once the runner is live). Within an hour of the last fetch it
+    through failstop (its wrapper, once the runner is live). A transient fetch failure raises without
+    alerting: the caller holds it and alerts at the cap (D-367). Within an hour of the last fetch it
     raises MdsTooSoon without alerting (nothing failed)."""
     if not may_fetch(last_fetched_at, now):
         raise MdsTooSoon("too_soon", f"last fetch {last_fetched_at:%Y-%m-%d %H:%M} UTC, FIDO allows one an hour"
@@ -455,8 +484,8 @@ def refresh(*, stored_serial: Optional[int], last_fetched_at: Optional[datetime]
         seconds = time.monotonic() - started
         outcome = check_serial(verified.serial, stored_serial)
     except Exception as exc:
-        alert(ALERT_SUBJECT, f"{type(exc).__name__}: {exc}. New hardware passkeys are refused once the "
-              "stored list is past nextUpdate + 7 days; see docs/phase6b_plan.md §3.2.")
+        if not (isinstance(exc, MdsError) and exc.transient):
+            alert(ALERT_SUBJECT, alert_body(exc))
         raise
     record = to_record(verified, now) if outcome == "new" else None
     return RefreshResult(outcome=outcome, serial=verified.serial, fetched_at=utc(now), verify_seconds=seconds,

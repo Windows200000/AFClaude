@@ -1339,6 +1339,8 @@ class EveryAction(Base):
             # phase 6b P2: the metadata list, a ceremony's challenge (the login page's), a synced passkey of person 3
             ("auth.mds_store", {"serial": 1, "fetched_at": "2026-10-22T12:00:00.000Z", "next_update": "2026-11-01",
                                 "sha256": "a" * 64, "payload": "eA==", "entry_count": 1}),
+            ("auth.mds_retry", {"failures": 1, "since": "2026-10-22T12:00:00.000Z",
+                                "next_try": "2026-10-22T13:00:00.000Z", "error": "timeout"}),
             ("auth.challenge_begin", {"session_sha256": "1" * 64, "purpose": "login", "challenge": "c" * 64,
                                       "uv": "required"}),
             ("auth.challenge_claim", {"session_sha256": "1" * 64, "purpose": "login"}),

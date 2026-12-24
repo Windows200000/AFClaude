@@ -4389,6 +4389,20 @@ def mds_row(conn: sqlite3.Connection) -> Row | None:
     return dict(r) if r else None
 
 
+MDS_RETRY_KEY = "mds_retry"      # meta: the held fetch of the metadata list (D-367), "" = none
+
+
+def mds_retry(conn: sqlite3.Connection) -> Row | None:
+    """The transient fetch failures the metadata list is waiting out ({failures, since, next_try, error}), or
+    None. In the DB, so a restart keeps the backoff."""
+    raw = get_meta(conn, MDS_RETRY_KEY)
+    return json.loads(raw) if raw else None
+
+
+def set_mds_retry(conn: sqlite3.Connection, retry: Row | None) -> None:
+    set_meta(conn, MDS_RETRY_KEY, "" if retry is None else json.dumps(retry, sort_keys=True))
+
+
 def put_mds_list(conn: sqlite3.Connection, serial: int, next_update: str, fetched_at: str, sha256: str,
                  payload: bytes, entry_count: int) -> None:
     """A newer list replaces the stored one."""

@@ -277,7 +277,8 @@ JOBS: dict[str, Job] = {j.name: j for j in (
         what="host checks (hostcheck.py): bridge, host kit, tmux, Claude login, MCP, usage, doctor, disk, clock, working "
              "root, Claude config dir, machine user; once a day newer Claude models (models.py)"),
     # phase 6b (§3.2): the FIDO metadata list, checked once a day; also while paused, since a list past
-    # auth_mds_max_age_days stops security keys from signing anybody in. A failed fetch or check alerts and pauses
+    # auth_mds_max_age_days stops security keys from signing anybody in. A failed fetch or check alerts and pauses;
+    # a transient one (timeout, connection, 5xx, 429) is retried with backoff first and does so at the cap (D-367)
     Job("mds_refresh", 2, poll=timedelta(hours=24),
         what="the daily check of the security-key list (FIDO metadata), once passkeys use it"),
     Job("usage_review", 30, every=60 * MIN, paused="handler", what="usage-model review"),
@@ -339,9 +340,13 @@ def _inbox_verify_pending(conn: Any, now: datetime) -> bool:
 
 def _mds_refresh_pending(conn: Any, now: datetime) -> bool:
     """Only an install whose dashboard sign-in is in use AND that has a list (the first passkey registration or
-    `afclaude auth mds-refresh` fetches it), checked a day ago or more: nothing fetches or alerts before."""
+    `afclaude auth mds-refresh` fetches it), checked a day ago or more: nothing fetches or alerts before.
+    A held fetch (D-367, a first one too) decides alone: pending at its next try."""
     if not store.has_person_login(conn):
         return False
+    retry = store.mds_retry(conn)
+    if retry is not None:
+        return bool(retry["next_try"] <= store.iso_ms(now))
     state = store.mds_state(conn)
     return state is not None and state["checked_at"] <= store.iso_ms(now - timedelta(hours=24))
 

@@ -130,13 +130,18 @@ FUNCTIONS["prune_runs"] = ("prune_logs.log", prune_runs)
 
 def mds_refresh_tick() -> str:
     """Phase 6b (§3.2): the daily check of the FIDO metadata list (dashboard.mds_cache). A failure is only
-    logged here: it raises, so the runner alerts and pauses."""
+    logged here: it raises, so the runner alerts and pauses. A transient one below the cap (D-367) is the run's
+    note instead: the job is due again at the held time (runner._mds_refresh_pending)."""
     import store
     from dashboard import mds_cache
     conn = store.connect()
     try:
         result = mds_cache.refresh(conn, actor="runner:mds", via="runner",
                                    alert=lambda subject, body: print(f"{subject}: {body}"))
+    except mds_cache.MdsHeld as exc:
+        line = f"FIDO metadata list: fetch held, {exc}"
+        print(line)
+        return line
     finally:
         conn.close()
     line = f"FIDO metadata list: serial {result.serial}, {result.outcome}"

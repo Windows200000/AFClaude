@@ -5965,7 +5965,7 @@ def auth_mds_store(conn: sqlite3.Connection, ctx: Ctx, serial: Any, fetched_at: 
     """Keep a fetched and verified FIDO metadata list (dashboard.auth.mds.refresh's result): a newer serial with
     its payload replaces the stored one; the stored serial again (no payload) only moves checked_at; a lower one
     is a rollback and refused. A forged list would let a software key pass as hardware, so no autonomous
-    session writes it. -> {outcome, serial}."""
+    session writes it. A stored list ends a held fetch (auth.mds_retry). -> {outcome, serial}."""
     _refuse_autonomous(conn, ctx, "auth.mds_store")
     serial = _count(serial, "serial")
     at = _instant(fetched_at, "fetched_at")
@@ -5991,7 +5991,25 @@ def auth_mds_store(conn: sqlite3.Connection, ctx: Ctx, serial: Any, fetched_at: 
         store.put_mds_list(conn, serial, day.isoformat(), at, _sha256_hex(sha256, "sha256"), blob,
                            _count(entry_count, "entry_count"))
         outcome = "new"
+    if store.mds_retry(conn) is not None:
+        store.set_mds_retry(conn, None)
     return Result({"outcome": outcome, "serial": serial}, serial, before, {"serial": serial, "checked_at": at})
+
+
+@action("auth.mds_retry", "mds_list")
+def auth_mds_retry(conn: sqlite3.Connection, ctx: Ctx, failures: Any, since: Any = None, next_try: Any = None,
+                   error: Any = None) -> Result:
+    """Keep the metadata list's held fetch (D-367): `failures` transient ones in a row since `since`, the next
+    try at `next_try`. failures 0 ends it (the cap's alert, or a failure that alerted at once). No autonomous
+    session: a next_try far ahead would stop the checks. -> {failures}."""
+    _refuse_autonomous(conn, ctx, "auth.mds_retry")
+    failures = _count(failures, "failures")
+    retry = None if failures == 0 else {"failures": failures, "since": _instant(since, "since"),
+                                        "next_try": _instant(next_try, "next_try"),
+                                        "error": _printable(error, "error", 300)}
+    before = store.mds_retry(conn)
+    store.set_mds_retry(conn, retry)
+    return Result({"failures": failures}, "mds_list", before, retry)
 
 
 def _challenge_actor(ctx: Ctx, purpose: Any, user_id: Any) -> tuple[str, int | None]:
