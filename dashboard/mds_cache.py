@@ -3,11 +3,17 @@
 
 refresh() is the one function for the daily runner job, `afclaude auth mds-refresh` and a registration that
 finds no list. A failed fetch or check alerts and raises (D-235); the stored list stays as it was.
+
+Keeper is the web process's side (P3): the parsed list in memory (parsing ~10 MB takes seconds) and the
+fetch of a first list when a registration finds none. Its methods block: call them off the event loop.
 """
 from __future__ import annotations
 
 import base64
+import dataclasses
+import logging
 import sqlite3
+import threading
 from collections.abc import Callable
 from datetime import date, datetime
 from typing import Any, Optional
@@ -15,6 +21,8 @@ from typing import Any, Optional
 import actions
 import store
 from dashboard.auth import mds
+
+log = logging.getLogger(__name__)
 
 
 def max_age_days(conn: sqlite3.Connection) -> int:
@@ -62,3 +70,50 @@ def refresh(conn: sqlite3.Connection, *, actor: str, via: str, autonomous: bool 
                       payload=base64.b64encode(record.payload_z).decode("ascii"), entry_count=record.entry_count)
     actions.perform(conn, "auth.mds_store", params, actor=actor, via=via, autonomous=autonomous, session=session)
     return result
+
+
+WEB_ACTOR = "web"            # the web process's own name, for exactly auth.mds_store (permissions.MDS)
+
+
+class Keeper:
+    """One per web process."""
+
+    def __init__(self, fetcher: Callable[[], bytes] = mds.fetch, root: Any = None, host: str = mds.MDS_HOST) -> None:
+        self.fetcher, self.root, self.host = fetcher, root, host        # tests set them
+        self._load = threading.Lock()
+        self._list: Optional[mds.MdsList] = None
+        self._checked: Optional[str] = None
+        self._fetch = threading.Lock()
+        self._tried: Optional[datetime] = None
+
+    def current(self, conn: sqlite3.Connection) -> Optional[mds.MdsList]:
+        """As current_list, parsed again only for a new serial; a newer check of the same one only moves its
+        age."""
+        state = store.mds_state(conn)
+        if state is None:
+            return None
+        with self._load:
+            if self._list is None or self._list.serial != state["serial"]:
+                self._list, self._checked = current_list(conn), state["checked_at"]
+            elif self._checked != state["checked_at"]:
+                self._list = dataclasses.replace(self._list, verified_at=_time(state["checked_at"]))
+                self._checked = state["checked_at"]
+            return self._list
+
+    def ensure(self, conn: sqlite3.Connection) -> Optional[mds.MdsList]:
+        """current(), fetching a first list when none was ever stored: one fetch at a time (whoever waits gets
+        its result). None: it can't be had. The failure has alerted (mds.refresh); after one, the next try is
+        an hour later at the earliest (FIDO's rate limit)."""
+        with self._fetch:
+            if store.mds_state(conn) is None:
+                now = store._utcnow()
+                if self._tried is not None and not mds.may_fetch(self._tried, now):
+                    return None
+                self._tried = now
+                try:
+                    refresh(conn, actor=WEB_ACTOR, via="dashboard", fetcher=self.fetcher, root=self.root,
+                            host=self.host)
+                except mds.MdsError:
+                    log.exception("no FIDO metadata list: the first fetch failed")
+                    return None
+        return self.current(conn)
