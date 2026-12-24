@@ -313,6 +313,8 @@
        "gone",
        "method_not_allowed",
        "conflict",
+       "last_way_in",
+       "passkey_limit",
        "validation",
        "payload_too_large",
        "rate_limited",

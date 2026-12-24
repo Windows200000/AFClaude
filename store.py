@@ -4163,6 +4163,12 @@ def touch_identity(conn: sqlite3.Connection, identity_id: int, email: str | None
                  (email, name, now_iso(), identity_id))
 
 
+def has_identity(conn: sqlite3.Connection, user_id: int, issuer: str) -> bool:
+    """Is this user linked to an account at this provider?"""
+    return conn.execute("SELECT 1 FROM identities WHERE user_id=? AND issuer=?",
+                        (user_id, issuer)).fetchone() is not None
+
+
 def delete_identities(conn: sqlite3.Connection, user_id: int) -> int:
     conn.execute("DELETE FROM oidc_flows WHERE user_id=?", (user_id,))
     return conn.execute("DELETE FROM identities WHERE user_id=?", (user_id,)).rowcount

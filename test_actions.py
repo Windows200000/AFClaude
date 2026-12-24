@@ -1368,6 +1368,7 @@ class EveryAction(Base):
                                                  "masterkey.rotate",        # excluded: CLI only (test_key_rotate)
                                                  "install.path_map",        # excluded: needs a restore's staged bundle (test_restore_claude)
                                                  "install.validation",      # excluded: needs a restore record (test_validate_restore)
+                                                 "auth.reset_user",         # excluded: only a signed-in owner (test_passkey_store)
                                                  # the sign-in provider's: need a set-up provider (test_dashboard_oidc)
                                                  "auth.oidc_configure", "auth.oidc_begin", "auth.oidc_claim_flow",
                                                  "auth.oidc_identity", "auth.oidc_refused",

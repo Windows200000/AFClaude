@@ -191,6 +191,35 @@ class Account(Case):
         change(lambda: self.post(c, "account/passkeys/remove", {"id": waiting["passkey"]["id"]},
                                  waiting["csrf_token"]), False)
 
+    def test_the_last_way_in_stays(self):
+        c, token = self.signed_browser()
+        r = self.add(c, token, self.key())
+        pid, token = r.json()["passkey"]["id"], r.json()["csrf_token"]
+        with store.transaction(self.conn):                # her password alone is no way in
+            self.conn.execute("DELETE FROM credentials WHERE kind='totp'")
+        old, sent = c.cookies[base.SESSION], len(self.alerts)
+        e = self.error(self.post(c, "account/passkeys/remove", {"id": pid}, token), 409, "last_way_in")
+        self.assertIn("only way to sign in", e["message"])
+        self.assertEqual((c.cookies[base.SESSION], self.me(c)["csrf_token"], len(self.alerts)), (old, token, sent))
+        listed = c.get("/api/v1/account/passkeys", headers={"Sec-Fetch-Site": "same-origin"})
+        self.assertEqual([p["id"] for p in listed.json()["passkeys"]], [pid], listed.text)
+
+    def test_no_more_than_the_cap(self):
+        c, token = self.signed_browser()
+        with mock.patch.object(actions, "PASSKEYS_MAX", 1):
+            begun = self.post(c, "auth/passkeys/register/begin", {}, token)     # open before the account is full
+            first = self.add(c, token, self.key())
+            self.assertEqual(first.status_code, 200, first.text)
+            token = first.json()["csrf_token"]
+            self.error(self.post(c, "auth/passkeys/register/begin", {}, token), 409, "passkey_limit")
+            self.assertEqual(begun.status_code, 200, begun.text)
+        with mock.patch.object(actions, "PASSKEYS_MAX", 2):
+            begun = self.post(c, "auth/passkeys/register/begin", {}, token)
+        with mock.patch.object(actions, "PASSKEYS_MAX", 1):      # filled meanwhile
+            r = self.post(c, "auth/passkeys/register/finish",
+                          {"credential": self.key().create(begun.json(), PUBLIC)}, token)
+        self.error(r, 409, "passkey_limit")
+
     def test_a_refused_change_leaves_the_session_as_it_was(self):
         c, token = self.signed_browser()
         old = c.cookies[base.SESSION]

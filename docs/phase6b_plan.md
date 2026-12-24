@@ -156,6 +156,10 @@ On 6a's `auth_failures` and its client-IP rule: every failed `finish`, factor, s
 
 **P8: F11, remember-device rules, recovery.** §3.9 and §3.11's F11; `auth.reset_user`; `reset-auth` extended; the backup-way rule per question 1. **Tests:** every factor change revokes remembered devices; ending other sessions; removing the last way in refused; reset removes passkeys and links but keeps grants; component tests per section of F11. Preview redeployed (D-211).
 
+- **Built (server, branch `6b-p8`):** `actions.ways_in` and the `last_way_in` refusal in `passkey.remove` (also with two removals at once; a hardware key alone is a way, recovery codes are not); `passkey_limit` at `actions.PASSKEYS_MAX` = 20 (disabled and waiting ones count); the action `auth.reset_user` (an owner signed in on the dashboard only, not for oneself, D-439; returns its alert; no endpoint yet). Already there before: every factor change revokes remembered devices, the lists and sign-out of sessions and devices, `reset-auth` removing passkeys, challenges and links.
+- **Needs P7's step-up:** `account_passkey_remove`, `auth_passkey_register_begin` / `_finish`, `auth_passkey_confirm`, `account_session_end`, `account_sessions_end_others`, and 7b's `auth.reset_user` endpoint.
+- **Left:** F11 (client) and the preview; the provider unlink (P5) has to call `actions._keeps_a_way_in`; 7b's reset button also has to mint the reset link (`setup.mint_code`) and deliver the alert.
+
 **P9: docs.** Design §7.2 (`passkeys`, `auth_challenges`, `oidc_flows`, `identities`, `mds_cache` as built), §8 (`auth/oidc/begin` instead of `/auth/oidc/start`, `BROWSER_ROUTES`), §9.3 (the MDS root, keyProtection, stale rules), §9.5 (remember-device after a synced passkey), §13 6b status; README file table; the mypy list.
 
 **P10: setup and invite token links (D-293, §3.12).** Not built yet.

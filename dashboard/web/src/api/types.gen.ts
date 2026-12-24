@@ -10,6 +10,8 @@ export const ERROR_CODES = [
   "gone",
   "method_not_allowed",
   "conflict",
+  "last_way_in",
+  "passkey_limit",
   "validation",
   "payload_too_large",
   "rate_limited",
@@ -98,7 +100,7 @@ export interface CreationOptions {
 }
 
 export interface ErrorBody {
-  readonly code: "unauthenticated" | "step_up_required" | "forbidden" | "not_found" | "gone" | "method_not_allowed" | "conflict" | "validation" | "payload_too_large" | "rate_limited" | "maintenance" | "unavailable" | "internal";
+  readonly code: "unauthenticated" | "step_up_required" | "forbidden" | "not_found" | "gone" | "method_not_allowed" | "conflict" | "last_way_in" | "passkey_limit" | "validation" | "payload_too_large" | "rate_limited" | "maintenance" | "unavailable" | "internal";
   readonly message: string;
   readonly details: { readonly [key: string]: JsonValue } | null;
 }
