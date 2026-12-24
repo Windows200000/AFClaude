@@ -269,9 +269,19 @@ test("leaving the page takes new codes and the new app's key out of the document
   await page.until(() => page.text().includes("NEWA PPKE"));
   // another tab signed another person in: the next call finds out
   server.signInElsewhere({ ...server.user, id: 2, name: "sam" });
+  // with lists of their own: their page may be drawn before this test looks again, and whatever it
+  // then shows of the first person's can't be theirs
+  server.sessions = [{ id: 6, label: "Opera on Android", last_seen_at: "2026-10-02T08:00:00.000Z", current: true }];
+  server.devices = [];
+  const former = ["alex", "NEW1-NEW1", "NEWA PPKE", "Safari on iPhone", "Edge on Windows", "Chrome on Windows"];
+  const left = (): string[] => former.filter((word) => page.text().includes(word));
   await page.press(page.button("Sign out all others"));
+  // everything goes at once: at the first look without the codes, nothing else of theirs is left
   await page.until(() => !page.text().includes("NEW1-NEW1"));
-  assert.ok(!page.text().includes("NEWA PPKE") && !page.text().includes("Safari on iPhone"));
+  assert.deepEqual(left(), []);
+  // and nothing comes back with the other person's page
+  await page.until(() => page.text().includes("Opera on Android"));
+  assert.deepEqual(left(), []);
 });
 
 test("in the app: the account page loads, confirms it's you, and signs out to the sign-in", async () => {
