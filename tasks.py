@@ -50,9 +50,10 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py inbox list [--all]            the owner's messages from the dashboard (D-241): open ones
                                            (--all: the recent ones), newest first
     tasks.py inbox show ID                 one message in full, with its verdict, status and answer
-    tasks.py inbox reply ID "answer" [--needs-input]   answer it (the owner reads it on the dashboard);
+    tasks.py inbox reply ID "answer" [--needs-input [--option O ...]]   answer it (the owner reads it on the dashboard);
                                            --needs-input: the reply asks the owner something or waits for
-                                           their decision (it then shows under "Needs your input")
+                                           their decision (it then shows under "Needs your input");
+                                           --option: a suggested answer button, naming with a verb what it approves
     tasks.py inbox retry ID                send a failed message again (triage / delivery)
     tasks.py handoff write --session S --json BODY [--project P]   a compaction hand-off (D-144):
                                            BODY = JSON {summary, done, in_progress, next_steps,
@@ -1298,6 +1299,7 @@ def run_inbox_messages(conn, args):
         return dump(m) if args.json else print_inbox_message(m, full=True)
     if ic == "reply":
         m = act(conn, "inbox.reply", message_id=args.id, answer=args.answer, needs_input=args.needs_input,
+                options=args.option,
                 **picture_params(args))
     else:   # retry
         m = act(conn, "inbox.retry", message_id=args.id)
@@ -1749,6 +1751,9 @@ def parser():
     q.add_argument("--needs-input", action="store_true",
                    help="the reply asks the owner something or waits for their decision: it shows under "
                         "'Needs your input' until they answer or dismiss it (D-324)")
+    q.add_argument("--option", action="append",
+                   help="with --needs-input: a suggested answer button (repeat for more), saying with a verb what it "
+                        "approves, e.g. 'Yes, remove the switch', never just 'ok' (D-440)")
     add_image_args(q)
     q = ibs.add_parser("retry", parents=[js], help="send a failed message again")
     q.add_argument("id", type=int)

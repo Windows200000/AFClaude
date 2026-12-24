@@ -1784,6 +1784,16 @@ class NoticeReplyEndpoint(Served):
         self.assertEqual(self.call("POST", path=f"/afclaude/api/inbox/notice/{self.nid}/dismiss", body={})[0], 200)
         self.assertEqual(self.call("POST", body={"text": "x", "notice": self.nid})[0], 409)
 
+    def test_suggested_answers_in_the_notices_thread(self):
+        """D-440: a reply on a notice's thread offers them in the notice's card; a click posts with `parent`."""
+        m = self.call("POST", body={"text": "What now?", "notice": self.nid})[1]
+        actions.perform(self.conn, "inbox.reply", {"message_id": m["id"], "answer": "Free space?", "needs_input": True,
+                                                   "options": ["Yes, delete the old logs"]}, actor="cli", via="cli")
+        self.assertEqual(self.call("GET")[1]["notices"][0]["thread"]["options"], ["Yes, delete the old logs"])
+        body = {"text": "Yes, delete the old logs", "parent": m["id"], "option": True, "seen": 1}
+        self.assertEqual(self.call("POST", body=body)[0], 201)
+        self.assertEqual(self.call("GET")[1]["notices"][0]["thread"]["options"], [])
+
     def test_a_notice_id_past_the_databases_range_is_refused(self):
         self.assertEqual(self.call("POST", body={"text": "x", "notice": 10 ** 30})[0], 400)
 
@@ -1801,6 +1811,138 @@ class NoticeReplyEndpoint(Served):
         self.assertEqual(self.call("POST", path=path, body={"seen": 0})[0], 200)
         box = self.call("GET")[1]
         self.assertEqual((box["notices"], [t["id"] for t in box["threads"]]), ([], [m["id"]]))
+
+
+class ReplyOptions(Served):
+    """D-440: a reply that waits for the owner can carry suggested answers; a click is their follow-up."""
+    REMOVE, KEEP = "Yes, remove the switch", "No, keep the switch"
+
+    def ask(self, *options, mid=None):
+        mid = mid or self.post("Should the switch go?")["id"]
+        self.run_("inbox.reply", message_id=mid, answer="Remove it?", needs_input=True, options=list(options))
+        return mid
+
+    def thread(self, mid):
+        return {t["id"]: t for t in inbox.view(self.conn)["threads"]}[mid]
+
+    def shown(self, mid):
+        """What the page's replyCount gives for the thread's card right now."""
+        return sum(len(r["replies"]) for r in self.thread(mid)["rows"])
+
+    def click(self, mid, text, seen=None):
+        seen = self.shown(mid) if seen is None else seen
+        return self.call("POST", body={"text": text, "parent": mid, "option": True, "seen": seen})
+
+    def test_a_bare_agreement_names_no_action(self):
+        for bad in ("ok", "OK.", " Okay! ", "o.k.", "Yes", "NO?", "sure", "Fine...", "ja", "Nein!", "...", "  ",
+                    "Yes, ok", "Go ahead", "Do it", "Ja, ok", "Mach das", "A", "1", "yep", "Approved", "Sounds good",
+                    "Looks good", "OK \U0001F44D", "Alles klar", "In Ordnung", "N\u00d6", "Okay, danke", "Yes please, do it"):
+            with self.subTest(option=bad), self.assertRaises(ValueError):
+                store.reply_options([bad])
+        with self.assertRaisesRegex(ValueError, "with a verb"):
+            store.reply_options([self.REMOVE, "yes"])
+        for bad in (["a", "a"], ["x" * (store.QUESTION_OPTION_MAX + 1)],
+                    [f"do {i}" for i in range(store.QUESTION_OPTIONS_MAX + 1)], [7]):
+            with self.assertRaises(ValueError):
+                store.reply_options(bad)
+        for good in ("Remove it", "Merge", "No, keep the switch", "Ja, entferne den Schalter", "Looks fine, merge it"):
+            self.assertEqual(store.reply_options([good]), [good])
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            store.reply_options(["Yes, remove\0 the switch"])
+        self.assertIsNone(store.reply_options([]))
+        self.assertEqual(store.question_options(["yes", "ok"]), ["yes", "ok"])      # questions are left alone
+
+    def test_options_need_needs_input_and_a_refused_reply_changes_nothing(self):
+        mid = self.post("Should the switch go?")["id"]
+        for params in ({"options": [self.REMOVE]}, {"needs_input": True, "options": ["ok"]}):
+            with self.assertRaises(ValueError):
+                self.run_("inbox.reply", message_id=mid, answer="Remove it?", **params)
+        self.assertEqual((self.row(mid)["answer"], self.row(mid)["answer_parts"]), (None, None))
+
+    def test_only_the_newest_reply_offers_them_until_answered(self):
+        mid = self.ask(self.REMOVE, self.KEEP)
+        self.assertEqual(self.thread(mid)["options"], [self.REMOVE, self.KEEP])
+        time.sleep(0.01)
+        self.ask("Delete the old logs", mid=mid)                                  # a later reply: its own only
+        self.assertEqual(self.thread(mid)["options"], ["Delete the old logs"])
+        time.sleep(0.01)
+        self.run_("inbox.reply", message_id=mid, answer="Still waiting.", needs_input=True)
+        self.assertEqual(self.thread(mid)["options"], [])
+        time.sleep(0.01)
+        self.ask(self.REMOVE, mid=mid)
+        time.sleep(0.01)
+        f = actions.perform(self.conn, "inbox.post", {"text": "later", "parent": mid}, actor="owner", via="dashboard")
+        t = self.thread(mid)
+        self.assertEqual((t["options"], t["needs_input"]), ([], False))           # answered by typing: gone
+        time.sleep(0.01)
+        self.ask(self.KEEP, mid=f["id"])                                          # a reply on the follow-up
+        self.assertEqual(self.thread(mid)["options"], [self.KEEP])
+
+    def test_a_click_is_the_owners_follow_up_but_not_typed_words(self):
+        mid = self.ask(self.REMOVE, self.KEEP)
+        self.assertEqual(self.click(mid, "Yes, remove everything")[0], 409)
+        click = {"text": self.REMOVE, "parent": mid, "option": True, "seen": 1}
+        for body in ({"text": self.REMOVE, "option": True, "seen": 1}, {**click, "option": "1"},
+                     {k: v for k, v in click.items() if k != "seen"}, {**click, "seen": None},
+                     {**click, "seen": "1"}, {**click, "seen": -1}, {"text": "x", "parent": mid, "seen": 1}):
+            self.assertEqual(self.call("POST", body=body)[0], 400, body)
+        self.assertEqual(len(store.list_inbox(self.conn)), 1)
+        st, m = self.click(mid, self.REMOVE)
+        self.assertEqual((st, m["text"], m["parent"], m["state"]), (201, self.REMOVE, mid, "sorting"))
+        r = self.row(m["id"])
+        self.assertEqual((r["origin"], r["created_by"], r["session_id"]), ("option", "owner", SID))
+        self.assertIn("clicked one of your suggested answers", inbox.question_about(self.conn, r))
+        self.assertEqual(self.thread(mid)["options"], [])
+        self.assertEqual(self.click(mid, self.KEEP)[0], 409)                      # answered: no second click
+        typed = self.call("POST", body={"text": self.REMOVE, "parent": mid})[1]
+        self.assertEqual(self.row(typed["id"])["origin"], "typed")
+
+    def test_a_click_on_a_card_that_missed_a_reply_is_refused(self):
+        """The newer reply asks another question with the same option text: the owner has not read it."""
+        mid = self.ask(self.REMOVE)
+        seen = self.shown(mid)                                                    # the page is loaded here
+        time.sleep(0.01)
+        self.run_("inbox.reply", message_id=mid, answer="Correction: remove the whole panel?", needs_input=True,
+                  options=[self.REMOVE])
+        st, err = self.click(mid, self.REMOVE, seen=seen)
+        self.assertEqual(st, 409)
+        self.assertIn("no longer offered", err["error"])
+        self.assertEqual(len(store.list_inbox(self.conn)), 1)
+        self.assertEqual(self.click(mid, self.REMOVE)[0], 201)                    # after the reload
+
+    def test_a_reply_by_code_from_before_the_options_ends_the_offer(self):
+        """A session still running the old code rewrites answer_parts with text and at only."""
+        def old_replies(m):
+            return [{"text": p["text"], "at": p["at"]} for p in json.loads(m["answer_parts"] or "[]")]
+        mid = self.ask(self.REMOVE)
+        time.sleep(0.01)
+        with mock.patch.object(store, "inbox_replies", old_replies):
+            self.run_("inbox.reply", message_id=mid, answer="Also: shall I drop the old database?", needs_input=True)
+        self.assertEqual((self.thread(mid)["options"], self.thread(mid)["needs_input"]), ([], True))
+        self.assertEqual(self.click(mid, self.REMOVE)[0], 409)
+
+    def test_a_later_reply_keeps_the_earlier_ones_options_and_the_audit_names_them(self):
+        mid = self.ask(self.REMOVE)
+        time.sleep(0.01)
+        self.run_("inbox.reply", message_id=mid, answer="Or keep it?", needs_input=True, options=[self.KEEP])
+        self.assertEqual([r.get("options") for r in store.inbox_replies(self.row(mid))], [[self.REMOVE], [self.KEEP]])
+        audit = next(a for a in store.audit_log(self.conn, 5, "inbox") if a["action"] == "inbox.reply")
+        self.assertEqual(audit["after"]["options"], [self.KEEP])
+        self.assertNotIn("Or keep it?", json.dumps(audit))
+
+    def test_cli(self):
+        mid = self.post("Should the switch go?")["id"]
+        out = []
+        def cli(*argv):
+            with mock.patch.object(sys, "stdout", types.SimpleNamespace(write=out.append, flush=lambda: None)), \
+                    mock.patch.object(sys, "stderr", types.SimpleNamespace(write=out.append, flush=lambda: None)):
+                return tasks.main(["--db", store.DB_PATH, "inbox", "reply", str(mid), "Remove it?", *argv])
+        for argv in (["--option", self.REMOVE], ["--needs-input", "--option", "Ok!"]):
+            self.assertNotEqual(cli(*argv), 0, argv)
+        self.assertIsNone(self.row(mid)["answer"])
+        self.assertIn("with a verb", "".join(out))
+        self.assertEqual(cli("--needs-input", "--option", self.REMOVE, "--option", self.KEEP), 0)
+        self.assertEqual(store.inbox_replies(self.row(mid))[-1]["options"], [self.REMOVE, self.KEEP])
 
 
 class CLI(DB):
@@ -1872,7 +2014,16 @@ class Quickview(DB):
             self.assertIn(s, page, s)
         for s in ("m.waiting", "followBox", "details.fu", "D-378", "D-377", "t.answered"):   # yellow state, follow-up box
             self.assertIn(s, page, s)
+        for s in ("replyOptions(t)", "data-ropt", "parent: id, option: true", "t.options", "no longer offered",   # D-440
+                  'seen: Number(b.getAttribute("data-seen"))', "optNote[id] = why"):
+            self.assertIn(s, page, s)
+        buttons = page[page.index("function replyOptions"):page.index("function cardItem")]
+        self.assertIn("esc(o) + \"</button>\"", buttons)
+        self.assertIn("data-seen=\"' + replyCount(t.rows)", buttons)
         self.assertNotIn("threadItem", page)                                  # one card model, no second thread list
+        # an answer moves the next card under the finger: both kinds of answer button ignore the second tap
+        self.assertEqual(page.count("ev.detail > 1 || Date.now() < tapQuiet"), 2)
+        self.assertEqual(page.count("tapQuiet = Date.now() + 1000;"), 4)     # on success and on refusal, each
         for s in ("box.notices", "data-notice", '"/notice/"', "n.title", "n.text"):   # D-306: notices
             self.assertIn(s, page, s)
         for s in ("m.verdict_reason", "m.hold", "msg-list", "noted for the next session"):   # D-246: no thread list, no labels

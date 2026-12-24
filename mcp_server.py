@@ -561,11 +561,12 @@ async def afclaude_inbox() -> str:
 
 @tool("Answer a message from the owner's dashboard box (id from the message sent to you): it becomes a thread "
       "card. needs_input: true only when the answer asks the owner something or waits for their decision "
-      "(it then shows under Needs your input).")
-async def afclaude_reply(id: int, answer: str, needs_input: bool = False) -> str:
+      "(it then shows under Needs your input). options: answer buttons; say with a verb what each approves.")
+async def afclaude_reply(id: int, answer: str, needs_input: bool = False,
+                         options: Optional[list[str]] = None) -> str:
     conn = db()
     try:
-        m = act(conn, "inbox.reply", message_id=id, answer=answer, needs_input=needs_input)
+        m = act(conn, "inbox.reply", message_id=id, answer=answer, needs_input=needs_input, options=options)
     finally:
         conn.close()
     return out({"id": m["id"], "status": m["status"], "needs_input": bool(m["needs_input"])})

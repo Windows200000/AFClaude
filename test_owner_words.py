@@ -325,6 +325,18 @@ class Write(Env):
             self.record("design chats", ref=None)
         self.assertEqual(self.count(), 0)
 
+    def test_a_clicked_suggested_answer_of_a_reply_counts_the_same_way(self):
+        root = store.add_inbox(self.conn, "Should the switch go?", SID, "owner").get("id")
+        n = store.add_inbox(self.conn, "Yes, remove the switch", SID, "owner", parent_id=root, origin="option")["id"]
+        self.conn.commit()
+        with self.assertRaisesRegex(actions.Forbidden, f"answer button of the task-manager's reply in the thread of inbox #{root}"):
+            self.record("remove the switch", ref=f"inbox:{n}")
+        with self.assertRaisesRegex(actions.Forbidden, "none of the owner's messages"):        # never without --from
+            self.record("Yes, remove the switch")
+        d = store.get_decision_entry(self.conn, self.record("Yes, remove the switch", ref=f"inbox:{n}")["id"])
+        self.assertEqual(d["source"], 'clicked suggested answer "Yes, remove the switch" of the task-manager\'s reply '
+                                      f'in the thread of inbox #{root} (inbox #{n})')
+
     def test_only_a_real_option_answer_of_this_session_counts(self):
         _, edit = self.option_row("The summary the owner rewrote", origin="edit")
         with self.assertRaisesRegex(actions.Forbidden, "no such owner message"):

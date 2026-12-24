@@ -3476,11 +3476,16 @@ def _digest(text: str | None) -> dict[str, Any] | None:
 
 
 def _inbox_audit(m: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """A message for the audit row: every field but the texts, which are named by size and sha256."""
+    """A message for the audit row: every field but the texts, which are named by size and sha256. Kept
+    verbatim: `options`, the suggested answers of the newest reply (D-440), short wording of the task-manager's
+    that a click of the owner is checked against."""
     if m is None:
         return None
     out = {k: v for k, v in m.items() if k not in ("text", "answer", "answer_parts", "triage_usage", "notice_quote")}
     out.update(text=_digest(m.get("text")), answer=_digest(m.get("answer")))
+    replies = store.inbox_replies(m)
+    if replies and replies[-1].get("options"):
+        out["options"] = replies[-1]["options"]
     return out
 
 
@@ -3533,7 +3538,7 @@ def _notice_quote(n: Mapping[str, Any]) -> str:
 
 @action("inbox.post", "inbox")
 def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = None, project: Any = None,
-               parent: Any = None, notice: Any = None) -> Result:
+               parent: Any = None, notice: Any = None, option: Any = False, seen: Any = None) -> Result:
     """A message from the owner to a task-manager, pending until the triage sorts it. The target is a
     project (its task-manager from the registry, phase 3b S3) or a session id; with neither, the first
     project's task-manager (rank order, D-064: AFClaude today). A project without a task-manager session
@@ -3542,7 +3547,18 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
     thread's first message. The first message is answered or still waiting for its reply (D-377: the owner
     adds to a message that was not answered yet, as to an answered one); a failed one is retried first.
     `notice`: the id of a notice still shown: the text is the owner's reply to it (D-409). The first reply
-    starts the notice's thread (notices of no project: AFClaude's task-manager), later ones follow it up."""
+    starts the notice's thread (notices of no project: AFClaude's task-manager), later ones follow it up.
+    `option`: the follow-up is a click on a suggested answer of the thread's newest reply (D-440): `text` must be
+    one still offered, and it is stored as origin option (the task-manager's wording, not the owner's typed words).
+    `seen`: with `option` only, and required then: how many replies the clicked card showed. With more by now the
+    click is refused: a newer reply may offer the same text under another question."""
+    if not isinstance(option, bool):
+        raise ValueError(f"option must be true or false, got {option!r}")
+    if option and (parent is None or notice is not None):
+        raise ValueError("a suggested answer is a follow-up: name its thread (parent)")
+    _check_seen(seen)
+    if option != (seen is not None):
+        raise ValueError("seen (the replies the card showed) goes with a suggested answer: both or neither")
     if session_id is not None and project is not None:
         raise ValueError("name a project or a session, not both")
     root_id = notice_id = sid = quote = None
@@ -3566,12 +3582,18 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
         if root["status"] == "error":
             raise store.InvalidTransition(f"inbox message #{root['id']} failed: retry it before following it up")
         sid, root_id = current_session(conn, root["session_id"]), root["id"]
+        if option:
+            import inbox     # late: inbox imports actions
+            rows = store.inbox_thread_rows(conn, root_id)
+            if _unshown_replies(rows, seen) or text not in inbox.offered_options(rows):
+                raise store.InvalidTransition("that suggested answer is no longer offered")
         if root["notice_id"] is not None:    # D-409: what the owner saw: the notice if shown, else the card's quote
             shown = store.get_notice(conn, root["notice_id"])
             quote = _notice_quote(shown) if shown is not None and shown["dismissed_at"] is None else root["notice_quote"]
     elif sid is None:
         sid = session_id if session_id is not None else _inbox_session(conn, project)
-    m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=root_id, notice_id=notice_id, notice_quote=quote)
+    m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=root_id, notice_id=notice_id, notice_quote=quote,
+                        origin="option" if option else "typed")
     return Result(m, m["id"], None, _inbox_audit(m))
 
 
@@ -3717,22 +3739,32 @@ def inbox_retry(conn: sqlite3.Connection, ctx: Ctx, message_id: Any) -> Result:
 
 @action("inbox.reply", "inbox")
 def inbox_reply(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, answer: Any, needs_input: Any = False,
-                pictures: Any = None) -> Result:
+                pictures: Any = None, options: Any = None) -> Result:
     """The task-manager's answer, shown on the dashboard. A second reply is its own entry (D-387: its own bubble) and
     brings a dismissed thread back (D-304). `needs_input` (D-324): the reply asks the owner something or waits
     for their decision; its thread then shows under "Needs your input" until the owner answers or dismisses it.
     Each reply sets the flag anew: a later one without it clears it. pictures: see pictures.py; they belong to
-    this reply's bubble."""
+    this reply's bubble.
+    `options` (D-440): suggested answers the owner can send with a click, only with needs_input; each names with a
+    verb what it approves (store.reply_options). Like the flag, they are the newest reply's: each reply sets them
+    anew."""
     checked = pictures_mod.prepare(pictures)
     text = store._text(answer, "answer", required=True)
     if len(text) > store.INBOX_TEXT_MAX:
         raise ValueError(f"answer is too long ({len(text)} > {store.INBOX_TEXT_MAX} characters)")
     if not isinstance(needs_input, bool):
         raise ValueError(f"needs_input must be true or false, got {needs_input!r}")
+    suggested = store.reply_options(options)
+    if suggested and not needs_input:
+        raise ValueError("options are suggested answers to a reply that waits for the owner: they need needs_input "
+                         "(--needs-input)")
     before = store.inbox_row(conn, message_id)
     full = f"{before['answer']}\n\n{text}" if before["answer"] else text
     now = store.now_iso()
-    parts = [*store.inbox_replies(before), {"text": text, "at": now}]      # D-387: each reply stays its own entry
+    part: dict[str, Any] = {"text": text, "at": now}
+    if suggested:
+        part["options"] = suggested     # D-440: on the reply itself, so a later reply never inherits them
+    parts = [*store.inbox_replies(before), part]                           # D-387: each reply stays its own entry
     after = store.update_inbox(conn, before["id"], ("pending", "delivered", "noted", "included", "answered"),
                                status="answered", answer=full, answered_at=now, hold=None,
                                answer_parts=json.dumps(parts, ensure_ascii=False),
@@ -3745,13 +3777,13 @@ def inbox_reply(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, answer: Any
 
 
 def _check_seen(seen: Any) -> None:
-    """The dismissals' `seen`: None, or how many replies the card showed."""
+    """The `seen` of a dismissal or a suggested answer: None, or how many replies the card showed."""
     if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int) or seen < 0):
         raise ValueError(f"seen must be a number of replies, got {seen!r}")
 
 
 def _unshown_replies(rows: list[store.Row], seen: int | None) -> bool:
-    """The thread of `rows` has more replies than the dismissed card showed (the page can be minutes old).
+    """The thread of `rows` has more replies than the card showed (the page can be minutes old).
     `seen` None (the CLI, an old page): not checked."""
     return seen is not None and sum(len(store.inbox_replies(m)) for m in rows) > seen
 

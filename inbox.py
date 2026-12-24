@@ -253,6 +253,8 @@ def question_about(conn: sqlite3.Connection, m: dict[str, Any], short: bool = Fa
         if not replied_before(conn, m):                    # D-377: added to a message that has no reply yet
             return (f"follow-up to the owner's own message inbox #{m['parent_id']}, which you have not answered yet "
                     f"(python3 tasks.py inbox show {m['parent_id']}){on}")
+        if m.get("origin") == "option":                    # D-440: a click, so the wording is yours
+            on = f"; the owner clicked one of your suggested answers{on}"
         return f"follow-up to your reply on inbox #{m['parent_id']} (python3 tasks.py inbox show {m['parent_id']}){on}"
     own = quoted(m)
     if m.get("notice_id") is not None and own:
@@ -632,6 +634,16 @@ def thread_needs_input(rows: list[dict[str, Any]]) -> bool:
     return bool(last["needs_input"]) and all(m["created_at"] <= last["answered_at"] for m in rows if m is not last)
 
 
+def offered_options(rows: list[dict[str, Any]]) -> list[str]:
+    """D-440: the suggested answers still offered in the thread of `rows`: those of its newest reply, while the
+    thread waits for the owner (thread_needs_input: gone once they wrote anything after it)."""
+    if not thread_needs_input(rows):
+        return []
+    last = max((m for m in rows if m["answered_at"]), key=lambda m: m["answered_at"])
+    replies = store.inbox_replies(last)
+    return list(replies[-1].get("options", [])) if replies else []
+
+
 def answers_needs_input(conn: sqlite3.Connection, m: dict[str, Any]) -> bool:
     """D-324: `m` is a follow-up posted in a thread whose latest reply, before it, asked the owner (needs-input)."""
     if m.get("parent_id") is None:
@@ -648,10 +660,11 @@ def thread_view(conn: sqlite3.Connection, rows: list[dict[str, Any]], now: datet
                 reset: timedelta | None = None) -> dict[str, Any]:
     """A thread card (D-324): the first message (`id`, the thread's id) and its follow-ups as `rows` (message_view
     each, oldest first; the first answers a question: `question` carries id, title, text, D-304), `needs_input`
-    (it belongs under "Needs your input"), `collapsed` (any other card quiet for ui_chat_reset_hours), `waiting`
-    (a message of it still waits for the task-manager's reply, D-378), `answered` (a message of the thread has a reply,
-    which answers the earlier ones too: only such a thread can be dismissed; one that waits has a card only because
-    the owner followed it up, D-377)."""
+    (it belongs under "Needs your input"), `options` (D-440: the suggested answers offered, offered_options),
+    `collapsed` (any other card quiet for ui_chat_reset_hours), `waiting` (a message of it still waits for the
+    task-manager's reply, D-378), `answered` (a message of the thread has a reply, which answers the earlier ones
+    too: only such a thread can be dismissed; one that waits has a card only because the owner followed it up,
+    D-377)."""
     root = rows[0]
     q = store.get_task(conn, root["question_id"]) if root.get("question_id") is not None else None
     n = quoted(root)
@@ -660,7 +673,8 @@ def thread_view(conn: sqlite3.Connection, rows: list[dict[str, Any]], now: datet
     reset = reset if reset is not None else timedelta(hours=float(actions.get_setting(conn, "ui_chat_reset_hours")))
     cov = covered(rows)
     views = [message_view(m, cfg, now, reset, m["id"] in cov) for m in rows]
-    return {"id": root["id"], "rows": views, "needs_input": needs, "waiting": any(v["waiting"] for v in views),
+    return {"id": root["id"], "rows": views, "needs_input": needs, "options": offered_options(rows),
+            "waiting": any(v["waiting"] for v in views),
             "answered": any(m["answered_at"] for m in rows),
             "collapsed": not needs and now - last > reset, "activity": last.isoformat(),
             "activity_berlin": berlin(last.isoformat(), VIEW_FMT),

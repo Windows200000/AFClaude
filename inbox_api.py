@@ -8,7 +8,8 @@ nothing new is published and the request has passed nginx's X-AFClaude-Key check
   GET  /afclaude/api/inbox               the box: the messages on their way, the thread cards (inbox.view)
   GET  /afclaude/api/inbox/past          the past items: answered questions, dismissed threads, the owner's
                                          decisions, newest first (inbox.past, D-365)
-  POST /afclaude/api/inbox               {"text": "...", "parent"?: id, "notice"?: id}
+  POST /afclaude/api/inbox               {"text": "...", "parent"?: id, "notice"?: id,
+                                          "option"?: true, "seen"?: n}
                                          -> 201, the new message (pending); the
                                          worker triages it (and delivers a "now" one) right away; `parent`: a
                                          message of a thread (answered, or still waiting for its reply, D-377), the
@@ -224,13 +225,13 @@ def route(conn: Any, method: str, path: str, headers: Mapping[str, str], raw: by
         if method == "GET":
             return 200, inbox.view(conn)
         body = body_of()
-        extra = set(body) - {"text", "parent", "notice"}
+        extra = set(body) - {"text", "parent", "notice", "option", "seen"}
         if extra:
             raise HTTPError(400, f"unknown field(s) {sorted(extra)}")
         if not inbox.rate_ok(conn):
             raise HTTPError(429, f"more than {inbox.RATE_MAX} messages in the last hour; wait a little")
         params: dict[str, Any] = {"text": body.get("text")}
-        params.update({k: body[k] for k in ("parent", "notice") if k in body})
+        params.update({k: body[k] for k in ("parent", "notice", "option", "seen") if k in body})
         m = actions.perform(conn, "inbox.post", params, actor=ACTOR, via=VIA)
         log(f"inbox #{m['id']}: posted ({len(m['text'])} characters)" +
             (f", follow-up in the thread of #{m['parent_id']}" if m["parent_id"] is not None else "") +
