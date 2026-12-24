@@ -293,6 +293,15 @@ def device_key(token: str) -> str:
     return masterkey.mac(FAILURE_PURPOSE, b"device\0" + token.encode("utf-8", "surrogatepass"))
 
 
+def _known_key(username: str, place: str) -> str:
+    return masterkey.mac(FAILURE_PURPOSE, b"known\0" + (account_key(username) + place).encode("ascii"))
+
+
+def sign_in_keys(conn: sqlite3.Connection, user_id: int, username: str) -> list[str]:
+    """Every key sign_in_key can give for this person today (admin reset-auth clears them)."""
+    return [account_key(username), *(_known_key(username, place) for place in store.known_addresses(conn, user_id))]
+
+
 def sign_in_key(conn: sqlite3.Connection, user_id: int | None, username: str, address: str) -> str:
     """The limit's account key of a sign-in under `username` from `address`: the name's, or, where this person
     completed a full sign-in within actions.KNOWN_ADDRESS_KEEP, a counter of name and address alone, so others'
@@ -301,7 +310,7 @@ def sign_in_key(conn: sqlite3.Connection, user_id: int | None, username: str, ad
     since = store.iso_ms(store._utcnow() - actions.KNOWN_ADDRESS_KEEP)
     if user_id is None or not store.address_known(conn, user_id, place, since):
         return account_key(username)
-    return masterkey.mac(FAILURE_PURPOSE, b"known\0" + (account_key(username) + place).encode("ascii"))
+    return _known_key(username, place)
 
 
 def record_failure(conn: sqlite3.Connection, username: str, address: str, account: str | None = None) -> None:

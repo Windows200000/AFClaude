@@ -693,6 +693,18 @@ class KnownAddress(Case):
         actions.perform(self.conn, "user.revoke", {"user_id": bo}, actor="cli", via="cli")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM auth_known_addresses").fetchone()[0], 0)
 
+    def test_the_persons_own_changes_keep_it(self):
+        """A known address opens nothing, it only keeps others' failures from locking the person out: forgetting it
+        when they change something (an attack is when they do) would hand the lock-out back."""
+        c = self.browser()
+        token = self.signed_in(c, remember_device=True).json()["csrf_token"]
+        for path, body in (("account/sessions/end-others", {}), ("account/devices/forget-all", {}),
+                           ("account/password", {"current_password": PW, "new_password": PW + "!"})):
+            self.assertEqual(self.post(c, path, body, token).status_code, 200, path)
+            self.assertEqual(self.places(), [credentials.address_key(HOME)], path)
+        self.lock_from_elsewhere()
+        self.assertEqual(self.sign_in(self.browser(), password=PW + "!").status_code, 200)
+
     def test_no_plain_address_in_the_database_the_audit_log_or_the_log(self):
         with self.assertLogs(level="DEBUG") as logs:
             logging.getLogger("dashboard").debug("start")

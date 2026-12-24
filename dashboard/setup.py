@@ -120,7 +120,9 @@ def reset_auth(conn: sqlite3.Connection, user_id: int, public_url: str,
             actions.perform(conn, name, params, actor=who.actor, via="cli", autonomous=who.autonomous,
                             session=who.session)
         act("auth.session_revoke", user_id=user_id)
+        keys = credentials.sign_in_keys(conn, user_id, username)       # clear_factors forgets the known addresses
         act("auth.clear_factors", user_id=user_id)
-        act("auth.clear_failures", user_id=user_id, keys=[credentials.account_key(username)])
+        for i in range(0, len(keys), actions.FAILURE_KEYS_MAX):
+            act("auth.clear_failures", user_id=user_id, keys=keys[i:i + actions.FAILURE_KEYS_MAX])
         link = _mint(conn, who, "reset", user_id, origin)
     return username, link

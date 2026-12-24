@@ -4112,6 +4112,10 @@ def address_known(conn: sqlite3.Connection, user_id: int, address_key: str, sinc
                         (user_id, address_key, since)).fetchone() is not None
 
 
+def known_addresses(conn: sqlite3.Connection, user_id: int) -> list[str]:
+    return [str(r[0]) for r in conn.execute("SELECT address_key FROM auth_known_addresses WHERE user_id=?", (user_id,))]
+
+
 def prune_known_addresses(conn: sqlite3.Connection, before: str) -> int:
     return conn.execute("DELETE FROM auth_known_addresses WHERE at <= ?", (before,)).rowcount
 
