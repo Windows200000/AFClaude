@@ -7,6 +7,7 @@ key, an agent); the list of sealed columns against the schema; backups made befo
 
 Needs the venv (cryptography): .venv/bin/python -m unittest test_key_rotate
 """
+import ast
 import contextlib
 import errno
 import importlib.util
@@ -61,6 +62,9 @@ elif point == "written":                # the new key is on disk, the database u
 elif point == "in_transaction":         # every value re-sealed, nothing committed
     real = store.set_meta
     store.set_meta = lambda conn, k, v: die() if k == "master_key_check" else real(conn, k, v)
+elif point == "unsynced":               # the database's disk fails: every commit is written, none is synced
+    key_rotate.actions.perform = lambda *a, real=key_rotate.actions.perform, **k: (open(os.environ["ARM"], "w").close(),
+                                                                                   real(*a, **k))[1]
 elif point == "committed":              # the database is on the new key, the file not renamed
     key_rotate._install = die
 elif point == "renamed":                # renamed, the folder not yet synced
@@ -70,6 +74,30 @@ elif point == "renamed":                # renamed, the folder not yet synced
         die() if len(n) == 2 else real_sync(path)
     key_rotate._sync_dir = sync
 key_rotate.rotate(db, "cli")
+"""
+
+# Loaded into a child (LD_PRELOAD): the sync of a *-wal file fails as soon as the file $ARM exists.
+SYNC_FAILS = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+static int hit(int fd) {
+    char l[64], p[4096]; const char *a = getenv("ARM"); ssize_t n;
+    if (!a || access(a, F_OK)) return 0;
+    snprintf(l, sizeof l, "/proc/self/fd/%d", fd);
+    n = readlink(l, p, sizeof p - 1);
+    if (n < 4) return 0;
+    p[n] = 0;
+    return !strcmp(p + n - 4, "-wal");
+}
+#define WRAP(name) int name(int fd) { static int (*r)(int); if (!r) r = dlsym(RTLD_NEXT, #name); \
+    if (hit(fd)) { errno = EIO; return -1; } return r(fd); }
+WRAP(fsync)
+WRAP(fdatasync)
 """
 
 
@@ -228,6 +256,8 @@ class Rotate(Case):
             self.assertEqual(key_rotate.main(["rotate", "--db", self.db]), 1)
         self.assertIn("2 sealed value(s) re-sealed", out.getvalue())
         self.assertIn("afclaude key rotate:", err.getvalue())
+        self.assertIn("does not revoke them", out.getvalue())
+        self.assertIn("authenticator app", out.getvalue())
         r = subprocess.run([sys.executable, os.path.join(HERE, "afclaude.py"), "key", "--help"], capture_output=True,
                            text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -264,8 +294,11 @@ class Cut(Case):
             masterkey.ensure(self.dir, conn)                                    # the services refuse to start
         with self.assertRaisesRegex(backup.BackupError, "afclaude key rotate"):
             backup.create(os.path.join(self.tmp, "out"), self.db)
-        out = key_rotate.rotate(self.db, "cli")
-        self.assertEqual((out["finished"], out["key_id"]), (True, masterkey.key_id(new)))
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), mock.patch.object(key_rotate.identity, "cli_actor", return_value="cli"):
+            self.assertEqual(key_rotate.main(["rotate", "--db", self.db]), 0)
+        self.assertIn(f"finished: the database and master.key are on key id {masterkey.key_id(new)}", said.getvalue())
+        self.assertIn("does not revoke them", said.getvalue())
         self.assertEqual(self.filekey(), new)
         self.assertNotIn("master.key.new", self.files())
         self.assert_login_works()
@@ -317,6 +350,47 @@ class Cut(Case):
         self.assertTrue(key_rotate.rotate(self.db, "cli")["finished"])
         self.assert_login_works()
 
+    @unittest.skipUnless(shutil.which("gcc"), "needs gcc: the failing sync is a preloaded library")
+    def test_a_commit_whose_sync_fails_never_costs_the_new_key(self):
+        """SQLite reports the commit as failed and every open connection reads the old values, but its frames are in the
+        WAL: the next first connection recovers them, so the database is on the new key after all."""
+        lib = os.path.join(self.tmp, "syncfails.so")
+        subprocess.run(["gcc", "-shared", "-fPIC", "-x", "c", "-o", lib, "-", "-ldl"], input=SYNC_FAILS, text=True,
+                       check=True, timeout=60)
+        env = dict(os.environ, LD_PRELOAD=lib, ARM=os.path.join(self.tmp, "armed"))
+        r = subprocess.run([sys.executable, "-c", CHILD, HERE, self.db, "unsynced"], capture_output=True, text=True,
+                           timeout=100, env=env)
+        self.assertIn("disk I/O error", r.stderr)
+        self.assertEqual(self.filekey(), self.old)
+        pending = masterkey.pending_key(self.dir)
+        self.assertIn(self.check(), [masterkey.check_value(k) for k in (self.old, pending) if k is not None])
+        key_rotate.rotate(self.db, "cli")                                        # the disk works again
+        self.assert_consistent(self.filekey())
+        self.assert_login_works()
+
+    def test_no_key_file_changes_before_the_database_s_state_is_on_the_disk(self):
+        """After a kill the commit can be in the WAL without being synced; after a failed one its frames can still come
+        back: with the check not settled, neither the rename nor the removal of a leftover may happen."""
+        for point in ("written", "committed"):
+            with self.subTest(point):
+                self.kill_at(point)
+                files = {f: masterkey._read_file(self.path(f)) for f in ("master.key", "master.key.new")}
+                with mock.patch.object(key_rotate, "_settled_check", side_effect=sqlite3.OperationalError("disk I/O error")):
+                    with self.assertRaises(sqlite3.OperationalError):
+                        key_rotate.rotate(self.db, "cli")
+                self.assertEqual({f: masterkey._read_file(self.path(f)) for f in files}, files)
+
+    def test_settling_commits_and_changes_nothing(self):
+        conn = store.connect(self.db)
+        self.addCleanup(conn.close)
+        before = list(conn.iterdump())
+        size = os.path.getsize(self.db + "-wal")
+        conn.execute("PRAGMA synchronous=OFF")
+        self.assertEqual(key_rotate._settled_check(conn), masterkey.check_value(self.old))
+        self.assertEqual(conn.execute("PRAGMA synchronous").fetchone()[0], 2)
+        self.assertGreater(os.path.getsize(self.db + "-wal"), size)              # a real commit
+        self.assertEqual(list(conn.iterdump()), before)
+
     def test_the_rename_fails(self):
         real = os.replace
 
@@ -339,9 +413,23 @@ class Refused(Case):
         conn = store.connect(self.db)
         self.addCleanup(conn.close)
         masterkey.ensure(self.dir, conn)
-        self.refused("stop the services", masterkey.MasterKeyError)
+        self.refused("stop the services.*docker compose .* run --rm")
         masterkey.forget()
         self.assertEqual(key_rotate.rotate(self.db, "cli")["resealed"], 2)
+
+    def test_two_at_the_same_time(self):
+        inner = []
+
+        def second(*a, real=key_rotate._write_new, **k):
+            real(*a, **k)
+            r = subprocess.run([sys.executable, "-c", CHILD, HERE, self.db, "none"], capture_output=True, text=True,
+                               timeout=100)
+            inner.append((r.returncode, r.stderr.strip().splitlines()[-1]))
+        with mock.patch.object(key_rotate, "_write_new", second):
+            self.assertEqual(key_rotate.rotate(self.db, "cli")["resealed"], 2)
+        self.assertEqual(inner[0][0], 1)
+        self.assertIn("a running process holds the master key", inner[0][1])
+        self.assert_consistent(self.filekey())
 
     def test_while_the_runner_or_web_lock_is_held(self):
         for rel in (rollback.RUNNER_LOCK, rollback.WEB_LOCK):
@@ -385,6 +473,43 @@ class Refused(Case):
         os.chmod(self.path("master.key.new"), 0o600)
         self.refused("nor does master.key.new")
 
+    def test_a_planted_new_key_or_a_linked_one(self):
+        new, elsewhere = self.path("master.key.new"), os.path.join(self.tmp, "elsewhere")
+
+        def plant(text, mode=0o600):
+            with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w") as fh:
+                fh.write(text)
+            os.chmod(new, mode)
+        good = masterkey._b64(os.urandom(32))
+        for text, mode, pattern in (("", 0o600, "must be 32 bytes.*remove master.key.new"),
+                                    ("not a key!", 0o600, "not valid base64.*remove master.key.new"),
+                                    (good, 0o644, "accessible to others")):
+            with self.subTest(pattern):
+                plant(text, mode)
+                self.refused(pattern)
+        os.remove(new)
+        for make in (lambda: os.symlink(elsewhere, new), lambda: os.mkfifo(new, 0o600), lambda: os.mkdir(new)):
+            make()                                                              # a dangling link first
+            self.refused("not a plain file")
+            os.rmdir(new) if os.path.isdir(new) else os.remove(new)
+        plant(good)                                                             # a key, but not this database's
+        self.assertEqual(key_rotate.rotate(self.db, "cli")["finished"], False)
+        self.assertNotEqual(masterkey._b64(self.filekey()), good)               # never used
+        self.assert_login_works()
+        os.rename(self.path("master.key"), elsewhere)
+        os.symlink(elsewhere, self.path("master.key"))
+        self.refused("not a plain file")
+
+    def test_a_sealed_value_this_version_does_not_know(self):
+        conn = store.connect(self.db)
+        self.addCleanup(conn.close)
+        masterkey.ensure(self.dir, conn)
+        blob = masterkey.seal("oidc-secret", b"x")
+        masterkey.forget()
+        with conn:
+            conn.execute("INSERT INTO meta(key, value) VALUES ('oidc', ?)", (json.dumps({"secret": blob}),))
+        self.refused("meta.value holds 1 value")
+
     def test_a_row_the_key_cannot_open(self):
         conn = sqlite3.connect(self.db)
         with conn:
@@ -409,6 +534,10 @@ class Refused(Case):
 
     def test_an_agent_and_another_user(self):
         self.refused("masterkey.rotate", actions.Forbidden, actor="agent:abc")
+        with store.connect(self.db) as conn:
+            machine = store.add_user(conn, "machine", "host", "owner")
+        conn.close()
+        self.refused("masterkey.rotate", actions.Forbidden, actor=f"machine:{machine['id']}")
         with mock.patch.object(key_rotate.os, "geteuid", return_value=os.geteuid() + 1):
             self.refused("belongs to another user")
 
@@ -418,11 +547,18 @@ class Refused(Case):
         self.addCleanup(conn.close)
         rows = store.sealed_credentials(conn)
         good = [[r["id"], r["secret"], r["secret"]] for r in rows]
+        kid = masterkey.key_id(self.old)
         for old_check, values in (("0" * 64, good), (have, good[:1]), (have, good + good[:1]),
                                   (have, [[good[0][0], good[1][1], good[0][2]], good[1]])):
-            with self.assertRaisesRegex(ValueError, "nothing was rotated"):
-                actions.perform(conn, "masterkey.rotate", {"old_check": old_check, "check": "1" * 64, "key_id": "k",
+            with self.assertRaisesRegex(ValueError, "changed since.*nothing was rotated"):
+                actions.perform(conn, "masterkey.rotate", {"old_check": old_check, "check": "1" * 64, "key_id": kid,
                                                            "values": values}, actor="cli", via="cli")
+        params = {"old_check": have, "check": "1" * 64, "key_id": "0" * 12, "values": good}
+        with self.assertRaisesRegex(ValueError, "not under the new key"):
+            actions.perform(conn, "masterkey.rotate", params, actor="cli", via="cli")
+        for via in ("dashboard", "mcp", "runner"):
+            with self.assertRaisesRegex(actions.Forbidden, "afclaude key rotate"):
+                actions.perform(conn, "masterkey.rotate", dict(params, key_id=kid), actor="cli", via=via)
         self.assertEqual(self.check(), have)
 
 
@@ -447,19 +583,48 @@ class SealedColumns(Case):
                  if self.query(f'SELECT 1 FROM {t} WHERE "{c}" LIKE \'v1:%:%:%\' LIMIT 1')}
         self.assertEqual(found, set(masterkey.SEALED_COLUMNS))
 
-    def test_every_sealing_call_uses_a_listed_purpose(self):
-        calls = []
-        for folder, dirs, names in os.walk(HERE):
+    def uses(self, *names):
+        """{(file, the first capitalised or named purpose argument)} of every call of masterkey.<names> in the code, and
+        every use that is no plain call (an alias, a from-import): the check below could not follow that one."""
+        calls, odd = set(), []
+        for folder, dirs, files in os.walk(HERE):
             dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "data", "work")]
-            for name in names:
-                if name.endswith(".py") and not name.startswith("test_") and name != "masterkey.py":
-                    with open(os.path.join(folder, name), encoding="utf-8") as fh:
-                        calls += re.findall(r"masterkey\.seal(?:_with)?\(([^,()]+(?:\[[^\]]*\])?),\s*([A-Za-z_]+)",
-                                            fh.read())
-        firsts = sorted({a if a.isupper() or a[0].isupper() else b for a, b in calls})
-        self.assertEqual(firsts, ["PEPPER_PURPOSE", "TOTP_PURPOSE", "purpose"],
+            for name in files:
+                if not name.endswith(".py") or name.startswith("test_") or name == "masterkey.py":
+                    continue
+                with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                    text = fh.read()
+                if "masterkey" not in text:
+                    continue
+                tree, called = ast.parse(text), set()
+                for n in ast.walk(tree):
+                    if isinstance(n, ast.Call) and self.is_use(n.func, names):
+                        called.add(n.func)
+                        args = [ast.unparse(a).split(".")[-1] for a in n.args]
+                        calls.add((name, args[1] if n.func.attr.endswith("_with") else args[0]))
+                    elif (isinstance(n, ast.ImportFrom) and n.module == "masterkey"
+                          or isinstance(n, ast.Import) and any(a.name == "masterkey" and a.asname for a in n.names)):
+                        odd.append(f"{name}:{n.lineno}")
+                odd += [f"{name}:{n.lineno}" for n in ast.walk(tree) if self.is_use(n, names) and n not in called]
+        self.assertEqual(odd, [], "use masterkey.<function>(...) directly, so these tests see every use")
+        return calls
+
+    @staticmethod
+    def is_use(node, names):
+        return (isinstance(node, ast.Attribute) and node.attr in names and isinstance(node.value, ast.Name)
+                and node.value.id == "masterkey")
+
+    def test_every_sealing_call_uses_a_listed_purpose(self):
+        self.assertEqual(self.uses("seal", "seal_with"),
+                         {("credentials.py", "TOTP_PURPOSE"), ("credentials.py", "PEPPER_PURPOSE"), ("key_rotate.py", "purpose")},
                          "something new is sealed: list it in masterkey.SEALED_KINDS/SEALED_COLUMNS so a rotation "
                          "re-seals it")
+
+    def test_every_keyed_hash_may_be_lost_in_a_rotation(self):
+        """masterkey.mac values can't be made again under the new key: only what may start over uses it."""
+        self.assertEqual(self.uses("mac"), {("credentials.py", "FAILURE_PURPOSE"),      # the sign-in rate limit's counters
+                                            ("sessions.py", "PRE_PURPOSE")},            # a sign-in that is half way
+                         "a new keyed hash: a rotation makes every stored one worthless; if that may not be, seal it")
 
 
 class BeforeTheRotation(Case):
@@ -481,6 +646,24 @@ class BeforeTheRotation(Case):
         backup.restore(later, new, actor="cli")
         self.assertEqual(self.filekey(new), self.filekey())
         self.assert_login_works(new)
+
+    def test_a_moment_before_the_rotation_from_a_later_bundle_is_refused(self):
+        """restore --at: the bundle's key is the new one, the moment's database is on the old one."""
+        before = os.path.join(self.tmp, "before.db")
+        backup.snapshot(self.db, before)
+        key_rotate.rotate(self.db, "cli")
+        os.makedirs(self.path("wal-archive/generations"))
+        with open(self.path("wal-archive/generations/x"), "w") as fh:
+            fh.write("x")
+        moment = datetime(2026, 12, 5, tzinfo=timezone.utc)
+        with (mock.patch.object(wal_archive, "window", return_value=(moment, moment)),
+              mock.patch.object(wal_archive, "restore_to", lambda archive, out, at=None: shutil.copy(before, out))):
+            bundle = backup.create(os.path.join(self.tmp, "out"), self.db, with_archive=True)["path"]
+        into = os.path.join(self.tmp, "restored")
+        with mock.patch.object(wal_archive, "restore_to", lambda archive, out, at=None: shutil.copy(before, out)):
+            with self.assertRaisesRegex(backup.BackupError, "does not match the restored.*made before it"):
+                backup.restore(bundle, into, actor="cli", at=moment)
+        self.assertEqual([f for f in os.listdir(into) if f in ("afclaude.db", "master.key")], [])
 
     def staged_rollback(self, rotate_first):
         """rollback.prepare on the database as it is before a rotation: (facts, work folder)."""

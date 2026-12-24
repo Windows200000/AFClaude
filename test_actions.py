@@ -1328,8 +1328,6 @@ class EveryAction(Base):
             ("auth.forget_devices", {"user_id": 3}),
             ("auth.clear_factors", {"user_id": 3}),
             ("auth.record_failure", {"keys": ["8" * 64]}),
-            ("masterkey.rotate", {"old_check": "ab" * 32, "check": "cd" * 32, "key_id": "123456abcdef",   # after
-                                  "values": []}),                                      # clear_factors: no sealed row
         ]
         # a new action needs a line here; decision.seed is CLI-only (refused for the dashboard), its audit rows
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row
@@ -1339,6 +1337,7 @@ class EveryAction(Base):
                          set(actions.ACTIONS) - {"decision.seed", "question.decide", "question.answer",
                                                  "question.import", "decision.activate_own",
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
+                                                 "masterkey.rotate",        # excluded: CLI only (test_key_rotate)
                                                  "install.path_map",        # excluded: needs a restore's staged bundle (test_restore_claude)
                                                  "install.validation"})     # excluded: needs a restore record (test_validate_restore)
         extra = 0                               # decision.confirm also audits the deletion of what it replaces
