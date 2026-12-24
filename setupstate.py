@@ -2,7 +2,8 @@
 """setupstate.py: where an install's setup stands (phase 5d X3, docs/phase5d_plan.md §3.3; D-187, D-180, D-235).
 
 Pure rules, no host call: the steps in their order, the record `meta.setup_state` keeps of them, and the check the
-launch path makes (actions.launch_plan): no AFClaude session starts while the setup is unfinished. The record is
+launch path makes (actions.launch_plan): no AFClaude session starts while the setup is unfinished (one exception: the
+test session of a restore's validation, `gate`). The record is
 written only by the action `install.setup_step`, which refuses a step whose predecessors are not done (no skipping
 ahead), so the CLI (`afclaude setup`, setup_steps.py) and the dashboard wizard (6a) share one order and one state.
 
@@ -25,6 +26,13 @@ VERSION = 1
 # rest runs against the database, in the container (the bridge to the host kit is there).
 STEPS = ("data_dir", "install_mode", "host_checks", "working_root", "config_mode", "claude_plan", "provision", "login",
          "trust", "machine", "time_zone", "finish")
+# each step in the owner's words (the refusal to resume a restored install names the next one)
+STEP_WORDS = {"data_dir": "choosing the data folder", "install_mode": "choosing new install or restore",
+              "host_checks": "checking the host", "working_root": "choosing the working folder",
+              "config_mode": "choosing which Claude folder the sessions use", "claude_plan": "naming the Claude plan",
+              "provision": "setting up AFClaude's Claude folder", "login": "signing in to Claude",
+              "trust": "accepting the sessions' permissions", "machine": "registering this server as a machine",
+              "time_zone": "the time zone", "finish": "the last step, which closes the setup"}
 MODES = ("new", "restore")
 KEYS = ("version", "install_id", "install_epoch", "mode", "steps", "finished_at")
 STEP_KEYS = ("at", "detail")
@@ -80,7 +88,7 @@ def pending(raw: Optional[str], install_id: Optional[str], epoch: int, origin: O
     wait meanwhile), or None. Not pending: the legacy root, a finished setup, and a restored or moved install
     (`restored`), whatever its setup still lacks: it has its projects and starts paused, and its quickview and message
     box must work for the owner to resume it. The launch check (`gate`) still refuses its sessions until the setup is
-    finished. SetupStateError when the record is damaged."""
+    finished (all but the validation's one test session). SetupStateError when the record is damaged."""
     if origin == "legacy":
         return None
     rec = parse(raw, install_id, epoch)
@@ -109,12 +117,16 @@ def add_step(rec: Mapping[str, Any], step: str, detail: Mapping[str, Any], at: s
     return out
 
 
-def gate(rec: Mapping[str, Any], origin: Optional[str]) -> Optional[str]:
+def gate(rec: Mapping[str, Any], origin: Optional[str], *, for_validation: bool = False) -> Optional[str]:
     """Why no session may start now (D-187: no session before the setup is done), or None. `origin`:
-    working_root_origin; the legacy root (an install that predates the setup) is let through."""
+    working_root_origin; the legacy root (an install that predates the setup) is let through. `for_validation`:
+    the launch is the test session of the post-restore validation (part B item 7), which runs before the owner's part
+    of the setup: let through for a restore whose steps up to `provision` are done (parse keeps the steps in order)."""
     if origin == "legacy":
         return None
     if finished(rec):
+        return None
+    if for_validation and rec["mode"] == "restore" and "provision" in rec["steps"]:
         return None
     nxt = next_step(rec)
     return (f"the setup is not finished (next step: {nxt}): run `afclaude setup`, in the container, to continue it; "

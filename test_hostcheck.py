@@ -769,6 +769,7 @@ class E2E(Base):
         t, o = self.run_e2e()
         self.assertEqual((o.status, t.sessions), ("ok", set()), o.detail)
         self.assertEqual(t.captures, 2)
+        self.assertTrue(t.msg.startswith(hostcheck.owner_words.HOST_CHECK_PREFIX + " "), t.msg)     # the prompt hook skips it
         names = {a[a.index("--tmux") + 1] for a in t.log if os.path.basename(a[0]) == "ka_resume.sh"}
         self.assertEqual(names, {"afc-check-e2e"})
         self.assertTrue(t.log[-2][:2] == ["tmux", "kill-session"])

@@ -30,13 +30,16 @@ import actions
 import backup
 import bundle_crypt
 import hostcheck
+import keepalive
 import setup_answers
 import setup_cli
 import setup_steps
 import setupstate
 import store
+import validate_restore
+import workroot
 from test_claudehome import ApplyStub, GUARD_BASH, GUARD_EDIT, owner_settings
-from test_export import put
+from test_export import SID_A, put
 from test_restore_claude import Restoring, StubRestoreKit
 from test_setup_steps import outcomes
 
@@ -176,6 +179,198 @@ class Contract(Answering):
         self.assertIn("claude_config_mode", doc["error"])
         self.assertIn("error:", err.getvalue())
         self.assertFalse(os.path.exists(self.new_db()))
+
+
+class ValidationSession(Answering):
+    """Validation part B's item 7 on the database the restore setup leaves (next step `login`): the real gate and the real
+    host check; only the bridge and kit checks and the tmux turn itself are stubbed."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        def task_manager(c: sqlite3.Connection) -> None:        # part of the old install, so the restore carries and maps it
+            pid = c.execute("SELECT id FROM projects ORDER BY id LIMIT 1").fetchone()[0]
+            c.execute("UPDATE projects SET manager_session=? WHERE id=?", (SID_A, pid))
+            store.upsert_driven_session(c, SID_A, kind="task-manager", started_at=store.now_iso(), cwd=self.root,
+                                        config_dir=self.cdir, project_id=pid)
+            c.commit()
+        self.sql(task_manager)
+        self.bundle = self.make(password=PASSWORD.encode())["path"]
+        self.assertIsNone(self.go().error)
+        self.turns: list[tuple[str, str | None]] = []
+        self.ckit.status = (0, json.dumps({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "team",
+                                           "configDirectory": self.ncdir}))
+        real = hostcheck.execute
+
+        def execute(check: hostcheck.Check, ctx: hostcheck.Ctx) -> hostcheck.Outcome:
+            if check.name in ("bridge", "kit"):
+                ctx.kit = {"commands": ["claude-config"], "kit_version": "stub"}
+                return hostcheck.Outcome(check.name, True, "ok", "stubbed", "", 0, None)
+            return real(check, ctx)
+
+        def turn(ctx: hostcheck.Ctx, sid: str, cwd: str, config_arg: str | None, **kw: Any) -> hostcheck.Result:
+            self.turns.append((cwd, config_arg))
+            return hostcheck.Result("ok", "a Haiku session started in tmux, replied and was killed")
+
+        @contextlib.contextmanager
+        def budget_kit(ctx: hostcheck.Ctx) -> Iterator[Any]:
+            self.ckit.expired = False
+            yield self.ckit
+
+        for obj, target, fn in ((actions, "launch_plan", testenv.real_launch_plan), (hostcheck, "execute", execute),
+                                (hostcheck, "haiku_turn", turn), (hostcheck, "_budget_kit", budget_kit)):
+            patch = mock.patch.object(obj, target, fn)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def item_7(self) -> validate_restore.Item:
+        def q(c: sqlite3.Connection) -> validate_restore.Item:
+            record = actions.restore_record(c)
+            assert record is not None
+            return validate_restore.item_e2e(validate_restore.Run(c, mock.Mock(), validate_restore.Probes(), record))
+        return self.nsql(q)  # type: ignore[no-any-return]
+
+    def edit_record(self, fn: Any) -> None:
+        def q(c: sqlite3.Connection) -> None:
+            rec = json.loads(str(store.get_meta(c, setupstate.META_KEY)))
+            fn(rec)
+            store.set_meta(c, setupstate.META_KEY, json.dumps(rec))
+            c.commit()
+        self.nsql(q)
+
+    def launch(self, **kw: Any) -> workroot.LaunchPlan:
+        return self.nsql(lambda c: actions.launch_plan(c, None, None, **kw))  # type: ignore[no-any-return]
+
+    def part_b(self) -> list[validate_restore.Item]:
+        """Part B as `afclaude validate --part b` runs and records it: the real items, gate, record and host checks; stubbed are
+        the transcript lookup and the host's folder check (item 8), on top of setUp's bridge, kit and tmux turn."""
+        class Probes(validate_restore.Probes):
+            def bridge_readers(self) -> bool:
+                return True
+
+            def transcript(self, session_id: str) -> str | None:
+                return "/stub/transcript.jsonl"
+
+        def q(c: sqlite3.Connection) -> list[validate_restore.Item]:
+            items = validate_restore.run_part(c, "b", kit=mock.Mock(), probes=Probes())
+            validate_restore.record_part(c, "b", items, actor="cli", alert=mock.Mock())
+            return items
+        with mock.patch.object(keepalive, "check_host_dir", lambda _cwd: None):
+            return self.nsql(q)  # type: ignore[no-any-return]
+
+    def test_all_of_part_b_passes_on_the_database_the_restore_setup_leaves(self) -> None:
+        items = self.part_b()
+        self.assertEqual([(i.item, i.ok) for i in items], [(6, True), (7, True), (8, True)], [i.detail for i in items])
+        self.assertEqual(self.nsql(lambda c: actions.restore_validation(c))["parts"]["b"]["ok"], True)
+
+    def test_item_9_waits_for_the_runner_and_its_launch_for_the_finished_setup(self) -> None:
+        def item_9(c: sqlite3.Connection) -> validate_restore.Item:
+            return validate_restore.run_part(c, "c", kit=mock.Mock())[0]
+        item = self.nsql(item_9)
+        self.assertEqual((item.ok, item.detail), (False, validate_restore.FIRST_CONTINUE_PENDING))
+        row = self.nsql(lambda c: store.get_driven_session(c, SID_A))
+        self.assertTrue(row["cwd"].startswith(self.new_root), row)
+
+        self.assertTrue(self.item_7().ok)                   # item 7's pass opens nothing for anybody else
+        with self.assertRaises(workroot.SetupUnfinished):
+            self.runner_launch(SID_A, row["cwd"])          # the first continue of the task-manager
+
+        def finish(rec: dict[str, Any]) -> None:            # the owner's part of the setup
+            for step in setupstate.STEPS:
+                if step not in rec["steps"]:
+                    rec.update(setupstate.add_step(rec, step, {}, store.now_iso()))
+        self.edit_record(finish)
+        self.assertEqual(self.runner_launch(SID_A, row["cwd"]).config_dir, self.ncdir)
+
+    def runner_launch(self, sid: str, cwd: str) -> workroot.LaunchPlan:
+        """keepalive's launch of a session, on the moved install's database, with the runner's bridge readers."""
+        with self.container(), mock.patch.object(store, "DB_PATH", self.new_db()), \
+                mock.patch.object(keepalive.txsource, "bridge_on", lambda: True):
+            return keepalive.launch_place(sid, cwd)  # type: ignore[no-any-return]
+
+    def test_item_7_starts_its_session_before_the_owner_finishes_the_setup(self) -> None:
+        item = self.item_7()
+        self.assertTrue(item.ok, item.detail)
+        place = self.launch(for_validation=True)
+        self.assertEqual(self.turns, [(self.new_root, place.config_arg)])
+        self.assertEqual((place.cwd, place.config_dir), (self.new_root, self.ncdir))
+
+    def test_every_other_launch_stays_refused(self) -> None:
+        with self.assertRaisesRegex(workroot.SetupUnfinished, "next step: login"):
+            self.launch()
+        with self.assertRaises(workroot.SetupUnfinished):
+            self.runner_launch(SID_A, self.new_root)
+        outs = self.nsql(lambda c: hostcheck.run_checks(c, ["e2e"]))              # `afclaude host check e2e` by hand
+        e2e = next(o for o in outs if o.name == "e2e")
+        self.assertEqual(e2e.status, "fail")
+        self.assertIn("setup is not finished", e2e.detail)
+        self.assertEqual(self.turns, [])
+
+    def test_an_earlier_next_step_a_new_install_and_a_damaged_record_stay_refused(self) -> None:
+        saved = self.nsql(lambda c: str(store.get_meta(c, setupstate.META_KEY)))
+
+        def refused(fn: Any, text: str) -> None:
+            self.edit_record(lambda rec: (rec.clear(), rec.update(json.loads(saved)), fn(rec)))
+            item = self.item_7()
+            self.assertFalse(item.ok, item.detail)
+            self.assertIn(text, item.detail)
+
+        refused(lambda rec: rec["steps"].pop("provision"), "next step: provision")
+        refused(lambda rec: rec.update(mode="new"), "next step: login")
+        refused(lambda rec: rec["steps"].pop("working_root"), "out of order")
+        refused(lambda rec: rec.update(install_epoch=rec["install_epoch"] + 1), "next step: data_dir")
+        self.assertEqual(self.turns, [])
+
+    def test_the_other_launch_checks_stay_in_force(self) -> None:
+        self.nsql(lambda c: (c.execute("UPDATE settings SET value=? WHERE key='claude_config_mode'", (json.dumps("nonsense"),)),
+                             c.commit()))
+        item = self.item_7()
+        self.assertFalse(item.ok)
+        self.assertIn("the saved setting claude_config_mode is invalid", item.detail)
+        self.assertEqual(self.turns, [])
+
+    def resume(self, name: str = "automation.set", **params: Any) -> bool:
+        """A person's resume on the restored install; -> still paused."""
+        params = params or {"paused": False}
+
+        def q(c: sqlite3.Connection) -> bool:
+            actions.perform(c, name, params, actor="cli", via="cli")
+            return bool(actions.get_setting(c, "automation_paused"))
+        return self.nsql(q)  # type: ignore[no-any-return]
+
+    def paused(self) -> bool:
+        return self.nsql(lambda c: bool(actions.get_setting(c, "automation_paused")))  # type: ignore[no-any-return]
+
+    def test_the_pause_stays_until_the_owner_finished_the_setup(self) -> None:
+        self.part_b()
+        self.nsql(lambda c: actions.perform(c, "install.validation", {"part": "a", "ok": True, "items": [
+            {"item": 1, "name": "host", "ok": True, "detail": "stubbed"}]}, actor="cli", via="cli"))
+        self.assertIsNone(self.nsql(actions.validation_pending))
+        self.assertIsNone(self.nsql(actions.setup_pending))           # the runner's own check says nothing
+        self.assertTrue(self.paused())
+        for step, words in (("login", "signing in to Claude"), ("trust", "accepting the sessions' permissions"),
+                            ("machine", "registering this server as a machine"), ("time_zone", "the time zone"),
+                            ("finish", "the last step, which closes the setup")):
+            text = f"automation stays paused: the setup of this restored install is not finished \\(next: {words}\\)"
+            for name, params in (("automation.set", {"paused": False}),
+                                 ("automation.set", {"paused": False, "force": True}),          # not the validation's
+                                 ("setting.set", {"key": "automation_paused", "value": False}),
+                                 ("setting.reset", {"key": "automation_paused"})):
+                with self.assertRaisesRegex(ValueError, text):
+                    self.resume(name, **params)
+            self.assertTrue(self.paused())
+            self.assertTrue(self.resume(paused=True, reason="still looking"))       # pausing is never refused
+            self.edit_record(lambda rec: rec.update(setupstate.add_step(rec, step, {}, store.now_iso())))
+        self.assertFalse(self.resume())
+
+    def test_a_damaged_setup_record_keeps_the_pause_and_the_legacy_root_is_not_held(self) -> None:
+        saved = self.nsql(lambda c: str(store.get_meta(c, setupstate.META_KEY)))
+        self.edit_record(lambda rec: rec["steps"].pop("working_root"))
+        with self.assertRaisesRegex(ValueError, "automation stays paused: meta.setup_state records steps out of order"):
+            self.resume(paused=False, force=True)
+        self.assertTrue(self.paused())
+        self.nsql(lambda c: (store.set_meta(c, setupstate.META_KEY, saved),
+                             store.put_setting(c, "working_root_origin", workroot.ORIGIN_LEGACY, "cli"), c.commit()))
+        self.assertFalse(self.resume(paused=False, force=True))       # force: the validation has not run
 
 
 class Refusals(Answering):

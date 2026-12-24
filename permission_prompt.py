@@ -31,7 +31,7 @@ import re
 import sqlite3
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple, Optional
 
@@ -260,10 +260,24 @@ def _tell(conn: sqlite3.Connection, session: str, title: str, text: str, source:
     return bool(got["posted"])
 
 
+def _entries(files: list[str]) -> Iterator[Any]:
+    """The entries of these transcripts, one file after the other."""
+    ka = _keepalive()
+    for f in files:
+        try:
+            yield from ka.iter_entries(f)
+        except FileNotFoundError:                      # Claude Code's cleanup took it meanwhile
+            continue
+
+
 def _open_calls(conn: sqlite3.Connection, project: int, session: str, now: datetime,
                 quiet: timedelta = LONG_CALL) -> list[tuple[OpenCall, bool]]:
     """The long open calls of the session and of its subagents whose run is still open (the SubagentStop hook closes
-    a run; a stopped subagent's transcript can end with an open call for good) -> [(call, a subagent's)]."""
+    a run; a stopped subagent's transcript can end with an open call for good) -> [(call, a subagent's)].
+
+    At a /clear a running subagent goes on in a new file under the new session id, which holds only the turns from
+    then on: the old file often ends in a call whose answer is in the new one. So an agent's files are read as one
+    transcript, the oldest session's first (the chain's order; an mtime says nothing, a copy can change it)."""
     import store
     ka = _keepalive()
     path = ka.transcript_path(session)
@@ -272,13 +286,13 @@ def _open_calls(conn: sqlite3.Connection, project: int, session: str, now: datet
     own = open_call(ka.iter_entries(path), now, quiet)
     found = [(own, False)] if own else []
     running = {r["agent_id"] for r in store.list_agent_runs(conn, project_id=project, open_only=True) if r["agent_id"]}
-    for f in ka.chain_subagent_files(path, ka.session_chain(session)) if running else ():
-        if os.path.basename(f)[len("agent-"):-len(".jsonl")] not in running:
-            continue
-        try:
-            call = open_call(ka.iter_entries(f), now, quiet)
-        except FileNotFoundError:                      # Claude Code's cleanup took it meanwhile
-            continue
+    agents: dict[str, list[str]] = {}
+    for f in reversed(ka.chain_subagent_files(path, ka.session_chain(session))) if running else ():
+        agent = os.path.basename(f)[len("agent-"):-len(".jsonl")]
+        if agent in running:
+            agents.setdefault(agent, []).append(f)
+    for files in agents.values():
+        call = open_call(_entries(files), now, quiet)
         if call:
             found.append((call, True))
     return found

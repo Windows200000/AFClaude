@@ -14,7 +14,8 @@ root, X5) is complete and usable, item by item (docs/phase5e_plan.md §3.7 items
                       8 resume_lookup per task-manager: its row names the new config dir, its transcript is found by id under it, and the
                                       launch cwd the runner uses (`keepalive.launch_cwd`: the row's mapped cwd, there on the host)
                                       lies under the new root; the real `--resume` is the first continue after the owner resumed
-  part c:             9 first_continue written by the runner at the first continue (install.validation), read here, never by the driver
+  part c:             9 first_continue: not recorded automatically (no code writes it yet): check the first continue by hand; a
+                      stored record (install.validation) is read here, never written by the driver
 
 stdout (`--json`): {"part", "ok", "items": [{"item", "name", "ok", "detail"}]}; exit 1 when any item failed (or a part-c record is
 missing). A failed item keeps the install paused with the item named (failstop.fail: alert + pause, D-235) and the result is kept in
@@ -22,7 +23,8 @@ meta.restore_validation (action `install.validation`, audited); `automation resu
 and b passed (actions.validation_pending; `--force-unvalidated` is the owner's override). `afclaude status` prints the stored result.
 
 Validation runs ON TOP of the setup, it does not replace it: a restore bumps install_epoch, which drops meta.setup_state, and the
-setup re-runs (it provisions the new host side and signs in); a same-host rollback keeps the setup (actions.install_restored) and does
+setup re-runs (it provisions the new host side and signs in); part B runs while that setup is still unfinished (the owner's
+steps come after it), so item 7's test session alone passes the launch gate (setupstate.gate); a same-host rollback keeps the setup (actions.install_restored) and does
 not need this validation (no restore record). The kit never writes here: `claude-verify` is read-only, and nothing in this module
 writes to the host or to host.json (D-338); a missing kit command is a failed item naming the reinstall, never a skipped one."""
 from __future__ import annotations
@@ -64,8 +66,8 @@ LIST_MAX = 5                       # names shown per finding in an item's detail
 MERGED_MEMBER = "config/.claude.json"
 DISPATCH_TIMEOUT = 300.0
 RESUME_TURN_BUDGET = 420.0         # seconds one task-manager's --resume turn may take (hostcheck.E2E_WAIT plus the start and the kill)
-FIRST_CONTINUE_PENDING = ("not recorded yet: the runner writes item 9 at the first continue after the owner resumed the install "
-                          "(install.validation, part c)")
+FIRST_CONTINUE_PENDING = ("not recorded: item 9 is not recorded automatically (install.validation, part c): check the first "
+                          "continue after the resume by hand")
 
 
 class ValidateError(RuntimeError):
@@ -138,8 +140,8 @@ class BridgeVerifyKit(claudehome.BridgeConfigKit):
 class Probes:
     """The calls that reach the host or the live code, one place so a test replaces them (never a real bridge in a unit test)."""
 
-    def host_checks(self, conn: sqlite3.Connection, names: list[str]) -> list[hostcheck.Outcome]:
-        return hostcheck.run_checks(conn, names)
+    def host_checks(self, conn: sqlite3.Connection, names: list[str], *, for_validation: bool = False) -> list[hostcheck.Outcome]:
+        return hostcheck.run_checks(conn, names, for_validation=for_validation)
 
     def dispatcher_dry_run(self, conn: sqlite3.Connection) -> str:
         """One dispatcher pass without arming and without reading usage (a usage reading would fail while logged out and would
@@ -367,7 +369,8 @@ def item_login(r: Run) -> Item:
 
 
 def item_e2e(r: Run) -> Item:
-    o = _single(r.probes.host_checks(r.conn, ["e2e"]), "e2e")
+    # the one launch that passes the setup gate (setupstate.gate): the owner finishes the setup only after this validation
+    o = _single(r.probes.host_checks(r.conn, ["e2e"], for_validation=True), "e2e")
     if o.status != "ok":
         return _item(7, False, f"{o.status}: {o.detail[:300]}")
     return _item(7, True, o.detail + " (in the new working root, with the new config dir; the MCP round trip of that session is "
@@ -506,7 +509,7 @@ def status_text(conn: sqlite3.Connection) -> str:
     for p in PARTS:
         got = ((cur or {}).get("parts") or {}).get(p)
         if not got:
-            lines.append(f"  part {p.upper()}: not run" + (" (the runner records it at the first continue)" if p == "c" else ""))
+            lines.append(f"  part {p.upper()}: not run" + (" (not recorded automatically: check the first continue by hand)" if p == "c" else ""))
             continue
         lines.append(f"  part {p.upper()}: {'passed' if got['ok'] else 'FAILED'} at {got['at']}")
         lines += [f"    {'ok  ' if i['ok'] else 'FAIL'} item {i['item']} {i['name']}: {i['detail']}" for i in got["items"] if p == "c" or not i["ok"]]
@@ -533,7 +536,7 @@ def _read_record(path: str) -> dict[str, Any]:
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="afclaude validate", description="Post-restore validation of a restored install (phase 5d X6). "
                                  "`afclaude status` prints the stored result.")
-    ap.add_argument("--part", choices=PARTS, help="a: items 1-5 (no login), b: items 6-8, c: item 9 (the runner's, read here)")
+    ap.add_argument("--part", choices=PARTS, help="a: items 1-5 (no login), b: items 6-8, c: item 9 (the first continue: not recorded automatically, only read here)")
     ap.add_argument("--json", action="store_true", help='print {"part", "ok", "items": [{"item", "name", "ok", "detail"}]}')
     ap.add_argument("--restore-record", metavar="PATH", help="the setup's restore record as JSON (or setup's whole stdout): must be "
                     "this database's own record")

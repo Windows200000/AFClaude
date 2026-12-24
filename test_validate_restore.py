@@ -19,6 +19,7 @@ import afclaude
 import export
 import hostcheck
 import keepalive as ka
+import setupstate
 import store
 import validate_restore as vr
 import workroot
@@ -83,7 +84,7 @@ class StubProbes(vr.Probes):
         self.turn: tuple[bool, str] = (True, "a Haiku session started in tmux, replied and was killed")
         self.turns: list[tuple[str, str, str]] = []
 
-    def host_checks(self, conn: Any, names: list[str]) -> list[hostcheck.Outcome]:
+    def host_checks(self, conn: Any, names: list[str], *, for_validation: bool = False) -> list[hostcheck.Outcome]:
         return [outcome(n, *self.checks.get(n, ("ok", "fine"))) for n in names]
 
     def dispatcher_dry_run(self, conn: Any) -> str:
@@ -391,7 +392,7 @@ class PartC(Restored):
     def test_part_c_is_pending_until_the_runner_records_it(self) -> None:
         items = self.run_part("c")
         self.assertEqual((items[0].item, items[0].ok), (9, False))
-        self.assertIn("runner writes item 9", items[0].detail)
+        self.assertIn("not recorded automatically", items[0].detail)
 
     def test_the_runners_record_is_read(self) -> None:
         actions.perform(self.conn, "install.validation", {"part": "c", "ok": True, "items": [
@@ -402,6 +403,14 @@ class PartC(Restored):
 
 
 class Record(Restored):
+    def setUp(self) -> None:
+        super().setUp()                 # the owner finished the setup: what holds the resume here is the validation
+        rec = setupstate.empty("iid", 3)
+        for step in setupstate.STEPS:
+            rec = setupstate.add_step(rec, step, {"mode": "restore"} if step == "install_mode" else {}, store.now_iso())
+        store.set_meta(self.conn, setupstate.META_KEY, json.dumps(rec))
+        self.conn.commit()
+
     def test_a_failed_item_pauses_with_the_item_named_and_stores_the_result(self) -> None:
         self.probes.checks["tmux"] = ("fail", "x")
         items = self.run_part("a")
