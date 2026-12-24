@@ -263,7 +263,14 @@ class Passkeys(Case):
             self.conn.execute("INSERT INTO grants(user_id, scope, source, created_at, created_by) "
                               "VALUES (?, 'owner', 'manual', ?, 'cli')", (machine, store.now_iso()))
         for actor in (f"user:{self.b}", f"machine:{machine}", "agent:s1", "task-manager:s2", "dispatcher",
-                      "runner:x", "login", "setup", "cli"):
+                      "runner:x", "login", "setup", "cli", "web", "mcp"):
+            # invented results of checks: a "verified hardware" key of the caller's own, a counter that passed
+            invented = {"credential_id": "ab" * 32, "public_key": "cd" * 77, "sign_count": 0, "kind": "hardware",
+                        "aaguid": "x", "reason": "mds_verified", "backup_eligible": False, "backed_up": False,
+                        "attestation_format": "packed"}
+            with self.subTest(actor=actor, name="passkey.register"), \
+                    self.assertRaises((actions.Forbidden, actions.RoleRefusal)):
+                self.do("passkey.register", actor=actor, user_id=self.a, **invented)
             for name, extra in (("passkey.remove", {}), ("passkey.confirm", {}), ("passkey.rename", {"label": "x"}),
                                 ("passkey.used", {"old_count": 0, "sign_count": 1, "backed_up": False})):
                 with self.subTest(actor=actor, name=name), \

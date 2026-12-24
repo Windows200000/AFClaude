@@ -251,6 +251,11 @@ def _store(conn: sqlite3.Connection, user_id: int, verified: _Verified, label: s
                                       setup=setup_link, keep=keep, send=_unsent)
     except actions.Conflict:
         raise ApiError(409, "conflict", "this passkey is registered already") from None
+    except (store.InvalidTransition, actions.Forbidden):        # ValueErrors too, but not about what was sent
+        raise
+    except ValueError as e:             # a label of spaces, an attestation format's name that is too long
+        log.warning("a passkey registration can't be stored: %s", e)
+        raise ApiError(422, "validation", "the passkey can't be saved like that: try another name") from None
 
 
 def _view(row: store.Row) -> PasskeyView:
@@ -353,6 +358,8 @@ async def confirm(sessions: SessionBackend, db_path: str | None, session: Sessio
 
 
 async def rename(db_path: str | None, user_id: int, passkey_id: int, label: str) -> PasskeysResponse:
+    if not label.strip():
+        raise ApiError(422, "validation", "the name is empty")
     await login._db(db_path, lambda conn: _mine(lambda: passkey_store.rename(conn, user_id, passkey_id, label)))
     return await account_list(db_path, user_id)
 

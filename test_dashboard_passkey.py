@@ -243,6 +243,16 @@ class Account(Case):
                        "validation")
         self.assertEqual(store.list_passkeys(self.conn, self.ann), [])
 
+    def test_what_cant_be_stored_is_a_refusal_too(self):
+        c, token = self.signed_browser()
+        begun = self.begin(c, "register", token)
+        self.error(self.post(c, "auth/passkeys/register/finish",
+                             {"credential": self.key().create(begun, PUBLIC), "label": "  "}, token), 422, "validation")
+        self.error(self.add(c, token, kit.SoftAuthenticator(), fmt="x" * 33), 422, "validation")
+        r = self.add(c, token, self.key())
+        self.error(self.post(c, "account/passkeys/rename", {"id": r.json()["passkey"]["id"], "label": " "},
+                             r.json()["csrf_token"]), 422, "validation")
+
     def test_an_odd_certificate_is_a_refusal_not_a_server_error(self):
         c, token = self.signed_browser()
         for error in (UnsupportedAlgorithm("x"), x509.InvalidVersion("x", 9), NotImplementedError("x")):
@@ -281,6 +291,15 @@ class Account(Case):
         self.assertEqual(self.error(r, 503, "unavailable")["message"], passkeys.MESSAGES["mds_unavailable"])
         self.post(c, "auth/passkeys/register/begin", {}, token)
         self.assertEqual(self.fetches, 1)                       # not again within the hour
+
+    def test_a_list_another_process_stored_meanwhile_is_used(self):
+        def fetch():
+            conn = store.connect(self.db)
+            mds_cache.refresh(conn, actor="runner:mds", via="runner", fetcher=self.fetch, root=self.pki.root)
+            conn.close()
+            return self.blob
+        found = mds_cache.Keeper(fetcher=fetch).ensure(self.conn)
+        self.assertEqual(found.serial, store.mds_state(self.conn)["serial"])
 
     def test_a_stale_list_refuses_and_alerts_once(self):
         self.blob = self.make_blob(date.today() - timedelta(days=30))

@@ -113,6 +113,9 @@ class Keeper:
                 try:
                     refresh(conn, actor=WEB_ACTOR, via="dashboard", fetcher=self.fetcher, root=self.root,
                             host=self.host)
+                except actions.Conflict:        # another process stored one meanwhile: current() has it
+                    if store.mds_state(conn) is None:
+                        raise
                 except mds.MdsError:
                     log.exception("no FIDO metadata list: the first fetch failed")
                     return None
