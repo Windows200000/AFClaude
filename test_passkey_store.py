@@ -474,6 +474,14 @@ class ResetUser(Case):
                                            "AND actor=?", (f"user:{self.owner}",)).fetchone()[0], 1)
         self.assertEqual(self.reset(self.a)["alerts"], [])                          # nothing left: nothing to tell
 
+    def test_an_open_reset_link_ends(self):
+        link = actions.perform(self.conn, "setup.mint_code", {"kind": "reset", "code_hash": "a" * 64, "ttl_hours": 1,
+                                                              "user_id": self.a}, actor="cli", via="cli")
+        self.reset(self.a)
+        with self.assertRaises(store.InvalidTransition):
+            actions.perform(self.conn, "setup.claim_code", {"id": link["id"], "kind": "reset", "user_id": self.a},
+                            actor="setup", via="dashboard")
+
     def test_revoked_users_links_stay(self):
         with store.transaction(self.conn):
             self.conn.execute("UPDATE users SET revoked_at=? WHERE id=?", (store.now_iso(), self.a))

@@ -2784,7 +2784,7 @@
         }
        }
       },
-      "description": "Change the sign-in provider's settings; a new or enabled provider is checked first. 403 step_up_required, 422 a value or the provider refused."
+      "description": "Change the sign-in provider's settings; a new or enabled provider is checked first. 403 step_up_required, 409 last_way_in (no owner could sign in any more), 422 a value or the provider refused."
      },
      "default": {
       "content": {
@@ -2797,7 +2797,7 @@
       "description": "error (the one error shape, §8)"
      }
     },
-    "summary": "Change the sign-in provider's settings; a new or enabled provider is checked first. 403 step_up_required, 422 a value or the provider refused.",
+    "summary": "Change the sign-in provider's settings; a new or enabled provider is checked first. 403 step_up_required, 409 last_way_in (no owner could sign in any more), 422 a value or the provider refused.",
     "x-access": "session",
     "x-role": "owner"
    }

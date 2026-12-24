@@ -5890,8 +5890,8 @@ def auth_forget_devices(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, device
 @action("auth.clear_factors", "user")
 def auth_clear_factors(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Result:
     """Remove a person's password, authenticator, recovery codes and provider links, end all their sessions, forget
-    their devices and known addresses, and delete their passkeys and open challenges (`admin reset-auth`, on the
-    host). A revoked person keeps the provider links: without them the same account at the provider would come back
+    their devices and known addresses, close their open reset links, and delete their passkeys and open challenges
+    (`admin reset-auth`, on the host). A revoked person keeps the provider links: without them the same account at the provider would come back
     as a new person, with its groups' roles.
     -> {user_id, factors, passkeys, ended_sessions, forgotten_devices}."""
     _refuse_autonomous(conn, ctx, "auth.clear_factors")
@@ -5931,6 +5931,7 @@ def _clear_factors(conn: sqlite3.Connection, uid: int) -> Result:
     kinds = store.delete_credentials(conn, uid)
     passkeys = store.delete_user_passkeys(conn, uid)
     challenges = store.delete_user_challenges(conn, uid)
+    links = store.supersede_open_setup_codes(conn, "reset", uid)      # an earlier one would still open the account
     if user["revoked_at"] is None and store.delete_identities(conn, uid):
         kinds = sorted(kinds + ["oidc"])
     ended, forgotten = _end_logins(conn, uid, None)
@@ -5939,7 +5940,7 @@ def _clear_factors(conn: sqlite3.Connection, uid: int) -> Result:
            "forgotten_devices": forgotten}
     return Result(out, uid, {"factors": kinds, "passkeys": passkeys},
                   {"factors": [], "passkeys": 0, "ended_sessions": ended, "forgotten_devices": forgotten},
-                  changed=bool(kinds or passkeys or challenges or ended or forgotten or places))
+                  changed=bool(kinds or passkeys or challenges or links or ended or forgotten or places))
 
 
 # ---------------------------------------------------------------- passkeys (phase 6b P2)
@@ -5991,6 +5992,15 @@ def _keeps_a_way_in(conn: sqlite3.Connection, user_id: int, before: list[str]) -
     inside its transaction, so two removals at once can't both pass. before: ways_in() ahead of it."""
     if before and not ways_in(conn, user_id):
         raise LastWayIn("this is the last way to sign in to the account: add another one first")
+
+
+def _people_with_a_way_in(conn: sqlite3.Connection) -> tuple[dict[int, str], bool]:
+    """The people who can sign in now, and whether an owner is among them. -> ({user id: label}, that)."""
+    people = {int(u["id"]): str(u["label"]) for u in store.list_users(conn, "person")
+              if u["revoked_at"] is None and ways_in(conn, u["id"])}
+    return people, any(g["scope"] == "owner" and g["user_id"] in people for g in store.list_grants(conn))
+
+
 CREDENTIAL_ID_MIN = 16                          # bytes (WebAuthn §13.2): it can't be guessed
 
 
@@ -6663,7 +6673,8 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
     the secret given again (the old one must not be sent to another provider). Open sign-ins are dropped when
     the provider or client changes. Roles that came from a provider group end at once when the map stops giving
     them, the issuer changes or the sign-in is switched off; a sign-in brings back what still holds (D-183: the
-    owner who isn't one through a group stays). -> {changed, alerts}."""
+    owner who isn't one through a group stays). Refused (LastWayIn) when no owner could sign in any more; the
+    alert names the others it leaves without a way in. -> {changed, alerts}."""
     if not oidc_config_allowed(ctx):
         raise Forbidden("the sign-in provider is changed by a signed-in owner on the dashboard only")
     _refuse_autonomous(conn, ctx, "auth.oidc_configure")
@@ -6687,6 +6698,8 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
     if after["auth_oidc_enabled"] and not (after["auth_oidc_issuer"] and after["auth_oidc_client_id"]
                                            and has_secret):
         raise ValueError("sign-in through a provider needs the issuer, the client id and the client secret")
+    links_change = bool({"auth_oidc_issuer", "auth_oidc_enabled"} & set(changed))     # which provider links count
+    could, owner_could = _people_with_a_way_in(conn) if links_change else ({}, False)
     for key in changed:
         store.put_setting(conn, key, None if values[key] is None else after[key], ctx.actor)
     secret_change = None
@@ -6702,6 +6715,13 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
     if {"auth_oidc_issuer", "auth_oidc_group_map", "auth_oidc_enabled"} & set(changed):
         same = after["auth_oidc_enabled"] and "auth_oidc_issuer" not in changed
         gone = _drop_ungiven_group_grants(conn, after["auth_oidc_group_map"] if same else [])
+    shut_out: list[str] = []
+    if links_change:
+        can, owner_can = _people_with_a_way_in(conn)
+        if owner_could and not owner_can:
+            raise LastWayIn("no owner could sign in any more: first add a passkey, or a password with an "
+                            "authenticator app, to an owner's account")
+        shut_out = [label for uid, label in could.items() if uid not in can]
     names = changed + ([OIDC_SECRET_KEY] if secret_change else [])
     alerts = []
     if names:
@@ -6712,6 +6732,9 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
         if gone:
             owner += (f" {len(gone)} role(s) that came from provider groups ended; a new sign-in brings back those the "
                       "settings still give.")
+        if shut_out:
+            owner += (f" {len(shut_out)} account(s) signed in only through the provider and have no way in now: "
+                      f"{', '.join(shut_out[:10])}{', ...' if len(shut_out) > 10 else ''}.")
         alerts = [{"subject": "dashboard sign-in settings changed",
                    "body": f"{ctx.actor} changed {', '.join(names)}.{owner}"}]
     audit_before: dict[str, Any] = {k: before[k] for k in changed}
