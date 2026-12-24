@@ -584,21 +584,36 @@ class LogoutTokenChecks(Base):
         for over, want in (({"sub": None}, (None, "sid-1")), ({"sid": None}, ("user-1", None))):
             out = self.logout(self.p.sign(self.claims(**over)))
             self.assertEqual((out.sub, out.sid), want)
-        self.logout(self.p.sign(self.claims(exp=None, aud=[CLIENT_ID], azp=CLIENT_ID)))
-        self.logout(self.p.sign(self.claims(iat=NOW - oidc.LOGOUT_MAX_AGE_S, exp=None)))
+        self.logout(self.p.sign(self.claims(aud=[CLIENT_ID], azp=CLIENT_ID)))
+        self.logout(self.p.sign(self.claims(iat=NOW - oidc.LOGOUT_MAX_AGE_S, exp=NOW - oidc.LEEWAY_S)))
+        # Keycloak, "revoke offline sessions" switched on
+        self.logout(self.p.sign(self.claims(events={oidc.LOGOUT_EVENT: {}, "revoke_offline_access": True})))
 
     def test_claims_that_are_refused(self):
         event = oidc.LOGOUT_EVENT
         for over in ({"iss": ISSUER + "/"}, {"iss": None}, {"aud": "else"}, {"aud": None}, {"aud": []},
-                     {"aud": [CLIENT_ID, "else"]}, {"azp": "else"}, {"iat": None}, {"iat": str(NOW)},
+                     {"aud": [CLIENT_ID, "else"]}, {"azp": "else"}, {"events": None}, {"events": [event]},
+                     {"events": {}}, {"events": {event + "x": {}}}, {"events": {event: True}}):
+            with self.subTest(over=over):
+                self.refused("logout_foreign", self.logout, self.p.sign(self.claims(**over)))
+        for over in ({"iat": None}, {"iat": str(NOW)}, {"exp": None},
                      {"iat": NOW - oidc.LOGOUT_MAX_AGE_S - 1}, {"iat": NOW + oidc.LEEWAY_S + 1},
-                     {"iat": float("nan")}, {"exp": NOW - oidc.LEEWAY_S - 1}, {"exp": "soon"}, {"events": None},
-                     {"events": [event]}, {"events": {}}, {"events": {event + "x": {}}},
-                     {"events": {event: {}, "other": {}}}, {"events": {event: True}}, {"nonce": "n-1"},
+                     {"iat": float("nan")}, {"exp": NOW - oidc.LEEWAY_S - 1}, {"exp": "soon"}, {"nonce": "n-1"},
                      {"nonce": ""}, {"sub": None, "sid": None}, {"sub": ""}, {"sub": "x" * (oidc.SUB_MAX + 1)},
                      {"sid": 7}, {"jti": None}, {"jti": ""}, {"jti": 1}, {"jti": "x" * (oidc.JTI_MAX + 1)}):
             with self.subTest(over=over):
                 self.refused("logout_claims", self.logout, self.p.sign(self.claims(**over)))
+
+    def test_an_id_token_and_a_logout_token_never_pass_as_each_other(self):
+        id_claims = dict(self.p.claims("n-1"), jti="j-1")
+        for over in ({}, {"nonce": None}):
+            token = self.p.sign({k: v for k, v in (id_claims | over).items() if v is not None})
+            self.refused("logout_foreign", self.logout, token)
+        for nonce, code in ((None, "claim_missing"), ("", "claim_missing")):
+            with self.assertRaises(oidc.OidcError) as cm:
+                oidc.validate_id_token(self.p.sign(self.claims(nonce=nonce)), keys=self.keys, meta=self.meta,
+                                       client_id=CLIENT_ID, nonce="n-1", access_token=None, now=NOW)
+            self.assertEqual(cm.exception.code, code)
 
     def test_signatures_that_are_refused(self):
         stranger = ECKey.import_key(kit.ec_key(), parameters={"kid": self.p.current})

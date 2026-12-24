@@ -46,7 +46,8 @@ LOGOUT_FIELDS_MAX = 20
 LOGOUT_SLOTS = 2                    # its own: a flood of made-up tokens can't take the sign-ins' slots
 LOGOUT_PAUSE_S = 10.0               # after the provider failed, this long no token is checked (or keys fetched)
 # what a logout token can be refused for by itself; any other code is the provider failing to give its keys
-_TOKEN_CODES = frozenset({"logout_malformed", "logout_claims", "alg_not_allowed", "bad_signature", "unknown_kid"})
+_TOKEN_CODES = frozenset({"logout_malformed", "logout_foreign", "logout_claims", "alg_not_allowed", "bad_signature",
+                          "unknown_kid"})
 PROVIDER_SLOTS = 4
 SLOT_WAIT_S = 5.0
 PROVIDER_CACHE_S = 3600.0
@@ -533,10 +534,12 @@ async def backchannel_logout(service: OidcService, db_path: str | None, guard: l
             service.logout_paused_until = now + LOGOUT_PAUSE_S
             if guard.alert_due("oidc provider", now):
                 login.send_alert("The dashboard's sign-in provider doesn't answer",
-                                 "A sign-out from your sign-in provider could not be checked because the provider "
-                                 "didn't give its keys. The sessions it was about may still be signed in.")
+                                 "A request to sign someone out, sent as your sign-in provider would, could not be "
+                                 "checked because the provider didn't give its keys. If it was a real one, that "
+                                 "person may still be signed in to AFClaude.")
         elif e.code == "logout_claims" and guard.alert_due("oidc logout", now):
-            # the provider's own signature: its real sign-outs may be failing, not someone's guess
+            # a logout token for AFClaude under the provider's signature: its real sign-outs may be failing. Anything
+            # else it signed (logout_foreign) is only logged: each of its users holds such tokens
             login.send_alert("A sign-out from your sign-in provider was refused",
                              "Your sign-in provider signed a back-channel logout that AFClaude refused (the "
                              "dashboard's log says why). The sessions it was about may still be signed in.")

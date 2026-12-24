@@ -17,7 +17,7 @@ ignores its missing types, nothing of it leaves this module untyped).
                        `amr` / `acr` types, `auth_time` after the flow began for step-up)
   validate_logout_token()  a back-channel logout token (§3.7, OIDC Back-Channel Logout 1.0): the same signature
                        check as an ID token's (algorithms, keys, headers), then iss, aud, azp, iat within
-                       LOGOUT_MAX_AGE_S, exp when there, `events` with just the logout event, `sid` and / or
+                       LOGOUT_MAX_AGE_S, exp, the logout event among `events`, `sid` and / or
                        `sub`, no `nonce`, a `jti` (whether it was seen before is the caller's, in the DB)
   fetch_userinfo()     the userinfo endpoint (plain JSON), its `sub` equal to the ID token's
   groups_claim()       the groups from a claim set (ID token or userinfo)
@@ -91,8 +91,9 @@ CODES = frozenset({
     "id_token_malformed", "alg_not_allowed", "bad_signature", "id_token_expired", "nonce_mismatch",
     "audience_mismatch", "azp_mismatch", "at_hash_mismatch", "iat_invalid", "claim_missing",
     "claim_invalid", "auth_time_missing", "auth_time_too_old",
-    # the logout token: not a readable JWS; signed by the provider but with claims that don't pass
-    "logout_malformed", "logout_claims",
+    # the logout token: not a readable JWS; signed by the provider but no logout token for us; one for us with claims
+    # that don't pass
+    "logout_malformed", "logout_foreign", "logout_claims",
     # userinfo, groups, the second-factor rule
     "userinfo_invalid", "userinfo_sub_mismatch", "groups_invalid", "second_factor_missing",
 })
@@ -526,29 +527,35 @@ class LogoutToken:
 
 def validate_logout_token(logout_token: str, *, keys: JwksCache, meta: ProviderMetadata, client_id: str,
                           now: float) -> LogoutToken:
-    """Verify a back-channel logout token (§3.7). The signature first (as an ID token's), then every claim:
-    "logout_claims" therefore means the provider (or one of its other clients) signed it. `now`: epoch seconds.
-    Whether the `jti` was used before is the caller's check."""
+    """Verify a back-channel logout token (§3.7). The signature first (as an ID token's), then every claim.
+    "logout_foreign": something else the provider's keys signed (an ID token, another client's token), which any of
+    its users can post here. "logout_claims": the provider did mean to sign someone out of AFClaude, but the token
+    doesn't pass. Another event beside the logout one is fine (Keycloak adds `revoke_offline_access`). `now`: epoch
+    seconds. Whether the `jti` was used before is the caller's check."""
     _header, c = _signed_claims(logout_token, keys=keys, meta=meta, malformed="logout_malformed")
+
+    def foreign(why: str) -> OidcError:
+        return OidcError("logout_foreign", why)
 
     def refuse(why: str) -> OidcError:
         return OidcError("logout_claims", why)
     if c.get("iss") != meta.issuer:
-        raise refuse(f"iss {c.get('iss')!r}, the provider is {meta.issuer!r}")
+        raise foreign(f"iss {c.get('iss')!r}, the provider is {meta.issuer!r}")
     aud = c.get("aud")
     auds = [aud] if isinstance(aud, str) else aud
     if not isinstance(auds, list) or not auds or not all(a == client_id for a in auds):
-        raise refuse(f"aud is not our client id {client_id!r} alone")
+        raise foreign(f"aud is not our client id {client_id!r} alone")
     if c.get("azp") not in (None, client_id):
-        raise refuse("azp is another client")
+        raise foreign("azp is another client")
+    events = c.get("events")
+    if not isinstance(events, dict) or not isinstance(events.get(LOGOUT_EVENT), dict):
+        raise foreign("events has no back-channel logout event")
     iat = c.get("iat")
     if iat is None or not _num(iat) or not now - LOGOUT_MAX_AGE_S <= iat <= now + LEEWAY_S:
         raise refuse(f"iat {iat!r} is not within {LOGOUT_MAX_AGE_S} s before {int(now)}")
-    if "exp" in c and (not _num(c["exp"]) or c["exp"] + LEEWAY_S < now):
-        raise refuse(f"expired or not a number: exp {c['exp']!r}")
-    events = c.get("events")
-    if not isinstance(events, dict) or list(events) != [LOGOUT_EVENT] or not isinstance(events[LOGOUT_EVENT], dict):
-        raise refuse("events is not the back-channel logout event alone")
+    exp = c.get("exp")
+    if exp is None or not _num(exp) or exp + LEEWAY_S < now:
+        raise refuse(f"expired, or no number: exp {exp!r}")
     if "nonce" in c:
         raise refuse("a logout token has no nonce")
     sub, sid, jti = c.get("sub"), c.get("sid"), c.get("jti")

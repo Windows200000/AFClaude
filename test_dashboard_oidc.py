@@ -513,6 +513,15 @@ class BackChannelLogout(Base):
         # the provider's own signature on claims we refuse: the owner hears of it, once
         self.assertEqual(len([s for s, _ in self.alerts if "sign-out" in s]), 1, self.alerts)
 
+    def test_other_tokens_of_the_provider_alert_nobody(self):
+        self.alerts.clear()
+        with self.assertLogs("dashboard", "WARNING") as logs:
+            for claims in ({"aud": "another-app"}, {"events": None, "nonce": "n"}, {"events": None},
+                           {"iss": "https://else.example.test"}):
+                self.assertEqual(self.logout(sub="user-1", **claims).status_code, 400)
+        self.assertEqual(len([x for x in logs.output if "logout_foreign" in x]), 4)
+        self.assertEqual(self.alerts, [])
+
     def test_made_up_tokens_alert_nobody_and_fetch_the_keys_once(self):
         stranger = idp.ECKey.import_key(idp.kit.ec_key(), parameters={"kid": "zz"})
         self.alerts.clear()
