@@ -148,14 +148,25 @@ export function AppStep(props: { readonly app: AppSecret; readonly button: strin
 }
 
 /** The codes, shown once. One tap selects them all; going on needs the "saved" tick. */
-export function RecoveryCodes(props: { readonly codes: readonly string[]; readonly onDone: () => void }) {
+export function RecoveryCodes(props: { readonly codes: readonly string[]; readonly onDone: () => void;
+  readonly note?: string; readonly busy?: boolean | undefined; readonly error?: Failure | null;
+  readonly onCancel?: () => void }) {
+  const error = props.error ?? null;
   const [saved, setSaved] = useState(false);
   return h("div", { className: "codes" }, [
     h("p", null, "Each works once if you lose your app. They are shown only now."),
+    props.note === undefined ? null : h("p", null, props.note),
     h("ul", { className: "code-list", "aria-label": "Recovery codes" },
       props.codes.map((code) => h("li", { key: code }, h("code", null, code)))),
     h(Check, { name: "saved", label: "I saved them", onChange: setSaved }),
-    h("button", { type: "button", className: "button", disabled: !saved, onClick: props.onDone }, "Done"),
+    h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
+    h("button", { type: "button", className: "button", disabled: !saved,
+      "aria-disabled": props.busy === true ? "true" : undefined,
+      onClick: () => {
+        if (props.busy !== true) props.onDone();
+      } }, "Done"),
+    props.onCancel === undefined ? null : h("p", { className: "auth-links" },
+      h("button", { type: "button", className: "link-button", onClick: props.onCancel }, "Cancel")),
   ]);
 }
 

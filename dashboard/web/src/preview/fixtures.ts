@@ -48,10 +48,8 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
     qr_svg: "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E",
   },
   account_app_confirm: { csrf_token: "preview-sample-csrf-token" },
-  account_recovery_codes: {
-    recovery_codes: ["sample-code-1", "sample-code-2"],
-    csrf_token: "preview-sample-csrf-token",
-  },
+  account_recovery_codes_begin: { recovery_codes: ["sample-code-1", "sample-code-2"], set_id: "sample-set" },
+  account_recovery_codes_confirm: { csrf_token: "preview-sample-csrf-token" },
   account_session_end: { removed: 1 },
   account_sessions_end_others: { removed: 1 },
   account_device_forget: { removed: 1 },

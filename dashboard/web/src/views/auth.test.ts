@@ -33,7 +33,8 @@ const SETUP_STATES: readonly SetupState[] = [{ step: "checking" }, { step: "dead
   { step: "account", reset: false }, { step: "account", name: "sam", reset: true }, { step: "app", app: APP },
   { step: "codes", codes: ["AAAA-BBBB-CCCC-DDDD"] }];
 const ACTIONS: AccountActions = { changePassword: nothing, replaceApp: nothing, confirmApp: nothing, cancelApp: nothing,
-  newCodes: nothing, codesSaved: nothing, signOut: nothing, endSession: nothing, forgetDevice: nothing,
+  newCodes: nothing, codesSaved: nothing, cancelCodes: nothing, stepUp: nothing, cancelStepUp: nothing,
+  signOut: nothing, endSession: nothing, endOtherSessions: nothing, forgetDevice: nothing, forgetAllDevices: nothing,
   timeZone: nothing };
 const account = (more: Partial<AccountData> = {}): string =>
   render(h(Account, { data: { ...sampleAccount("owner", NOW, "Europe/Berlin"), ...more }, actions: ACTIONS }));
@@ -98,7 +99,8 @@ test("every field stops at what the server takes", () => {
   assert.deepEqual(maxLengths(second()), ["64"]);
   assert.deepEqual(maxLengths(second({ second_factors: ["recovery_code"] })), ["64"]);
   assert.deepEqual(maxLengths(setup({ step: "account", reset: false })), ["64", "512"]);
-  assert.deepEqual(maxLengths(account()), ["512", "512"]);
+  // the current password, then the new one, which the server's rule stops at 128
+  assert.deepEqual(maxLengths(account()), ["512", "128"]);
 });
 
 test("the code fields take only what the server can accept", () => {
@@ -146,15 +148,24 @@ test("account: every part, its failures, and the devices' buttons named", () => 
   const html = account();
   assert.deepEqual(fields(html), [["username", "text", "username"], ["current", "password", "current-password"],
     ["password", "password", "new-password"]]);
-  for (const text of ["Owner", "Sign out", "Replace", "9 left", "This one", 'aria-label="Sign out Safari on iPhone"',
-    'aria-label="Forget Chrome on Windows"', "Europe/Berlin"]) {
+  for (const text of ["Owner", "Sign out", "Replace", "9 left", "This browser", 'aria-label="Sign out Safari on iPhone"',
+    'aria-label="Forget Chrome on Windows"', "added ", "Sign out all others", "Forget all", "Europe/Berlin"]) {
     assert.ok(html.includes(text), `missing: ${text}`);
   }
   assert.ok(account({ password: { kind: "changed" } }).includes("Password changed."));
   assert.ok(account({ password: { kind: "wrong" } }).includes("The current password is wrong."));
-  assert.ok(account({ app: { app: APP, error: { kind: "wrong" } } }).includes("That code is wrong."));
-  assert.ok(account({ newCodes: ["AAAA"] }).includes("I saved them"));
-  assert.ok(account({ sessions: [], remembered: [] }).includes("Every device is asked for a code."));
+  assert.ok(account({ password: { kind: "refused", message: "Too common a password." } })
+    .includes("Too common a password."));
+  assert.ok(account({ password: { kind: "locked", minutes: 4 } }).includes("4 minutes"));
+  assert.ok(account({ app: { step: "adding", app: APP, error: { kind: "wrong" } } }).includes("That code is wrong."));
+  assert.ok(account({ app: { step: "failed", error: { kind: "expired" } } }).includes('role="alert"'));
+  assert.ok(account({ app: { step: "done" } }).includes("New app in use."));
+  const saving = account({ codes: { step: "saving", codes: ["AAAA"], set_id: "a" } });
+  assert.ok(saving.includes("I saved them") && saving.includes("old codes work until"));
+  assert.ok(account({ codes: { step: "failed", error: { kind: "expired" } } }).includes('role="alert"'));
+  assert.ok(account({ stepUp: {} }).includes("Confirm it") && !account().includes("Confirm it"));
+  const alone = account({ sessions: [{ id: 1, label: "Here", lastSeen: NOW, current: true }], devices: [] });
+  assert.ok(alone.includes("Every device is asked for a code.") && !alone.includes("Sign out all others"));
 });
 
 test("no access yet says what is missing; the zone popup offers the browser's zone first", () => {

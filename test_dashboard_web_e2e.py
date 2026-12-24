@@ -194,6 +194,20 @@ class LinkToHome(unittest.TestCase):
                          ("owner", True, "Pacific/Auckland"))
         self.assertEqual(actions.effective_setting(self.conn, "window_tz")[0], "Pacific/Auckland")
 
+        self.page(c, "/account")                                # the account page, and new codes made on it
+        own = c.api("GET", "account")
+        self.assertEqual((own["name"], own["codes_left"], [s["current"] for s in own["sessions"]]),
+                         ("owner", 10, [True]))
+        made = c.api("POST", "account/recovery-codes/begin")   # signed in just now: no step-up asked
+        self.assertEqual(len(made["recovery_codes"]), 10)
+        before = (dict(c.cookies), c.csrf)
+        c.api("POST", "account/recovery-codes/confirm", {"set_id": made["set_id"]})
+        self.assertNotEqual((c.cookies, c.csrf), before)        # another session from here on
+        self.assertEqual(c.api("GET", "account")["codes_left"], 10)
+        after, c.cookies = c.cookies, before[0]
+        self.assertEqual(c.fetch("GET", "/api/v1/account")[0], 401)     # the old cookie is dead
+        c.cookies = after
+
 
 if __name__ == "__main__":
     unittest.main()

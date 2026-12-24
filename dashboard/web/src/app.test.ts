@@ -3,22 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import { App } from "./app.ts";
-import type { NavigationEnv } from "./router.ts";
-import { mount } from "./testing/mount.ts";
+import { browser, mount } from "./testing/mount.ts";
 import { FakeServer, PASSWORD, TOTP } from "./testing/server.ts";
-
-function browser(start: string): { readonly env: NavigationEnv; path: () => string } {
-  let path = start;
-  return {
-    env: {
-      pathname: () => path,
-      pushState: (next) => { path = next; },
-      replaceState: (next) => { path = next; },
-      onPopState: () => () => {},
-    },
-    path: () => path,
-  };
-}
 
 function open(start: string, server = new FakeServer()) {
   const at = browser(start);

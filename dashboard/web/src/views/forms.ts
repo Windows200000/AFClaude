@@ -92,9 +92,9 @@ export function Form(props: { readonly onSend: (value: FormValues) => void; read
       if (props.busy === true) return;
       const form = event.currentTarget;
       if (!(form instanceof HTMLFormElement)) return;
-      const data = new FormData(form);
+      // reads the form each time it is called, so a caller that has to send again needs no copy of a password
       props.onSend((name) => {
-        const value = data.get(name);
+        const value = new FormData(form).get(name);
         return typeof value === "string" ? value : "";
       });
     },
@@ -147,12 +147,15 @@ export const MAX_NAME = 64;
 export const MAX_PASSWORD_INPUT = 512;
 export const MAX_CODE = 64;
 
+/** The longest new password the server's rule takes (dashboard/auth/passwords.py). */
+export const MAX_NEW_PASSWORD = 128;
+
 /** A new password, typed once: it can be shown to check it. */
-export function NewPassword(props: { readonly label: string }) {
+export function NewPassword(props: { readonly label: string; readonly maxlength?: number }) {
   const [shown, setShown] = useState(false);
   return h("div", { className: "new-password" }, [
     h(Input, { label: props.label, name: "password", type: shown ? "text" : "password", autocomplete: "new-password",
-      minlength: MIN_PASSWORD, maxlength: MAX_PASSWORD_INPUT, hint: `At least ${MIN_PASSWORD} characters` }),
+      minlength: MIN_PASSWORD, maxlength: props.maxlength ?? MAX_PASSWORD_INPUT, hint: `At least ${MIN_PASSWORD} characters` }),
     h("button", { type: "button", className: "link-button", "aria-pressed": shown ? "true" : "false",
       onClick: () => setShown(!shown) }, "Show password"),
   ]);
