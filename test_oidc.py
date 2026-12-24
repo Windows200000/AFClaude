@@ -240,6 +240,10 @@ class Discovery(Base):
             raise httpx2.ConnectError("refused", request=request)
         self.refused("http", oidc.discover, ISSUER, transport=httpx2.MockTransport(down))
 
+    def test_urls_that_are_none(self):
+        self.refused("metadata_invalid", self.parse, token_endpoint="https://[bad/token")
+        self.refused("http", oidc._get_json, f"{ISSUER}:port/keys", "keys", self.p.transport(), 5)
+
 
 class Jwks(Base):
     def test_rotation_refetches_once(self):
@@ -417,6 +421,9 @@ class Flow(Base):
                      {"id_token": "x", "access_token": "a", "token_type": "mac"}):
             self.p.token_override = body
             self.refused("token_invalid", self.login)
+        for bad in ("se\ncret", "se cret", "secr\u00e9t"):
+            self.p.token_override = {"id_token": "x", "access_token": bad, "token_type": "Bearer"}
+            self.assertNotIn(bad, str(self.refused("token_invalid", self.login)))
 
     def test_nonce_replay_from_another_flow(self):
         req, _, tok = self.login()
@@ -448,6 +455,9 @@ class Flow(Base):
                      sub="user-2", transport=self.p.transport())
         self.refused("http_status", oidc.fetch_userinfo, self.meta, access_token="bogus", sub="user-1",
                      transport=self.p.transport())
+        self.p.userinfo_claims = {"sub": "us\u00e9r"}
+        self.refused("userinfo_sub_mismatch", oidc.fetch_userinfo, self.meta, access_token=tok.access_token,
+                     sub="user-1", transport=self.p.transport())
         self.p.userinfo_claims = {"sub": 5}
         self.refused("userinfo_sub_mismatch", oidc.fetch_userinfo, self.meta, access_token=tok.access_token,
                      sub="user-1", transport=self.p.transport())
@@ -482,6 +492,18 @@ class IdTokenChecks(Base):
     def test_iat(self):
         self.refused("iat_invalid", self.validate, self.tok(iat=NOW + oidc.LEEWAY_S + 1))
         self.refused("iat_invalid", self.validate, self.tok(iat=NOW - oidc.MAX_ID_TOKEN_AGE_S - 1, exp=NOW + 60))
+
+    def test_numbers_and_audiences_of_the_wrong_kind(self):
+        for name in ("iat", "exp", "auth_time"):
+            for value in (float("nan"), float("inf"), "soon", [1]):
+                with self.subTest(name=name, value=value), self.assertRaises(oidc.OidcError):
+                    self.validate(self.tok(**{name: value}))
+        for aud in ([CLIENT_ID, {}], [CLIENT_ID, 5], {CLIENT_ID: 1}, 5):
+            with self.subTest(aud=aud):
+                self.refused("audience_mismatch", self.validate, self.tok(aud=aud, azp=CLIENT_ID))
+        for at_hash in (5, "h\u00e9"):
+            with self.subTest(at_hash=at_hash), self.assertRaises(oidc.OidcError):
+                self.validate(self.tok(at_hash=at_hash), access_token="at")
 
     def test_audience(self):
         self.refused("audience_mismatch", self.validate, self.tok(aud="someone-else"))

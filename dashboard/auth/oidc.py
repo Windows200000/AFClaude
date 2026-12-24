@@ -34,6 +34,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import secrets
 import threading
 import time
@@ -122,7 +123,7 @@ def _request(method: Literal["GET", "POST"], url: str, *, transport: Optional[ht
                 return resp.status_code, bytes(body)
     except httpx2.TimeoutException as exc:
         raise OidcError("timeout", f"{method} {url}: {type(exc).__name__} after {timeout:.0f} s") from exc
-    except httpx2.HTTPError as exc:
+    except (httpx2.HTTPError, httpx2.InvalidURL) as exc:
         raise OidcError("http", f"{method} {url}: {type(exc).__name__}: {exc}") from exc
 
 
@@ -146,9 +147,12 @@ def _get_json(url: str, what: str, transport: Optional[httpx2.BaseTransport], ti
 
 
 def _https(url: Any, what: str) -> str:
-    if not isinstance(url, str) or urlsplit(url).scheme != "https" or not urlsplit(url).hostname:
-        raise OidcError("metadata_invalid", f"{what} is not an https URL: {url!r}")
-    return url
+    try:
+        if isinstance(url, str) and urlsplit(url).scheme == "https" and urlsplit(url).hostname:
+            return url
+    except ValueError:                                              # e.g. an unclosed [ in the host
+        pass
+    raise OidcError("metadata_invalid", f"{what} is not an https URL: {url!r}")
 
 
 # --- discovery -----------------------------------------------------------------------------------
@@ -434,6 +438,9 @@ def exchange_code(meta: ProviderMetadata, *, code: str, code_verifier: str, clie
         raise OidcError("token_invalid", "no id_token")
     if not isinstance(access_token, str) or not access_token:
         raise OidcError("token_invalid", "no access_token")
+    if not access_token.isascii() or not access_token.isprintable() or " " in access_token:
+        # RFC 6750 b64token; as a header the HTTP library would refuse it with the token in its message (our log)
+        raise OidcError("token_invalid", "the access_token has characters no Bearer header may carry")
     if not isinstance(token_type, str) or token_type.lower() != "bearer":
         raise OidcError("token_invalid", f"token_type {token_type!r}")
     return TokenResponse(id_token=id_token, access_token=access_token)
@@ -459,7 +466,8 @@ _CLAIM_CODES = {"nonce": "nonce_mismatch", "iss": "issuer_mismatch", "aud": "aud
 
 
 def _num(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """A JSON number that is one: Python's parser also reads NaN, Infinity and 1e999."""
+    return isinstance(value, int) and not isinstance(value, bool) or isinstance(value, float) and math.isfinite(value)
 
 
 def validate_id_token(id_token: str, *, keys: JwksCache, meta: ProviderMetadata, client_id: str,
@@ -518,6 +526,8 @@ def validate_id_token(id_token: str, *, keys: JwksCache, meta: ProviderMetadata,
         raise OidcError("claim_invalid", f"{type(exc).__name__}: {exc}") from exc
 
     aud = payload["aud"]
+    if not isinstance(aud, str) and not (isinstance(aud, list) and all(isinstance(a, str) for a in aud)):
+        raise OidcError("audience_mismatch", "aud is not a string or an array of strings")
     auds = {aud} if isinstance(aud, str) else set(aud)
     if auds - {client_id} - trusted_audiences:
         raise OidcError("audience_mismatch", f"untrusted audiences {sorted(auds - {client_id})}")
@@ -561,7 +571,7 @@ def fetch_userinfo(meta: ProviderMetadata, *, access_token: str, sub: str,
         raise OidcError("userinfo_invalid", f"{meta.issuer} has no userinfo endpoint")
     data = _get_json(meta.userinfo_endpoint, "userinfo", transport, timeout,
                      headers={"Authorization": f"Bearer {access_token}"})
-    if not isinstance(data.get("sub"), str) or not hmac.compare_digest(data["sub"], sub):
+    if not isinstance(data.get("sub"), str) or data["sub"] != sub:
         raise OidcError("userinfo_sub_mismatch", "userinfo's sub is not the ID token's")
     return data
 
