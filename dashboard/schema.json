@@ -199,6 +199,7 @@
        "step_up_required",
        "forbidden",
        "not_found",
+       "gone",
        "method_not_allowed",
        "conflict",
        "validation",
@@ -400,6 +401,66 @@
      "signed_in"
     ],
     "title": "LogoutResponse",
+    "type": "object"
+   },
+   "MachineRegisterRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/machines/register: the one-time code of `machine code` and the computer's host name (the one\nits MCP registration will send).",
+    "properties": {
+     "code": {
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9 -]*$",
+      "title": "Code",
+      "type": "string"
+     },
+     "hostname": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "title": "Hostname",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "hostname"
+    ],
+    "title": "MachineRegisterRequest",
+    "type": "object"
+   },
+   "MachineRegisterResponse": {
+    "additionalProperties": false,
+    "description": "The machine token, sent this once (only its hash is stored); `label` names the machine user.",
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "reissued": {
+      "title": "Reissued",
+      "type": "boolean"
+     },
+     "token": {
+      "title": "Token",
+      "type": "string"
+     },
+     "token_id": {
+      "title": "Token Id",
+      "type": "integer"
+     },
+     "user_id": {
+      "title": "User Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "token",
+     "token_id",
+     "user_id",
+     "label",
+     "reissued"
+    ],
+    "title": "MachineRegisterResponse",
     "type": "object"
    },
    "MeResponse": {
@@ -1432,6 +1493,45 @@
      }
     },
     "summary": "Is the backend usable (the database writable and intact)? 503 when not.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/machines/register": {
+   "post": {
+    "operationId": "machines_register",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MachineRegisterRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MachineRegisterResponse"
+        }
+       }
+      },
+      "description": "Another computer spends a one-time code (machine code) and gets its machine token, once. No session, no cookie. 410 the code can't be used, 429 too many refused codes from this address."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Another computer spends a one-time code (machine code) and gets its machine token, once. No session, no cookie. 410 the code can't be used, 429 too many refused codes from this address.",
     "x-access": "public"
    }
   },

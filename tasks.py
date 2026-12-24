@@ -146,7 +146,10 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py machine code [--user ID] [--ttl MINUTES]   a one-time registration code for a machine user
                                            (phase 5a, D-195): shown once, valid 15 minutes (--ttl up to 60), single use;
                                            --user: re-issue the token of that machine
-    tasks.py machine register CODE [--label L] [--file F | --print]   spend a code: a machine user (label = L or the
+    tasks.py machine register <URL> [CODE] [--file F] [--force]   on another computer (no database): spend a code
+                                           over the dashboard's API and write the token file; CODE is asked
+                                           for when left out (machine_remote.py)
+    tasks.py machine register [CODE] [--label L] [--file F | --print]   spend a code: a machine user (label = L or the
                                            hostname, no access until granted) and its token, written to the
                                            token file (mode 0600; --file F: elsewhere, --print: show it once
                                            instead; an existing file is kept unless --force)
@@ -175,6 +178,7 @@ inbox and decide first run stalled.py's incremental scan (--no-scan skips it).
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import re
@@ -191,6 +195,7 @@ import store  # noqa: E402  (reads)
 import actions  # noqa: E402  (every write: validation, one transaction, audit row)
 import manager_launch  # noqa: E402  (D-260: the task-manager launch choices)
 import identity  # noqa: E402  (phase 5a A2: who is acting)
+import machine_remote  # noqa: E402  (phase 6a S10: registering over the dashboard's API)
 import host as host_mod  # noqa: E402  (register-host is refused in the container)
 import proposals  # noqa: E402  (phase 5a A4: the run summary text)
 import pictures  # noqa: E402  (D-428: --image files)
@@ -607,6 +612,8 @@ def machine_file_free(path, force):
     if os.path.lexists(path) and not force:
         raise ValueError(f"{path} exists: this machine has a token already (--force replaces it, --print shows "
                          "the new one instead)")
+    if os.path.isdir(path):
+        raise ValueError(f"{path} is a directory: give the token file's own path")
     d = os.path.dirname(path) or "."
     os.makedirs(d, mode=0o700, exist_ok=True)
     secure_token_dir(d)
@@ -670,9 +677,12 @@ def register_host(conn, args):
     host = identity.host_name()
     have = store.host_machine_users(conn, host)
     if have:
-        raise ValueError(f"this host already has a machine user (#{have[0]}): nothing registered. A lost token: "
-                         f"`machine code --user {have[0]}`, then `machine register CODE --force`; the grant: "
-                         f"`grant set {have[0]} --owner`")
+        # another computer can have registered under this host's name (S10): never advise the grant unchecked
+        raise ValueError(f"a machine user registered under this host's name exists already (#{have[0]}): nothing "
+                         "registered. If that wasn't this host (`machine list`; a computer names itself), remove it: "
+                         f"`machine revoke {have[0]}`, then run register-host again. If it was, a lost token: "
+                         f"`machine code --user {have[0]}`, then `machine register CODE --force` here; only after "
+                         f"that the grant: `grant set {have[0]} --owner`")
     path = args.file or MACHINE_FILE
     machine_file_free(path, False)
     code = roles.new_registration_code()
@@ -699,6 +709,53 @@ def register_host(conn, args):
     return print(done)
 
 
+def ask_code():
+    """A registration code left off the command line (where it shows in the history and process list)."""
+    if sys.stdin.isatty():
+        code = getpass.getpass("Registration code (not shown): ")
+    else:
+        code = sys.stdin.readline()
+    if not code.strip():
+        raise ValueError("no registration code given")
+    return code.strip()
+
+
+def register_remote(args):
+    """Phase 6a S10: `machine register <URL> [CODE]` on a computer with a checkout and no database. Everything
+    that can fail here is checked before the code is sent; the token is only ever written to its file."""
+    if args.print or args.label:
+        raise ValueError("--print and --label are for registering on the AFClaude host, not over its address")
+    server = machine_remote.parse_url(args.target)
+    path = args.file or MACHINE_FILE
+    if os.path.lexists(path) and not args.force:
+        raise ValueError(f"{path} exists: this machine has a token already (--force replaces it); {path} is "
+                         "unchanged and the code is not used")
+    machine_file_free(path, True)
+    code = args.code.strip() if args.code else ask_code()
+    host = identity.host_name()
+    r = machine_remote.register(server, code, host)
+    try:
+        write_machine_file(path, {"token": r.token, "user_id": r.user_id, "label": r.label, "token_id": r.token_id,
+                                  "hostname": host}, replace=args.force)
+    except OSError as e:     # the token is not printed: a new code, and an orphan machine goes (a re-issued one stays)
+        fix = (f"on the AFClaude host: `afclaude machine code --user {r.user_id}`" if r.reissued else
+               f"and remove machine {r.user_id} on the AFClaude host: `afclaude machine revoke {r.user_id}`")
+        raise ValueError(f"the token file {path} could not be written ({type(e).__name__}: {e}); the code is used "
+                         f"up. Ask for a new one, {fix}") from e
+    if args.json:
+        return dump({"user_id": r.user_id, "token_id": r.token_id, "label": r.label, "reissued": r.reissued,
+                     "file": path})
+    what = "re-issued for" if r.reissued else "registered"
+    return print(f"machine {r.user_id} ({r.label}) {what}; token written to {path} (mode 0600).\n"
+                 "It has no rights until an owner grants them.\n"
+                 "Next, add the MCP server to Claude Code on this computer (this changes your Claude config, so you "
+                 "run it):\n"
+                 f"  {machine_remote.mcp_command(server, os.path.abspath(path))}\n"
+                 "Claude Code reads the token from its file at each connection; keep the file where it is.\n"
+                 "The address is the reverse proxy's /mcp route; through your own tunnel use the forwarded MCP "
+                 "port instead (mcp_register.md).")
+
+
 def run_machine(conn, args):
     """Phase 5a A1 (D-195, D-198): machine users: code | register | list | rename | revoke."""
     mc = args.machine_cmd
@@ -713,13 +770,19 @@ def run_machine(conn, args):
             return dump({**r, "code": code})
         return print(f"registration code (shown once, valid until {berlin(r['expires_at'])}, single use"
                      + (f", re-issues machine {r['user_id']}" if r["user_id"] else "") + f"):\n  {code}\n"
-                     "on the machine:  python3 tasks.py machine register <code>")
+                     "on this host:            python3 tasks.py machine register <code>\n"
+                     "on another computer:     python3 afclaude.py machine register <dashboard URL>   (asks for "
+                     "the code)")
     if mc == "register":
+        if args.code is not None:
+            raise ValueError("the first argument is no address (https://host[:port]); a code alone goes there without "
+                             "a second argument")       # not echoed: it may be the code
+        code = args.target or ask_code()
         host = identity.host_name()          # the clone check compares against it (the container's own id is never one)
         path = args.file or MACHINE_FILE
         if not args.print:
             machine_file_free(path, args.force)
-        r = actions.register_machine(conn, args.code, host, actor=who(conn).actor, via="cli", label=args.label)
+        r = actions.register_machine(conn, code, host, actor=who(conn).actor, via="cli", label=args.label)
         out = {k: v for k, v in r.items() if k != "token"}
         if args.print:
             out["token"] = r["token"]
@@ -1992,7 +2055,9 @@ def parser():
     q.add_argument("--user", type=int, help="re-issue the token of this machine user")
     q.add_argument("--ttl", type=int, default=15, help="minutes it stays valid (default 15, at most 60)")
     q = ms.add_parser("register", parents=[js], help="spend a code: a machine user and its token")
-    q.add_argument("code")
+    q.add_argument("target", nargs="?", metavar="URL|CODE",
+                   help="the dashboard's address (on another computer), else the code; a code left out is asked for")
+    q.add_argument("code", nargs="?", help="with an address: the code")
     q.add_argument("--label", help="the machine user's name (default: this host's name)")
     where = q.add_mutually_exclusive_group()
     where.add_argument("--file", help=f"token file (default {MACHINE_FILE})")
@@ -2095,6 +2160,12 @@ def main(argv=None):
 
 def _entry(argv=None):
     args = parser().parse_args(argv)
+    if args.cmd == "machine" and args.machine_cmd == "register" and "://" in (args.target or ""):
+        try:                   # no data folder, no database: the other computer's side (machine_remote.py)
+            return register_remote(args) or 0
+        except (ValueError, OSError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
     if args.cmd == "worker" and args.worker_cmd == "carry":    # transcripts only: no data folder, any checkout
         return worker_carry.cli(args)
     if args.cmd == "worker":   # no connection: a waiting worker holds none

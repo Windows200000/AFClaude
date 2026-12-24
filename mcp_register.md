@@ -17,14 +17,22 @@ Check: `claude mcp list` shows `afclaude … ✓ Connected`; `/mcp` inside a ses
 
 ## Another machine: HTTP
 
-A machine that is not this host registers its user on the host (`afclaude machine code`, then `afclaude machine register CODE` there) and gets the token copied over a channel you trust. Before 8d (the reverse-proxy route) the port is reachable only through your own tunnel: `docker/compose.tunnel.yml` publishes it on this host's loopback (`127.0.0.1:8000`), and you forward that port (`ssh -L`, a VPN). On that machine:
+A machine that is not this host takes a one-time code made on the host (`afclaude machine code`, valid 15 minutes). Where the dashboard is reachable from it, it registers itself from a checkout of this repo, without a database. The URL is the dashboard's public address (`AFCLAUDE_PUBLIC_URL`; a request under any other address is refused), so https, or http on localhost when the install is configured that way and you forward that same port:
+
+```sh
+python3 afclaude.py machine register <dashboard URL> [CODE]     # without CODE it is asked for, so it stays out of the shell history
+```
+
+That stores the token in `~/.config/afclaude/machine.json` (0600) and prints the registration line (`claude mcp add-json` with a [`headersHelper`](https://code.claude.com/docs/en/mcp#use-dynamic-headers-for-custom-authentication): Claude Code reads the token from that file and the current host name at each connection, so the token is in no argument list and no Claude config). If the answer is lost after the code was used, make a new code; the machine left over on the host is removed with `afclaude machine list` and `afclaude machine revoke <id>`. Where the dashboard isn't reachable, register on the host instead (`afclaude machine register CODE` there) and copy the token over a channel you trust. Either way the machine has no rights until an owner grants them.
+
+Before 8d (the reverse-proxy route) the port is reachable only through your own tunnel: `docker/compose.tunnel.yml` publishes it on this host's loopback (`127.0.0.1:8000`), and you forward that port (`ssh -L`, a VPN). On that machine:
 
 ```sh
 claude mcp add --scope user --transport http afclaude http://127.0.0.1:8000/mcp \
   --header "Authorization: Bearer <the machine's token>" --header "X-AFClaude-Hostname: <this machine's host name>"
 ```
 
-The name and the URL come **before** `--header` (the option takes several values and would swallow them). Both headers are required: a request without the host name header is refused (401 and an audit row, D-342); the header is the client's own claim and only feeds the alert when one token shows up from two host names (D-198), it never authorises. A request without a valid token, or from a revoked machine, is a 401 and an audited refusal. Over HTTP the caller is always the machine user, never the host owner; this host's own sessions use the stdio line above.
+This form puts the token into the shell history, the process list and `~/.claude.json`; the line `machine register <dashboard URL>` prints avoids that (change its URL to the forwarded port). The name and the URL come **before** `--header` (the option takes several values and would swallow them). Both headers are required: a request without the host name header is refused (401 and an audit row, D-342); the header is the client's own claim and only feeds the alert when one token shows up from two host names (D-198), it never authorises. A request without a valid token, or from a revoked machine, is a 401 and an audited refusal. Over HTTP the caller is always the machine user, never the host owner; this host's own sessions use the stdio line above.
 
 ## Until the switch: the venv registration
 
