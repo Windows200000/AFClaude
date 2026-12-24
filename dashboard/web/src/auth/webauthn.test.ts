@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { CREATION, FakeAuthenticator, REQUEST, bytes } from "../testing/passkeys.ts";
+import { browserCredentials, createPasskey, fromBase64Url, getPasskey, toBase64Url,
+  type CredentialSource } from "./webauthn.ts";
+
+test("bytes go to base64url and back, without padding", () => {
+  for (let length = 0; length < 70; length += 1) {
+    const data = Uint8Array.from({ length }, (_, i) => (i * 97 + 251) % 256);
+    const text = toBase64Url(data.buffer);
+    assert.match(text, /^[A-Za-z0-9_-]*$/);
+    assert.equal(text, Buffer.from(data).toString("base64url"));
+    assert.deepEqual(new Uint8Array(fromBase64Url(text)), data);
+  }
+  // a padded one is read too
+  assert.deepEqual(new Uint8Array(fromBase64Url("AQI=")), Uint8Array.from([1, 2]));
+});
+
+test("the server's creation options reach the browser as bytes", async () => {
+  const authenticator = new FakeAuthenticator();
+  await createPasskey(authenticator, CREATION);
+  const publicKey = authenticator.asked[0]?.publicKey;
+  assert.ok(publicKey !== undefined);
+  assert.deepEqual(publicKey, {
+    ...CREATION,
+    user: { id: bytes(1, 2, 3), name: "sam", displayName: "sam" },
+    challenge: bytes(251, 255, 0, 1),
+    excludeCredentials: [{ type: "public-key", id: bytes(4, 5), transports: ["usb", "nfc"] }],
+  });
+});
+
+test("a new passkey is sent in the server's exact shape", async () => {
+  assert.deepEqual(await createPasskey(new FakeAuthenticator(), CREATION), {
+    ok: true,
+    credential: {
+      id: "BwgJ", rawId: "BwgJ", type: "public-key", authenticatorAttachment: "platform",
+      clientExtensionResults: { credProps: { rk: true } },
+      response: { clientDataJSON: "AQ", attestationObject: "Ag", transports: ["internal"] },
+    },
+  });
+});
+
+test("a signature is sent in the server's exact shape", async () => {
+  const authenticator = new FakeAuthenticator();
+  assert.deepEqual(await getPasskey(authenticator, REQUEST), {
+    ok: true,
+    credential: {
+      id: "BwgJ", rawId: "BwgJ", type: "public-key", authenticatorAttachment: "platform",
+      clientExtensionResults: { credProps: { rk: true } },
+      response: { clientDataJSON: "AQ", authenticatorData: "Aw", signature: "BA", userHandle: "BQ" },
+    },
+  });
+  // no transports known: none named
+  assert.deepEqual(authenticator.challenged[0]?.publicKey?.allowCredentials, [{ type: "public-key", id: bytes(4, 5) }]);
+});
+
+test("the browser's refusals read as what happened", async () => {
+  const authenticator = new FakeAuthenticator();
+  const said = async (name: string): Promise<string> => {
+    authenticator.refuse = name;
+    const result = await createPasskey(authenticator, CREATION);
+    assert.ok(!result.ok);
+    return result.message;
+  };
+  assert.match(await said("NotAllowedError"), /cancelled or took too long/);
+  assert.match(await said("InvalidStateError"), /already holds a passkey/);
+  assert.match(await said("ConstraintError"), /can't be used/);
+  assert.match(await said("SecurityError"), /\(SecurityError\)/);
+});
+
+test("no answer from the browser is said too", async () => {
+  const none: CredentialSource = { create: async () => null, get: async () => null };
+  assert.deepEqual(await getPasskey(none, REQUEST), { ok: false, message: "The browser gave no passkey back." });
+});
+
+test("no passkey support is seen", () => {
+  // node has a `navigator` but no PublicKeyCredential, like an old browser or a page without https
+  assert.equal(browserCredentials(), null);
+});
