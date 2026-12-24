@@ -42,6 +42,22 @@ export interface ErrorResponse {
 }
 
 /**
+ * POST /api/v1/auth/factor: the code after the password.
+ */
+export interface FactorRequest {
+  readonly kind: "totp" | "recovery_code";
+  readonly code: string;
+  readonly remember_device?: boolean;
+}
+
+/**
+ * `error.details` of a 403 with a reason.
+ */
+export interface ForbiddenDetails {
+  readonly reason: "no_session" | "csrf_token" | "no_second_factor";
+}
+
+/**
  * GET /api/v1/health (public, no secrets): `db` is "ok" or the kind of the database problem
  * (store.health(): missing, read_only, disk_full, corrupt, schema_too_new, ...).
  */
@@ -51,8 +67,36 @@ export interface HealthResponse {
 }
 
 /**
+ * POST /api/v1/auth/login (public, with a pre-session's CSRF token).
+ */
+export interface LoginRequest {
+  readonly username: string;
+  readonly password: string;
+}
+
+/**
+ * What a sign-in step ends with. `csrf_token` replaces the one before (the session id changed);
+ * after `signed_in`, `me` says who. Else one of `second_factors` is owed (auth/factor).
+ * `remember_days`: how long "remember this device" lasts (0: not offered).
+ */
+export interface LoginResponse {
+  readonly signed_in: boolean;
+  readonly csrf_token: string;
+  readonly second_factors: readonly ("totp" | "recovery_code")[];
+  readonly remember_days: number;
+}
+
+/**
+ * POST /api/v1/auth/logout: always false.
+ */
+export interface LogoutResponse {
+  readonly signed_in: boolean;
+}
+
+/**
  * GET /api/v1/me (public): the signed-in user or null, the session's CSRF token (the client keeps
- * it in memory only and sends it as X-CSRF-Token on every write) and the display time zone.
+ * it in memory only and sends it as X-CSRF-Token on every write) and the display time zone: the
+ * signed-in person's own, else the run windows'.
  */
 export interface MeResponse {
   readonly user: MeUser | null;
@@ -63,6 +107,9 @@ export interface MeResponse {
 export interface MeUser {
   readonly id: number;
   readonly role: "viewer" | "editor" | "manager" | "owner" | null;
+  readonly name: string;
+  readonly time_zone_set: boolean;
+  readonly time_zone_moves_run_hours: boolean;
 }
 
 /**
@@ -75,10 +122,91 @@ export interface MeUser {
  */
 export type SanitizedHtml = string & { readonly __brand: "SanitizedHtml" };
 
+/**
+ * POST /api/v1/setup/begin: the link's token, the sign-in name (a reset link has one already) and the
+ * password.
+ */
+export interface SetupBeginRequest {
+  readonly token: string;
+  readonly username?: string | null;
+  readonly password: string;
+}
+
+/**
+ * The authenticator to add: scan `qr_svg` (a data: image of `provisioning_uri`) or type the seed, then
+ * send a code to setup/confirm. Nothing is written yet; this lasts 10 minutes.
+ */
+export interface SetupBeginResponse {
+  readonly username: string;
+  readonly kind: "first_owner" | "reset";
+  readonly provisioning_uri: string;
+  readonly seed_base32: string;
+  readonly qr_svg: string;
+}
+
+/**
+ * POST /api/v1/setup/check: what the page's link is, before it shows a form. Spends nothing.
+ */
+export interface SetupCheckRequest {
+  readonly token: string;
+}
+
+/**
+ * `kind`: set unless `unknown`. `username`: the account of an open reset link.
+ */
+export interface SetupCheckResponse {
+  readonly state: "open" | "expired" | "unknown";
+  readonly kind: "first_owner" | "reset" | null;
+  readonly username: string | null;
+}
+
+/**
+ * POST /api/v1/setup/confirm: a code of the new authenticator.
+ */
+export interface SetupConfirmRequest {
+  readonly code: string;
+}
+
+/**
+ * The account is set up; sign in with it (auth/login). `recovery_codes` are shown this once
+ * (sent again within ten minutes, the same browser gets the same answer: the first may be lost).
+ */
+export interface SetupConfirmResponse {
+  readonly username: string;
+  readonly recovery_codes: readonly string[];
+}
+
+/**
+ * GET /api/v1/setup/status (public): `done` once a person is an owner. A reset link works either way.
+ */
+export interface SetupStatusResponse {
+  readonly status: "open" | "done";
+}
+
+/**
+ * POST /api/v1/account/time-zone: the zone to show times in (an IANA name); the first owner's first
+ * choice is also the run windows' (docs/phase6a_plan.md §S8, D-446).
+ */
+export interface TimeZoneRequest {
+  readonly time_zone: string;
+}
+
+export interface TimeZoneResponse {
+  readonly time_zone: string;
+}
+
 export const ENDPOINTS = {
   health: { method: "GET", path: "/api/v1/health", access: "public", role: null, idempotent: false },
   api_schema: { method: "GET", path: "/api/v1/schema.json", access: "session", role: "viewer", idempotent: false },
   me: { method: "GET", path: "/api/v1/me", access: "public", role: null, idempotent: false },
+  auth_login: { method: "POST", path: "/api/v1/auth/login", access: "public", role: null, idempotent: false },
+  setup_status: { method: "GET", path: "/api/v1/setup/status", access: "public", role: null, idempotent: false },
+  setup_check: { method: "POST", path: "/api/v1/setup/check", access: "public", role: null, idempotent: false },
+  setup_begin: { method: "POST", path: "/api/v1/setup/begin", access: "public", role: null, idempotent: false },
+  setup_confirm: { method: "POST", path: "/api/v1/setup/confirm", access: "public", role: null, idempotent: false },
+  auth_factor: { method: "POST", path: "/api/v1/auth/factor", access: "public", role: null, idempotent: false },
+  auth_logout: { method: "POST", path: "/api/v1/auth/logout", access: "session", role: "signed_in", idempotent: false },
+  account_time_zone: { method: "POST", path: "/api/v1/account/time-zone", access: "session", role: "signed_in", idempotent: false },
 } as const;
 export type EndpointName = keyof typeof ENDPOINTS;
 
@@ -86,4 +214,12 @@ export interface EndpointTypes {
   readonly health: { readonly params: null; readonly request: null; readonly response: HealthResponse };
   readonly api_schema: { readonly params: null; readonly request: null; readonly response: ApiSchemaResponse };
   readonly me: { readonly params: null; readonly request: null; readonly response: MeResponse };
+  readonly auth_login: { readonly params: null; readonly request: LoginRequest; readonly response: LoginResponse };
+  readonly setup_status: { readonly params: null; readonly request: null; readonly response: SetupStatusResponse };
+  readonly setup_check: { readonly params: null; readonly request: SetupCheckRequest; readonly response: SetupCheckResponse };
+  readonly setup_begin: { readonly params: null; readonly request: SetupBeginRequest; readonly response: SetupBeginResponse };
+  readonly setup_confirm: { readonly params: null; readonly request: SetupConfirmRequest; readonly response: SetupConfirmResponse };
+  readonly auth_factor: { readonly params: null; readonly request: FactorRequest; readonly response: LoginResponse };
+  readonly auth_logout: { readonly params: null; readonly request: null; readonly response: LogoutResponse };
+  readonly account_time_zone: { readonly params: null; readonly request: TimeZoneRequest; readonly response: TimeZoneResponse };
 }

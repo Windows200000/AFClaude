@@ -7,10 +7,29 @@ import type { EndpointName, EndpointTypes } from "../api/types.gen.ts";
 
 export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["response"] } = {
   health: { status: "ok", db: "ok" },
+  setup_status: { status: "open" },
+  setup_check: { state: "open", kind: "first_owner", username: null },
+  setup_begin: {
+    username: "sample",
+    kind: "first_owner",
+    provisioning_uri: "otpauth://totp/AFClaude:sample?secret=SAMPLE",
+    seed_base32: "SAMPLE",
+    qr_svg: "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E",
+  },
+  setup_confirm: { username: "sample", recovery_codes: ["sample-code-1", "sample-code-2"] },
   api_schema: { openapi: "3.1.0", info: {}, paths: {}, components: {} },
   me: {
-    user: { id: 1, role: "owner" },
+    user: { id: 1, role: "owner", name: "sample", time_zone_set: true, time_zone_moves_run_hours: false },
     csrf_token: "preview-sample-csrf-token",
     time_zone: "Europe/Berlin",
   },
+  auth_login: {
+    signed_in: false,
+    csrf_token: "preview-sample-csrf-token",
+    second_factors: ["totp", "recovery_code"],
+    remember_days: 7,
+  },
+  auth_factor: { signed_in: true, csrf_token: "preview-sample-csrf-token", second_factors: [], remember_days: 7 },
+  auth_logout: { signed_in: false },
+  account_time_zone: { time_zone: "Europe/Berlin" },
 };

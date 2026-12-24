@@ -42,6 +42,9 @@ def h(n):
     return hashlib.sha256(f"id-{n}".encode()).hexdigest()
 
 
+KEY = b"k" * 32          # of the stateless tokens (else the master key)
+
+
 class Clock:
     def __init__(self):
         self.t = datetime(2026, 10, 1, 10, 0, tzinfo=timezone.utc)
@@ -92,7 +95,8 @@ class Settings(DbCase):
         self.assertEqual({k: s[k]["value"] for k in s if k.startswith("auth_")},
                          {"auth_idle_timeout_min": 30, "auth_absolute_lifetime_h": 12, "auth_remember_device_days": 7,
                           "auth_reauth_window_min": 10, "auth_max_sessions_per_user": 10,
-                          "auth_login_rate": {"account_failures": 5, "ip_failures": 20, "window_min": 15}})
+                          "auth_login_rate": {"account_failures": 5, "ip_failures": 20, "window_min": 15},
+                          "auth_trusted_proxies": []})
         self.assertTrue(all(s[k]["section"] == "auth" for k in s if k.startswith("auth_")))
 
     def test_checks(self):
@@ -309,25 +313,25 @@ class PreToken(unittest.TestCase):
 
     def test_round_trip_tamper_and_expiry(self):
         now = datetime(2026, 10, 1, 10, 0, tzinfo=timezone.utc)
-        raw = sessions.new_pre_token(now + timedelta(minutes=30))
+        raw = sessions.new_pre_token(KEY, now + timedelta(minutes=30))
         self.assertRegex(raw, sessions.PRE_TOKEN_RE)
-        self.assertTrue(sessions.pre_token_live(raw, now))
-        self.assertTrue(sessions.pre_token_live(raw, now + timedelta(minutes=29, seconds=59)))
-        self.assertFalse(sessions.pre_token_live(raw, now + timedelta(minutes=30)))     # exactly at expiry: no grace
+        self.assertTrue(sessions.pre_token_live(KEY, raw, now))
+        self.assertTrue(sessions.pre_token_live(KEY, raw, now + timedelta(minutes=29, seconds=59)))
+        self.assertFalse(sessions.pre_token_live(KEY, raw, now + timedelta(minutes=30)))     # exactly at expiry: no grace
         payload, mac = raw.split(".")
         flipped = payload[:-1] + ("A" if payload[-1] != "A" else "B")
         tampered = f"{flipped}.{mac}"
         self.assertRegex(tampered, sessions.PRE_TOKEN_RE)                               # still well-formed...
-        self.assertFalse(sessions.pre_token_live(tampered, now))                        # ...but wrong signature
+        self.assertFalse(sessions.pre_token_live(KEY, tampered, now))                        # ...but wrong signature
         self.assertEqual(sessions.csrf_token(raw), sessions.csrf_token(raw))            # derived, not stored
-        self.assertNotEqual(sessions.csrf_token(raw), sessions.csrf_token(sessions.new_pre_token(now)))
+        self.assertNotEqual(sessions.csrf_token(raw), sessions.csrf_token(sessions.new_pre_token(KEY, now)))
 
     def test_two_tokens_from_the_same_process_share_a_key(self):
         now = datetime(2026, 10, 1, 10, 0, tzinfo=timezone.utc)
         expires = now + timedelta(minutes=5)
-        a, b = sessions.new_pre_token(expires), sessions.new_pre_token(expires)
+        a, b = sessions.new_pre_token(KEY, expires), sessions.new_pre_token(KEY, expires)
         self.assertNotEqual(a, b)                 # a fresh random nonce each time
-        self.assertTrue(sessions.pre_token_live(a, now) and sessions.pre_token_live(b, now))
+        self.assertTrue(sessions.pre_token_live(KEY, a, now) and sessions.pre_token_live(KEY, b, now))
 
 
 @unittest.skipIf(bool(SKIP), SKIP)
@@ -338,7 +342,7 @@ class App(DbCase):
 
         async def roles(user_id):
             return self.principals[user_id]
-        self.store = sessions.SessionStore(self.db, roles)
+        self.store = sessions.SessionStore(self.db, roles, KEY)
         app = create_app(PUBLIC, _dist(self), self.store, db_path=self.db, endpoints=ENDPOINTS + EXTRA)
         self.c = TestClient(app, base_url=PUBLIC, raise_server_exceptions=False)
 
@@ -361,7 +365,7 @@ class App(DbCase):
         self.pre_raw = c.cookies.get(sessions.COOKIE)
         req = _Req(self.pre_raw)
         import asyncio
-        _, cookie = asyncio.run(self.store.login(req, user, ["password", "totp"]))
+        _, cookie = asyncio.run(self.store.login(req, user, ["oidc"]))
         raw = cookie.split(";")[0].split("=", 1)[1]
         c.cookies.clear()
         c.cookies.set(sessions.COOKIE, raw)
@@ -379,8 +383,8 @@ class App(DbCase):
         self.assertRegex(raw, sessions.PRE_TOKEN_RE)
         self.assertEqual(set(flags), {"Path=/", "Max-Age=1800", "Secure", "HttpOnly", "SameSite=Lax"})
         self.assertEqual(body["csrf_token"], sessions.csrf_token(raw))
-        self.assertTrue(sessions.pre_token_live(raw, self.clock.t))
-        self.assertFalse(sessions.pre_token_live(raw, self.clock.t + timedelta(minutes=31)))
+        self.assertTrue(sessions.pre_token_live(KEY, raw, self.clock.t))
+        self.assertFalse(sessions.pre_token_live(KEY, raw, self.clock.t + timedelta(minutes=31)))
         self.assertIsNone(self.store_row(raw))                       # no row at all: stateless
         with open(self.db, "rb") as fh:
             data = fh.read()
@@ -408,7 +412,8 @@ class App(DbCase):
         self.assertNotEqual(token, sessions.csrf_token(self.pre_raw))
         self.assertNotEqual(self.c.cookies.get(sessions.COOKIE), self.pre_raw)
         self.assertIsNone(self.store_row(self.pre_raw))              # the pre-session was never a row
-        self.assertEqual(self.me().json()["user"], {"id": 7, "role": "editor"})
+        self.assertEqual(self.me().json()["user"], {"id": 7, "role": "editor", "name": "login7", "time_zone_set": True,
+                                                    "time_zone_moves_run_hours": False})
 
     def test_csrf_token(self):
         self.me()
@@ -488,6 +493,9 @@ class _Req:
         self.headers = {"user-agent": "test"}
 
 
+BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup_confirm", "account_time_zone")
+
+
 @unittest.skipIf(bool(SKIP), SKIP)
 class RoleMatrix(unittest.TestCase):
     """W9: every endpoint × every kind of principal against its declared role."""
@@ -496,6 +504,10 @@ class RoleMatrix(unittest.TestCase):
         self.who = None
 
         test = self
+        # the made-up principals have no rows: `me` names them anyway (what it says is RealRows' to check)
+        patched = mock.patch.object(store, "get_user", lambda conn, uid: {"label": "made up"})
+        patched.start()
+        self.addCleanup(patched.stop)
 
         class Fake:
             async def authenticate(self, request):
@@ -505,6 +517,9 @@ class RoleMatrix(unittest.TestCase):
 
             async def start_pre(self, request):
                 raise AssertionError("not reached: every request has a session here")
+
+            async def logout(self, session):
+                return sessions.clear_cookie_header()
         self.c = TestClient(create_app(PUBLIC, _dist(self), Fake(), db_path=testenv.DB, endpoints=ENDPOINTS + EXTRA),
                             base_url=PUBLIC, raise_server_exceptions=False)
 
@@ -519,8 +534,11 @@ class RoleMatrix(unittest.TestCase):
         return 200 if p.kind == "person" and routes.role_allows(p.role, ep.role) else 403
 
     def test_matrix(self):
-        self.assertEqual({e.name: e.role for e in ENDPOINTS if e.access == "session"}, {"api_schema": "viewer"})
+        self.assertEqual({e.name: e.role for e in ENDPOINTS if e.access == "session"},
+                         {"api_schema": "viewer", "auth_logout": "signed_in", "account_time_zone": "signed_in"})
         for ep in ENDPOINTS + EXTRA:
+            if ep.name in BODY_WRITES:          # public writes with a body: test_dashboard_login, test_dashboard_setup
+                continue
             for who in (*PRINCIPALS, "nobody"):
                 self.who = who
                 if ep.method == "GET":
@@ -558,7 +576,7 @@ class RealRows(DbCase):
             "revoked": self.user(("owner", None, None)),
             "unknown": 999,                                  # a session naming no user
         }
-        self.db_store = sessions.SessionStore(self.db)
+        self.db_store = sessions.SessionStore(self.db, pre_key=KEY)
         self.app = create_app(PUBLIC, _dist(self), self.db_store, db_path=self.db,
                               endpoints=self.ENDPOINTS_UNDER_TEST)
         self.raws = {}
@@ -598,6 +616,8 @@ class RealRows(DbCase):
 
     def test_route_by_role_matrix(self):
         for ep in self.ENDPOINTS_UNDER_TEST:
+            if ep.name.startswith("auth_") or ep.name in BODY_WRITES:   # a body, and sign-out ends the session:
+                continue                                                # test_dashboard_login, test_dashboard_setup
             for who in (*self.users, "nobody"):
                 if ep.name == "me":
                     want = 403 if who == "machine" else 200
@@ -615,7 +635,8 @@ class RealRows(DbCase):
     def test_me_shows_the_highest_role_and_nobody_for_a_revoked_or_unknown_user(self):
         for who, role in self.ROLES.items():
             user = self.get(who, "/api/v1/me").json()["user"]
-            self.assertEqual(user, {"id": self.users[who], "role": role}, who)
+            self.assertEqual(user, {"id": self.users[who], "role": role, "name": "u", "time_zone_set": True,
+                                    "time_zone_moves_run_hours": False}, who)
         for who in self.SIGNED_OUT:
             r = self.get(who, "/api/v1/me")
             self.assertIsNone(r.json()["user"], who)
@@ -685,7 +706,7 @@ class RealRows(DbCase):
             self.assertEqual(self.get("viewer", "/api/v1/t/visible").status_code, 503)
 
     def test_a_missing_database_is_503(self):
-        app = create_app(PUBLIC, _dist(self), sessions.SessionStore(os.path.join(self.tmp, "gone.db")),
+        app = create_app(PUBLIC, _dist(self), sessions.SessionStore(os.path.join(self.tmp, "gone.db"), pre_key=KEY),
                          db_path=self.db, endpoints=self.ENDPOINTS_UNDER_TEST)
         c = TestClient(app, base_url=PUBLIC, raise_server_exceptions=False)
         c.cookies.set(sessions.COOKIE, self.raws["owner"])
@@ -816,7 +837,7 @@ class RealRows(DbCase):
     def test_a_hook_answering_for_another_user_is_a_500(self):
         async def other(user_id):
             return Principal(user_id + 1, role="owner")
-        self.db_store = sessions.SessionStore(self.db, other)
+        self.db_store = sessions.SessionStore(self.db, other, KEY)
         self.app_with(*EXTRA)
         with self.assertLogs("afclaude.web", "ERROR"):
             self.assertEqual(self.get("viewer", "/api/v1/t/owner").status_code, 500)

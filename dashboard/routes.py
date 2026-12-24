@@ -33,9 +33,11 @@ import json
 import logging
 import re
 import sqlite3
+import threading
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
 
 from pydantic import JsonValue, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -44,9 +46,17 @@ from starlette.responses import Response
 
 import actions
 import store
-from dashboard.api_types import PARAM_NAME_RE, ApiSchemaResponse, HealthResponse, MeResponse, MeUser, Model, Params, Role
+from dashboard import login, registration
+from dashboard.api_types import (PARAM_NAME_RE, ApiSchemaResponse, FactorRequest, HealthResponse, LoginRequest,
+                                 LoginResponse, LogoutResponse, MeResponse, MeUser, Model, Params, Role,
+                                 SetupBeginRequest, SetupBeginResponse, SetupCheckRequest, SetupCheckResponse,
+                                 SetupConfirmRequest, SetupConfirmResponse, SetupStatusResponse, TimeZoneRequest,
+                                 TimeZoneResponse)
 from dashboard.errors import ApiError, error_response, internal
 from dashboard.security import WRITE_METHODS, PublicUrl, csrf_guard, pre_session_ok, read_body, write_guard
+
+if TYPE_CHECKING:
+    from dashboard.credentials import PasswordRef
 
 log = logging.getLogger("afclaude.web")
 
@@ -55,7 +65,8 @@ Access = Literal["public", "session"]
 API_PREFIX = "/api/v1/"
 # §9.4: the only endpoints reachable without a session (W6/W7/6b/5a add theirs by name). `me` answers
 # an anonymous browser too: it starts the pre-session whose CSRF token the login and setup posts carry.
-PUBLIC_ALLOWED = frozenset({"health", "me"})
+PUBLIC_ALLOWED = frozenset({"health", "me", "auth_login", "auth_factor", "setup_status", "setup_check",
+                            "setup_begin", "setup_confirm"})
 # The least a session endpoint needs: "signed_in" = any signed-in person, a grant or not (the "no
 # access yet" view, sign out); then 5a's roles, each including the ones before it.
 MinRole = Literal["signed_in", "viewer", "editor", "manager", "owner"]
@@ -73,6 +84,9 @@ QUERY_MAX = 2048                # bytes of the raw query string
 RESPONSE_MAX = 256 * 1024       # docs/phase6c_plan.md §0: a longer list or doc pages instead
 PATH_PARAM_RE = re.compile(r"\{([^{}]*)\}")
 FIELD_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+DEVICE_COOKIE = "__Host-afc_device"    # a remembered device (D-179): skips the second factor, never a step-up
+DEVICE_RE = re.compile(r"[A-Za-z0-9_-]{43}")
+REPORT_EVERY_S = 300.0                # _report_db_error
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
@@ -92,6 +106,13 @@ def role_allows(role: Role | None, needed: MinRole) -> bool:
 
 
 @dataclass(frozen=True)
+class HalfLogin:
+    """A password checked, the second factor still owed (docs/phase6a_plan.md §3.4)."""
+    user_id: int
+    password: PasswordRef           # the one it was checked against: a change ends this half login
+
+
+@dataclass(frozen=True)
 class Session:
     """The browser session of a request (dashboard.sessions): its stored id hash, its CSRF token
     (derived from the cookie's id, returned only by `me`) and its user (None = a pre-session)."""
@@ -100,6 +121,7 @@ class Session:
     principal: Principal | None
     factors: tuple[str, ...] = ()
     authenticated_at: str | None = None     # the last full authentication (the step-up window)
+    half: HalfLogin | None = None           # set on a half login only (principal None)
 
 
 class SessionBackend(Protocol):
@@ -111,6 +133,19 @@ class SessionBackend(Protocol):
         """A new pre-session for an anonymous browser and its Set-Cookie value."""
         ...
 
+    async def start_half(self, request: Request, user_id: int, password: PasswordRef) -> tuple[Session, str]:
+        """A half login after the password step and its Set-Cookie value."""
+        ...
+
+    async def login(self, request: Request, user_id: int, done: Sequence[str],
+                    password: PasswordRef | None = None) -> tuple[Session, str]:
+        """A completed login: a new full session and its Set-Cookie value."""
+        ...
+
+    async def logout(self, session: Session) -> str:
+        """End the session. -> the Set-Cookie value that clears the cookie."""
+        ...
+
 
 class NoSessions:
     """The backend without sessions (tests of the skeleton): nobody is signed in, every session
@@ -119,6 +154,16 @@ class NoSessions:
         return None
 
     async def start_pre(self, request: Request) -> tuple[Session, str]:
+        raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
+
+    async def start_half(self, request: Request, user_id: int, password: PasswordRef) -> tuple[Session, str]:
+        raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
+
+    async def login(self, request: Request, user_id: int, done: Sequence[str],
+                    password: PasswordRef | None = None) -> tuple[Session, str]:
+        raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
+
+    async def logout(self, session: Session) -> str:
         raise NotImplementedError("no session store (dashboard.sessions.SessionStore)")
 
 
@@ -154,6 +199,9 @@ class AppContext:
     schema: Mapping[str, Any]           # the OpenAPI document (codegen.openapi)
     visible_projects: VisibleProjects
     sessions: SessionBackend = no_sessions
+    logins: login.LoginGuard = field(default_factory=login.LoginGuard)
+    registrations: registration.Registrations = field(default_factory=registration.Registrations)
+    reported: dict[tuple[str, str], float] = field(default_factory=dict)     # _report_db_error
 
 
 @dataclass(frozen=True)
@@ -205,7 +253,7 @@ class Call:
 class Reply:
     model: Model
     status: int = 200
-    cookie: str | None = None           # a Set-Cookie value (dashboard.sessions makes them)
+    cookies: tuple[str, ...] = ()       # Set-Cookie values (dashboard.sessions makes the session's)
 
 
 Handler = Callable[[Call], Awaitable[Reply]]
@@ -354,7 +402,7 @@ def parse_body(model: type[Model] | None, raw: bytes) -> Model | None:
     try:
         text = raw.decode("utf-8")
         data = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant) if text.strip() else None
-    except ValueError:              # UnicodeDecodeError and JSONDecodeError are ValueErrors
+    except (ValueError, RecursionError):      # UnicodeDecodeError and JSONDecodeError are ValueErrors; nested too deep
         raise ApiError(400, "validation", "the body is not valid JSON (UTF-8, no duplicate keys)") from None
     if model is None:
         if data not in (None, {}):
@@ -422,8 +470,26 @@ async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response
     out = reply.model.model_dump_json().encode("utf-8")
     if len(out) > RESPONSE_MAX:
         raise RuntimeError(f"{ep.name} answered {len(out)} bytes, over RESPONSE_MAX: it must page")
-    headers = {"Set-Cookie": reply.cookie} if reply.cookie is not None else None
-    return Response(out, status_code=reply.status, media_type="application/json", headers=headers)
+    response = Response(out, status_code=reply.status, media_type="application/json")
+    for cookie in reply.cookies:
+        response.headers.append("Set-Cookie", cookie)
+    return response
+
+
+def _report_db_error(ep: Endpoint, ctx: AppContext, e: store.DBError) -> None:
+    """A database error no write path has reported goes the escalation's way (store.report_db_error: fallback
+    record, an alert when it repeats), at most one per endpoint and kind every REPORT_EVERY_S. In a thread:
+    the alert's push takes up to minutes."""
+    if e.escalation is not None:
+        return
+    now, key = time.monotonic(), (ep.name, e.kind)
+    last = ctx.reported.get(key)
+    if last is not None and now - last < REPORT_EVERY_S:
+        return
+    ctx.reported[key] = now
+    threading.Thread(target=store.report_db_error, args=(e,), name="db-error-report", daemon=True,
+                     kwargs={"actor": "dashboard", "action": f"dashboard.{ep.name}", "write": False,
+                             "db_path": ctx.db_path}).start()
 
 
 def endpoint_app(ep: Endpoint, ctx: AppContext) -> Callable[[Request], Awaitable[Response]]:
@@ -433,9 +499,14 @@ def endpoint_app(ep: Endpoint, ctx: AppContext) -> Callable[[Request], Awaitable
             return await _dispatch(ep, ctx, request)
         except ApiError as e:
             return error_response(e)
+        except actions.Forbidden as e:      # the permission matrix refused a write (perform recorded it)
+            log.warning("refused in %s: %s", ep.name, e)
+            return error_response(ApiError(403, "forbidden", "your role doesn't allow this"))
         except Exception as e:
             if isinstance(e, (store.DBError, sqlite3.DatabaseError)):  # sqlite3: a plain read (session, grants)
-                kind = store.as_db_error(e).kind
+                error = store.as_db_error(e)
+                kind = error.kind
+                _report_db_error(ep, ctx, error)
                 if kind in UNAVAILABLE_KINDS:
                     log.error("database error in %s: %s", ep.name, e)
                     return error_response(ApiError(503, "unavailable", "the database is unavailable", {"kind": kind}))
@@ -458,15 +529,70 @@ async def api_schema(call: Call) -> Reply:
     return Reply(ApiSchemaResponse.model_validate(dict(call.ctx.schema), strict=False))
 
 
-def _display_tz(db_path: str | None) -> str:
-    conn = store.connect(db_path)
-    try:
-        value, source = actions.effective_setting(conn, "window_tz")
-    finally:
-        conn.close()
+def _window_tz(conn: sqlite3.Connection) -> str:
+    value, source = actions.effective_setting(conn, "window_tz")
     if source.startswith("invalid") or not isinstance(value, str):
         raise ValueError(f"setting window_tz is {source}")
     return value
+
+
+def _moves_run_hours(conn: sqlite3.Connection, user_id: int, chosen: str | None) -> bool:
+    """Whether this person's choice of a zone also sets the run windows': only the first owner's, and only
+    the one made at the first sign-in (D-446, D-148). Every other choice is the person's own display, also that
+    of a first owner who isn't one any more."""
+    return (chosen is None and any(g["scope"] == "owner" for g in store.list_grants(conn, user_id))
+            and store.first_person_owner(conn) == user_id)
+
+
+def _me(db_path: str | None, user_id: int | None, role: Role | None) -> tuple[str, MeUser | None]:
+    """The display time zone and, for a signed-in person, who they are."""
+    conn = store.connect(db_path)
+    try:
+        if user_id is None:
+            return _window_tz(conn), None
+        row = store.get_person_login(conn, user_id)
+        if row is None:     # no sign-in of its own: nowhere to keep a zone, so none is asked for
+            user = store.get_user(conn, user_id)
+            if user is None:
+                raise RuntimeError(f"the session's user {user_id} is gone")
+            return _window_tz(conn), MeUser(id=user_id, role=role, name=user["label"], time_zone_set=True,
+                                              time_zone_moves_run_hours=False)
+        chosen = row["display_tz"]
+        return chosen or _window_tz(conn), MeUser(id=user_id, role=role, name=row["username"],
+                                                  time_zone_set=chosen is not None,
+                                                  time_zone_moves_run_hours=_moves_run_hours(conn, user_id, chosen))
+    finally:
+        conn.close()
+
+
+def _set_time_zone(db_path: str | None, user_id: int, zone: str) -> None:
+    conn = store.connect(db_path)
+    try:
+        with store.transaction(conn):
+            def act(name: str, **params: object) -> None:
+                actions.perform(conn, name, params, actor=f"user:{user_id}", via="dashboard")
+
+            # read under the write lock, before the choice is stored: two requests can't both be the first
+            login = store.get_person_login(conn, user_id)
+            moves = login is not None and _moves_run_hours(conn, user_id, login["display_tz"])
+            act("user.set_display_tz", user_id=user_id, tz=zone)
+            if moves and zone != _window_tz(conn):
+                act("setting.set", key="window_tz", value=zone)
+    finally:
+        conn.close()
+
+
+async def account_time_zone(call: Call) -> Reply:
+    body = call.json_body(TimeZoneRequest)
+    p = call.principal
+    if p is None:
+        raise RuntimeError("a signed-in write without a principal")
+    try:
+        actions.SETTINGS["window_tz"].check(body.time_zone, None)
+    except ValueError:
+        raise ApiError(422, "validation", "unknown time zone") from None
+    await run_in_threadpool(_set_time_zone, call.ctx.db_path, p.user_id, body.time_zone)
+    return Reply(TimeZoneResponse(time_zone=body.time_zone))
 
 
 async def me(call: Call) -> Reply:
@@ -482,9 +608,87 @@ async def me(call: Call) -> Reply:
     p = session.principal
     if p is not None and p.kind != "person":
         raise ApiError(403, "forbidden", "machine users can't sign in to the dashboard")
-    tz = await run_in_threadpool(_display_tz, call.ctx.db_path)
-    user = MeUser(id=p.user_id, role=p.role) if p is not None else None
-    return Reply(MeResponse(user=user, csrf_token=session.csrf_token, time_zone=tz), cookie=cookie)
+    tz, user = await run_in_threadpool(_me, call.ctx.db_path, p.user_id if p is not None else None,
+                                       p.role if p is not None else None)
+    return Reply(MeResponse(user=user, csrf_token=session.csrf_token, time_zone=tz),
+                 cookies=(cookie,) if cookie is not None else ())
+
+
+def _sign_in_reply(done: login.SignIn, *more: str) -> Reply:
+    return Reply(LoginResponse(signed_in=not done.second_factors, csrf_token=done.session.csrf_token,
+                               second_factors=list(done.second_factors), remember_days=done.remember_days),
+                 cookies=(*done.cookies, *more))
+
+
+async def auth_login(call: Call) -> Reply:
+    body = call.json_body(LoginRequest)
+    device = call.request.cookies.get(DEVICE_COOKIE)
+    if device is not None and not DEVICE_RE.fullmatch(device):
+        device = None
+    done = await login.password_step(call.ctx.sessions, call.ctx.logins, call.ctx.db_path, call.request,
+                                     body.username, body.password, device)
+    if done.second_factors and call.session is not None and call.principal is not None:
+        # the half login's cookie takes the place of a signed-in session's: end that one, nobody holds it any more
+        await call.ctx.sessions.logout(call.session)
+    return _sign_in_reply(done)
+
+
+async def auth_factor(call: Call) -> Reply:
+    body = call.json_body(FactorRequest)
+    half = call.session.half if call.session is not None else None
+    if half is None:
+        raise ApiError(401, "unauthenticated", "sign in with name and password first")
+    done, device = await login.factor_step(call.ctx.sessions, call.ctx.logins, call.ctx.db_path, call.request,
+                                           half, body.kind, body.code, body.remember_device)
+    if device is None:
+        return _sign_in_reply(done)
+    return _sign_in_reply(done, f"{DEVICE_COOKIE}={device}; Path=/; Max-Age={done.remember_days * 86400}; "
+                                "Secure; HttpOnly; SameSite=Strict")
+
+
+async def setup_status(call: Call) -> Reply:
+    done = await registration.status(call.ctx.db_path)
+    return Reply(SetupStatusResponse(status="done" if done else "open"))
+
+
+async def setup_check(call: Call) -> Reply:
+    body = call.json_body(SetupCheckRequest)
+    link = await registration.check(call.ctx.logins, call.ctx.db_path, call.request, body.token)
+    return Reply(SetupCheckResponse(state=link.state, kind=link.kind, username=link.username))
+
+
+def _setup_session(call: Call) -> Session:
+    """The pre-session a registration is kept under."""
+    if call.session is None:
+        raise RuntimeError("a setup write without a session")
+    if call.principal is not None:
+        raise ApiError(409, "conflict", "sign out first")
+    return call.session
+
+
+async def setup_begin(call: Call) -> Reply:
+    body = call.json_body(SetupBeginRequest)
+    session = _setup_session(call)
+    begun = await registration.begin(call.ctx.registrations, call.ctx.logins, call.ctx.db_path, call.request,
+                                     session.id_sha256, body.token, body.username, body.password)
+    return Reply(SetupBeginResponse(username=begun.username, kind=begun.kind,
+                                    provisioning_uri=begun.provisioning_uri, seed_base32=begun.seed_base32,
+                                    qr_svg=begun.qr_svg))
+
+
+async def setup_confirm(call: Call) -> Reply:
+    body = call.json_body(SetupConfirmRequest)
+    session = _setup_session(call)
+    username, codes = await registration.confirm(call.ctx.registrations, call.ctx.db_path, session.id_sha256,
+                                                 body.code)
+    return Reply(SetupConfirmResponse(username=username, recovery_codes=codes))
+
+
+async def auth_logout(call: Call) -> Reply:
+    if call.session is None:
+        raise RuntimeError("auth_logout without a session")
+    cookie = await call.ctx.sessions.logout(call.session)
+    return Reply(LogoutResponse(signed_in=False), cookies=(cookie,))
 
 
 ENDPOINTS: tuple[Endpoint, ...] = (
@@ -496,4 +700,27 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "The signed-in user (null when nobody is), this session's CSRF token (send it as X-CSRF-Token "
              "on every write; keep it in memory only) and the display time zone. Starts a pre-session for "
              "an anonymous browser."),
+    Endpoint("auth_login", "POST", "/api/v1/auth/login", "public", LoginRequest, LoginResponse, auth_login,
+             "Sign in with name and password. Signed in on a remembered device; else the codes owed. 422 wrong "
+             "name or password, 429 too many tries (Retry-After), 503 busy."),
+    Endpoint("setup_status", "GET", "/api/v1/setup/status", "public", None, SetupStatusResponse, setup_status,
+             "Whether the first owner is still to be set up."),
+    Endpoint("setup_check", "POST", "/api/v1/setup/check", "public", SetupCheckRequest, SetupCheckResponse,
+             setup_check, "What a setup or reset link is: state, kind, a reset's account. Spends nothing. 429 too "
+             "many tries."),
+    Endpoint("setup_begin", "POST", "/api/v1/setup/begin", "public", SetupBeginRequest, SetupBeginResponse,
+             setup_begin, "The link's token, name and password; answers the authenticator to add. 404 dead link, "
+             "409 name taken, 422 name or password rule, 429 too many tries, 503 busy."),
+    Endpoint("setup_confirm", "POST", "/api/v1/setup/confirm", "public", SetupConfirmRequest,
+             SetupConfirmResponse, setup_confirm,
+             "A code of the new authenticator: the account is written and the recovery codes shown once. 404 dead "
+             "link, 409 start over, 422 wrong code."),
+    Endpoint("auth_factor", "POST", "/api/v1/auth/factor", "public", FactorRequest, LoginResponse, auth_factor,
+             "The code after the password (authenticator or recovery code). 401: start over, 422: wrong code, "
+             "429 too many tries."),
+    Endpoint("auth_logout", "POST", "/api/v1/auth/logout", "session", None, LogoutResponse, auth_logout,
+             "Sign out: ends this session.", role="signed_in"),
+    Endpoint("account_time_zone", "POST", "/api/v1/account/time-zone", "session", TimeZoneRequest,
+             TimeZoneResponse, account_time_zone, "Set your display time zone; the first owner's first choice "
+             "also sets the run windows'. 422: unknown zone.", role="signed_in"),
 )

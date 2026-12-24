@@ -92,7 +92,8 @@ CLASSES = [
     # phase 6a S4, the local login (here without a user_id; acting on one's own account: test_dashboard_credentials)
     (["user.create_person", "auth.forget_devices"], OWNER_GLOBAL),
     (("user.set_display_tz auth.set_password auth.rehash_password auth.set_totp auth.use_totp_step "
-      "auth.set_recovery_codes auth.use_recovery_code auth.remember_device auth.clear_factors auth.record_failure"
+      "auth.set_recovery_codes auth.use_recovery_code auth.remember_device auth.clear_factors auth.record_failure "
+      "auth.clear_failures"
       ).split(), exp("ARRRRRRRRRRRR")),
 ]
 SEPARATE = {"handoff.write", "grant.sync_groups", "setup.claim_code"}       # tested on their own below

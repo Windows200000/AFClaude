@@ -1,0 +1,163 @@
+// The sign-in API as the client meets it (dashboard/routes.py, login.py, security.py), faked: its
+// sessions, its CSRF tokens and its refusals, so that the flow is tested against what the server does
+// and not only against made-up answers. Only tests import it.
+import { clientFromCore, RequestCore, type Client, type Transport } from "../api/client.ts";
+import type { ErrorCode, JsonValue, MeUser } from "../api/types.gen.ts";
+
+export const PASSWORD = "made up one";
+export const TOTP = "123456";
+export const RECOVERY = "ABCD-EFGH-2345-6723";
+export const LINK = "made-up-link-token";
+
+type Factor = "totp" | "recovery_code";
+type Who = { readonly kind: "pre" } | { readonly kind: "half" } | { readonly kind: "in" } | { readonly kind: "none" };
+
+const answer = (status: number, body: unknown): Response =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+export const refused = (status: number, code: ErrorCode, message = "no", details: JsonValue = null): Response =>
+  answer(status, { error: { code, message, details } });
+/** A proxy's own error page. */
+export const page = (status: number): Response =>
+  new Response("<html>bad gateway</html>", { status, headers: { "content-type": "text/html" } });
+
+export class FakeServer {
+  /** The browser's cookie, as the server reads it. */
+  who: Who = { kind: "none" };
+  owed: readonly Factor[] = ["totp", "recovery_code"];
+  user: MeUser = { id: 1, role: "owner", name: "alex", time_zone_set: true,
+    time_zone_moves_run_hours: false };
+  time_zone = "Europe/Berlin";
+  remember_days = 7;
+  /** The one setup link that exists; null: none does. */
+  link: { readonly state: "open" | "expired"; readonly kind: "first_owner" | "reset"; readonly username: string | null }
+    | null = { state: "open", kind: "first_owner", username: null };
+  /** An owner exists. */
+  owned = false;
+  /** A setup begun and not yet confirmed. */
+  begun = false;
+  /** The setup was confirmed: a repeated confirmation gets the same answer (dashboard/registration.py). */
+  confirmed = false;
+  /** False: a server before the setup endpoints, which gives no `details.reason`. */
+  reasons = true;
+  /** Set: a reply of its own for the next calls of that path, or "offline"; "lost": done, but the answer
+   * never arrives. */
+  readonly override = new Map<string, Response | "offline" | "lost">();
+  /** Every call, as "METHOD path". */
+  readonly calls: string[] = [];
+  readonly bodies: unknown[] = [];
+  private token = "";
+  private made = 0;
+
+  /** The session is gone: it ran out, or was ended elsewhere. */
+  expire(): void {
+    this.who = { kind: "none" };
+  }
+
+  /** Another tab of the same browser signed out, and this person in. */
+  signInElsewhere(user: MeUser): void {
+    this.user = user;
+    this.renew({ kind: "in" });
+  }
+
+  count(call: string): number {
+    return this.calls.filter((made) => made === call).length;
+  }
+
+  private renew(who: Who): string {
+    this.who = who;
+    this.made += 1;
+    this.token = `token-${this.made}`;
+    return this.token;
+  }
+
+  private forbidden(reason: string): Response {
+    return refused(403, "forbidden", "reload the page", this.reasons ? { reason } : null);
+  }
+
+  private handle(method: string, path: string, headers: Record<string, string>, body: unknown): Response {
+    if (path === "/api/v1/me") {
+      if (this.who.kind === "none") this.renew({ kind: "pre" });
+      return answer(200, { user: this.who.kind === "in" ? this.user : null, csrf_token: this.token,
+        time_zone: this.time_zone });
+    }
+    if (path === "/api/v1/setup/status") return answer(200, { status: this.owned ? "done" : "open" });
+    if (method !== "POST") throw new Error(`no such call: ${method} ${path}`);
+    if (path === "/api/v1/auth/logout" && this.who.kind === "none") return refused(401, "unauthenticated");
+    if (this.who.kind === "none") return this.forbidden("no_session");
+    if (headers["x-csrf-token"] !== this.token) return this.forbidden("csrf_token");
+    const sent = body as Record<string, unknown>;
+    if (path === "/api/v1/setup/check") {
+      const link = sent["token"] === LINK ? this.link : null;
+      return answer(200, link === null ? { state: "unknown", kind: null, username: null } : link);
+    }
+    if (path === "/api/v1/setup/begin") {
+      if (this.who.kind === "in") return refused(409, "conflict", "sign out first");
+      if (sent["token"] !== LINK || this.link?.state !== "open") {
+        return refused(404, "not_found", "this link no longer works");
+      }
+      if (String(sent["password"]).length < 12) {
+        return refused(422, "validation", "The password needs at least 12 characters.");
+      }
+      this.begun = true;
+      return answer(200, { username: this.link.username ?? sent["username"], kind: this.link.kind,
+        provisioning_uri: "otpauth://totp/x", seed_base32: "ABCDEFGHJKMNPQRS", qr_svg: "data:image/svg+xml,x" });
+    }
+    if (path === "/api/v1/setup/confirm") {
+      if (!this.begun && !this.confirmed) return refused(409, "conflict", "this setup has run out: start over");
+      if (sent["code"] !== TOTP) return refused(422, "validation", "the code is wrong");
+      this.begun = false;
+      this.confirmed = true;
+      this.link = null;
+      this.owned = true;
+      return answer(200, { username: "alex", recovery_codes: ["AAAA-BBBB-CCCC-DDDD", "EEEE-FFFF-GGGG-HHHH"] });
+    }
+    if (path === "/api/v1/auth/login") {
+      if (sent["password"] !== PASSWORD) return refused(422, "validation", "name or password is wrong");
+      if (this.owed.length === 0) {
+        return refused(403, "forbidden", "this account has no second sign-in step set up, so it can't sign in: "
+          + "reset its sign-in on the server", this.reasons ? { reason: "no_second_factor" } : null);
+      }
+      return answer(200, { signed_in: false, csrf_token: this.renew({ kind: "half" }), second_factors: this.owed,
+        remember_days: this.remember_days });
+    }
+    if (path === "/api/v1/auth/factor") {
+      if (this.who.kind !== "half") return refused(401, "unauthenticated", "sign in with name and password first");
+      const good = sent["kind"] === "totp" ? TOTP : RECOVERY;
+      if (sent["code"] !== good) return refused(422, "validation", "that code is wrong");
+      return answer(200, { signed_in: true, csrf_token: this.renew({ kind: "in" }), second_factors: [],
+        remember_days: this.remember_days });
+    }
+    if (path === "/api/v1/account/time-zone") {
+      if (this.who.kind !== "in") return refused(401, "unauthenticated");
+      this.time_zone = String(sent["time_zone"]);
+      this.user = { ...this.user, time_zone_set: true, time_zone_moves_run_hours: false };
+      return answer(200, { time_zone: this.time_zone });
+    }
+    if (path === "/api/v1/auth/logout") {
+      if (this.who.kind !== "in") return refused(401, "unauthenticated");
+      this.who = { kind: "none" };
+      return answer(200, { signed_in: false });
+    }
+    throw new Error(`no such call: ${method} ${path}`);
+  }
+
+  readonly transport: Transport = {
+    fetch: async (path, init) => {
+      const method = init.method ?? "GET";
+      this.calls.push(`${method} ${path}`);
+      const body: unknown = typeof init.body === "string" ? JSON.parse(init.body) : null;
+      this.bodies.push(body);
+      const other = this.override.get(path);
+      if (other === "offline") throw new TypeError("offline");
+      if (other !== undefined && other !== "lost") return other.clone();
+      const reply = this.handle(method, path, init.headers as Record<string, string>, body);
+      if (other === "lost") throw new TypeError("connection reset");
+      return reply;
+    },
+  };
+
+  client(): Client {
+    const core = new RequestCore(this.transport);
+    return { api: clientFromCore(core), setCsrfToken: (token) => core.setCsrfToken(token) };
+  }
+}

@@ -15,12 +15,16 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
+from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from pydantic import JsonValue
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from dashboard.api_types import ForbiddenDetails, ForbiddenReason
 from dashboard.errors import ApiError, error_response
 
 BODY_MAX = 64 * 1024     # the largest field is a prompt (16 KB, actions.PROMPT_MAX) plus JSON overhead
@@ -134,14 +138,55 @@ def pre_session_ok(request: Request) -> bool:
     return not site or site in (["same-origin"], ["none"])
 
 
+def _address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        ip = ipaddress.ip_address(text.partition("%")[0])
+    except ValueError:
+        return None
+    return (ip.ipv4_mapped or ip) if isinstance(ip, ipaddress.IPv6Address) else ip
+
+
+def client_address(request: Request, trusted: Sequence[str]) -> str:
+    """The client's address for the sign-in limit (docs/phase6a_plan.md §3.4): the peer's, unless the peer is in
+    `trusted` (setting auth_trusted_proxies, address ranges). Then X-Forwarded-For counts, read from the right,
+    past every trusted hop: what is left of the first untrusted address is the client's own text. An entry a
+    trusted proxy wrote that isn't an address is an error, not a silent fallback (D-235). The server must hand the
+    peer on as it is: uvicorn's own proxy_headers (on by default, trusting 127.0.0.1) has to be off."""
+    if request.client is None:
+        raise RuntimeError("the request has no peer address: the sign-in limit can't count it")
+    peer = request.client.host
+    nets = [ipaddress.ip_network(t) for t in trusted]
+
+    def is_proxy(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        return any(ip in net for net in nets)
+
+    ip = _address(peer)
+    if ip is None or not is_proxy(ip):
+        return peer
+    hops = [h.strip() for line in request.headers.getlist("x-forwarded-for") for h in line.split(",")]
+    for hop in reversed(hops):
+        ip = _address(hop)
+        if ip is None:
+            raise RuntimeError("a trusted proxy sent an X-Forwarded-For entry that is not an address")
+        if not is_proxy(ip):
+            break
+    return str(ip)
+
+
+def forbidden_details(reason: ForbiddenReason) -> dict[str, JsonValue]:
+    """`error.details` of a 403 a client has to tell apart (api_types.ForbiddenReason)."""
+    return dict(ForbiddenDetails(reason=reason).model_dump())
+
+
 def csrf_guard(request: Request, expected: str | None) -> None:
     """A write's X-CSRF-Token (§9.8): exactly one, equal to the session's token (`expected`; None =
     the request has no session, so it can carry no token). Raises ApiError 403."""
     if expected is None:
-        raise ApiError(403, "forbidden", "no session: reload the page")
+        raise ApiError(403, "forbidden", "no session: reload the page", forbidden_details("no_session"))
     sent = request.headers.getlist(CSRF_HEADER)
     if len(sent) != 1 or not hmac.compare_digest(sent[0].encode("utf-8"), expected.encode("utf-8")):
-        raise ApiError(403, "forbidden", "missing or wrong CSRF token: reload the page")
+        raise ApiError(403, "forbidden", "missing or wrong CSRF token: reload the page",
+                       forbidden_details("csrf_token"))
 
 
 async def read_body(request: Request, limit: int = BODY_MAX) -> bytes:

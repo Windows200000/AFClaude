@@ -1,85 +1,294 @@
-// The app shell: layout and top bar (docs/phase6a_plan.md §3.8, design §3/§3.1). Real data
-// (automation state, runner dot, tonight's window, inbox badge) is 6c's; this is the scaffold
-// with placeholders, over the typed router. Built with Preact's `h()` directly (no JSX/.tsx).
-import { h } from "preact";
+// The app shell: the frame around every view (docs/phase6a_plan.md §3.8, design §3/§3.1): top bar
+// (automation, runner dot, inbox badge, "?"), navigation (a side list on a wide screen, a bottom tab
+// bar on a phone; the less used pages sit under Settings, D-075; only the pages the reader's role may
+// open, D-298/D-299) and the failed-backup banner above everything (D-350). A function of its props;
+// real data is 6c's. Built with Preact's `h()` directly (no JSX/.tsx).
+import { h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { Icon, type IconName } from "./components/icons.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
-import { ROUTES, Router, type NavigationEnv, type ViewName } from "./router.ts";
-import { statusClass } from "./theme.ts";
+import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
+import { chooseTheme, statusClass, storedTheme, type StatusLevel, type Theme } from "./theme.ts";
+import type { Role } from "./views/types.ts";
 
-/** Placeholders until 6c wires real data in (design §3.1). */
 export interface ShellState {
-  readonly automationOk: boolean;
-  readonly runnerActive: boolean;
-  readonly tonightsWindow: string | null;
+  /** The data is there. Until then the bar shows no values, so none can be mistaken for current ones. */
+  readonly ready: boolean;
+  /** The reader's highest role, known from the sign-in, before any page data; null = not known yet. */
+  readonly role: Role | null;
+  readonly paused: boolean;
+  readonly runner: "working" | "idle" | "problem";
   readonly inboxCount: number;
+  /** The reader may pause and resume everything, which is what this switch does. A project's manager
+   * pauses only that project (D-335), with a switch of its own there. */
+  readonly canPause: boolean;
+  /** How long ago the backup started failing ("2d"), or null. Shown to owners only (D-436). */
+  readonly backupFailing: string | null;
 }
 
+/** What the real build shows until 6c wires real data in (design §3.1). */
 export const PLACEHOLDER_STATE: ShellState = {
-  automationOk: true,
-  runnerActive: false,
-  tonightsWindow: null,
+  ready: false,
+  role: null,
+  paused: false,
+  runner: "idle",
   inboxCount: 0,
+  canPause: false,
+  backupFailing: null,
 };
 
-function TopBar(props: { readonly state: ShellState }) {
+type KnownView = RouteEntry["name"];
+
+/** The name each view goes by on screen. */
+export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
+  inbox: "Home",
+  stalled: "Stopped",
+  queue: "Projects",
+  window: "Hours",
+  status: "Health",
+  driven: "Sessions",
+  decisions: "Decisions",
+  prompts: "Prompts",
+  docs: "Notes",
+  settings: "Settings",
+  account: "Account",
+  audit: "History",
+  host: "Server",
+  login: "Sign in",
+  setup: "Set up",
+};
+
+const VIEW_TIPS: Readonly<Record<KnownView, string>> = {
+  inbox: "What needs you, usage and your projects",
+  stalled: "Chats that stopped at a usage limit",
+  queue: "Projects and their tasks, in order",
+  window: "The hours AFClaude may work",
+  status: "Whether everything is running",
+  driven: "Every session AFClaude has started",
+  decisions: "What you have decided",
+  prompts: "The instructions AFClaude gives Claude",
+  docs: "Goals, progress and alerts",
+  settings: "Settings and people",
+  account: "Your sign-in",
+  audit: "Who changed what",
+  host: "Checks of the server it runs on",
+  login: "Sign in",
+  setup: "Set up",
+};
+
+/** The main menu, and the phone's tab bar. */
+const MAIN_PAGES = ["inbox", "queue", "stalled", "decisions", "docs", "settings"] as const;
+
+/** The pages under Settings, most used first (D-075). Their routes stay their own. */
+export const SETTINGS_PAGES: readonly KnownView[] = [
+  "settings", "window", "status", "account", "prompts", "driven", "host", "audit",
+];
+
+/** The pages about the whole install are the owner's: stopped chats (D-299), the hours, the budget and the
+ * server (D-149, D-298). A manager also needs General, to let people into a project (D-192). The other
+ * pages show each reader their own projects. This only keeps the menu honest: what a page holds is
+ * decided by the server, per request (dashboard/routes.py: every endpoint declares its role, the default
+ * is owner). */
+const RESTRICTED: Partial<Record<ViewName, readonly Role[]>> = {
+  stalled: ["owner"],
+  window: ["owner"],
+  status: ["owner"],
+  host: ["owner"],
+  settings: ["owner", "manager"],
+};
+
+/** Shown without the app's frame, so no menu leads to them. */
+export const BARE_PAGES: readonly ViewName[] = ["login", "setup"];
+
+export function mayOpen(role: Role | null, name: ViewName): boolean {
+  const roles = RESTRICTED[name];
+  return roles === undefined || (role !== null && roles.includes(role));
+}
+
+const PAGE_ICONS: Readonly<Record<(typeof MAIN_PAGES)[number], IconName>> = {
+  inbox: "home",
+  queue: "queue",
+  stalled: "stuck",
+  decisions: "rules",
+  docs: "docs",
+  settings: "settings",
+};
+
+const RUNNER: Readonly<Record<ShellState["runner"], { level: StatusLevel; label: string; short: string }>> = {
+  working: { level: "ok", label: "working", short: "Working right now." },
+  idle: { level: "ok", label: "idle", short: "Watching. Not working right now." },
+  problem: { level: "error", label: "problem", short: "Something is wrong." },
+};
+
+function Automation(props: { readonly state: ShellState; readonly onTogglePause: (() => void) | undefined }) {
   const { state } = props;
+  const inner = [
+    h("span", { className: `dot ${statusClass(state.paused ? "warn" : "ok")}` }),
+    h("span", { className: "automation-label" }, state.paused ? "Paused" : "On"),
+    state.canPause ? h(Icon, { name: state.paused ? "play" : "pause" }) : null,
+  ];
+  const short = state.paused
+    ? (state.canPause ? "Paused. Press to let AFClaude work again." : "AFClaude is paused.")
+    : (state.canPause ? "AFClaude may work. Press to pause it." : "AFClaude is allowed to work.");
+  const verbose = state.paused
+    ? "Nothing new starts while paused. A session that is already running finishes its current step."
+    : "AFClaude starts work by itself inside its hours, as long as usage allows it. Pausing stops new starts.";
+  return h(Tooltip, {
+    short,
+    verbose,
+    control: state.canPause,
+    className: "automation",
+    children: state.canPause
+      ? h("button", {
+        type: "button",
+        className: state.paused ? "pill pill--paused" : "pill",
+        "aria-label": state.paused ? "Resume AFClaude" : "Pause AFClaude",
+        onClick: () => props.onTogglePause?.(),
+      }, inner)
+      : h("span", { className: state.paused ? "pill pill--paused pill--static" : "pill pill--static" }, inner),
+  });
+}
+
+interface LinkContext {
+  readonly role: Role | null;
+  readonly view: ViewName;
+  readonly link: (name: KnownView) => { href: string; onClick: (event: MouseEvent) => void };
+}
+
+function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
+  readonly onTogglePause: (() => void) | undefined }) {
+  const { state, nav } = props;
+  const runner = RUNNER[state.runner];
   return h("header", { className: "topbar" }, [
-    h(
-      Tooltip,
-      {
-        short: state.automationOk ? "Automation is running normally." : "Automation is paused.",
-        verbose: state.automationOk
-          ? "No pause is set; the runners pick up work on their own schedule."
-          : "An install-wide or per-project pause is set (failstop.py); `tasks.py automation resume` clears it.",
-        children: h("span", {
-          className: `dot ${statusClass(state.automationOk ? "ok" : "error")}`,
-          "aria-label": state.automationOk ? "automation ok" : "automation paused",
-        }),
-      },
-    ),
-    h(
-      Tooltip,
-      {
-        short: state.runnerActive ? "A session is running now." : "No session is running.",
-        verbose: "The watcher's live state (real data from 6c; this is the W3 scaffold).",
-        children: h("span", {
-          className: `dot ${statusClass(state.runnerActive ? "info" : "ok")}`,
-          "aria-label": state.runnerActive ? "runner active" : "runner idle",
-        }),
-      },
-    ),
-    h(
-      Tooltip,
-      {
-        short: state.tonightsWindow ?? "No window configured.",
-        verbose: "The next session-window start (design §9.5); set per weekday in Settings.",
-        children: h("span", { className: "window" }, state.tonightsWindow ?? "–"),
-      },
-    ),
-    h(
-      Tooltip,
-      {
-        short: `${state.inboxCount} waiting for you`,
-        verbose: "Open questions and blocked tasks across every project you can see (F1).",
-        children: h("span", { className: "badge" }, String(state.inboxCount)),
-      },
-    ),
+    h(Tooltip, {
+      short: runner.short,
+      verbose: "Green: AFClaude is watching, the next start comes by itself. Red: a problem needs a look.",
+      className: "brand",
+      children: [
+        h("span", { className: "brand-mark" }, "AF"),
+        state.ready || state.runner === "problem"
+          ? h("span", {
+            className: `dot dot--runner ${statusClass(runner.level)}`, role: "img", "aria-label": runner.label,
+          })
+          : null,
+        h("span", { className: "brand-name" }, "AFClaude"),
+      ],
+    }),
+    state.ready ? h(Automation, { state, onTogglePause: props.onTogglePause }) : null,
+    h("span", { className: "spacer" }),
+    h(Tooltip, {
+      short: !state.ready ? "Not loaded yet."
+        : state.inboxCount === 0 ? "Nothing is waiting for you." : `${state.inboxCount} waiting for you.`,
+      verbose: "Questions, decisions to confirm and replies that need your answer. Notices are not counted.",
+      control: true,
+      className: "inbox-link",
+      children: h("a", { className: "icon-button", "aria-label": `Inbox: ${state.inboxCount}`, ...nav.link("inbox") }, [
+        h(Icon, { name: "inbox" }),
+        state.inboxCount > 0 ? h("span", { className: "badge" }, String(state.inboxCount)) : null,
+      ]),
+    }),
     h(VerboseToggle, {}),
   ]);
 }
 
-function ViewOutlet(props: { readonly view: ViewName }) {
-  if (props.view === "not_found") {
-    return h("main", { className: "view" }, h("p", null, "Not found."));
+/** Dark or light (D-443). themeBoot.ts has already shown the kept choice before this renders. */
+function ThemeSwitch() {
+  const [theme, setTheme] = useState<Theme>(storedTheme);
+  const dark = theme === "dark";
+  return h(Tooltip, {
+    short: dark ? "Dark mode is on. Press for light." : "Light mode is on. Press for dark.",
+    control: true,
+    className: "nav-item nav-item--theme",
+    children: h("button", {
+      type: "button",
+      role: "switch",
+      "aria-checked": dark ? "true" : "false",
+      "aria-label": "Dark mode",
+      className: "nav-link",
+      onClick: () => {
+        const next: Theme = dark ? "light" : "dark";
+        chooseTheme(next);
+        setTheme(next);
+      },
+    }, [
+      h("span", { className: "switch", "aria-hidden": "true" }),
+      h("span", null, ["Dark", h("span", { className: "theme-more" }, " mode")]),
+    ]),
+  });
+}
+
+function Nav(props: { readonly nav: LinkContext }) {
+  const { nav } = props;
+  const inSettings = SETTINGS_PAGES.some((name) => name === nav.view);
+  // Settings opens the first of its pages the reader may see
+  const settings = SETTINGS_PAGES.find((name) => mayOpen(nav.role, name)) ?? "account";
+  const pages = MAIN_PAGES.filter((name) => name === "settings" || mayOpen(nav.role, name));
+  return h("nav", { className: "nav", "aria-label": "Pages" }, [...pages.map((name) => h(Tooltip, {
+    key: name,
+    short: VIEW_TIPS[name === "settings" ? settings : name],
+    control: true,
+    className: "nav-item",
+    children: h("a", {
+      className: "nav-link",
+      // Settings stays marked while one of its pages is open
+      "aria-current": nav.view === name ? "page" : name === "settings" && inSettings ? "true" : undefined,
+      ...nav.link(name === "settings" ? settings : name),
+    }, [h(Icon, { name: PAGE_ICONS[name] }), h("span", null, VIEW_LABELS[name])]),
+  })), h(ThemeSwitch, { key: "theme" })]);
+}
+
+/** The pages under Settings, as a row of links on each of them. */
+function SettingsNav(props: { readonly nav: LinkContext }) {
+  const { nav } = props;
+  const pages = SETTINGS_PAGES.filter((name) => mayOpen(nav.role, name));
+  return h("nav", { className: "subnav", "aria-label": "Settings pages" }, pages.map((name) => h(Tooltip, {
+    key: name,
+    short: VIEW_TIPS[name],
+    control: true,
+    children: h("a", { className: "subnav-link", "aria-current": nav.view === name ? "page" : undefined,
+      ...nav.link(name) }, name === "settings" ? "General" : VIEW_LABELS[name]),
+  })));
+}
+
+function ViewOutlet(props: { readonly nav: LinkContext; readonly home: ComponentChildren;
+  readonly account: ComponentChildren }) {
+  const { view } = props.nav;
+  if (view === "account" && props.account !== undefined) {
+    return h("main", { className: "view", "data-view": view }, [
+      h("h1", null, VIEW_LABELS.settings),
+      h(SettingsNav, { nav: props.nav }),
+      props.account,
+    ]);
   }
-  // every F-view is a placeholder route until 6c builds it over the real read endpoints
-  return h("main", { className: "view", "data-view": props.view }, h("p", null, `${props.view} (not built yet)`));
+  if (view === "inbox" && props.home !== undefined) {
+    return h("main", { className: "view view--home", "data-view": view }, props.home);
+  }
+  // a page the reader may not open reads like one that doesn't exist; no role yet: neither is said
+  const allowed = mayOpen(props.nav.role, view);
+  if (view === "not_found" || !allowed) {
+    const unknown = !allowed && props.nav.role === null;
+    return h("main", { className: "view", "data-view": unknown ? undefined : "not_found" },
+      h("p", { className: "empty" }, unknown ? "Not loaded yet." : "No such page."));
+  }
+  const inSettings = SETTINGS_PAGES.includes(view);
+  // every other view is a placeholder route until 6c and phase 7 build it
+  return h("main", { className: "view", "data-view": view }, [
+    h("h1", null, VIEW_LABELS[inSettings ? "settings" : view]),
+    inSettings ? h(SettingsNav, { nav: props.nav }) : null,
+    h("p", { className: "empty" }, "This page isn't ready yet."),
+  ]);
 }
 
 export interface ShellProps {
   readonly env: NavigationEnv;
   readonly state?: ShellState;
+  /** The Home view; without it Home is a placeholder too. */
+  readonly home?: ComponentChildren;
+  readonly account?: ComponentChildren;
+  /** The pages shown without the app's frame: nobody is signed in on them. */
+  readonly login?: ComponentChildren;
+  readonly setup?: ComponentChildren;
+  readonly onTogglePause?: () => void;
 }
 
 export function Shell(props: ShellProps) {
@@ -87,28 +296,37 @@ export function Shell(props: ShellProps) {
   const [view, setView] = useState<ViewName>(() => router.current());
   useEffect(() => router.subscribe(setView), [router]);
   const state = props.state ?? PLACEHOLDER_STATE;
+  const nav: LinkContext = {
+    role: state.role,
+    view,
+    link: (name) => {
+      const route = ROUTES.find((entry) => entry.name === name);
+      const path = route === undefined ? "/" : route.path;
+      return {
+        href: props.env.href === undefined ? path : props.env.href(path),
+        onClick: (event: MouseEvent) => {
+          // a modified or middle click opens the link the browser's way (new tab)
+          if (event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          router.navigate(name);
+        },
+      };
+    },
+  };
+  // BARE_PAGES: nobody is signed in there, so no menu and nothing of the install
+  if (view === "login" || view === "setup") {
+    return h("main", { className: "bare", "data-view": view },
+      props[view] ?? h("p", { className: "empty" }, "This page isn't ready yet."));
+  }
   return h("div", { className: "shell" }, [
-    h(TopBar, { state }),
-    h(
-      "nav",
-      { className: "nav", "aria-label": "views" },
-      ROUTES.map((route) =>
-        h(
-          "a",
-          {
-            key: route.name,
-            href: route.path,
-            className: "nav-link",
-            "aria-current": view === route.name ? "page" : undefined,
-            onClick: (event: MouseEvent) => {
-              event.preventDefault();
-              router.navigate(route.name);
-            },
-          },
-          route.name,
-        ),
-      ),
-    ),
-    h(ViewOutlet, { view }),
+    state.backupFailing === null || state.role !== "owner" ? null
+      : h("div", { className: "banner banner--backup", role: "alert" }, [
+        h("strong", null, "Backup is failing"),
+        h("span", null, `No new safety copy for ${state.backupFailing}. Your data is only on this server until it works `
+          + "again."),
+      ]),
+    h(TopBar, { state, nav, onTogglePause: props.onTogglePause }),
+    h("div", { className: "frame" }, [h(Nav, { nav }),
+      h(ViewOutlet, { nav, home: props.home, account: props.account })]),
   ]);
 }

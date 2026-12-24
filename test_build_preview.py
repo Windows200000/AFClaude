@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for tools/build_preview.py (docs/phase6a_plan.md §3.9, D-211): the hash-gated
-rebuild check, the atomic publish into export_quickview.OUT, and main()'s preview_publish_enabled
-gate -- none of these need the pinned Node or a real npm build (build() itself is exercised by
+rebuild check, the atomic publish into export_quickview.OUT, and main()'s build-and-publish
+flow -- none of these need the pinned Node or a real npm build (build() itself is exercised by
 test_dashboard_web.py's test_preview_build; here build() is mocked)."""
 import json
 import os
@@ -15,14 +15,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402  (hermetic: a temp DB, config and data dir)
 import export_quickview as qv  # noqa: E402
 import tools.build_preview as bp  # noqa: E402
-
-
-def enable():
-    testenv.set_setting("preview_publish_enabled", True)
-
-
-def disable():
-    testenv.set_setting("preview_publish_enabled", None)
 
 
 def write_fake_dist(root, js="console.log(1)", css="body{}"):
@@ -122,10 +114,8 @@ class PublishAtomic(unittest.TestCase):
         self.assertEqual(leftovers, [])
 
 
-class PreviewPublishEnabledGate(unittest.TestCase):
+class Main(unittest.TestCase):
     def setUp(self):
-        self.addCleanup(disable)
-        disable()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.old_out = qv.OUT
@@ -137,30 +127,18 @@ class PreviewPublishEnabledGate(unittest.TestCase):
         bp.DIST_PREVIEW = self.src
         self.addCleanup(lambda: setattr(bp, "DIST_PREVIEW", self.old_dist))
 
-    def test_off_by_default_does_nothing(self):
+    def test_builds_once_then_skips_unchanged_then_rebuilds_on_force(self):
         with mock.patch.object(bp, "build") as build:
-            rc = bp.main([])
-        build.assert_not_called()
-        self.assertEqual(rc, 0)
-        self.assertFalse(os.path.isdir(qv.OUT))
-        self.assertEqual(qv.preview_block(), {"enabled": False})
-
-    def test_enabled_builds_once_then_skips_unchanged_then_rebuilds_on_force(self):
-        enable()
-        with mock.patch.object(bp, "build") as build, mock.patch.object(bp, "post_notice") as notice:
             self.assertEqual(bp.main([]), 0)
             build.assert_called_once()
-            notice.assert_called_once()
-            # unchanged sources: no rebuild, no second notice
+            # unchanged sources: no rebuild
             self.assertEqual(bp.main([]), 0)
             build.assert_called_once()
-            notice.assert_called_once()
             # --force rebuilds even though nothing changed
             self.assertEqual(bp.main(["--force"]), 0)
             self.assertEqual(build.call_count, 2)
 
     def test_preview_block_reports_the_published_version(self):
-        enable()
         with mock.patch.object(bp, "build"):
             bp.main([])
         block = qv.preview_block()
@@ -168,6 +146,9 @@ class PreviewPublishEnabledGate(unittest.TestCase):
         self.assertTrue(block["available"])
         self.assertEqual(block["url_path"], f"/private/{qv.PREVIEW_SUBDIR}/")
         self.assertIn("version", block)
+
+    def test_a_change_of_the_build_script_counts_as_a_source_change(self):
+        self.assertIn(os.path.join(bp.WEB, "build.mjs"), bp._source_files())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,226 @@
+// What Home shows, as plain data (docs/phase6a_plan.md §3.1): the views are functions of these
+// props and nothing else. The preview fills them with made-up data (src/preview/samples.ts);
+// 6c swaps them for the generated API types and keeps the views. Instants are ISO strings.
+
+/** What the reader may do, highest first in rights: owner, manager, editor, viewer (design §2). On Home
+ * it is their highest on any project; what they may do in one project is `Project.canWrite`. */
+export type Role = "viewer" | "editor" | "manager" | "owner";
+
+export interface Option {
+  readonly key: string;
+  readonly text: string;
+}
+
+export interface Question {
+  readonly id: string;
+  readonly project: string;
+  readonly text: string;
+  readonly options: readonly Option[];
+  /** A task waits on the answer. */
+  readonly blocking: boolean;
+  readonly at: string;
+}
+
+export interface Proposal {
+  readonly id: string;
+  readonly project: string;
+  readonly text: string;
+  readonly at: string;
+}
+
+export interface Notice {
+  readonly id: string;
+  readonly title: string;
+  readonly text: string;
+  readonly at: string;
+  /** The reader's own replies under it (D-409). */
+  readonly replies: readonly Message[];
+}
+
+export interface Message {
+  readonly from: "you" | "assistant";
+  readonly text: string;
+  readonly at: string;
+  /** The rest only for the reader's own messages that have no reply yet. */
+  readonly failed?: boolean;
+  /** Kept back until then (the task-manager can't take it sooner). */
+  readonly heldUntil?: string;
+  /** Read and kept for later; no reply needed now. */
+  readonly noted?: boolean;
+  /** Just sent: whether it is answered now or kept for later is not decided yet (D-246). */
+  readonly sorting?: boolean;
+}
+
+export interface Thread {
+  readonly id: string;
+  readonly messages: readonly Message[];
+  /** The assistant's last reply asks for an answer (D-324): it moves to "Needs your input". */
+  readonly needsYou: boolean;
+  /** No message for a while: the card is folded. */
+  readonly quiet: boolean;
+}
+
+export type TaskState = "blocked" | "doing" | "next" | "later";
+
+export interface Task {
+  readonly id: string;
+  readonly title: string;
+  readonly state: TaskState;
+}
+
+export interface Project {
+  readonly id: string;
+  readonly name: string;
+  readonly current: boolean;
+  readonly tasks: readonly Task[];
+  readonly threads: readonly Thread[];
+  /** The reader may send messages here. */
+  readonly canWrite: boolean;
+}
+
+export interface Meter {
+  readonly percent: number;
+  /** Null while no window is open: it starts with the next use. */
+  readonly resetsAt: string | null;
+}
+
+export type Holding =
+  | { readonly kind: "now" }
+  | { readonly kind: "until"; readonly at: string }
+  | { readonly kind: "paused" }
+  /** The next start could not be worked out. */
+  | { readonly kind: "unknown" };
+
+export type PhaseState = "done" | "doing" | "finishing" | "blocked" | "pending";
+
+export interface Phase {
+  readonly id: string;
+  readonly name: string;
+  readonly state: PhaseState;
+  /** Estimated time until it is done, cumulative; null when unknown. */
+  readonly etaMs: number | null;
+}
+
+export interface LineupItem {
+  readonly project: string;
+  readonly stage: string;
+  readonly etaMs: number | null;
+}
+
+export interface PastItem {
+  readonly id: string;
+  readonly project: string;
+  readonly text: string;
+  readonly outcome: string;
+  readonly at: string;
+}
+
+/** The task-manager's chat: its size, the size it is reset at, the size a reset pays off from. */
+export interface ContextStatus {
+  readonly tokens: number;
+  /** Worked out, not read from the chat's own count. */
+  readonly estimated: boolean;
+  readonly threshold: number;
+  readonly breakEven: number;
+}
+
+/** The prompt cache of that chat (D-237): until when it holds, and what reading the chat again
+ * costs, in percent of a session and of the week. */
+export interface CacheStatus {
+  readonly expiresAt: string;
+  readonly rereadSession: number;
+  readonly rereadWeek: number;
+}
+
+export interface HostIssue {
+  readonly level: "warn" | "fail";
+  readonly name: string;
+  readonly detail: string;
+  readonly fix: string | null;
+}
+
+export interface HostStatus {
+  readonly ranAt: string;
+  readonly total: number;
+  readonly issues: readonly HostIssue[];
+}
+
+/** What only the owner sees besides the usage lines and "Holding until" (D-298). A part is null
+ * when there is nothing to show: its tile says so, it is not left away. */
+export interface OwnerStatus {
+  /** How runs fill the session: typical time to full, the last run, a planned top-up. */
+  readonly fill: {
+    readonly toFullMs: number | null;
+    readonly lastRun: { readonly at: string; readonly from: number; readonly to: number } | null;
+    readonly topUpAt: string | null;
+  } | null;
+  /** Expected weekly usage at the reset and the line AFClaude holds back above, percent. */
+  readonly forecast: { readonly weekEnd: number; readonly threshold: number } | null;
+  /** The next start if the owner keeps using Claude as usual (D-200's second line). */
+  readonly expectedStart: string | null;
+  readonly context: ContextStatus | null;
+  readonly cache: CacheStatus | null;
+  readonly host: HostStatus | null;
+  /** This week's usage in weekly percent points; null until there are enough readings. */
+  readonly split: { readonly afclaudePoints: number; readonly ownPoints: number } | null;
+  readonly review: { readonly at: string; readonly label: string } | null;
+}
+
+export interface Problem {
+  readonly kind: "login" | "backup";
+  readonly since: string;
+}
+
+export interface HomeData {
+  readonly load: "ok" | "loading" | "unreachable";
+  readonly now: string;
+  readonly timeZone: string;
+  readonly role: Role;
+  /** `byError`: AFClaude stopped itself, so the reason is news; else a person pressed pause. */
+  readonly paused: { readonly since: string; readonly reason: string; readonly byError: boolean } | null;
+  readonly runner: "working" | "idle" | "problem";
+  readonly problems: readonly Problem[];
+  readonly questions: readonly Question[];
+  readonly proposals: readonly Proposal[];
+  readonly notices: readonly Notice[];
+  readonly usage: { readonly session: Meter | null; readonly week: Meter | null; readonly readAt: string | null };
+  readonly holding: Holding;
+  /** Null for anyone but the owner: the server does not send it then (D-298). */
+  readonly owner: OwnerStatus | null;
+  readonly phases: { readonly project: string; readonly steps: readonly Phase[] } | null;
+  readonly lineup: readonly LineupItem[];
+  readonly projects: readonly Project[];
+  readonly past: readonly PastItem[];
+}
+
+/** What the reader can do on Home; the preview changes its made-up data, 6c calls the API. */
+export interface HomeActions {
+  answer(questionId: string, text: string): void;
+  decide(proposalId: string, accept: boolean): void;
+  dismissNotice(noticeId: string): void;
+  replyNotice(noticeId: string, text: string): void;
+  /** A message to a project (D-444): the server's sorting decides when it is taken up. */
+  send(projectId: string, text: string): void;
+  followUp(projectId: string, threadId: string, text: string): void;
+  dismissThread(projectId: string, threadId: string): void;
+  retry(projectId: string, threadId: string): void;
+  reload(): void;
+}
+
+/** The reader may answer and decide in this project; what belongs to no project is the owner's. */
+export function mayAnswer(data: HomeData, projectId: string): boolean {
+  return data.role === "owner" || data.projects.some((project) => project.id === projectId && project.canWrite);
+}
+
+/** Threads waiting for the reader (the badge and the "Replies waiting for you" box). */
+export function repliesForYou(data: HomeData): readonly { readonly project: Project; readonly thread: Thread }[] {
+  return data.projects.flatMap((project) =>
+    project.canWrite ? project.threads.filter((thread) => thread.needsYou).map((thread) => ({ project, thread })) : []);
+}
+
+/** The inbox badge: what needs the reader, notices not counted (they need nothing). */
+export function inboxCount(data: HomeData): number {
+  if (data.load !== "ok") return 0;
+  return [...data.questions, ...data.proposals].filter((item) => mayAnswer(data, item.project)).length
+    + repliesForYou(data).length;
+}

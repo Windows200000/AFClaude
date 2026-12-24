@@ -1,7 +1,7 @@
 """The local login's factors in the DB (phase 6a S4, docs/phase6a_plan.md §3.2; D-150, D-179): where a password,
 a seed or a code is hashed or sealed before it reaches actions.py, and checked against what is stored.
-Synchronous, on the caller's connection (the endpoints run them in a thread). Nothing calls them yet: the login
-(S6), the setup (S7) and the account page will.
+Synchronous, on the caller's connection (the endpoints run them in a thread): the login
+(login.py) calls them, the setup (S7) and the account page will.
 
 A user's writes go through actions.perform as that user (via `dashboard`), a failed login as `login`. Secrets
 are only ever arguments and return values here: no error, row or audit entry carries one. masterkey.ensure must
@@ -16,7 +16,7 @@ import secrets
 import sqlite3
 import time
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import actions
 import masterkey
@@ -32,8 +32,20 @@ class WrongCredential(Exception):
     """The current password, or the code for a new authenticator, is wrong."""
 
 
+class PasswordRef(NamedTuple):
+    """Which password a login step was checked against: its row and version (a change makes a new version)."""
+    id: int
+    version: int
+
+
 def _do(conn: sqlite3.Connection, user_id: int, name: str, **params: Any) -> Any:
     return actions.perform(conn, name, {"user_id": user_id, **params}, actor=f"user:{user_id}", via="dashboard")
+
+
+def _version(conn: sqlite3.Connection, user_id: int, kind: str) -> int:
+    """What a replacement is checked against (0 = none yet): of two parallel ones, the second is refused."""
+    row = store.get_credential(conn, user_id, kind)
+    return int(row["version"]) if row else 0
 
 
 def _active_person(conn: sqlite3.Connection, user_id: int) -> store.Row | None:
@@ -61,6 +73,30 @@ def check_password(conn: sqlite3.Connection, user_id: int | None, password: str)
         passwords.verify_dummy(password)
         return False
     return passwords.verify_password(password, row["secret"])
+
+
+def login_password(conn: sqlite3.Connection, user_id: int | None, password: str) -> PasswordRef | None:
+    """check_password for a login: the password that matched (rehashed first when its parameters are old), or
+    None. The same hashing cost for every way of failing. The reference is of the row that was verified, never
+    of one written meanwhile."""
+    row = None
+    if user_id is not None and _active_person(conn, user_id):
+        row = store.get_credential(conn, user_id, "password")
+    if user_id is None or row is None:
+        passwords.verify_dummy(password)
+        return None
+    if not passwords.verify_password(password, row["secret"]):
+        return None
+    version = row["version"]
+    if passwords.needs_rehash(row["secret"]):
+        try:
+            phc = passwords.hash_password(password)
+        except passwords.PasswordRuleError:
+            pass        # set under an older rule: it keeps working, old hash and all (rehash_if_needed)
+        else:
+            version = _do(conn, user_id, "auth.rehash_password", phc=phc, credential_id=row["id"],
+                          version=version)["version"]
+    return PasswordRef(row["id"], version)
 
 
 def set_password(conn: sqlite3.Connection, user_id: int, password: str, keep: str | None = None,
@@ -103,10 +139,12 @@ def replace_totp(conn: sqlite3.Connection, user_id: int, seed: bytes, code: str,
                  now: float | None = None) -> Any:
     """Set a new authenticator once the user has typed a code of it (WrongCredential otherwise); that code
     counts as used."""
+    version = _version(conn, user_id, "totp")
     step = totp.verify(seed, code, time.time() if now is None else now, None)
     if step is None:
         raise WrongCredential("the code is wrong")
-    return _do(conn, user_id, "auth.set_totp", sealed=seal_seed(user_id, seed), step=step, keep=keep)
+    return _do(conn, user_id, "auth.set_totp", sealed=seal_seed(user_id, seed), step=step, keep=keep,
+               version=version)
 
 
 def use_totp(conn: sqlite3.Connection, user_id: int, code: str, now: float | None = None) -> bool:
@@ -136,8 +174,10 @@ def make_recovery_codes(user_id: int) -> tuple[list[str], str, list[str]]:
 
 def new_recovery_codes(conn: sqlite3.Connection, user_id: int, keep: str | None = None) -> list[str]:
     """Replace the user's recovery codes. -> the new ones, the only time they exist in clear."""
+    version = _version(conn, user_id, "recovery_pepper")
     codes, sealed_pepper, hashes = make_recovery_codes(user_id)
-    _do(conn, user_id, "auth.set_recovery_codes", sealed_pepper=sealed_pepper, hashes=hashes, keep=keep)
+    _do(conn, user_id, "auth.set_recovery_codes", sealed_pepper=sealed_pepper, hashes=hashes, keep=keep,
+        version=version)
     return codes
 
 
@@ -165,10 +205,13 @@ def _token_sha256(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def remember_device(conn: sqlite3.Connection, user_id: int, user_agent: str | None = None) -> tuple[str, str]:
-    """-> (the device cookie's token, when it expires)."""
+def remember_device(conn: sqlite3.Connection, user_id: int, user_agent: str | None = None,
+                    password: PasswordRef | None = None) -> tuple[str, str]:
+    """-> (the device cookie's token, when it expires). password: the one this login was checked against."""
     token = secrets.token_urlsafe(32)
-    res = _do(conn, user_id, "auth.remember_device", token_sha256=_token_sha256(token), user_agent=user_agent)
+    res = _do(conn, user_id, "auth.remember_device", token_sha256=_token_sha256(token), user_agent=user_agent,
+              password_id=None if password is None else password.id,
+              password_version=None if password is None else password.version)
     return token, res["expires_at"]
 
 
@@ -225,10 +268,22 @@ def address_key(address: str) -> str:
     return masterkey.mac(FAILURE_PURPOSE, b"address\0" + name.encode("utf-8", "surrogatepass"))
 
 
-def record_failure(conn: sqlite3.Connection, username: str, address: str) -> None:
-    """One failed attempt the rate limit let through."""
-    actions.perform(conn, "auth.record_failure", {"keys": [account_key(username), address_key(address)]},
+def device_key(token: str) -> str:
+    """The limit's account key of a browser with a live remembered device: its own counter, so others' failures
+    under the account's name can't lock it out."""
+    return masterkey.mac(FAILURE_PURPOSE, b"device\0" + token.encode("utf-8", "surrogatepass"))
+
+
+def record_failure(conn: sqlite3.Connection, username: str, address: str, account: str | None = None) -> None:
+    """One failed attempt the rate limit let through. account: the account key to count it under, when it is
+    not the name's (device_key)."""
+    actions.perform(conn, "auth.record_failure", {"keys": [account or account_key(username), address_key(address)]},
                     actor="login", via="dashboard")
+
+
+def record_address_failure(conn: sqlite3.Connection, key: str) -> None:
+    """One failed attempt that names no account (a setup link's token), under an address_key."""
+    actions.perform(conn, "auth.record_failure", {"keys": [key]}, actor="login", via="dashboard")
 
 
 def failure_times(conn: sqlite3.Connection, key: str) -> list[float]:

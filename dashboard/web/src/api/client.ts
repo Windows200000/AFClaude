@@ -23,6 +23,19 @@ export function stateForError(code: ErrorCode): ErrorUiState {
   return "error";
 }
 
+/** What a status means when the answer carries no error of the API: a proxy in front of it (its own
+ * pages aren't JSON), or `health`, whose 503 has a body of its own. */
+const STATUS_CODES: Readonly<Partial<Record<number, ErrorCode>>> = {
+  413: "payload_too_large",
+  502: "unavailable",
+  503: "unavailable",
+  504: "unavailable",
+};
+
+function isRecord(value: unknown): value is Readonly<Record<string, JsonValue>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function newIdempotencyKey(): string {
   return crypto.randomUUID();
 }
@@ -73,10 +86,15 @@ export class RequestCore {
     try {
       parsed = await response.json();
     } catch {
-      return { ok: false, code: "internal", message: "the response body was not JSON", details: null };
+      return { ok: false, code: STATUS_CODES[response.status] ?? "internal", message: "the response body was not JSON",
+        details: null };
     }
     if (!response.ok) {
-      const error = (parsed as ErrorResponse).error;
+      if (!isRecord(parsed) || !isRecord(parsed["error"])) {
+        return { ok: false, code: STATUS_CODES[response.status] ?? "internal",
+          message: `HTTP ${response.status} without an error body`, details: isRecord(parsed) ? parsed : null };
+      }
+      const error = (parsed as unknown as ErrorResponse).error;
       return { ok: false, code: error.code, message: error.message, details: error.details };
     }
     if (isWrite && options.idempotent) {

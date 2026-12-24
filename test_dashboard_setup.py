@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Tests for setup, the first-registration race guard and admin reset-auth (phase 6a W7,
-docs/phase6a_plan.md §3.7): the setup_codes table and the setup.mint_code / setup.claim_code actions
-(single-use, expiring, only the hash stored, audited) run under any python3; dashboard/setup.py's
-pure code helpers, SetupFlow (status/begin/confirm against a fake OwnerRegistry, two racing confirms,
-one winner) and reset_auth need the venv (Python 3.12, Starlette):
+"""Tests for the setup and reset links (phase 6a S7, docs/phase6a_plan.md §3.5; D-293, D-172, D-183, D-439): the
+setup_codes table and the setup.mint_code / setup.claim_code actions run under any python3; the links
+(dashboard/setup.py), the setup/* endpoints (dashboard/registration.py) and `afclaude admin` need the venv:
     .venv/bin/python -m unittest test_dashboard_setup
 """
-import asyncio
+import base64
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
+import logging
 import os
 import shutil
-import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -24,9 +25,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import testenv  # noqa: E402,F401  (temp DB first)
 import actions  # noqa: E402
+import identity  # noqa: E402
 import store  # noqa: E402
 
-_MISSING = [m for m in ("starlette", "pydantic", "jsonschema", "cryptography") if importlib.util.find_spec(m) is None]
+_MISSING = [m for m in ("starlette", "pydantic", "jsonschema", "cryptography", "segno") if importlib.util.find_spec(m) is None]
 SKIP = (f"needs Python 3.12 with {', '.join(_MISSING) or 'the web stack'} (not {sys.executable}): "
         "run with .venv/bin/python -m unittest test_dashboard_setup") if _MISSING or sys.version_info < (3, 12) else ""
 
@@ -176,198 +178,457 @@ class ClaudePlanSetting(DbCase):
 
 
 if not SKIP:
-    from dashboard import setup  # noqa: E402
-    from dashboard.auth import totp  # noqa: E402
-    from dashboard.routes import Session  # noqa: E402
+    import masterkey
+    import setup_steps
+    import test_actions
+    import test_dashboard_login as base
+    from dashboard import credentials, login, registration, setup
+    from dashboard.auth import totp
+    from tools import afclaude_admin
 
-    class FakeRegistry:
-        """An in-memory stand-in for 5a's users/grants, exercised through the same `conn`/transaction
-        SetupFlow opens (as the real one will): has_owner() reflects whatever create_owner() wrote."""
-        def __init__(self):
-            self.owner = None          # {"id", "username", "password_phc", "totp_seed", "recovery_codes"}
-            self.cleared = []
-            self._next_id = 1
-
-        def has_owner(self, conn):
-            return self.owner is not None
-
-        def create_owner(self, conn, username, password_phc, totp_seed, recovery_codes):
-            if self.owner is not None:
-                raise setup.SetupClosed()
-            uid = self._next_id
-            self.owner = {"id": uid, "username": username, "password_phc": password_phc,
-                          "totp_seed": totp_seed, "recovery_codes": list(recovery_codes)}
-            return uid
-
-        def clear_factors(self, conn, user_id):
-            self.cleared.append(user_id)
-
-    def _pre(n):
-        return Session(id_sha256=h(f"pre{n}"), csrf_token="t", principal=None)
-
-    def run(coro):
-        return asyncio.run(coro)
+    PUBLIC, PW, PW2 = base.PUBLIC, base.PW, base.PW2
+    CLAUDE_VARS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "AFCLAUDE_AGENT_ID", "CLAUDE_GUARD_DISABLE")
+    WRITES = ("setup.claim_code", "user.create_person", "auth.set_password", "auth.set_totp",
+              "auth.set_recovery_codes", "grant.set")
 
 
-@unittest.skipIf(SKIP, SKIP)
-class PureCode(unittest.TestCase):
-    def test_round_trip_and_confusables(self):
-        code = setup.generate_code()
-        self.assertEqual(len(code.replace("-", "")), setup.CODE_CHARS)
-        messy = code.lower().replace("-", " ") if "-" in code else code.lower()
-        self.assertEqual(setup.hash_code(code), setup.hash_code(messy))
-
-    def test_normalize_rejects_garbage(self):
-        self.assertIsNone(setup.normalize_code("too-short"))
-        self.assertIsNone(setup.normalize_code("!" * setup.CODE_CHARS))
-
-    def test_check_username(self):
-        self.assertEqual(setup.check_username("  alice  "), "alice")
-        with self.assertRaises(setup.SetupError):
-            setup.check_username("")
-        with self.assertRaises(setup.SetupError):
-            setup.check_username("x" * 100)
-
-
-@unittest.skipIf(SKIP, SKIP)
-class SetupFlowCase(DbCase):
+@unittest.skipIf(bool(SKIP), SKIP)
+class Links(base.Case if not SKIP else unittest.TestCase):
+    """The app of the sign-in tests: ann has a password and factors but no role, so the setup is open."""
     def setUp(self):
         super().setUp()
-        self.registry = FakeRegistry()
-        self.flow = setup.SetupFlow(self.db, self.registry)
+        for name in CLAUDE_VARS:
+            os.environ.pop(name, None)
 
-    def mint_raw(self, kind="first_owner", user_id=None, ttl_hours=24):
-        code = setup.generate_code()
-        self.act("setup.mint_code", {"kind": kind, "user_id": user_id, "code_hash": setup.hash_code(code),
-                                     "ttl_hours": ttl_hours})
-        return code
+    def token(self, link):
+        self.assertTrue(link.startswith(PUBLIC + "/setup#"), link)
+        return link.split("#", 1)[1]
 
-    def test_status_open_then_closed(self):
-        self.assertEqual(run(self.flow.status()), "open")
-        self.registry.owner = {"id": 1}
-        self.assertEqual(run(self.flow.status()), "closed")
+    def link(self):
+        return self.token(setup.mint_first_owner_link(self.conn, PUBLIC, env={}))
 
-    def totp_code(self, seed):
-        import time
-        return totp.code_at(seed, totp.step_at(time.time()))
+    def reset(self, user_id):
+        return self.token(setup.reset_auth(self.conn, user_id, PUBLIC, env={})[1])
 
-    def test_happy_path_registers_exactly_once(self):
-        code = self.mint_raw()
-        sess = _pre(1)
-        prov = run(self.flow.begin(sess, code, "alice", "a very good passphrase"))
-        self.assertIn("otpauth://", prov.provisioning_uri)
-        pending = self.flow._pending[sess.id_sha256]
-        user_id, codes = run(self.flow.confirm(sess, self.totp_code(pending.totp_seed)))
-        self.assertEqual(len(codes), 10)
-        self.assertEqual(self.registry.owner["id"], user_id)
-        self.assertEqual(self.registry.owner["username"], "alice")
-        self.assertNotIn(sess.id_sha256, self.flow._pending)   # pending cleared after success
-        row = store.open_setup_code(self.conn, "first_owner", None)
-        self.assertIsNone(row)   # the one code is now used, none open
+    def check(self, c, token):
+        r = self.post(c, "setup/check", {"token": token})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
 
-    def test_wrong_code_spends_nothing(self):
-        self.mint_raw()
-        sess = _pre(1)
-        with self.assertRaises(setup.BadCode):
-            run(self.flow.begin(sess, "0000-0000-0000-0000-0000-0000-0000-0000", "alice", "a very good passphrase"))
-        self.assertIsNone(self.registry.owner)
+    def begin(self, c, token, username="owner", password=PW2, **body):
+        return self.post(c, "setup/begin", {"token": token, "username": username, "password": password, **body})
 
-    def test_bad_password_rejected_before_anything_is_kept(self):
-        code = self.mint_raw()
-        sess = _pre(1)
-        with self.assertRaises(Exception):
-            run(self.flow.begin(sess, code, "alice", "short"))
-        self.assertNotIn(sess.id_sha256, self.flow._pending)
+    def now_code(self, seed, steps=0):
+        return totp.code_at(seed, totp.step_at(self.clock().timestamp()) + steps)
 
-    def test_wrong_totp_code_leaves_the_setup_code_unspent(self):
-        code = self.mint_raw()
-        sess = _pre(1)
-        run(self.flow.begin(sess, code, "alice", "a very good passphrase"))
-        with self.assertRaises(setup.BadTotpCode):
-            run(self.flow.confirm(sess, "000000"))
-        self.assertIsNone(self.registry.owner)
-        row = store.open_setup_code(self.conn, "first_owner", None)
-        self.assertIsNotNone(row)
-        self.assertIsNone(row["used_at"])
+    def begun(self, c, token, **kw):
+        r = self.begin(c, token, **kw)
+        self.assertEqual(r.status_code, 200, r.text)
+        return base64.b32decode(r.json()["seed_base32"])
 
-    def test_confirm_without_begin(self):
-        with self.assertRaises(setup.NoPendingRegistration):
-            run(self.flow.confirm(_pre(9), "000000"))
+    def confirm(self, c, code):
+        return self.post(c, "setup/confirm", {"code": code})
 
-    def test_setup_closes_once_an_owner_exists(self):
-        code = self.mint_raw()
-        self.registry.owner = {"id": 1}   # someone else won in the meantime
-        with self.assertRaises(setup.SetupClosed):
-            run(self.flow.begin(_pre(1), code, "bob", "a very good passphrase"))
+    def status(self, c):
+        return c.get("/api/v1/setup/status").json()["status"]
 
-    def test_two_racing_confirms_one_winner(self):
-        """Two browsers, same global code, different usernames and TOTP seeds: only one call to
-        create_owner, the loser's setup code claim or has_owner re-check fails cleanly."""
-        code = self.mint_raw()
-        a, b = _pre("a"), _pre("b")
-        run(self.flow.begin(a, code, "alice", "a very good passphrase"))
-        run(self.flow.begin(b, code, "bob", "another good passphrase"))
-        pa, pb = self.flow._pending[a.id_sha256], self.flow._pending[b.id_sha256]
-        results = []
+    def rows(self, sql, *args):
+        return [tuple(r) for r in self.conn.execute(sql, args).fetchall()]
 
-        def attempt(sess, seed):
-            try:
-                results.append(("ok", run(self.flow.confirm(sess, self.totp_code(seed)))))
-            except setup.SetupError as e:
-                results.append(("refused", e.code))
-        threads = [threading.Thread(target=attempt, args=(a, pa.totp_seed)),
-                  threading.Thread(target=attempt, args=(b, pb.totp_seed))]
+    def owners(self):
+        return self.rows("SELECT user_id FROM grants WHERE scope='owner'")
+
+    def written(self, name="owner"):
+        """What a registration would leave behind."""
+        return (self.rows("SELECT 1 FROM person_logins WHERE username=?", name), self.owners(),
+                self.rows("SELECT count(*) FROM users")[0][0], self.rows("SELECT count(*) FROM credentials")[0][0])
+
+    def log_in(self, c, name, password, seed):
+        first = self.sign_in(c, name, password)
+        self.assertEqual(first.status_code, 200, first.text)
+        r = self.factor(c, first.json()["csrf_token"], "totp",       # the sign-in goes by time.time(); the next step:
+                        totp.code_at(seed, totp.step_at(time.time()) + 1))   # the confirmation's code is used
+        self.assertEqual(r.status_code, 200, r.text)
+        return self.me(c)["user"]
+
+    # ------------------------------------------------ first owner
+
+    def test_link_to_registration_to_sign_in(self):
+        c, token = self.browser(), self.link()
+        self.assertEqual(self.status(c), "open")
+        self.assertEqual(self.check(c, token), {"state": "open", "kind": "first_owner", "username": None})
+        before = self.written()
+        r = self.begin(c, token)
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual((body["username"], body["kind"]), ("owner", "first_owner"))
+        self.assertTrue(body["qr_svg"].startswith("data:image/svg+xml"), body["qr_svg"][:40])
+        self.assertIn(body["seed_base32"], body["provisioning_uri"])
+        seed = base64.b32decode(body["seed_base32"])
+        self.assertEqual(self.written(), before)                       # nothing until the code
+        self.error(self.confirm(c, "000000" if self.now_code(seed) != "000000" else "111111"), 422, "validation")
+        done = self.confirm(c, self.now_code(seed))
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual((done.json()["username"], len(done.json()["recovery_codes"])), ("owner", 10))
+        uid = self.rows("SELECT user_id FROM person_logins WHERE username='owner'")[0][0]
+        self.assertEqual(self.owners(), [(uid,)])
+        self.assertEqual(self.status(c), "done")
+        self.assertEqual(self.check(c, token), {"state": "unknown", "kind": None, "username": None})
+        self.assertEqual(self.log_in(c, "owner", PW2, seed), {"id": uid, "role": "owner", "name": "owner", "time_zone_set": False,
+                                                                "time_zone_moves_run_hours": True})
+        other = self.browser()
+        first = self.sign_in(other, "owner", PW2)
+        r = self.factor(other, first.json()["csrf_token"], "recovery_code", done.json()["recovery_codes"][0])
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(any("owner" in (s + b).lower() for s, b in self.alerts), self.alerts)   # the new owner is told
+
+    def test_on_a_copy_of_a_migrated_database(self):
+        data = os.path.join(self.tmp, "migrated")
+        os.makedirs(data)
+        old = os.path.join(data, "v3.db")
+        test_actions.MigrationV4("counts").make_v3(old)
+        store.migrate(old)
+        self.db = os.path.join(data, "copy.db")
+        shutil.copy(old, self.db)
+        self.conn = store.connect(self.db)
+        self.addCleanup(self.conn.close)
+        masterkey.forget()
+        masterkey.ensure(data, self.conn)
+        self.app = self.new_app()
+        c, token = self.browser(), self.link()
+        seed = self.begun(c, token)
+        self.assertEqual(self.confirm(c, self.now_code(seed)).status_code, 200)
+        self.assertEqual(self.log_in(c, "owner", PW2, seed)["role"], "owner")
+
+    def test_used_replaced_and_made_up_tokens_give_one_answer(self):
+        c = self.browser()
+        first, second = self.link(), self.link()                       # the new one ends the old one
+        seed = self.begun(c, second)
+        self.assertEqual(self.confirm(c, self.now_code(seed)).status_code, 200)
+        answers = [self.check(c, t) for t in (first, second, "A" * 43, "not a token")]
+        self.assertEqual(answers, [{"state": "unknown", "kind": None, "username": None}] * 4)
+        a, b = self.begin(c, second, "again"), self.begin(c, "A" * 43, "again")
+        self.assertEqual(self.error(a, 404, "not_found"), self.error(b, 404, "not_found"))
+
+    def test_the_link_expires_after_24_hours(self):
+        c, token = self.browser(), self.link()
+        self.clock.advance(hours=23, minutes=59)
+        seed = self.begun(c, token)
+        self.clock.advance(minutes=2)                                  # expired between begin and confirm
+        before = self.written()
+        self.error(self.confirm(c, self.now_code(seed)), 404, "not_found")
+        self.assertEqual(self.written(), before)
+        self.assertEqual(self.check(c, token), {"state": "expired", "kind": "first_owner", "username": None})
+        self.assertIn("expired", self.error(self.begin(c, token), 404, "not_found")["message"])
+
+    def test_an_unfinished_registration_runs_out(self):
+        c, token = self.browser(), self.link()
+        seed = self.begun(c, token)
+        self.clock.advance(minutes=11)
+        self.error(self.confirm(c, self.now_code(seed)), 409, "conflict")
+
+    def test_only_the_hash_is_stored_and_the_token_is_in_no_log_or_audit_row(self):
+        lines = []
+
+        class Keep(logging.Handler):
+            def emit(self, record):
+                lines.append(self.format(record))
+        handler, root = Keep(), logging.getLogger()
+        level = root.level
+        root.addHandler(handler)
+        root.setLevel(logging.DEBUG)
+        self.addCleanup(root.setLevel, level)
+        self.addCleanup(root.removeHandler, handler)
+        c, token = self.browser(), self.link()
+        self.assertEqual(self.rows("SELECT code_hash FROM setup_codes"), [(setup.hash_token(token),)])
+        seed = self.begun(c, token)
+        self.assertEqual(self.confirm(c, self.now_code(seed)).status_code, 200)
+        self.assertNotIn(token, "\n".join(self.conn.iterdump()))
+        self.assertNotIn(token, "\n".join(lines))
+
+    def test_two_browsers_racing_one_wins(self):
+        token = self.link()
+        a, b = self.browser(), self.browser(base.OTHER)
+        seeds = [self.begun(a, token, username="first"), self.begun(b, token, username="second")]
+        tokens = [self.me(a)["csrf_token"], self.me(b)["csrf_token"]]
+        answers = [None, None]
+
+        def go(i, c):
+            answers[i] = self.post(c, "setup/confirm", {"code": self.now_code(seeds[i])}, tokens[i])
+        threads = [threading.Thread(target=go, args=(i, c)) for i, c in enumerate((a, b))]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        oks = [r for kind, r in results if kind == "ok"]
-        refusals = [r for kind, r in results if kind == "refused"]
-        self.assertEqual(len(oks), 1)
-        self.assertEqual(len(refusals), 1)
-        self.assertIn(refusals[0], ("setup_closed", "bad_code"))
-        self.assertIn(self.registry.owner["username"], ("alice", "bob"))
+        self.assertEqual(sorted(r.status_code for r in answers), [200, 404], [r.text for r in answers])
+        self.assertEqual(len(self.owners()), 1)
+        self.assertEqual(len(self.rows("SELECT 1 FROM person_logins WHERE username IN ('first','second')")), 1)
 
+    def test_a_failure_at_any_point_leaves_nothing_and_the_link_usable(self):
+        c, token = self.browser(), self.link()
+        seed = self.begun(c, token)
+        before = self.written()
+        real = actions.perform
+        for failing in WRITES:
+            def perform(conn, name, *a, **kw):
+                result = real(conn, name, *a, **kw)
+                if name == failing:                      # after its write: the worst moment
+                    raise RuntimeError("boom")
+                return result
+            with mock.patch.object(actions, "perform", perform):
+                self.assertEqual(self.confirm(c, self.now_code(seed)).status_code, 500, failing)
+            self.assertEqual(self.written(), before, failing)
+            self.assertEqual(self.check(c, token)["state"], "open", failing)
+        self.assertEqual(self.confirm(c, self.now_code(seed)).status_code, 200)
 
-@unittest.skipIf(SKIP, SKIP)
-class ResetAuthCase(DbCase):
-    def test_ends_sessions_clears_factors_and_mints_one_fresh_code(self):
-        self.conn.execute("INSERT INTO users(id, kind, label, created_at, created_by) "     # the matrix asks that a
-                          "VALUES (7, 'person', 'login', ?, 'owner')", (store.now_iso(),))     # session's user exists
-        self.conn.commit()
-        self.registry = FakeRegistry()
-        self.registry.owner = {"id": 7}
-        self.act("auth.session_login", {"user_id": 7, "id_sha256": h(1), "csrf_sha256": h("c1"),
-                                        "factors": ["password", "totp"]}, actor="user:7", via="dashboard")
-        self.act("auth.session_login", {"user_id": 7, "id_sha256": h(2), "csrf_sha256": h("c2"),
-                                        "factors": ["password", "totp"]}, actor="user:7", via="dashboard")
-        old_code = setup.mint_first_owner_code(self.conn)   # an unrelated open code is untouched
-        raw = setup.reset_auth(self.conn, 7, self.registry)
-        self.assertEqual(self.registry.cleared, [7])
-        self.assertEqual(store.open_auth_sessions(self.conn, 7), [])
-        row = store.open_setup_code(self.conn, "reset", 7)
-        self.assertEqual(row["code_hash"], setup.hash_code(raw))
-        self.assertIsNone(row["used_at"])
-        first_owner_row = store.open_setup_code(self.conn, "first_owner", None)
-        self.assertIsNotNone(first_owner_row)   # a different (kind, user_id): untouched
-        self.assertEqual(setup.hash_code(old_code), first_owner_row["code_hash"])
+    def test_a_person_owner_closes_the_setup_a_machine_or_revoked_one_does_not(self):
+        with store.transaction(self.conn):
+            machine = store.add_user(self.conn, "machine", "laptop", "cli")["id"]
+        self.act_cli("grant.set", user_id=machine, scope="owner")
+        gone = self.person("gone")
+        self.act_cli("grant.set", user_id=gone, scope="owner")
+        with store.transaction(self.conn):
+            self.conn.execute("UPDATE users SET revoked_at=? WHERE id=?", (store.now_iso(), gone))
+        c, token = self.browser(), self.link()
+        self.assertEqual((self.status(c), self.check(c, token)["state"]), ("open", "open"))
+        self.act_cli("grant.set", user_id=self.ann, scope="owner")
+        self.assertEqual((self.status(c), self.check(c, token)["state"]), ("done", "unknown"))
+        self.error(self.begin(c, token), 404, "not_found")
+        with self.assertRaises(store.InvalidTransition):
+            self.link()
 
-    def test_an_autonomous_session_gets_no_code(self):
-        self.registry = FakeRegistry()
-        me = setup.identity.Identity("cli", "host", session="s1", autonomous=True)
-        with mock.patch.object(setup.identity, "cli_identity", return_value=me), \
-                self.assertRaisesRegex(actions.Forbidden, "autonomous"):
-            setup.reset_auth(self.conn, 3, self.registry)
-        self.assertEqual(self.registry.cleared, [])
-        self.assertIsNone(store.open_setup_code(self.conn, "reset", 3))
+    def act_cli(self, name, **params):
+        return actions.perform(self.conn, name, params, actor="cli", via="cli")
 
-    def test_reset_auth_called_again_supersedes_the_earlier_code(self):
-        self.registry = FakeRegistry()
-        first = setup.reset_auth(self.conn, 3, self.registry)
-        second = setup.reset_auth(self.conn, 3, self.registry)
-        row = store.open_setup_code(self.conn, "reset", 3)
-        self.assertEqual(row["code_hash"], setup.hash_code(second))
-        self.assertNotEqual(setup.hash_code(first), setup.hash_code(second))
+    def test_a_restore_closes_links_and_does_not_offer_setup_again(self):
+        c = self.browser()
+        self.act_cli("grant.set", user_id=self.ann, scope="owner")
+        token = self.reset(self.ann)
+        self.act_cli("install.restored", source={"install_id": store.get_meta(self.conn, "install_id"), "install_epoch": 1, "created_at": store.now_iso(),
+                                                 "app_version": "x", "schema_version": store.SCHEMA_VERSION,
+                                                 "bundle_sha256": "0" * 64, "kind": "daily"})
+        self.assertEqual((self.status(c), self.check(c, token)["state"]), ("done", "unknown"))
+
+    def test_bad_names_and_passwords_spend_nothing(self):
+        c, token = self.browser(), self.link()
+        for name in (None, "", "-x", "a b", "ü"):
+            self.error(self.begin(c, token, username=name), 422, "validation")
+        self.error(self.begin(c, token, username="ANN"), 409, "conflict")
+        self.error(self.begin(c, token, password="short"), 422, "validation")
+        self.assertEqual(self.check(c, token)["state"], "open")
+
+    def test_a_signed_in_browser_is_told_to_sign_out(self):
+        c, token = self.browser(), self.link()
+        self.signed_in(c)
+        self.error(self.begin(c, token), 409, "conflict")
+
+    def test_a_lost_answer_to_the_confirmation_is_given_again_to_the_same_browser(self):
+        c, token = self.browser(), self.link()
+        seed = self.begun(c, token)
+        code = self.now_code(seed)
+        first = self.confirm(c, code)                          # written; say this never arrived
+        after = self.written(), self.rows("SELECT COUNT(*) FROM audit_log")
+        again = self.confirm(c, code)
+        self.assertEqual((again.status_code, again.json()), (200, first.json()), again.text)
+        self.clock.advance(seconds=90)                         # a newer code of the same app does it too
+        self.assertEqual(self.confirm(c, self.now_code(seed)).json(), first.json())
+        self.assertEqual((self.written(), self.rows("SELECT COUNT(*) FROM audit_log")), after, "nothing is written")
+        self.assertNotIn(first.json()["recovery_codes"][0], "\n".join(self.conn.iterdump()))
+        self.error(self.confirm(self.browser(), self.now_code(seed)), 409, "conflict")      # another browser
+        self.clock.advance(seconds=registration.PENDING_TTL_S)
+        self.error(self.confirm(c, self.now_code(seed)), 409, "conflict")
+
+    def test_the_repeated_answer_ends_with_wrong_codes_and_with_the_sign_in(self):
+        c = self.browser()
+        seed = self.begun(c, self.link())
+        done = self.confirm(c, self.now_code(seed)).json()
+        wrong = "000000" if self.now_code(seed) != "000000" else "111111"
+        for _ in range(registration.REPEAT_MISSES - 1):
+            self.error(self.confirm(c, wrong), 422, "validation")
+        self.assertEqual(self.confirm(c, self.now_code(seed)).json(), done)
+        self.error(self.confirm(c, wrong), 422, "validation")
+        self.error(self.confirm(c, self.now_code(seed)), 409, "conflict")
+
+        self.act_cli("grant.set", user_id=self.ann, scope="owner")
+        seed = self.begun(c, self.reset(self.ann), username=None)
+        self.assertEqual(self.confirm(c, self.now_code(seed)).status_code, 200)
+        self.log_in(c, "ann", PW2, seed)
+        self.error(self.confirm(c, self.now_code(seed)), 409, "conflict")
+
+    def test_the_password_hash_takes_a_hash_slot(self):
+        c, token = self.browser(), self.link()
+        with mock.patch.object(login, "HASH_WAIT_S", 0.1), mock.patch.object(login, "_slots", threading.Semaphore(0)):
+            self.error(self.begin(c, token), 503, "unavailable")
+
+    def test_guessed_tokens_are_rate_limited_per_address(self):
+        c = self.browser()
+        codes = [self.post(c, "setup/check", {"token": "A" * 43}).status_code for _ in range(40)]
+        self.assertIn(429, codes)
+        self.assertEqual(set(codes), {200, 429})
+        self.error(self.begin(c, "B" * 43), 429, "rate_limited")
+        self.assertEqual(self.check(self.browser(base.OTHER), "A" * 43)["state"], "unknown")
+
+    def test_junk_from_the_same_address_never_blocks_a_real_link(self):
+        c, link = self.browser(), self.link()
+        for _ in range(21):
+            r = self.post(c, "setup/check", {"token": "A" * 43})
+        self.error(r, 429, "rate_limited")
+        before = self.rows("SELECT COUNT(*) FROM auth_failures")
+        self.assertEqual(self.check(c, link)["state"], "open")
+        self.assertEqual(self.confirm(c, self.now_code(self.begun(c, link))).status_code, 200)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM auth_failures"), before)
+
+    def test_reaching_the_limit_with_junk_links_tells_the_owner_once(self):
+        c = self.browser()
+        for _ in range(19):
+            self.check(c, "A" * 43)
+        self.assertEqual(self.alerts, [])
+        for _ in range(6):
+            self.post(c, "setup/check", {"token": "short"})
+        self.assertEqual([subject for subject, _ in self.alerts], ["Many invalid setup links on the dashboard"])
+        self.assertNotIn(base.HOME, self.alerts[0][1])
+        self.error(self.sign_in(c), 429, "rate_limited")       # what the alert is about
+
+    def test_setup_writes_need_the_pre_session_and_say_why_they_are_refused(self):
+        c = self.browser()
+        body = {"token": "A" * 43}
+        r = c.post("/api/v1/setup/check", json=body, headers={"Origin": PUBLIC})
+        self.assertEqual(self.error(r, 403, "forbidden")["details"], {"reason": "no_session"})
+        self.me(c)
+        r = self.post(c, "setup/check", body, "wrong")
+        self.assertEqual(self.error(r, 403, "forbidden")["details"], {"reason": "csrf_token"})
+
+    def test_no_second_factor_is_told_apart(self):
+        self.person("bare")
+        r = self.sign_in(self.browser(), "bare")
+        self.assertEqual(self.error(r, 403, "forbidden")["details"], {"reason": "no_second_factor"})
+
+    def test_the_setup_actor_writes_only_while_it_spends_the_link(self):
+        def setup_act(name, **params):
+            return actions.perform(self.conn, name, params, actor="setup", via="dashboard")
+        for name, params in (("user.create_person", {"label": "x", "username": "x"}),
+                             ("auth.set_password", {"user_id": self.ann, "phc": "x"}),
+                             ("grant.set", {"user_id": self.ann, "scope": "owner"})):
+            with self.assertRaises(actions.Forbidden, msg=name):
+                setup_act(name, **params)
+        bob = self.person("bob")
+        token = self.reset(self.ann)
+        link = setup.find_link(self.conn, setup.hash_token(token))
+        with self.assertRaises(actions.Forbidden):              # a reset link: that user's factors and no other write
+            with store.transaction(self.conn):
+                setup_act("setup.claim_code", id=link.id, kind="reset", user_id=self.ann)
+                setup_act("grant.set", user_id=self.ann, scope="owner")
+        for name, params in (("user.create_person", {"label": "x", "username": "x"}),
+                             ("auth.set_password", {"user_id": bob, "phc": "x", "version": 0})):
+            with self.assertRaises(actions.Forbidden, msg=name):
+                with store.transaction(self.conn):
+                    setup_act("setup.claim_code", id=link.id, kind="reset", user_id=self.ann)
+                    setup_act(name, **params)
+
+    # ------------------------------------------------ reset-auth
+
+    def test_reset_signs_out_clears_and_lets_the_user_register_anew(self):
+        self.act_cli("grant.set", user_id=self.ann, scope="owner")
+        open_browser = self.browser()
+        self.signed_in(open_browser, remember_device=True)
+        for _ in range(3):
+            credentials.record_failure(self.conn, "ann", base.OTHER)
+        devices = "SELECT count(*) FROM remembered_devices WHERE revoked_at IS NULL"
+        self.assertEqual(self.rows(devices), [(1,)])
+        token = self.reset(self.ann)
+        self.assertEqual(self.failures(credentials.account_key("ann")), 0)
+        self.assertEqual(self.failures(credentials.address_key(base.OTHER)), 3)
+        self.assertEqual(self.rows(devices), [(0,)])
+        self.assertIsNone(self.me(open_browser)["user"])
+        self.assertEqual(self.rows("SELECT count(*) FROM auth_sessions WHERE ended_at IS NULL AND kind<>'pre'"),
+                         [(0,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM credentials WHERE user_id=?", self.ann), [(0,)])
+        c = self.browser()
+        self.assertEqual(self.check(c, token), {"state": "open", "kind": "reset", "username": "ann"})
+        self.error(self.begin(c, token, username="bob"), 422, "validation")
+        seed = self.begun(c, token, username=None)
+        self.assertEqual(self.confirm(c, self.now_code(seed)).status_code, 200)
+        self.assertEqual(self.log_in(c, "ann", PW2, seed), {"id": self.ann, "role": "owner", "name": "ann", "time_zone_set": False,
+                                                                "time_zone_moves_run_hours": True})
+        self.assertEqual(self.owners(), [(self.ann,)])
+        self.assertNotEqual(self.sign_in(self.browser(), "ann", PW).status_code, 200)
+        self.assertEqual(self.check(c, token)["state"], "unknown")
+
+    def test_a_reset_that_is_refused_changes_nothing(self):
+        def left():
+            return self.rows("SELECT count(*) FROM credentials"), self.rows("SELECT count(*) FROM setup_codes")
+        before = left()
+        for env in ({"CLAUDECODE": "1"}, {"CLAUDE_CODE_SESSION_ID": "s"}, {"AFCLAUDE_AGENT_ID": "a"},
+                    {"CLAUDE_GUARD_DISABLE": "1"}):
+            with self.assertRaises(setup.ClaudeRefused, msg=env):
+                setup.reset_auth(self.conn, self.ann, PUBLIC, env=env)
+            with self.assertRaises(setup.ClaudeRefused, msg=env):
+                setup.mint_first_owner_link(self.conn, PUBLIC, env=env)
+        with self.assertRaises(ValueError):
+            setup.reset_auth(self.conn, self.ann, "http://afc.example.test", env={})
+        with self.assertRaises(LookupError):
+            setup.reset_auth(self.conn, 999, PUBLIC, env={})
+        with mock.patch.object(setup, "_mint", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+            setup.reset_auth(self.conn, self.ann, PUBLIC, env={})
+        self.assertEqual(left(), before)
+
+    # ------------------------------------------------ the server's commands
+
+    def admin(self, *argv, terminal=True, **env):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"AFCLAUDE_PUBLIC_URL": PUBLIC, **env}), \
+                mock.patch.object(identity, "at_terminal", lambda: terminal), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = afclaude_admin.main(["--db", self.db, *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_admin_commands(self):
+        code, out, _ = self.admin("setup-link")
+        self.assertEqual(code, 0)
+        self.assertEqual(setup.find_link(self.conn, setup.hash_token(self.token(out.split()[-1]))).state, "open")
+        code, out, _ = self.admin("reset-auth", str(self.ann))
+        self.assertEqual((code, "ann" in out), (0, True))
+        for argv, env in ((("reset-auth", "999"), {}), (("setup-link",), {"CLAUDECODE": "1"}),
+                          (("setup-link",), {"AFCLAUDE_PUBLIC_URL": ""})):
+            code, out, err = self.admin(*argv, **env)
+            self.assertEqual((code, out), (1, ""), (argv, env))
+            self.assertTrue(err.startswith("afclaude admin: "), err)
+
+    def test_admin_commands_without_a_terminal_change_nothing(self):
+        """D-439: a chat's `docker exec` carries no mark of the chat, but has no terminal either."""
+        before = self.rows("SELECT COUNT(*) FROM audit_log"), self.rows("SELECT COUNT(*) FROM credentials")
+        for argv in (("setup-link",), ("reset-auth", str(self.ann))):
+            code, out, err = self.admin(*argv, terminal=False)
+            self.assertEqual((code, out), (1, ""), argv)
+            self.assertIn("docker exec -it afclaude-mcp afclaude admin " + " ".join(argv), err)
+        self.assertEqual((self.rows("SELECT COUNT(*) FROM audit_log"), self.rows("SELECT COUNT(*) FROM credentials")), before)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM setup_codes")[0][0], 0)
+
+    def test_a_terminal_is_both_ends(self):
+        for ends in ((True, True), (True, False), (False, True), (False, False)):
+            with mock.patch.object(sys, "stdin", mock.Mock(isatty=lambda: ends[0])), \
+                    mock.patch.object(sys, "stdout", mock.Mock(isatty=lambda: ends[1])):
+                self.assertEqual(identity.at_terminal(), all(ends), ends)
+
+    def test_the_setup_ends_with_the_link_where_the_dashboard_is_on(self):
+        said = []
+
+        def offer(terminal=True, **environ):
+            said.clear()
+            setup_steps.offer_owner_link(setup_steps.Env(self.conn, None, "cli", out=said.append, environ=environ,
+                                                         at_terminal=lambda: terminal))
+            return "\n".join(said)
+        self.assertEqual(offer(), "")
+        text = offer(AFCLAUDE_PUBLIC_URL=PUBLIC)
+        self.assertEqual(setup.find_link(self.conn, setup.hash_token(self.token(text.split()[-1]))).state, "open")
+        for refused in (offer(AFCLAUDE_PUBLIC_URL=PUBLIC, CLAUDECODE="1"),
+                        offer(terminal=False, AFCLAUDE_PUBLIC_URL=PUBLIC)):      # a logged run keeps no working link
+            self.assertNotIn("/setup#", refused)
+            self.assertIn("afclaude admin setup-link", refused)
+        for url in ("http://dash.example", "https://dash.example/mcp"):          # good enough for MCP only
+            self.assertIn("AFCLAUDE_PUBLIC_URL", offer(AFCLAUDE_PUBLIC_URL=url))
+        self.act_cli("grant.set", user_id=self.ann, scope="owner")
+        self.assertEqual(offer(AFCLAUDE_PUBLIC_URL=PUBLIC), "")
 
 
 if __name__ == "__main__":

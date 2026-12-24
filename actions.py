@@ -53,6 +53,7 @@ import copy
 import difflib
 import hashlib
 import inspect
+import ipaddress
 import json
 import logging
 import os
@@ -1043,6 +1044,34 @@ DAYS = schedule.DAYS
 GROUP_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 WINDOW_MODES = ("linked", "individual", "week", "link")
 SESSION_HOURS = afclaude_config.SESSION_LENGTH.total_seconds() / 3600   # 5: one session-limit window
+TRUSTED_PROXIES_MAX = 32
+_PRIVATE_V6 = ipaddress.IPv6Network("fc00::/7")
+
+
+def _address_ranges(v: Any, conn: sqlite3.Connection | None = None) -> list[str]:
+    """auth_trusted_proxies: IP addresses or CIDR ranges, normalized. A range too wide to be somebody's proxies is
+    refused (wider than IPv4 /8 or IPv6 /16, but for the private fc00::/7): any client could then name its own
+    address and dodge the sign-in limit. So is one that could never match (a zone, IPv4 written as IPv6)."""
+    if not isinstance(v, list) or len(v) > TRUSTED_PROXIES_MAX or not all(isinstance(x, str) for x in v):
+        raise ValueError(f"must be a list of at most {TRUSTED_PROXIES_MAX} addresses or ranges, got {v!r}")
+    out = []
+    for x in v:
+        try:
+            net = ipaddress.ip_network(x, strict=True)
+        except ValueError:
+            raise ValueError(f"{x!r} is not an IP address or a range like 192.0.2.0/24") from None
+        if isinstance(net, ipaddress.IPv6Network):
+            if "%" in x or net.network_address.ipv4_mapped is not None:
+                raise ValueError(f"{x!r}: give it without a zone, and an IPv4 address as IPv4")
+            narrow = net.prefixlen >= 16 or net.subnet_of(_PRIVATE_V6)
+        else:
+            narrow = net.prefixlen >= 8
+        if not narrow:
+            raise ValueError(f"{x!r} is too wide: name only the reverse proxies")
+        out.append(str(net))
+    return out
+
+
 SECTIONS = ("schedule", "budget", "automation", "storage", "auth", "host")
 
 
@@ -1423,12 +1452,6 @@ SETTINGS: dict[str, Setting] = {
                                         section="automation", kind="text"),
     "ui_chat_reset_hours": _num(5, 1, 168, "Dashboard message box to the task-manager (D-178): it starts "
                               "empty again after this many hours without a new message or answer", "automation"),
-    "preview_publish_enabled": _flag(False, "Owner preview build of the dashboard UI (D-211): "
-                                     "tools/build_preview.py (host-only, needs the pinned Node, D-292) builds and "
-                                     "publishes dashboard/web's dist-preview/ next to the quickview export, and "
-                                     "export_quickview.py's preview_block reports it in status.json; off = no "
-                                     "build, no publish, no new status.json field (default, until the website host has the "
-                                     "matching /private proxy, D-253's pattern)", "automation"),
     "stall_take_over_idle": _flag(True, "Dispatcher: an idle interactive process (e.g. an open terminal) "
                                   "that holds an approved stalled session is stopped so it can be continued",
                                   "automation"),
@@ -1619,6 +1642,10 @@ SETTINGS: dict[str, Setting] = {
                                "Dashboard: failed sign-ins allowed per account and per client address within "
                                "window_min minutes before exponential backoff (repeated failures alert)",
                                section="auth", kind="login_rate"),
+    "auth_trusted_proxies": Setting([], _address_ranges,
+                                    "Dashboard: addresses or ranges of the reverse proxies in front of it; only a "
+                                    "request from one of them may name the client's address (X-Forwarded-For)",
+                                    section="auth", kind="address_ranges"),
     # --- host (phase 6a W7 / 5d; design §10.4, D-229). 5d's X3 (not built) adds working_root and the
     # rest of this section's settings; it reuses this key rather than redefining it.
     # phase 5a A4 (§3.7): the proposal_alert tick tells the owner once about a proposal the task-manager has not
@@ -5292,6 +5319,16 @@ def _acting_user(ctx: Ctx, user_id: int) -> None:
         raise Forbidden(f"only user:{user_id} acts on this session (actor {ctx.actor})")
 
 
+def _same_password(conn: sqlite3.Connection, user_id: int, password_id: Any, version: Any) -> None:
+    """A login step resting on a checked password refuses once that password changed, so a half-done login
+    doesn't outlive it (phase 6a S6). Both None: the step rests on no password."""
+    if password_id is None and version is None:
+        return
+    row = store.get_credential(conn, user_id, "password")
+    if row is None or (row["id"], row["version"]) != (password_id, version):
+        raise Conflict(f"the password of user {user_id} changed since it was checked")
+
+
 def _open_session(conn: sqlite3.Connection, id_sha256: Any) -> store.Row:
     row = store.get_auth_session(conn, _sha256_hex(id_sha256, "id_sha256"))
     if row is None:
@@ -5303,12 +5340,19 @@ def _open_session(conn: sqlite3.Connection, id_sha256: Any) -> store.Row:
 
 @action("auth.session_login", "auth_session", secret=("id_sha256", "csrf_sha256", "replaces"))
 def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha256: Any, csrf_sha256: Any,
-                       factors: Any, replaces: Any = None, user_agent: Any = None) -> Result:
-    """A completed login (the factor rule is the caller's, dashboard.auth.factors): a new full session
-    with a fresh id. `replaces`: the id hash of the session this browser had (its pre-session), ended
-    'rotated'. -> {session_id, ended: {row id: reason}}."""
+                       factors: Any, replaces: Any = None, user_agent: Any = None, password_id: Any = None,
+                       password_version: Any = None) -> Result:
+    """A completed login (the factor rule is the caller's, dashboard.auth.factors) of an active person: a new
+    full session with a fresh id. `replaces`: the id hash of the session this browser had (its pre-session),
+    ended 'rotated'. password_id / password_version: the password the login was checked against, refused
+    (Conflict) when it changed since. The re-auth window (authenticated_at) starts only when `factors` are a
+    complete login by themselves: one that a remembered device stood in for never counts as a step-up (D-179).
+    -> {session_id, ended: {row id: reason}}."""
+    from dashboard.auth import factors as rule
     uid = _user_id(user_id)
     _acting_user(ctx, uid)
+    _person(conn, uid)
+    _same_password(conn, uid, password_id, password_version)
     new_hash, csrf = _sha256_hex(id_sha256, "id_sha256"), _sha256_hex(csrf_sha256, "csrf_sha256")
     done, agent = _factor_list(factors), _user_agent(user_agent)
     lifetimes = AuthLifetimes(conn)
@@ -5332,7 +5376,7 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
         store.end_auth_session(conn, row["id"], "evicted")
         ended[str(row["id"])] = "evicted"
     sid = store.add_auth_session(conn, new_hash, uid, csrf, factors=done, user_agent=agent,
-                                 authenticated_at=store.now_iso())
+                                 authenticated_at=store.now_iso() if rule.is_complete(done) else None)
     return Result({"session_id": sid, "ended": ended}, sid, None,
                   {"user_id": uid, "factors": done, "ended": ended})
 
@@ -5420,7 +5464,7 @@ def auth_session_touch(conn: sqlite3.Connection, session_id: int) -> bool:
 # Changing or clearing a factor ends the user's other sessions (`keep`: the caller's own, by its id's sha256;
 # none = all of them) and forgets every remembered device, in the same transaction. A machine user has no login
 # and touches no factor; a machine owner may still create a person, end sessions and forget devices (D-198).
-# "login" is the dashboard's login endpoint, before there is a user. Nothing calls these until S6.
+# "login" is the dashboard's login endpoint, before there is a user.
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")   # ASCII: the column's NOCASE folds only that
 SEALED_RE = re.compile(r"^v1:[0-9a-f]{12}:[A-Za-z0-9_=-]{1,512}:[A-Za-z0-9_=-]{1,512}\Z")   # masterkey.seal
@@ -5595,7 +5639,7 @@ def auth_use_totp_step(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, step: A
 
 @action("auth.set_recovery_codes", "user", secret=("sealed_pepper", "hashes", "keep"))
 def auth_set_recovery_codes(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, sealed_pepper: Any, hashes: Any,
-                            keep: Any = None) -> Result:
+                            keep: Any = None, version: Any = None) -> Result:
     """A new set of recovery codes (their hashes under the sealed pepper); every old code stops working.
     -> {user_id, version, codes, ended_sessions, forgotten_devices}."""
     from dashboard.auth import recovery
@@ -5606,7 +5650,7 @@ def auth_set_recovery_codes(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, se
     checked = [_sha256_hex(h, "a recovery code hash") for h in hashes]
     if len(set(checked)) != len(checked):
         raise ValueError("the recovery code hashes must differ")
-    res = _set_factor(conn, uid, "recovery_pepper", _sealed(sealed_pepper, "sealed_pepper"), keep, None)
+    res = _set_factor(conn, uid, "recovery_pepper", _sealed(sealed_pepper, "sealed_pepper"), keep, version)
     store.put_recovery_codes(conn, uid, checked)
     res.result["codes"] = len(checked)
     return res
@@ -5627,11 +5671,12 @@ def auth_use_recovery_code(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, cod
 
 @action("auth.remember_device", "user", secret=("token_sha256",))
 def auth_remember_device(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, token_sha256: Any,
-                         user_agent: Any = None) -> Result:
+                         user_agent: Any = None, password_id: Any = None, password_version: Any = None) -> Result:
     """This browser skips the second factor for auth_remember_device_days (D-179), never a step-up.
-    -> {user_id, device_id, expires_at}."""
+    password_id / password_version as for auth.session_login. -> {user_id, device_id, expires_at}."""
     _refuse_autonomous(conn, ctx, "auth.remember_device")
     uid = _person(conn, user_id)["id"]
+    _same_password(conn, uid, password_id, password_version)
     token = _sha256_hex(token_sha256, "token_sha256")
     if user_agent is not None and not isinstance(user_agent, str):
         raise ValueError("user_agent must be text")
@@ -5669,6 +5714,18 @@ def auth_clear_factors(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Resu
                   changed=bool(kinds or ended or forgotten))
 
 
+@action("auth.clear_failures", "user", secret=("keys",))
+def auth_clear_failures(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, keys: Any) -> Result:
+    """Forget the failed sign-ins counted under the account's keys (`admin reset-auth`: a locked-out owner
+    gets in at once; an address's own count stays). -> {user_id, cleared}."""
+    _refuse_autonomous(conn, ctx, "auth.clear_failures")
+    uid = _person(conn, user_id, active=False)["id"]
+    if not isinstance(keys, (list, tuple)) or not 1 <= len(keys) <= FAILURE_KEYS_MAX:
+        raise ValueError(f"keys must be a list of 1-{FAILURE_KEYS_MAX} hashes")
+    n = store.delete_auth_failures(conn, [_sha256_hex(k, "a failure key") for k in keys])
+    return Result({"user_id": uid, "cleared": n}, uid, {"failures": n}, {"failures": 0}, changed=bool(n))
+
+
 @action("auth.record_failure", "auth_failure", secret=("keys",))
 def auth_record_failure(conn: sqlite3.Connection, ctx: Ctx, keys: Any) -> Result:
     """One failed login, counted under each of `keys` (hashes of the account and of the address,
@@ -5689,12 +5746,10 @@ def auth_record_failure(conn: sqlite3.Connection, ctx: Ctx, keys: Any) -> Result
 
 # ---------------------------------------------------------------- setup codes (phase 6a W7)
 #
-# docs/phase6a_plan.md §3.7, design §9.3 / §10.4. dashboard/setup.py generates the raw code, hashes it
-# and (for 'first_owner') races to claim it and create the first owner in one transaction; this module
-# never sees a raw code, only its sha256 (mint_code's caller hashes it) and a row id (claim_code's
-# caller already matched the submission against the open row in constant time, store.open_setup_code).
-# The actual 'first_owner' -> a user row is 5a's (store.setup_codes has no users FK yet, §7.1): until
-# then dashboard.setup's OwnerRegistry hook raises, same as sessions.py's no_roles.
+# docs/phase6a_plan.md §3.5 (S7). dashboard/setup.py generates the raw token of a setup or reset link and
+# hashes it; this module only ever sees its sha256. For 'first_owner' the claim, the new user, its owner
+# grant and its factors are one transaction, written as the actor "setup" (permissions.py allows it those
+# only while that transaction spends the link).
 
 SETUP_CODE_TTL_MAX_H = 24 * 30
 
@@ -5713,15 +5768,16 @@ def _setup_code_id(v: Any) -> int:
 def setup_mint_code(conn: sqlite3.Connection, ctx: Ctx, kind: Any, code_hash: Any, ttl_hours: Any,
                     user_id: Any = None) -> Result:
     """A fresh one-time code, already hashed by the caller: dashboard/setup.py generates the raw
-    code and keeps it only long enough to print or show it once, never passing it to this module or
-    into the audit log. 'first_owner' (user_id None, minted while the install has no owner yet --
-    this module can't check that itself without 5a's users table, so the caller decides when) or
-    'reset' (user_id set, afclaude admin reset-auth). Supersedes any other open code of the same
+    token and keeps it only long enough to print it once, never passing it to this module or into
+    the audit log. 'first_owner' (user_id None, refused once a person is an owner) or 'reset'
+    (user_id set, afclaude admin reset-auth). Supersedes any other open code of the same
     (kind, user_id) first, so at most one is ever live. -> {id, kind, user_id, expires_at}."""
     _refuse_machine(ctx, "setup.mint_code")
     _refuse_autonomous(conn, ctx, "setup.mint_code")
     k, h = _setup_kind(kind), _sha256_hex(code_hash, "code_hash")
     uid = None if user_id is None else _user_id(user_id)
+    if k == "first_owner" and store.has_person_owner(conn):
+        raise store.InvalidTransition("the dashboard has an owner already: no new setup link")
     if isinstance(ttl_hours, bool) or not isinstance(ttl_hours, (int, float)) or not 0 < ttl_hours <= SETUP_CODE_TTL_MAX_H:
         raise ValueError(f"ttl_hours must be a number in (0, {SETUP_CODE_TTL_MAX_H}]")
     expires_at = store.iso_ms(store._utcnow() + timedelta(hours=ttl_hours))
@@ -5733,11 +5789,11 @@ def setup_mint_code(conn: sqlite3.Connection, ctx: Ctx, kind: Any, code_hash: An
 
 @action("setup.claim_code", "setup_code")
 def setup_claim_code(conn: sqlite3.Connection, ctx: Ctx, id: Any, kind: Any, user_id: Any = None) -> Result:
-    """Spend one setup code by row id: the caller already matched the submitted code against this
-    row in constant time (dashboard.setup.SetupFlow, store.open_setup_code) and names the (kind,
-    user_id) it expects, so a claim can't be replayed against a different code than the one it was
-    checked against. Single use and not expired; store.claim_setup_code's UPDATE ... WHERE used_at IS
-    NULL is the race guard (two browsers claiming the same code: one winner). -> {id, kind, user_id}."""
+    """Spend one setup code by row id: the caller found the row by the submitted token's hash
+    (dashboard.setup) and names the (kind, user_id) it expects. Single use and not expired;
+    store.claim_setup_code's UPDATE ... WHERE used_at IS NULL is the race guard (two browsers
+    claiming the same code: one winner). Marks the connection's transaction as spending this link,
+    which is what lets the `setup` actor write the registration. -> {id, kind, user_id}."""
     cid, k = _setup_code_id(id), _setup_kind(kind)
     uid = None if user_id is None else _user_id(user_id)
     row = store.get_setup_code_by_id(conn, cid)
@@ -5750,6 +5806,7 @@ def setup_claim_code(conn: sqlite3.Connection, ctx: Ctx, id: Any, kind: Any, use
         raise store.InvalidTransition("this code has expired")
     if not store.claim_setup_code(conn, cid, now):
         raise store.InvalidTransition("this code has already been used")   # lost the race
+    store.mark_spending_link(conn, k, uid)
     return Result({"id": cid, "kind": k, "user_id": uid}, cid, {"used_at": None}, {"used_at": now})
 
 

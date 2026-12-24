@@ -4113,6 +4113,31 @@ def prune_auth_failures(conn: sqlite3.Connection, before: str) -> int:
     return conn.execute("DELETE FROM auth_failures WHERE at < ?", (before,)).rowcount
 
 
+def delete_auth_failures(conn: sqlite3.Connection, key_hashes: Sequence[str]) -> int:
+    """Forget what is counted under these keys (admin reset-auth). -> rows removed."""
+    return sum(conn.execute("DELETE FROM auth_failures WHERE key_hash=?", (k,)).rowcount for k in key_hashes)
+
+
+def has_person_owner(conn: sqlite3.Connection) -> bool:
+    """Whether an unrevoked person holds the owner role: a machine or a revoked owner can't sign in to the
+    dashboard, so neither closes its setup."""
+    return conn.execute("SELECT 1 FROM grants g JOIN users u ON u.id = g.user_id WHERE g.scope='owner' "
+                        "AND u.kind='person' AND u.revoked_at IS NULL LIMIT 1").fetchone() is not None
+
+
+def first_person_owner(conn: sqlite3.Connection) -> int | None:
+    """Whoever was the first to have both a sign-in and the owner role (D-446). Read from the append-only audit
+    log, not from the grants: a first owner whose role was taken away or who was revoked keeps the place, so
+    nobody moves up to it."""
+    r = conn.execute(
+        "SELECT o.user_id FROM (SELECT id, ts, CASE action WHEN 'grant.set' THEN json_extract(after, '$.user_id') "
+        "ELSE CAST(target_id AS INTEGER) END AS user_id FROM audit_log WHERE (action='grant.set' "
+        "AND json_extract(after, '$.scope')='owner') OR (action='grant.sync_groups' AND EXISTS (SELECT 1 FROM "
+        "json_each(after, '$.added') WHERE json_extract(value, '$.scope')='owner'))) o "
+        "JOIN person_logins p ON p.user_id = o.user_id ORDER BY MAX(o.ts, p.created_at), o.id LIMIT 1").fetchone()
+    return None if r is None else int(r[0])
+
+
 SETUP_CODE_KINDS = ("first_owner", "reset")
 
 
@@ -4139,7 +4164,7 @@ def add_setup_code(conn: sqlite3.Connection, kind: str, user_id: int | None, cod
 
 def open_setup_code(conn: sqlite3.Connection, kind: str, user_id: int | None) -> Row | None:
     """The one live (unused, not necessarily unexpired) code of this (kind, user_id), if any.
-    dashboard.setup compares the submitted code against it in constant time."""
+    The tests read it; a link is looked up by its token's hash (open_setup_code_by_hash)."""
     r = conn.execute("SELECT * FROM setup_codes WHERE kind=? AND user_id IS ? AND used_at IS NULL "
                      "ORDER BY id DESC LIMIT 1", (kind, user_id)).fetchone()
     return dict(r) if r else None
@@ -4148,6 +4173,31 @@ def open_setup_code(conn: sqlite3.Connection, kind: str, user_id: int | None) ->
 def get_setup_code_by_id(conn: sqlite3.Connection, code_id: int) -> Row | None:
     r = conn.execute("SELECT * FROM setup_codes WHERE id=?", (code_id,)).fetchone()
     return dict(r) if r else None
+
+
+def open_setup_code_by_hash(conn: sqlite3.Connection, code_hash: str) -> Row | None:
+    """The unused (not necessarily unexpired) code with this hash, of either kind."""
+    r = conn.execute("SELECT * FROM setup_codes WHERE code_hash=? AND used_at IS NULL", (code_hash,)).fetchone()
+    return dict(r) if r else None
+
+
+def mark_spending_link(conn: sqlite3.Connection, kind: str, user_id: int | None) -> None:
+    """This connection's transaction is spending a setup link: it may write what that link registers
+    (permissions.py). A temp table, so a rollback takes the mark along with the claim."""
+    conn.execute("CREATE TEMP TABLE IF NOT EXISTS spending_link (kind TEXT NOT NULL, user_id INTEGER)")
+    conn.execute("DELETE FROM temp.spending_link")
+    conn.execute("INSERT INTO temp.spending_link(kind, user_id) VALUES (?, ?)", (kind, user_id))
+
+
+def spending_link(conn: sqlite3.Connection) -> Row | None:
+    if conn.execute("SELECT 1 FROM temp.sqlite_master WHERE name='spending_link'").fetchone() is None:
+        return None
+    r = conn.execute("SELECT kind, user_id FROM temp.spending_link").fetchone()
+    return dict(r) if r else None
+
+
+def end_spending_link(conn: sqlite3.Connection) -> None:
+    conn.execute("DROP TABLE IF EXISTS temp.spending_link")
 
 
 def claim_setup_code(conn: sqlite3.Connection, code_id: int, now: str) -> bool:

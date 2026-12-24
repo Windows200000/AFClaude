@@ -104,6 +104,56 @@
     "title": "ErrorResponse",
     "type": "object"
    },
+   "FactorRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/auth/factor: the code after the password.",
+    "properties": {
+     "code": {
+      "maxLength": 64,
+      "title": "Code",
+      "type": "string"
+     },
+     "kind": {
+      "enum": [
+       "totp",
+       "recovery_code"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "remember_device": {
+      "default": false,
+      "title": "Remember Device",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "kind",
+     "code"
+    ],
+    "title": "FactorRequest",
+    "type": "object"
+   },
+   "ForbiddenDetails": {
+    "additionalProperties": false,
+    "description": "`error.details` of a 403 with a reason.",
+    "properties": {
+     "reason": {
+      "enum": [
+       "no_session",
+       "csrf_token",
+       "no_second_factor"
+      ],
+      "title": "Reason",
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "title": "ForbiddenDetails",
+    "type": "object"
+   },
    "HealthResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/health (public, no secrets): `db` is \"ok\" or the kind of the database problem\n(store.health(): missing, read_only, disk_full, corrupt, schema_too_new, ...).",
@@ -129,9 +179,83 @@
     "type": "object"
    },
    "JsonValue": {},
+   "LoginRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/auth/login (public, with a pre-session's CSRF token).",
+    "properties": {
+     "password": {
+      "maxLength": 512,
+      "title": "Password",
+      "type": "string"
+     },
+     "username": {
+      "maxLength": 64,
+      "title": "Username",
+      "type": "string"
+     }
+    },
+    "required": [
+     "username",
+     "password"
+    ],
+    "title": "LoginRequest",
+    "type": "object"
+   },
+   "LoginResponse": {
+    "additionalProperties": false,
+    "description": "What a sign-in step ends with. `csrf_token` replaces the one before (the session id changed);\nafter `signed_in`, `me` says who. Else one of `second_factors` is owed (auth/factor).\n`remember_days`: how long \"remember this device\" lasts (0: not offered).",
+    "properties": {
+     "csrf_token": {
+      "title": "Csrf Token",
+      "type": "string"
+     },
+     "remember_days": {
+      "title": "Remember Days",
+      "type": "integer"
+     },
+     "second_factors": {
+      "items": {
+       "enum": [
+        "totp",
+        "recovery_code"
+       ],
+       "type": "string"
+      },
+      "title": "Second Factors",
+      "type": "array"
+     },
+     "signed_in": {
+      "title": "Signed In",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "signed_in",
+     "csrf_token",
+     "second_factors",
+     "remember_days"
+    ],
+    "title": "LoginResponse",
+    "type": "object"
+   },
+   "LogoutResponse": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/auth/logout: always false.",
+    "properties": {
+     "signed_in": {
+      "title": "Signed In",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "signed_in"
+    ],
+    "title": "LogoutResponse",
+    "type": "object"
+   },
    "MeResponse": {
     "additionalProperties": false,
-    "description": "GET /api/v1/me (public): the signed-in user or null, the session's CSRF token (the client keeps\nit in memory only and sends it as X-CSRF-Token on every write) and the display time zone.",
+    "description": "GET /api/v1/me (public): the signed-in user or null, the session's CSRF token (the client keeps\nit in memory only and sends it as X-CSRF-Token on every write) and the display time zone: the\nsigned-in person's own, else the run windows'.",
     "properties": {
      "csrf_token": {
       "title": "Csrf Token",
@@ -167,6 +291,10 @@
       "title": "Id",
       "type": "integer"
      },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
      "role": {
       "anyOf": [
        {
@@ -183,11 +311,22 @@
        }
       ],
       "title": "Role"
+     },
+     "time_zone_moves_run_hours": {
+      "title": "Time Zone Moves Run Hours",
+      "type": "boolean"
+     },
+     "time_zone_set": {
+      "title": "Time Zone Set",
+      "type": "boolean"
      }
     },
     "required": [
      "id",
-     "role"
+     "role",
+     "name",
+     "time_zone_set",
+     "time_zone_moves_run_hours"
     ],
     "title": "MeUser",
     "type": "object"
@@ -197,6 +336,232 @@
     "title": "SanitizedHtml",
     "type": "string",
     "x-brand": "SanitizedHtml"
+   },
+   "SetupBeginRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/setup/begin: the link's token, the sign-in name (a reset link has one already) and the\npassword.",
+    "properties": {
+     "password": {
+      "maxLength": 512,
+      "title": "Password",
+      "type": "string"
+     },
+     "token": {
+      "maxLength": 64,
+      "title": "Token",
+      "type": "string"
+     },
+     "username": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Username"
+     }
+    },
+    "required": [
+     "token",
+     "password"
+    ],
+    "title": "SetupBeginRequest",
+    "type": "object"
+   },
+   "SetupBeginResponse": {
+    "additionalProperties": false,
+    "description": "The authenticator to add: scan `qr_svg` (a data: image of `provisioning_uri`) or type the seed, then\nsend a code to setup/confirm. Nothing is written yet; this lasts 10 minutes.",
+    "properties": {
+     "kind": {
+      "enum": [
+       "first_owner",
+       "reset"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "provisioning_uri": {
+      "title": "Provisioning Uri",
+      "type": "string"
+     },
+     "qr_svg": {
+      "title": "Qr Svg",
+      "type": "string"
+     },
+     "seed_base32": {
+      "title": "Seed Base32",
+      "type": "string"
+     },
+     "username": {
+      "title": "Username",
+      "type": "string"
+     }
+    },
+    "required": [
+     "username",
+     "kind",
+     "provisioning_uri",
+     "seed_base32",
+     "qr_svg"
+    ],
+    "title": "SetupBeginResponse",
+    "type": "object"
+   },
+   "SetupCheckRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/setup/check: what the page's link is, before it shows a form. Spends nothing.",
+    "properties": {
+     "token": {
+      "maxLength": 64,
+      "title": "Token",
+      "type": "string"
+     }
+    },
+    "required": [
+     "token"
+    ],
+    "title": "SetupCheckRequest",
+    "type": "object"
+   },
+   "SetupCheckResponse": {
+    "additionalProperties": false,
+    "description": "`kind`: set unless `unknown`. `username`: the account of an open reset link.",
+    "properties": {
+     "kind": {
+      "anyOf": [
+       {
+        "enum": [
+         "first_owner",
+         "reset"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Kind"
+     },
+     "state": {
+      "enum": [
+       "open",
+       "expired",
+       "unknown"
+      ],
+      "title": "State",
+      "type": "string"
+     },
+     "username": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Username"
+     }
+    },
+    "required": [
+     "state",
+     "kind",
+     "username"
+    ],
+    "title": "SetupCheckResponse",
+    "type": "object"
+   },
+   "SetupConfirmRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/setup/confirm: a code of the new authenticator.",
+    "properties": {
+     "code": {
+      "maxLength": 64,
+      "title": "Code",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code"
+    ],
+    "title": "SetupConfirmRequest",
+    "type": "object"
+   },
+   "SetupConfirmResponse": {
+    "additionalProperties": false,
+    "description": "The account is set up; sign in with it (auth/login). `recovery_codes` are shown this once\n(sent again within ten minutes, the same browser gets the same answer: the first may be lost).",
+    "properties": {
+     "recovery_codes": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Recovery Codes",
+      "type": "array"
+     },
+     "username": {
+      "title": "Username",
+      "type": "string"
+     }
+    },
+    "required": [
+     "username",
+     "recovery_codes"
+    ],
+    "title": "SetupConfirmResponse",
+    "type": "object"
+   },
+   "SetupStatusResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/setup/status (public): `done` once a person is an owner. A reset link works either way.",
+    "properties": {
+     "status": {
+      "enum": [
+       "open",
+       "done"
+      ],
+      "title": "Status",
+      "type": "string"
+     }
+    },
+    "required": [
+     "status"
+    ],
+    "title": "SetupStatusResponse",
+    "type": "object"
+   },
+   "TimeZoneRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/account/time-zone: the zone to show times in (an IANA name); the first owner's first\nchoice is also the run windows' (docs/phase6a_plan.md §S8, D-446).",
+    "properties": {
+     "time_zone": {
+      "maxLength": 64,
+      "title": "Time Zone",
+      "type": "string"
+     }
+    },
+    "required": [
+     "time_zone"
+    ],
+    "title": "TimeZoneRequest",
+    "type": "object"
+   },
+   "TimeZoneResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "time_zone": {
+      "title": "Time Zone",
+      "type": "string"
+     }
+    },
+    "required": [
+     "time_zone"
+    ],
+    "title": "TimeZoneResponse",
+    "type": "object"
    }
   }
  },
@@ -206,6 +571,154 @@
  },
  "openapi": "3.1.0",
  "paths": {
+  "/api/v1/account/time-zone": {
+   "post": {
+    "operationId": "account_time_zone",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TimeZoneRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TimeZoneResponse"
+        }
+       }
+      },
+      "description": "Set your display time zone; the first owner's first choice also sets the run windows'. 422: unknown zone."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Set your display time zone; the first owner's first choice also sets the run windows'. 422: unknown zone.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/auth/factor": {
+   "post": {
+    "operationId": "auth_factor",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FactorRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LoginResponse"
+        }
+       }
+      },
+      "description": "The code after the password (authenticator or recovery code). 401: start over, 422: wrong code, 429 too many tries."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The code after the password (authenticator or recovery code). 401: start over, 422: wrong code, 429 too many tries.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/auth/login": {
+   "post": {
+    "operationId": "auth_login",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LoginRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LoginResponse"
+        }
+       }
+      },
+      "description": "Sign in with name and password. Signed in on a remembered device; else the codes owed. 422 wrong name or password, 429 too many tries (Retry-After), 503 busy."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Sign in with name and password. Signed in on a remembered device; else the codes owed. 422 wrong name or password, 429 too many tries (Retry-After), 503 busy.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/auth/logout": {
+   "post": {
+    "operationId": "auth_logout",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LogoutResponse"
+        }
+       }
+      },
+      "description": "Sign out: ends this session."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Sign out: ends this session.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
   "/api/v1/health": {
    "get": {
     "operationId": "health",
@@ -302,6 +815,152 @@
     "summary": "This API's OpenAPI 3.1 document.",
     "x-access": "session",
     "x-role": "viewer"
+   }
+  },
+  "/api/v1/setup/begin": {
+   "post": {
+    "operationId": "setup_begin",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SetupBeginRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupBeginResponse"
+        }
+       }
+      },
+      "description": "The link's token, name and password; answers the authenticator to add. 404 dead link, 409 name taken, 422 name or password rule, 429 too many tries, 503 busy."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The link's token, name and password; answers the authenticator to add. 404 dead link, 409 name taken, 422 name or password rule, 429 too many tries, 503 busy.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/setup/check": {
+   "post": {
+    "operationId": "setup_check",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SetupCheckRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupCheckResponse"
+        }
+       }
+      },
+      "description": "What a setup or reset link is: state, kind, a reset's account. Spends nothing. 429 too many tries."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "What a setup or reset link is: state, kind, a reset's account. Spends nothing. 429 too many tries.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/setup/confirm": {
+   "post": {
+    "operationId": "setup_confirm",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SetupConfirmRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupConfirmResponse"
+        }
+       }
+      },
+      "description": "A code of the new authenticator: the account is written and the recovery codes shown once. 404 dead link, 409 start over, 422 wrong code."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A code of the new authenticator: the account is written and the recovery codes shown once. 404 dead link, 409 start over, 422 wrong code.",
+    "x-access": "public"
+   }
+  },
+  "/api/v1/setup/status": {
+   "get": {
+    "operationId": "setup_status",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupStatusResponse"
+        }
+       }
+      },
+      "description": "Whether the first owner is still to be set up."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Whether the first owner is still to be set up.",
+    "x-access": "public"
    }
   }
  }

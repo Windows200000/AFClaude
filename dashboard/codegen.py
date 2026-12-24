@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 from pydantic.json_schema import JsonSchemaMode, models_json_schema
 
-from dashboard.api_types import ErrorResponse, SanitizedHtml
+from dashboard.api_types import ErrorResponse, ForbiddenDetails, SanitizedHtml
 from dashboard.errors import ERROR_CODES
 
 if TYPE_CHECKING:
@@ -63,6 +63,7 @@ def openapi(endpoints: Sequence[Endpoint]) -> dict[str, Any]:
             wanted.append((ep.params, "validation"))
         wanted.append((ep.response, "serialization"))
     wanted.append((ErrorResponse, "serialization"))
+    wanted.append((ForbiddenDetails, "serialization"))   # inside the free-form `details`: declared on its own
     wanted.append((SanitizedHtml, "serialization"))     # always generated: the frontend's HTML sink takes it
     unique = list(dict.fromkeys(wanted))
     refs, top = models_json_schema(unique, ref_template=REF)

@@ -255,8 +255,10 @@ class Base(unittest.TestCase):
 
 class RouteTable(Base):
     def test_only_the_allowed_endpoints_are_public(self):
-        self.assertEqual({e.name for e in ENDPOINTS if e.access == "public"}, {"health", "me"})
-        self.assertEqual(routes.PUBLIC_ALLOWED, frozenset({"health", "me"}))
+        public = {"health", "me", "auth_login", "auth_factor",
+                  "setup_status", "setup_check", "setup_begin", "setup_confirm"}
+        self.assertEqual({e.name for e in ENDPOINTS if e.access == "public"}, public)
+        self.assertEqual(routes.PUBLIC_ALLOWED, frozenset(public))
 
     def test_every_session_endpoint_refuses_without_a_session(self):
         for ep in ENDPOINTS:

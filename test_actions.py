@@ -623,6 +623,11 @@ class Autonomous(Base):
 
 
 class SettingActions(Base):
+    def test_a_stored_value_of_a_removed_setting_is_left_unread(self):
+        store.put_setting(self.conn, "preview_publish_enabled", True, "cli")
+        self.assertNotIn("preview_publish_enabled", actions.settings(self.conn))
+        self.assertEqual(actions.get_setting(self.conn, "ui_chat_reset_hours"), 5.0)
+
     def test_defaults_reproduce_todays_behaviour(self):
         s = actions.settings(self.conn)
         self.assertEqual(set(s), set(actions.SETTINGS))
@@ -641,7 +646,7 @@ class SettingActions(Base):
                           "sprint_end_mode": "week-full", "sprint_session_stop_pct": 93.0,      # D-403, D-405
                           "sprint_final_hour_pct": 99.0, "sprint_keepwarm_min": 45.0, "sprint_resume_wait_min": 10.0,
                           "compaction_enabled": True, "compaction_threshold_tokens": 150_000,
-                          "ui_chat_reset_hours": 5.0, "preview_publish_enabled": False,
+                          "ui_chat_reset_hours": 5.0,
                           "automation_paused": False, "automation_paused_reason": "",
                           "stall_take_over_idle": True, "stall_verify_minutes": 15.0,
                           "cleanup_finished_grace_minutes": 10.0, "cleanup_idle_hours": 2.0,
@@ -672,6 +677,7 @@ class SettingActions(Base):
                           "auth_remember_device_days": 7, "auth_reauth_window_min": 10,
                           "auth_max_sessions_per_user": 10,
                           "auth_login_rate": {"account_failures": 5, "ip_failures": 20, "window_min": 15},
+                          "auth_trusted_proxies": [],
                           "claude_plan": "unset",
                           "working_root": None, "working_root_origin": None, "claude_config_mode": "separate",
                           "claude_transcript_retention_days": 90, "owner_session_continuation": True})
@@ -1327,6 +1333,7 @@ class EveryAction(Base):
             ("auth.forget_devices", {"user_id": 3}),
             ("auth.clear_factors", {"user_id": 3}),
             ("auth.record_failure", {"keys": ["8" * 64]}),
+            ("auth.clear_failures", {"user_id": 3, "keys": ["8" * 64]}),
         ]
         # a new action needs a line here; decision.seed is CLI-only (refused for the dashboard), its audit rows
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row

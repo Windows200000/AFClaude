@@ -1,0 +1,158 @@
+// What needs the reader (design F1, D-083, D-300): open questions, each with its own answer
+// field, decisions to confirm, replies that ask something back (D-324), and the notices.
+import { h } from "preact";
+import { useState } from "preact/hooks";
+import { Tooltip } from "../components/tooltip.ts";
+import { Bubbles, ThreadCard } from "./messages.ts";
+import { Age, Field, Heading, type Clock } from "./parts.ts";
+import {
+  mayAnswer, repliesForYou, type HomeActions, type HomeData, type Notice, type Proposal, type Question,
+} from "./types.ts";
+
+function QuestionCard(props: { readonly question: Question; readonly project: string; readonly clock: Clock;
+  readonly canAnswer: boolean; readonly actions: HomeActions }) {
+  const { question, actions } = props;
+  const [text, setText] = useState("");
+  return h("article", { className: "item question" }, [
+    h("header", { className: "item-head" }, [
+      h("span", { className: "tag" }, props.project),
+      question.blocking
+        ? h(Tooltip, {
+          short: "A task is stopped until this is answered.",
+          children: h("span", { className: "tag tag--blocked" }, "Blocking"),
+        })
+        : null,
+      h("span", { className: "spacer" }),
+      h(Age, { at: question.at, clock: props.clock }),
+    ]),
+    h("p", { className: "item-text" }, question.text),
+    question.options.length === 0
+      ? null
+      : h("div", { className: "options" }, question.options.map((option) => {
+        const value = `${option.key}) ${option.text}`;
+        const label = [h("span", { className: "option-key" }, option.key), h("span", null, option.text)];
+        return !props.canAnswer
+          ? h("div", { key: option.key, className: "option option--static" }, label)
+          : h("button", {
+            key: option.key,
+            type: "button",
+            className: text === value ? "option option--picked" : "option",
+            "aria-pressed": text === value ? "true" : "false",
+            onClick: () => setText(value),
+          }, label);
+      })),
+    !props.canAnswer
+      ? null
+      : h(Field, {
+        placeholder: "Your answer",
+        button: "Answer",
+        value: text,
+        onValue: setText,
+        onSend: (answer) => actions.answer(question.id, answer),
+      }),
+  ]);
+}
+
+function ProposalCard(props: { readonly proposal: Proposal; readonly project: string; readonly clock: Clock;
+  readonly canAnswer: boolean; readonly actions: HomeActions }) {
+  const { proposal, actions } = props;
+  return h("article", { className: "item proposal" }, [
+    h("header", { className: "item-head" }, [
+      h("span", { className: "tag" }, props.project),
+      h(Tooltip, {
+        short: "Claude wants to change something you decided.",
+        verbose: "What you decided stays in force until you confirm the change here.",
+        children: h("span", { className: "tag tag--decision" }, "Confirm a change"),
+      }),
+      h("span", { className: "spacer" }),
+      h(Age, { at: proposal.at, clock: props.clock }),
+    ]),
+    h("p", { className: "item-text" }, proposal.text),
+    !props.canAnswer ? null : h("div", { className: "actions" }, [
+      h("button", { type: "button", className: "button", onClick: () => actions.decide(proposal.id, true) }, "Confirm"),
+      h("button", {
+        type: "button",
+        className: "button button--quiet",
+        onClick: () => actions.decide(proposal.id, false),
+      }, "Keep as it is"),
+    ]),
+  ]);
+}
+
+function projectName(data: HomeData, id: string): string {
+  return data.projects.find((project) => project.id === id)?.name ?? id;
+}
+
+export function Inbox(props: { readonly data: HomeData; readonly actions: HomeActions }) {
+  const { data, actions } = props;
+  const clock = { now: data.now, timeZone: data.timeZone };
+  const viewer = data.role === "viewer";
+  const replies = repliesForYou(data);
+  const count = data.questions.length + data.proposals.length + replies.length;
+  return h("section", { className: "inbox" }, [
+    h(Heading, {
+      text: viewer ? "Open questions" : "Needs your input",
+      count,
+      tip: viewer ? "Questions waiting for an answer." : "Things only you can settle.",
+      verbose: viewer
+        ? "You can read them; the people who run these projects answer them."
+        : "Work that depends on an answer waits; everything else carries on without you.",
+    }),
+    count === 0 ? h("p", { className: "empty" }, viewer ? "No open questions." : "Nothing needs you.") : null,
+    ...data.questions.map((question) => h(QuestionCard, {
+      key: question.id, question, project: projectName(data, question.project), clock,
+      canAnswer: mayAnswer(data, question.project), actions,
+    })),
+    ...data.proposals.map((proposal) => h(ProposalCard, {
+      key: proposal.id, proposal, project: projectName(data, proposal.project), clock,
+      canAnswer: mayAnswer(data, proposal.project), actions,
+    })),
+    replies.length === 0
+      ? null
+      : h("div", { className: "replies" }, [
+        h("h3", null, "Replies waiting for you"),
+        ...replies.map(({ project, thread }) => h(ThreadCard, {
+          key: thread.id, project, thread, clock, actions, showProject: true,
+        })),
+      ]),
+  ]);
+}
+
+function NoticeCard(props: { readonly notice: Notice; readonly clock: Clock; readonly actions: HomeActions }) {
+  const { notice, actions } = props;
+  const [replying, setReplying] = useState(false);
+  return h("article", { className: "item notice" }, [
+    h("header", { className: "item-head" }, [
+      h("strong", null, notice.title),
+      h("span", { className: "spacer" }),
+      h(Age, { at: notice.at, clock: props.clock }),
+    ]),
+    h("p", { className: "item-text" }, notice.text),
+    notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock }),
+    replying
+      ? h(Field, { placeholder: "Reply", button: "Send", onSend: (text) => actions.replyNotice(notice.id, text) })
+      : null,
+    h("div", { className: "actions actions--quiet" }, [
+      replying
+        ? null
+        : h("button", { type: "button", className: "link-button", onClick: () => setReplying(true) }, "Reply"),
+      h("button", { type: "button", className: "link-button", onClick: () => actions.dismissNotice(notice.id) },
+        "Dismiss"),
+    ]),
+  ]);
+}
+
+export function Notices(props: { readonly data: HomeData; readonly actions: HomeActions }) {
+  const { data, actions } = props;
+  if (data.role === "viewer" || data.notices.length === 0) return null;
+  const clock = { now: data.now, timeZone: data.timeZone };
+  return h("section", { className: "notices" }, [
+    h(Heading, {
+      text: "Notices",
+      count: data.notices.length,
+      tip: "News from AFClaude. Nothing is waiting on these.",
+      verbose: "Things that happened and that you may want to know. Reply if you want something done about one.",
+    }),
+    ...data.notices.map((notice) => h(NoticeCard, { key: notice.id, notice, clock, actions })),
+  ]);
+}
