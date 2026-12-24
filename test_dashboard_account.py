@@ -8,12 +8,15 @@ Needs the venv: .venv/bin/python -m unittest test_dashboard_account
 import asyncio
 import base64
 import logging
+import sqlite3
 import time
 import unittest
+from contextlib import contextmanager
 from unittest import mock
 
 from test_dashboard_login import DEVICE, HOME, OTHER, PUBLIC, PW, PW2, SESSION, SKIP, Case
 
+import actions
 import store
 if not SKIP:
     from dashboard import account, credentials, sessions
@@ -265,7 +268,6 @@ class Account(Case):
         self.assertNotEqual(here.cookies[SESSION], old)
         self.assertEqual((self.signed_in_as(here), self.signed_in_as(there)), (self.ann, None))
         self.assertEqual(self.overview(here)["devices"], [])
-        self.error(self.confirm(here, token, self.app_code(seed, 30)), 409, "conflict")   # spent
         c = self.browser()
         step = self.sign_in(c).json()["csrf_token"]
         self.error(self.factor(c, step, "totp", self.code(30)), 422, "validation")
@@ -332,7 +334,6 @@ class Account(Case):
         self.assertEqual((a["codes_left"], a["devices"]), (10, []))
         self.assertFalse(self.code_works(unused))
         self.assertTrue(self.code_works(codes[0]))
-        self.error(self.keep_codes(here, token, set_id), 409, "conflict")          # spent
 
     def test_new_codes_that_are_gone_or_not_ones_own(self):
         here, token = self.login()
@@ -376,9 +377,9 @@ class Account(Case):
         token = self.factor(other, step, "recovery_code", codes[2]).json()["csrf_token"]
         self.new_codes(other, token)
         self.post(other, "account/app/begin", {}, token)
-        self.assertEqual([len(h._pending) for h in holders], [1, 1])
+        self.assertEqual(sum(len(h._pending) for h in holders), 3)    # c's confirmed one too
         self.assertEqual(self.post(other, "auth/logout", {}, token).status_code, 200)
-        self.assertEqual([len(h._pending) for h in holders], [0, 0])
+        self.assertEqual(sum(len(h._pending) for h in holders), 1)
 
     def test_codes_replaced_meanwhile_are_not_overwritten(self):
         c, token = self.login()
@@ -397,6 +398,141 @@ class Account(Case):
             asyncio.run(sessions.SessionStore(self.db).rotate(
                 gone, change=lambda conn: credentials.new_recovery_codes(conn, self.ann)))
         self.assertEqual(self.stored(), before)
+
+    def test_a_lost_answer_to_a_confirmation_can_be_fetched_again(self):
+        """Only the new cookie arrived: `me` gives its token, and the same request says what is true, the new ones
+        are in use. Nothing is written a second time and nobody is alerted twice."""
+        for what in ("app", "codes"):
+            with self.subTest(what):
+                c, token = self.login()
+                if what == "app":
+                    seed = self.begin(c, token)
+                    # any code: an answer about it would be a place to guess the authenticator's codes
+                    send = lambda t, code: self.confirm(c, t, code)
+                    first, again = self.app_code(seed), "000000"
+                else:
+                    codes, first = self.new_codes(c, token)
+                    send, again = lambda t, set_id: self.keep_codes(c, t, set_id), first
+                self.assertEqual(send(token, first).status_code, 200)
+                told, before = len(self.alerts), self.stored()[:2]
+                for _ in range(2):                                      # this answer may be lost as well
+                    old = c.cookies[SESSION]
+                    r = send(self.me(c)["csrf_token"], again)
+                    self.assertEqual(r.status_code, 200, r.text)
+                    self.assertNotEqual(c.cookies[SESSION], old)
+                    self.assertEqual(self.me(c)["csrf_token"], r.json()["csrf_token"])
+                self.assertEqual((self.stored()[:2], len(self.alerts)), (before, told))
+                if what == "codes":
+                    self.error(self.keep_codes(c, r.json()["csrf_token"], "made-up"), 409, "conflict")
+                    self.new_codes(c, r.json()["csrf_token"])           # another set: the one before is over
+                else:
+                    self.begin(c, r.json()["csrf_token"])
+                    self.error(send(r.json()["csrf_token"], "000000"), 422, "validation")
+                if what == "codes":
+                    self.error(send(r.json()["csrf_token"], first), 409, "conflict")
+                else:
+                    self.recovery = credentials.new_recovery_codes(self.conn, self.ann)
+
+    def test_a_repeated_confirmation_needs_the_window_and_runs_out(self):
+        self.set("auth_reauth_window_min", 1)
+        c, token = self.login()
+        _, set_id = self.new_codes(c, token)
+        token = self.keep_codes(c, token, set_id).json()["csrf_token"]
+        self.clock.advance(minutes=2)
+        self.error(self.keep_codes(c, token, set_id), 403, "step_up_required")
+        self.set("auth_reauth_window_min", 60)
+        self.clock.advance(seconds=account.PENDING_TTL_S)
+        self.error(self.keep_codes(c, token, set_id), 409, "conflict")
+
+    def test_a_changed_factor_raises_an_alert(self):
+        c, token = self.login()
+        seed = self.begin(c, token)
+        self.error(self.confirm(c, token, "000000"), 422, "validation")
+        self.error(self.post(c, "account/password", {"current_password": PW2, "new_password": PW2}, token),
+                   422, "validation")
+        _, set_id = self.new_codes(c, token)
+        self.assertEqual(self.alerts, [])                               # nothing changed yet
+        token = self.confirm(c, token, self.app_code(seed)).json()["csrf_token"]
+        _, set_id = self.new_codes(c, token)
+        token = self.keep_codes(c, token, set_id).json()["csrf_token"]
+        self.post(c, "account/password", {"current_password": PW, "new_password": PW2}, token)
+        self.assertEqual({subject for subject, _ in self.alerts}, {"The sign-in to the dashboard was changed"})
+        for (_, body), what in zip(self.alerts, ("authenticator app", "recovery codes", "password"), strict=True):
+            self.assertTrue(body.startswith(f"The {what} of the account ann changed"), body)
+
+    def rotation_fails(self, where):
+        """The change is written, then the rotation, or the commit after both, fails."""
+        if where == "rotate":
+            real = actions.perform
+
+            def perform(conn, name, *a, **kw):
+                if name == "auth.session_rotate":
+                    raise sqlite3.OperationalError("disk I/O error")
+                return real(conn, name, *a, **kw)
+            return mock.patch.object(actions, "perform", perform)
+        real_transaction = store.transaction
+
+        @contextmanager
+        def transaction(conn, tables=()):
+            outer = not conn.in_transaction
+            with real_transaction(conn, tables):
+                yield conn
+                if outer and conn.total_changes:
+                    raise sqlite3.OperationalError("disk I/O error")
+        return mock.patch.object(store, "transaction", transaction)
+
+    def test_a_factor_change_that_fails_halfway_changes_nothing(self):
+        here, token = self.login(remember_device=True)
+        there, _ = self.login(PHONE)
+        seed = self.begin(here, token)
+        _, set_id = self.new_codes(here, token)
+        before, old = self.stored(), here.cookies[SESSION]
+        for where in ("rotate", "commit"):
+            for path, body in (("account/password", {"current_password": PW, "new_password": PW2}),
+                               ("account/app/confirm", {"code": self.app_code(seed)}),
+                               ("account/recovery-codes/confirm", {"set_id": set_id})):
+                with self.subTest(where=where, path=path):
+                    with self.rotation_fails(where), self.assertLogs(level="ERROR"):
+                        self.error(self.post(here, path, body, token), 503, "unavailable")
+                    self.assertEqual(self.stored(), before)
+                    self.assertEqual((here.cookies[SESSION], self.alerts), (old, []))
+                    self.assertEqual((self.signed_in_as(here), self.signed_in_as(there)), (self.ann, self.ann))
+        # and what was begun is still there
+        self.assertEqual(self.confirm(here, token, self.app_code(seed)).status_code, 200)
+
+    def test_a_busy_database_is_tried_again_with_the_whole_change(self):
+        c, token = self.login()
+        real, tries = store.transaction, []
+
+        @contextmanager
+        def busy_once(conn, tables=()):
+            outer = not conn.in_transaction
+            with real(conn, tables):
+                yield conn
+                if outer and conn.execute("SELECT 1 FROM audit_log WHERE action='auth.session_rotate'").fetchone():
+                    tries.append(1)
+                    if len(tries) == 1:
+                        raise sqlite3.OperationalError("database is locked")
+
+        with mock.patch.object(store, "transaction", busy_once), mock.patch.object(store, "_sleep"):
+            r = self.post(c, "account/password", {"current_password": PW, "new_password": PW2}, token)
+        self.assertEqual((r.status_code, len(tries)), (200, 2), r.text)
+        self.assertEqual(self.sign_in(self.browser(), password=PW2).status_code, 200)
+
+    def test_the_old_cookie_and_token_are_dead_after_each_change(self):
+        c, token = self.login()
+        seed = self.begin(c, token)
+        for change in (lambda: self.confirm(c, token, self.app_code(seed)),
+                       lambda: self.keep_codes(c, token, self.new_codes(c, token)[1]),
+                       lambda: self.post(c, "account/password", {"current_password": PW, "new_password": PW2}, token)):
+            old = c.cookies[SESSION]
+            r = change()
+            self.assertEqual(r.status_code, 200, r.text)
+            self.error(self.post(c, "account/devices/forget-all", {}, token), 403, "forbidden")
+            replay = self.browser()
+            replay.cookies.set(SESSION, old, domain="afc.example.test", path="/")
+            self.error(self.post(replay, "account/devices/forget-all", {}, token), 401, "unauthenticated")
+            token = r.json()["csrf_token"]
 
     def test_no_secret_or_code_in_a_log_or_audit_row(self):
         records = []

@@ -47,7 +47,7 @@ OTHER = (  # a sentence of their own (not the generic one), checked for plain wo
     "the master key is not usable", "AFCLAUDE_LAYOUT is not valid", "cut-over: the ROLLBACK failed",
     "sprint #3 of 39d4e2ae failed: check given up after 3 attempts",
     "sprint #3 of 39d4e2ae ended, but its end message failed: end given up after 3 attempts",
-    "sprint #3: 39d4e2ae not resumed yet",
+    "sprint #3: 39d4e2ae not resumed yet", "The sign-in to the dashboard was changed",
 )
 
 

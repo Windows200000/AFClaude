@@ -306,16 +306,20 @@ class SessionStore:
         user_id, raw = session.principal.user_id, new_id()
         names = _factor_names(done) if done is not None else None
 
+        def write(conn: sqlite3.Connection) -> None:
+            with store.transaction(conn):
+                if change is not None:
+                    change(conn)
+                actions.perform(conn, "auth.session_rotate",
+                                {"id_sha256": session.id_sha256, "new_id_sha256": id_sha256(raw),
+                                 "new_csrf_sha256": csrf_sha256(raw), "factors": names,
+                                 "authenticated": step_up}, actor=f"user:{user_id}", via="dashboard")
+
         def run() -> int:
             conn = self._connect()
             try:
-                with store.transaction(conn):
-                    if change is not None:
-                        change(conn)
-                    actions.perform(conn, "auth.session_rotate",
-                                    {"id_sha256": session.id_sha256, "new_id_sha256": id_sha256(raw),
-                                     "new_csrf_sha256": csrf_sha256(raw), "factors": names,
-                                     "authenticated": step_up}, actor=f"user:{user_id}", via="dashboard")
+                # the transaction is the unit to repeat: inside it perform has one try only
+                store.retrying(lambda: write(conn), conn)
                 return _max_age(conn)
             finally:
                 conn.close()
