@@ -512,7 +512,8 @@ BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup
                "auth_passkey_factor_finish", "setup_passkey_begin", "setup_passkey_finish", "setup_passkey_confirm",
                "machines_register", "auth_oidc_begin", "auth_oidc_settings_save")      # test_dashboard_oidc
 # the person's own sign-in: the made-up principals have no rows, so only who is refused (the rest: test_dashboard_account)
-OWN_SIGN_IN = ("account_overview", "auth_stepup_factor", "account_password", "account_app_begin",
+OWN_SIGN_IN = ("account_overview", "auth_stepup_factor", "auth_stepup_passkey_begin",
+               "auth_stepup_passkey_finish", "account_password", "account_app_begin",
                "account_app_confirm", "account_recovery_codes_begin", "account_recovery_codes_confirm",
                "account_session_end", "account_sessions_end_others", "account_device_forget",
                "account_devices_forget_all", "auth_passkey_register_begin", "auth_passkey_register_finish",

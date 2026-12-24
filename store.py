@@ -4150,6 +4150,12 @@ def find_identity(conn: sqlite3.Connection, issuer: str, subject: str) -> Row | 
     return dict(r) if r else None
 
 
+def has_identity(conn: sqlite3.Connection, user_id: int, issuer: str) -> bool:
+    """Whether this person is linked to a sign-in of this provider."""
+    return conn.execute("SELECT 1 FROM identities WHERE user_id=? AND issuer=?",
+                        (user_id, issuer)).fetchone() is not None
+
+
 def add_identity(conn: sqlite3.Connection, user_id: int, issuer: str, subject: str, email: str | None,
                  name: str | None) -> int:
     now = now_iso()

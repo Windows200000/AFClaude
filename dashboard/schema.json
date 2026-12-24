@@ -1297,6 +1297,20 @@
     "title": "PasskeySignInRequest",
     "type": "object"
    },
+   "PasskeyStepUpRequest": {
+    "additionalProperties": false,
+    "description": "POST /api/v1/auth/stepup/passkey/finish: a hardware passkey's answer, which confirms it alone.",
+    "properties": {
+     "credential": {
+      "$ref": "#/components/schemas/AssertionCredential"
+     }
+    },
+    "required": [
+     "credential"
+    ],
+    "title": "PasskeyStepUpRequest",
+    "type": "object"
+   },
    "PasskeyUser": {
     "additionalProperties": false,
     "properties": {
@@ -1989,32 +2003,62 @@
    },
    "StepUpRequest": {
     "additionalProperties": false,
-    "description": "POST /api/v1/auth/stepup/factor: prove it's you again, for the changes that ask for it.",
+    "description": "POST /api/v1/auth/stepup/factor: prove it's you again with two different factors, for the changes that\nask for it. Exactly two of password, code (with its kind) and passkey (the answer to\nauth/stepup/passkey/begin).",
     "properties": {
      "code": {
-      "maxLength": 64,
-      "title": "Code",
-      "type": "string"
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Code"
      },
      "kind": {
-      "enum": [
-       "totp",
-       "recovery_code"
+      "anyOf": [
+       {
+        "enum": [
+         "totp",
+         "recovery_code"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
       ],
-      "title": "Kind",
-      "type": "string"
+      "default": null,
+      "title": "Kind"
+     },
+     "passkey": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/AssertionCredential"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
      },
      "password": {
-      "maxLength": 512,
-      "title": "Password",
-      "type": "string"
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Password"
      }
     },
-    "required": [
-     "password",
-     "kind",
-     "code"
-    ],
     "title": "StepUpRequest",
     "type": "object"
    },
@@ -2468,7 +2512,7 @@
         }
        }
       },
-      "description": "End one of your other sessions. 404 unknown, 409 this one."
+      "description": "End one of your other sessions. 403 step_up_required, 404 unknown, 409 this one."
      },
      "default": {
       "content": {
@@ -2481,7 +2525,7 @@
       "description": "error (the one error shape, §8)"
      }
     },
-    "summary": "End one of your other sessions. 404 unknown, 409 this one.",
+    "summary": "End one of your other sessions. 403 step_up_required, 404 unknown, 409 this one.",
     "x-access": "session",
     "x-role": "signed_in"
    }
@@ -2498,7 +2542,7 @@
         }
        }
       },
-      "description": "End all your other sessions."
+      "description": "End all your other sessions. 403 step_up_required."
      },
      "default": {
       "content": {
@@ -2511,7 +2555,7 @@
       "description": "error (the one error shape, §8)"
      }
     },
-    "summary": "End all your other sessions.",
+    "summary": "End all your other sessions. 403 step_up_required.",
     "x-access": "session",
     "x-role": "signed_in"
    }
@@ -3068,7 +3112,7 @@
         }
        }
       },
-      "description": "Password and code again, for the changes that answer step_up_required. 422 wrong, 429 too many tries, 503 busy."
+      "description": "Two factors again (of password, code, passkey), for the changes that answer step_up_required. 409 the passkey challenge is gone, 422 wrong or not two, 429 too many tries, 503 busy."
      },
      "default": {
       "content": {
@@ -3081,7 +3125,77 @@
       "description": "error (the one error shape, §8)"
      }
     },
-    "summary": "Password and code again, for the changes that answer step_up_required. 422 wrong, 429 too many tries, 503 busy.",
+    "summary": "Two factors again (of password, code, passkey), for the changes that answer step_up_required. 409 the passkey challenge is gone, 422 wrong or not two, 429 too many tries, 503 busy.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/auth/stepup/passkey/begin": {
+   "post": {
+    "operationId": "auth_stepup_passkey_begin",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RequestOptions"
+        }
+       }
+      },
+      "description": "A challenge for your passkeys, to confirm it's you. 409 no usable passkey, 429."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A challenge for your passkeys, to confirm it's you. 409 no usable passkey, 429.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/auth/stepup/passkey/finish": {
+   "post": {
+    "operationId": "auth_stepup_passkey_finish",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PasskeyStepUpRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RotatedResponse"
+        }
+       }
+      },
+      "description": "A hardware passkey confirms it's you, alone. 409 the challenge is gone, 422 refused (a synced one goes to auth/stepup/factor), 429."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A hardware passkey confirms it's you, alone. 409 the challenge is gone, 422 refused (a synced one goes to auth/stepup/factor), 429.",
     "x-access": "session",
     "x-role": "signed_in"
    }

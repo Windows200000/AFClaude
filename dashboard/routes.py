@@ -46,7 +46,7 @@ from starlette.responses import Response
 
 import actions
 import store
-from dashboard import account, login, machines, oidc_login, registration, setup, webauthn
+from dashboard import account, login, machines, oidc_login, registration, setup, stepup, webauthn
 from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaResponse, AppBeginResponse,
                                  AppConfirmRequest, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
                                  LogoutResponse, MachineRegisterRequest, MachineRegisterResponse, MeResponse,
@@ -57,6 +57,7 @@ from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaRespon
                                  SetupCheckResponse, SetupConfirmRequest, SetupConfirmResponse,
                                  SetupStatusResponse, StepUpRequest, TimeZoneRequest, TimeZoneResponse)
 from dashboard.api_types import (CreationOptions, PasskeyRegisteredResponse, PasskeyRegisterFinishRequest,
+                                 PasskeyStepUpRequest,
                                  PasskeyRenameRequest, PasskeysChangedResponse, PasskeySignInRequest,
                                  PasskeysResponse, RequestOptions,
                                  SetupPasskeyBeginRequest, SetupPasskeyBeginResponse, SetupPasskeyResponse)
@@ -505,7 +506,7 @@ async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response
     principal = session.principal if session is not None else None
     check_access(ep, principal)
     if ep.step_up and session is not None:      # check_access: a session endpoint has one by now
-        await account.require_fresh_sign_in(ctx.db_path, session)
+        await stepup.require_fresh(ctx.db_path, session)
     params = parse_params(ep, request)
     body = parse_body(ep.request, await read_body(request)) if is_write else None
     key = _idempotency_key(request) if ep.idempotent else None
@@ -978,9 +979,22 @@ async def account_overview(call: Call) -> Reply:
 async def auth_stepup_factor(call: Call) -> Reply:
     body = call.json_body(StepUpRequest)
     session, _ = _signed_in(call)
-    return _rotated(await account.step_up(call.ctx.sessions, call.ctx.logins, call.ctx.apps, call.ctx.codes, call.ctx.db_path,
-                                          call.request, session, body.password, body.kind, body.code,
-                                          _device_cookie(call)))
+    return _rotated(await stepup.factor(
+        call.ctx.passkeys, call.ctx.sessions, call.ctx.logins, call.ctx.apps, call.ctx.codes, call.ctx.db_path,
+        call.request, session, body.password, body.kind, body.code, body.passkey, _device_cookie(call)))
+
+
+async def auth_stepup_passkey_begin(call: Call) -> Reply:
+    session, _ = _signed_in(call)
+    return Reply(await stepup.passkey_begin(call.ctx.passkeys, call.ctx.db_path, call.request, session))
+
+
+async def auth_stepup_passkey_finish(call: Call) -> Reply:
+    body = call.json_body(PasskeyStepUpRequest)
+    session, _ = _signed_in(call)
+    return _rotated(await stepup.passkey_finish(
+        call.ctx.passkeys, call.ctx.sessions, call.ctx.logins, call.ctx.apps, call.ctx.codes, call.ctx.db_path,
+        call.request, session, body.credential, _device_cookie(call)))
 
 
 async def account_password(call: Call) -> Reply:
@@ -1140,8 +1154,16 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "Your own sign-in: name, authenticator, recovery codes left, sessions, remembered devices.",
              role="signed_in"),
     Endpoint("auth_stepup_factor", "POST", "/api/v1/auth/stepup/factor", "session", StepUpRequest,
-             RotatedResponse, auth_stepup_factor, "Password and code again, for the changes that answer "
-             "step_up_required. 422 wrong, 429 too many tries, 503 busy.", role="signed_in"),
+             RotatedResponse, auth_stepup_factor, "Two factors again (of password, code, passkey), for the changes "
+             "that answer step_up_required. 409 the passkey challenge is gone, 422 wrong or not two, 429 too many "
+             "tries, 503 busy.", role="signed_in"),
+    Endpoint("auth_stepup_passkey_begin", "POST", "/api/v1/auth/stepup/passkey/begin", "session", None,
+             RequestOptions, auth_stepup_passkey_begin, "A challenge for your passkeys, to confirm it's you. "
+             "409 no usable passkey, 429.", role="signed_in"),
+    Endpoint("auth_stepup_passkey_finish", "POST", "/api/v1/auth/stepup/passkey/finish", "session",
+             PasskeyStepUpRequest, RotatedResponse, auth_stepup_passkey_finish, "A hardware passkey confirms it's "
+             "you, alone. 409 the challenge is gone, 422 refused (a synced one goes to auth/stepup/factor), 429.",
+             role="signed_in"),
     Endpoint("account_password", "POST", "/api/v1/account/password", "session", PasswordChangeRequest,
              RotatedResponse, account_password, "Change your password; ends your other sessions and remembered "
              "devices. 403 step_up_required, 422 wrong current password or password rule (details.field), 429, "
@@ -1161,10 +1183,11 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "they replace the old ones; ends your other sessions and remembered devices. 403 step_up_required, "
              "409 start over.", role="signed_in", step_up=True),
     Endpoint("account_session_end", "POST", "/api/v1/account/sessions/end", "session", RemoveRequest,
-             RemovedResponse, account_session_end, "End one of your other sessions. 404 unknown, 409 this one.",
-             role="signed_in"),
+             RemovedResponse, account_session_end, "End one of your other sessions. 403 step_up_required, 404 "
+             "unknown, 409 this one.", role="signed_in", step_up=True),
     Endpoint("account_sessions_end_others", "POST", "/api/v1/account/sessions/end-others", "session", None,
-             RemovedResponse, account_sessions_end_others, "End all your other sessions.", role="signed_in"),
+             RemovedResponse, account_sessions_end_others, "End all your other sessions. 403 step_up_required.",
+             role="signed_in", step_up=True),
     Endpoint("account_device_forget", "POST", "/api/v1/account/devices/forget", "session", RemoveRequest,
              RemovedResponse, account_device_forget, "Forget one remembered device. 404 unknown.",
              role="signed_in"),

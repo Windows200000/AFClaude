@@ -32,7 +32,7 @@ WRITES = {"account/password": {"current_password": PW, "new_password": PW2}, "ac
           "account/sessions/end-others": {}, "account/devices/forget": {"id": 1}, "account/devices/forget-all": {},
           "auth/stepup/factor": {"password": PW, "kind": "totp", "code": "123456"}}
 STEP_UP = ("account/password", "account/app/begin", "account/app/confirm", "account/recovery-codes/begin",
-           "account/recovery-codes/confirm")
+           "account/recovery-codes/confirm", "account/sessions/end", "account/sessions/end-others")
 
 
 @unittest.skipIf(bool(SKIP), SKIP)
@@ -124,12 +124,18 @@ class Account(Case):
         own = next(s["id"] for s in a["sessions"] if s["current"])
         phone = next(s["id"] for s in a["sessions"] if s["label"] == "Safari on iPhone")
         self.error(self.post(here, "account/sessions/end", {"id": own}, token), 409, "conflict")
-        # neither needs a fresh sign-in
+        # ending a session needs a fresh sign-in, forgetting a device doesn't
         self.clock.advance(minutes=20)
+        self.error(self.post(here, "account/sessions/end", {"id": phone}, token), 403, "step_up_required")
+        r = self.step_up(here, token)
+        self.assertEqual(r.status_code, 200, r.text)
+        token = r.json()["csrf_token"]
+        self.clock.advance(minutes=9)
         self.assertEqual(self.post(here, "account/sessions/end", {"id": phone}, token).json(), {"removed": 1})
         self.assertEqual((self.signed_in_as(second), self.signed_in_as(first)), (None, self.ann))
         self.assertEqual(self.post(here, "account/sessions/end-others", {}, token).json(), {"removed": 1})
         self.assertEqual((self.signed_in_as(first), self.signed_in_as(here)), (None, self.ann))
+        self.clock.advance(minutes=20)
         devices = self.overview(here)["devices"]
         self.assertEqual(len(devices), 3)
         r = self.post(here, "account/devices/forget", {"id": devices[0]["id"]}, token)
@@ -186,7 +192,6 @@ class Account(Case):
         token = r.json()["csrf_token"]
         for path in STEP_UP:
             self.error(self.post(c, path, WRITES[path], token), 403, "step_up_required")
-        self.assertEqual(self.post(c, "account/sessions/end-others", {}, token).status_code, 200)
         self.assertEqual(self.step_up(c, token).status_code, 200)
 
     def test_step_up_refusals_count_like_the_sign_in(self):

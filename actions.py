@@ -5561,7 +5561,10 @@ def auth_session_rotate(conn: sqlite3.Connection, ctx: Ctx, id_sha256: Any, new_
     """A new id for a live full session (a step-up or a factor change, §3.5): the old row ends
     'rotated', the new one keeps the login time (the absolute lifetime goes on counting).
     `factors`: the session's factors from now on (default: unchanged); `authenticated`: this was a
-    full authentication (a step-up), which restarts the re-auth window. -> {session_id}."""
+    full authentication (a step-up), which restarts the re-auth window. The provider's sid stays, and so
+    does the factor "oidc" of a session that began through the provider: proving it's them again with a
+    password or passkey doesn't take the session out of the provider's logout (D-447).
+    -> {session_id, factors}."""
     row = _open_session(conn, id_sha256)
     if row["kind"] != "full":
         raise store.InvalidTransition("a pre-session has no login to rotate")
@@ -5571,13 +5574,15 @@ def auth_session_rotate(conn: sqlite3.Connection, ctx: Ctx, id_sha256: Any, new_
     if not isinstance(authenticated, bool):
         raise ValueError("authenticated must be true or false")
     done = row["factors"] if factors is None else _factor_list(factors)
+    if "oidc" in row["factors"] and "oidc" not in done:
+        done = [*done, "oidc"]
     store.end_auth_session(conn, row["id"], "rotated")
     sid = store.add_auth_session(conn, _sha256_hex(new_id_sha256, "new_id_sha256"), row["user_id"],
                                  _sha256_hex(new_csrf_sha256, "new_csrf_sha256"), factors=done,
                                  user_agent=row["user_agent"], created_at=row["created_at"],
                                  authenticated_at=store.now_iso() if authenticated else row["authenticated_at"],
                                  oidc_sid=row["oidc_sid"])
-    return Result({"session_id": sid}, sid, {"session_id": row["id"], "factors": row["factors"]},
+    return Result({"session_id": sid, "factors": done}, sid, {"session_id": row["id"], "factors": row["factors"]},
                   {"session_id": sid, "factors": done, "step_up": authenticated})
 
 
@@ -6747,7 +6752,7 @@ def auth_oidc_backchannel_logout(conn: sqlite3.Connection, ctx: Ctx, issuer: Any
     """A validated back-channel logout token of the provider (§3.7): its `jti` is taken (LogoutReplayed when it
     was before) and the sessions end, in one transaction. With `sid`: the sessions that began with that provider
     session. With `subject` alone: every session the person linked to (issuer, subject) began through the provider;
-    one begun (or, without a `sid`, proven again) with their password here isn't the provider's to end, nor is a
+    one begun with their password or passkey here isn't the provider's to end, nor is a
     remembered device (it only ever stands beside the password). `issued_at`: the token's `iat`, kept with whom it names for a sign-in still
     under way (auth.oidc_identity). A token that names nobody here ends nothing (no audit row).
     -> {ended: [session ids]}."""
