@@ -61,7 +61,7 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly session: SignIn
     h(Shell, { env, state: { ...PLACEHOLDER_STATE, role: props.role },
       account: h(SignOutOnly, { problem, busy, onSignOut: () => void props.session.signOut() }) }),
     user.time_zone_set || dismissed ? null : h(TimeZonePopup, { browser, current: time_zone,
-      owner: props.role === "owner", busy, onSave: save,
+      movesRunHours: user.time_zone_moves_run_hours, busy, onSave: save,
       onKeep: () => (zoneError === undefined ? save(time_zone) : setDismissed(true)),
       ...(zoneError === undefined ? {} : { error: zoneError }) }),
   ]);

@@ -297,8 +297,8 @@ export interface TimeZonePopupProps {
   /** The browser's zone, offered first (D-148). */
   readonly browser: string;
   readonly current: string;
-  /** An owner's choice also moves the run hours. */
-  readonly owner: boolean;
+  /** This choice also moves the run hours (the first owner's, D-446). */
+  readonly movesRunHours: boolean;
   /** The last try to save it failed. */
   readonly error?: Failure | null;
   readonly busy?: boolean;
@@ -310,7 +310,7 @@ export function TimeZonePopup(props: TimeZonePopupProps) {
   const [zone, setZone] = useState(props.browser);
   return h(Dialog, { title: "Your time zone", onClose: props.onKeep, children: [
     h(ZoneSelect, { label: "Show times in", value: zone, extra: [props.current], onChange: setZone }),
-    props.owner ? h("p", { className: "entry-hint" }, "The run hours use it too.") : null,
+    props.movesRunHours ? h("p", { className: "entry-hint" }, "The run hours use it too.") : null,
     h(ErrorText, { of: props.error ?? null,
       text: props.error === undefined || props.error === null ? null : failureText(props.error, "That didn't work.") }),
     h("div", { className: "actions" }, [

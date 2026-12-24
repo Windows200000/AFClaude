@@ -213,7 +213,7 @@ Common to all: worktree and branch per step; "suites" are run with the `.venv`; 
 - **Done when:** each action of the account page works against `create_app()` in the test client, with real rows.
 
 **S8: connect the screens. Extra security review.** D-148, D-173, D-211, D-293.
-- **Build:** S2's callbacks on the typed client; `me` returns the name and display zone; a 401 anywhere leads to sign-in and back; the token is read from the fragment and removed from the address bar at once; the time-zone popup once per person: it sets their display zone, and for an owner also the run windows' time zone. The passkey offer of D-293 is not part of this step: 6b adds it to these screens.
+- **Build:** S2's callbacks on the typed client; `me` returns the name and display zone; a 401 anywhere leads to sign-in and back; the token is read from the fragment and removed from the address bar at once; the time-zone popup once per person: it sets their display zone; only the first owner's choice at their first sign-in also sets the run windows' time zone (D-446), which otherwise stays its own setting. The passkey offer of D-293 is not part of this step: 6b adds it to these screens.
 - **From the join:** §7.
 - **Tests:** each flow against the mock transport, including expiry in the middle of a login; no redirect to a foreign address after sign-in; codes and seeds leave memory when the screen closes.
 - **Done when:** the real build, served by `create_app()` on localhost in a test, goes from link to Home. Preview republished.
@@ -250,7 +250,7 @@ Found when S2's screens and S6's login API were put on one branch; nothing is co
 **Sign-in: change the server (S7b or S8)**
 - A 403 `forbidden` means two things the client can only tell apart by the message: no or expired session (`security.py:178`; an expired half login or pre-session answers this, not 401, because `sessions.py:209-211` finds no session) and "no second sign-in step set up" (`login.py:243`). Add a `details.reason` to both.
 - [x] `me` has no name (`api_types.py:65-67`; `web/views/auth.ts:215` and `web/views/account.ts:18` need it). S8b: `user.name`.
-- [x] `me.time_zone` is the run windows' zone (`routes.py:527-535`), not the person's display zone, and nothing says whether the person has chosen one yet (`web/views/auth.ts:247`, popup once per person). No endpoint sets it. S8b: `me.time_zone` is the person's own zone (else the run windows'), `user.time_zone_set` says whether they chose, `POST /api/v1/account/time-zone` sets it (an owner's also sets `window_tz`).
+- [x] `me.time_zone` is the run windows' zone (`routes.py:527-535`), not the person's display zone, and nothing says whether the person has chosen one yet (`web/views/auth.ts:247`, popup once per person). No endpoint sets it. S8b: `me.time_zone` is the person's own zone (else the run windows'), `user.time_zone_set` says whether they chose, `POST /api/v1/account/time-zone` sets it (the first owner's first choice also sets `window_tz`, D-446).
 
 **Sign-in: change the screens or the client (S8)**
 - [x] Code kinds are `app` / `recovery` on the screen (`web/views/auth.ts:58,76`), `totp` / `recovery_code` in the API (`api_types.py:80,91`); `remember` is `remember_device`, `rememberDays` is `remember_days`. Use the API's names.

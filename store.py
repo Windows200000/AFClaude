@@ -4103,6 +4103,14 @@ def has_person_owner(conn: sqlite3.Connection) -> bool:
                         "AND u.kind='person' AND u.revoked_at IS NULL LIMIT 1").fetchone() is not None
 
 
+def first_person_owner(conn: sqlite3.Connection) -> int | None:
+    """The first owner who has a sign-in: the holder of the earliest owner grant among them. A revoked one
+    keeps the place (its grants stay), so no later owner becomes the first by it."""
+    r = conn.execute("SELECT g.user_id FROM grants g JOIN person_logins p ON p.user_id = g.user_id "
+                     "WHERE g.scope='owner' ORDER BY g.id LIMIT 1").fetchone()
+    return None if r is None else int(r[0])
+
+
 SETUP_CODE_KINDS = ("first_owner", "reset")
 
 

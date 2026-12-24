@@ -24,7 +24,8 @@ export class FakeServer {
   /** The browser's cookie, as the server reads it. */
   who: Who = { kind: "none" };
   owed: readonly Factor[] = ["totp", "recovery_code"];
-  user: MeUser = { id: 1, role: "owner", name: "alex", time_zone_set: true };
+  user: MeUser = { id: 1, role: "owner", name: "alex", time_zone_set: true,
+    time_zone_moves_run_hours: false };
   time_zone = "Europe/Berlin";
   remember_days = 7;
   /** The one setup link that exists; null: none does. */
@@ -119,7 +120,7 @@ export class FakeServer {
     if (path === "/api/v1/account/time-zone") {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");
       this.time_zone = String(sent["time_zone"]);
-      this.user = { ...this.user, time_zone_set: true };
+      this.user = { ...this.user, time_zone_set: true, time_zone_moves_run_hours: false };
       return answer(200, { time_zone: this.time_zone });
     }
     if (path === "/api/v1/auth/logout") {

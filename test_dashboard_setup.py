@@ -274,7 +274,8 @@ class Links(base.Case if not SKIP else unittest.TestCase):
         self.assertEqual(self.owners(), [(uid,)])
         self.assertEqual(self.status(c), "done")
         self.assertEqual(self.check(c, token), {"state": "unknown", "kind": None, "username": None})
-        self.assertEqual(self.log_in(c, "owner", PW2, seed), {"id": uid, "role": "owner", "name": "owner", "time_zone_set": False})
+        self.assertEqual(self.log_in(c, "owner", PW2, seed), {"id": uid, "role": "owner", "name": "owner", "time_zone_set": False,
+                                                                "time_zone_moves_run_hours": True})
         other = self.browser()
         first = self.sign_in(other, "owner", PW2)
         r = self.factor(other, first.json()["csrf_token"], "recovery_code", done.json()["recovery_codes"][0])
@@ -514,7 +515,8 @@ class Links(base.Case if not SKIP else unittest.TestCase):
         self.error(self.begin(c, token, username="bob"), 422, "validation")
         seed = self.begun(c, token, username=None)
         self.assertEqual(self.confirm(c, self.now_code(seed)).status_code, 200)
-        self.assertEqual(self.log_in(c, "ann", PW2, seed), {"id": self.ann, "role": "owner", "name": "ann", "time_zone_set": False})
+        self.assertEqual(self.log_in(c, "ann", PW2, seed), {"id": self.ann, "role": "owner", "name": "ann", "time_zone_set": False,
+                                                                "time_zone_moves_run_hours": True})
         self.assertEqual(self.owners(), [(self.ann,)])
         self.assertNotEqual(self.sign_in(self.browser(), "ann", PW).status_code, 200)
         self.assertEqual(self.check(c, token)["state"], "unknown")

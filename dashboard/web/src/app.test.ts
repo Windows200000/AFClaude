@@ -63,7 +63,7 @@ test("a page opened signed out asks for the sign-in and then shows that page", a
 
 test("no role yet: only that, and the way out", async () => {
   const server = new FakeServer();
-  server.user = { id: 2, role: null, name: "kim", time_zone_set: false };
+  server.user = { id: 2, role: null, name: "kim", time_zone_set: false, time_zone_moves_run_hours: false };
   const { page } = open("/", server);
   await signIn(page);
   await page.until(() => page.text().includes("No access yet"));
@@ -85,7 +85,7 @@ test("a server that can't be reached: said, and tried again", async () => {
 
 test("a person without a time zone is asked once, the browser's offered first (D-148)", async () => {
   const server = new FakeServer();
-  server.user = { ...server.user, time_zone_set: false };
+  server.user = { ...server.user, time_zone_set: false, time_zone_moves_run_hours: true };
   server.time_zone = "Pacific/Auckland";
   const { page } = open("/login", server);
   await signIn(page);
@@ -103,7 +103,7 @@ test("a person without a time zone is asked once, the browser's offered first (D
 
 test("keeping the zone in use saves that one", async () => {
   const server = new FakeServer();
-  server.user = { ...server.user, role: "viewer", time_zone_set: false };
+  server.user = { ...server.user, time_zone_set: false };      // a later owner: the display only
   server.time_zone = "Pacific/Auckland";
   const { page } = open("/login", server);
   await signIn(page);

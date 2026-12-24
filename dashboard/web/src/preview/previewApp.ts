@@ -181,7 +181,7 @@ export function PreviewApp(props: PreviewAppProps) {
     askZone ? h(TimeZonePopup, {
       browser: browserZone(),
       current: data.timeZone,
-      owner: data.role === "owner",
+      movesRunHours: data.role === "owner",
       onSave: (timeZone) => {
         setZone(timeZone);
         setAskZone(false);

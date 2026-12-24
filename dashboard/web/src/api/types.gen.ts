@@ -109,6 +109,7 @@ export interface MeUser {
   readonly role: "viewer" | "editor" | "manager" | "owner" | null;
   readonly name: string;
   readonly time_zone_set: boolean;
+  readonly time_zone_moves_run_hours: boolean;
 }
 
 /**
@@ -182,8 +183,8 @@ export interface SetupStatusResponse {
 }
 
 /**
- * POST /api/v1/account/time-zone: the zone to show times in (an IANA name); an owner's is also the run
- * windows' (docs/phase6a_plan.md §S8).
+ * POST /api/v1/account/time-zone: the zone to show times in (an IANA name); the first owner's first
+ * choice is also the run windows' (docs/phase6a_plan.md §S8, D-446).
  */
 export interface TimeZoneRequest {
   readonly time_zone: string;

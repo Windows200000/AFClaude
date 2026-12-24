@@ -296,10 +296,29 @@ class TimeZone(Case):
         self.assertEqual((body["user"]["time_zone_set"], body["time_zone"]), (True, "Pacific/Auckland"))
         self.assertEqual(self.window_tz(), "Europe/Berlin", "not an owner: the run windows stay")
 
-    def test_an_owner_moves_the_run_windows_too(self):
-        actions.perform(self.conn, "grant.set", {"user_id": self.ann, "scope": "owner"}, actor="cli", via="cli")
+    def owner(self, user_id):
+        actions.perform(self.conn, "grant.set", {"user_id": user_id, "scope": "owner"}, actor="cli", via="cli")
+
+    def signed_in_as(self, name):
+        """A second person with all factors, signed in on a browser of their own; -> (id, browser)."""
+        uid = self.person(name)
+        seed = totp.new_seed()
+        credentials.replace_totp(self.conn, uid, seed, totp.code_at(seed, totp.step_at(time.time() - 3600)),
+                                 now=time.time() - 3600)
+        code = credentials.new_recovery_codes(self.conn, uid)[0]
+        c = self.browser()
+        first = self.sign_in(c, name)
+        self.assertEqual(self.factor(c, first.json()["csrf_token"], "recovery_code", code).status_code, 200)
+        return uid, c
+
+    def moves(self, c):
+        return self.me(c)["user"]["time_zone_moves_run_hours"]
+
+    def test_the_first_owners_first_choice_moves_the_run_windows(self):
+        self.owner(self.ann)
         c = self.browser()
         self.signed_in(c)
+        self.assertTrue(self.moves(c))
         self.assertEqual(self.zone(c, "Pacific/Auckland").status_code, 200)
         self.assertEqual(self.window_tz(), "Pacific/Auckland")
         anonymous = self.browser()
@@ -307,6 +326,27 @@ class TimeZone(Case):
         actors = [r["actor"] for r in self.conn.execute(
             "SELECT actor FROM audit_log WHERE action IN ('user.set_display_tz', 'setting.set')")]
         self.assertEqual(actors, [f"user:{self.ann}"] * 2)
+        # any later change is the display only, the first owner's too
+        self.assertFalse(self.moves(c))
+        self.assertEqual(self.zone(c, "America/Lima").status_code, 200)
+        self.assertEqual((self.window_tz(), self.me(c)["time_zone"]), ("Pacific/Auckland", "America/Lima"))
+
+    def test_a_later_owners_choice_is_their_display_only(self):
+        self.owner(self.ann)
+        bob, c = self.signed_in_as("bob")
+        self.owner(bob)
+        self.assertFalse(self.moves(c), "even before the first owner chose")
+        self.assertEqual(self.zone(c, "Pacific/Auckland").status_code, 200)
+        self.assertEqual((self.window_tz(), self.me(c)["time_zone"]), ("Europe/Berlin", "Pacific/Auckland"))
+
+    def test_a_revoked_first_owner_keeps_the_place(self):
+        self.owner(self.ann)
+        bob, c = self.signed_in_as("bob")
+        self.owner(bob)
+        actions.perform(self.conn, "user.revoke", {"user_id": self.ann}, actor="cli", via="cli")
+        self.assertFalse(self.moves(c))
+        self.assertEqual(self.zone(c, "Pacific/Auckland").status_code, 200)
+        self.assertEqual(self.window_tz(), "Europe/Berlin")
 
     def test_unknown_zones_and_signed_out_browsers_change_nothing(self):
         anonymous = self.browser()

@@ -19,7 +19,7 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   setup_confirm: { username: "sample", recovery_codes: ["sample-code-1", "sample-code-2"] },
   api_schema: { openapi: "3.1.0", info: {}, paths: {}, components: {} },
   me: {
-    user: { id: 1, role: "owner", name: "sample", time_zone_set: true },
+    user: { id: 1, role: "owner", name: "sample", time_zone_set: true, time_zone_moves_run_hours: false },
     csrf_token: "preview-sample-csrf-token",
     time_zone: "Europe/Berlin",
   },

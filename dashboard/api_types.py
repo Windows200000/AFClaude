@@ -78,6 +78,7 @@ class MeUser(Model):
     role: Role | None       # the highest role any grant gives (null = no grant yet)
     name: str               # the sign-in name (without one, the user's label)
     time_zone_set: bool     # false until the person chose a display time zone: the app asks once (D-148)
+    time_zone_moves_run_hours: bool     # that choice also sets the run windows' zone (the first owner's, D-446)
 
 
 class MeResponse(Model):
@@ -90,8 +91,8 @@ class MeResponse(Model):
 
 
 class TimeZoneRequest(Model):
-    """POST /api/v1/account/time-zone: the zone to show times in (an IANA name); an owner's is also the run
-    windows' (docs/phase6a_plan.md §S8)."""
+    """POST /api/v1/account/time-zone: the zone to show times in (an IANA name); the first owner's first
+    choice is also the run windows' (docs/phase6a_plan.md §S8, D-446)."""
     time_zone: str = Field(max_length=64)
 
 

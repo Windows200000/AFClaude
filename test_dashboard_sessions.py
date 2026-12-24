@@ -412,7 +412,8 @@ class App(DbCase):
         self.assertNotEqual(token, sessions.csrf_token(self.pre_raw))
         self.assertNotEqual(self.c.cookies.get(sessions.COOKIE), self.pre_raw)
         self.assertIsNone(self.store_row(self.pre_raw))              # the pre-session was never a row
-        self.assertEqual(self.me().json()["user"], {"id": 7, "role": "editor", "name": "login7", "time_zone_set": True})
+        self.assertEqual(self.me().json()["user"], {"id": 7, "role": "editor", "name": "login7", "time_zone_set": True,
+                                                    "time_zone_moves_run_hours": False})
 
     def test_csrf_token(self):
         self.me()
@@ -634,7 +635,8 @@ class RealRows(DbCase):
     def test_me_shows_the_highest_role_and_nobody_for_a_revoked_or_unknown_user(self):
         for who, role in self.ROLES.items():
             user = self.get(who, "/api/v1/me").json()["user"]
-            self.assertEqual(user, {"id": self.users[who], "role": role, "name": "u", "time_zone_set": True}, who)
+            self.assertEqual(user, {"id": self.users[who], "role": role, "name": "u", "time_zone_set": True,
+                                    "time_zone_moves_run_hours": False}, who)
         for who in self.SIGNED_OUT:
             r = self.get(who, "/api/v1/me")
             self.assertIsNone(r.json()["user"], who)

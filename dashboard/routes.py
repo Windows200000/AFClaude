@@ -536,6 +536,12 @@ def _window_tz(conn: sqlite3.Connection) -> str:
     return value
 
 
+def _moves_run_hours(conn: sqlite3.Connection, user_id: int, chosen: str | None) -> bool:
+    """Whether this person's choice of a zone also sets the run windows': only the first owner's, and only
+    the one made at the first sign-in (D-446, D-148). Every other choice is the person's own display."""
+    return chosen is None and store.first_person_owner(conn) == user_id
+
+
 def _me(db_path: str | None, user_id: int | None, role: Role | None) -> tuple[str, MeUser | None]:
     """The display time zone and, for a signed-in person, who they are."""
     conn = store.connect(db_path)
@@ -547,23 +553,28 @@ def _me(db_path: str | None, user_id: int | None, role: Role | None) -> tuple[st
             user = store.get_user(conn, user_id)
             if user is None:
                 raise RuntimeError(f"the session's user {user_id} is gone")
-            return _window_tz(conn), MeUser(id=user_id, role=role, name=user["label"], time_zone_set=True)
+            return _window_tz(conn), MeUser(id=user_id, role=role, name=user["label"], time_zone_set=True,
+                                              time_zone_moves_run_hours=False)
         chosen = row["display_tz"]
         return chosen or _window_tz(conn), MeUser(id=user_id, role=role, name=row["username"],
-                                                  time_zone_set=chosen is not None)
+                                                  time_zone_set=chosen is not None,
+                                                  time_zone_moves_run_hours=_moves_run_hours(conn, user_id, chosen))
     finally:
         conn.close()
 
 
-def _set_time_zone(db_path: str | None, user_id: int, owner: bool, zone: str) -> None:
+def _set_time_zone(db_path: str | None, user_id: int, zone: str) -> None:
     conn = store.connect(db_path)
     try:
         with store.transaction(conn):
             def act(name: str, **params: object) -> None:
                 actions.perform(conn, name, params, actor=f"user:{user_id}", via="dashboard")
 
+            # read under the write lock, before the choice is stored: two requests can't both be the first
+            login = store.get_person_login(conn, user_id)
+            moves = login is not None and _moves_run_hours(conn, user_id, login["display_tz"])
             act("user.set_display_tz", user_id=user_id, tz=zone)
-            if owner and zone != _window_tz(conn):
+            if moves and zone != _window_tz(conn):
                 act("setting.set", key="window_tz", value=zone)
     finally:
         conn.close()
@@ -578,7 +589,7 @@ async def account_time_zone(call: Call) -> Reply:
         actions.SETTINGS["window_tz"].check(body.time_zone, None)
     except ValueError:
         raise ApiError(422, "validation", "unknown time zone") from None
-    await run_in_threadpool(_set_time_zone, call.ctx.db_path, p.user_id, p.role == "owner", body.time_zone)
+    await run_in_threadpool(_set_time_zone, call.ctx.db_path, p.user_id, body.time_zone)
     return Reply(TimeZoneResponse(time_zone=body.time_zone))
 
 
@@ -708,6 +719,6 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("auth_logout", "POST", "/api/v1/auth/logout", "session", None, LogoutResponse, auth_logout,
              "Sign out: ends this session.", role="signed_in"),
     Endpoint("account_time_zone", "POST", "/api/v1/account/time-zone", "session", TimeZoneRequest,
-             TimeZoneResponse, account_time_zone, "Set your display time zone; an owner's moves the run windows "
-             "too. 422: unknown zone.", role="signed_in"),
+             TimeZoneResponse, account_time_zone, "Set your display time zone; the first owner's first choice "
+             "also sets the run windows'. 422: unknown zone.", role="signed_in"),
 )

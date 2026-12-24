@@ -206,7 +206,7 @@ test("account: while busy no button acts", async () => {
 
 test("the time-zone popup opens as a modal, says a failure and is closed when it goes", async () => {
   const popup = (more: object = {}) => h(TimeZonePopup,
-    { browser: "UTC", current: "Europe/Berlin", owner: true, onSave: nothing, onKeep: nothing, ...more });
+    { browser: "UTC", current: "Europe/Berlin", movesRunHours: true, onSave: nothing, onKeep: nothing, ...more });
   const page = mount(popup());
   const dialog = page.root.querySelector("dialog");
   assert.equal(dialog?.open, true);
