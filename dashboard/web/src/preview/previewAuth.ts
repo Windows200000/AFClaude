@@ -289,7 +289,7 @@ function sampleStepUp(answer: Answer): StepUp {
   };
   const core = new RequestCore(transport);
   return new StepUp({ api: clientFromCore(core), setCsrfToken: (token) => core.setCsrfToken(token) }, 1,
-    sampleAuthenticator(false), sampleStepUpEnv(answer), () => {});
+    sampleAuthenticator(false), sampleStepUpEnv(answer), () => {}, () => {});
 }
 
 const STEP_UP_WAYS = { methods: ["passkey", "factor", "oidc"],

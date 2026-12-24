@@ -285,6 +285,11 @@ export class SignInSession {
     this.apply(await this.me());
   }
 
+  /** `me` as another part of the page just read it: the role or the name may be others now. */
+  read(me: MeResponse): void {
+    this.apply({ ok: true, value: me });
+  }
+
   /** The display time zone, asked for once (D-148). */
   async saveTimeZone(time_zone: string): Promise<void> {
     const at = this.current;

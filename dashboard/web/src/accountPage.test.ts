@@ -500,3 +500,17 @@ test("passkeys: a list that can't be loaded shows no page", async () => {
   assert.equal(page.state.overview, null);
   assert.deepEqual(page.state.problem, { kind: "away" });
 });
+
+test("step-up: a role that may not do it any more is told so, without a second dialog or a sign-out", async () => {
+  const { server, page, asked, left } = await loaded();
+  server.fresh = false;
+  const change = page.newCodes();
+  await until(() => asked.length === 1);
+  server.override.set("/api/v1/account/recovery-codes/begin",
+    refused(403, "forbidden", "your role doesn't allow this"));
+  asked[0]?.(true);
+  await change;
+  assert.deepEqual(page.state.problem, { kind: "refused", message: "your role doesn't allow this" });
+  assert.equal(asked.length, 1);
+  assert.equal(left(), 0);
+});

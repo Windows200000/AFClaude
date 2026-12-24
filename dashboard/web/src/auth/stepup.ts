@@ -2,7 +2,7 @@
 // write asks `confirm`; writes that ask while the dialog is open wait for the same one. It only confirms:
 // the caller sends its write again, once, and only after a yes. Nothing here is kept beyond the dialog.
 import type { ApiResult, Client } from "../api/client.ts";
-import type { AssertionCredential } from "../api/types.gen.ts";
+import type { AssertionCredential, MeResponse } from "../api/types.gen.ts";
 import { failureOf, providerRefusal, serverRefusal, staleSession } from "../session.ts";
 import type { Failure, Refused } from "../views/forms.ts";
 import { getPasskey, type CredentialSource } from "./webauthn.ts";
@@ -177,6 +177,7 @@ export class StepUp {
   private readonly credentials: CredentialSource | null;
   private readonly env: StepUpEnv;
   private readonly onLeave: () => void;
+  private readonly onMe: (me: MeResponse) => void;
   private readonly listeners = new Set<(view: StepUpView | null) => void>();
   private closed = false;
   /** The browser's passkey request that is open. */
@@ -185,14 +186,16 @@ export class StepUp {
   /** Ends listening for the sign-in window. */
   private unlisten: (() => void) | null = null;
 
-  /** `onLeave`: this person isn't signed in here any more. */
+  /** `onLeave`: this person isn't signed in here any more. `onMe`: they still are, as this `me` says after a
+   * sign-in at the provider (their role may be another one now). */
   constructor(client: Client, userId: number, credentials: CredentialSource | null, env: StepUpEnv,
-              onLeave: () => void) {
+              onLeave: () => void, onMe: (me: MeResponse) => void) {
     this.client = client;
     this.userId = userId;
     this.credentials = credentials;
     this.env = env;
     this.onLeave = onLeave;
+    this.onMe = onMe;
   }
 
   /** Null: no dialog. */
@@ -363,6 +366,7 @@ export class StepUp {
       return;
     }
     this.client.setCsrfToken(me.value.csrf_token);
+    this.onMe(me.value);
     this.finish(true);
   }
 

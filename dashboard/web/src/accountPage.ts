@@ -5,7 +5,7 @@
 import type { ApiResult, Client } from "./api/client.ts";
 import type { AccountResponse, PasskeyView } from "./api/types.gen.ts";
 import { createPasskey, type CredentialSource } from "./auth/webauthn.ts";
-import { failureOf, serverRefusal, staleSession } from "./session.ts";
+import { failureOf, forbiddenReason, serverRefusal, staleSession } from "./session.ts";
 import type { AppSecret } from "./views/auth.ts";
 import type { Failure, Refused, Reply } from "./views/forms.ts";
 
@@ -53,7 +53,7 @@ export interface NewPasswordValues {
 export type ConfirmStepUp = (refusal: Refusal, signal: AbortSignal) => Promise<boolean>;
 
 // refusals whose words are written for the person
-const SAID: readonly Refusal["code"][] = ["not_found", "conflict", "last_way_in", "passkey_limit"];
+const SAID: readonly Refusal["code"][] = ["forbidden", "not_found", "conflict", "last_way_in", "passkey_limit"];
 
 function explained(error: Refusal): Failure | Refused {
   return SAID.includes(error.code) ? { kind: "refused", message: error.message } : failureOf(error);
@@ -311,7 +311,10 @@ export class AccountPage {
       else if (me.value.user?.id !== this.user.id) return this.leave();
       else {
         result = await send();
-        if (!result.ok && lost(result)) return this.leave();
+        // still refused with a fresh token: a 403 naming no reason is about what this role may do, so say it
+        if (!result.ok && lost(result) && (result.code === "unauthenticated" || forbiddenReason(result) !== null)) {
+          return this.leave();
+        }
       }
     }
     return this.closed ? null : result;

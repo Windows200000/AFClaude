@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { h } from "preact";
 import { App } from "../app.ts";
 import { RequestCore, type ApiResult, type Client } from "../api/client.ts";
+import { AccountDemo } from "../preview/previewAuth.ts";
 import { settle } from "../testing/dom.ts";
 import { browser, mount } from "../testing/mount.ts";
 import { FakeAuthenticator } from "../testing/passkeys.ts";
@@ -94,13 +95,15 @@ async function signedIn(options: { readonly blocked?: boolean; readonly key?: Fa
   client.setCsrfToken(me.ok ? me.value.csrf_token : null);
   const faked = fakeEnv(options.blocked);
   let left = 0;
+  const roles: (string | null | undefined)[] = [];
   const key = options.key === undefined ? new FakeAuthenticator() : options.key;
-  const stepUp = new StepUp(client, server.user.id, key, faked.env, () => { left += 1; });
+  const stepUp = new StepUp(client, server.user.id, key, faked.env, () => { left += 1; },
+    (read) => { roles.push(read.user?.role); });
   const confirmed: boolean[] = [];
   const ask = (signal?: AbortSignal, details: unknown = ALL): void => {
     void stepUp.confirm(refusal(details), signal).then((yes) => confirmed.push(yes));
   };
-  return { server, client, stepUp, ask, confirmed, key, left: () => left, ...faked };
+  return { server, client, stepUp, ask, confirmed, key, roles, left: () => left, ...faked };
 }
 
 test("the refusal's methods and factors decide the ways; a browser without passkeys drops theirs", () => {
@@ -113,6 +116,13 @@ test("the refusal's methods and factors decide the ways; a browser without passk
   assert.deepEqual([bare.passkey, bare.pairs.length, bare.unsupported], [false, 2, true]);
   // never the app's code with a recovery code: they are one factor
   assert.deepEqual(stepUpWays({ methods: ["factor"], factors: ["totp", "recovery_code"] }, true).pairs, []);
+  // a hardware passkey the server can't vouch for just now counts as one factor among the others
+  const old = stepUpWays({ methods: ["factor"], factors: ["password", "passkey_synced"] }, true);
+  assert.deepEqual([old.passkey, old.provider, old.pairs.map((pair) => [pair.password, pair.passkey])],
+    [false, false, [[true, true]]]);
+  // and with nothing to pair it with there is no way at all
+  assert.deepEqual(stepUpWays({ methods: [], factors: ["passkey_synced"] }, true),
+    { passkey: false, pairs: [], provider: false, unsupported: false });
   for (const odd of [null, "x", { methods: "factor", factors: {} }, {}]) {
     assert.deepEqual(stepUpWays(odd, true), { passkey: false, pairs: [], provider: false, unsupported: false });
   }
@@ -203,7 +213,7 @@ test("two writes at once share one dialog; one going away leaves it for the othe
 });
 
 test("provider: the window opens on the tap, its page's message is checked with the server", async () => {
-  const { server, client, stepUp, ask, confirmed, windows, tell, listening } = await signedIn();
+  const { server, client, stepUp, ask, confirmed, roles, windows, tell, listening } = await signedIn();
   ask();
   await until(() => stepUp.view?.provider?.label === "Company sign-in");
   stepUp.provider();
@@ -212,18 +222,21 @@ test("provider: the window opens on the tap, its page's message is checked with 
   await until(() => windows[0]?.url !== null);
   assert.equal(stepUp.view?.provider?.state, "waiting");
   const asked = server.count("GET /api/v1/me");
+  server.signInElsewhere({ ...server.user, role: "editor" });
   server.provided();
   tell(stepUpDoneMessage(""));
   await until(() => confirmed.length === 1);
   assert.deepEqual(confirmed, [true]);
   assert.equal(server.count("GET /api/v1/me"), asked + 1);
+  // what `me` says now goes to the app, before the write is sent again
+  assert.deepEqual(roles, ["editor"]);
   assert.equal(listening(), 0);
   assert.equal((await client.api.account_recovery_codes_begin(null)).ok, true);
 });
 
 test("provider: its refusals are said, nothing is confirmed, and the address's code is never shown", async () => {
   for (const [code, words] of [["oidc_other_account", "different account"], ["oidc_not_fresh", "ask you to sign in"],
-    ["constructor", "didn't work"], ["<img src=x>", "didn't work"]] as const) {
+    ["oidc_failed", "didn't work"], ["constructor", "didn't work"], ["<img src=x>", "didn't work"]] as const) {
     const { stepUp, ask, confirmed, windows, tell } = await signedIn();
     ask();
     stepUp.provider();
@@ -370,5 +383,48 @@ test("in the app: the dialog offers the server's ways, and cancel leaves the inp
 
   server.ways = { methods: [], factors: [] };
   await page.press(page.button("Make new codes"));
-  await page.until(() => page.text().includes("Nothing on your account can confirm this"));
+  await page.until(() => page.text().includes("no way to confirm it's you right now. Ask an owner."));
+});
+
+test("preview: every step-up state is reached by a press on the sample account page", async () => {
+  const open = async (answer: Parameters<typeof AccountDemo>[0]["answer"]) => {
+    const page = mount(h(AccountDemo, { answer, role: "owner", now: "2026-10-01T10:00:00Z", timeZone: "Europe/Berlin",
+      onSignOut: () => {}, onTimeZone: () => {} }));
+    await page.press(page.button("Make new codes"));
+    await page.until(() => page.text().includes("Confirm it"));
+    return page;
+  };
+  const passkey = await open("step_up");
+  await passkey.press(passkey.button("Use a passkey"));
+  await passkey.until(() => !passkey.text().includes("Confirm it"));
+  const synced = await open("step_up_synced");
+  await synced.press(synced.button("Use a passkey"));
+  await synced.until(() => synced.text().includes("on its own"));
+  const wrong = await open("step_up_wrong");
+  // the account page has a password field of its own: the dialog's form is the one to fill
+  const form = wrong.container.querySelector("dialog")?.querySelector("form");
+  assert.ok(form);
+  for (const input of form.querySelectorAll("input")) input.value = "123456";
+  form.dispatch("submit");
+  await wrong.until(() => wrong.text().includes("didn't match"));
+  const blocked = await open("step_up_blocked");
+  await blocked.press(blocked.button("Confirm with Single sign-on"));
+  assert.ok(blocked.text().includes("blocked the sign-in window"));
+  assert.ok((await open("step_up_none")).text().includes("no way to confirm"));
+});
+
+test("the session ended while the provider's window was open: trying again goes to the sign-in", async () => {
+  const { server, stepUp, ask, windows, comeBack, left, confirmed } = await signedIn();
+  ask();
+  stepUp.provider();
+  await until(() => windows[0]?.url !== null);
+  // its window landed on the sign-in page, which says nothing to this one
+  server.expire();
+  comeBack();
+  assert.equal(stepUp.view?.provider?.state, "silent");
+  stepUp.provider();
+  await until(() => left() === 1);
+  await settle();
+  assert.deepEqual(confirmed, [false]);
+  assert.equal(windows[1]?.closed, true);
 });

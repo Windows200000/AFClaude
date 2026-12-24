@@ -180,7 +180,7 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
   const [env] = useState(() => signedInEnv(props.env));
   // one for every page: two changes that need it share its dialog
   const [stepUp] = useState(() => new StepUp(props.client, user.id, props.credentials, props.stepUpEnv,
-    () => void props.session.load()));
+    () => void props.session.load(), (me) => props.session.read(me)));
   useEffect(() => () => stepUp.close(), [stepUp]);
   const [confirm] = useState(() => (refusal: Parameters<ConfirmStepUp>[0], signal: AbortSignal) =>
     stepUp.confirm(refusal, signal));

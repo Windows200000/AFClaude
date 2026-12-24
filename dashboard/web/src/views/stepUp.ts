@@ -80,7 +80,8 @@ export function StepUpDialog(props: { readonly view: StepUpView; readonly name: 
   return h(Dialog, { title: "Confirm it's you", onClose: actions.cancel, children: [
     h("p", null, "This change needs a fresh check that it's you."),
     none && !view.unsupported ? h("p", { role: "alert", className: "form-error" },
-      "Nothing on your account can confirm this. Ask the owner, or reset your sign-in on the server.") : null,
+      "There's no way to confirm it's you right now. Ask an owner. If that's you, reset your sign-in on the server.")
+      : null,
     view.unsupported ? h("p", { className: "empty" }, UNSUPPORTED) : null,
     h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't match. Try again.") }),
     view.asking ? h("p", { role: "status" }, "Waiting for your passkey…") : null,
