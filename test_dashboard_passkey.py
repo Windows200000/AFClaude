@@ -293,7 +293,7 @@ class Account(Case):
         """The write guard comes before every one of them, with the right cookie and token too."""
         c, token = self.signed_browser()
         paths = [e.path for e in routes.ENDPOINTS if "passkey" in e.path and e.method == "POST"]
-        self.assertEqual(len(paths), 12)
+        self.assertEqual(len(paths), 14)
         with mock.patch.object(passkey_store, "begin_challenge", side_effect=AssertionError("reached")):
             for path in paths:
                 for name, value in (("Origin", "https://evil.example.test"), ("Origin", "null"),

@@ -4150,6 +4150,12 @@ def find_identity(conn: sqlite3.Connection, issuer: str, subject: str) -> Row | 
     return dict(r) if r else None
 
 
+def has_identity(conn: sqlite3.Connection, user_id: int, issuer: str) -> bool:
+    """Whether this person is linked to a sign-in of this provider."""
+    return conn.execute("SELECT 1 FROM identities WHERE user_id=? AND issuer=?",
+                        (user_id, issuer)).fetchone() is not None
+
+
 def add_identity(conn: sqlite3.Connection, user_id: int, issuer: str, subject: str, email: str | None,
                  name: str | None) -> int:
     now = now_iso()
@@ -4161,12 +4167,6 @@ def add_identity(conn: sqlite3.Connection, user_id: int, issuer: str, subject: s
 def touch_identity(conn: sqlite3.Connection, identity_id: int, email: str | None, name: str | None) -> None:
     conn.execute("UPDATE identities SET display_email=?, display_name=?, last_login_at=? WHERE id=?",
                  (email, name, now_iso(), identity_id))
-
-
-def has_identity(conn: sqlite3.Connection, user_id: int, issuer: str) -> bool:
-    """Is this user linked to an account at this provider?"""
-    return conn.execute("SELECT 1 FROM identities WHERE user_id=? AND issuer=?",
-                        (user_id, issuer)).fetchone() is not None
 
 
 def delete_identities(conn: sqlite3.Connection, user_id: int) -> int:
@@ -4191,6 +4191,12 @@ def oidc_flow_open(conn: sqlite3.Connection, state_sha256: str, session_sha256: 
     return conn.execute("SELECT 1 FROM oidc_flows WHERE state_sha256=? AND session_sha256=? AND purpose=? "
                         "AND used_at IS NULL AND expires_at>?",
                         (state_sha256, session_sha256, purpose, now_iso())).fetchone() is not None
+
+
+def oidc_flow_purpose(conn: sqlite3.Connection, state_sha256: str) -> str | None:
+    """What the flow with this state was begun for (open or not, any session), or None."""
+    row = conn.execute("SELECT purpose FROM oidc_flows WHERE state_sha256=?", (state_sha256,)).fetchone()
+    return None if row is None else str(row[0])
 
 
 def claim_oidc_flow(conn: sqlite3.Connection, state_sha256: str, session_sha256: str, purpose: str,

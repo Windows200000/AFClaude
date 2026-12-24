@@ -77,6 +77,9 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
       expires_at: "2026-10-08T08:00:00.000Z" }],
   },
   auth_stepup_factor: { csrf_token: "preview-sample-csrf-token" },
+  auth_stepup_passkey_begin: REQUEST,
+  auth_stepup_passkey_finish: { csrf_token: "preview-sample-csrf-token" },
+  auth_stepup_oidc_begin: { url: "https://idp.example.test/authorize" },
   account_password: { csrf_token: "preview-sample-csrf-token" },
   account_app_begin: {
     provisioning_uri: "otpauth://totp/AFClaude:sample?secret=SAMPLE",

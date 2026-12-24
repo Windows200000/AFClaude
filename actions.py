@@ -5561,7 +5561,10 @@ def auth_session_rotate(conn: sqlite3.Connection, ctx: Ctx, id_sha256: Any, new_
     """A new id for a live full session (a step-up or a factor change, §3.5): the old row ends
     'rotated', the new one keeps the login time (the absolute lifetime goes on counting).
     `factors`: the session's factors from now on (default: unchanged); `authenticated`: this was a
-    full authentication (a step-up), which restarts the re-auth window. -> {session_id}."""
+    full authentication (a step-up), which restarts the re-auth window. The provider's sid stays, and so
+    does the factor "oidc" of a session that began through the provider: proving it's them again with a
+    password or passkey doesn't take the session out of the provider's logout (D-447).
+    -> {session_id, factors}."""
     row = _open_session(conn, id_sha256)
     if row["kind"] != "full":
         raise store.InvalidTransition("a pre-session has no login to rotate")
@@ -5571,13 +5574,15 @@ def auth_session_rotate(conn: sqlite3.Connection, ctx: Ctx, id_sha256: Any, new_
     if not isinstance(authenticated, bool):
         raise ValueError("authenticated must be true or false")
     done = row["factors"] if factors is None else _factor_list(factors)
+    if "oidc" in row["factors"] and "oidc" not in done:
+        done = [*done, "oidc"]
     store.end_auth_session(conn, row["id"], "rotated")
     sid = store.add_auth_session(conn, _sha256_hex(new_id_sha256, "new_id_sha256"), row["user_id"],
                                  _sha256_hex(new_csrf_sha256, "new_csrf_sha256"), factors=done,
                                  user_agent=row["user_agent"], created_at=row["created_at"],
                                  authenticated_at=store.now_iso() if authenticated else row["authenticated_at"],
                                  oidc_sid=row["oidc_sid"])
-    return Result({"session_id": sid}, sid, {"session_id": row["id"], "factors": row["factors"]},
+    return Result({"session_id": sid, "factors": done}, sid, {"session_id": row["id"], "factors": row["factors"]},
                   {"session_id": sid, "factors": done, "step_up": authenticated})
 
 
@@ -6628,7 +6633,8 @@ def grant_sync_groups(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, groups: 
 # where a sign-in may return to: the web app's own pages (dashboard/web/src/router.ts) without /login and /setup
 OIDC_RETURN_TO = ("/", "/stalled", "/queue", "/window", "/status", "/driven", "/decisions", "/prompts", "/docs",
                   "/settings", "/account", "/audit", "/host")
-OIDC_PURPOSES = ("login",)          # 'link' and 'stepup' are not built yet
+OIDC_PURPOSES = ("login", "stepup")       # 'link' is not built
+OIDC_STEPUP_RETURN = "/auth/done"           # where a step-up at the provider returns to (phase 6b P7)
 OIDC_FLOW_TTL = timedelta(minutes=10)
 OIDC_SETTINGS = tuple(k for k in SETTINGS if k.startswith("auth_oidc_") and k != OIDC_SECRET_KEY)
 _OIDC_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,39}\Z")
@@ -6765,14 +6771,22 @@ def _oidc_provider_is(conn: sqlite3.Connection, issuer: Any) -> None:
 
 @action("auth.oidc_begin", "auth_session", secret=("state_sha256", "session_sha256", "nonce", "code_verifier"))
 def auth_oidc_begin(conn: sqlite3.Connection, ctx: Ctx, state_sha256: Any, session_sha256: Any, issuer: Any,
-                    nonce: Any, code_verifier: Any, purpose: Any, return_to: Any) -> Result:
+                    nonce: Any, code_verifier: Any, purpose: Any, return_to: Any, user_id: Any = None) -> Result:
     """One authorization request about to be sent, kept for its callback (single use, 10 minutes, bound to the
-    pre-session). Drops long-expired flows. No audit row: anyone who opens the login page can begin one, and the
-    audit log is never pruned; what comes of it (claimed, refused, signed in) is audited. -> {flow_id}."""
+    pre-session, for a step-up to the signed-in session of `user_id`). Drops long-expired flows. No audit row:
+    anyone who opens the login page can begin one, and the audit log is never pruned; what comes of it (claimed,
+    refused, signed in) is audited. -> {flow_id}."""
     _oidc_provider_is(conn, issuer)
     if purpose not in OIDC_PURPOSES:
         raise ValueError(f"purpose must be one of {', '.join(OIDC_PURPOSES)}")
-    if return_to not in OIDC_RETURN_TO:
+    if purpose == "stepup":
+        uid: int | None = _user_id(user_id)
+        allowed: tuple[str, ...] = (OIDC_STEPUP_RETURN,)
+    elif user_id is None:
+        uid, allowed = None, OIDC_RETURN_TO
+    else:
+        raise ValueError("only a step-up names a user")
+    if return_to not in allowed:
         raise ValueError("return_to is not a page of the dashboard")
     if not all(isinstance(v, str) and 16 <= len(v) <= 256 for v in (nonce, code_verifier)):
         raise ValueError("nonce and code_verifier must be the request's random values")
@@ -6780,7 +6794,7 @@ def auth_oidc_begin(conn: sqlite3.Connection, ctx: Ctx, state_sha256: Any, sessi
     fid = store.add_oidc_flow(
         conn, state_sha256=_sha256_hex(state_sha256, "state_sha256"),
         session_sha256=_sha256_hex(session_sha256, "session_sha256"), issuer=issuer, nonce=nonce,
-        code_verifier=code_verifier, purpose=purpose, user_id=None, return_to=return_to,
+        code_verifier=code_verifier, purpose=purpose, user_id=uid, return_to=return_to,
         expires_at=store.iso_ms(store._utcnow() + OIDC_FLOW_TTL))
     return Result({"flow_id": fid}, fid, changed=False)
 
@@ -6788,15 +6802,16 @@ def auth_oidc_begin(conn: sqlite3.Connection, ctx: Ctx, state_sha256: Any, sessi
 @action("auth.oidc_claim_flow", "auth_session", secret=("state_sha256", "session_sha256"))
 def auth_oidc_claim_flow(conn: sqlite3.Connection, ctx: Ctx, state_sha256: Any, session_sha256: Any,
                          purpose: Any) -> Result:
-    """The callback takes its flow: once, by the pre-session that began it, before it expires (NotFound else).
-    -> {flow_id, nonce, code_verifier, return_to, created_at}."""
+    """The callback takes its flow: once, by the (pre-)session that began it, before it expires (NotFound else).
+    -> {flow_id, nonce, code_verifier, return_to, created_at, user_id}."""
     row = store.claim_oidc_flow(conn, _sha256_hex(state_sha256, "state_sha256"),
                                 _sha256_hex(session_sha256, "session_sha256"), purpose,
                                 get_setting(conn, "auth_oidc_issuer"))
     if row is None:
         raise store.NotFound("there is no open sign-in to continue")
     return Result({"flow_id": row["id"], "nonce": row["nonce"], "code_verifier": row["code_verifier"],
-                   "return_to": row["return_to"], "created_at": row["created_at"]}, row["id"], None, {"oidc_flow": row["id"], "used": True})
+                   "return_to": row["return_to"], "created_at": row["created_at"], "user_id": row["user_id"]},
+                  row["id"], None, {"oidc_flow": row["id"], "used": True})
 
 
 def _claim_text(v: Any, limit: int = 200) -> str | None:
@@ -6870,7 +6885,7 @@ def auth_oidc_backchannel_logout(conn: sqlite3.Connection, ctx: Ctx, issuer: Any
     """A validated back-channel logout token of the provider (§3.7): its `jti` is taken (LogoutReplayed when it
     was before) and the sessions end, in one transaction. With `sid`: the sessions that began with that provider
     session. With `subject` alone: every session the person linked to (issuer, subject) began through the provider;
-    one begun (or, without a `sid`, proven again) with their password here isn't the provider's to end, nor is a
+    one begun with their password or passkey here isn't the provider's to end, nor is a
     remembered device (it only ever stands beside the password). `issued_at`: the token's `iat`, kept with whom it names for a sign-in still
     under way (auth.oidc_identity). A token that names nobody here ends nothing (no audit row).
     -> {ended: [session ids]}."""

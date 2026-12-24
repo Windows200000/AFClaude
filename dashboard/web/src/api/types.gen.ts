@@ -341,6 +341,13 @@ export interface PasskeySignInRequest {
   readonly remember_device?: boolean;
 }
 
+/**
+ * POST /api/v1/auth/stepup/passkey/finish: a hardware passkey's answer, which confirms it alone.
+ */
+export interface PasskeyStepUpRequest {
+  readonly credential: AssertionCredential;
+}
+
 export interface PasskeyUser {
   readonly id: string;
   readonly name: string;
@@ -526,12 +533,15 @@ export interface SetupStatusResponse {
 }
 
 /**
- * POST /api/v1/auth/stepup/factor: prove it's you again, for the changes that ask for it.
+ * POST /api/v1/auth/stepup/factor: prove it's you again with two different factors, for the changes that
+ * ask for it. Exactly two of password, code (with its kind) and passkey (the answer to
+ * auth/stepup/passkey/begin); the unused of the first three is null.
  */
 export interface StepUpRequest {
-  readonly password: string;
-  readonly kind: "totp" | "recovery_code";
-  readonly code: string;
+  readonly password: string | null;
+  readonly kind: "totp" | "recovery_code" | null;
+  readonly code: string | null;
+  readonly passkey?: AssertionCredential | null;
 }
 
 /**
@@ -578,6 +588,9 @@ export const ENDPOINTS = {
   account_time_zone: { method: "POST", path: "/api/v1/account/time-zone", access: "session", role: "signed_in", idempotent: false },
   account_overview: { method: "GET", path: "/api/v1/account", access: "session", role: "signed_in", idempotent: false },
   auth_stepup_factor: { method: "POST", path: "/api/v1/auth/stepup/factor", access: "session", role: "signed_in", idempotent: false },
+  auth_stepup_passkey_begin: { method: "POST", path: "/api/v1/auth/stepup/passkey/begin", access: "session", role: "signed_in", idempotent: false },
+  auth_stepup_passkey_finish: { method: "POST", path: "/api/v1/auth/stepup/passkey/finish", access: "session", role: "signed_in", idempotent: false },
+  auth_stepup_oidc_begin: { method: "POST", path: "/api/v1/auth/stepup/oidc/begin", access: "session", role: "signed_in", idempotent: false },
   account_password: { method: "POST", path: "/api/v1/account/password", access: "session", role: "signed_in", idempotent: false },
   account_app_begin: { method: "POST", path: "/api/v1/account/app/begin", access: "session", role: "signed_in", idempotent: false },
   account_app_confirm: { method: "POST", path: "/api/v1/account/app/confirm", access: "session", role: "signed_in", idempotent: false },
@@ -622,6 +635,9 @@ export interface EndpointTypes {
   readonly account_time_zone: { readonly params: null; readonly request: TimeZoneRequest; readonly response: TimeZoneResponse };
   readonly account_overview: { readonly params: null; readonly request: null; readonly response: AccountResponse };
   readonly auth_stepup_factor: { readonly params: null; readonly request: StepUpRequest; readonly response: RotatedResponse };
+  readonly auth_stepup_passkey_begin: { readonly params: null; readonly request: null; readonly response: RequestOptions };
+  readonly auth_stepup_passkey_finish: { readonly params: null; readonly request: PasskeyStepUpRequest; readonly response: RotatedResponse };
+  readonly auth_stepup_oidc_begin: { readonly params: null; readonly request: null; readonly response: OidcBeginResponse };
   readonly account_password: { readonly params: null; readonly request: PasswordChangeRequest; readonly response: RotatedResponse };
   readonly account_app_begin: { readonly params: null; readonly request: null; readonly response: AppBeginResponse };
   readonly account_app_confirm: { readonly params: null; readonly request: AppConfirmRequest; readonly response: RotatedResponse };

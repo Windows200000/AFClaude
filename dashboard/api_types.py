@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, model_v
 # §8's codes plus the ones every API needs (§8 says "codes such as"; docs/phase6a_plan.md §0).
 ErrorCode = Literal[
     "unauthenticated",      # 401: no (valid) session
-    "step_up_required",     # 403: a high-impact write without a fresh authentication (auth/stepup/factor)
+    "step_up_required",     # 403: a high-impact write without a fresh authentication (auth/stepup/*)
     "forbidden",            # 403: the role doesn't allow it, or a CSRF / Host check failed
     "not_found",            # 404
     "gone",                 # 410: a one-time code that can't be used (machines/register)
@@ -211,13 +211,6 @@ class AccountResponse(Model):
     codes_left: int             # unused recovery codes
     sessions: list[AccountSession]
     devices: list[AccountDevice]
-
-
-class StepUpRequest(Model):
-    """POST /api/v1/auth/stepup/factor: prove it's you again, for the changes that ask for it."""
-    password: str = Field(max_length=PASSWORD_INPUT_MAX)
-    kind: SecondFactor
-    code: str = Field(max_length=64)
 
 
 class PasswordChangeRequest(Model):
@@ -554,6 +547,21 @@ class PasskeySignInRequest(Model):
     """A signed challenge, as the only way in or as the second step."""
     credential: AssertionCredential
     remember_device: bool = False
+
+
+class StepUpRequest(Model):
+    """POST /api/v1/auth/stepup/factor: prove it's you again with two different factors, for the changes that
+    ask for it. Exactly two of password, code (with its kind) and passkey (the answer to
+    auth/stepup/passkey/begin); the unused of the first three is null."""
+    password: str | None = Field(max_length=PASSWORD_INPUT_MAX)
+    kind: SecondFactor | None
+    code: str | None = Field(max_length=64)
+    passkey: AssertionCredential | None = None
+
+
+class PasskeyStepUpRequest(Model):
+    """POST /api/v1/auth/stepup/passkey/finish: a hardware passkey's answer, which confirms it alone."""
+    credential: AssertionCredential
 
 
 class PasskeyRenameRequest(Model):

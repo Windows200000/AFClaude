@@ -5,8 +5,12 @@ through actions.py.
 
 Every call to the provider runs in a worker thread, at most PROVIDER_SLOTS at once: a provider that hangs holds
 those threads until oidc's deadline, never the event loop or the rest of the pool; another call waits
-SLOT_WAIT_S, then it is refused as busy. A refused callback gives no session and sends the browser to /login with one of ERROR_CODES,
-never with the provider's own text."""
+SLOT_WAIT_S, then it is refused as busy. A refused callback gives no session and sends the browser to /login with
+one of ERROR_CODES, never with the provider's own text.
+
+A step-up at the provider (phase 6b P7, §3.8) is the same flow for a signed-in session: prompt=login and max_age=0,
+accepted only with an `auth_time` not before the flow began and the identity of the signed-in user. It and its
+refusals end on /auth/done."""
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +18,7 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import parse_qsl
@@ -35,6 +39,8 @@ from dashboard.security import PublicUrl, read_body
 
 if TYPE_CHECKING:
     from dashboard.routes import Session, SessionBackend
+    # a step-up's rotation (stepup.rotate, bound by the route): -> (the new session, its Set-Cookie value)
+    Rotate = Callable[[Session, Callable[[sqlite3.Connection], None]], Awaitable[tuple[Session, str]]]
 
 log = logging.getLogger("dashboard")
 
@@ -61,12 +67,13 @@ CLAIM_MAX = 200
 FIELDS = {"enabled": "auth_oidc_enabled", "issuer": "auth_oidc_issuer", "client_id": "auth_oidc_client_id",
           "label": "auth_oidc_label", "scopes": "auth_oidc_scopes", "groups_claim": "auth_oidc_groups_claim",
           "group_map": "auth_oidc_group_map", "backchannel_logout": "auth_oidc_backchannel_logout"}
-# what /login?error= may say
+# what /login?error= and /auth/done?error= may say; the last two only a step-up
 ERROR_CODES = ("oidc_expired", "oidc_provider", "oidc_rejected", "oidc_groups", "oidc_revoked", "oidc_setup",
-               "oidc_disabled", "oidc_rate_limited", "oidc_failed")
+               "oidc_disabled", "oidc_rate_limited", "oidc_failed", "oidc_not_fresh", "oidc_other_account")
 _PROVIDER_FAILURES = frozenset({"timeout", "http", "http_status", "too_large", "not_json"})
 # refusals nobody at the browser caused: audited, but not counted against the address (a provider that is down must
 # not lock the password sign-in too)
+_STALE = frozenset({"auth_time_missing", "auth_time_too_old"})
 _UNCOUNTED = frozenset({"oidc_provider", "oidc_expired", "oidc_disabled"})
 T = TypeVar("T")
 
@@ -81,6 +88,8 @@ class Refusal(Exception):
 
 
 def _refusal(e: oidc.OidcError) -> Refusal:
+    if e.code in _STALE:
+        return Refusal("oidc_not_fresh", e.code)
     return Refusal("oidc_provider" if e.code in _PROVIDER_FAILURES else "oidc_rejected", e.code)
 
 
@@ -276,15 +285,33 @@ def _send(alerts: list[dict[str, str]]) -> None:
 
 async def begin(service: OidcService, db_path: str | None, public: PublicUrl, request: Request, session: Session,
                 return_to: str) -> str:
-    """A new flow bound to this browser's pre-session. -> the provider's authorization URL."""
+    """A new sign-in bound to this browser's pre-session. -> the provider's authorization URL."""
     if return_to not in actions.OIDC_RETURN_TO:
         raise ApiError(422, "validation", "return_to is not a page of the dashboard")
+    return await _begin(service, db_path, public, request, session, return_to, None)
 
+
+async def begin_step_up(service: OidcService, db_path: str | None, public: PublicUrl, request: Request,
+                        session: Session) -> str:
+    """A step-up of this signed-in session at the provider. -> the provider's authorization URL."""
+    if session.principal is None:
+        raise ValueError("a pre-session has no login to confirm")
+    return await _begin(service, db_path, public, request, session, actions.OIDC_STEPUP_RETURN,
+                        session.principal.user_id)
+
+
+async def _begin(service: OidcService, db_path: str | None, public: PublicUrl, request: Request, session: Session,
+                 return_to: str, user_id: int | None) -> str:
+    """`user_id`: whose step-up it is; None for a sign-in."""
     def read(conn: sqlite3.Connection) -> tuple[Config, bool, str]:
-        return read_config(conn), store.has_person_owner(conn), login.client_key(conn, request)
-    config, owned, address = await login._db(db_path, read)
-    unavailable = ApiError(409, "conflict", "sign-in through a provider is not available")
-    if not config.enabled or not owned:
+        config = read_config(conn)
+        usable = (store.has_person_owner(conn) if user_id is None
+                  else store.has_identity(conn, user_id, config.issuer))
+        return config, usable, login.client_key(conn, request)
+    config, usable, address = await login._db(db_path, read)
+    unavailable = ApiError(409, "conflict", "sign-in through a provider is not available" if user_id is None
+                           else "you can't confirm through a provider")
+    if not config.enabled or not usable:
         raise unavailable
     wait = service.begin_wait(address, login._now())
     if wait:
@@ -294,7 +321,7 @@ async def begin(service: OidcService, db_path: str | None, public: PublicUrl, re
     try:
         meta, _keys = await service.call(lambda: service.provider(config.issuer))
         auth = oidc.new_auth_request(meta, client_id=config.client_id, redirect_uri=redirect_uri(public),
-                                     scopes=config.scopes)
+                                     scopes=config.scopes, step_up=user_id is not None)
     except oidc.OidcError as e:
         log.warning("sign-in: the provider can't be used: %s", e)
         raise ApiError(503, "unavailable", "the sign-in provider can't be reached: try again") from None
@@ -304,7 +331,8 @@ async def begin(service: OidcService, db_path: str | None, public: PublicUrl, re
             actions.perform(conn, "auth.oidc_begin",
                             {"state_sha256": oidc.state_digest(auth.state), "session_sha256": session.id_sha256,
                              "issuer": config.issuer, "nonce": auth.nonce, "code_verifier": auth.code_verifier,
-                             "purpose": "login", "return_to": return_to}, actor="login", via="dashboard")
+                             "purpose": "login" if user_id is None else "stepup", "return_to": return_to,
+                             "user_id": user_id}, actor="login", via="dashboard")
         except store.InvalidTransition:             # switched off meanwhile
             raise unavailable from None
     await login._db(db_path, write)
@@ -320,13 +348,14 @@ def _redirect(location: str, cookie: str | None = None) -> Response:
     return response
 
 
-def failed(code: str) -> Response:
-    return _redirect(f"/login?error={code}")
+def failed(code: str, page: str = "/login") -> Response:
+    return _redirect(f"{page}?error={code}")
 
 
 async def callback(service: OidcService, db_path: str | None, public: PublicUrl, sessions: SessionBackend,
-                   guard: login.LoginGuard, request: Request) -> Response:
-    """GET /auth/oidc/callback: finish the sign-in this browser began, or send it to /login with an error code.
+                   guard: login.LoginGuard, request: Request, rotate: Rotate) -> Response:
+    """GET /auth/oidc/callback: finish the sign-in or step-up this browser began, or send it to /login (a
+    step-up: /auth/done) with an error code. `rotate`: a passed step-up's new session id.
     Only a request that names an open sign-in of this browser is counted, recorded or gets a write lock: a foreign
     page can make a browser ask here (a link, a window, with the cookie), and must not be able to use up that
     address's tries or fill the audit log. There is nothing to guess either, a state is 256 random bits."""
@@ -338,26 +367,31 @@ async def callback(service: OidcService, db_path: str | None, public: PublicUrl,
         return failed("oidc_rejected")
     state = oidc.state_digest(params.get("state", ""))
 
-    def look(conn: sqlite3.Connection) -> str | None:
+    def look(conn: sqlite3.Connection) -> tuple[str, str]:
+        """-> (the flow's purpose, "" or why there is nothing to finish)."""
+        purpose = store.oidc_flow_purpose(conn, state) or "login"
         if not read_config(conn).enabled:
-            return "oidc_disabled"
-        return None if store.oidc_flow_open(conn, state, session.id_sha256, "login") else "oidc_expired"
-    nothing = await login._db(db_path, look)
-    if nothing is not None:
-        return failed(nothing)
+            return purpose, "oidc_disabled"
+        is_open = store.oidc_flow_open(conn, state, session.id_sha256, purpose)
+        return purpose, "" if is_open else "oidc_expired"
+    purpose, nothing = await login._db(db_path, look)
+    page = actions.OIDC_STEPUP_RETURN if purpose == "stepup" else "/login"
+    if nothing:
+        return failed(nothing, page)
     limits = await login.address_limits(db_path, request)
     try:
         async with guard.attempt(db_path, limits):
             try:
-                return await _complete(service, db_path, public, sessions, request, session, params, state)
+                return await _complete(service, db_path, public, sessions, request, session, params, state,
+                                       purpose, rotate)
             except Refusal as r:
                 log.warning("sign-in through the provider refused: %s", r)
                 await login._db(db_path, lambda conn: _record(conn, guard, limits, r))
-                return failed(r.code)
+                return failed(r.code, page)
     except ApiError as e:
         if e.code != "rate_limited":
             raise
-        return failed("oidc_rate_limited")
+        return failed("oidc_rate_limited", page)
 
 
 def _record(conn: sqlite3.Connection, guard: login.LoginGuard, limits: login.Limits, r: Refusal) -> None:
@@ -399,19 +433,24 @@ def _claim(claims: dict[str, Any], name: str) -> str | None:
     return value[:CLAIM_MAX] if isinstance(value, str) else None
 
 
+def _began(flow: dict[str, Any]) -> float:
+    began = store.parse_iso(flow["created_at"])
+    if began is None:
+        raise RuntimeError("a sign-in flow without a start time")
+    return began.timestamp()
+
+
 def _fresh(token: oidc.IdToken, flow: dict[str, Any]) -> bool:
     """Whether the person authenticated at the provider during this flow (its `auth_time`, compared as strictly as
     a step-up). A provider with a session of its own answers silently: such a sign-in is a login, but no proof that
     its owner sits at the browser, so it opens no re-auth window."""
-    began = store.parse_iso(flow["created_at"])
-    if began is None:
-        raise RuntimeError("a sign-in flow without a start time")
-    return token.auth_time is not None and token.auth_time >= int(began.timestamp())
+    return token.auth_time is not None and token.auth_time >= int(_began(flow))
 
 
 async def _complete(service: OidcService, db_path: str | None, public: PublicUrl, sessions: SessionBackend,
-                    request: Request, session: Session, params: dict[str, str], state: str) -> Response:
-    """`state`: the digest of the callback's."""
+                    request: Request, session: Session, params: dict[str, str], state: str, purpose: str,
+                    rotate: Rotate) -> Response:
+    """`state`: the digest of the callback's. `purpose`: the open flow's."""
     def claim(conn: sqlite3.Connection) -> tuple[Config, dict[str, Any], str]:
         # the flow is used up whatever follows: a second request with this state finds nothing. One transaction with
         # the settings and the secret: a save in between can't pair one provider with the other's secret
@@ -422,7 +461,7 @@ async def _complete(service: OidcService, db_path: str | None, public: PublicUrl
             try:
                 flow = actions.perform(conn, "auth.oidc_claim_flow",
                                        {"state_sha256": state, "session_sha256": session.id_sha256,
-                                        "purpose": "login"}, actor="login", via="dashboard")
+                                        "purpose": purpose}, actor="login", via="dashboard")
             except store.NotFound:
                 raise Refusal("oidc_expired", "no_flow") from None
             sealed = store.get_oidc_client_secret(conn)
@@ -439,7 +478,8 @@ async def _complete(service: OidcService, db_path: str | None, public: PublicUrl
                                     client_secret=secret, redirect_uri=redirect_uri(public),
                                     transport=service.transport, timeout=service.timeout)
         token = oidc.validate_id_token(tokens.id_token, keys=keys, meta=meta, client_id=config.client_id,
-                                       nonce=flow["nonce"], access_token=tokens.access_token, now=now)
+                                       nonce=flow["nonce"], access_token=tokens.access_token, now=now,
+                                       auth_time_after=_began(flow) if purpose == "stepup" else None)
         groups = oidc.groups_claim(token.claims, config.groups_claim)
         claims, info_groups = dict(token.claims), None
         if (config.group_map and groups is None) or "preferred_username" not in claims:
@@ -486,9 +526,36 @@ async def _complete(service: OidcService, db_path: str | None, public: PublicUrl
         alerts.extend(synced.get("alerts") or [])
         return uid, token.sid, _fresh(token, flow)
 
-    _new, cookie = await sessions.login_with(request, ("oidc",), who)
+    if purpose == "stepup":
+        cookie = await _step_up(rotate, session, flow["user_id"], token, who)
+    else:
+        _new, cookie = await sessions.login_with(request, ("oidc",), who)
     _send(alerts)
     return _redirect(flow["return_to"], cookie)
+
+
+async def _step_up(rotate: Rotate, session: Session, uid: int, token: oidc.IdToken,
+                   who: Callable[[sqlite3.Connection], object]) -> str:
+    """The session keeps its factors and provider session (one begun with a password stays the person's own,
+    D-447), and only the signed-in user's own identity passes. -> the Set-Cookie value."""
+    if session.principal is None or session.principal.user_id != uid:
+        raise RuntimeError("a step-up flow of another session")
+
+    def change(conn: sqlite3.Connection) -> None:
+        identity = store.find_identity(conn, token.issuer, token.sub)     # before `who`: it makes new people
+        if identity is None or identity["user_id"] != uid:
+            raise Refusal("oidc_other_account", "other_account", uid)
+        try:
+            who(conn)
+        except (store.NotFound, store.InvalidTransition) as e:    # not an ended session: the rotation reads them so
+            raise RuntimeError("a step-up's writes were refused") from e
+    try:
+        _new, cookie = await rotate(session, change)
+    except ApiError as e:
+        if e.code not in ("unauthenticated", "conflict"):
+            raise
+        raise Refusal("oidc_expired", "session_changed", uid) from None
+    return cookie
 
 
 # ---- back-channel logout (P6, §3.7) -----------------------------------------------------------

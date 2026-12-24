@@ -351,26 +351,25 @@ class SessionStore:
         user_id, raw = session.principal.user_id, new_id()
         names = _factor_names(done) if done is not None else None
 
-        def write(conn: sqlite3.Connection) -> None:
+        def write(conn: sqlite3.Connection) -> list[str]:
             with store.transaction(conn):
                 if change is not None:
                     change(conn)
-                actions.perform(conn, "auth.session_rotate",
+                out = actions.perform(conn, "auth.session_rotate",
                                 {"id_sha256": session.id_sha256, "new_id_sha256": id_sha256(raw),
                                  "new_csrf_sha256": csrf_sha256(raw), "factors": names,
                                  "authenticated": step_up}, actor=f"user:{user_id}", via="dashboard")
+                return list(out["factors"])
 
-        def run() -> int:
+        def run() -> tuple[list[str], int]:
             conn = self._connect()
             try:
                 # the transaction is the unit to repeat: inside it perform has one try only
-                store.retrying(lambda: write(conn), conn)
-                return _max_age(conn)
+                return store.retrying(lambda: write(conn), conn), _max_age(conn)
             finally:
                 conn.close()
-        max_age = await run_in_threadpool(run)
-        return (Session(id_sha256(raw), csrf_token(raw), session.principal,
-                        tuple(names) if names is not None else session.factors), cookie_header(raw, max_age))
+        kept, max_age = await run_in_threadpool(run)
+        return Session(id_sha256(raw), csrf_token(raw), session.principal, tuple(kept)), cookie_header(raw, max_age)
 
     async def logout(self, session: Session) -> str:
         """End the session (one that another request ended meanwhile is signed out as well). -> the Set-Cookie

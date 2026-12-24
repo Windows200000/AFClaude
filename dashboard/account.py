@@ -1,9 +1,8 @@
 """The account page's endpoints without their HTTP shapes (phase 6a S7b, docs/phase6a_plan.md §5; D-150, D-162,
 D-179): the signed-in person's own sign-in, never anyone else's (every id is looked up among their own rows).
 
-- Replacing the authenticator, making new recovery codes and changing the password need a fresh full sign-in
-  (`Endpoint.step_up`: the session's authenticated_at within auth_reauth_window_min; a remembered device never
-  starts it). `step_up` opens the window again with password and code, under the sign-in's limits and lockout.
+- Replacing the authenticator, making new recovery codes, changing the password and ending other sessions need
+  a fresh full sign-in (`Endpoint.step_up`, dashboard/stepup.py; a remembered device never counts).
 - A change of a factor ends the other sessions and remembered devices (the auth.* actions) and gives this
   session a new id, in one transaction.
 - A changed factor raises an alert: with a stolen session it is the one sign the person gets.
@@ -133,14 +132,6 @@ def device_label(agent: str | None) -> str:
     return f"{browser or 'Unknown browser'} on {system}"
 
 
-async def require_fresh_sign_in(db_path: str | None, session: Session) -> None:
-    """403 step_up_required unless this session had a full sign-in or step-up within the re-auth window."""
-    reauth = await login._db(db_path, lambda conn: actions.AuthLifetimes(conn).reauth)
-    at = None if session.authenticated_at is None else store.parse_iso(session.authenticated_at)
-    if at is None or store._utcnow() - at > reauth:
-        raise ApiError(403, "step_up_required", "confirm that it's you: your password and a code")
-
-
 def overview(conn: sqlite3.Connection, user_id: int, current: str) -> AccountResponse:
     row = store.get_person_login(conn, user_id)
     if row is None:
@@ -167,27 +158,6 @@ async def _rotate(sessions: SessionBackend, session: Session, done: tuple[str, .
         raise ApiError(409, "conflict", "your sign-in was changed meanwhile: try again") from None
     except (store.InvalidTransition, store.NotFound):
         raise ApiError(401, "unauthenticated", "your session has ended: sign in again") from None
-
-
-async def step_up(sessions: SessionBackend, guard: login.LoginGuard, apps: Pending[PendingApp],
-                  codes: Pending[PendingCodes], db_path: str | None, request: Request, session: Session,
-                  password: str, kind: login.CodeKind, code: str,
-                  device: str | None) -> tuple[Session, str]:
-    """A full authentication again (password and code): the session gets a new id and a fresh window."""
-    uid = _user_id(session)
-    limits, name, address = await login.account_limits(db_path, request, uid, device)
-    use = credentials.use_totp if kind == "totp" else credentials.use_recovery_code
-    async with guard.attempt(db_path, limits):
-        async with login.hash_slot():
-            ok = await login._db(db_path, lambda conn: credentials.check_password(conn, uid, password))
-        # a wrong password uses up no code
-        if not ok or not await login._db(db_path, lambda conn: use(conn, uid, code)):
-            await login._db(db_path, lambda conn: guard.failed(conn, limits, name, address, uid, name))
-            raise ApiError(422, "validation", "password or code is wrong")
-    new, cookie = await _rotate(sessions, session, ("password", kind), step_up=True)
-    apps.move(session.id_sha256, new.id_sha256)
-    codes.move(session.id_sha256, new.id_sha256)
-    return new, cookie
 
 
 async def change_password(sessions: SessionBackend, guard: login.LoginGuard, db_path: str | None,

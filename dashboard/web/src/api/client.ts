@@ -50,7 +50,7 @@ const STATUS_CODES: Readonly<Partial<Record<number, ErrorCode>>> = {
 const ALONE: ReadonlySet<EndpointName> = new Set<EndpointName>(["auth_login", "auth_factor", "auth_logout",
   "auth_stepup_factor", "account_password", "account_app_confirm", "account_recovery_codes_confirm",
   "auth_passkey_login_finish", "auth_passkey_factor_finish", "auth_passkey_register_finish", "auth_passkey_confirm",
-  "account_passkey_remove"]);
+  "account_passkey_remove", "auth_stepup_passkey_finish"]);
 
 function isRecord(value: unknown): value is Readonly<Record<string, JsonValue>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
