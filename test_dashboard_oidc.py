@@ -503,6 +503,37 @@ class BackChannelLogout(Base):
         self.clock.advance(minutes=1)                       # and signing in again afterwards works
         self.assertEqual(self.login_oidc(self.browser()).headers["location"], "/")
 
+    def test_the_same_names_at_another_provider_are_someone_else(self):
+        c = self.browser()
+        self.login_oidc(c)
+        self.conn.execute("UPDATE identities SET issuer='https://other.example'")
+        self.conn.commit()
+        for claims in ({"sid": "sid-1"}, {"sub": "user-1"}):
+            self.assertEqual(self.logout(**claims).status_code, 200)
+        self.assertIsNotNone(self.me(c)["user"])
+
+    def test_a_logout_that_failed_half_way_can_be_sent_again(self):
+        """The jti is taken only together with the sessions' end."""
+        c, token = self.browser(), self.token(sid="sid-1")
+        self.login_oidc(c)
+        with mock.patch.object(actions.store, "end_auth_session", side_effect=RuntimeError("x")), \
+                self.assertLogs("afclaude.web", "ERROR"):
+            self.assertEqual(self.logout(token).status_code, 400)
+        self.assertIsNotNone(self.me(c)["user"])
+        self.assertEqual(self.logout(token).status_code, 200)
+        self.assertIsNone(self.me(c)["user"])
+
+    def test_a_browser_cannot_use_it_and_no_other_write_takes_a_form(self):
+        c = self.browser()
+        with mock.patch.object(oidc_login, "backchannel_logout", side_effect=AssertionError("called")):
+            self.assertEqual(c.get(oidc_login.LOGOUT_PATH, params={"logout_token": self.token(sid="sid-1")}).text,
+                             c.get("/login").text)              # only the app's page, as for any path
+            for method in ("PUT", "DELETE"):
+                self.assertEqual(c.request(method, oidc_login.LOGOUT_PATH).status_code, 405, method)
+        self.assertEqual(c.post(oidc_login.CALLBACK_PATH, data={"state": "x"}).status_code, 405)
+        r = c.post("/api/v1/auth/oidc/begin", data={"return_to": "/"})
+        self.assertIn(r.status_code, (400, 403, 415))
+
     def test_nobody_known_is_done_and_changes_nothing(self):
         browsers = self.three_sign_ins()
         for claims in ({"sid": "sid-9"}, {"sub": "nobody"}):
