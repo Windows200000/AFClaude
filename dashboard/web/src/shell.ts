@@ -1,5 +1,5 @@
 // The app shell: the frame around every view (docs/phase6a_plan.md §3.8, design §3/§3.1): top bar
-// (automation, runner dot, inbox badge, "?"), navigation (a side list on a wide screen, a bottom tab
+// (automation with its state, inbox badge, "?"), navigation (a side list on a wide screen, a bottom tab
 // bar on a phone; the less used pages sit under Settings, D-075; only the pages the reader's role may
 // open, D-298/D-299) and the failed-backup banner above everything (D-350). A function of its props;
 // real data is 6c's. Built with Preact's `h()` directly (no JSX/.tsx).
@@ -8,7 +8,7 @@ import { useEffect, useState } from "preact/hooks";
 import { Icon, type IconName } from "./components/icons.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
-import { chooseTheme, statusClass, storedTheme, type StatusLevel, type Theme } from "./theme.ts";
+import { chooseTheme, statusClass, storedTheme, type Theme } from "./theme.ts";
 import type { Role } from "./views/types.ts";
 
 export interface ShellState {
@@ -114,38 +114,49 @@ const PAGE_ICONS: Readonly<Record<(typeof MAIN_PAGES)[number], IconName>> = {
   settings: "settings",
 };
 
-const RUNNER: Readonly<Record<ShellState["runner"], { level: StatusLevel; label: string; short: string }>> = {
-  working: { level: "ok", label: "working", short: "Working right now." },
-  idle: { level: "ok", label: "idle", short: "Watching. Not working right now." },
-  problem: { level: "error", label: "problem", short: "Something is wrong." },
-};
+/** What the pill's tooltip says, for its three looks and for who can press it. */
+function automationShort(state: ShellState, canPause: boolean): string {
+  if (state.runner === "problem") {
+    if (state.paused) {
+      return `Something is wrong, and AFClaude is paused.${canPause ? " Press to let it work again." : ""}`;
+    }
+    return `Something is wrong.${canPause ? " Press to pause AFClaude." : ""}`;
+  }
+  if (state.paused) return canPause ? "Paused. Press to let AFClaude work again." : "AFClaude is paused.";
+  const doing = state.runner === "working" ? "Working right now." : "AFClaude may work; it isn't right now.";
+  return canPause ? `${doing} Press to pause it.` : doing;
+}
 
+/** The bar's one state mark (D-454): on, paused, or a problem, which goes before paused. */
 function Automation(props: { readonly state: ShellState; readonly onTogglePause: (() => void) | undefined }) {
   const { state } = props;
+  const problem = state.runner === "problem";
+  // without data whether it is paused isn't known, so there is nothing to press
+  const canPause = state.ready && state.canPause;
+  const look = problem
+    ? { level: "error" as const, word: "Problem", pill: "pill pill--problem" }
+    : state.paused
+      ? { level: "warn" as const, word: "Paused", pill: "pill pill--paused" }
+      : { level: "ok" as const, word: "On", pill: "pill" };
   const inner = [
-    h("span", { className: `dot ${statusClass(state.paused ? "warn" : "ok")}` }),
-    h("span", { className: "automation-label" }, state.paused ? "Paused" : "On"),
-    state.canPause ? h(Icon, { name: state.paused ? "play" : "pause" }) : null,
+    h("span", { className: `dot ${statusClass(look.level)}` }),
+    h("span", { className: "automation-label" }, look.word),
+    canPause ? h(Icon, { name: state.paused ? "play" : "pause" }) : null,
   ];
-  const short = state.paused
-    ? (state.canPause ? "Paused. Press to let AFClaude work again." : "AFClaude is paused.")
-    : (state.canPause ? "AFClaude may work. Press to pause it." : "AFClaude is allowed to work.");
-  const verbose = state.paused
-    ? "Nothing new starts while paused. A session that is already running finishes its current step."
-    : "AFClaude starts work by itself inside its hours, as long as usage allows it. Pausing stops new starts.";
   return h(Tooltip, {
-    short,
-    verbose,
-    control: state.canPause,
+    short: automationShort(state, canPause),
+    verbose: "Green: AFClaude starts work by itself inside its hours, as long as usage allows it. Amber: paused, so "
+      + "nothing new starts; a session already running finishes its current step. Red: a problem needs a look.",
+    control: canPause,
     className: "automation",
-    children: state.canPause
+    children: canPause
       ? h("button", {
         type: "button",
-        className: state.paused ? "pill pill--paused" : "pill",
-        "aria-label": state.paused ? "Resume AFClaude" : "Pause AFClaude",
+        className: look.pill,
+        "aria-label": `${problem ? "Problem. " : ""}${state.paused ? "Resume" : "Pause"} AFClaude`,
         onClick: () => props.onTogglePause?.(),
       }, inner)
-      : h("span", { className: state.paused ? "pill pill--paused pill--static" : "pill pill--static" }, inner),
+      : h("span", { className: `${look.pill} pill--static` }, inner),
   });
 }
 
@@ -158,23 +169,12 @@ interface LinkContext {
 function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
   readonly onTogglePause: (() => void) | undefined }) {
   const { state, nav } = props;
-  const runner = RUNNER[state.runner];
   return h("header", { className: "topbar" }, [
-    h(Tooltip, {
-      short: runner.short,
-      verbose: "Green: AFClaude is watching, the next start comes by itself. Red: a problem needs a look.",
-      className: "brand",
-      children: [
-        h("span", { className: "brand-mark" }, "AF"),
-        state.ready || state.runner === "problem"
-          ? h("span", {
-            className: `dot dot--runner ${statusClass(runner.level)}`, role: "img", "aria-label": runner.label,
-          })
-          : null,
-        h("span", { className: "brand-name" }, "AFClaude"),
-      ],
-    }),
-    state.ready ? h(Automation, { state, onTogglePause: props.onTogglePause }) : null,
+    h("span", { className: "brand" }, [
+      h("span", { className: "brand-mark" }, "AF"),
+      h("span", { className: "brand-name" }, "AFClaude"),
+    ]),
+    state.ready || state.runner === "problem" ? h(Automation, { state, onTogglePause: props.onTogglePause }) : null,
     h("span", { className: "spacer" }),
     h(Tooltip, {
       short: !state.ready ? "Not loaded yet."

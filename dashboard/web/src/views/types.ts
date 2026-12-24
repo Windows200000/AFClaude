@@ -30,6 +30,8 @@ export interface Proposal {
 
 export interface Notice {
   readonly id: string;
+  /** Null: about no single project. */
+  readonly project: string | null;
   readonly title: string;
   readonly text: string;
   readonly at: string;
@@ -60,19 +62,10 @@ export interface Thread {
   readonly quiet: boolean;
 }
 
-export type TaskState = "blocked" | "doing" | "next" | "later";
-
-export interface Task {
-  readonly id: string;
-  readonly title: string;
-  readonly state: TaskState;
-}
-
 export interface Project {
   readonly id: string;
   readonly name: string;
   readonly current: boolean;
-  readonly tasks: readonly Task[];
   readonly threads: readonly Thread[];
   /** The reader may send messages here. */
   readonly canWrite: boolean;
@@ -93,12 +86,21 @@ export type Holding =
 
 export type PhaseState = "done" | "doing" | "finishing" | "blocked" | "pending";
 
+/** One part of a phase, shown when its tile is opened (D-453). */
+export interface Subtask {
+  readonly id: string;
+  readonly title: string;
+  readonly state: PhaseState;
+}
+
 export interface Phase {
   readonly id: string;
   readonly name: string;
   readonly state: PhaseState;
   /** Estimated time until it is done, cumulative; null when unknown. */
   readonly etaMs: number | null;
+  /** Empty: the tile does not open. */
+  readonly subtasks: readonly Subtask[];
 }
 
 export interface LineupItem {

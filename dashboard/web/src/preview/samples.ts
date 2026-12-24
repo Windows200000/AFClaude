@@ -91,6 +91,7 @@ const TYPICAL: HomeData = {
   notices: [
     {
       id: "n-night",
+      project: null,
       title: "Last night was skipped",
       text: "Your weekly usage was nearly full, so no work was done. It carries on tonight.",
       at: ago(8 * HOURS),
@@ -98,10 +99,19 @@ const TYPICAL: HomeData = {
     },
     {
       id: "n-photos",
+      project: "recipes",
       title: "Recipe photos are smaller now",
       text: "All photos were shrunk so the list loads faster. The originals are kept for 30 days; reply if you "
         + "want them back.",
       at: ago(1 * DAYS),
+      replies: [],
+    },
+    {
+      id: "n-frost",
+      project: "garden",
+      title: "Frost warnings are ready to try",
+      text: "They show on the plan of every bed that has plants in it.",
+      at: ago(2 * DAYS),
       replies: [],
     },
   ],
@@ -124,13 +134,42 @@ const TYPICAL: HomeData = {
   phases: {
     project: "Garden planner",
     steps: [
-      { id: "s1", name: "Plant list", state: "done", etaMs: null },
-      { id: "s2", name: "Bed layout", state: "done", etaMs: null },
-      { id: "s3", name: "Reminders", state: "finishing", etaMs: 1 * DAY_MS },
-      { id: "s4", name: "Sharing", state: "doing", etaMs: 3 * DAY_MS },
-      { id: "s5", name: "Printing", state: "pending", etaMs: 7 * DAY_MS },
-      { id: "s6", name: "Weather", state: "blocked", etaMs: 14 * DAY_MS },
-      { id: "s7", name: "Phone app", state: "pending", etaMs: null },
+      { id: "s1", name: "Plant list", state: "done", etaMs: null,
+        subtasks: [
+          { id: "s1-1", title: "Add and edit plants", state: "done" },
+          { id: "s1-2", title: "Sort by name", state: "done" },
+          { id: "s1-3", title: "Sowing months", state: "done" },
+        ] },
+      { id: "s2", name: "Bed layout", state: "done", etaMs: null,
+        subtasks: [
+          { id: "s2-1", title: "Draw a bed", state: "done" },
+          { id: "s2-2", title: "Put plants in it", state: "done" },
+        ] },
+      { id: "s3", name: "Reminders", state: "finishing", etaMs: 1 * DAY_MS,
+        subtasks: [
+          { id: "s3-1", title: "Sowing reminders", state: "done" },
+          { id: "s3-2", title: "Watering reminders", state: "done" },
+          { id: "s3-3", title: "Pick the time of day", state: "finishing" },
+        ] },
+      { id: "s4", name: "Sharing", state: "doing", etaMs: 3 * DAY_MS,
+        subtasks: [
+          { id: "s4-1", title: "Share a plan by link", state: "done" },
+          { id: "s4-2", title: "Let a guest only look", state: "doing" },
+          { id: "s4-3", title: "Stop sharing", state: "pending" },
+          { id: "s4-4", title: "Group the plant list", state: "blocked" },
+        ] },
+      { id: "s5", name: "Printing", state: "pending", etaMs: 7 * DAY_MS,
+        subtasks: [
+          { id: "s5-1", title: "One page per bed", state: "pending" },
+          { id: "s5-2", title: "Page with all beds", state: "pending" },
+        ] },
+      { id: "s6", name: "Weather", state: "blocked", etaMs: 14 * DAY_MS,
+        subtasks: [
+          { id: "s6-1", title: "Read the forecast", state: "done" },
+          { id: "s6-2", title: "Frost warning for planted beds", state: "blocked" },
+          { id: "s6-3", title: "Rain instead of watering", state: "pending" },
+        ] },
+      { id: "s7", name: "Phone app", state: "pending", etaMs: null, subtasks: [] },
     ],
   },
   lineup: [
@@ -145,14 +184,6 @@ const TYPICAL: HomeData = {
       name: "Garden planner",
       current: true,
       canWrite: true,
-      tasks: [
-        { id: "t1", title: "Group the plant list", state: "blocked" },
-        { id: "t2", title: "Share a plan by link", state: "doing" },
-        { id: "t3", title: "Frost warning for planted beds", state: "next" },
-        { id: "t4", title: "Colours for each bed", state: "later" },
-        { id: "t5", title: "Copy last year's plan", state: "later" },
-        { id: "t6", title: "Seed packet photos", state: "later" },
-      ],
       threads: [
         PRINTING,
         kept("th-beds", "Let me move beds by dragging them", 3 * HOURS),
@@ -176,11 +207,6 @@ const TYPICAL: HomeData = {
       name: "Recipe box",
       current: false,
       canWrite: true,
-      tasks: [
-        { id: "t7", title: "Search by ingredient", state: "next" },
-        { id: "t8", title: "Shopping list from a recipe", state: "later" },
-        { id: "t9", title: "Scale portions", state: "later" },
-      ],
       threads: [
         {
           id: "th-photos",
@@ -208,11 +234,6 @@ const TYPICAL: HomeData = {
       name: "Bike log",
       current: false,
       canWrite: true,
-      tasks: [
-        { id: "t10", title: "Import old rides", state: "next" },
-        { id: "t11", title: "Yearly overview", state: "later" },
-        { id: "t12", title: "Service reminders", state: "later" },
-      ],
       threads: [
         kept("th-yearly", "Add a yearly total to the overview", 1 * DAYS),
         {
@@ -256,7 +277,6 @@ const QUIET: HomeData = {
   phases: TYPICAL.phases,
   projects: TYPICAL.projects.map((project) => ({
     ...project,
-    tasks: project.tasks.filter((task) => task.state !== "blocked"),
     threads: project.threads.filter((thread) => thread.id === "th-sort"),
   })),
 };

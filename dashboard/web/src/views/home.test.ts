@@ -19,6 +19,7 @@ import { cssRules, drawsBox } from "../testing/css.ts";
 import { FakeElement, fakeDom, settle } from "../testing/dom.ts";
 import { Account, type AccountActions } from "./account.ts";
 import { Home } from "./home.ts";
+import { Overview } from "./overview.ts";
 import { Bubbles, isQueued, NOTED_MS, Queued, SendState, ThreadCard } from "./messages.ts";
 import type { HomeData, HomeActions, Thread } from "./types.ts";
 
@@ -486,12 +487,84 @@ test("until the data is there no value is shown as if it were current", () => {
   for (const [scenario, expected] of [["loading", "Loading"], ["offline", "Can&#39;t reach AFClaude"]] as const) {
     const html = page(scenario);
     assert.ok(html.includes(expected) || html.includes(expected.replace("&#39;", "'")), `${scenario}: ${expected}`);
-    for (const text of ["Holding until", "Needs your input", "Nothing needs you", "~78%",
-      'class="tile', 'class="pill']) {
+    for (const text of ["Holding until", "Needs your input", "Nothing needs you", "~78%", 'class="tile']) {
       assert.ok(!html.includes(text), `${scenario} must not show: ${text}`);
     }
   }
   assert.ok(page("offline").includes("Try again"));
+  // the state shows before the data only when something is wrong, with nothing to press (D-454)
+  assert.ok(!page("loading").includes('class="pill'));
+  assert.ok(page("offline").includes('class="pill pill--problem pill--static"'));
+});
+
+test("the top bar has one state mark: a problem goes before paused, and everyone sees it (D-454)", () => {
+  const bar = (data: HomeData) => {
+    const root = parse(render(h(Shell, { env: env(), state: shellState(data) })));
+    const header = all(root).find((element) => classes(element).includes("topbar"));
+    assert.ok(header !== undefined);
+    assert.equal(all(header).filter((element) => classes(element).includes("dot")).length, 1);
+    const pill = all(header).find((element) => classes(element).includes("pill"));
+    assert.ok(pill !== undefined);
+    return { pill, word: onPage(pill).trim().replace(/\s+/g, " "), dot: all(pill)[0]?.attributes["class"] };
+  };
+  const typical = sample("typical");
+  const paused = { since: typical.now, reason: "Paused by you", byError: false };
+  for (const role of ["owner", "viewer"] as const) {
+    const data: HomeData = { ...typical, role };
+    assert.deepEqual([bar(data).word, bar(data).dot], ["On", "dot status-ok"], role);
+    assert.deepEqual([bar({ ...data, paused }).word, bar({ ...data, paused }).dot], ["Paused", "dot status-warn"], role);
+    const problem = bar({ ...data, paused, runner: "problem" });
+    assert.deepEqual([problem.word, problem.dot], ["Problem", "dot status-error"], role);
+    assert.equal(problem.pill.tag, role === "owner" ? "button" : "span");
+  }
+  assert.equal(bar({ ...typical, runner: "problem" }).pill.attributes["aria-label"], "Problem. Pause AFClaude");
+});
+
+test("every notice says which project it is about (D-452)", () => {
+  const data = sample("typical");
+  const notices = all(parse(page("typical"))).filter((element) => classes(element).includes("notice"));
+  assert.equal(notices.length, data.notices.length);
+  const names = notices.map((notice) =>
+    textOf(all(notice).find((element) => classes(element).includes("tag")) ?? notice));
+  assert.deepEqual(names, ["All projects", "Recipe box", "Garden planner"]);
+});
+
+test("a phase tile opens only with parts, and counts them only while some are done (D-453)", () => {
+  const tiles = all(parse(page("typical"))).filter((element) => classes(element).includes("phase"));
+  assert.deepEqual(tiles.map((tile) => tile.tag),
+    ["button", "button", "button", "button", "button", "button", "span"]);
+  const counts = tiles.map((tile) => {
+    const count = all(tile).find((element) => classes(element).includes("phase-count"));
+    return count === undefined ? null : textOf(count);
+  });
+  assert.deepEqual(counts, [null, null, "2/3", "1/4", null, "1/3", null]);
+  for (const tile of tiles.filter((found) => found.tag === "button")) {
+    assert.equal(tile.attributes["aria-expanded"], "false");
+  }
+  assert.ok(!page("typical").includes("subtasks"));
+});
+
+test("pressing a phase shows its parts below the strip, one at a time, and again closes them (D-453)", async () => {
+  const { root, container } = fakeDom();
+  preactRender(h(Overview, { data: sample("typical") }), container);
+  const tiles = () => root.all().filter((node) => node.localName === "button" && node.className.startsWith("phase "));
+  const lists = () => root.all().filter((node) => node.className === "subtasks");
+  const press = async (index: number) => {
+    tiles()[index]?.dispatch("click");
+    await settle();
+  };
+  assert.equal(lists().length, 0);
+  await press(3);
+  assert.equal(lists().length, 1);
+  assert.ok(lists()[0]?.textContent.includes("Let a guest only look"));
+  assert.equal(tiles()[3]?.attrs.get("aria-expanded"), "true");
+  await press(5);
+  assert.equal(lists().length, 1);
+  assert.ok(lists()[0]?.textContent.includes("Read the forecast"));
+  assert.equal(tiles()[3]?.attrs.get("aria-expanded"), "false");
+  await press(5);
+  assert.equal(lists().length, 0);
+  preactRender(null, container);
 });
 
 test("a page that is not built yet, and an unknown one, say so in plain words", () => {

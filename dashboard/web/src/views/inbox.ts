@@ -118,15 +118,17 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
   ]);
 }
 
-function NoticeCard(props: { readonly notice: Notice; readonly clock: Clock; readonly actions: HomeActions }) {
+function NoticeCard(props: { readonly notice: Notice; readonly project: string; readonly clock: Clock;
+  readonly actions: HomeActions }) {
   const { notice, actions } = props;
   const [replying, setReplying] = useState(false);
   return h("article", { className: "item notice" }, [
     h("header", { className: "item-head" }, [
-      h("strong", null, notice.title),
+      h("span", { className: "tag" }, props.project),
       h("span", { className: "spacer" }),
       h(Age, { at: notice.at, clock: props.clock }),
     ]),
+    h("strong", null, notice.title),
     h("p", { className: "item-text" }, notice.text),
     notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock }),
     replying
@@ -153,6 +155,9 @@ export function Notices(props: { readonly data: HomeData; readonly actions: Home
       tip: "News from AFClaude. Nothing is waiting on these.",
       verbose: "Things that happened and that you may want to know. Reply if you want something done about one.",
     }),
-    ...data.notices.map((notice) => h(NoticeCard, { key: notice.id, notice, clock, actions })),
+    ...data.notices.map((notice) => h(NoticeCard, {
+      key: notice.id, notice, clock, actions,
+      project: notice.project === null ? "All projects" : projectName(data, notice.project),
+    })),
   ]);
 }

@@ -1,8 +1,7 @@
 // Home (design F1, docs/phase6a_plan.md step S1): the inbox first, then the glance, then one
-// block per project with its important tasks and its message box, then what is already settled
+// block per project with its threads and its message box, then what is already settled
 // (D-365). A pure function of HomeData; no data access here (6c connects it).
 import { h } from "preact";
-import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { Inbox, Notices } from "./inbox.ts";
 import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
@@ -10,39 +9,7 @@ import { Overview } from "./overview.ts";
 import { Age, Field, Heading, WhenText, type Clock } from "./parts.ts";
 import { cacheMinutes, rereadLevel } from "./tiles.ts";
 import { statusClass } from "../theme.ts";
-import type { HomeActions, HomeData, Project, Task, TaskState } from "./types.ts";
-
-const TASK_WORDS: Readonly<Record<TaskState, string>> = {
-  blocked: "Stopped: needs your input",
-  doing: "Being worked on",
-  next: "Important, up next",
-  later: "Later",
-};
-
-function TaskRow(props: { readonly task: Task }) {
-  const { task } = props;
-  return h("li", { className: `task task--${task.state}` }, [
-    h(Tooltip, {
-      short: `${TASK_WORDS[task.state]}.`,
-      className: "dot-wrap",
-      children: h("span", { className: "dot", role: "img", "aria-label": TASK_WORDS[task.state] }),
-    }),
-    h("span", null, task.title),
-  ]);
-}
-
-function Tasks(props: { readonly tasks: readonly Task[] }) {
-  const [all, setAll] = useState(false);
-  const important = props.tasks.filter((task) => task.state !== "later");
-  const minor = props.tasks.filter((task) => task.state === "later");
-  return h("div", { className: "tasks" }, [
-    h("ul", null, (all ? [...important, ...minor] : important).map((task) => h(TaskRow, { key: task.id, task }))),
-    minor.length === 0
-      ? null
-      : h("button", { type: "button", className: "link-button", "aria-expanded": all ? "true" : "false",
-        onClick: () => setAll((value) => !value) }, all ? "Show less" : `+${minor.length} more`),
-  ]);
-}
+import type { HomeActions, HomeData, Project } from "./types.ts";
 
 /** Beside "Send" when the cache is cold, so an answer now would read the whole chat again (D-237); a
  * message that is only kept for later costs nothing extra. */
@@ -76,7 +43,6 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
         })
         : null,
     ]),
-    project.tasks.length === 0 ? h("p", { className: "empty" }, "No open tasks.") : h(Tasks, { tasks: project.tasks }),
     threads.length === 0
       ? null
       : h("div", { className: "threads" }, threads.map((thread) =>
@@ -111,7 +77,7 @@ function Projects(props: { readonly data: HomeData; readonly actions: HomeAction
   return h("section", { className: "projects" }, [
     h(Heading, {
       text: "Projects",
-      tip: "Your projects and their most important tasks.",
+      tip: "Your projects. Write to one in its box.",
       verbose: "Write to a project in its box: a question is answered right away, the rest waits for its next run.",
     }),
     data.projects.length === 0 ? h("p", { className: "empty" }, "No projects yet.") : null,

@@ -1,6 +1,7 @@
 // The glance (design F1, D-230): the usage and context tiles (tiles.ts), the current project's
 // phase strip and the lineup. Numbers only, no narrative.
 import { h } from "preact";
+import { useId, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatEta } from "../format.ts";
 import { Heading } from "./parts.ts";
@@ -15,7 +16,8 @@ const PHASE_WORDS: Readonly<Record<PhaseState, string>> = {
   pending: "Not started",
 };
 
-function PhaseTile(props: { readonly phase: Phase; readonly number: number }) {
+function PhaseTile(props: { readonly phase: Phase; readonly number: number; readonly open: boolean;
+  readonly panel: string; readonly onToggle: () => void }) {
   const { phase } = props;
   const eta = phase.state === "done" ? "✓" : formatEta(phase.etaMs);
   let expected = "";
@@ -24,33 +26,76 @@ function PhaseTile(props: { readonly phase: Phase; readonly number: number }) {
       ? " No estimate yet."
       : ` Done in ${formatEta(phase.etaMs).replace("~", "about ")}.`;
   }
-  return h(Tooltip, {
-    short: `${PHASE_WORDS[phase.state]}.${expected}`,
-    className: "phase-wrap",
-    children: h("span", { className: `phase phase--${phase.state}` }, [
-      h("span", { className: "phase-number" }, String(props.number)),
-      h("span", { className: "phase-name" }, phase.name),
-      // the state is a colour on screen; a screen reader gets it as a word
-      h("span", { className: "unseen" }, PHASE_WORDS[phase.state]),
-      h("span", { className: "phase-eta" }, eta),
+  const total = phase.subtasks.length;
+  const done = phase.subtasks.filter((subtask) => subtask.state === "done").length;
+  // a count only while it says something the colour doesn't (D-453)
+  const partly = done > 0 && done < total;
+  const className = `phase phase--${phase.state}`;
+  const inner = [
+    h("span", { className: "phase-number" }, String(props.number)),
+    h("span", { className: "phase-name" }, phase.name),
+    // the state is a colour on screen; a screen reader gets it as a word
+    h("span", { className: "unseen" }, PHASE_WORDS[phase.state]),
+    h("span", { className: "phase-eta" }, [
+      h("span", null, eta),
+      partly ? h("span", { className: "phase-count" }, `${done}/${total}`) : null,
     ]),
+  ];
+  return h(Tooltip, {
+    short: `${PHASE_WORDS[phase.state]}.${expected}${partly ? ` ${done} of ${total} parts done.` : ""}`,
+    className: "phase-wrap",
+    control: total > 0,
+    children: total === 0
+      ? h("span", { className }, inner)
+      : h("button", {
+        type: "button",
+        className,
+        "aria-expanded": props.open ? "true" : "false",
+        "aria-controls": props.open ? props.panel : undefined,
+        onClick: () => props.onToggle(),
+      }, inner),
   });
+}
+
+/** The opened phase's parts, right below the strip. */
+function Subtasks(props: { readonly id: string; readonly phase: Phase }) {
+  const { phase } = props;
+  return h("div", { id: props.id, className: "subtasks", role: "region", "aria-label": `Parts of ${phase.name}` }, [
+    h("h3", null, phase.name),
+    h("ul", null, phase.subtasks.map((subtask) => h("li", {
+      key: subtask.id, className: `subtask subtask--${subtask.state}`,
+    }, [
+      h(Tooltip, {
+        short: `${PHASE_WORDS[subtask.state]}.`,
+        className: "dot-wrap",
+        children: h("span", { className: "dot", role: "img", "aria-label": PHASE_WORDS[subtask.state] }),
+      }),
+      h("span", null, subtask.title),
+    ]))),
+  ]);
 }
 
 function Phases(props: { readonly data: HomeData }) {
   const { phases, lineup } = props.data;
+  const [open, setOpen] = useState<string | null>(null);
+  const panel = useId();
+  const shown = phases?.steps.find((phase) => phase.id === open && phase.subtasks.length > 0);
   return h("section", { className: "plan" }, [
     phases === null
       ? null
       : h("div", { className: "phases" }, [
         h(Heading, {
           text: phases.project,
-          tip: "The steps of the project being worked on.",
+          tip: "The steps of the project being worked on. Press one to see its parts.",
           verbose: "Green is done, amber is being worked on, blue is nearly done, red is stopped, grey is still to "
-            + "come. The time is an estimate of when that step is finished.",
+            + "come. The time is an estimate of when that step is finished. Press a step to see its parts.",
         }),
         h("div", { className: "phase-grid" }, phases.steps.map((phase, index) =>
-          h(PhaseTile, { key: phase.id, phase, number: index + 1 }))),
+          h(PhaseTile, {
+            key: phase.id, phase, number: index + 1, open: shown?.id === phase.id, panel,
+            onToggle: () => setOpen((current) => current === phase.id ? null : phase.id),
+          }))),
+        shown === undefined ? null : h(Subtasks, { id: panel, phase: shown }),
       ]),
     lineup.length === 0
       ? null
