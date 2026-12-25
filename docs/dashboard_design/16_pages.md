@@ -131,40 +131,47 @@ RUNNING
 - **Rights:** the stopped part is the owner's alone; others see their projects' running chats.
 - **Empty:** "Nothing stopped, nothing running." **Trouble:** no link to a chat: "Find it in Claude by this name".
 
-## Decisions (D-508, D-509, D-513, D-545)
+## Decisions (D-508, D-509, D-513, D-545, D-569)
 
-**For:** reading what was decided, and changing it by saying so.
+**For:** reading what was decided with everything that belongs to it, and changing it by saying so.
 
 ```
 Decisions [New] [Fix typos]
 [ Search all decisions            ]
 █ For all projects              8 █
 █ Garden planner 23   [Fix typos] █   open: filled, the others drained
-  Dates as day and month              the title in the project's colour
-  Write dates as 3 April, never as    the words, whole, at reading size
-  04/03.
-  You  4h ago  D-24  see ...          one quiet line
-  [Change]
-
-  Plants by their common names
-  ...
+  Dates as day and month      D-24     titles only, in the project's colour
+█ Centimetres everywhere      D-22 █   open: the title filled
+   “ Your words
+     Use centimetres everywhere, also for the old beds ...
+   What touches it
+   Sharpened by  Miles for distances D-17
+   What holds, in full · How AFClaude reads it · Applies to
+   (units) (beds)   keywords, topics
+   Decided by you 2d ago · Said in a chat · D-22
+   [ What should be different?    ] [Send]
+  Plants by their common names D-07
 ```
 
-- **Colour:** the names are blocks; an open project's titles wear its colour. Entries are set like a page: left, full
-  width, space between them, no bubbles, boxes or edge lines. Who wrote one is said in the quiet line, not by side or
-  shape. "1 to confirm" is a chip on the block and that decision then comes first, with its two buttons.
-- **Actions:** open a project; "New" opens the box for a new one; "Change" under an entry opens its chat right there (only
-  there are bubbles) and stays filled while open. The entry then shows its new words with the changed piece filled, and
-  Undo, until the chat is closed. Viewers only read.
-- **Fix typos:** entries with a correction show the wrong word crossed out with the right one above it, and "Take it" and
-  "Keep mine"; the others step aside. While it runs, each block counts up. At the end "Take all that are left".
+- **Colour:** the names are blocks; titles wear the project's colour and the open one is filled with it. What it
+  carries stands on the page under it: no card, bubble or edge line. The author's words come first, large, behind a
+  quotation mark in the project's colour.
+- **Order:** words (the first and every later quote, never rewritten), what touches it, replaced, the rule in full,
+  AFClaude's reading (not binding), applies to, keywords and topics, how it read before, who, when, where, state,
+  number, the box. What a decision doesn't have isn't shown (D-538).
+- **What touches it:** replaces, partly replaced (with the part), sharpens, needs, clashes, and decisions its text
+  names by number, from both ends, each by its title. Pressing one opens it, with "Back to ..." to return.
+- **Keywords and topics:** pressing one shows the others that have it; it stays filled while they are shown.
+- **Actions:** open a project; open a title (one at a time); "New" opens the box for a new one. The box under an open
+  one is its chat (only there are bubbles): the rule then shows the changed piece filled, with Undo, until it is closed.
+  AFClaude's proposals and changes that wait say "To confirm" on the title and are answered inside. Viewers only read.
+- **Search:** all of the above; a hit not in the title shows the piece of the field it is in, under the title.
+- **Fix typos:** entries with a correction show it under their title, the wrong word crossed out with the right one
+  above, and "Take it" and "Keep mine"; the others step aside. While it runs, each block counts up. At the end "Take
+  all that are left".
 - **Address:** holds the open project (`/decisions/<id>`), so reload and Back keep it (D-555).
-- **Opens:** how it read before, from "changed 2d ago" in the quiet line; linked decisions from their names there. At
-  1280 px names left, entries right.
-- **Moves:** paint runs from the block closed to the one opened.
-- **Dropped:** filter rows, topics as filters (the search finds them), the form, Edit, "The last 7 days".
-- **Search:** the same entries, under a small block per project that has hits.
-- **Empty:** "Nothing decided yet", and "New". **Trouble:** a failed fix keeps its text and says "Try again".
+- **Wide:** at 1280 px names left, entries right.
+- **Moves:** paint runs from the block closed to the one opened, and fills the title that opens.
 
 ## Settings (the board)
 

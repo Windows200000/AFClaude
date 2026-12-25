@@ -1,5 +1,5 @@
 // Made-up decisions for the owner preview: invented projects and rules, nothing from a real install.
-import type { Author, Change, Decision, DecisionsData } from "../views/decisionModel.ts";
+import { BARE, type Author, type Change, type Decision, type DecisionsData } from "../views/decisionModel.ts";
 import type { HomeData } from "../views/types.ts";
 import { sample } from "./samples.ts";
 
@@ -21,45 +21,132 @@ const YOU: Author = { name: "You", you: true };
 const SAM: Author = { name: "Sam", you: false };
 const CLAUDE: Author = { name: "AFClaude", you: false };
 
-/** [days ago, author, project, topics, headline, words, reason, what it replaced, linked numbers] */
-type Row = readonly [number, Author, string | null, readonly string[], string, string, string | null, string | null,
-  readonly number[]];
+/** [days ago, author, project, topics, headline, words, reason, what it replaced] */
+type Row = readonly [number, Author, string | null, readonly string[], string, string, string | null, string | null];
 
 const ROWS: readonly Row[] = [
-  [0.2, YOU, "garden", ["look"], "Dates as day and month", "Write dates as 3 April, never as 04/03. Half of us read that the wrong way round.", "Two of us grew up with different date orders.", null, [3]],
-  [1, YOU, null, ["messages"], "Short answers first", "Answer me in two or three lines. If I want the long version I will ask for it.", null, "Explain every change in full.", [11]],
-  [2, YOU, "garden", ["data", "look"], "Centimetres everywhere", "Use centimetres everywhere, also for the old beds we measured in inches.", "One unit, so beds can be compared.", "Bed sizes may be typed in inches or centimetres.", [1]],
-  [3, SAM, "recipes", ["look"], "Big text while cooking", "When a recipe is open the steps have to be readable from across the kitchen, even with flour on my glasses.", null, null, [6]],
-  [4, CLAUDE, "recipes", ["data"], "Photos are stored twice", "Keep a small copy of every recipe photo for lists and the original for the recipe page.", "Lists loaded in 9 seconds with the originals.", null, [4]],
-  [6, YOU, "recipes", ["data", "safety"], "Deleted recipes stay 30 days", "Never realy delete a recipe straight away. Keep it for a month in case somebody did it by mistkae.", "A recipe was lost once before there was a copy.", null, [19]],
-  [8, YOU, null, ["safety", "money"], "Nothing that costs money", "Do not sign up for anything that costs money without asking me, not even a free trial that needs a card.", null, null, []],
-  [9, YOU, "bikes", ["data"], "Miles for distances", "Show distances in miles. I think in miles when I ride.", null, null, [14]],
-  [11, SAM, "trips", ["privacy"], "No live location", "The trip planner must not read where my phone is. I will type the town.", "Nobody should be able to follow where we are.", null, [10]],
-  [13, CLAUDE, "trips", ["privacy"], "Share links expire", "A shared trip link stops working 14 days after the trip ends.", "Follows from not wanting to be followed.", null, [9]],
-  [15, YOU, null, ["working hours"], "Nothing loud before nine", "No notices befor nine in the morning. Whatever happend at night can wait.", null, null, [2]],
-  [18, YOU, "garden", ["messages"], "Frost warnings by evening", "Tell me abotu frost the evning before, not on teh morning when its too late.", null, null, [3]],
-  [20, SAM, "recipes", ["data"], "Amounts per person", "Store amounts per person, then we can scale a recipe when the neighbours come.", null, null, []],
-  [24, YOU, "bikes", ["data"], "Old rides are kept as they are", "Import the old rides exactly as they are in the file, even the obviously wrong ones. I will fix them myself.", "Guessed corrections would hide real mistakes.", null, [8]],
-  [28, YOU, null, ["look"], "Dark by default", "Start everything dark. Light only if I switch it.", null, null, []],
-  [33, YOU, "trips", ["money"], "Only free maps", "Use a map that costs nothing for the little we use it.", null, null, [7]],
-  [39, CLAUDE, null, ["safety"], "A copy before every import", "Make a safety copy before anything imports or converts data.", "An import that goes wrong can then be undone.", null, [6, 14]],
-  [45, SAM, "garden", ["look"], "Plants by their common names", "Show tomatoes as tomatoes, the Latin name only when I open the plant.", null, "Show the Latin name in the list.", []],
-  [52, YOU, "recipes", ["safety"], "Guests only read", "Visitors can look at our recipes but must not be able to change a single word.", null, null, [6]],
-  [61, YOU, null, ["working hours", "money"], "Keep the last tenth free", "Always leave me a tenth of the weekly usage, I might need it on Sunday.", null, null, [7]],
-  [70, YOU, "bikes", ["look"], "One chart is enough", "I want one line that shows the year so far. No dashboard full of charts.", null, null, []],
-  [84, SAM, "trips", ["data"], "Packing list per person", "Each of us has their own packing list, and there is one shared list for the tent and the stove.", null, null, []],
-  [96, CLAUDE, "bikes", ["data", "safety"], "Imports can be repeated", "Importing the same file twice must not count a ride twice.", "Found while testing with the old rides.", null, [14, 17]],
-  [120, YOU, "garden", ["data"], "Beds are rectangles", "Do not bother with round beds, ours are all rectangles.", null, null, []],
+  [0.2, YOU, "garden", ["look"], "Dates as day and month", "Write dates as 3 April, never as 04/03. Half of us read that the wrong way round.", "Two of us grew up with different date orders.", null],
+  [1, YOU, null, ["messages"], "Short answers first", "Answer me in two or three lines. If I want the long version I will ask for it.", null, "Explain every change in full."],
+  [2, YOU, "garden", ["data", "look"], "Centimetres everywhere", "Use centimetres everywhere, also for the old beds we measured in inches.", "One unit, so beds can be compared.", "Bed sizes may be typed in inches or centimetres."],
+  [3, SAM, "recipes", ["look"], "Big text while cooking", "When a recipe is open the steps have to be readable from across the kitchen, even with flour on my glasses.", null, null],
+  [4, CLAUDE, "recipes", ["data"], "Photos are stored twice", "Keep a small copy of every recipe photo for lists and the original for the recipe page.", "Lists loaded in 9 seconds with the originals.", null],
+  [6, YOU, "recipes", ["data", "safety"], "Deleted recipes stay 30 days", "Never realy delete a recipe straight away. Keep it for a month in case somebody did it by mistkae.", "A recipe was lost once before there was a copy.", null],
+  [8, YOU, null, ["safety", "money"], "Nothing that costs money", "Do not sign up for anything that costs money without asking me, not even a free trial that needs a card.", null, null],
+  [9, YOU, "bikes", ["data"], "Miles for distances", "Show distances in miles. I think in miles when I ride.", null, null],
+  [11, SAM, "trips", ["privacy"], "No live location", "The trip planner must not read where my phone is. I will type the town.", "Nobody should be able to follow where we are.", null],
+  [13, CLAUDE, "trips", ["privacy"], "Share links expire", "A shared trip link stops working 14 days after the trip ends.", "Follows from not wanting to be followed.", null],
+  [15, YOU, null, ["working hours"], "Nothing loud before nine", "No notices befor nine in the morning. Whatever happend at night can wait.", null, null],
+  [18, YOU, "garden", ["messages"], "Frost warnings by evening", "Tell me abotu frost the evning before, not on teh morning when its too late.", null, null],
+  [20, SAM, "recipes", ["data"], "Amounts per person", "Store amounts per person, then we can scale a recipe when the neighbours come.", null, null],
+  [24, YOU, "bikes", ["data"], "Old rides are kept as they are", "Import the old rides exactly as they are in the file, even the obviously wrong ones. I will fix them myself.", "Guessed corrections would hide real mistakes.", null],
+  [28, YOU, null, ["look"], "Dark by default", "Start everything dark. Light only if I switch it.", null, null],
+  [33, YOU, "trips", ["money"], "Only free maps", "Use a map that costs nothing for the little we use it.", null, null],
+  [39, CLAUDE, null, ["safety"], "A copy before every import", "Make a safety copy before anything imports or converts data.", "An import that goes wrong can then be undone.", null],
+  [45, SAM, "garden", ["look"], "Plants by their common names", "Show tomatoes as tomatoes, the Latin name only when I open the plant.", null, "Show the Latin name in the list."],
+  [52, YOU, "recipes", ["safety"], "Guests only read", "Visitors can look at our recipes but must not be able to change a single word.", null, null],
+  [61, YOU, null, ["working hours", "money"], "Keep the last tenth free", "Always leave me a tenth of the weekly usage, I might need it on Sunday.", null, null],
+  [70, YOU, "bikes", ["look"], "One chart is enough", "I want one line that shows the year so far. No dashboard full of charts.", null, null],
+  [84, SAM, "trips", ["data"], "Packing list per person", "Each of us has their own packing list, and there is one shared list for the tent and the stove.", null, null],
+  [96, CLAUDE, "bikes", ["data", "safety"], "Imports can be repeated", "Importing the same file twice must not count a ride twice.", "Found while testing with the old rides.", null],
+  [120, YOU, "garden", ["data"], "Beds are rectangles", "Do not bother with round beds, ours are all rectangles.", null, null],
 ];
 
+/** What some of them carry beside the rows above, as rich as a real entry gets. Links name the other by its
+ * title; `ago` of a later quote is in days. */
+interface Extra {
+  readonly also?: readonly (readonly [string, string, number])[];
+  readonly rule?: string;
+  readonly reading?: string;
+  readonly scope?: string;
+  readonly keywords?: readonly string[];
+  readonly source?: string;
+  readonly status?: string;
+  readonly supersedes?: string;
+  readonly confirmed?: number;
+  readonly links?: readonly (readonly ["replaces" | "refines" | "needs" | "conflicts", string, string?])[];
+}
+
+const EXTRA: Readonly<Record<string, Extra>> = {
+  "Dates as day and month": {
+    also: [["Added later", "And the month as a word please, not a number, also on the printouts.", 0.1]],
+    rule: "Dates are written as day and month, the month as a word: 3 April. The year is added once a date is "
+      + "older than a year. Numbers only, like 04/03, are never used.",
+    reading: "This goes for reminders and printed pages too, not only the list.",
+    scope: "Everything the garden planner shows or prints",
+    keywords: ["dates", "format", "print"], source: "Said in a chat",
+    links: [["refines", "Plants by their common names"]],
+  },
+  "Centimetres everywhere": {
+    also: [["Clarified", "Inches are fine while typing, as long as it shows centimetres after.", 1]],
+    rule: "Every length is shown in centimetres. A size typed in inches is taken and shown in centimetres.",
+    reading: "Beds measured long ago are converted once and rounded to a whole centimetre.",
+    scope: "Beds, spacing and plant heights", keywords: ["units", "beds", "format"],
+    source: "Said in a message of yours", supersedes: "The setting that let each person pick a unit",
+    status: "Counts, but the old beds are not converted yet",
+  },
+  "Frost warnings by evening": {
+    rule: "A warning about frost arrives the evening before, by seven, never in the morning after.",
+    scope: "Reminders", keywords: ["weather", "reminders"], source: "Said in a chat",
+    links: [["conflicts", "Nothing loud before nine"], ["needs", "Short answers first"]],
+  },
+  "Nothing loud before nine": {
+    keywords: ["notices", "quiet hours", "reminders"], source: "Your answer to a question of AFClaude's",
+    rule: "No notice sounds before nine in the morning; it waits until then. D-22 still decides how short it is.",
+    links: [["replaces", "Short answers first", "that a warning may be a long one in the morning"]],
+  },
+  "Short answers first": {
+    keywords: ["answers", "length"], source: "Said in a chat", scope: "All answers in chats and notices",
+    reading: "Two or three lines means the first screen of a phone, not a hard count.",
+  },
+  "Deleted recipes stay 30 days": {
+    rule: "A deleted recipe is kept for 30 days and can be brought back; after that it goes for good.",
+    keywords: ["delete", "backup", "safety net"], source: "Said in a chat",
+    links: [["refines", "A copy before every import"]],
+  },
+  "A copy before every import": {
+    keywords: ["import", "backup"], confirmed: 30, source: "Proposed by AFClaude after a failed import",
+    reading: "A copy is made even for a test import.",
+  },
+  "Photos are stored twice": {
+    keywords: ["photos", "speed"], scope: "Recipe photos", status: "Built",
+    links: [["needs", "Deleted recipes stay 30 days"]],
+  },
+  "Miles for distances": {
+    keywords: ["units", "distances"], source: "Said in a chat",
+    links: [["refines", "Centimetres everywhere"]],
+  },
+  "Old rides are kept as they are": {
+    rule: "The old rides are imported exactly as they stand in the file. Nothing is corrected by guessing; "
+      + "obvious mistakes are listed for you instead.",
+    keywords: ["import", "old data"], source: "Said in a chat",
+    links: [["needs", "A copy before every import"]],
+  },
+  "Only free maps": { keywords: ["maps", "cost"], links: [["refines", "Nothing that costs money"]] },
+  "Share links expire": { keywords: ["location", "sharing"], links: [["refines", "No live location"]] },
+  "Imports can be repeated": { keywords: ["import"], links: [["refines", "Old rides are kept as they are"]] },
+  "No live location": { keywords: ["location", "privacy"], source: "Said in a message of yours" },
+  "Keep the last tenth free": {
+    keywords: ["usage", "budget"], source: "Said in a chat",
+    supersedes: "Using the whole week",
+  },
+};
+
 function written(now: string): Decision[] {
-  return ROWS.map(([days, by, project, topics, title, words, reason, replaces, links], index) => ({
-    id: ROWS.length - index, title, words, by, project, topics, reason, replaces,
-    // the table counts from the top, the numbers from the oldest
-    links: links.map((link) => ROWS.length + 1 - link),
-    at: before(now, days * DAY),
-    changed: replaces === null ? null : { at: before(now, days * DAY * 0.6), by: by.you ? "you" : by.name },
-  }));
+  // the table counts from the top, the numbers from the oldest
+  const idOf = (title: string): number => ROWS.length - ROWS.findIndex((row) => row[4] === title);
+  return ROWS.map(([days, by, project, topics, title, words, reason, replaces], index) => {
+    const extra = EXTRA[title] ?? {};
+    return {
+      ...BARE, id: ROWS.length - index, title, words, by, project, topics, at: before(now, days * DAY),
+      reading: extra.reading ?? reason, before: replaces,
+      changed: replaces === null ? null : { at: before(now, days * DAY * 0.6), by: by.you ? "you" : by.name },
+      also: (extra.also ?? []).map(([label, said, ago]) => ({ label, words: said, at: before(now, ago * DAY) })),
+      rule: extra.rule ?? null, scope: extra.scope ?? null, keywords: extra.keywords ?? [],
+      source: extra.source ?? null, status: extra.status ?? null, supersedes: extra.supersedes ?? null,
+      confirmed: extra.confirmed === undefined ? null : { at: before(now, extra.confirmed * DAY), by: "you" },
+      links: (extra.links ?? []).map(([kind, other, part]) => ({ to: idOf(other), kind, part: part ?? null })),
+    };
+  });
 }
 
 /** What the made-up typo check finds: the words as written, then fixed. */
@@ -99,14 +186,15 @@ function many(now: string, total: number): Decision[] {
       return filled.slice(0, 1).toUpperCase() + filled.slice(1);
     };
     return {
-      id: total - first.length - index, title: fill(title), words: fill(words), topics,
+      ...BARE, id: total - first.length - index, title: fill(title), words: fill(words), topics,
       by: [YOU, YOU, SAM, CLAUDE][index % 4]!, project: projects[(index * 3) % projects.length]!,
-      reason: index % 3 === 0 ? "So that it stays easy to use." : null, replaces: null, links: [],
-      at: before(now, (125 + index * 0.9) * DAY), changed: null,
+      reading: index % 3 === 0 ? "So that it stays easy to use." : null,
+      at: before(now, (125 + index * 0.9) * DAY),
     };
   });
   const shift = total - first.length;
-  return [...first.map((item) => ({ ...item, id: item.id + shift, links: item.links.map((link) => link + shift) })),
+  return [...first.map((item) => ({ ...item, id: item.id + shift,
+    links: item.links.map((link) => ({ ...link, to: link.to + shift })) })),
     ...made];
 }
 
@@ -114,7 +202,12 @@ export function decisionSample(state: DecisionState): DecisionsData {
   const base: HomeData = sample(state === "guest" ? "guest" : "typical");
   const visible = new Set<string | null>([null, ...base.projects.map((project) => project.id)]);
   const all = state === "empty" ? [] : state === "many" ? many(base.now, 500) : written(base.now);
-  const shown = all.filter((decision) => visible.has(decision.project))
+  // one of AFClaude's own that would change what a person decided
+  const proposal: Decision = { ...BARE, id: Math.max(0, ...all.map((item) => item.id)) + 1, project: "bikes",
+    title: "Show the year in the old rides", words: "Show the year beside every ride older than a year.",
+    by: CLAUDE, topics: ["look"], keywords: ["dates"], proposed: true, at: before(base.now, 3 * HOUR),
+    source: "Proposed by AFClaude" };
+  const shown = [...all, ...(state === "waiting" ? [proposal] : [])].filter((decision) => visible.has(decision.project))
     // a guest wrote none of them
     .map((decision) => state === "guest" && decision.by.you
       ? { ...decision, by: { name: "Alex", you: false } } : decision);
