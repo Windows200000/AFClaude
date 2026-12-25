@@ -6,7 +6,7 @@ import { plain, renderText, type Text } from "../glossary.ts";
 import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
 import { areaOf, NOTHING } from "./areas.ts";
 import { inputKind, watchInput } from "./input.ts";
-import { collapse, hasWords, keyWords, onTheWay, openWord, restOn, wordAt } from "./keywords.ts";
+import { bridge, collapse, hasWords, keyWords, onTheWay, openWord, restOn, wordAt } from "./keywords.ts";
 import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, guideReading, guiding, startGuide } from "./guide.ts";
 import { endDrop, glassBox, glassOf, holdDrop, restDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
 import { HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
@@ -391,6 +391,7 @@ function dress(anchor: HTMLElement, bubble: HTMLElement, by: OpenedBy): void {
   bubble.removeAttribute("data-pop");
   bubble.removeAttribute("data-stays");
   collapse(bubble);
+  bridge(bubble);
   shownBubble = bubble;
   const bar = anchor.closest("dialog") === null ? document.querySelector(".topbar") : null;
   const ceiling = bar === null || bar.contains(anchor) ? 0 : bar.getBoundingClientRect().bottom;

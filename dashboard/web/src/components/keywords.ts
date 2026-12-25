@@ -52,6 +52,25 @@ export function onTheWay(box: Box, from: Point, at: Point): boolean {
   return at.x >= from.x + (box.left - from.x) * along - 24 && at.x <= from.x + (box.right - from.x) * along + 24;
 }
 
+/** The widest gap a pointer is helped across. */
+const BRIDGE = 28;
+
+/** How high the invisible bridge from a bubble to the thing it explains is: just the gap between the two, so that
+ * no press meant for the thing lands on it. */
+export function bridgeOver(bubble: Box, anchor: Box): number {
+  if (anchor.right - anchor.left === 0) return BRIDGE;
+  const gap = Math.max(anchor.top - bubble.bottom, bubble.top - anchor.bottom);
+  return Math.max(0, Math.min(BRIDGE, gap));
+}
+
+/** Fits the bridge (styles.css) to where the bubble stands now. */
+export function bridge(bubble: HTMLElement): void {
+  const anchor = bubble.parentElement;
+  if (anchor === null || typeof bubble.style?.setProperty !== "function") return;
+  bubble.style.setProperty("--tip-bridge",
+    `${bridgeOver(bubble.getBoundingClientRect(), anchor.getBoundingClientRect())}px`);
+}
+
 /** The marked word at, or nearest to, a point of the window. */
 export function wordAt(bubble: Element, at: Point): HTMLElement | null {
   let best: HTMLElement | null = null;
@@ -124,6 +143,7 @@ export function openWord(bubble: HTMLElement, word: HTMLElement, from: Point | n
     shift = Math.max(EDGE + HINT - now.top, window.innerHeight - EDGE - now.bottom);
   }
   if (Math.abs(shift) > 0.5) bubble.style.setProperty("margin-top", `${margin + shift}px`);
+  bridge(bubble);
 }
 
 /** The keyboard: down opens the next marked word, up takes the last one back. Whether it did something. */

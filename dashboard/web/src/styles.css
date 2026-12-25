@@ -2446,8 +2446,6 @@ body:has(.welcome-pool) .preview-banner,
 :where([data-finger]) .subnav-link,
 :where([data-finger]) .field textarea,
 :where([data-finger]) .entry input,
-:where([data-finger]) .pj-input input,
-:where([data-finger]) .pj-edit-box input,
 :where([data-finger]) .entry select,
 :where([data-finger]) .preview-banner select,
 :where([data-finger]) .preview-link,
@@ -4022,7 +4020,8 @@ button.pill::before {
   left: 0;
   right: 0;
   top: 100%;
-  height: 28px;
+  /* only the gap (keywords.ts bridge): what is explained stays free to be pressed */
+  height: var(--tip-bridge, 28px);
 }
 
 .tooltip[data-tip-side="below"] > .tooltip-bubble[data-by="mouse"]:has(.kw)::after {
@@ -4860,6 +4859,10 @@ a.pj-new {
   resize: vertical;
 }
 
+:where([data-finger]) .tooltip:is(.pj-edit-box, .pj-input) > input {
+  min-height: 44px;
+}
+
 .pj-edit.pj-title input {
   font-size: 22px;
   font-weight: 700;
@@ -5266,6 +5269,16 @@ a.pj-new {
 }
 
 /* reaches past the block's end, so that a finger finds it without covering the block */
+/* for a finger as high as everything else to press; what is seen of it stays the same */
+:where([data-finger]) .hr-block > .tooltip.hr-grab {
+  height: 44px;
+  margin-top: -5px;
+}
+
+:where([data-finger]) .hr-segments {
+  padding-block: 5px;
+}
+
 .hr-block > .tooltip.hr-end-wrap {
   position: absolute;
   top: -5px;
@@ -5350,6 +5363,10 @@ a.pj-new {
 .hr-time select {
   max-width: 100%;
   min-height: 36px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: inherit;
 }
 
 .hr-reset {
