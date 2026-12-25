@@ -721,7 +721,7 @@ test("pressing a phase shows its parts below the strip, one at a time, and again
 });
 
 test("a page that is not built yet, and an unknown one, say so in plain words", () => {
-  assert.ok(page("typical", "/audit").includes("This page isn"));
+  assert.ok(page("typical", "/host").includes("This page isn"));
   assert.ok(page("typical", "/nope").includes("No such page."));
 });
 
