@@ -1,9 +1,9 @@
 // What this version of the preview doesn't have yet, shown in the preview's own line, so whoever tries it
 // knows what is missing and what is a mistake. Edited with every published version; empty = no list.
 export const NOT_DONE: readonly string[] = [
-  "Priority screen: dragging and the leaky look of highlighted projects not tried on a real phone yet; the leaky look comes to Home and Projects next",
+  "Priority screen: dragging and the leaky look of highlighted projects not tried on a real phone yet; a banner when the order inside a project was changed, less splatter, and splatter on the other pages: being built right now",
   "Decisions: project blocks, chatting about a decision and fixing typos are new, over made-up answers, not tried on a real phone yet",
-  "Projects: the repeating ones in their own section, the New button at the top: being built right now",
+  "Projects and the page of a project: new, not tried on a real phone yet",
   "Chats (was Stopped and Sessions), the new menu and the settings as a board of tiles: first versions, not tried on a real phone yet",
   "Suggested answers to press, pictures and clickable links in questions and replies: being built right now",
   "Setting when a repeating project runs: next",
@@ -12,7 +12,7 @@ export const NOT_DONE: readonly string[] = [
   "The hint popup: slower and flowing now, not judged on a real phone yet",
   "The pages behind the settings tiles, except Colours: still the old look, they get their new design one by one",
   "Home: what the last run did comes there from Notes, which is gone",
-  "Button paint and On / Paused as one filled button: new, not judged on a real phone yet",
+  "Button paint stops for a moment partway: being fixed right now",
   "People: new, complete over made-up data, not checked on a phone yet",
   "Sign-in and set-up: not judged on a real phone yet",
 ];
