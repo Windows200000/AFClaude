@@ -2,6 +2,7 @@
 // questions and numbers, one set per state Home can be in. Nothing here comes from a real
 // install. Times are fixed, so the page reads the same whenever it is opened.
 import type { HomeData, Thread } from "../views/types.ts";
+import { FROST, GONE, GROUPINGS } from "./samplePictures.ts";
 
 export const SCENARIOS = [
   { id: "typical", label: "A normal day" },
@@ -45,6 +46,7 @@ const PRINTING: Thread = {
       text: "Yes. One page per bed reads well; a single overview page gets very small with more than six beds. "
         + "Which one should I build?",
       at: ago(48),
+      suggestions: ["Build one page per bed", "Build the overview page"],
     },
   ],
 };
@@ -62,6 +64,7 @@ const TYPICAL: HomeData = {
       id: "q-group",
       project: "garden",
       text: "How should the plant list be grouped?",
+      pictures: GROUPINGS,
       options: [
         { key: "A", text: "By bed" },
         { key: "B", text: "By sowing month" },
@@ -111,6 +114,7 @@ const TYPICAL: HomeData = {
       project: "trips",
       title: "Train times can be added by hand",
       text: "Looking them up automatically is not possible yet.",
+      pictures: [GONE],
       at: ago(3 * DAYS),
       replies: [],
     },
@@ -118,7 +122,9 @@ const TYPICAL: HomeData = {
       id: "n-frost",
       project: "garden",
       title: "Frost warnings are ready to try",
-      text: "They show on the plan of every bed that has plants in it.",
+      text: "They show on the plan of every bed that has plants in it. How the warning is worked out: "
+        + "https://example.org/garden-planner/help/weather/frost-warnings#how-it-is-worked-out.",
+      pictures: [FROST],
       at: ago(2 * DAYS),
       replies: [],
     },

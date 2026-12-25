@@ -20,11 +20,25 @@ export interface Option {
   readonly text: string;
 }
 
+/** A picture that came with a question, a notice or a reply (D-428). */
+export interface Picture {
+  /** A letter ("A") or a short caption; a question's option with the same letter goes with it. */
+  readonly label: string;
+  /** Null: removed, 30 days after its item was closed (D-435). */
+  readonly src: string | null;
+  /** What it shows, in words. */
+  readonly alt: string;
+  /** Its own size in pixels, so its room is held before it loads. */
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface Question {
   readonly id: string;
   readonly project: string;
   readonly text: string;
   readonly options: readonly Option[];
+  readonly pictures?: readonly Picture[];
   /** A task waits on the answer. */
   readonly blocking: boolean;
   readonly at: string;
@@ -44,6 +58,7 @@ export interface Notice {
   readonly title: string;
   readonly text: string;
   readonly at: string;
+  readonly pictures?: readonly Picture[];
   /** The reader's own replies under it (D-409). */
   readonly replies: readonly Message[];
 }
@@ -54,6 +69,9 @@ export interface Message {
   readonly at: string;
   /** The names of the files that went with it. */
   readonly files?: readonly string[];
+  readonly pictures?: readonly Picture[];
+  /** Answers AFClaude offers with its reply (D-440): each says with a verb what it approves. */
+  readonly suggestions?: readonly string[];
   /** The rest only for the reader's own messages that have no reply yet. */
   readonly failed?: boolean;
   /** Kept back until then (the task-manager can't take it sooner). */
@@ -74,6 +92,8 @@ export interface Thread {
 }
 
 export interface Project {
+  /** Highlighted on Priority (D-503): it looks leaky wherever it is shown. */
+  readonly highlighted?: boolean;
   readonly id: string;
   readonly name: string;
   /** "#rrggbb": how the project is recognised everywhere (D-457). */
@@ -239,7 +259,8 @@ export const mayConfirm = (data: { readonly role: Role }): boolean => data.role 
 /** What a message says in one line: its text, or for one that is only files their names. */
 export function saying(message: Message | undefined): string {
   if (message === undefined) return "";
-  return message.text !== "" ? message.text : (message.files ?? []).join(", ");
+  if (message.text !== "") return message.text;
+  return [...message.files ?? [], ...(message.pictures ?? []).map((picture) => picture.label)].join(", ");
 }
 
 const lastAt = (times: readonly string[]): number => Math.max(...times.map((at) => Date.parse(at)));

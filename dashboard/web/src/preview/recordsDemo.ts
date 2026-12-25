@@ -1,10 +1,12 @@
 // The Decisions page over made-up data: the actions change it here, and each can be taken back.
 import { h } from "preact";
-import { useState } from "preact/hooks";
-import type { Decision, DecisionsActions, DecisionsData, Draft } from "../views/decisionModel.ts";
+import { useEffect, useState } from "preact/hooks";
+import type { Decision, DecisionsActions, DecisionsData, Talk } from "../views/decisionModel.ts";
+import { headline, inScope, mayAdd, mayEdit, running } from "../views/decisionModel.ts";
 import { Decisions } from "../views/decisions.ts";
 import { Notes } from "../views/notes.ts";
-import { decisionSample, notesSample, type DecisionState, type NotesState } from "./recordSamples.ts";
+import { mayConfirm, type HomeData, type Message } from "../views/types.ts";
+import { decisionSample, notesSample, typoFix, type DecisionState, type NotesState } from "./recordSamples.ts";
 
 export interface Held {
   readonly data: DecisionsData;
@@ -13,65 +15,163 @@ export interface Held {
 }
 
 export type RecordAction =
-  | { readonly kind: "add"; readonly draft: Draft }
-  | { readonly kind: "change"; readonly id: number; readonly draft: Draft }
-  | { readonly kind: "remove"; readonly id: number }
+  | { readonly kind: "add"; readonly project: string | null; readonly words: string }
+  | { readonly kind: "talk"; readonly id: number; readonly text: string }
+  | { readonly kind: "answer"; readonly id: number }
+  | { readonly kind: "revert" | "close" | "retry" | "take" | "keep"; readonly id: number }
   | { readonly kind: "settle"; readonly change: string; readonly accept: boolean }
+  | { readonly kind: "fix"; readonly project?: string | null }
+  | { readonly kind: "fixStep" }
+  | { readonly kind: "takeAll" }
   | { readonly kind: "undo" };
 
+/** How the made-up AFClaude changes a decision over what was written; a question changes nothing. */
+export function answered(words: string, text: string): { readonly words: string; readonly reply: string } {
+  if (text.endsWith("?")) return { words, reply: "Nothing changed. It holds as written." };
+  if (words.includes("also for") && /old beds/i.test(text)) {
+    return { words: words.replace("also for", "except for"), reply: "Changed. The old beds keep their inches." };
+  }
+  const added = `${text.slice(0, 1).toUpperCase()}${text.slice(1).replace(/[.!]$/, "")}.`;
+  return { words: `${words} ${added}`, reply: "Changed. I added it at the end." };
+}
+
+function withTalk(data: DecisionsData, id: number, talk: Partial<Talk>): DecisionsData {
+  const old = data.talks[id] ?? { messages: [], before: null };
+  return { ...data, talks: { ...data.talks, [id]: { ...old, ...talk } } };
+}
+
+const said = (data: DecisionsData, from: Message["from"], text: string): Message => ({ from, text, at: data.now });
+
+const rewritten = (data: DecisionsData, old: Decision, words: string): DecisionsData => ({ ...data,
+  decisions: data.decisions.map((item) => item === old
+    ? { ...old, words, replaces: old.words, changed: { at: data.now, by: "you" } } : item) });
+
+function fixed(data: DecisionsData, id: number): DecisionsData {
+  const words = data.fixes[id]?.words;
+  const old = data.decisions.find((item) => item.id === id);
+  const fixes = { ...data.fixes };
+  delete fixes[id];
+  if (old === undefined || typeof words !== "string") return data;
+  return { ...rewritten(data, old, words), fixes };
+}
+
+/** Looks one decision over: a fix, a failure (the first time only) or nothing. */
+function checked(data: DecisionsData, id: number, again: boolean): DecisionsData {
+  const old = data.decisions.find((item) => item.id === id);
+  if (old === undefined) return data;
+  const found = typoFix(old.words, again);
+  const fixes = { ...data.fixes };
+  if (found === undefined) delete fixes[id];
+  else fixes[id] = { words: found };
+  return { ...data, fixes };
+}
+
 export function applyRecord(held: Held, action: RecordAction): Held {
-  if (action.kind === "undo") return held.before === null ? held : { data: held.before, before: null };
+  if (action.kind === "undo") {
+    // what was written meanwhile stays
+    return held.before === null ? held : { data: { ...held.before, talks: held.data.talks }, before: null };
+  }
   const data = { ...held.data, done: null };
-  const next = (more: Partial<DecisionsData>): Held => ({ data: { ...data, ...more }, before: data });
-  const fields = (draft: Draft) => ({ title: draft.title, words: draft.words.trim(), topics: draft.topics,
-    project: draft.project, reason: draft.reason.trim() === "" ? null : draft.reason.trim() });
-  const replaced = (decision: Decision): Held => next({
-    decisions: data.decisions.map((item) => item.id === decision.id ? decision : item),
-    done: { what: "changed", decision },
-  });
+  const now = (next: DecisionsData): Held => ({ data: next, before: held.before });
+  const undoable = (next: DecisionsData): Held => ({ data: next, before: data });
   if (action.kind === "add") {
-    const decision: Decision = { id: Math.max(0, ...data.decisions.map((item) => item.id)) + 1, ...fields(action.draft),
-      by: { name: "You", you: true }, fixed: data.role === "owner", replaces: null, links: [], at: data.now,
-      changed: null };
-    return next({ decisions: [decision, ...data.decisions], done: { what: "added", decision } });
+    if (!mayAdd(data, action.project)) return held;
+    const decision: Decision = { id: Math.max(0, ...data.decisions.map((item) => item.id)) + 1,
+      title: headline(action.words), words: action.words, by: { name: "You", you: true }, project: action.project,
+      topics: [], reason: null, replaces: null, links: [], at: data.now, changed: null };
+    return undoable({ ...data, decisions: [decision, ...data.decisions], done: { what: "added", decision } });
+  }
+  if (action.kind === "fix") {
+    if (running(data.run)) return held;
+    return now({ ...data, run: { ids: inScope(data, action.project), at: 0 }, fixes: {} });
+  }
+  if (action.kind === "fixStep") {
+    const run = data.run;
+    if (run === null || !running(run)) return held;
+    // thirty steps at most, however many there are
+    const at = Math.min(run.ids.length, run.at + Math.max(1, Math.ceil(run.ids.length / 30)));
+    const next = run.ids.slice(run.at, at).reduce((found, id) => checked(found, id, false), held.data);
+    return { data: { ...next, run: { ...run, at } }, before: held.before };
+  }
+  if (action.kind === "takeAll") {
+    const next = Object.keys(data.fixes).map(Number).reduce(fixed, data);
+    return undoable({ ...next, done: { what: "taken", decision: null } });
   }
   if (action.kind === "settle") {
-    if (data.role !== "owner") return held;
     const change = data.changes.find((item) => item.id === action.change);
     const old = data.decisions.find((item) => item.id === change?.decision);
-    if (change === undefined || old === undefined) return held;
+    if (!mayConfirm(data as unknown as HomeData) || change === undefined || old === undefined) return held;
     const changes = data.changes.filter((item) => item !== change);
-    if (!action.accept) return next({ changes, done: { what: "kept", decision: old } });
-    const decision: Decision = { ...old, words: change.words, title: change.words.replace(/\.$/, ""),
-      reason: change.why, replaces: old.words, by: { name: "AFClaude", you: false }, fixed: true,
-      changed: { at: data.now, by: "you, confirming AFClaude" } };
-    return next({ changes, decisions: data.decisions.map((item) => item === old ? decision : item),
+    if (!action.accept) return undoable({ ...data, changes, done: { what: "kept", decision: old } });
+    const decision: Decision = { ...old, words: change.words, reason: change.why, replaces: old.words,
+      by: { name: "AFClaude", you: false }, changed: { at: data.now, by: "you, confirming AFClaude" } };
+    return undoable({ ...data, changes, decisions: data.decisions.map((item) => item === old ? decision : item),
       done: { what: "confirmed", decision } });
   }
   const old = data.decisions.find((item) => item.id === action.id);
-  if (old === undefined) return held;
-  if (action.kind === "remove") {
-    return next({ decisions: data.decisions.filter((item) => item !== old), done: { what: "deleted", decision: old },
-      // what was to change it goes with it
-      changes: data.changes.filter((item) => item.decision !== old.id) });
+  if (old === undefined || !mayEdit(data, old)) return held;
+  const talk = data.talks[old.id];
+  switch (action.kind) {
+    case "talk":
+      return now(withTalk(data, old.id, { messages: [...talk?.messages ?? [], said(data, "you", action.text)] }));
+    case "answer": {
+      const last = talk?.messages.at(-1);
+      if (talk === undefined || last?.from !== "you") return held;
+      const { words, reply } = answered(old.words, last.text);
+      const messages = [...talk.messages, said(data, "assistant", reply)];
+      if (words === old.words) return now(withTalk(data, old.id, { messages }));
+      return now(withTalk(rewritten(data, old, words), old.id, { messages, before: talk.before ?? old.words }));
+    }
+    case "revert": {
+      if (talk === undefined || talk.before === null) return held;
+      const messages = [...talk.messages, said(data, "assistant", "Taken back. It reads as before.")];
+      return now(withTalk(rewritten(data, old, talk.before), old.id, { messages, before: null }));
+    }
+    case "close":
+      return talk === undefined ? held : now(withTalk(held.data, old.id, { before: null }));
+    case "retry":
+      return now(checked(data, old.id, true));
+    case "take": {
+      const next = fixed(data, old.id);
+      return undoable({ ...next, done: { what: "taken",
+        decision: next.decisions.find((item) => item.id === old.id)! } });
+    }
+    case "keep": {
+      const fixes = { ...data.fixes };
+      delete fixes[old.id];
+      return now({ ...data, fixes });
+    }
   }
-  // the wording of an owner's or confirmed entry is never edited (actions.py decision_edit)
-  const words = old.fixed ? old.words : action.draft.words.trim();
-  return replaced({ ...old, ...fields(action.draft), words, replaces: words === old.words ? old.replaces : old.words,
-    changed: { at: data.now, by: "you" } });
 }
 
-export function DecisionsDemo(props: { readonly state: DecisionState }) {
+export function DecisionsDemo(props: { readonly state: DecisionState;
+  readonly marked?: ReadonlySet<string> }) {
   const [held, setHeld] = useState<Held>(() => ({ data: decisionSample(props.state), before: null }));
   const act = (action: RecordAction): void => setHeld((current) => applyRecord(current, action));
+  const busy = running(held.data.run);
+  useEffect(() => {
+    if (!busy) return undefined;
+    const timer = setInterval(() => act({ kind: "fixStep" }), 450);
+    return () => clearInterval(timer);
+  }, [busy]);
   const actions: DecisionsActions = {
-    add: (draft) => act({ kind: "add", draft }),
-    change: (id, draft) => act({ kind: "change", id, draft }),
-    remove: (id) => act({ kind: "remove", id }),
+    add: (project, words) => act({ kind: "add", project, words }),
+    talk: (id, text) => {
+      act({ kind: "talk", id, text });
+      setTimeout(() => act({ kind: "answer", id }), 900);
+    },
+    revert: (id) => act({ kind: "revert", id }),
+    close: (id) => act({ kind: "close", id }),
     settle: (change, accept) => act({ kind: "settle", change, accept }),
+    fix: (project) => act(project === undefined ? { kind: "fix" } : { kind: "fix", project }),
+    retry: (id) => act({ kind: "retry", id }),
+    take: (id) => act({ kind: "take", id }),
+    keep: (id) => act({ kind: "keep", id }),
+    takeAll: () => act({ kind: "takeAll" }),
     undo: () => act({ kind: "undo" }),
   };
-  return h(Decisions, { data: held.data, actions });
+  return h(Decisions, { data: held.data, actions,
+    ...(props.marked === undefined ? {} : { marked: props.marked }) });
 }
 
 export function NotesDemo(props: { readonly state: NotesState }) {

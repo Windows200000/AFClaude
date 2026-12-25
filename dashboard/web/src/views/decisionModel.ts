@@ -1,22 +1,22 @@
-// What the Decisions page shows (design F7), as plain data, and how it is searched and grouped. The preview
-// fills it with made-up data; 6c swaps it for the API's types. The store holds only what is in force (D-158):
-// a change overwrites, and `replaces` keeps the wording it had before.
-import type { Project, Role } from "./types.ts";
+// What the Decisions page shows (16_pages.md "Decisions"), as plain data. The preview fills it with made-up
+// data; 6c swaps it for the API's types. The store holds only what is in force (D-158): a change overwrites,
+// and `replaces` keeps the wording it had before. Nothing is edited by hand (D-513): one writes about a
+// decision, and it is changed for the writer.
+import type { Message, Project, Role } from "./types.ts";
 
 export interface Author {
   readonly name: string;
-  /** The reader: their own decisions they may change and delete. */
+  /** The reader: their own decisions they may have changed. */
   readonly you: boolean;
 }
 
 export interface Decision {
   readonly id: number;
+  /** Its theme, in a few words. */
   readonly title: string;
   /** Word for word what its author said (D-242): the heart of the entry. */
   readonly words: string;
   readonly by: Author;
-  /** The owner's, or confirmed by the owner: its words are never edited, only removed and entered again. */
-  readonly fixed: boolean;
   /** Null: for all projects. */
   readonly project: string | null;
   readonly topics: readonly string[];
@@ -37,11 +37,29 @@ export interface Change {
   readonly at: string;
 }
 
+/** What was written about one decision. */
+export interface Talk {
+  readonly messages: readonly Message[];
+  /** The wording before the change just made, shown against the new one until the decision is closed. */
+  readonly before: string | null;
+}
+
+/** A typo run (D-509): the decisions it goes through, and how many of them are done. */
+export interface Run {
+  readonly ids: readonly number[];
+  readonly at: number;
+}
+
+/** What the run found for one decision: the fixed wording, or null when it could not be checked. */
+export interface Fix {
+  readonly words: string | null;
+}
+
 /** The last thing done here, which can be taken back (D-075). */
 export interface Done {
-  readonly what: "added" | "changed" | "deleted" | "confirmed" | "kept";
-  /** The decision as it stands now; for a deleted one, as it was. */
-  readonly decision: Decision;
+  readonly what: "added" | "confirmed" | "kept" | "taken";
+  /** The decision as it stands now; null: all corrections at once. */
+  readonly decision: Decision | null;
 }
 
 export interface DecisionsData {
@@ -51,36 +69,35 @@ export interface DecisionsData {
   readonly projects: readonly Project[];
   readonly decisions: readonly Decision[];
   readonly changes: readonly Change[];
+  readonly talks: Readonly<Record<number, Talk>>;
+  readonly run: Run | null;
+  readonly fixes: Readonly<Record<number, Fix>>;
   readonly done: Done | null;
 }
 
-export interface Draft {
-  readonly title: string;
-  readonly words: string;
-  readonly reason: string;
-  readonly project: string | null;
-  readonly topics: readonly string[];
-}
-
 export interface DecisionsActions {
-  add(draft: Draft): void;
-  change(id: number, draft: Draft): void;
-  remove(id: number): void;
+  /** A new decision, said in the box. */
+  add(project: string | null, words: string): void;
+  /** Something written about a decision. */
+  talk(id: number, text: string): void;
+  /** Takes back the change made in its chat. */
+  revert(id: number): void;
+  /** The decision was closed: its old wording is no longer shown. */
+  close(id: number): void;
   settle(changeId: string, accept: boolean): void;
+  /** Looks for typos; without a project, everywhere. */
+  fix(project?: string | null): void;
+  retry(id: number): void;
+  take(id: number): void;
+  keep(id: number): void;
+  takeAll(): void;
   undo(): void;
 }
 
-/** What is for all projects, as a choice of the project filter. */
+/** The key of the decisions that hold for every project, where a project's id names the others. */
 export const FOR_ALL = "";
 
-export interface Query {
-  readonly text: string;
-  /** Project ids, or `FOR_ALL`; none: every one. */
-  readonly projects: readonly string[];
-  readonly topics: readonly string[];
-}
-
-export const EVERYTHING: Query = { text: "", projects: [], topics: [] };
+export const keyOf = (project: string | null): string => project ?? FOR_ALL;
 
 /** A decision of the reader's, or one for a project they may decide in. */
 export function mayAdd(data: Pick<DecisionsData, "role" | "projects">, project: string | null): boolean {
@@ -89,7 +106,7 @@ export function mayAdd(data: Pick<DecisionsData, "role" | "projects">, project: 
   return project !== null && data.projects.some((item) => item.id === project && item.canWrite);
 }
 
-/** The owner changes and deletes any entry; others their own. */
+/** The owner has any decision changed; others their own. */
 export const mayEdit = (data: DecisionsData, decision: Decision): boolean =>
   data.role === "owner" || (decision.by.you && mayAdd(data, decision.project));
 
@@ -107,35 +124,44 @@ function haystack(decision: Decision, projects: ReadonlyMap<string, string>): st
   return found;
 }
 
-/** Newest first; every word typed has to be in the entry. */
-export function search(data: DecisionsData, query: Query): readonly Decision[] {
+/** Every word typed has to be in the entry. */
+export function search(data: DecisionsData, text: string): readonly Decision[] {
   const names = new Map(data.projects.map((project) => [project.id, project.name]));
-  const typed = query.text.toLowerCase().split(/\s+/).filter((word) => word !== "");
-  return data.decisions.filter((decision) =>
-    (query.projects.length === 0 || query.projects.includes(decision.project ?? FOR_ALL))
-    && (query.topics.length === 0 || decision.topics.some((topic) => query.topics.includes(topic)))
-    && (typed.length === 0 || typed.every((word) => haystack(decision, names).includes(word))));
+  const typed = text.toLowerCase().split(/\s+/).filter((word) => word !== "");
+  return data.decisions.filter((decision) => typed.every((word) => haystack(decision, names).includes(word)));
 }
 
 export const byNewest = <T extends { readonly at: string; readonly id: number }>(items: readonly T[]): readonly T[] =>
   [...items].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id - a.id);
 
-/** The topics in use, the most used first. */
-export function topicsOf(decisions: readonly Decision[]): readonly string[] {
-  const count = new Map<string, number>();
-  for (const decision of decisions) for (const topic of decision.topics) count.set(topic, (count.get(topic) ?? 0) + 1);
-  return [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([topic]) => topic);
+/** One project's decisions: those with a change to confirm (or just answered) first, then the newest. */
+export function listOf(data: DecisionsData, project: string, decisions: readonly Decision[]): readonly Decision[] {
+  const waiting = new Set(data.changes.map((change) => change.decision));
+  // one just answered keeps its place, so that it can be taken back where it was
+  if (data.done?.decision !== null && (data.done?.what === "confirmed" || data.done?.what === "kept")) {
+    waiting.add(data.done.decision.id);
+  }
+  const own = byNewest(decisions.filter((decision) => keyOf(decision.project) === project));
+  return [...own.filter((decision) => waiting.has(decision.id)), ...own.filter((decision) => !waiting.has(decision.id))];
 }
 
-/** The quiet heading an entry stands under. */
-export function period(at: string, now: string, timeZone: string): string {
-  const days = (Date.parse(now) - Date.parse(at)) / 86_400_000;
-  if (days < 7) return "The last 7 days";
-  if (days < 30) return "The last 30 days";
-  return new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone }).format(new Date(at));
+/** The decisions a typo run goes through: those of the project the reader may have changed. */
+export const inScope = (data: DecisionsData, project?: string | null): readonly number[] =>
+  data.decisions.filter((decision) => mayEdit(data, decision)
+    && (project === undefined || decision.project === project)).map((decision) => decision.id);
+
+export const running = (run: Run | null): boolean => run !== null && run.at < run.ids.length;
+
+/** How far a run is with one project's decisions; null: it has none of them. */
+export function progressOf(data: DecisionsData, project: string): { readonly done: number; readonly of: number } | null {
+  if (data.run === null) return null;
+  const projects = new Map(data.decisions.map((decision) => [decision.id, keyOf(decision.project)]));
+  const own = (ids: readonly number[]): number => ids.filter((id) => projects.get(id) === project).length;
+  const of = own(data.run.ids);
+  return of === 0 ? null : { done: own(data.run.ids.slice(0, data.run.at)), of };
 }
 
-/** A headline for words that were given none. */
+/** A theme for words that were given none. */
 export function headline(text: string): string {
   const first = text.trim().split(/(?<=[.!?])\s|\n/)[0] ?? "";
   return first.length <= 60 ? first.replace(/[.]$/, "") : `${first.slice(0, 57).replace(/\s+\S*$/, "")}...`;

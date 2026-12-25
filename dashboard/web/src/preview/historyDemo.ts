@@ -31,8 +31,8 @@ const APP: Actor = { kind: "app", name: "AFClaude" };
 function sampleChanges(now: string, projects: readonly HistoryProject[], older: boolean): Change[] {
   const ago = (hours: number): string => new Date(Date.parse(now) - hours * 3_600_000).toISOString();
   const project = (at: number): HistoryProject => {
-    const { id, name, color } = projects[at % projects.length]!;
-    return { id, name, color };
+    const { id, name, color, highlighted } = projects[at % projects.length]!;
+    return { id, name, color, highlighted: highlighted === true };
   };
   const manager = (at: number): Actor => ({ kind: "chat", name: `${project(at).name} task-manager` });
   const change = (id: string, hours: number, actor: Actor, own: number | null, say: string,
