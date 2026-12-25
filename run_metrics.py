@@ -43,7 +43,6 @@ decides from its own file which rows are final.
 CLI: `python3 run_metrics.py [--out PATH] [--print]` (default: update the DB's run rows; --out: a side file).
 """
 import argparse
-import glob
 import json
 import os
 import re
@@ -621,13 +620,13 @@ def session_activity(session_id, lo, hi, projects_dir=None):
     work_end, D-310). -> (activity, hits, work); (None, [], None) without a transcript. A
     transcript that can't be read raises (D-235: no run end from part of the session's writes)."""
     import keepalive as ka
-    pdir = projects_dir or ka.PROJECTS_DIR
     if txsource.use_bridge(projects_dir, ka.PROJECTS_DIR):      # the mirror (K4); the subagent files are stubs until read
         mains = [txsource.mirror(r) for r in txsource.session_mains(session_id)]
         subs = [f for m in mains for f in txsource.subagent_files(m)]
     else:
-        mains = glob.glob(os.path.join(pdir, "*", f"{session_id}.jsonl"))
-        subs = glob.glob(os.path.join(pdir, "*", session_id, "subagents", "*.jsonl"))
+        pdir = projects_dir or txsource.local_projects(session_id, ka.PROJECTS_DIR)
+        mains = txsource.session_glob(pdir, session_id)
+        subs = txsource.session_glob(pdir, session_id, "subagents", "*.jsonl")
     if not mains:
         return None, [], None
     acts, hits, work = [], [], {"tasks": [], "prompts": []}

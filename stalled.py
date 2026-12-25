@@ -44,7 +44,6 @@ Everything under ~/.claude/projects is only read, never written.
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import sqlite3
@@ -98,19 +97,6 @@ def _loads(line):
             return None
     except ValueError:
         return None
-
-
-def transcripts(projects_dir):
-    """Top-level session transcripts only: <projects>/<proj>/<uuid>.jsonl, one per session (txsource.newest_copies:
-    the state is per session, two copies would be read again on every pass)."""
-    files = {}
-    for path in glob.glob(os.path.join(projects_dir, "*", "*.jsonl")):
-        try:
-            st = os.stat(path)
-        except OSError:
-            continue
-        files[path] = (st.st_size, st.st_mtime)
-    return txsource.newest_copies(files)
 
 
 def is_own(sid, cwd, title, own_extra):
@@ -226,6 +212,7 @@ def scan(conn: sqlite3.Connection | None = None, projects_dir: str | None = None
     own_conn = conn is None
     conn = conn or store.connect()
     bridge = txsource.use_bridge(projects_dir, ka.PROJECTS_DIR)      # an explicit other projects dir raises in bridge mode (L7)
+    chosen = bool(projects_dir) and os.path.normpath(projects_dir or "") != os.path.normpath(ka.PROJECTS_DIR)
     projects_dir = projects_dir or ka.PROJECTS_DIR
     own_list = own_list or OWN_LIST
     st = {"files": 0, "changed": 0, "rescanned": 0, "bytes": 0, "new_hits": 0, "new_sessions": 0}
@@ -234,11 +221,12 @@ def scan(conn: sqlite3.Connection | None = None, projects_dir: str | None = None
     pending = []
     flushed_at = time.monotonic()
     sizes = txsource.scan_listing(projects_dir, True) if bridge else None
-    for path in (sorted(sizes) if sizes is not None else transcripts(projects_dir)):
+    local = {} if bridge else txsource.local_scan(projects_dir, True, other_dirs=not chosen)    # a chosen dir: only that one
+    for path in sorted(local if sizes is None else sizes):
         st["files"] += 1
         sid = os.path.basename(path)[:-len(".jsonl")]
         try:
-            size = sizes[path] if sizes is not None else os.path.getsize(path)
+            size = sizes[path] if sizes is not None else os.path.getsize(local[path])
         except OSError:
             continue
         row = known.get(sid)
@@ -258,7 +246,7 @@ def scan(conn: sqlite3.Connection | None = None, projects_dir: str | None = None
         if sizes is not None:
             chunk = txsource.read_scan_chunk(projects_dir, path, off, size)
         else:
-            with open(path, "rb") as fh:
+            with open(local[path], "rb") as fh:
                 fh.seek(off)
                 chunk = fh.read(size - off)
         last_nl = chunk.rfind(b"\n")

@@ -125,7 +125,7 @@ class Switch(StubKit):
             self.assertEqual(ka.transcript_path(SID), path)
             self.assertEqual(len(list(ka.iter_entries(path))), 1)
             self.assertEqual(ka.file_mtime(path), os.path.getmtime(path))
-            self.assertEqual(ka.sessions_dir(), ka.SESSIONS_DIR)
+            self.assertEqual(ka.registry_files(), [])
             self.assertEqual(ka.subagent_files(path), [])
         self.assertEqual(self.calls, [])
 
@@ -232,20 +232,20 @@ class Sessions(StubKit):
         self.reg(4242, SID, name="x")
         with open(os.path.join(self.sessions, "7.json"), "w") as fh:
             fh.write("{ half written")
-        d = ka.sessions_dir()
+        d = txsource.sessions_dir()
         self.assertEqual(sorted(os.listdir(d)), ["4242.json"])                 # the unreadable one is skipped
         self.assertEqual(ka.session_entry(4242)["sessionId"], SID)
         self.assertEqual(ka.session_entry(1), {})
         self.reg(4243, SID2)
         os.unlink(os.path.join(self.sessions, "4242.json"))
         with mock.patch.object(txsource, "SESSIONS_TTL", 0):
-            self.assertEqual(sorted(os.listdir(ka.sessions_dir())), ["4243.json"])
+            self.assertEqual(sorted(os.listdir(txsource.sessions_dir())), ["4243.json"])
         self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
 
     def test_the_mirror_is_reused_inside_the_ttl(self):
         self.reg(1, SID)
-        ka.sessions_dir()
-        ka.sessions_dir()
+        txsource.sessions_dir()
+        txsource.sessions_dir()
         self.assertEqual(len([c for c in self.calls if c[0] == "sessions"]), 1)
 
 
@@ -363,7 +363,7 @@ class Failures(StubKit):
             with self.assertRaises(txsource.TxError):
                 ka.transcript_path(SID)
             with self.assertRaises(txsource.TxError):
-                ka.sessions_dir()
+                txsource.sessions_dir()
             with self.assertRaises(txsource.TxError):
                 stalled.scan(None, None)
 

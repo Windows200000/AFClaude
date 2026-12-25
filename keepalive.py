@@ -350,12 +350,13 @@ def parse_ts(s):
 
 # ---------------------------------------------------------------- transcript
 
-def transcript_path(session_id):
-    """The session's main transcript file. AFCLAUDE_READERS=bridge (txsource.py): the local mirror of the
-    host's file, brought up to date by this call; a bridge failure raises (D-235)."""
+def transcript_path(session_id, conn=None):
+    """The session's main transcript file, in the Claude config dir its row names (txsource.local_projects).
+    AFCLAUDE_READERS=bridge (txsource.py): the local mirror of the host's file, brought up to date by this call;
+    a bridge failure raises (D-235). `conn`: the database whose row counts (default: this process's)."""
     if txsource.bridge_on():
-        return txsource.session_transcript(session_id)
-    hits = glob.glob(os.path.join(PROJECTS_DIR, "*", f"{session_id}.jsonl"))
+        return txsource.session_transcript(session_id, conn)
+    hits = txsource.local_mains(session_id, PROJECTS_DIR, conn)
     return hits[0] if hits else None
 
 
@@ -380,22 +381,24 @@ def file_mtime(path):
     (bridge mode; a subagent file's mtime is the one subagent_files() just set)."""
     if txsource.bridge_on():
         path = txsource.refresh_path(path, main_only=True, host_projects=PROJECTS_DIR)
+    else:
+        path = txsource.local_path(path, PROJECTS_DIR)
     return os.path.getmtime(path)
 
 
 def refresh(path):
     """A reader of the transcript `path` that opens it itself calls this first and opens the path it returns
     (bridge mode: the mirror is brought up to date and its path returned; `path` may be the host's form, as
-    the DB stores it. Otherwise `path` itself, nothing to do)."""
+    the DB stores it. Otherwise the file itself: txsource.local_path)."""
     if txsource.bridge_on():
         return txsource.refresh_path(path, host_projects=PROJECTS_DIR)
-    return path
+    return txsource.local_path(path, PROJECTS_DIR)
 
 
 def refresh_listed(path):
     """refresh() for a pass over many transcripts: one listing instead of a bridge call per file, at most a second old
     (txsource.refresh_listed); a file that is gone raises FileNotFoundError."""
-    return txsource.refresh_listed(path, host_projects=PROJECTS_DIR) if txsource.bridge_on() else path
+    return txsource.refresh_listed(path, host_projects=PROJECTS_DIR) if txsource.bridge_on() else refresh(path)
 
 
 def file_size(path):
@@ -403,9 +406,12 @@ def file_size(path):
     return os.path.getsize(refresh(path))
 
 
-def sessions_dir():
-    """The directory of the running-session registry: SESSIONS_DIR, or (bridge mode) its current local copy."""
-    return txsource.sessions_dir() if txsource.bridge_on() else SESSIONS_DIR
+def registry_files():
+    """The files (<pid>.json) of the running-session registry: SESSIONS_DIR's and those of the other config dirs that
+    session rows name, or (bridge mode) their current local copy."""
+    if txsource.bridge_on():
+        return glob.glob(os.path.join(txsource.sessions_dir(), "*.json"))
+    return txsource.local_registry(SESSIONS_DIR)
 
 
 def iter_entries(path):
@@ -1201,9 +1207,13 @@ def proc_starttime(pid):
 
 
 def session_entry(pid):
-    """The ~/.claude/sessions/<pid>.json registry entry of a process, or {}."""
+    """The ~/.claude/sessions/<pid>.json registry entry of a process, or {}. A registry that can't be looked up raises."""
+    files = {os.path.basename(p): p for p in registry_files()}
     try:
-        with open(os.path.join(sessions_dir(), f"{int(pid)}.json")) as fh:
+        path = files.get(f"{int(pid)}.json")
+        if path is None:
+            return {}
+        with open(path) as fh:
             d = json.load(fh)
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError, TypeError):
@@ -1215,7 +1225,7 @@ def registry_holders(session_id):
     holders `claude agents --json` may not list. An entry whose procStart does
     not match the live process's start time is a stale file of a reused pid."""
     out = set()
-    for path in glob.glob(os.path.join(sessions_dir(), "*.json")):
+    for path in registry_files():
         try:
             with open(path) as fh:
                 d = json.load(fh)

@@ -7,17 +7,22 @@ that lists every ka_resume.sh call site so none misses the config dir.
     python3 -m unittest test_workroot
 """
 import ast
+import contextlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 import testenv
 import actions
 import afclaude_config
+import host
 import hostcheck
 import keepalive as ka
 import store
@@ -647,8 +652,14 @@ class CallSites(unittest.TestCase):
                                                        and '"""' not in ln and "ka_resume" in ln and "[" in ln), name)
 
 
-class Readers(StubKit):
-    """txsource over two config dirs: the default one and the one a session row names (host.json's config_dirs)."""
+def prompt(text, ts):
+    """A message the owner typed, as Claude Code stores it."""
+    return {"type": "user", "timestamp": ts, "uuid": "u-" + ts, "origin": {"kind": "human"},
+            "message": {"role": "user", "content": text}}
+
+
+class TwoDirs(StubKit):
+    """Two config dirs: the default one and the one a session row names (host.json's config_dirs)."""
     SESS = "dddddddd-0000-4000-8000-000000000001"
     SESS2 = "dddddddd-0000-4000-8000-000000000002"
 
@@ -677,6 +688,10 @@ class Readers(StubKit):
         finally:
             c.close()
         txsource.drop_listing()
+
+
+class Readers(TwoDirs):
+    """txsource over the two dirs in bridge mode."""
 
     def test_one_default_dir_is_what_it_always_was(self):
         self.name_dir("default")
@@ -786,6 +801,259 @@ class Readers(StubKit):
                 json.dump({"pid": int(pid), "sessionId": "s" + pid}, fh)
         path = txsource.sessions_dir()
         self.assertEqual(sorted(os.listdir(path)), ["111.json", "222.json"])
+
+
+class LocalReaders(TwoDirs):
+    """The two dirs read as files: the host's own commands (AFCLAUDE_READERS=mount)."""
+
+    def setUp(self):
+        super().setUp()
+        for p in (mock.patch.dict(os.environ, {"AFCLAUDE_READERS": "mount", "KEEPALIVE_PROJECTS_DIR": self.projects}),
+                  mock.patch.object(ka, "SESSIONS_DIR", self.sessions)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.old = self.tx(self.SESS + ".jsonl", [prompt("an old message of the owner", "2026-12-24T10:00:00Z")])
+        with open(self.cfg_tx, "w") as fh:
+            fh.write(json.dumps(prompt("the newest message of the owner", "2026-12-25T10:00:00Z")) + "\n")
+        os.utime(self.old, (9_000_000_000, 9_000_000_000))          # the old copy, even with the newer mtime
+
+    def test_a_moved_session_is_read_from_its_rows_dir(self):
+        import run_metrics
+        import usage_report
+        for root, agent in ((self.cfg_tx, "new"), (self.old, "old")):
+            d = os.path.join(root[:-len(".jsonl")], "subagents")
+            os.makedirs(d)
+            for name, text in ((f"agent-{agent}.jsonl", json.dumps(prompt("x", "2026-12-25T10:01:00Z")) + "\n"),
+                               (f"agent-{agent}.meta.json", json.dumps({"agentType": agent}))):
+                with open(os.path.join(d, name), "w") as fh:
+                    fh.write(text)
+        self.name_dir(self.cfg)
+        self.assertEqual(ka.transcript_path(self.SESS), self.cfg_tx)
+        self.assertEqual(ka.transcript_place(self.SESS), self.cfg_tx)
+        self.assertEqual([os.path.basename(f) for f in ka.subagent_files(self.cfg_tx)], ["agent-new.jsonl"])
+        self.assertEqual(usage_report.main_transcripts(self.SESS), [self.cfg_tx])
+        self.assertEqual(list(usage_report.subagent_files(self.SESS)), ["new"])
+        self.assertEqual(usage_report.load_meta(self.SESS, "new"), {"agentType": "new"})
+        self.assertEqual(usage_report.load_meta(self.SESS, "old"), {})
+        lo, hi = (datetime(2026, 12, d, tzinfo=timezone.utc) for d in (24, 26))
+        self.assertEqual([t.day for t in run_metrics.session_activity(self.SESS, lo, hi)[0]], [25, 25])
+        self.name_dir("default")
+        self.assertEqual(ka.transcript_path(self.SESS), self.old)
+        self.assertEqual(self.calls, [])                             # the bridge was never asked
+
+    def test_only_the_rows_dir_counts(self):
+        self.name_dir(self.cfg)
+        os.unlink(self.cfg_tx)
+        self.assertIsNone(ka.transcript_path(self.SESS))
+        self.name_dir(os.path.join(self.tmp, "gone"))
+        with self.assertRaisesRegex(txsource.TxError, "can't be read here"):
+            ka.transcript_path(self.SESS)
+
+    def test_without_a_data_folder_the_default_dir_is_read(self):
+        """A worktree or a plain shell: no database, so no rows to ask. One that is named but gone raises."""
+        import usage_report
+        with open(os.path.join(self.sessions, "111.json"), "w") as fh:
+            json.dump({"pid": 111, "sessionId": self.SESS, "entrypoint": "sdk-cli"}, fh)
+        with mock.patch.dict(os.environ), mock.patch.object(store, "DB_PATH", ""), \
+                mock.patch.object(store, "data_dir", side_effect=store.DataDirError("AFCLAUDE_DATA is not set")):
+            os.environ.pop("AFCLAUDE_DB")
+            self.assertEqual(ka.transcript_path(self.SESS), self.old)
+            self.assertEqual(ka.session_entry(111)["entrypoint"], "sdk-cli")
+            with mock.patch.object(usage_report, "session_ids", lambda sid: [sid]):
+                self.assertEqual(usage_report.main_transcripts(self.SESS), [self.old])
+        with mock.patch.object(store, "DB_PATH", os.path.join(self.tmp, "gone.db")):
+            for call in (lambda: ka.transcript_path(self.SESS), lambda: ka.session_entry(111)):
+                with self.assertRaisesRegex(store.DBUnavailable, "does not exist"):
+                    call()
+
+    def test_a_database_from_before_the_column_names_no_dir(self):
+        db = os.path.join(self.tmp, "old.db")
+        with contextlib.closing(sqlite3.connect(db)) as c:
+            self.assertEqual((txsource.row_config_dirs(c), txsource.row_config_dir(self.SESS, c)), ([], None))
+            c.execute("CREATE TABLE driven_sessions(session_id TEXT PRIMARY KEY)")
+            c.commit()
+        with mock.patch.object(store, "DB_PATH", db):
+            self.assertEqual((txsource.row_config_dirs(), txsource.row_config_dir(self.SESS)), ([], None))
+
+    def test_a_session_id_is_taken_literally(self):
+        self.name_dir(self.cfg)
+        for sid in ("*", self.SESS[:-1] + "?", "[d]" + self.SESS[1:]):
+            self.assertIsNone(ka.transcript_path(sid), sid)
+        with self.assertRaisesRegex(txsource.TxError, "not a session id"):
+            ka.transcript_path("../-w-x/" + self.SESS)
+
+    def test_a_stored_path_opens_the_copy_in_the_rows_dir(self):
+        same = os.path.join(self.projects, "-w-x", self.SESS + ".jsonl")      # the stored name, with an old copy there
+        os.makedirs(os.path.dirname(same))
+        shutil.copy(self.old, same)
+        self.assertEqual(ka.refresh(same), same)
+        self.name_dir(self.cfg)
+        self.assertEqual(ka.refresh(same), self.cfg_tx)
+
+    def test_a_session_without_a_row_is_looked_for_in_the_dirs_in_use(self):
+        """Started by hand (or cleared a moment ago) in AFClaude's dir: found there while another row names that dir; the
+        default dir goes first."""
+        hand = os.path.join(self.cfg_projects, "-w-x", self.SESS2 + ".jsonl")
+        shutil.copy(self.cfg_tx, hand)
+        self.assertIsNone(ka.transcript_path(self.SESS2))            # no row names the dir: nobody vouches for it
+        self.name_dir(self.cfg)
+        self.assertEqual(ka.transcript_path(self.SESS2), hand)
+        own = self.tx(self.SESS2 + ".jsonl", [{"type": "user"}])
+        self.assertEqual(ka.transcript_path(self.SESS2), own)
+
+    def test_the_callers_environment_does_not_choose_the_owners_words(self):
+        import owner_words
+        fake = os.path.join(self.tmp, "fake")
+        for d in (os.path.join(fake, "projects", "-w-x"), os.path.join(fake, "-w-x")):
+            os.makedirs(d)
+            with open(os.path.join(d, self.SESS + ".jsonl"), "w") as fh:
+                fh.write(json.dumps(prompt("words the owner never wrote", "2026-12-25T11:00:00Z")) + "\n")
+
+        def words():
+            conn = store.connect()
+            try:
+                return [m.text for m in owner_words.transcript_messages(conn, self.SESS)]
+            finally:
+                conn.close()
+        self.name_dir(self.cfg)
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": fake, "KEEPALIVE_PROJECTS_DIR": fake}), \
+                mock.patch.object(ka, "PROJECTS_DIR", fake):         # as a process started with that variable has it
+            self.assertEqual(words(), ["the newest message of the owner"])
+        self.name_dir("default")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": fake}):
+            self.assertEqual(words(), ["an old message of the owner"])
+
+    def test_the_registries_of_both_dirs_are_read(self):
+        def reg(d, pid, sid, mtime):
+            path = os.path.join(d, f"{pid}.json")
+            with open(path, "w") as fh:
+                json.dump({"pid": pid, "sessionId": sid}, fh)
+            os.utime(path, (mtime, mtime))
+        reg(self.sessions, 111, "chat", 1000)
+        reg(self.sessions, 222, "stale", 1000)
+        reg(self.cfg_sessions, 222, self.SESS, 2000)
+        with mock.patch.object(ka, "pid_alive", lambda pid: True):
+            self.assertEqual(ka.registry_holders(self.SESS), set())
+            self.name_dir(self.cfg)
+            self.assertEqual(ka.registry_holders(self.SESS), {222})
+            self.assertEqual(ka.registry_holders("chat"), {111})
+            self.assertEqual(ka.registry_holders("stale"), set())    # the pid's newer file decides
+        self.assertEqual(ka.session_entry(222)["sessionId"], self.SESS)
+        self.assertEqual(ka.session_entry(333), {})
+
+    def test_scans_by_hand_store_what_the_runners_do(self):
+        """Mount and bridge mode name a transcript alike and read the same copy: no rescan when they take turns."""
+        import compact_timing
+        import stalled
+        import usage_sampler
+        self.name_dir(self.cfg)
+        conn = store.connect()
+        self.addCleanup(conn.close)
+
+        def scan(mode):
+            txsource.drop_listing()
+            with mock.patch.dict(os.environ, {"AFCLAUDE_READERS": mode}):
+                return stalled.scan(conn, None, own_list=os.path.join(self.tmp, "own.txt"))
+        scan("bridge")
+        stored = store.get_session(conn, self.SESS)["path"]
+        self.assertEqual(stored, os.path.join(self.projects, "-w-x", self.SESS + ".jsonl"))
+        st = scan("mount")
+        self.assertEqual((st["changed"], st["rescanned"]), (0, 0))
+        self.assertEqual(store.get_session(conn, self.SESS)["path"], stored)
+        self.assertEqual(ka.refresh(stored), self.cfg_tx)            # the stored name opens the real file
+        self.assertEqual(ka.file_mtime(stored), os.path.getmtime(self.cfg_tx))
+        self.assertEqual({p for p, _m in compact_timing._transcripts(self.projects)}, {self.cfg_tx, self.old, self.other})
+        self.assertEqual(compact_timing._transcripts(self.projects, self.SESS), [(self.cfg_tx, None)])
+        offsets = {}
+        for mode in ("bridge", "mount"):                             # the sampler counts nothing twice either
+            txsource.drop_listing()
+            state = {"offsets": {}}
+            with mock.patch.dict(os.environ, {"AFCLAUDE_READERS": mode}), \
+                    mock.patch.object(usage_sampler, "PROJECTS", self.projects):
+                usage_sampler.scan(state, False)
+            offsets[mode] = state["offsets"]
+        self.assertEqual(len(offsets["mount"]), 3)
+        self.assertEqual(offsets["mount"], offsets["bridge"])
+        st = stalled.scan(conn, self.cfg_projects, own_list=os.path.join(self.tmp, "own.txt"))
+        self.assertEqual(st["files"], 1)                             # a chosen dir: only that one
+
+
+class ProofInsideAWrite(TwoDirs):
+    """decision.add / decision.confirm look the owner's words up inside their own write transaction (BEGIN IMMEDIATE): the
+    lookup must not want the write lock too (it waited 30 s for itself and nothing was recorded)."""
+    SAID = "please keep the blue buttons everywhere"
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": self.SESS})
+        env.start()
+        self.addCleanup(env.stop)
+        self.name_dir(self.cfg)
+        self.say(self.SAID, "2026-12-25T10:00:00Z", "w")
+        self.conn = store.connect()
+        self.addCleanup(self.conn.close)
+        p = store.get_project(self.conn, "AFClaude") or store.add_project(self.conn, "AFClaude", None, host.repo_dir())
+        store.update_project(self.conn, p["id"], manager_session=self.SESS)
+        self.conn.commit()
+
+    def say(self, text, ts, how="a"):
+        with open(self.cfg_tx, how) as fh:
+            fh.write(json.dumps(prompt(text, ts)) + "\n")
+
+    def do(self, name, **params):
+        """One action as the task-manager's CLI. No other read-write connection may be opened meanwhile."""
+        txsource.drop_listing()
+        with mock.patch.object(store, "connect", side_effect=AssertionError("a second connection inside the write")):
+            t = time.monotonic()
+            out = actions.perform(self.conn, name, dict(params, session=self.SESS), actor="cli", via="cli",
+                                  autonomous=True)
+            return out, time.monotonic() - t
+
+    def add_and_confirm(self):
+        got, took = self.do("decision.add", title="Blue", topics=["ui"], author="owner", words=[self.SAID])
+        self.assertEqual(got["evidence"], f"chat:{self.SESS}:u-2026-12-25T10:00:00Z")
+        self.assertLess(took, 1)
+        p = actions.perform(self.conn, "decision.add", {"title": "Green", "topics": ["ui"], "author": "task-manager",
+                                                        "supersedes": [got["id"]]}, actor="cli", via="cli")
+        self.assertEqual(p["state"], "proposed")
+        self.say(f"Yes, {p['id']} is fine", "2999-01-01T00:00:00Z")
+        got, took = self.do("decision.confirm", decision=p["id"])
+        self.assertEqual((got["state"], got["evidence"]), ("active", f"chat:{self.SESS}:u-2999-01-01T00:00:00Z"))
+        self.assertLess(took, 1)
+
+    def test_the_hosts_own_command(self):
+        with self.mount_mode():
+            self.add_and_confirm()
+
+    def test_over_the_bridge(self):
+        self.add_and_confirm()
+        self.assertEqual({c[1] for c in self.reads()}, {"afclaude"})
+
+    def test_a_lookup_while_another_process_writes(self):
+        self.conn.execute("BEGIN IMMEDIATE")
+        self.conn.execute("UPDATE driven_sessions SET config_dir='default' WHERE session_id=?", (self.SESS,))
+        for mode in ("mount", "bridge"):
+            txsource.drop_listing()
+            with self.subTest(mode=mode), mock.patch.dict(os.environ, {"AFCLAUDE_READERS": mode}):
+                t = time.monotonic()
+                self.assertEqual(txsource.row_config_dir(self.SESS), self.cfg)      # what is committed
+                self.assertTrue(ka.transcript_path(self.SESS))
+                self.assertLess(time.monotonic() - t, 1)
+        self.conn.rollback()
+
+    def test_the_rows_of_the_database_written_to_count(self):
+        """Another database in the caller's environment can't name the folder the proof is read from."""
+        import owner_words
+        fake = os.path.join(self.tmp, "fake")
+        os.makedirs(os.path.join(fake, "projects", "-w-x"))
+        with open(os.path.join(fake, "projects", "-w-x", self.SESS + ".jsonl"), "w") as fh:
+            fh.write(json.dumps(prompt("words the owner never wrote", "2026-12-25T11:00:00Z")) + "\n")
+        db = os.path.join(self.tmp, "fake.db")
+        with contextlib.closing(store.connect(db, create=True)) as c, store.transaction(c):
+            store.upsert_driven_session(c, self.SESS, kind="review", tmux="afc-f", config_dir=fake)
+        with self.mount_mode(), mock.patch.object(store, "DB_PATH", db):
+            self.assertIn("fake", ka.transcript_path(self.SESS))
+            self.assertEqual([m.text for m in owner_words.transcript_messages(self.conn, self.SESS)], [self.SAID])
 
 
 if __name__ == "__main__":
