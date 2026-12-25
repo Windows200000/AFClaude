@@ -172,7 +172,7 @@ export function ProjectSettings(props: {
     !mayEdit || selected === undefined ? null : h("p", { className: "cp-history" },
       h(Tooltip, { control: true,
         text: `${selected.name}: ${own ? "takes the shared colour again." : "takes the colour it started with again."}`,
-        children: h("button", { type: "button", className: "link-button", disabled: selected.untouched,
+        children: h("button", { type: "button", className: "link-button", "data-spot": "back", disabled: selected.untouched,
           onClick: () => {
             remember(selected);
             fresh.current = true;

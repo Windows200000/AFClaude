@@ -72,10 +72,11 @@ function Values(props: { readonly change: Change; readonly back: boolean }) {
 }
 
 function Press(props: { readonly tip: Text; readonly label: string; readonly quiet?: boolean;
-  readonly onPress: () => void; readonly open?: boolean; readonly name?: string }) {
+  readonly onPress: () => void; readonly open?: boolean; readonly name?: string; readonly spot?: string }) {
   return h(Tooltip, { control: true, text: props.tip, children: h("button", { type: "button",
     className: props.quiet === true ? "button button--quiet" : "button",
     ...(props.name === undefined ? {} : { "aria-label": props.name }),
+    "data-spot": props.spot,
     ...(props.open === undefined ? {} : { "aria-expanded": props.open ? "true" : "false" }), onClick: props.onPress },
   props.label) });
 }
@@ -146,6 +147,7 @@ function Item(props: { readonly change: Change; readonly clock: Clock; readonly 
           : since !== null ? h(Chip, { tone: "warn", tip: "The same thing was changed again after this.", children: "Changed again" })
             : null,
       !can ? null : h(Press, { label: failed === null ? "Undo" : "Try again", quiet: true, open: asking,
+        spot: `undo ${change.id}`,
         name: `${failed === null ? "Undo" : "Try undo again"}: ${change.say}`,
         tip: "Shows first what taking it back would do. Nothing changes yet.", onPress: () => setAsking(!asking) }),
     ]),

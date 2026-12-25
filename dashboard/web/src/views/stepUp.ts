@@ -70,7 +70,7 @@ function Provider(props: { readonly view: StepUpView; readonly actions: StepUpAc
       "Nothing came back from the sign-in window. If you closed it, try again.") : null,
     state === "blocked" ? note("p", WHAT_NOW, { className: "form-error", role: "alert" },
       "Your browser blocked the sign-in window.") : null,
-    h(Button, { text: open, tip: "Checks it is you through that service, in a small window.", quiet: state === "waiting", busy: view.busy, onClick: actions.provider }),
+    h(Button, { text: open, spot: "provider", tip: "Checks it is you through that service, in a small window.", quiet: state === "waiting", busy: view.busy, onClick: actions.provider }),
     state === "blocked" ? h(Fragment, null, [
       h(Button, { text: "Sign in on this page instead", tip: "Does it without a second window; you come back here afterwards.", busy: view.busy, onClick: actions.fullPage }),
       note("p", WHAT_NOW, { className: "entry-hint" }, "You leave this page. Make the change again afterwards."),

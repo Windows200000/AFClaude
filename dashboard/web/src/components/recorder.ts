@@ -223,7 +223,7 @@ export function Listen(props: { readonly file: File }) {
   return h("span", { className: "listen" }, [
     h(Tooltip, { control: true,
       text: `${playing === null ? "So you can check it: plays this sound" : "Stops the sound"}, on your device only.`,
-      children: h("button", { type: "button", className: "listen-button", onClick: press,
+      children: h("button", { type: "button", className: "listen-button", onClick: press, "data-spot": props.file.name,
         "aria-label": `${playing === null ? "Play" : "Stop"} ${props.file.name}` }, [
         playing === null || playing === 0 ? null
           : h("span", { className: "listen-paint", style: `animation-duration:${playing}s`, "aria-hidden": "true" }),

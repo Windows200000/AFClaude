@@ -69,7 +69,8 @@ Object.assign(globalThis, {
   getComputedStyle: (element: Fake) => element.getAttribute("disabled") !== null
       || element.getAttribute("aria-disabled") === "true"
     ? { color: "grey", backgroundColor: "rgb(9, 9, 9)", borderTopColor: "grey" }
-    : { color: "black", backgroundColor: "red", borderTopColor: "red" },
+    : { color: "black", backgroundColor: "red", borderTopColor: "red",
+      getPropertyValue: (name: string) => `${name}-${element.getAttribute("data-tone")}` },
   MutationObserver: class {
     constructor(run: (records: unknown[]) => void) { observe = run; }
     observe(): void {}
@@ -250,4 +251,66 @@ test("a change of status is a fade when minimal and nothing when off", () => {
   pourOut(host, "teal");
   assert.equal(layers.length, 1);
   setMotion("vivid");
+});
+
+test("a button's spot hangs on what it is: not on what stands around it, on a new element or after a reload (D-517)", () => {
+  const named = (name: string) => {
+    const button = new Fake("button flow");
+    button.setAttribute("aria-label", name);
+    return button;
+  };
+  const alone = spotOf(named("Highlight Garden") as never);
+  // something of its own kind comes before it, then it is made anew inside another wrapper
+  const after = named("Highlight Garden");
+  after.previousElementSibling = named("Highlight Photos");
+  after.parentElement = new Fake("div pp-panel");
+  after.parentElement.previousElementSibling = new Fake("div pp-panel");
+  assert.deepEqual(spotOf(after as never), alone);
+  const spots = new Set(["One", "Two", "Three", "Four", "Five", "Six"].map((name) =>
+    JSON.stringify(spotOf(named(name) as never))));
+  assert.ok(spots.size > 2, "neighbours differ");
+  // counts don't move it, and a fixed name goes before the words
+  assert.deepEqual(spotOf(named("Inbox: 3") as never), spotOf(named("Inbox: 12") as never));
+  const worded = (words: string) => {
+    const button = named(words);
+    button.setAttribute("data-spot", "queued");
+    return spotOf(button as never);
+  };
+  assert.deepEqual(worded("Show"), worded("Hide"));
+});
+
+test("On / Paused: the green fills from the left and drains back to the left, also pressed again halfway (D-641)", () => {
+  const sided = () => {
+    const pill = new Fake("button pill toned flow");
+    const real = pill.matches.bind(pill);
+    pill.matches = (selector: string) => selector === ".toned" || real(selector);
+    pill.setAttribute("data-side", "left");
+    return pill;
+  };
+  const press = (pill: Fake, tone: string, next: string) => {
+    pill.setAttribute("data-tone", tone);
+    pill.setAttribute("data-next", next);
+    made.length = 0;
+    fire("pointerdown", pill);
+    return shapesOf(pill).at(-1)!;
+  };
+  // how far right the paint reaches in one step
+  const reach = (frame: Record<string, string | number>) => Math.max(...[...String(frame.clipPath)
+    .matchAll(/(-?[\d.]+)px (-?[\d.]+)px/g)].map((point) => Number(point[1])));
+  fresh("vivid");
+  const drain = press(sided(), "ok", "warn").frames;
+  assert.ok(reach(drain[0]!) > 100 && reach(drain.at(-1)!) <= 0, "drains to the left");
+  fire("pointercancel", new Fake("div"));
+  const fill = press(sided(), "warn", "ok").frames;
+  assert.ok(reach(fill[0]!) <= 0 && reach(fill.at(-1)!) > 100, "fills from the left");
+  fire("pointercancel", new Fake("div"));
+  // turned round halfway it goes on from where it is, to the same side
+  const pill = sided();
+  const out = press(pill, "ok", "warn");
+  pill.setAttribute("data-tone", "warn");
+  observe([{ target: pill, attributeName: "data-tone", oldValue: "ok" }]);
+  out.currentTime = 96;
+  const back = press(pill, "warn", "ok").frames;
+  assert.ok(out.frames.some((frame) => frame.clipPath === back[0]!.clipPath), "no jump");
+  assert.ok(reach(back.at(-1)!) > 100);
 });

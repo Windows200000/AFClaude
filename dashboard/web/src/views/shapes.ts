@@ -75,13 +75,17 @@ export function Chip(props: { readonly tone: Tone | "plain"; readonly tip?: Text
 export function BlockButton(props: { readonly label: string; readonly tip: Text;
   readonly onPress: (event: MouseEvent) => void; readonly on?: boolean; readonly disabled?: boolean;
   /** For one that opens something: whether that is open. */
-  readonly open?: boolean }) {
+  readonly open?: boolean;
+  /** For its paint (flow.ts): a fixed name where the label changes with its state, or the side it comes from. */
+  readonly spot?: string; readonly side?: "left" }) {
   return h(Tooltip, { text: props.tip, control: true, children: h("button", {
     type: "button",
     className: props.on === undefined ? "block-button" : "block-button flow",
     ...(props.on === undefined ? {} : { "aria-pressed": props.on ? "true" : "false" }),
     ...(props.open === undefined ? {} : { "aria-expanded": props.open ? "true" : "false" }),
     disabled: props.disabled === true,
+    "data-spot": props.spot,
+    "data-side": props.side,
     onClick: props.onPress,
   }, props.label) });
 }
@@ -139,7 +143,7 @@ export function Block(props: BlockProps) {
   return note("div", props.tip, attrs, [
     // the colour is a layer of its own, so that flow.ts pours it and drains it when the look changes
     h("span", { key: "paint", className: "block-paint flow", "data-on": look === "full" ? "true" : "false",
-      "aria-hidden": "true" }),
+      "data-spot": props.project?.id ?? props.name, "aria-hidden": "true" }),
     props.marked === undefined ? null
       : h(Splatter, { key: "mark", on: marked, seed: `block ${props.project?.id ?? props.name}` }),
     cover,

@@ -57,6 +57,7 @@ export function PhaseTile(props: { readonly phase: Phase; readonly number: numbe
       : h("button", {
         type: "button",
         className,
+        "data-spot": phase.id,
         "aria-expanded": props.open ? "true" : "false",
         "aria-controls": props.open ? props.panel : undefined,
         onClick: () => props.onToggle(),

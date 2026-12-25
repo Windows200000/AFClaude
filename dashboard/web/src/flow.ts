@@ -12,12 +12,13 @@
 // data-on="true"; one that opens something says aria-expanded (a `summary` needs nothing); `--flow-fill` (any background) is its fill and `--flow-ink` its text on it. One that is
 // always filled, in the colour of its state (class "toned"), says the state with data-tone, and the one a press
 // leads to with data-next. A group of which only one is ever chosen says so with data-one (or is a
-// radiogroup), so that the choice can start leaving with the touch. Nothing else to call: the attributes are
-// watched.
+// radiogroup), so that the choice can start leaving with the touch. A button's spot hangs on its class and its own
+// name: give one whose words change with its state a fixed `data-spot`; `data-side` gives it a whole side. Nothing
+// else to call: the attributes are watched.
 import { installLeave } from "./leave.ts";
 import { motionLevel } from "./motion.ts";
 import { duration, empty, flowWay, full, gone, holeShapes, liquid, overMiddle, PAINT_PACE, paintMs, shapes, sideFacing, SPOTS, STEP_MS, washWay,
-  type Liquid, type Origin, type Paint, type Spot } from "./ooze.ts";
+  type Liquid, type Origin, type Paint, type Side, type Spot } from "./ooze.ts";
 import { splat, SPLAT_MS } from "./splat.ts";
 
 /** A finger still down this long is holding, not pressing. */
@@ -58,27 +59,25 @@ const groupOf = (element: Element): Element | null => element.closest(GROUP) ?? 
 
 // ---- a button's own spot -------------------------------------------------------
 
-const spots = new WeakMap<Element, Spot>();
-
-/** The spot of `element` (D-517), from its place in the page: the same at every press, after the page is drawn
- * again and after a reload. Neighbours, and neighbouring wrappers of buttons, get different ones. */
-export function spotOf(element: Element): Spot {
-  let spot = spots.get(element);
-  if (spot !== undefined) return spot;
-  let kinds = 0;
-  let steps = 0;
-  for (let at: Element | null = element; at !== null; at = at.parentElement) {
-    // only its own kind counts: what comes and goes beside it does not move it
-    const kind = `${at.tagName}.${at.getAttribute("class")?.split(" ")[0] ?? ""}`;
-    for (let other = at.previousElementSibling; other !== null; other = other.previousElementSibling) {
-      if (`${other.tagName}.${other.getAttribute("class")?.split(" ")[0] ?? ""}` === kind) steps += 1;
-    }
-    for (const letter of kind) kinds = Math.imul(kinds ^ letter.charCodeAt(0), 16777619) >>> 0;
-  }
-  spot = SPOTS[(kinds + 3 * steps) % SPOTS.length]!;
-  spots.set(element, spot);
-  return spot;
+/** What `element` is, whatever stands around it: its class and its own name. `data-spot` is for one whose words
+ * change with its state, else its name, address or words say it (without the counts). */
+function nameOf(element: Element): string {
+  const get = (name: string): string | null => element.getAttribute(name);
+  const name = get("data-spot") ?? (get("name") === null ? null : `${get("name")!}=${get("value") ?? ""}`)
+    ?? get("href") ?? get("aria-label") ?? element.textContent ?? "";
+  return `${get("class")?.split(" ")[0] ?? ""} ${name.replace(/\d+/g, "")}`;
 }
+
+/** The spot of `element` (D-517), from what it is: the same at every press, after the page is drawn again, after
+ * a reload and whatever comes or goes around it. */
+export function spotOf(element: Element): Spot {
+  let hash = 2166136261;
+  for (const letter of nameOf(element)) hash = Math.imul(hash ^ letter.charCodeAt(0), 16777619) >>> 0;
+  return SPOTS[(hash >>> 13) % SPOTS.length]!;
+}
+
+/** Where the paint of `element` comes from: the side it says with `data-side` (On / Paused, D-641), else its spot. */
+const originOf = (element: Element): Origin => element.getAttribute("data-side") as Side | null ?? spotOf(element);
 
 // ---- the movement --------------------------------------------------------------
 
@@ -163,7 +162,7 @@ function play(element: Element, { part, goal, rest, stays, inks, tones, look, fr
   // (one that is all but gone out is as good as none)
   const fresh = now === null || now.running.goal === "gone" && now.at > now.running.way.length / 2
     && !overMiddle(now.running.of, now.running.way[now.at]!);
-  const of = fresh ? liquid(size, side ?? spotOf(element), seed + Math.floor(performance.now())) : now!.running.of;
+  const of = fresh ? liquid(size, side ?? originOf(element), seed + Math.floor(performance.now())) : now!.running.of;
   // one that goes out starts anew behind the button, never from the far side
   const from = fresh ? STILL[now === null ? rest : "empty"](of) : now!.running.way[now!.at]!;
   const level = fresh ? (now === null && rest === "full" ? 1 : 0) : now!.running.levels[now!.at]!;
@@ -304,17 +303,23 @@ function toneOf(element: Element, value: string | null, watch: MutationObserver 
   return { ink: read("--tone-ink"), tone: read("--tone") };
 }
 
-/** A toned button from the state `from` to the state `to`, as they look. */
-function retone(element: Element, from: ReturnType<typeof toneOf>, to: ReturnType<typeof toneOf>, stays: boolean): void {
+/** A toned button from the state `old` to the state `next`; returns where its paint was before. One with a side
+ * of its own (On / Paused, D-641) is painted in the colour of "on": it fills from that side and drains back there.
+ * Any other oozes the new colour over the old. */
+function retone(element: Element, old: string | null, next: string | null, watch: MutationObserver | null,
+  stays: boolean): Goal {
+  const from = toneOf(element, old, watch);
+  const to = toneOf(element, next, watch);
+  const sided = element.getAttribute("data-side") !== null;
   const running = under(element)?.running;
   // back to what is still showing round the paint: that paint recedes
-  if (running?.tones !== undefined && to.tone === running.tones.under) {
-    play(element, { part: "::before", goal: "empty", rest: "empty", stays, tones: running.tones,
-      inks: [to.ink, from.ink] });
-    return;
-  }
-  play(element, { part: "::before", goal: "full", rest: "empty", stays, tones: { over: to.tone, under: from.tone },
-    inks: [from.ink, to.ink] });
+  const back = !sided && running?.tones !== undefined && to.tone === running.tones.under;
+  const drains = sided && old === "ok";
+  const rest: Goal = drains ? "full" : "empty";
+  play(element, { part: "::before", goal: drains || back ? "empty" : "full", rest, stays,
+    tones: back ? running.tones : drains ? { over: from.tone, under: to.tone } : { over: to.tone, under: from.tone },
+    inks: drains || back ? [to.ink, from.ink] : [from.ink, to.ink] });
+  return rest;
 }
 
 // ---- usable or not -------------------------------------------------------------
@@ -455,7 +460,7 @@ function changed(records: readonly MutationRecord[], watch: MutationObserver): v
   for (const { element, name, old, on } of turned) {
     if (foreseen.has(element)) continue;
     if (name === "data-tone") {
-      retone(element, toneOf(element, old, watch), toneOf(element, element.getAttribute(name), watch), false);
+      retone(element, old, element.getAttribute(name), watch, false);
       continue;
     }
     // the choice moving from one button of a group to another
@@ -513,7 +518,7 @@ function recede(element: Element, rest: Goal, stays: boolean): void {
   const running = under(element)?.running;
   if (running === undefined) return;
   const ink = running.tones === undefined ? undefined : getComputedStyle(element).color;
-  play(element, { part: "::before", goal: running.tones === undefined ? rest : "empty", rest, stays,
+  play(element, { part: "::before", goal: rest, rest, stays,
     tones: running.tones, inks: ink === undefined ? undefined : [ink, ink] });
 }
 
@@ -543,8 +548,8 @@ function start(element: Element): Press | null {
   if (element.matches(".toned")) {
     const next = element.getAttribute("data-next");
     if (next === null) return null;
-    retone(element, toneOf(element, element.getAttribute("data-tone"), watching), toneOf(element, next, watching), true);
-    return { element, rest: "empty", to: next, down: true };
+    const rest = retone(element, element.getAttribute("data-tone"), next, watching, true);
+    return { element, rest, to: next, down: true };
   }
   const name = element.matches("summary") ? "open" : ON.find((held) => element.hasAttribute(held))
     ?? (element.matches(".nav-link:not(.sw)") ? "aria-current" : null);
