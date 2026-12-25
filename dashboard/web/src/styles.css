@@ -2631,6 +2631,18 @@ body:has(.welcome-pool) .preview-banner,
     z-index: 60;
   }
 
+  /* the bar goes on below the window: where a phone draws it higher for a moment (while its own bars move, or in
+     the pictures of themeTurn.ts), no page shows under it */
+  .nav::after {
+    content: "";
+    position: absolute;
+    top: 100%;
+    right: 0;
+    left: 0;
+    height: 160px;
+    background: var(--bg);
+  }
+
   .nav-link {
     flex-direction: column;
     gap: 2px;
