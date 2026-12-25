@@ -247,10 +247,39 @@ def listing(max_age: float = LIST_TTL) -> dict[str, tuple[int, float]]:
 
 def scan_listing(base: str, top_level_only: bool) -> dict[str, int]:
     """For a scan that keeps a byte offset per file: {local-style path under `base`: size} of every transcript
-    (top_level_only: <project dir>/<session>.jsonl only, as stalled.py scans). `base` is the path string the
-    scan stores in its state (the host's projects dir), never opened in bridge mode. Always a fresh listing."""
-    return {os.path.join(base, *r.split("/")): size for r, (size, _m) in listing(0).items()
-            if not top_level_only or r.count("/") == 1}
+    (top_level_only: the main transcripts, one per session: deciding_mains, as stalled.py scans). `base` is the
+    path string the scan stores in its state (the host's projects dir), never opened in bridge mode. Always a fresh listing."""
+    files = listing(0)
+    rels = deciding_mains(files) if top_level_only else list(files)
+    return {os.path.join(base, *r.split("/")): files[r][0] for r in rels}
+
+
+def newest_copies(files: dict[str, tuple[int, float]]) -> list[str]:
+    """Of main transcripts {path: (size, mtime)}, one path per session (the file name), sorted: the copy written last
+    (then the longest). A session can have several (a move of AFClaude leaves the old copies behind, a changed cwd)."""
+    best: dict[str, str] = {}
+    for path in sorted(files):
+        name = path.rsplit("/", 1)[-1]
+        if name not in best or files[path][::-1] > files[best[name]][::-1]:
+            best[name] = path
+    return sorted(best.values())
+
+
+def deciding_mains(files: dict[str, tuple[int, float]]) -> list[str]:
+    """The one main transcript per session of the listing `files` that says what the session does: the copy in the
+    config dir its row names (as session_mains), several there or none: newest_copies. A scan with one state per
+    session would otherwise read every copy again on each pass, each overwriting the other's offset."""
+    copies: dict[str, dict[str, tuple[int, float]]] = {}
+    for rel, meta in files.items():
+        if rel.count("/") == 1:
+            copies.setdefault(rel.split("/")[1], {})[rel] = meta
+    out: list[str] = []
+    for name, group in copies.items():
+        if len(group) > 1:
+            only = config_id_for_session(name[:-len(".jsonl")])
+            group = {r: m for r, m in group.items() if _rel_cfg.get(r) == only} or group
+        out += newest_copies(group)
+    return sorted(out)
 
 
 def read_scan_chunk(base: str, path: str, offset: int, size: int) -> bytes:
@@ -421,6 +450,25 @@ def refresh_path(path: str, main_only: bool = False, host_projects: Optional[str
     if not (main_only and rel.count("/") != 1):
         mirror(rel)
     return local
+
+
+def refresh_listed(path: str, host_projects: Optional[str] = None) -> str:
+    """refresh_path for a reader that goes through many transcripts in one pass: the listing (at most LIST_TTL old)
+    decides instead of one bridge call per file. A copy with the listed size and mtime is used as it is, a file not
+    listed raises FileNotFoundError. Not for a reader that acts on what a session wrote this second (refresh_path)."""
+    rel = rel_of(path) or rel_of_host(path, host_projects)
+    if rel is None:
+        raise TxError(f"{path!r} is neither a mirrored transcript nor below the host's projects dir")
+    meta = listing().get(rel)
+    if meta is None:
+        raise FileNotFoundError(f"{rel}: not in the host's listing")
+    local = mirror_path(rel)
+    try:
+        st = os.lstat(local)
+    except FileNotFoundError:
+        return mirror(rel)
+    same = stat.S_ISREG(st.st_mode) and st.st_size == meta[0] and abs(st.st_mtime - meta[1]) < 1e-6
+    return local if same else mirror(rel)
 
 
 def prune_mirror(files: dict[str, tuple[int, float]], force: bool = False) -> int:
