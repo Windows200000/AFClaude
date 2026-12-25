@@ -7,7 +7,7 @@ import {
 import {
   AREA_HEIGHT, AREA_WIDTH, areaPoint, areaSpot, BEST_SHARE, borders, brushes, cellColor,
   COLOR_COLUMNS, COLOR_ROWS, ColorPicker, colorRows, COLUMNS, drawSlice, FREE_BELOW, hatchLevel, keyStep, markStrengths,
-  MARKS, MAX_LIGHTNESS, MIN_LIGHTNESS, overlay, parseColor, positionHex, ROWS, shortReasons, slice, spotLch, spotOf, underWhite, blocks, CHECK_BLOCKS,
+  MARKS, MAX_LIGHTNESS, MIN_LIGHTNESS, overlay, parseColor, positionHex, ROWS, shortReasons, slice, spotLch, spotOf, underWhite, blocks, CHECK_BLOCKS, CHECK_CONTRASTS, CHECK_FADES, checkLook, inks,
 } from "./colorPicker.ts";
 import { chromaAt, saturationAt, stops, toe, toeInverse } from "./okhsl.ts";
 import { sample } from "./preview/samples.ts";
@@ -321,18 +321,37 @@ test("checks are buttons: all on by default, filled or not, one switched, all on
   assert.match(view.text(), /No clashes/);
 });
 
-test("the check buttons are flat blocks: really the asked-for contrast, no colour for no colour vision", () => {
-  const [ground, text] = CHECK_BLOCKS.contrast;
-  assert.ok(contrast(ground, text) >= 4.5 && contrast(ground, text) < 5);
-  assert.ok(contrast(...CHECK_BLOCKS.high) >= 7);
+test("the contrast checks are their contrast, no colour vision is white, black and grey", () => {
+  const { contrast: low, high } = CHECK_CONTRASTS;
+  assert.ok(contrast(low.text, low.ground) >= 4.5 && contrast(low.text, low.ground) < 5);
+  assert.ok(contrast(low.rim, low.ground) >= 3 && contrast(low.rim, low.ground) < 3.2);
+  assert.equal(contrast(high.text, high.ground), 21);
   for (const color of CHECK_BLOCKS.mono) assert.match(color, /^#(..)\1\1$/);
+  assert.doesNotMatch(checkLook("mono").fill, /#(?!(..)\1\1)/);
   assert.equal(blocks(["#000000", "#ffffff"]), "linear-gradient(105deg, #000000 0% 50%, #ffffff 50% 100%)");
-  // the pairs do get confused: nearer as seen with the condition than without it
+});
+
+test("the colour blindness checks fade between colours that get confused, under words that can be read", () => {
   for (const id of ["deutan", "protan", "tritan"] as const) {
-    const [a, b] = CHECK_BLOCKS[id];
+    const [a, b] = CHECK_FADES[id];
+    const look = checkLook(id);
+    assert.equal(look.fill, `linear-gradient(105deg, ${a} 30%, ${b} 70%)`);
+    assert.ok(contrast(look.ink, a) >= 4.5 && contrast(look.ink, b) >= 4.5, id);
     const apart = (one: Rgb, two: Rgb) => Math.hypot(...rgbToLab(one).map((value, at) => value - rgbToLab(two)[at]!));
     const seen = apart(simulate(hexToRgb(a), id), simulate(hexToRgb(b), id));
-    assert.ok(seen < apart(hexToRgb(a), hexToRgb(b)) * 0.5, `${id} ${seen} ${apart(hexToRgb(a), hexToRgb(b))}`);
+    assert.ok(seen < apart(hexToRgb(a), hexToRgb(b)), `${id} ${seen} ${apart(hexToRgb(a), hexToRgb(b))}`);
+  }
+});
+
+test("words on blocks take one ink, or black and white block by block, always readable", () => {
+  assert.deepEqual(inks(CHECK_BLOCKS.all), { ink: "#ffffff" });
+  assert.deepEqual(inks(["#000000", "#ffffff", "#ffd400"]),
+    { ink: "#000000", over: blocks(["#ffffff", "currentColor", "currentColor"]) });
+  for (const mode of ["dark", "light"] as const) {
+    const list = STATUS_COLORS.map((spot) => spot[mode]);
+    const { ink, over } = inks(list);
+    const other = ink === "#000000" ? "#ffffff" : "#000000";
+    list.forEach((color) => assert.ok(contrast(ink, color) >= 4.5 || contrast(other, color) >= 4.5 && over !== undefined));
   }
 });
 

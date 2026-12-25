@@ -9,7 +9,7 @@
 import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
-  adjustedL, CHECKS, DEFAULT_CHECKS, STATUS_COLORS, BACKGROUNDS, hexToLch, hexToRgb, judge, lchToRgb,
+  adjustedL, CHECKS, DEFAULT_CHECKS, STATUS_COLORS, BACKGROUNDS, TEXT_CONTRAST, hexToLch, hexToRgb, judge, lchToRgb,
   maxChroma, rgbToHex, sample, samples, shown, suggest, toByte, type CheckId, type FixedColor, type Judge,
   type Lch, type Mode, type NamedColor, type Samples,
 } from "./colorMath.ts";
@@ -509,38 +509,100 @@ function Example({ color, mode }: { readonly color: string; readonly mode: Mode 
       ] }));
 }
 
-/** What a check's button shows where the colours are not the dashboard's own: flat blocks of the colours that
- * get confused, of no colour at all, or of two that really stand the asked-for contrast apart. */
-export const CHECK_BLOCKS = {
-  all: ["#c62828", "#f9a825", "#2e7d32", "#1565c0", "#6a1b9a"],
-  deutan: ["#c4472f", "#7a7a22"],
-  protan: ["#a8324a", "#5c5c4a"],
-  tritan: ["#1f6fd0", "#0d857a"],
-  mono: ["#ffffff", "#808080", "#000000"],
-  // 4.5:1 and, clearly stronger, black on yellow
-  contrast: ["#ffffff", "#767676"],
-  high: ["#ffff00", "#000000"],
+/** What a check's button shows where the colours are not the dashboard's own (D-497, D-510): the colours that
+ * get confused, fading into each other; flat blocks of light and dark only; text that stands exactly as far
+ * from its button as the check asks for, and as far as it can. */
+export const CHECK_FADES = {
+  deutan: ["#b0382c", "#3d7a28"],
+  protan: ["#8a2f4a", "#5d6a1c"],
+  tritan: ["#1f5cc0", "#85650a"],
 } as const;
+export const CHECK_BLOCKS = {
+  all: ["#c62828", "#8f5f00", "#2e7d32", "#1565c0", "#6a1b9a"],
+  mono: ["#ffffff", "#808080", "#000000"],
+} as const;
+/** The black block of "no colour vision" lies at the end, past the words, which the button keeps room for. */
+const MONO_END = "calc(100% - 2.25rem)";
+export const CHECK_CONTRASTS = {
+  // the least there may be: text 4.5:1, its rim 3:1
+  contrast: { ground: "#ffffff", text: "#767676", rim: "#949494" },
+  // the most there is
+  high: { ground: "#ffffff", text: "#000000", rim: "#000000" },
+} as const;
+
+const SLANT = "105deg";
+/** How much of its colours a check that is off keeps, in percent. */
+const WEAK = 28;
 
 /** Blocks of equal width side by side with hard, slightly slanted edges, as a CSS image. */
 export function blocks(colors: readonly string[]): string {
   const at = (index: number): string => `${Math.round(index * 1000 / colors.length) / 10}%`;
-  return `linear-gradient(105deg, ${colors.map((color, index) => `${color} ${at(index)} ${at(index + 1)}`).join(", ")})`;
+  return `linear-gradient(${SLANT}, ${colors.map((color, index) => `${color} ${at(index)} ${at(index + 1)}`).join(", ")})`;
 }
 
-/** A check as a button, filled while on: its colours stand for what it checks. The label has a plate of its
- * own, so the colours are never changed for it to be read. */
+const fade = ([a, b]: readonly [string, string]): string => `linear-gradient(${SLANT}, ${a} 30%, ${b} 70%)`;
+const weak = (color: string): string => `color-mix(in srgb, ${color} ${WEAK}%, var(--surface))`;
+
+/** Black or white for the words on blocks side by side: one of the two for all of them where it can be read
+ * on each (4.5:1), and the other one only over the blocks where it cannot. `over` is `currentColor` there and
+ * the other ink elsewhere, in the blocks' own places; left out where one ink does for all. */
+export function inks(colors: readonly string[]): { readonly ink: string; readonly over?: string } {
+  const reads = (ink: string, color: string): boolean => contrast(ink, color) >= TEXT_CONTRAST;
+  const count = (ink: string): number => colors.filter((color) => reads(ink, color)).length;
+  const [ink, other] = count("#ffffff") >= count("#000000") ? ["#ffffff", "#000000"] : ["#000000", "#ffffff"];
+  return count(ink) === colors.length ? { ink }
+    : { ink, over: blocks(colors.map((color) => reads(ink, color) ? "currentColor" : other)) };
+}
+
+/** What a check's button wears: its fill while on, the weaker one while off, its rim, and its words. */
+export interface CheckLook {
+  readonly fill: string;
+  readonly off: string;
+  readonly rim: string;
+  readonly ink: string;
+  readonly over?: string;
+}
+
+export function checkLook(id: CheckId | "all", colors: readonly string[] = []): CheckLook {
+  if (id === "contrast" || id === "high") {
+    const { ground, text, rim } = CHECK_CONTRASTS[id];
+    // off, a grey wash that the words still stand on as far as the check is about: little, or a lot
+    const grey = CHECK_CONTRASTS.contrast.rim;
+    return { fill: ground, off: `color-mix(in srgb, ${grey} ${id === "high" ? WEAK : WEAK / 2}%, var(--surface))`,
+      rim, ink: text };
+  }
+  if (id === "deutan" || id === "protan" || id === "tritan") {
+    const [a, b] = CHECK_FADES[id];
+    const fill = fade([a, b]);
+    return { fill, off: fade([weak(a), weak(b)]), rim: fill, ink: "#ffffff" };
+  }
+  if (id === "mono") {
+    const [white, grey, black] = CHECK_BLOCKS.mono;
+    const bands = (a: string, b: string, c: string): string =>
+      `linear-gradient(${SLANT}, ${a} 0% 40%, ${b} 40% ${MONO_END}, ${c} ${MONO_END} 100%)`;
+    const fill = bands(white, grey, black);
+    return { fill, off: bands(weak(white), weak(grey), weak(black)), rim: fill, ink: black };
+  }
+  const list = id === "all" ? CHECK_BLOCKS.all : colors;
+  const fill = blocks(list);
+  return { fill, off: blocks(list.map(weak)), rim: fill, ...inks(list) };
+}
+
+/** A check as a button, filled while on: its look stands for what it checks. Nothing lies between the words
+ * and the button (D-510): where one ink cannot be read on every block, the words take theirs block by block. */
 function CheckButton(props: { readonly id: string; readonly label: string; readonly on: boolean;
-  readonly text: string; readonly press: () => void; readonly colors: readonly string[] }) {
+  readonly text: string; readonly press: () => void; readonly look: CheckLook }) {
+  const { look } = props;
   return h(Tooltip, { control: true, text: props.text, className: "cp-check-tip",
     children: h("button", {
       type: "button",
       name: props.id,
-      className: `cp-check cp-check--${props.id} flow flow--edged`,
+      className: `cp-check cp-check--${props.id} flow flow--edged${look.over === undefined ? "" : " cp-check--inked"}`,
       "aria-pressed": props.on ? "true" : "false",
       onClick: props.press,
-      "data-fill": blocks(props.colors),
-      style: { "--fill": blocks(props.colors) },
+      "data-fill": look.fill,
+      style: { "--fill": look.fill, "--off": look.off, "--rim": look.rim, "--flow-ink": look.ink,
+        "--over": look.over ?? "none" },
     }, h("span", { className: "cp-check-label" }, props.label)) });
 }
 
@@ -698,11 +760,9 @@ export function ColorPicker(props: ColorPickerProps) {
   const all = checks.length === CHECKS.length;
   // "Status colours" and "Other projects" show the very colours, as this look draws them
   const real = (list: readonly string[]): readonly string[] => (list.length === 0 ? ["#6e6e88"] : list);
-  const colorsOf = (id: CheckId): readonly string[] => {
-    if (id === "status") return real(status.map((spot) => spot[mode]));
-    if (id === "others") return real(others.map((other) => shown(other.color, mode).fill));
-    return CHECK_BLOCKS[id];
-  };
+  const lookOf = (id: CheckId): CheckLook => checkLook(id,
+    id === "status" ? real(status.map((spot) => spot[mode]))
+      : id === "others" ? real(others.map((other) => shown(other.color, mode).fill)) : []);
 
   return h("div", { className: "cp" },
     h("div", { className: "cp-pick" },
@@ -794,12 +854,12 @@ export function ColorPicker(props: ColorPickerProps) {
       h("div", { className: "cp-checks", role: "group", "aria-label": "Checks" },
         h("h3", null, h(Tooltip, { text: `So everyone can tell colours apart: what yours is checked against. Filled checks are on.${
           props.checksTip === undefined ? "" : ` ${props.checksTip}`}`, children: props.checksTitle ?? "Checks" })),
-        h(CheckButton, { id: "all", label: "All", on: all, colors: CHECK_BLOCKS.all,
+        h(CheckButton, { id: "all", label: "All", on: all, look: checkLook("all"),
           text: `${all ? "Switches every check off." : "Switches every check on."} A check that is on hatches what fails it.`,
           press: () => setChecks(all ? [] : CHECKS.map((check) => check.id)) }),
         CHECKS.map((check) => h(CheckButton, {
           key: check.id, id: check.id, label: check.label, on: checks.includes(check.id), text: check.help,
-          colors: colorsOf(check.id),
+          look: lookOf(check.id),
           press: () => setChecks(CHECKS.map((other) => other.id)
             .filter((id) => id === check.id ? !checks.includes(id) : checks.includes(id))),
         })),
