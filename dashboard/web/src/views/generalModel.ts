@@ -1,5 +1,7 @@
-// Settings, General (design F10, D-075) as plain data: what actions.settings() returns, which values differ
+// Settings, General (16_pages.md "General", D-075, D-540) as plain data: what actions.settings() returns, which values differ
 // from their default, which are not recommended and why (D-479), and changing, resetting and undoing.
+
+import { visible } from "./visibility.ts";
 
 export type Value = unknown;
 
@@ -37,10 +39,24 @@ export function same(a: Value, b: Value): boolean {
 
 export const differs = (setting: Setting): boolean => !same(setting.value, setting.default);
 
-/** Set elsewhere, with the page that does it; shown here as its value. */
+/** Set elsewhere, with the page that does it; found by the search, which leads there. */
 export const ELSEWHERE: Readonly<Record<string, "hours" | "pause">> = {
-  window_days: "hours", window_tz: "hours", automation_paused: "pause", automation_paused_reason: "pause",
+  window_days: "hours", window_tz: "hours", reserve_threshold: "hours", last_mile_hours: "hours",
+  automation_paused: "pause", automation_paused_reason: "pause",
 };
+
+/** Not in the dashboard at all (D-541): the server may still send them. */
+export const GONE: ReadonlySet<string> = new Set(["pacing_min_gap"]);
+
+export const valuesOf = (settings: readonly Setting[]): Readonly<Record<string, Value>> =>
+  Object.fromEntries(settings.map((setting) => [setting.key, setting.value]));
+
+/** What General shows with what is chosen (D-538): not what has its place elsewhere, nor what has no effect. */
+export function onPage(settings: readonly Setting[]): readonly Setting[] {
+  const values = valuesOf(settings);
+  return settings.filter((setting) => !GONE.has(setting.key) && ELSEWHERE[setting.key] === undefined
+    && visible(setting.key, values));
+}
 
 /** Shown only: written by an action of its own, or moved rather than changed (working_root). */
 export const fixed = (setting: Described): boolean => setting.readonly === true || setting.key === "working_root";
@@ -128,7 +144,7 @@ export const UNADVISED: readonly Unadvised[] = [
 
 /** The reasons the values as they stand are not recommended, for one setting. */
 export function unadvised(key: string, settings: readonly Setting[]): readonly string[] {
-  const all = Object.fromEntries(settings.map((setting) => [setting.key, setting.value]));
+  const all = valuesOf(settings);
   return UNADVISED.filter((rule) => rule.key === key && key in all && rule.test(all[key], all)).map((rule) => rule.why);
 }
 
@@ -204,10 +220,10 @@ export interface Group {
   readonly settings: readonly Setting[];
 }
 
-/** The folded groups, in the order of actions.SECTIONS; the runner's time limits are one of their own. */
+/** The tiles; the sprint's and the runner's time limits are groups of their own. */
 export const GROUPS: readonly { readonly id: string; readonly name: string }[] = [
-  { id: "schedule", name: "When it works" },
   { id: "budget", name: "Usage and budget" },
+  { id: "sprint", name: "Sprints" },
   { id: "automation", name: "How it runs" },
   { id: "limits", name: "Time limits for jobs" },
   { id: "storage", name: "Backups and storage" },
@@ -215,19 +231,16 @@ export const GROUPS: readonly { readonly id: string; readonly name: string }[] =
   { id: "host", name: "This server" },
 ];
 
-const groupOf = (setting: Setting): string =>
-  setting.key.startsWith("runner_timeout_") ? "limits" : setting.section;
+export function groupOf(setting: Described): string {
+  if (setting.key.startsWith("runner_timeout_")) return "limits";
+  if (setting.key.startsWith("sprint_")) return "sprint";
+  return setting.section === "schedule" ? "budget" : setting.section;
+}
 
-/** The important ones, shown at once (D-075), and every other one in its group. */
-export function grouped(settings: readonly Setting[]):
-{ readonly important: readonly Setting[]; readonly groups: readonly Group[] } {
-  const unknown = settings.filter((setting) => !setting.important
-    && !GROUPS.some((group) => group.id === groupOf(setting)));
+/** Each setting given in its group; a group with none is left out. */
+export function grouped(settings: readonly Setting[]): readonly Group[] {
+  const unknown = settings.filter((setting) => !GROUPS.some((group) => group.id === groupOf(setting)));
   if (unknown.length > 0) throw new Error(`settings in no group: ${unknown.map((setting) => setting.key).join(", ")}`);
-  return {
-    important: settings.filter((setting) => setting.important),
-    groups: GROUPS.map((group) => ({ ...group,
-      settings: settings.filter((setting) => !setting.important && groupOf(setting) === group.id) }))
-      .filter((group) => group.settings.length > 0),
-  };
+  return GROUPS.map((group) => ({ ...group, settings: settings.filter((setting) => groupOf(setting) === group.id) }))
+    .filter((group) => group.settings.length > 0);
 }

@@ -378,7 +378,7 @@ export function droplets(from: readonly [number, number], to: readonly [number, 
 /** What opens, closes, arrives or moves as one piece. Never a tooltip's own parts. */
 const TRACKED = ".item, .bubble, .subtasks, .queued-list, .lineup li, .lineup, .phases, .project, .composer, "
   + ".composer > .send-state, .replies, .notices, .inbox, .projects, .past, .overview, .home-rest, .banner, "
-  + ".problem, .stopped, .cp, .cp-projects, .past li";
+  + ".problem, .stopped, .cp, .cp-projects, .past li, .gs-row, .gs-panel, .gs-door, .hr-amount";
 /** More than this gone at once is another page, not something closing. */
 const MOST_GHOSTS = 6;
 

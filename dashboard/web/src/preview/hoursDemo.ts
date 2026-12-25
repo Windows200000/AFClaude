@@ -1,6 +1,7 @@
 // The Hours page over made-up data: the actions change it here, and each can be taken back.
 import { h } from "preact";
 import { useState } from "preact/hooks";
+import { demoUsageModel } from "./generalDemo.ts";
 import { Hours, type Amount, type HoursActions, type HoursData } from "../views/hours.ts";
 import { DAYS, DEFAULT_WEEK, everyDay, type Span, type Usual, type Week } from "../views/hoursModel.ts";
 
@@ -48,7 +49,7 @@ export interface HeldHours {
 
 export function hoursSample(state: HoursState, now: string, timeZone: string, paused: boolean): HoursData {
   const week = state === "empty" ? everyDay(null) : state === "many" ? MANY : state === "normal" ? MIXED : DEFAULT_WEEK;
-  return { now, timeZone, week, usual: USUAL, paused, kept: "auto", lastHours: "auto", figures: FIGURES,
+  return { now, timeZone, week, usual: USUAL, paused, usageModel: "pacing", kept: "auto", lastHours: "auto", figures: FIGURES,
     past: state === "empty" ? {} : PAST, problem: null, done: null };
 }
 
@@ -84,5 +85,5 @@ export function HoursDemo(props: { readonly state: HoursState; readonly now: str
     undo: () => act({ kind: "undo" }),
     dismiss: () => act({ kind: "dismiss" }),
   };
-  return h(Hours, { data: { ...held.data, paused: props.paused }, actions });
+  return h(Hours, { data: { ...held.data, paused: props.paused, usageModel: demoUsageModel() }, actions });
 }
