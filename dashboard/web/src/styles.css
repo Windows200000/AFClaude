@@ -6904,6 +6904,351 @@ a.pj-new {
   transition: opacity var(--m-soft);
 }
 
+/* ---- shapes (views/shapes.ts, 16_pages.md) --------------------------------- */
+
+.blocks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.blocks--pairs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* the name, one number, an optional line; its colour is the layer .block-paint */
+.block {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: 52px;
+  padding: 14px 14px 13px;
+  border-radius: 10px;
+  color: var(--p-on);
+}
+
+.block:not(.themed) {
+  --p: var(--accent);
+  --p-fill: var(--accent);
+  --p-on: #fff;
+  --p-ink: var(--accent-text);
+}
+
+/* a status' colour instead of a project's: an unanswered stop, a verdict */
+.block--wait { --p: #facc15; --p-fill: #facc15; --p-on: #1a1400; --p-ink: #facc15; }
+.block--error { --p: #c81e1e; --p-fill: #c81e1e; --p-on: #fff; --p-ink: var(--status-error); }
+.block--ok { --p: var(--status-ok); --p-fill: var(--status-ok); --p-on: #07130b; --p-ink: var(--status-ok); }
+.block--warn { --p: #f59e0b; --p-fill: #f59e0b; --p-on: #1a1000; --p-ink: var(--status-warn); }
+:root[data-theme="light"] .block--wait { --p: #8a6400; --p-ink: #8a6400; }
+:root[data-theme="light"] .block--ok { --p-on: #fff; }
+
+.block--drained {
+  color: var(--p-ink);
+}
+
+.block--unchosen {
+  color: var(--fg);
+}
+
+:root:not([data-motion="off"]) .block {
+  transition: color var(--m-soft);
+}
+
+/* empty: an edge in the colour (and a hint of it where not chosen); full: flow.ts' liquid over it */
+.block .block-paint {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px var(--p);
+  --flow-fill: var(--p-fill);
+  pointer-events: none;
+}
+
+.block--unchosen .block-paint {
+  background: color-mix(in srgb, var(--p-fill) 12%, var(--bg));
+}
+
+.block--full .block-paint {
+  box-shadow: none;
+}
+
+/* the block is its link: over the words, under the buttons */
+.tooltip.block-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  border-radius: inherit;
+}
+
+.block-link {
+  display: block;
+  flex: 1;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  --flow-fill: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.block-head,
+.block-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.block-name {
+  min-width: 0;
+  font-size: 18px;
+  font-weight: 750;
+  line-height: 1.25;
+}
+
+.block-num {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.block-head > .block-status,
+.block-head > .block-num:last-child {
+  margin-left: auto;
+}
+
+.block-status + .block-num {
+  margin-left: 0;
+}
+
+.block-status {
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.block-space {
+  flex: 1;
+}
+
+.block-line {
+  margin-top: 2px;
+  font-weight: 600;
+}
+
+.block-foot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-weight: 700;
+}
+
+.block-buttons {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.block-button,
+a.block-button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 2px solid currentColor;
+  border-radius: 7px;
+  background: none;
+  color: inherit;
+  font-weight: 700;
+  font-size: 13.5px;
+  --flow-border: 2px;
+}
+
+.block-button[aria-pressed="true"] {
+  --flow-fill: var(--p-on);
+  --flow-ink: var(--p-fill);
+  border-color: var(--p-on);
+}
+
+.block-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+:where([data-finger]) .block-button,
+:where([data-finger]) .head-button {
+  min-height: 44px;
+}
+
+.blocks--pairs > .block {
+  min-height: 104px;
+  justify-content: space-between;
+}
+
+.blocks--pairs .block-name {
+  font-size: 16px;
+}
+
+.block--large {
+  padding: 18px 16px 16px;
+}
+
+.block--large .block-name {
+  font-size: 26px;
+}
+
+/* room for the longest run of a highlighted one (components/marked.ts) */
+.block--marked {
+  margin-bottom: 18px;
+}
+
+/* step marks: full = done, half = begun, edge = open */
+.steps {
+  display: flex;
+  gap: 4px;
+  margin-top: 11px;
+}
+
+.step {
+  flex: 1;
+  min-width: 0;
+}
+
+.step-bar {
+  display: block;
+  height: 7px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+}
+
+.step-bar--done {
+  background: currentColor;
+}
+
+.step-bar--half {
+  background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}
+
+.step-name {
+  display: none;
+}
+
+.block--large .step-bar {
+  height: 14px;
+  border-radius: 3px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* above a block's link, so that its own explanation is reached */
+.block .chip.tooltip--content {
+  position: relative;
+  z-index: 2;
+}
+
+.chip--wait { background: #facc15; color: #1a1400; }
+.chip--error { background: #c81e1e; color: #fff; }
+.chip--ok { background: #22c55e; color: #07130b; }
+.chip--warn { background: #f59e0b; color: #1a1000; }
+.chip--plain { box-shadow: inset 0 0 0 2px currentColor; }
+
+/* a page's heading with its button beside it (D-507) */
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  margin-bottom: 16px;
+}
+
+.view .page-head h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+}
+
+/* a page that draws its own heading replaces the shell's */
+.view:has(.page-head:not(.page-head--default)) > .page-head--default {
+  display: none;
+}
+
+.page-back a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.head-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 16px;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--fg);
+  font-weight: 650;
+  font-size: 14px;
+  text-decoration: none;
+  white-space: nowrap;
+  --flow-border: 2px;
+}
+
+@media (min-width: 900px) {
+  .blocks {
+    gap: 12px;
+  }
+
+  .blocks--stack {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .blocks--stack > .block--large {
+    grid-column: 1 / -1;
+    padding: 22px 22px 20px;
+  }
+
+  .blocks--stack > .block--large .block-name {
+    font-size: 32px;
+  }
+
+  .blocks--stack > .block--large .steps {
+    gap: 6px;
+    margin-top: 18px;
+  }
+
+  .blocks--stack > .block--large .step-bar {
+    height: 20px;
+  }
+
+  .blocks--stack > .block--large .step-name {
+    display: block;
+    margin-top: 6px;
+    font-size: 13px;
+    font-weight: 650;
+  }
+
+  .blocks--pairs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 /* ---- priority -------------------------------------------------------------- */
 
 .pr {
