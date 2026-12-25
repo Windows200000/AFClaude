@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { motionLevel, ripplePath, setMotion, tipFlowOut, tipFlowOver, tipPop, tipRipple } from "../motion.ts";
-import { clearOf, contrast, HINT_HEIGHT, HINT_WIDTH, hintPlace, inkFor, isColour, mix, parseColor, type Rgb }
+import { clearOf, contrast, HINT_HEIGHT, HINT_WIDTH, hintPlace, inkFor, isColour, mix, parseColor, type Rgb, solid }
   from "./tipColor.ts";
 import { LONG_PRESS_MS, QUIET_MS, REST_MS, ShakeDetector, SHAKE_MS, TipController, type TipHandle, WARM_MS,
   WARM_REST_MS } from "./tipControl.ts";
@@ -291,6 +291,7 @@ test("a tooltip's words and hint read at 4.5:1 whatever the thing's colour", () 
       assert.ok(contrast(ink, rgb(look.page)) >= 4.5, `hint ${colour}`);
     }
   }
+  assert.equal(solid("rgba(56, 189, 248, 0.14)"), "rgb(56, 189, 248)");
   assert.equal(isColour("rgb(236, 236, 244)"), false);
   assert.equal(isColour("rgb(169, 169, 189)"), false);
   assert.equal(isColour("rgba(0, 0, 0, 0)"), false);

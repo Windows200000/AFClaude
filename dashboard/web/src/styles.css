@@ -1534,7 +1534,7 @@ h3 {
   position: absolute;
   border: 2px solid var(--drop);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--drop) 28%, transparent);
+  background: color-mix(in srgb, var(--drop) var(--tip-mix), var(--surface-2));
 }
 
 .motion-strand {
