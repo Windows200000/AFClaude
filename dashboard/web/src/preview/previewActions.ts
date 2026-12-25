@@ -83,8 +83,16 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
           outcome: action.accept ? "Confirmed" : "Kept as it was" }, proposal.project),
       };
     }
-    case "dismissNotice":
-      return { ...data, notices: data.notices.filter((notice) => notice.id !== action.id) };
+    case "dismissNotice": {
+      const notice = data.notices.find((item) => item.id === action.id);
+      if (notice === undefined) return data;
+      return {
+        ...data,
+        notices: data.notices.filter((item) => item !== notice),
+        past: toPast(data, { id: notice.id, text: notice.title, outcome: "Put away",
+          more: { text: notice.text, replies: notice.replies } }, notice.project ?? ""),
+      };
+    }
     case "replyNotice":
       return {
         ...data,
