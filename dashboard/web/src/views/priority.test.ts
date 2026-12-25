@@ -54,3 +54,13 @@ test("the marked look is the thing's own and always the same; a chip has less of
   for (const seed of ["a", "b", "c", "d", "e"]) assert.ok([2, 3].includes(count(look(seed), '"mk-run"')), seed);
   assert.ok(render(h(Splatter, { on: false, seed: "a" })).includes('data-on="false"'));
 });
+
+test("an order changed inside a project says so on top; a normal day does not (D-535)", () => {
+  assert.ok(!page("normal").includes("pr-wait"));
+  assert.ok(!page("marked").includes("pr-wait"));
+  const html = page("reordered");
+  assert.equal(count(html, 'class="pr-wait-one'), 1);
+  const text = seen(html);
+  assert.ok(text.includes("Recipe box: order changed"));
+  assert.ok(text.includes("rearranges the plan at its next window"));
+});

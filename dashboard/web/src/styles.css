@@ -7351,6 +7351,49 @@ a.block-button {
   text-decoration: none;
 }
 
+/* a project's own order was changed and waits for its task-manager (D-535) */
+.pr-wait {
+  position: sticky;
+  /* under the bar */
+  top: 4rem;
+  z-index: 6;
+  display: grid;
+  gap: 10px;
+}
+
+.pr-wait-one {
+  border-radius: 10px;
+  background: var(--p-fill);
+  color: var(--p-on);
+}
+
+.pr-wait-one p {
+  display: grid;
+  gap: 0.15rem;
+  margin: 0;
+  padding: 0.6rem 1rem 0.7rem;
+}
+
+.pr-wait-one strong {
+  font-size: 18px;
+  font-weight: 750;
+  line-height: 1.25;
+}
+
+/* it pours down, without moving anything around it */
+:root:not([data-motion="off"]) .pr-wait-one {
+  transition: clip-path 420ms cubic-bezier(0.3, 0.7, 0.4, 1), opacity 200ms;
+  /* wide enough for what hangs out of a highlighted one */
+  clip-path: inset(-40px);
+}
+
+@starting-style {
+  :root:not([data-motion="off"]) .pr-wait-one {
+    clip-path: inset(-40px -40px 100% -40px);
+    opacity: 0;
+  }
+}
+
 .pr-note {
   margin: 0 0 0.5rem;
   color: var(--muted);
@@ -7377,7 +7420,7 @@ a.block-button {
   min-height: 44px;
   padding: 0 0.9rem;
   border: 0;
-  border-radius: var(--radius);
+  border-radius: 10px;
   background: var(--p-fill);
   color: var(--p-on);
   font: inherit;
@@ -7411,7 +7454,7 @@ button.pr-chip {
   gap: 0.5rem;
   min-height: 3.5rem;
   padding: 0.35rem 0.5rem 0.35rem 1rem;
-  border-radius: var(--radius);
+  border-radius: 10px;
   background: var(--p-fill);
   color: var(--p-on);
 }
@@ -7474,15 +7517,15 @@ span.pr-chip[data-marked="true"] {
 }
 
 .pr-row[data-first="true"] {
-  border-radius: var(--radius) var(--radius) 0 0;
+  border-radius: 10px 10px 0 0;
 }
 
 .pr-row[data-last="true"] {
-  border-radius: 0 0 var(--radius) var(--radius);
+  border-radius: 0 0 10px 10px;
 }
 
 .pr-row[data-first="true"][data-last="true"] {
-  border-radius: var(--radius);
+  border-radius: 10px;
 }
 
 .pr-row[data-first="true"]:not(:first-child) {
@@ -7529,7 +7572,8 @@ span.pr-chip[data-marked="true"] {
 
 .pr-row--run .pr-name,
 .pr-card .pr-name {
-  font-size: 1.1rem;
+  font-size: 18px;
+  font-weight: 750;
 }
 
 .pr-row--task .pr-name {
@@ -7629,7 +7673,7 @@ span.pr-chip[data-marked="true"] {
   left: 0;
   right: 0;
   border: 2px dashed var(--p);
-  border-radius: var(--radius);
+  border-radius: 10px;
   pointer-events: none;
 }
 

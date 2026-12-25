@@ -11,6 +11,7 @@ import { projectSample } from "./projectSamples.ts";
 export const PRIORITY_STATES = [
   { id: "normal", label: "A normal day" },
   { id: "marked", label: "Some marked" },
+  { id: "reordered", label: "Order changed" },
   { id: "empty", label: "Empty" },
   { id: "viewer", label: "Read-only viewer" },
 ] as const;
@@ -32,8 +33,13 @@ function sampleOrder(projects: readonly ProjectInfo[]): readonly Leaf[] {
 export function prioritySample(state: PriorityState): PriorityData {
   const all = projectSample("typical").projects;
   const projects = state === "empty" ? [] : SHOWN.map((id) => all.find((project) => project.id === id)!);
-  return { role: state === "viewer" ? "viewer" : "owner", projects,
-    order: state === "empty" ? [] : sampleOrder(projects),
+  const confirmed = state === "empty" ? [] : sampleOrder(projects);
+  // the recipes' last piece dragged above their first
+  const recipes = confirmed.filter((leaf) => leaf.project === "recipes");
+  const order = state !== "reordered" ? confirmed : moved(confirmed, takenFrom(confirmed,
+    confirmed.indexOf(recipes.at(-1)!)), confirmed.indexOf(recipes[0]!));
+  return { role: state === "viewer" ? "viewer" : "owner", projects, confirmed,
+    order,
     marked: new Set(state === "marked" || state === "viewer" ? ["garden", "recipes", "photos"] : []) };
 }
 
