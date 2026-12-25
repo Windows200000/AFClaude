@@ -4,7 +4,7 @@
 import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { Tooltip } from "../components/tooltip.ts";
-import { litClass, litMark } from "../components/marked.ts";
+import { litClass, litMark, paintedClass, paintedLine } from "../components/marked.ts";
 import { note } from "./explain.ts";
 import { leaving } from "../motion.ts";
 import { Inbox, Notices } from "./inbox.ts";
@@ -40,7 +40,8 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
   const threads = mine.filter((thread) => !isQueued(thread) && settled(thread).length > 0);
   const queued = mine.filter(isQueued);
   return note("article", project.canWrite ? "" : "You can read along here; writing is for those who run it.",
-    themed("project", project), [
+    themed(`project${paintedClass(project)}`, project), [
+    paintedLine(project),
     h("header", { className: "item-head" }, [
       h("h3", null, project.highlighted === true
         ? h("span", themed(`pj-name${litClass(project)}`, project), [project.name, litMark(project)]) : project.name),
@@ -111,7 +112,8 @@ function Past(props: { readonly data: HomeData }) {
     h("ul", null, data.past.map((item) => {
       const project = projectOf(data, item.project);
       return note("li", "Settled, kept so you can look it up: what it was about and how it ended.",
-      { key: item.id, ...themed("past-item", project) }, [
+      { key: item.id, ...themed(`past-item${paintedClass(project)}`, project) }, [
+        paintedLine(project),
         h(ProjectTag, { project }),
         h("span", { className: "past-text" }, item.text),
         h("span", { className: "past-outcome" }, item.outcome),

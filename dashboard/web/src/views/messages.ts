@@ -6,6 +6,7 @@ import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Pictures } from "../components/pictures.ts";
 import { Tooltip } from "../components/tooltip.ts";
+import { paintedClass, paintedLine } from "../components/marked.ts";
 import { choosing } from "../motion.ts";
 import { rich } from "../richText.ts";
 import { messageTip, note, threadTip } from "./explain.ts";
@@ -349,11 +350,12 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
     });
   }
   // in the inbox it stands on its own, so it carries its project's colour and line itself
-  return note("article", threadTip(thread, clock), props.showProject === true ? themed(className, project)
+  return note("article", threadTip(thread, clock), props.showProject === true ? themed(`${className}${paintedClass(project)}`, project)
     : { className }, [
     props.showProject === true || answered
       ? h("header", { className: "item-head" }, [
         props.showProject === true ? h(ProjectTag, { project }) : null,
+        props.showProject === true ? paintedLine(project) : null,
         h("span", { className: "spacer" }),
         answered
           ? h(Tooltip, {

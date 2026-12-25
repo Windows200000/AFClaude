@@ -5,6 +5,7 @@ import { h } from "preact";
 import { useState } from "preact/hooks";
 import { pairs, Pictures, useViewer } from "../components/pictures.ts";
 import { Tooltip } from "../components/tooltip.ts";
+import { paintedClass, paintedLine } from "../components/marked.ts";
 import { rich } from "../richText.ts";
 import { ago, note } from "./explain.ts";
 import { Bubbles, ThreadCard } from "./messages.ts";
@@ -25,9 +26,10 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
   return note("article", say`A ${kw("question", "question")} ${
     props.canAnswer ? "for you" : "to those who run the project"}, asked ${ago(question.at, props.clock.now)}. ${
     question.blocking ? "Work waits for the answer; the rest carries on." : "Nothing is stopped while it waits."}`,
-  themed("item question", props.project), [
+  themed(`item question${paintedClass(props.project)}`, props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
+      paintedLine(props.project),
       question.blocking
         ? h(Tooltip, {
           text: say`A ${kw("task", "task")} is stopped until this is answered. Everything else in the project carries on.`,
@@ -89,9 +91,10 @@ function ProposalCard(props: { readonly proposal: Proposal; readonly project: Pr
   return note("article", mine
     ? say`A change to one of your ${kw("decision", "decisions")} waits for your yes or no.`
     : say`A change to a ${kw("decision", "decision")} waits for the owner.`,
-  themed("item proposal", props.project), [
+  themed(`item proposal${paintedClass(props.project)}`, props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
+      paintedLine(props.project),
       h(Tooltip, {
         text: mine ? "Nothing changes behind your back: what you decided stays in force until you confirm here."
           : "What was decided stays in force until the owner has said yes or no.",
@@ -164,9 +167,10 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
   const { notice, actions } = props;
   const [replying, setReplying] = useState(false);
   return note("article", say`A ${kw("notice", "notice")} from AFClaude, ${ago(notice.at, props.clock.now)}. Dismiss it once you have seen it.`,
-    themed("item notice", props.project), [
+    themed(`item notice${paintedClass(props.project)}`, props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
+      paintedLine(props.project),
       h("span", { className: "spacer" }),
       h(Age, { at: notice.at, clock: props.clock }),
     ]),

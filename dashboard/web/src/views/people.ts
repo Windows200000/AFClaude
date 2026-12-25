@@ -3,7 +3,7 @@
 import { Fragment, h, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
-import { litClass, litMark } from "../components/marked.ts";
+import { litClass, litMark, paintedClass, paintedLine } from "../components/marked.ts";
 import { formatAge, formatFull } from "../format.ts";
 import type { Text } from "../glossary.ts";
 import { note } from "./explain.ts";
@@ -192,7 +192,8 @@ function Roles(props: { readonly ctx: Ctx; readonly member: Member }) {
     const grant = roleIn(member, project.id);
     const blocked = grantBlock(data, member, project.id);
     const role = grant?.role ?? null;
-    return h("div", { key: project.id, ...themed("pp-project", project), role: "group", "aria-label": project.name }, [
+    return h("div", { key: project.id, ...themed(`pp-project${paintedClass(project)}`, project), role: "group", "aria-label": project.name }, [
+      paintedLine(project),
       h("h3", null, note("span", `Their role in ${project.name} only.`,
         project.highlighted === true ? themed(`pj-name${litClass(project)}`, project) : {},
         [project.name, litMark(project)])),

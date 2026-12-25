@@ -7968,3 +7968,68 @@ span.pr-chip[data-marked="true"] {
     opacity: 0;
   }
 }
+
+/* ---- the painted line (components/marked.ts, D-550) ------------------------- */
+
+/* the plain line keeps its room; the stroke stands where it was */
+.themed.painted {
+  position: relative;
+  border-left-color: transparent !important;
+}
+
+.mk-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  width: 10px;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.mk-line > * {
+  background: var(--p-line, var(--p));
+}
+
+.mk-line-start,
+.mk-line-end {
+  flex: none;
+  height: 8px;
+  mask-repeat: no-repeat;
+  -webkit-mask-repeat: no-repeat;
+}
+
+.mk-line-end {
+  height: 18px;
+  margin-bottom: -4px;
+}
+
+.mk-line-along {
+  flex: 1;
+  min-height: 0;
+  mask-repeat: repeat-y;
+  -webkit-mask-repeat: repeat-y;
+}
+
+.mk-line-drop {
+  position: absolute;
+  left: 8px;
+  width: 3.5px;
+  height: 4.5px;
+  border-radius: 50%;
+}
+
+:root:not([data-motion="off"]) :is(.inbox .item, .notices .item, .phases, .lineup li, .past li, .project) {
+  transition: border-left-color var(--m-soft);
+}
+
+:root:not([data-motion="off"]) .mk-line {
+  transition: opacity var(--m-soft);
+}
+
+@starting-style {
+  :root:not([data-motion="off"]) .mk-line {
+    opacity: 0;
+  }
+}

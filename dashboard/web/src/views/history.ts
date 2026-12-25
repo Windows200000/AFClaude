@@ -4,7 +4,7 @@ import { h } from "preact";
 import { useState } from "preact/hooks";
 import { AppIcon } from "../components/appIcon.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { litClass, litMark } from "../components/marked.ts";
+import { litClass, litMark, paintedClass, paintedLine } from "../components/marked.ts";
 import { formatAge, formatFull } from "../format.ts";
 import type { Text } from "../glossary.ts";
 import { note } from "./explain.ts";
@@ -116,7 +116,7 @@ function Item(props: { readonly change: Change; readonly clock: Clock; readonly 
     + "Press for before, after and undo.";
   const state = change.undone !== null ? "Undone" : props.undoing?.state === "running" ? "Undoing…"
     : props.undoing?.state === "failed" ? "Undo failed" : change.since !== null ? "Changed again since" : null;
-  return h("li", { ...themed("hi-item", project), "data-change": change.id }, h("details", null, [
+  return h("li", { ...themed(`hi-item${paintedClass(project)}`, project), "data-change": change.id }, [paintedLine(project), h("details", null, [
     h("summary", null, note("span", tip, { className: "hi-row" }, [
       h(Mark, { kind: actor.kind, name: actor.name }),
       h("span", { className: "hi-main" }, [
@@ -133,7 +133,7 @@ function Item(props: { readonly change: Change; readonly clock: Clock; readonly 
       h(Values, { change }),
       h(TakeBack, { change, clock, undoing: props.undoing, actions: props.actions }),
     ]),
-  ]));
+  ])]);
 }
 
 interface Chip {
