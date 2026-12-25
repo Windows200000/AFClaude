@@ -32,7 +32,8 @@ export function cssRules(css: string): Rule[] {
           const at = part.indexOf(":");
           return at < 0 ? [] : [[part.slice(0, at).trim(), part.slice(at + 1).trim()] as const];
         });
-        for (const selector of head.split(",")) rules.push({ selector: selector.trim(), media, declarations });
+        // not at a comma inside :is()
+        for (const selector of head.split(/,(?![^(]*\))/)) rules.push({ selector: selector.trim(), media, declarations });
       }
       text = "";
     } else {
@@ -63,6 +64,8 @@ function compound(element: Styled, selector: string): boolean {
     if (part === ":root") return element.tag === "html";
     if (part === ":first-child") return siblings(element)[0] === element;
     if (part === ":last-child") return siblings(element).at(-1) === element;
+    const either = /^:is\((.*)\)$/.exec(part)?.[1];
+    if (either !== undefined) return either.split(",").some((one) => compound(element, one.trim()));
     const not = /^:not\((.*)\)$/.exec(part)?.[1];
     if (not !== undefined) return !compound(element, not);
     if (part.startsWith(":")) throw new Error(`the box check can't judge "${selector}"`);

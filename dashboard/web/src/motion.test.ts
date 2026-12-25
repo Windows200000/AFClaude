@@ -14,19 +14,19 @@ function withReduced(reduced: boolean, run: () => void): void {
     run();
   } finally {
     Reflect.deleteProperty(globalThis, "window");
-    setMotion("on");
+    setMotion("vivid");
   }
 }
 
 test("a device set to reduce motion has it off, whatever the switch says", () => {
   withReduced(false, () => {
-    for (const setting of ["on", "calm", "off"] as const) {
+    for (const setting of ["vivid", "minimal", "off"] as const) {
       setMotion(setting);
       assert.equal(motionLevel(), setting);
     }
   });
   withReduced(true, () => {
-    setMotion("on");
+    setMotion("vivid");
     assert.equal(motionLevel(), "off");
   });
 });
@@ -42,14 +42,14 @@ test("one special moment at a time, with a pause after it", () => {
   assert.equal(gate.take(MS.smear), true);
 });
 
-test("calm and off make no paint: nothing of the page is even asked for", () => {
+test("minimal and off make no paint: nothing of the page is even asked for", () => {
   // there is no document here: painting would throw
-  for (const setting of ["calm", "off"] as const) {
+  for (const setting of ["minimal", "off"] as const) {
     setMotion(setting);
     splat(1, 1, "#000");
     smear(1, 1, 100, "#000");
   }
-  setMotion("on");
+  setMotion("vivid");
 });
 
 test("the page changes at once: an animation never holds a redraw back", () => {
@@ -67,7 +67,7 @@ test("the page changes at once: an animation never holds a redraw back", () => {
   order.length = 0;
   redraw();
   assert.deepEqual(order, ["draw"]);
-  setMotion("on");
+  setMotion("vivid");
 });
 
 test("a second change leaves the fading picture of the first alone", () => {

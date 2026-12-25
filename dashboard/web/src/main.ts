@@ -4,6 +4,7 @@
 import { h, render } from "preact";
 import { createClient } from "./api/client.ts";
 import { App } from "./app.ts";
+import { installFlow } from "./flow.ts";
 import { installMotion } from "./motion.ts";
 import { browserEnv } from "./router.ts";
 
@@ -12,4 +13,5 @@ if (root === null) {
   throw new Error("index.html is missing #app");
 }
 installMotion();
+installFlow();
 render(h(App, { env: browserEnv(), client: createClient() }), root);

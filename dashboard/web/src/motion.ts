@@ -12,10 +12,10 @@ export const MS = {
 } as const;
 const EASE = "cubic-bezier(0.2, 0.8, 0.25, 1)";
 
-/** "calm": no splats and smears. "off": nothing moves. */
-export type MotionSetting = "on" | "calm" | "off";
+/** "vivid": everything. "minimal": short plain slides and fades in the thing's colour. "off": nothing moves. */
+export type MotionSetting = "vivid" | "minimal" | "off";
 
-let setting: MotionSetting = "on";
+let setting: MotionSetting = "vivid";
 
 const reduced = (): boolean => typeof window !== "undefined" && window.matchMedia !== undefined
   && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -184,7 +184,7 @@ const special = new SpecialGate();
 
 /** A splat of paint at a point: a question answered, a step finished. */
 export function splat(x: number, y: number, color: string, size = 1): void {
-  if (motionLevel() !== "on" || !special.take(MS.splat)) return;
+  if (motionLevel() !== "vivid" || !special.take(MS.splat)) return;
   const svg = paint(x, y, color, MS.splat);
   svg.style.scale = String(size);
   const { pool, wash, fingers, drops } = splatShapes();
@@ -210,7 +210,7 @@ function splatBy(box: DOMRect, color: string): void {
 
 /** A smear from a point to the right: another project is being looked at. */
 export function smear(x: number, y: number, length: number, color: string): void {
-  if (motionLevel() !== "on" || !special.take(MS.smear)) return;
+  if (motionLevel() !== "vivid" || !special.take(MS.smear)) return;
   const svg = paint(x, y, color, MS.smear);
   for (const streak of smearShapes(length)) {
     const line = svgPart("path", { d: streak.path, fill: "none", stroke: "currentColor", opacity: streak.opacity,
@@ -401,14 +401,14 @@ function popOne(box: TipBox, color: string, big: boolean, radius: number, into: 
   }
 }
 
-/** A tooltip that was let go or shaken pops, with its magnifier; the words are gone at once. Under "calm" its
+/** A tooltip that was let go or shaken pops, with its magnifier; the words are gone at once. Under "minimal" its
  * skin only shrinks away. */
 export function tipPop(box: TipBox, color: string, big: boolean, glass: TipBox | null): void {
   const level = motionLevel();
   if (level === "off" || typeof document === "undefined") return;
   popping?.remove();
   const into = popping = layer("over", MS.pop);
-  if (level === "calm") {
+  if (level === "minimal") {
     run(skinOf(box, color, 10, into), [{ transform: "scale(1)", opacity: 1 },
       { transform: "scale(0.6)", opacity: 0 }], { duration: MS.quick, fill: "forwards" });
     return;
