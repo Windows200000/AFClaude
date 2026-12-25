@@ -49,7 +49,7 @@ const fields = (html: string): [string | undefined, string | undefined, string |
     .map((input) => [input["name"], input["type"], input["autocomplete"]]);
 /** What the tab key walks through: the fields and buttons as they stand in the page. */
 const tabOrder = (html: string): string[] =>
-  [...html.matchAll(/<(input|button|select)\b([^>]*)>([^<]*)/g)]
+  [...html.replace(/<span class="press-text">([^<]*)<\/span>/g, "$1").matchAll(/<(input|button|select)\b([^>]*)>([^<]*)/g)]
     .filter((match) => !(match[2] ?? "").includes('tabindex="-1"'))
     .map((match) => match[1] === "button" ? (match[3] ?? "") : /name="([^"]*)"/.exec(match[2] ?? "")?.[1] ?? "");
 
@@ -142,7 +142,7 @@ test("setup: every step renders, a used or old link offers no form", () => {
 test("recovery codes: all listed, and going on needs the saved tick", () => {
   const html = render(h(RecoveryCodes, { codes: ["AAAA", "BBBB"], onDone: nothing }));
   assert.ok(html.includes("AAAA") && html.includes("BBBB") && html.includes("I saved them"));
-  assert.ok(/<button[^>]*disabled[^>]*>Done</.test(html));
+  assert.ok(/<button[^>]*disabled[^>]*>(<span class="press-text">)?Done</.test(html));
 });
 
 test("account: every part, its failures, and the devices' buttons named", () => {
