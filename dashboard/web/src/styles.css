@@ -8591,6 +8591,55 @@ span.pr-chip[data-marked="true"] {
   cursor: default;
 }
 
+/* ---- the theme switch's bulb (themeBulb.ts, D-580) ------------------------ */
+
+.bulb {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 22px;
+  height: 28px;
+}
+
+.bulb-glass, .bulb-line, .bulb-paint {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* white behind the paint in both looks */
+.bulb-glass {
+  width: 22px;
+  height: 28px;
+  background: #fff;
+}
+
+.bulb-paint {
+  width: 22px;
+  height: 22px;
+  background: var(--accent);
+}
+
+/* themeBulb.ts moves the paint's outline; this is how it rests */
+.bulb[data-level="light"] .bulb-paint {
+  clip-path: inset(100% 0 0 0);
+}
+
+/* one grey that stands out on the dark menu and on the light one, also while the look is turning */
+.bulb-line {
+  fill: none;
+  stroke: #7f7f96;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+@media (forced-colors: active) {
+  .bulb-glass, .bulb-paint { forced-color-adjust: none; }
+  .bulb-glass { background: Canvas; }
+  .bulb-paint { background: CanvasText; }
+  .bulb-line { stroke: CanvasText; }
+}
+
 /* ---- light and dark turning (themeTurn.ts, D-543) ------------------------- */
 
 /* the two pictures of the page only stand there: themeTurn.ts moves the one that is clipped */
@@ -8611,8 +8660,8 @@ span.pr-chip[data-marked="true"] {
   transition: none !important;
 }
 
-/* the switch stays live above the paint: its knob answers the press at once */
-:root[data-turn] .nav-item--theme .sw-track {
+/* the switch stays live above the paint: its bulb answers the press at once */
+:root[data-turn] .nav-item--theme .bulb {
   view-transition-name: theme-knob;
 }
 
