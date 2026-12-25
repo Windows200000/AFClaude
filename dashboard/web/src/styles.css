@@ -2792,18 +2792,30 @@ select {
   color: var(--p);
 }
 
+/* a drop of the project's colour, opened into a menu (menuFlow.ts moves it) */
 .attach-menu {
+  --drop: var(--p, var(--accent));
   position: fixed;
   inset: auto;
   z-index: 70;
   width: 13rem;
   margin: 0;
-  padding: 0.25rem 0;
+  padding: 3px;
+  list-style: none;
   overflow: visible;
-  border: 1px solid var(--edge);
-  border-radius: var(--radius);
-  background: var(--surface);
+  border: 2px solid var(--drop);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--drop) 12%, var(--surface));
   color: var(--fg);
+}
+
+.attach-menu li {
+  margin: 0;
+  padding: 0;
+}
+
+.attach-menu li + li {
+  margin-top: 3px;
 }
 
 .attach-menu .tooltip {
@@ -2811,19 +2823,27 @@ select {
 }
 
 .attach-menu button {
+  --flow-fill: color-mix(in srgb, var(--drop) 45%, transparent);
   width: 100%;
   min-height: 36px;
   padding: 0 0.8rem;
   border: 0;
-  background: none;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--drop) 28%, var(--surface));
   color: var(--fg);
   font-size: 14px;
+  font-weight: 650;
   text-align: left;
 }
 
 .attach-menu button:hover,
-.attach-menu button:focus-visible {
-  background: var(--surface-2);
+.attach-menu button:focus-visible,
+.attach-menu button[data-chosen] {
+  background: color-mix(in srgb, var(--drop) 55%, var(--surface));
+}
+
+.attach-menu .attach-hint {
+  padding: 0.3rem 0.8rem;
 }
 
 .chosen {
@@ -3029,7 +3049,7 @@ select {
 }
 
 /* a menu or chosen files inside the waiting list are not lines of that list */
-.attach .attach-menu li,
+.queued-list .attach .attach-menu li,
 .queued-list .chosen li {
   padding: 0;
   border: 0;

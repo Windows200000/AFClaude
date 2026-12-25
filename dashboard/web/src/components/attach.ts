@@ -6,6 +6,7 @@ import { h, type ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { note, tip } from "../views/explain.ts";
 import { Icon } from "./icons.ts";
+import { flowOpen, flowShut } from "./menuFlow.ts";
 import { canRecord } from "./microphone.ts";
 import { Listen, newAudio, Recorder } from "./recorder.ts";
 import { Tooltip } from "./tooltip.ts";
@@ -159,6 +160,7 @@ export function useAttach(onFiles: (files: readonly File[]) => void): {
   const root = useRef<HTMLDivElement | null>(null);
   const watch = useRef<(() => void) | null>(null);
   const pickerFailed = useRef(false);
+  const drain = useRef<(() => void) | null>(null);
   const takes = useRef(0);
   // a file window answers long after this drawing of the box
   const add = useRef(onFiles);
@@ -248,6 +250,19 @@ export function useAttach(onFiles: (files: readonly File[]) => void): {
     return () => document.removeEventListener("scroll", move, true);
   }, [open, onceMore]);
 
+  // out of the paperclip and back into it
+  useLayoutEffect(() => {
+    const box = root.current;
+    const menu = box?.querySelector("ul");
+    const button = clip();
+    if (!open || !box || !menu || !button) return undefined;
+    drain.current?.();
+    flowOpen(menu, button);
+    return () => {
+      drain.current = flowShut(menu, box, button);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (event: KeyboardEvent): void => {
@@ -305,7 +320,9 @@ export function useAttach(onFiles: (files: readonly File[]) => void): {
           control: true,
           children: h("button", {
             type: "button",
-            onClick: () => {
+            onClick: (event: Event) => {
+              // it stays filled while the menu drains
+              (event.currentTarget as Element | null)?.setAttribute("data-chosen", "");
               setOpen(false);
               clip()?.focus();
               run(source);
