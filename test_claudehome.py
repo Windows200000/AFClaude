@@ -418,7 +418,7 @@ class Drift(Fixture):
         f = self.findings()["settings.json"]
         self.assertEqual(f.level, "ok")
         self.assertIn("agentPushNotifEnabled", f.text)
-        reordered = {k: applied[k] for k in sorted(applied, reverse=True)}      # Claude Code writes the keys in its own order (seen 25.12.)
+        reordered = {k: applied[k] for k in ("cleanupPeriodDays", "permissions", "hooks", "autoContinueAtUsageLimit")}   # as Claude Code wrote it
         self.assertNotEqual(list(reordered), list(applied))
         put(path, json.dumps({**reordered, "agentPushNotifEnabled": True}, indent=2) + "\n")
         self.assertEqual(self.findings()["settings.json"].level, "ok")
