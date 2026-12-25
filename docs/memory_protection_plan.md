@@ -88,7 +88,26 @@ For the case above: the guard ends the process at the session cap after about 18
 about 9 s at that growth rate, against a 0.5 s poll. Limit of layer A: the guard is a user process and could stall on a host
 that is already thrashing. It has to act early, which is why the floor exists.
 
-### Layer B: one root step by the owner
+### Layer B: enforced by the system, part of every deployment (changed 26.12., D-666)
+
+The owner: "it should be like part of afclaude on any deployment". So there is no unit to copy by hand. The root step described
+under "First version" below is kept only for what the cgroup must look like.
+
+Direction for stage 5, which begins with a short design and an independent security review:
+
+- A small service of its own in the compose files (`afclaude-limits`) makes the memory cgroup, sets the limits and puts the
+  sessions AFClaude started into it. It comes up with every deployment (plain docker, Coolify) and after every reboot.
+- It gets as little as possible: no network, no docker socket, no data folder with secrets, read-only root, every capability
+  dropped that it can do without, never `privileged`. It sees only AFClaude's own part of the memory cgroup tree, not the root of
+  it: on cgroup v1 the root holds `release_agent`, which can run code on the host. It takes sizes and process ids only as checked
+  numbers, and moves only processes it has checked itself to belong to AFClaude's sessions.
+- cgroup v1 and v2 both work; which one a host has is found at the start.
+- Where a host does not allow it, the deployment still starts, layer A protects, and the dashboard says plainly that the system
+  limit is missing and why. It is never silently off (D-235).
+- Open for the design: whether joining works from outside (process ids of the host) or the host kit's launch script joins by
+  itself; whether Claude Code's own cap can create its cgroup there.
+
+### First version of layer B: one root step by the owner (replaced)
 
 A memory cgroup made at boot, with a total limit for all sessions that they cannot raise, and a child folder they may use.
 The owner installs one unit; it refers to no file a session can write (D-338).
@@ -165,16 +184,15 @@ The limits are caps, not reservations: together they may exceed R, and the floor
 | 2 | Memory guard, reusing memcap's process code | `memory_guard.py`, `tools/memcap.py`, `mypy.ini` | fake `/proc`, signal helper patched; victim choice; never outside the marker; one 300 MB real run in a private PID namespace | Opus | no (nothing starts it yet) |
 | 3 | Heartbeat check, alert and pause, owner notice, settings | `runner.py`, `actions.py`, `store.py` (additive), `status_snapshot.py`, `hostcheck.py` | stale heartbeat pauses; events become one notice each | Opus | yes |
 | 4 | Session side: env file, PostToolUse line, guard start | `claude_home/settings.json`, `claudehome.py`, a small hook script | settings merge; hook output; a throwaway session shows adj 900 and `ulimit` | Sonnet | affects every new session |
-| 5 | Root unit text, kit launch in the cgroup, Claude's cap, kit version | `ka_resume.sh`, `docker/host-kit/host_exec.py`, `host.py`, `setup_steps.py` | generated unit and run script; verification above on the host after the owner step | Opus | yes (launch) |
+| 5 | Design and security review, the limits service, launch in the cgroup, Claude's cap (layer B as changed) | `ka_resume.sh`, `docker/host-kit/host_exec.py`, `host.py`, `setup_steps.py` | generated unit and run script; verification above on the host after the owner step | Opus | yes (launch) |
 
 Order 1, 2, 3, 4, 5. Turn the pause in stage 3 on only after stage 4 has started the guard. Stage 1 alone protects the host
 from the containers; stages 2 to 4 cover the case that happened; stage 5 makes it hold even without the guard.
 
 ## Open questions for the owner
 
-1. May AFClaude ask you for the one root step (layer B)? Recommendation: yes. Without it the protection is our own watcher;
-   with it the system itself enforces the limit.
-2. Should the guard also end runaway commands of Claude sessions you start yourself? Recommendation: no, only sessions
+1. Answered (D-666): no step by hand, the system-level limit is part of every deployment.
+2. Settled by the task-manager as recommended (D-663): should the guard also end runaway commands of Claude sessions you start yourself? Recommendation: no, only sessions
    AFClaude started; yours get no limits from AFClaude.
-3. Are these sizes right: a quarter of the memory always left for everything else, all sessions together at most half, one
+3. Settled by the task-manager as recommended (D-663): are these sizes right: a quarter of the memory always left for everything else, all sessions together at most half, one
    session's commands at most a quarter? Recommendation: yes, changeable in settings.
