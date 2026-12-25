@@ -48,9 +48,9 @@ test("navigate updates the path and notifies subscribers", () => {
   const router = new Router(env);
   const seen: ViewName[] = [];
   router.subscribe((view) => seen.push(view));
-  router.navigate("stalled");
-  assert.equal(env.path, "/stalled");
-  assert.deepEqual(seen, ["stalled"]);
+  router.navigate("chats");
+  assert.equal(env.path, "/chats");
+  assert.deepEqual(seen, ["chats"]);
 });
 
 test("navigate with replace never pushes a new history entry", () => {
@@ -83,8 +83,18 @@ test("an unsubscribed listener stops receiving navigations", () => {
   const router = new Router(env);
   const seen: ViewName[] = [];
   const unsubscribe = router.subscribe((view) => seen.push(view));
-  router.navigate("docs");
+  router.navigate("window");
   unsubscribe();
   router.navigate("audit");
-  assert.deepEqual(seen, ["docs"]);
+  assert.deepEqual(seen, ["window"]);
+});
+
+test("the old addresses of pages that became part of another one lead on, in the address bar too", () => {
+  for (const [old, path, view] of [["/stalled", "/chats", "chats"], ["/driven", "/chats", "chats"],
+    ["/status", "/host", "host"], ["/docs", "/", "inbox"]] as const) {
+    assert.equal(resolve(old), view);
+    const env = fakeEnv(old);
+    assert.equal(new Router(env).current(), view);
+    assert.equal(env.path, path);
+  }
 });
