@@ -1,265 +1,311 @@
-# Phase 6c: read views (implementation plan)
+# Phase 6c: read pages (implementation plan)
 
-Plan for design §13 step 6c, with the parts of §3 (the top bar, F1–F9, F12, F13), §3.1 (the UX rules, the reserve-threshold UI, stage ETAs), §4 (the `status_snapshot`, a web container that imports no model code), §8 (the read endpoints, request polling), §9.8 (`SanitizedHtml`, CSP), §10.8 (RC links), §10.9 (owner previews) and §12 (contract and UI tests) that it builds: one typed read endpoint per view with its pydantic models and contract tests, the TS view over it, the shared read functions and the status snapshot that the temp dashboard and the dashboard both use, server-sanitised markdown and request-state polling. Each step in §5 is one worker branch; nothing is built yet.
+Plan for design §13 step 6c: give the colour-first pages (`dashboard_design/16_pages.md`, D-512) real data, read only. The pages exist as TS views over made-up data (`dashboard/web/src/views/`, `preview/*`); 6c adds the typed endpoints, the server-side reads behind them and, per page, a small adapter from the API types to the view's props. Writing is 7a and 7b; isolating project chats is task #131 (both only listed in §7). Each step in §5 is one worker branch of about 60 to 80 turns.
 
-Binding inputs: D-070 (the dashboard is built from scratch, not from the quickview's page), D-074 (purple accent, vibrant status colours, rigid but sleek), D-075 (only the key settings on the main views), D-083 (needs-input first, never stalls or untitled sessions), D-084 / D-085 (documents and the phase strip surface), D-137 / D-266 (the session/weekly ratio and the usage split, three-way: runs, design chats, other use), D-141 / D-258 (the threshold UI's numbers, computed in code), D-148 (display time zone), D-149 / D-196 (only owners see global settings; viewers see their project's questions read-only), D-161 (everything in the DB), D-166 / D-200 / D-201 / D-224 (show when the next run happens, assuming no more usage, labelled "Holding until"; a stopped run shows the next window), D-176 (decision summaries name the topic only), D-193 / D-197 (prompts system-wide, project variables), D-208 / D-209 (Python API, TS frontend, mypy --strict and TS strict), D-211 (non-blocking previews after every UI step), D-213 (cumulative stage ETAs), D-230 / D-249 (simple numbers, compact times and durations, instant tooltips with a "?" toggle for verbose ones, collapsed minor tasks, the lineup, no filler text), D-235 / D-239 (fail fast; display paths show the error and never pause), D-237 / D-238 (the task-manager's context and re-read cost), D-256 (no audit row per runner write), D-263 / D-279 (owner questions in plain words; questions in full in the UI, never a link to a file), D-268 / D-269 (Remote Control per category, maybe unneeded later), D-007 (existing libraries first), D-297 (no charts; the two usage lines are enough), D-298 (added users see the usage bars and "Holding until"; the AFClaude/own split, planner and threshold stay owner-only), D-299 (stalled sessions have no project and are owner-only), D-300 (every open question gets its own answer input).
+Binding inputs: D-512 (colour-first redesign; Home and the colour picker are the reference), D-433 (short left menu), D-453 (no separate task list; a phase shows its subtasks), D-452 (every notice names its project), D-455 / D-456 / D-448 / D-449 (where chats run), D-457 (each project has its own colour), D-508 / D-509 / D-513 / D-545 / D-569 (Decisions), D-502 to D-506 (priority, highlighting, repeating projects), D-298 / D-299 / D-196 / D-149 / D-192 (who sees what), D-297 (no charts), D-279 (questions in full), D-365 (past items stay reachable), D-538 (a setting with no effect is not shown), D-541 (no smallest-budget setting), D-562 (what the owner settled is not undone), D-198 (machine users can be owners), D-307 (one phase ahead), D-411 (one review per normal step, more for login and live code; finished branches share one full suite run).
 
 ## 0. Already decided
 
-- **One main read endpoint per view**, plus detail endpoints for drill-downs and pages of long lists. F1 has two: `inbox` (what 7a's answer write returns, §3 F1) and `overview`; the top bar has its own `topbar`, fetched by the app shell. Design §8's `messages` (7a, with F14 and D-246/D-250), `settings`, `users`, `backups` (7b) and `me` (6a W5) are not 6c.
-- **Two read sources, nothing else** (§4). (a) DB reads in a new module `read_views.py` (mypy --strict; imports only `store`, `schedule`, `project_docs`, `decisions`, `prompts`, `failstop` and `inbox` read helpers). (b) Everything that needs model code or host state (`pacing`, `limit_ratio`, `stage_eta`, `keepalive`, `compact_timing`, `run_metrics`, `fillup`, `~/.claude.json`, transcripts, tmux, the process list) comes from the `status_snapshot`, written on the runner side. A test walks the imports of `dashboard/*` and `read_views.py` and fails on any model module.
-- **The quickview's numbers move, they are not copied.** `export_quickview.py`'s blocks become calls into `read_views` and the snapshot builder, and its `status.json` stays byte-identical (a golden test over a fixture DB and a fixed clock). Until §10.7 retires the quickview, both pages show each number from the same function. D-070 forbids building the dashboard *from the quickview page*; sharing the computation in modules is not that.
-- **The snapshot is 3a S9(b)'s `status_snapshot` item, built here** (R1): one row per section, written by the job that runs the quickview export (a runner job since 3a S3, so every 3 min; the design's "at most once a minute" once 3a S9 runs it each loop). S9(b) keeps only `run_log` and `driven_sessions`.
-- **Errors (D-235, D-239(3)).** A DB read that fails answers 503 `unavailable` (6a's path). A snapshot section whose build raised is stored as an error section and shown as that error in its place: never the previous value, never a default. Every section carries its age; older than 3× its cadence it is marked stale, never shown as current. Display paths raise no alert and no pause of their own; a snapshot that stops being written is the runner heartbeat's alert (3a, D-257).
-- **Section models are concrete pydantic models** (no generics, so the generated TS names stay readable), validated when the web reads them. A payload that fails validation is an error section (logged as a bug), not a 500 for the whole view.
-- **Times are ISO 8601 UTC in the API** (§8). The client formats them in the user's display time zone (D-148): `today 23:00` / `tomorrow 04:00` / `Tue 23:00`, minutes as a superscript only when not :00 (D-230's addendum), durations `3w` / `3d` / `2h` / `<1h`, `~` only when estimated. These are pure TS functions with unit tests; the server never sends formatted strings.
-- **No explanatory text in pages** (D-230). Labels are nouns or numbers. Explanations live in a TS tooltip registry with a short and a verbose text per element (D-249's "?" toggle). §3.1's "one line explains the rule" of the threshold UI moves into its tooltip, because D-230 is the later decision.
-- **"Holding until"** (D-166/D-200/D-201/D-224): `pacing.next_run()`'s time assuming no more usage, with the forecast-based time as a smaller second line. It reads "Running" only while a run is going; after a run stops it shows the next window. While automation or the shown project is paused it reads "Paused" (the reason in the tooltip). The budget rule's details are only in the threshold panel.
-- **Read access** (*proposal*; 8a checks it against §2):
-  - Every list shows only projects the user holds a grant on (5a's `roles.visible_projects`). Viewers get the same cards without controls (D-196).
-  - F4 (the window planner), F5 (status), F13 (host) and the threshold panel are owner-only (D-149: global settings, budget, host).
-  - **The top bar and F1's usage bars and "Holding until" are visible to every grant, not owner-only** (D-298, answers question 2): the split between AFClaude and the owner's own use, the window planner and the threshold details stay owner-only as already listed above; without the bars and "Holding until", an added manager, editor or viewer can't tell when their project will be worked on.
-  - F12: owners see every row; everyone else sees the rows whose target resolves to a project they hold a grant on (5a's scope resolvers), never auth rows.
-  - F2 stalls: owner only, in full (D-299: stalled sessions have no project at all, not just the ones outside a project).
-- **Markdown is rendered on the server and then allowlist-sanitised** (§2), typed `SanitizedHtml` in the schema. That is a named string schema; codegen turns it into a branded TS type that only the API client produces, and the one raw-HTML sink renders it under a Trusted Types policy (§9.8). Rendered as markdown: questions (in full, D-279), docs, hand-off text, review reports. Shown as plain text: prompts, decision words.
-- **No charts** (D-297, answers question 1): the design's two charts (the per-session weekly-limit share, the week's usage split with forecast) are dropped; the two usage lines (session and week) are enough. uPlot is dropped from the runtime package list (back to the four packages of design §4); R2 needs no chart wrapper and no Trusted-Types check for one. The underlying numbers (the measured ratios, the 7-night window preview, the three-way split) stay as read endpoints and render as numbers/table rows, not a plotted series.
-- **F8 follows D-193/D-197:** default, override, the project's variable values and the prompt rendered for that project; no project override (4a P5 corrects §3 F8 and §8's `?project=` meaning).
-- **The pink preview marker (D-211) stays a quickview feature.** The final phase strip has no preview marker.
-- **F4's share is three-way (D-266):** runs and design chats (both AFClaude's) and other use. R12 updates §3 F4's "AFClaude vs user".
-- **Repository documents** (D-084, which the task-manager applied to the future dashboard; *proposal*): the web container can't read repositories (§9.8: data volume only). So the 10-min docs import also mirrors each project's Markdown files, read-only, into `docs` (kind `file`, named by repo path, with the quickview's `all_docs` exclusions). F9 lists them under the project docs.
-- **Paging:** lists take `limit` (capped per endpoint) and `before` (an id cursor); log docs page by entry, newest first. Each response is capped (256 KiB); a doc beyond it pages.
-- **Every question gets its own answer input** (D-300): the write side (an answer form per question) is 7a's, but the `inbox` endpoint's per-question `id` and `version` (§3.1) are what 7a binds each answer input to, so nothing here needs to change for it; F1 stays read-only in 6c (R3) and 7a adds the per-question inputs on top of this shape, not a single combined reply box.
+- **The views stay; 6c feeds them.** A page's data type in `views/` is the target. The API's models are generated into TS; one adapter per page (`web/src/data/<page>.ts`, on the pattern of `accountPage.ts`) maps them to the view's props. A view changes only where the server knows something it can't show yet, or can't deliver its shape (named per page in §4).
+- **One main read endpoint per page**, plus detail endpoints where the content doesn't fit one response (cap 256 KiB, `routes.RESPONSE_MAX`).
+- **Two read sources, nothing else** (design §4). DB reads in `dashboard/pages/*` over `read_views.py` (mypy --strict; no model code). Everything that needs model code or host state (`pacing`, `limit_ratio`, `stage_eta`, `keepalive`, `compact_timing`, `run_metrics`, `fillup`, `~/.claude.json`, transcripts, tmux, disk sizes) comes from the `status_snapshot`, written on the runner side. A test walks the imports of `dashboard/*` and `read_views.py` and fails on a model module.
+- **Errors (D-235).** A failed DB read is 503 `unavailable`. A snapshot section that failed to build is shown as that error, never as an older value or a default; a section older than 3x its cadence is marked stale. A part of a page that has no data source yet says so or is absent; it is never filled with a sample or a guess. A button whose write does not exist yet (7a, 7b) answers with a visible "not built yet" message.
+- **Times are ISO 8601 UTC**; the client formats them in the user's zone (D-148, D-230). The server sends no formatted times. Sentences the server has to word (History, a past night) carry instants as separate fields.
+- **Paging:** lists take `limit` and `before` (`api_types.PageParams`, built).
+- **Roles are enforced on the server.** A field the reader may not see is absent from the response, not hidden by the page. The router's page restrictions (`shell.ts` `RESTRICTED`) only mirror this.
+- **Markdown** is rendered and sanitised on the server (`dashboard/markdown.py`, `SanitizedHtml`, built) for documents, reports and hand-off text. Questions, decision words, prompts and messages reach today's views as plain text.
+- **"Holding until"** (D-166, D-200, D-201, D-224): `pacing.next_run()`'s time assuming no more usage; "Running" only while a run goes; "Paused" while paused.
 
-## 1. Today (as-is inventory)
+## 1. Today
 
-| view | data today | quickview code | missing | needs first |
-|---|---|---|---|---|
-| API layer | `dashboard/` (6a W1/W2, merged): endpoint table, error shape, schema + TS codegen, a contract-validating test client | — | path and query parameters (every query parameter is refused today); sessions (W5), TS scaffold (W3), preview build (W4) | 6a W3–W5 |
-| top bar | `failstop.pauses()`; `schedule` window; pacing's predicted week end; inbox count | `automation_block`, `window_info`, `next_run_block`, `needs_input` | runner dot: today `watcher_running` = `pgrep` on the host | 3a S2 (runner heartbeat) |
-| F1 inbox | `OPEN_QUESTIONS.md` (a file); `tasks` kind `question` and blocked tasks (`store.pending_user_input`) | `needs_input`, `_split_open_questions` (D-279 continuation lines) | questions and decision proposals in the DB; blocked tasks only once forwarded | 4b Q3, 5a A4 |
-| F1 overview | usage from the `~/.claude.json` cache (`ka.read_usage_cache`); `pacing.next_run` with `ka.run_active` / `pending_deferral` / `last_mile_next_slot`; `build_stages` over `store.list_tasks`; `stage_eta.gather` | `keepalive_and_usage`, `next_run_block`, `stages`, `eta_result` | the lineup (no function computes it), the D-230 important-task rule, "the current project" | R1, 3b S4 |
-| F2 stalls | `sessions`, `limit_hits`, `session_decisions`, `standing_rules`; `store.stalled_sessions` / `effective_decision`; `stalled.scan` | none (D-083 keeps stalls off the quickview) | a first-prompt snippet; the RC-held reason (dispatcher state) | 3a S2 (`stall_scan` job) |
-| F3 queue | `projects` (rank, priority), `tasks` (stage_seq, priority, estimated_sessions), `store.execution_order` | `stages()` (one project) | the flat order across projects with skip reasons; members | 3b S4, 5a |
-| F4 window | `window_days` / `window_tz` / `session_hours` through `schedule.py`; the limit_ratio snapshot on the latest sample; `usage_session_windows`, `usage_weekly_series` | `window_info`, `limits_block` | 7-night preview with DST nights and the weekly reset (numbers, no chart, D-297) | R1 |
-| F5 status | `runner_jobs` / `runner_runs` (3a S1); `run_log` (empty: nothing writes it yet); keepalive lines in `app_log`; `usage_reviews`; `scheduled_jobs`, nightly tasks; `stage_eta_log`; `pacing.threshold_info`; `compact_timing.context_block`; `run_metrics`; the fill-up plan | `latest_decision`, `next_review_block`, `threshold_block`, `context_block`, `fill_block`, `fillup_block`, `cron_entries` | `run_log` rows; the review's structured results (§7.7: "not built … with F5"); the ETA review score as data | 3a S2–S6, S9(b); R6 |
-| threshold panel | `pacing.threshold_info()` | `threshold_block` | — | R1 |
-| F6 driven | `driven_sessions` (6 rows: kind, tmux, project; `rc_url` never written), `handoffs` (9 rows); tmux has-session on the host | `tmux_block` (task-manager only) | the RC URL's source; live state | 3b S2, 3c; R7 |
-| F7 decisions | `decisions` (245 rows, D-242 mirror, FTS) | none (`DECISIONS.md` as a doc) | `project_id`, topic, links, proposals | 4b Q1–Q3 |
-| F8 prompts | `prompt_defaults`, `prompt_overrides`, `prompt_vars`, `prompts.render` (4a P1) | copies of `prompts/*.md` | bundles per session kind | 4a P2 |
-| F9 docs | `docs` / `doc_entries` (progress: 623 entries, ~124 KB; goals, alerts, exceptions, `review:*`); `build_stages` | `all_docs`, `doc_source`, `parse_goals` | `agent_proposals` / `agent_runs`; repository Markdown in the DB | 5a A4; R9 |
-| F12 audit | `audit_log` (~2.3k rows; actors owner / cli / mcp / runner) | none | a project per row; `user:<id>` actors | 5a A1/A3 |
-| F13 host | none (`host_checks` not built) | none | everything | 5b |
-| polling | `action_requests` (`store.get_request`) | none | — | 3b S5 (rows) |
+Built:
+- Endpoint table with path and query parameters, paging, roles, project checks, `SanitizedHtml` and codegen (6a; 6c R0).
+- Markdown rendering and sanitising (6c R2, Python side).
+- The `status_snapshot` table, `actions.snapshot_put` and the runner job `status_snapshot.py` (3a S9(b)), with four sections: `usage`, `next_run`, `threshold`, `runner`.
+- `run_log` decisions and `driven_sessions` rows written by the runners.
+- Sign-in, set-up and Account are live in the real app (6a, 6b): `app.ts` wires only these.
 
-## 2. Library research (D-007)
+Not built: every other read endpoint, `read_views.py`, any adapter. All other pages exist only over preview data.
 
-| need | chosen | also checked |
+No table or column exists at all for:
+
+| what the pages show | missing | in 6c |
 |---|---|---|
-| markdown → HTML on the server | markdown-it-py (CommonMark; raw HTML off with `html=False`; link schemes checked by `validateLink`; pure Python, maintained) | Python-Markdown (passes raw HTML through by default), mistune (looser CommonMark), commonmark.py (unmaintained) |
-| HTML allowlist sanitiser | nh3 (bindings to the Rust ammonia sanitiser; maintained; wheels for arm64 and amd64) | bleach (deprecated since 2023), html-sanitizer (pulls lxml), an own allowlist over markdown-it's tokens (possible, but §9.8 wants the sanitiser as its own second line) |
-| request polling | own (`setTimeout` with backoff in the client) | server-sent events (§8: only if polling proves too slow) |
+| a project's colour (every page, D-457) | `projects.color` | add the column; while empty, a fixed palette by project id |
+| highlighted (D-503) | a mark per project | absent (nothing is marked) until 7a |
+| repeating projects: steps, nights, last and next run (D-485 to D-487, D-506) | all of it, runner support included | the section is empty; needs its own stage |
+| the one priority list with splits (D-490, D-502, D-504) | a stored order below project rank | shows today's `store.execution_order` |
+| where chats run (D-455) | settings, place per project, any isolation | "server only" until #131: the choice is not on the page |
+| meaning colours, checks for everyone, "only for me" colours (D-472, D-473, D-496) | storage | defaults until 7b |
+| invites | a person invite | the list is empty until 7b |
+| a message box per project | inbox messages have a session, no project | threads appear under AFClaude's project only |
 
-No chart library is researched here: D-297 drops both of the design's charts, so uPlot is out of scope for 6c.
+Data that exists but doesn't fit:
+- **All 491 decisions are install-wide** (`project_id` is NULL), so the Decisions page would list everything under "For all projects" until they are sorted into projects.
+- Subtasks exist only where stage titles follow "Name N[x]: title" (`export_quickview.PHASE_RE`); any other stage is a phase without subtasks.
+- `main` has changes the preview branch lacks (a notice is dismissed as solved or replaced with a reason, D-564 / D-568; keep-alive and fill-up timing). Step S0 merges them first.
 
-Both Python packages are new direct dependencies, pinned with hashes next to 6a W10's `requirements.txt` and covered by `pip-audit`. R2 first confirms maintained wheels for Python 3.12 on both architectures. They are web-side only (`dashboard/markdown.py`); the quickview keeps its client-side marked + DOMPurify.
+## 2. Libraries (D-007)
 
-## 3. Design details
+| need | chosen | state |
+|---|---|---|
+| markdown to HTML | markdown-it-py with raw HTML off | built |
+| HTML allowlist | nh3 | built |
+| word diff (decision wording, prompts) | own, already in the views (`typoModel.diffWords`, `promptsModel`) | built |
+| charts | none (D-297); the views draw their own bars | n/a |
+
+No new package is needed.
+
+## 3. Design
 
 ### 3.1 Endpoints
-| name | path | view | who (§0) | content |
-|---|---|---|---|---|
-| `topbar` | `/api/v1/topbar` | shell | any grant | automation state (install + visible project pauses), runner dot state + detail, tonight's window, predicted week end, inbox count, snapshot age, the failed-DB-backup problems (D-350: `backup.problems()`; the big red banner above the top bar, design §3 / 03_main_flows, no pause, clears itself) |
-| `inbox` | `/api/v1/inbox` | F1 | per project | questions, forwarded blocked tasks, decision proposals: id, project, kind, title, text (`SanitizedHtml`, in full), asked at, `version`, `can_answer` |
-| `overview` | `/api/v1/overview` | F1 | any grant (D-298: the usage bars and Holding until are not owner-only) | session/week bars with reset times, Holding until, the current project's phase strip with ETAs, the lineup, each visible project's important tasks + the count of the rest |
-| `queue` | `/api/v1/queue` | F3 | per project | ranked projects with priority, stages by priority with ETA, important tasks + count, the flat execution order with each skip reason, members (5a) |
-| `project_tasks` | `/api/v1/projects/{project}/tasks` | F3 "+N more" | per project | every open task, paged |
-| `task` | `/api/v1/tasks/{id}` | F3 detail | per project | the task, its events, `version` |
-| `stalls` | `/api/v1/stalls?state=&own=` | F2 | owner (D-299: stalled sessions have no project, so no per-project access) | stalled sessions: title or cwd + first prompt (cwd stays as display info only, not a project reference), kind, reset time, the effective decision and its source; the standing rules |
-| `window` | `/api/v1/window` | F4 | owner | `window_days`, the next 7 windows (start, end, sessions, DST shift), the weekly reset, the measured ratios with their status (numbers only, no chart series, D-297) |
-| `usage` | `/api/v1/usage` | threshold panel (F5; F10 in 7b) | owner | `threshold_info`, the limits section, the next run with kind, reason and predicted end |
-| `status` | `/api/v1/status` | F5 | owner | each runner job (state, last ok, next due), the latest budget decisions, next usage review, the latest review's results, ETA review score, the task-manager's context (D-237/D-238), fill and fill-up, each snapshot section's age, the proposal queue length and oldest (§7.9) |
-| `runs` | `/api/v1/runs?component=&before=` | F5 | owner | a page of `run_log` |
-| `reviews` | `/api/v1/reviews?before=` | F5 | owner | usage review records with their structured results; the report via `doc` |
-| `driven` | `/api/v1/sessions/driven?ended=` | F6 | per project | tmux name, kind, project, state (live from the snapshot), RC link id, the latest hand-off's summary |
-| `handoffs` | `/api/v1/handoffs?session=&before=` | F6 | per project | hand-offs, rendered |
-| `decisions` | `/api/v1/decisions?project=&q=` | F7 | per project; install-wide: any grant | id, title, state, keywords, links |
-| `decision` | `/api/v1/decisions/{id}` | F7 | as above | the full entry |
-| `prompts` | `/api/v1/prompts` | F8 | any grant | names, the session kinds that use each, override state, "default changed since your edit" |
-| `prompt` | `/api/v1/prompts/{name}?project=` | F8 | any grant; `project` per project | default, override, diff, variables with the project's values, the rendered prompt |
-| `docs` | `/api/v1/docs?project=` | F9 | per project | the doc list (name, kind, updated), the phase strip, the lineup slice, the proposal queue summary |
-| `doc` | `/api/v1/docs/{project}/{name}?before=` | F9 | per project | a body doc rendered, or a page of a log doc's entries |
-| `proposals` | `/api/v1/proposals?project=&status=` | F9 | per project | agent proposals and run summaries (deciding: 7a) |
-| `audit` | `/api/v1/audit?project=&before=` | F12 | §0 | actor, via, action, target, changed fields with a short before/after |
-| `host` | `/api/v1/host` | F13 | owner | each check: status, last run, fix hint |
-| `request` | `/api/v1/requests/{id}` | polling | the requester; viewers of the target project | the request's state and result |
+All under `/api/v1`, all GET. O owner, M manager, E editor, V viewer; "any" = any grant; "per project" = filtered by grant, and an item of a project without a grant is a 404.
 
-**Project checks (from 6a S5; `phase6a_plan.md` §3.3).** The session role is only the highest over all projects; every endpoint above that is "per project" or "any grant" checks the projects itself (`Call.require_project`, `Call.visible_projects`, `Endpoint.project`).
-- An item addressed by id resolves its project first (`Endpoint.project` as a resolver, or `require_project` in the handler): an item of a project without a grant is a 404, like an unknown id.
-- A row that belongs to no project is owner-only; stalled sessions are owner-only.
-- The usage split, the planner and the thresholds are absent from the response for non-owners (not just hidden by the page).
-- Viewers see questions without the right to answer them.
-- The role matrix of every per-project endpoint has the case "viewer on A, manager on B".
+| name | path | who | content |
+|---|---|---|---|
+| `topbar` | `topbar` | any | paused, runner state, Claude login and backup problems, "for you" count, snapshot age |
+| `home` | `home` | any; parts per §3.6 | `HomeData` without the past items |
+| `past` | `past?before=` | per project | a page of past items with their replies |
+| `picture` | `pictures/{id}` | the item's readers | image bytes |
+| `decisions` | `decisions?project=&q=&before=` | any; project entries per project | the list: id, title, project, state, date, waiting; with `q`, hits with the field and piece |
+| `decision` | `decisions/{id}` | as above | the full entry, its links with titles, open changes |
+| `projects` | `projects` | per project | the list and what each block shows |
+| `project` | `projects/{project}` | per project | phases with subtasks, threads, lately, goals, report titles, suggestions, place |
+| `doc` | `docs/{project}/{name}?before=` | per project | a report rendered, or a page of a log's entries |
+| `priority` | `priority` | per project | the order as pieces, marks |
+| `chats` | `chats` | per project; stopped part O | stopped chats, rules, running and finished sessions with the latest hand-off |
+| `request` | `requests/{id}` | requester, readers of the target | state of a run-now request (7a/7b poll it) |
+| `board` | `settings/board` | any | only the tiles the reader may open |
+| `settings` | `settings` | O | every registry entry with its value; secrets masked |
+| `hours` | `hours` | O | week, zone, the next 7 nights, usual hours, figures, past nights |
+| `server` | `server` | O | health facts, copies, history range, move steps |
+| `people` | `people` | O all; M their projects' members (D-192) | people, computers (O), projects |
+| `history` | `history?before=&q=&actor=&project=` | O all; others their projects, never sign-in rows | worded changes |
+| `prompts` | `prompts` | O all; M, E only per-project values (D-197) | texts, variables, projects' values |
 
-### 3.2 Parameters (R0)
-`Endpoint.params: type[Model] | None` is one model for the path and query parameters (`extra="forbid"`; strings coerced to int/bool only here). It is validated before the handler (422 with field paths), and a repeated key is refused. Codegen emits OpenAPI `parameters`, and the TS client function takes a typed params object. An endpoint without `params` still refuses every query parameter, as in 6a.
+Account keeps its built endpoints.
 
-### 3.3 The snapshot (R1)
-- Table `status_snapshot(section, account_id, computed_at, state ok|error, payload JSON, error, builder, version, PRIMARY KEY (section, account_id))`, added through `store.py`'s migrations. `builder` is the payload format's version.
-- Sections: `usage`, `next_run`, `threshold`, `limits`, `eta` (per stage id + assumptions), `fill`, `fillup`, `context`, `next_review`, `runtime` (tmux alive per driven session; the watcher process until 3a S8). No `charts` section (D-297 drops both charts; the series numbers that would have fed one live in `limits` and `usage` instead, already bounded by those sections' own caps).
-- `status_snapshot.py` (not on the strict list: display code over untyped model modules) builds every section once: `build(now) -> {section: (state, payload | error)}`. `write()` stores them through one registered `actions.py` action (`snapshot.put`, runner actors only, one transaction, no audit row, like D-256's runner rows). The quickview export calls `build` once, writes, then derives `status.json` from the same values. The once-a-day `stage_eta` log stays a side effect of building the `eta` section.
-- Size cap: 64 KiB per section (over it = an error section).
-- `dashboard/snapshot_models.py` holds one pydantic model per section. A contract test builds every section from fixtures and validates it.
+### 3.2 Parameters (built)
+`Endpoint.params` is one model for path and query parameters (`extra="forbid"`), validated before the handler; codegen emits the typed client arguments. An endpoint without `params` refuses every query parameter.
 
-### 3.4 Shared read functions (R1)
-`read_views.py` returns plain typed dicts and dataclasses (no pydantic: `test_export_quickview` also runs on the host's Python 3.9). The handlers map them to the response models.
+One addition (S1): an endpoint that answers bytes (`picture`), because the dispatcher only returns JSON models today: the stored image `mime` as content type, `X-Content-Type-Options: nosniff`, `Cache-Control: private`, the same role checks.
 
-| function | moves from | used by |
+### 3.3 The snapshot
+Built: table `status_snapshot(section, account_id, computed_at, state, payload, error, builder, version)`, written by `actions.snapshot_put`, 64 KiB per section, job every minute. S2 adds sections and `dashboard/snapshot_models.py` (one pydantic model per section, checked when the web reads; a failing payload is that section's error, logged as a bug):
+
+| section | from | used by |
 |---|---|---|
-| `automation(conn)` | `automation_block` | top bar, quickview |
-| `phase_strip(conn, project, eta)` + `PHASE_RE` | `build_stages`, `_phase_status` | F1, F9, quickview |
-| `important(tasks)` | new (D-230: blocked or needs input, in progress, or the project's top stage priority) | F1, F3, F9 |
-| `lineup(conn, eta, limit=10)` | new (§3.5) | F1, F9 |
-| `inbox_cards(conn, projects)` | `needs_input`'s DB part (the `OPEN_QUESTIONS.md` parse stays in the quickview until 4b Q3) | F1, quickview |
-| `window_preview(conn, now, nights=7)` | `window_info` | F4, top bar, quickview |
-| `runner_health(conn, now)` | new, over `runner_jobs` / `runner_runs` (replaces `cron_entries` after 3a) | F5, top bar |
-| `snapshot(conn, now)` | new: rows + age + stale flag | every view that shows model numbers |
-| `stalls`, `queue`, `driven`, `handoffs`, `decisions`, `docs`, `doc_page`, `audit`, `request` | new | their views |
+| `eta` (per stage, plus assumptions) | `stage_eta.gather` | Home, Projects, Priority |
+| `fill` (fill, fill-up, expected start) | `export_quickview.fill_block`, `fillup_block`, `next_run_block` | Home |
+| `context` (tokens, threshold, break-even, prompt cache) | `export_quickview.context_block`; cache expiry and re-read cost (D-237) from `compact_timing` | Home |
+| `split`, `review`, `limits` | `usage_split`, `export_quickview.next_review_block`, `limits_block` | Home, Hours |
+| `usual` (hours the owner usually uses Claude, per weekday; empty until four weeks of samples) | `usage_samples` | Hours |
+| `runtime` (alive and state per driven session) | `export_quickview.tmux_block`, `driven.py` | Chats, Projects |
+| `host` (disk free and size per place, database size, app and Claude versions) | `hostcheck` | Server |
 
-The snapshot side gets `keepalive_and_usage`, `next_run_block`, `runner_state`, `threshold_block`, `limits_block`, `limits_from_snapshot`, `eta_result`, `eta_summary`, `fill_block`, `fillup_block`, `context_block`, `next_review_block`, `tmux_block` and `watcher_running`.
+`status.json` of the temp dashboard is not rebuilt on top of this: the temp dashboard is retired after 8d (stage 51), so the earlier idea of moving every block into shared functions is dropped. A section calls the quickview's block function where one exists, so both pages show the same number.
 
-### 3.5 Lineup, current project, skip reasons
-- **Order (D-064):** all high stages in project rank order, then medium, then low. This is one store function, shared with 3b S4's pick and `stage_eta.open_stages`. R1 checks they agree and makes them one function if they don't.
-- **Current project:** the project of the run that is going (3b S4 puts it on the start's `run_log` line and the task-manager's `driven_sessions` row); otherwise the next pick.
-- **Lineup:** the ordered open stages after the current project's current phase or stage: position, project, stage, cumulative ETA (D-213). At most 10 items; no text.
-- **Skip reasons (F3's flat order):**
-  - from the DB: install paused, project paused (`project_pauses`), no ready task, a higher priority tier still open;
-  - from the host: at the limit, the owner holds the session; read from the last start's `run_log` line.
+### 3.4 Module layout (lets page steps run side by side)
+S1 creates all of these as empty stubs and registers them, so a later step touches only its own files:
 
-### 3.6 View details
-- **F2:** `stalled.scan` stores a first-prompt snippet (`sessions.first_prompt`, additive, first 200 characters; §1's "short snippets"). The RC-held skip comes from the dispatcher's `handled` state and shows "continue it from the app" (§10.8).
-- **F5 review results:** `python3 usage_review.py results set <review> --file F` lets the review session write its structured results through an audited action. They are stored as a telemetry record next to `usage_reviews`: universal vs user-specific findings as `{text, kind}` items, plus the backtest numbers (bias, sd, rmse, n). The review prompt asks for them; the report doc stays.
-- **F6 RC link (§10.8):** see R7. The page stores and sends the session id only; the TS builds the link. A session launched without RC (D-269's setting off) shows none.
-- **F12:** before/after shows the changed field names and values cut to 80 characters; secrets are never in audit rows (5a/6a's rule), and the endpoint drops any field named in a deny list as a second line.
+- `dashboard/pages/__init__.py`: `ENDPOINTS` = the page modules' tuples; `routes.py` appends it.
+- `dashboard/pages/<page>.py`: that page's models, handlers and `ENDPOINTS`.
+- `dashboard/web/src/data/<page>.ts`: adapter; `data/index.ts` and `app.ts` list every page once.
+- `test_dashboard_page_<page>.py`, `web/src/data/<page>.test.ts`.
+- `mypy.ini` lists every stub.
+
+`read_views.py` holds only what two or more pages use (S3): project references (id, name, colour, highlighted, canWrite), phases with subtasks and ETA, order and lineup, message threads, "for you" count, problems.
+
+Generated files (`dashboard/schema.json`, `web/src/api/types.gen.ts`) conflict between parallel branches: never merge them by hand, run `python -m dashboard.codegen` after each merge. `glossary.ts`, `styles.css` and `views/visibility.ts` are shared too; two steps must not edit them at once.
+
+### 3.5 Order, lineup, current project
+- **Order:** `store.execution_order` (high, medium, low by project rank; D-064) until 7a stores the one list of D-502. The pages get pieces (project, phase, task) in that order, so later only the server changes.
+- **Current project:** the project of the run that is going (`driven_sessions`, `run_log`); otherwise the next pick.
+- **Lineup:** the open phases after the current one, with cumulative ETA (D-213), at most 10.
+
+### 3.6 Who sees what
+| part | O | M | E | V |
+|---|---|---|---|---|
+| usage bars, "Holding until" (D-298) | yes | yes | yes | yes |
+| owner tiles (split, forecast, context, cache, host, fill, review) | yes | no | no | no |
+| questions, threads | all | own projects | own projects | read, no box (D-196) |
+| notices of a project | all | own projects | own projects | own projects |
+| notices about no project | yes | no | no | no |
+| stopped chats and rules (D-299) | yes | no | no | no |
+| running chats, documents, phases | all | own | own | own |
+| decisions for all projects | yes | read | read | read |
+| Hours, General, Server, colours of everyone (D-149, D-473) | yes | no tile | no tile | no tile |
+| People | all | own projects | no | no |
+| History | all | own projects | own projects | own projects, no undo |
+| Prompts | all | values of own projects (D-197) | same | no |
 
 ### 3.7 Frontend
-- One file per view under `dashboard/web/src/views/`. Shared components:
-  - `Card`, `Chip` (D-074 status colours), `UsageBar` (the only bar, D-230), `HoldingUntil`, `PhaseStrip`, `Lineup`, `TaskList` (important tasks + "+N more");
-  - `SectionError`, `Stale`, `SanitizedHtml` (no `Chart` component: D-297 drops both charts);
-  - 6a's `Tooltip`.
-- `src/tips.ts`: one entry `{short, verbose}` per tooltip key. A test fails on a missing key, and lists every static text node of each view (render-to-string) for gate 8a's no-filler review.
-- Refresh: a view fetches when it opens. The top bar and F1 re-fetch every 60 s while the page is visible. No client cache of truth (§4).
-- `pollRequest(id)`: every 2 s, backing off to 10 s, until a terminal state. After 10 min it shows an error, never "pending" forever. 7a and 7b's writes use it.
-- Preview (D-211): typed dummy fixtures per endpoint in `src/preview/fixtures/`, so a schema change breaks the build, not the preview. The task-manager redeploys the preview after each view step.
+The real app routes as the preview does (`router.ts`). A page fetches when opened; the top bar and Home refetch every 60 s while visible; no client cache of truth. Loading and failed states are the views' own (`load: "loading" | "failed"`). The preview keeps its demo data; a test builds each adapter from a fixture of the API model, so a schema change breaks the build.
 
-## 4. Order and dependencies
+## 4. Pages
 
-- **Before the TS views:** 6a S1 (the frame and Home with dummy data; R3 connects that Home view to real data). The Python endpoints can be built after W2 (merged) with the test authenticator. Real filtering needs 6a S5. Endpoints declare their minimum role from the start, so W9's matrix covers them.
-- **R0 first:** 6a code under `dashboard/` only; nothing live imports it.
-- **R1 after the 3a merge:** S2–S6 edit `export_quickview.py` and `actions.py`. R1 edits `export_quickview.py`, `store.py` and `actions.py`, which every live process imports. So it is built in a worktree and merged alone, with no other step editing `store.py` or `actions.py` at the same time. Deploy: files only (the next export run uses them); the table is created on connect.
-- **R2** after R0 and W3.
-- **R3** after R1 and R2. The full inbox needs 4b Q3 and 5a A4; the lineup needs 3b S4. Before those, the cards show what the DB has (`kind='question'` tasks, blocked tasks), never a pointer to a file (D-279).
-- **R4** after R1, 3b S4 and 5a A3 (members).
-- **R5** after R2; its `stalled.py` change is live code (worktree).
-- **R6** after R1 and R2. The run log needs 3a S9(b). The review results edit `usage_review.py` (live) and the review prompt.
-- **R7:** the spike can run any time. The writer edits the SessionStart hook path in `keepalive.py` (live), so it comes after 3a S6's watcher refactor.
-- **R8:** decisions on today's table after R2; topic, links and proposals after 4b Q1/Q3; the per-kind bundles after 4a P2.
-- **R9** after R2; proposals after 5a A4; the mirror edits `project_docs.py`'s import (live).
-- **R10:** the audit after 5a A3; host after 5b.
-- **R11** with R3, or any time after R0.
-- **R12** last.
-- No dashboard deploy before 8b. Only R1, R5, R6, R7 and R9's runner-side parts reach the live system (and the quickview), each deployed like any runner change.
+"Settled" = the owner's own decisions say what the page shows, or it is the reference. "May change" = the shape is the task-manager's (D-519) or was rebuilt after a complaint and not answered yet: build it later, and look for new decisions first.
+
+### Settled
+
+#### 4.1 Home (reference; `views/home.ts`, `types.ts` `HomeData`)
+| shows | from today | missing |
+|---|---|---|
+| questions with options, pictures, blocking, in full | `tasks` (`kind='question'`, blocked and forwarded), `tasks.options`, `pictures` | the picture endpoint |
+| proposals to confirm (O) | open questions with `decision_id` | none |
+| replies for you, threads per project | `store.inbox_threads`, `needs_input`, `answer_parts`, suggested answers | a thread's project (only AFClaude's); `sorting` / `heldUntil` / `noted` mapped from `status`, `verdict`, `hold` |
+| notices with their project (D-452) and replies | `store.list_notices`, `inbox_messages.notice_id` | none |
+| Past: dismissed notices, answered questions, decided items, closed threads (D-365) | `list_notices(include_dismissed)`, `past_questions`, `past_owner_decisions`, `inbox_past_threads` | one merged, paged list; "solved" / "replaced by" from `main` |
+| usage bars, Holding until | snapshot `usage`, `next_run` | none |
+| owner tiles | snapshot `threshold`, S2's sections, `host_checks` | S2 |
+| problems: login, backup (D-320, D-350) | `claude_auth.state`, `backup.problems()` | the red banner above the top bar |
+| plan of the current project, phases' subtasks `{id, title, state}` (D-453), lineup | `store.list_tasks`, `export_quickview.build_stages` | §3.5; the grouping moves to `read_views` |
+| Last run: per project what was done, what stopped it | `tasks.done_at` / `result_summary`, `agent_runs.summary`, `run_log`, `run_metrics` run ends | nothing computes it |
+
+#### 4.2 Colours (`projectSettings.ts` `ColoursPage`, `palette.ts`)
+Shows each project's shared colour and the default it was given, the meaning colours, the checks, "only for me" and the animation level (kept in the browser). Today there is nothing but project names. 6c delivers `color` and `defaults` through `projects`; the rest stays at its defaults. All saving is 7a/7b.
+
+#### 4.3 Decisions (`views/decisions.ts`, `decisionModel.ts`)
+| shows | from today | missing |
+|---|---|---|
+| projects with counts, "For all projects" (D-508) | `decisions.project_id` | the entries are unsorted (all install-wide) |
+| title, words (never rewritten) | `title`, `words` | none |
+| later quotes ("Added later", "Clarified", "Owner's addition") | extra lines in `body` | a parser, tested over every stored body |
+| the rule; AFClaude's reading; applies to; source; state | `summary`, `interpretation`, `scope`, `source`, `status` / `state` | `source` and `updated_by` in plain words |
+| what touches it, both ends, with the replaced part | `decision_links` (refines, requires, conflicts), `supersedes` text, D- numbers named in the text | parse `supersedes` into links with `part`; the view's `needs` = `requires`, `replaces` = supersedes |
+| effective keywords, topics | `keywords` + `keywords_added` - `keywords_removed`, `decision_topics` | none |
+| previous wording, last change | `audit_log` rows of `decision.edit` | none |
+| who, when, confirmed | `author`, `date` (as written), `confirmed_at/by` | date to ISO; a person's name instead of "owner" |
+| "To confirm": proposals and waiting changes | `state='proposed'`, questions with `decision_id` | none |
+| search over all fields | done in the browser in the preview | the data (about 300 KB) exceeds the response cap: search moves to the server (`q=`, FTS or LIKE, with the hit's field and piece) and an entry loads when opened |
+
+View changes: ids become strings (`D-`, `M-` entries) instead of numbers; `search` / `hits` take the server's hits. New, talk, fix typos, confirm: 7a.
+
+#### 4.4 Projects and a project's page (`projects.ts`, `projectPage.ts`, `projectTypes.ts`)
+| shows | from today | missing |
+|---|---|---|
+| blocks: name, colour, x/y, state (working, for you, turn, idle, paused), step marks, what runs and for how long | `projects`, `project_pauses`, `tasks`, snapshot `runtime`, `eta` | the colour column; the state rule (run going, then open question, then next in lineup, then idle) |
+| repeating section (D-506) | nothing | no storage: absent |
+| messages at the top, newest first (D-461) | as Home | per-project threads |
+| phases with status colours, count, what comes next (D-546), subtasks | as Home | none |
+| Lately | done `tasks` | none |
+| Goals | a project's `docs` "goals", `export_quickview.parse_goals` | move the parser to `read_views`; no goals document = empty |
+| Reports: all the project's documents (D-084) | `docs` / `doc_entries` (progress, alerts, exceptions, `review:*`) | repository Markdown mirrored into `docs` (kind `file`; 512 KiB per file, 400 per project, over the cap = alert) |
+| Decisions count, opens there (D-555) | `decisions` | none |
+| Suggestions while proposals wait | `agent_proposals` with status `proposed` | its `summary` is the sentence |
+| where chats run, who would newly reach the server (D-455) | grants | "server" until #131; AFClaude's own project has no choice |
+| built in, about | AFClaude's project, `projects.description` | a flag in the response |
+
+#### 4.5 Priority (`priority.ts`, `priorityModel.ts`)
+| shows | from today | missing |
+|---|---|---|
+| one list of pieces (project, phase, task), no repeating ones | `store.execution_order`, `tasks` | the stored list (7a) |
+| highlighted on top | nothing | marks (7a) |
+| banner "order changed, waits for the task-manager" (D-535) | nothing | `confirmed` = the current order until 7a |
+
+#### 4.6 Chats (`chats.ts`, `chatsModel.ts`; D-547, D-565)
+| shows | from today | missing |
+|---|---|---|
+| stopped: title or first words, folder, stopped and reset times, remote, answer (O) | `stalled_sessions`, `effective_decision`, `sessions` | `sessions.first_prompt` (200 characters, written by `stalled.scan`); the remote-control flag from the dispatcher's state |
+| rules | `store.list_rules` | none |
+| running and finished: plain name, Claude name, kind, project colour, state, times | `driven_sessions`, `names.py`, snapshot `runtime` | the states `saving` / `waiting` from that section |
+| link into Claude | `driven_sessions.rc_url` (never written) | a source for it (S8b); until then "Find it in Claude by this name" |
+| latest hand-off: summary, done, doing, next | `store.latest_handoff` | none |
+
+### May still change
+
+#### 4.7 Settings board (`settingsBoard.ts`)
+Eight tiles, each with a small picture of its page, from the same read functions as the pages; the server sends only the tiles the reader may open (§3.6).
+
+#### 4.8 General (`general.ts`, `generalModel.ts`)
+| shows | from today | missing |
+|---|---|---|
+| every setting with value, default, bounds, choices, section | `actions.settings()` | the endpoint; secrets masked |
+| "Changed by you" | setting rows | telling the owner's changes from what set-up wrote |
+| hidden while without effect (D-538) | `views/visibility.ts` | none |
+
+`shell.ts` lets a manager open General; D-149 allows owners (and co-owners) only: change it to owner.
+
+#### 4.9 Hours (`hours.ts`, `hoursModel.ts`)
+| shows | from today | missing |
+|---|---|---|
+| the week: start and session count per day, or off (D-539) | `window_days`, `window_tz` | none |
+| the next 7 nights with clock changes; the weekly-reset marker (design §3 F4) | `schedule.windows`, the reset from `usage` | the endpoint sends both; the view shows neither yet |
+| usual hours hatched, the sentence's warning | nothing | snapshot `usual` |
+| Kept for you, last hours; the figures behind them | `reserve_threshold`, `last_mile_hours`, snapshot `threshold`, `limits` | words for "a full session has cost ..." from the numbers; "insufficient data" passed through |
+| a past night: what it did or why it did not start | `run_log` decisions, done tasks | one sentence per night |
+
+#### 4.10 Server (`server.ts`, `serverModel.ts`)
+| shows | from today | missing |
+|---|---|---|
+| verdict and checks with fixes | `host_checks`, `runner_jobs`, the heartbeat | the check `e2e` of `hostcheck.py` is not in the view's `CheckName` |
+| copies, "go back" bar with gaps | `backups`, `backup_problems`, the WAL archive state | the oldest restorable moment and the gaps |
+| free space, database size, last copy, version, folders | settings, `backups` | snapshot `host` |
+| Move | steps done on the server | progress can't show while the move lock stops the web service: 6c shows the steps only |
+
+#### 4.11 People (`people.ts`, `peopleModel.ts`)
+People and their grants (with the group a grant comes from), owners, computers (machine users, last seen), projects with colour and place, the public address: from `list_users`, `list_grants`, `machine_tokens`. Missing: invites (none stored), pictures of people (none). Managers get only their projects' members. The computers may move to Server (open in task #143).
+
+#### 4.12 Prompts (`prompts.ts`, `promptsModel.ts`)
+| shows | from today | missing |
+|---|---|---|
+| moments, each text with a plain name and one line | `prompts.PROMPTS` | per prompt `name`, `moment`, `what` (a test requires all three) |
+| default, override, "default changed", who gets it | `prompts/*.md`, `prompt_overrides.base_outdated`, `used_by`, `BUNDLES` | none |
+| placeholders: system sample, project values | `prompt_vars`, the variables' docs | a sample per system variable |
+
+The route is owner-only although managers and editors set project values (D-197): S14 opens it for them with values only, no overrides.
+
+#### 4.13 History (`history.ts`, `historyModel.ts`)
+| shows | from today | missing |
+|---|---|---|
+| days; who (person, chat, AFClaude), project colour, one sentence, old and new value | `audit_log` (about 21,000 rows) | a sentence per action (every registered action is either worded or listed as hidden, tested); the project from the target; secrets never sent |
+| Undo, why not, "changed since" | nothing | 7b: `can: false`, "Undoing comes later" |
+| search, older | nothing | server-side `q`, paging |
+
+#### 4.14 Account
+Live. Only its board tile is new (from the account overview and passkeys), in S9.
 
 ## 5. Steps
 
-**R0: endpoint parameters and read conventions.**
-- **Build:** `Endpoint.params` (§3.2); the cursor/limit convention; a `visible_projects` hook on `Call` (5a fills it; until then tests inject it); codegen for `parameters` and typed client arguments; the `SanitizedHtml` named string schema and its branded TS type.
-- **Tests:** a bad, unknown or repeated parameter gives 422 with no input echo; path ints coerced, nothing else; the schema's `parameters` match the models; the staleness check; an endpoint without `params` still refuses a query.
-- **Done when:** `test_dashboard`, `test_typing` and `check_public` are green. Deploy: none.
-- **Risk:** query coercion weakening `strict=True`. It is limited to the params model, and a test passes `"1.5"` and `"true"` where an int is expected.
+Sizes are worker turns. Every step: its page test, the TS tests, `test_dashboard`, `test_typing`, `check_public`; the task-manager redeploys the preview (D-211). "Live" = changes modules the running system imports, so a worktree and its own review (D-411).
 
-**R1: shared read functions and the status snapshot.**
-- **Build:** §3.3 and §3.4: `read_views.py` (strict list), `status_snapshot.py`, the table and `snapshot.put`, `dashboard/snapshot_models.py`; `export_quickview.py` on both; the one ordering function (§3.5).
-- **Tests:**
-  - `status.json` byte-identical before and after (fixture DB, fixed clock, stubbed usage cache and transcript);
-  - a section that raises is stored as an error and shown as one; size cap; stale after 3× cadence;
-  - the import boundary of `dashboard/*` and `read_views.py`;
-  - every section validates against its model;
-  - `test_export_quickview`, `test_stage_eta`, `test_pacing`, `test_actions` green.
-- **Done when:** suites green; one live export run writes every section (the task-manager checks the rows and the page).
-- **Risk:** a slower export from writing the snapshot (one transaction of ~12 rows; measured in the report). A section that silently drifts from the quickview: the golden test covers every block.
+| step | content | files | size | runs beside |
+|---|---|---|---|---|
+| S0 | merge `main` into the preview branch | conflicts only | 20 | alone |
+| S1 | frame: page and adapter stubs, app wiring, the bytes endpoint and pictures, `projects.color` (additive) | `routes.py`, `dashboard/pages/*`, `web/src/app.ts`, `web/src/data/*`, `store.py`, `mypy.ini` | 70 | alone; live |
+| S2 | snapshot sections and their models; `sessions.first_prompt` | `status_snapshot.py`, `dashboard/snapshot_models.py`, `stalled.py`, `store.py` | 70 | S3; live |
+| S3 | `read_views.py` (project references, phases, order and lineup, threads, problems), import-boundary test, `topbar` | `read_views.py`, `pages/topbar.py`, `data/topbar.ts`, `shell.ts` | 70 | S2 |
+| S4 | Home: questions, proposals, threads, notices, past, login and backup banner | `pages/home.py`, `data/home.ts` | 80 | S6, S7 |
+| S5 | Home: usage, Holding until, owner tiles, plan, lineup, Last run (after S2 and S4) | same | 60 | S6, S7 |
+| S6 | Decisions: parsers, list, entry, server search; the view's string ids | `pages/decisions.py`, `data/decisions.ts`, `decisionModel.ts`, `decisions.ts`, `preview/recordsDemo.ts`, `recordSamples.ts` | 80 | S4, S5, S7 |
+| S7 | Projects list and page: blocks, phases, lately, goals, suggestions; colours for the Colours page | `pages/projects.py`, `data/projects.ts` | 70 | S4 to S6 |
+| S7b | documents: the `doc` endpoint and the repository Markdown mirror | `pages/docs.py`, `project_docs.py` | 60 | S8; live |
+| S8 | Priority, Chats, `requests/{id}` | `pages/priority.py`, `pages/chats.py`, their adapters | 70 | S7b |
+| S8b | the Claude link of a session: spike (does a remote-control session give its id to the SessionStart hook?), then the writer | `docs/rc_server_mode.md`, `identity_hook.py`, `actions.py` | 60 | page steps; live |
+| S9 | Settings board and General; owner-only route | `pages/settings.py`, `data/settings.ts`, `shell.ts` | 60 | S10 to S13 |
+| S10 | Hours, with the seven nights and the reset marker | `pages/hours.py`, `data/hours.ts`, `hours.ts` | 70 | S9, S11 to S14 |
+| S11 | Server | `pages/server.py`, `data/server.ts` | 70 | S9, S10, S12 to S14 |
+| S12 | People | `pages/people.py`, `data/people.ts` | 50 | S9 to S11, S13, S14 |
+| S13 | History | `pages/history.py`, `data/history.ts` | 70 | S9 to S12, S14 |
+| S14 | Prompts: names and moments in the registry, values for M and E | `pages/prompts.py`, `data/prompts.ts`, `prompts.py`, `shell.ts` | 60 | S10 to S13; live |
+| S15 | role matrix over all pages, a browser run of every page at 390 px against a fixture DB (no CSP violation), README file table, design §3 / §8 / §13 | tests, docs | 60 | alone, last |
 
-**R2: rendering and frontend kit.**
-- **Build:** `dashboard/markdown.py` (markdown-it-py with raw HTML off, links limited to http(s), mailto and relative; then nh3 with a fixed tag/attribute allowlist, `rel="noopener noreferrer"`); the `SanitizedHtml` component with its Trusted Types policy; the TS formatters (§0); the colour tokens per status; `tips.ts`. No chart library (D-297): `package.json` stays at the four runtime packages of design §4, not five.
-- **Tests:**
-  - an XSS corpus (script, event handlers, `javascript:` and `data:` links, SVG, nested markdown/HTML tricks) → nothing executable survives;
-  - the source check still finds no other raw-HTML sink;
-  - formatter tables (DST days, :00 vs :30, every duration unit, `~`).
-- **Done when:** as R0 plus the TS suite; `npm audit` and `pip-audit` clean.
-- **Risk:** none chart-related (D-297 removes that surface). The markdown/sanitiser pipeline is the remaining XSS-relevant risk, covered by the corpus test above.
+`shell.ts` is touched by S3, S9 and S14: not at the same time. `store.py` by S1 and S2: S2 starts after S1. No dashboard deploy before 8b; only the live steps reach the running system.
 
-**R3: top bar and F1.**
-- **Build:** `topbar`, `inbox`, `overview` (§3.1); the shell's top bar; the F1 view: inbox cards first (D-083), read-only until 7a; then the bars, Holding until, phase strip, lineup and per-project important tasks.
-- **Tests:**
-  - contract tests per endpoint and role (a viewer sees cards without `can_answer`; another project's cards are absent);
-  - a question shows in full, multi-line (D-279);
-  - Holding until's states (running, stopped → next window, paused, error, stale);
-  - the important/collapsed rule;
-  - the lineup order on a fixture with two projects and mixed priorities.
-- **Done when:** the view at 390 px in a headless browser with zero CSP violations (screenshot in the report); preview fixtures added.
-- **Risk:** F1 getting crowded on a phone. Everything below the cards is numbers and chips, and the per-project inputs (7a) take their space later.
-
-**R4: F3 queue.**
-- **Build:** `queue`, `project_tasks`, `task`; the view with two tabs (projects, flat order); ETAs with their assumptions one tap away (D-213).
-- **Tests:** skip reasons per kind; "+N more" counts; paging; the ETA "?" when unknown.
-- **Done when / Risk:** as R3. Host skip reasons can be old (the last start's): each shows its time.
-
-**R5: F2 stalls.**
-- **Build:** `stalls`; `sessions.first_prompt` in `stalled.scan`; the view (newest first, own sessions hidden by default, "decided" filter, RC-held note).
-- **Tests:** `test_stalled` for the snippet (length cap, only the first user entry); the effective decision and source per rule kind; owner-only for sessions outside projects.
-- **Done when:** as R3, and the live scan fills the snippet for new stalls.
-- **Risk:** the snippet holding something private from the owner's own sessions. Those are owner-only, as the transcript itself is.
-
-**R6: F4, F5 and the threshold panel.**
-- **Build:** `window`, `usage`, `status`, `runs`, `reviews`; `usage_review.py results set` and the review prompt's instruction; the views (numbers only, no charts, D-297).
-- **Tests:**
-  - the 7-night preview over both DST nights;
-  - `insufficient data` passed through, never a number;
-  - the three-way split (D-266);
-  - the threshold panel's fields equal `threshold_info()` on a fixture;
-  - review results round trip;
-  - `test_usage_review` green.
-- **Done when:** as R3, and the next real review writes its results.
-- **Risk:** the review session not writing results. A review without them shows "no results" as an error on the record (D-235), not an empty list.
-
-**R7: F6 and the RC link.**
-- **Build:**
-  - (a) a spike: does a per-session `--remote-control` session expose its bridge session id, through `~/.claude/sessions/<pid>.json` (undocumented; preflight already reads it) or `CLAUDE_CODE_BRIDGE_SESSION_ID` in a SessionStart hook (documented for server threads)? Prefer the documented hook if it fires in per-session mode; result in `docs/rc_server_mode.md`.
-  - (b) the existing SessionStart hook writes it through an audited `driven.rc_url` action.
-  - (c) `driven` and `handoffs`, and the view.
-- **Tests:** the hook path with a fake env; a session without RC shows none; hand-offs rendered and paged.
-- **Done when:** a live task-manager start fills `rc_url`, and the link opens the session (the owner taps it once; non-blocking).
-- **Risk:** the id source changing with a Claude Code update. The host checks (5b) gain a check that a fresh RC session reports one.
-
-**R8: F7 and F8.**
-- **Build:** `decisions`, `decision`, `prompts`, `prompt`; keyword and FTS filter; per-project rendering with variable values; the diff for "default changed since your edit".
-- **Tests:** visibility (install-wide vs project); FTS and LIKE fallback; rendered prompt equals `prompts.render` for the project; unknown names give 404.
-- **Done when:** as R3 for what 4a/4b have built; the rest of the view waits for them, with no stand-in data.
-
-**R9: F9.**
-- **Build:** `docs`, `doc`, `proposals`; the repository-Markdown mirror in the docs import (§0); the view (phase strip, lineup, docs, proposal queue read-only).
-- **Tests:** log paging by entry; a body doc rendered once; the mirror's exclusions and size cap; proposals filtered by project and status.
-- **Done when:** as R3, and the live import mirrors AFClaude's files.
-- **Risk:** a large repository bloating the DB. Each file is capped at 512 KiB, and a project's files at 400 (over the cap = an alert, not a silent cut).
-
-**R10: F12 and F13.**
-- **Build:** `audit` and `host` with their views.
-- **Tests:** per-role row filtering; the deny list; the before/after cut; each host check state, a never-run check shown as such.
-- **Done when:** as R3 (F13 once 5b's `host_checks` exist).
-
-**R11: request polling.** `request` and `pollRequest` (§3.7). **Tests:** terminal states stop polling; backoff; 10-min error; a request of another project → 404 (not 403, no existence leak). **Done when:** used by the fixtures' run-now card in the preview.
-
-**R12: docs.** Design §3 (F4's three-way split, F8 without project overrides, the threshold line as a tooltip), §4 (snapshot as built), §8 (the endpoint list and `params`), §13 6c status; README file table (`read_views.py`, `status_snapshot.py`, `dashboard/markdown.py`); the mypy list; 3a plan S9(b) pointing here.
+Tests per page, beside the contract test: each role of §3.6 including "viewer on A, manager on B"; a response without the fields the role may not see; empty data; a failed snapshot section; paging where there is any.
 
 ## 6. Questions for the owner
 
-None open. D-297 answers the former question 1 (no charts, numbers only) and D-298 answers the former question 2 (added users see the usage bars and "Holding until"; the split, planner and threshold stay owner-only); see §0.
+Already asked and waiting (task #143): tall hints, the order inside a conversation, computers on the Server page, one ordered list instead of high / medium / low, changes in a decision chat counting at once.
+
+New; both can wait until their step:
+1. **Decisions per project.** All 491 decisions are stored as "for all projects", so the new page would show one long list there. Should the task-manager sort them into their projects (only the clear cases, the rest stays "for all")? Suggestion: yes, before S6 is shown.
+2. **Repeating projects.** The pages show them, but nothing on the server can run one yet. Should this be a stage of its own after 7b? Suggestion: yes; until then the section is not shown.
+
+## 7. For later stages
+
+Not planned here (D-307).
+
+- **7a / 7b (writing):** every button on the pages; the stored priority list, splits and highlighting; project colours, meaning colours and per-user colours; a message box per project (messages need a project); files sent from the dashboard (D-451, D-560; today only pictures are stored); confirm and change-by-chat for decisions, typo runs; invites and reset links; undo in History with an answer for conflicts; checks, copies, move progress. `phase7_plan.md` predates the redesign and needs this same comparison first. To settle there too: who may reorder the one list (the preview lets managers, `phase7_plan.md` says owners), and who confirms a project decision's proposal (D-192: editors and managers; D-322: the owner, for changes of the owner's own).
+- **#131 (isolation):** the settings `chat_places` and `chat_place_default`; a place per project, written only by owners after a fresh sign-in check; grant or invite with "move the project too" as one atomic write; AFClaude's own project fixed to the server; a non-owner's new project never gives them server access (on an install that offers only the server, only owners create projects); the warning with names (D-455); the server as this install's default (D-456).
+- **Own stage:** repeating projects (flow, schedule, run on press; D-485 to D-487).
