@@ -3545,15 +3545,22 @@ body:has(.welcome-pool) .preview-banner,
   border-radius: 12px;
 }
 
+/* at the top of the screen and in the browser's top layer, so nothing lies over it */
 .guide-caption {
-  max-width: min(260px, calc(100vw - 16px));
-  padding: 0.45rem 0.75rem;
+  inset: calc(env(safe-area-inset-top, 0px) + 8px) 0 auto;
+  width: fit-content;
+  max-width: min(300px, calc(100vw - 16px));
+  margin: 0 auto;
+  overflow: visible;
+  padding: 0.45rem 0.9rem;
   border: 2px solid var(--ring, var(--accent));
   border-radius: 14px;
   background: var(--bg);
   color: var(--fg);
-  font-size: 14px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
+  font-size: 15px;
   font-weight: 700;
+  text-align: center;
 }
 
 /* the gesture shown (guideShow.ts): points of no size on a layer over the window */
@@ -3576,58 +3583,64 @@ body:has(.welcome-pool) .preview-banner,
   inset: 0;
 }
 
-.guide-at,
-.guide-hand,
-.guide-arrow {
+.guide-at {
   top: 0;
   left: 0;
   width: 0;
   height: 0;
 }
 
-.guide-hand svg,
-.guide-arrow svg {
-  position: absolute;
-  overflow: visible;
-  filter: drop-shadow(0 4px 6px rgb(0 0 0 / 0.45));
-}
-
-.guide-hand path,
-.guide-arrow path {
-  fill: var(--fg);
-  stroke: var(--bg);
-  stroke-width: 3px;
-  stroke-linejoin: round;
-  paint-order: stroke;
-}
-
-.guide-hand .guide-nail {
-  fill: color-mix(in srgb, var(--paint) 45%, var(--fg));
-  stroke: none;
-}
-
-.guide-hand {
+/* the drop: a square with one corner drawn out, turned so that the point is up. Its rim in the text's colour
+   keeps it apart from a tile of the same paint */
+.guide-show .guide-body {
+  top: -19px;
+  left: -19px;
+  width: 38px;
+  height: 38px;
   z-index: 1;
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 0.45));
+}
+
+.guide-drop {
+  inset: 0;
+  box-sizing: border-box;
+  border: 2.5px solid var(--fg);
+  rotate: 45deg;
+  background: radial-gradient(circle at 36% 38%, color-mix(in srgb, var(--paint) 35%, #fff) 0 9%, var(--paint) 30%);
+}
+
+/* lies on the thing under a drop that does not touch it */
+.guide-shadow {
+  top: -7px;
+  left: -16px;
+  width: 32px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.7);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--fg) 30%, transparent);
+  filter: blur(1.5px);
 }
 
 .guide-spot,
-.guide-trail {
-  border-radius: 46% 54% 57% 43% / 55% 44% 56% 45%;
-}
-
-.guide-spot {
-  inset: -19px auto auto -19px;
+.guide-ripple {
+  top: -19px;
+  left: -19px;
+  box-sizing: border-box;
   width: 38px;
   height: 38px;
-  background: var(--paint);
+  border-radius: 46% 54% 57% 43% / 55% 44% 56% 45%;
   opacity: 0;
 }
 
-.guide-trail {
-  inset: -13px auto auto -13px;
-  width: 26px;
-  height: 26px;
-  background: var(--paint);
+.guide-spot {
+  border: 1.5px solid var(--fg);
+  background: color-mix(in srgb, var(--paint) 70%, transparent);
+}
+
+/* the ring of paint a tap pushes out */
+.guide-ripple {
+  border: 5px solid var(--paint);
+  box-shadow: 0 0 0 1.5px var(--fg);
 }
 
 .guide-ghost {
