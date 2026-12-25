@@ -2800,3 +2800,23 @@ select {
   background: transparent;
   padding: 8px;
 }
+
+/* the preview's list of what is missing */
+.preview-todo {
+  flex-basis: 100%;
+}
+
+.preview-todo summary {
+  min-height: 2.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.preview-todo ul {
+  margin: 0 auto 0.5rem;
+  padding-inline-start: 1.25rem;
+  max-width: 34rem;
+  text-align: start;
+}
