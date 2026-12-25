@@ -1,7 +1,6 @@
-// On / Paused (D-498): one button, filled in the colour of its state, with its word; a press oozes the other
+// On / Paused (D-498): one button, filled in the colour of its state, with its word and no icon (D-548); a press oozes the other
 // state's colour over it (flow.ts, class "toned"). Only the looks and the press: the caller says the state.
 import { h } from "preact";
-import { Icon } from "./icons.ts";
 
 export type Tone = "ok" | "warn" | "error";
 
@@ -9,7 +8,7 @@ export type Tone = "ok" | "warn" | "error";
 const WORDS = ["On", "Paused", "Problem"] as const;
 
 export function StateButton(props: { readonly tone: Tone; readonly word: typeof WORDS[number];
-  readonly paused: boolean; readonly className: string; readonly label: string; readonly onClick: () => void }) {
+  readonly className: string; readonly label: string; readonly onClick: () => void }) {
   const { tone } = props;
   return h("button", {
     type: "button",
@@ -20,7 +19,6 @@ export function StateButton(props: { readonly tone: Tone; readonly word: typeof 
     "aria-label": props.label,
     onClick: props.onClick,
   }, [
-    h(Icon, { key: "icon", name: props.paused ? "play" : "pause" }),
     h("span", { key: "words", className: "toned-words" }, WORDS.map((word) =>
       h("span", { key: word, className: word === props.word ? "toned-word" : "toned-word toned-word--room",
         "aria-hidden": word === props.word ? undefined : "true", "data-word": word },

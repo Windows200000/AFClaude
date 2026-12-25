@@ -160,7 +160,7 @@ function Automation(props: { readonly state: ShellState; readonly onTogglePause:
     control: canPause,
     className: "automation",
     children: canPause
-      ? h(StateButton, { tone: look.level, word: look.word, paused: state.paused, className: look.pill,
+      ? h(StateButton, { tone: look.level, word: look.word, className: look.pill,
         label: `${problem ? "Problem. " : ""}${state.paused ? "Resume" : "Pause"} AFClaude`,
         onClick: () => props.onTogglePause?.() })
       : h("span", { className: `${look.pill} pill--static` }, h("span", { className: "automation-label" }, look.word)),
