@@ -2116,6 +2116,95 @@
     ],
     "title": "TimeZoneResponse",
     "type": "object"
+   },
+   "TopBarResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/topbar.",
+    "properties": {
+     "backup_failing_since": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Backup Failing Since"
+     },
+     "can_pause": {
+      "title": "Can Pause",
+      "type": "boolean"
+     },
+     "for_you": {
+      "title": "For You",
+      "type": "integer"
+     },
+     "login_expired_since": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Login Expired Since"
+     },
+     "paused": {
+      "title": "Paused",
+      "type": "boolean"
+     },
+     "runner": {
+      "enum": [
+       "working",
+       "idle",
+       "problem"
+      ],
+      "title": "Runner",
+      "type": "string"
+     },
+     "state_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "State At"
+     },
+     "why": {
+      "anyOf": [
+       {
+        "enum": [
+         "signed_out",
+         "runner_silent",
+         "state_unread",
+         "stopped_on_error"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Why"
+     }
+    },
+    "required": [
+     "paused",
+     "runner",
+     "why",
+     "for_you",
+     "can_pause",
+     "login_expired_since",
+     "backup_failing_since",
+     "state_at"
+    ],
+    "title": "TopBarResponse",
+    "type": "object"
    }
   }
  },
@@ -3712,6 +3801,36 @@
     },
     "summary": "Whether the first owner is still to be set up.",
     "x-access": "public"
+   }
+  },
+  "/api/v1/topbar": {
+   "get": {
+    "operationId": "topbar",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TopBarResponse"
+        }
+       }
+      },
+      "description": "What the top bar shows: paused, the runner's state, problems and how much waits for the reader."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "What the top bar shows: paused, the runner's state, problems and how much waits for the reader.",
+    "x-access": "session",
+    "x-role": "viewer"
    }
   }
  }

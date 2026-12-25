@@ -397,6 +397,31 @@ sup {
   font-size: 17px;
 }
 
+/* a part that is being read, or could not be (views/loadState.ts) */
+.load-state {
+  color: var(--muted);
+}
+
+.load-state--failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  color: var(--status-error);
+  font-weight: 700;
+}
+
+.load-state--failed .button {
+  min-height: 44px;
+}
+
+/* a press whose write comes later (phase 7): said, in the colour of what needs a look */
+.unbuilt {
+  margin: 0;
+  padding: 0.5rem 1rem;
+  color: var(--status-warn);
+}
+
 /* ---- shared pieces -------------------------------------------------------- */
 
 /* one entry of a list: set apart by a line above it, never boxed */

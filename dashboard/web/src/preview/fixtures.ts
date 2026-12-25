@@ -41,6 +41,8 @@ const OIDC_SETTINGS: EndpointTypes["auth_oidc_settings"]["response"] = {
 
 export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["response"] } = {
   health: { status: "ok", db: "ok" },
+  topbar: { paused: false, runner: "idle", why: null, for_you: 0, can_pause: true, login_expired_since: null,
+    backup_failing_since: null, state_at: null },
   setup_status: { status: "open" },
   setup_check: { state: "open", kind: "first_owner", username: null },
   setup_begin: {
