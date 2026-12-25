@@ -1229,6 +1229,9 @@ class LoginTest(Base):
         self.assertEqual(c.go(foreground=True), 0)
         self.assertFalse(any("claude auth login" in p for p in self.pushes))
         self.assertFalse(any("Practice run" in p for p in self.pushes))
+        # the ready push names the command that works, never a button (the quickview has none)
+        self.assertIn(f"`python3 {os.path.join(self.new_root, 'AFClaude', 'tasks.py')} automation resume`", self.pushes[-1])
+        self.assertNotRegex(self.text() + "".join(self.pushes), r"(?i)\btap\b")
 
     def calls(self):
         return [(a, kw) for a, kw in self.run.calls if a[:2] == ["claude", "-p"]]
@@ -2309,6 +2312,8 @@ class RollbackTest(Base):
         self.assertTrue(os.path.isdir(self.new_root))                       # the new folders stay for a look
         self.assertFalse([x for x in cmds if "automation resume" in x])    # automation stays paused
         self.assertIn("paused", self.pushes[-1])
+        self.assertIn(f"`python3 {os.path.join(self.old, 'tasks.py')} automation resume`", self.pushes[-1])
+        self.assertNotRegex(self.pushes[-1], r"(?i)\btap\b")
 
     def test_a_failed_rollback_is_an_alert_with_the_way_on(self):
         self.run.fail = lambda cmd: 1 if "unfence" in cmd else 0
