@@ -3684,6 +3684,13 @@ body:has(.welcome-pool) .preview-banner,
   position: relative;
 }
 
+/* as .shell: a bubble that opens past the edge, before it is moved in, must not widen the page (a phone reports
+   that as a new size, which closes it) */
+.bare,
+.filetest {
+  overflow-x: clip;
+}
+
 .bare-help {
   position: absolute;
   top: 0.5rem;
