@@ -232,7 +232,7 @@ function Colour(props: PageProps & { readonly colours: LinkProps }) {
 
 export function ProjectPage(props: PageProps & { readonly back: LinkProps; readonly page: ProjectsProps["page"] }) {
   const { project, back, page } = props;
-  const link = (name: "decisions" | "docs", label: string, count: number, tip: string) => h(Tooltip, {
+  const link = (name: "decisions", label: string, count: number, tip: string) => h(Tooltip, {
     text: tip,
     control: true,
     children: h("a", { className: "pj-link", ...page(name) }, [label, h("span", { className: "pj-aside" },
@@ -250,7 +250,6 @@ export function ProjectPage(props: PageProps & { readonly back: LinkProps; reado
         isEmpty(project) ? h(Empty, props) : null,
         h("nav", { className: "pj-links", "aria-label": `More of ${project.name}` }, [
           link("decisions", "Decisions", project.decisions, "What was settled for this project, in the words used."),
-          link("docs", "Notes", project.notes, "Its goals, its progress and what went wrong."),
         ]),
         h(Colour, { ...props, colours: page("colors") }),
       ]),
