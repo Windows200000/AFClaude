@@ -1,17 +1,8 @@
-// How a tooltip comes out of what it explains (D-459): as liquid. The element's coloured part swells, a neck
-// stretches, thins and tears, the drop shoots over, overshoots and divides into the bubble and the window
-// above the finger. Plain rounded shapes under one filter that lets near ones run into each other ("goo");
-// the real bubble and window are only faded in underneath, so no word is ever scaled. Gone after POUR_MS.
-
-export const POUR_MS = 300;
-/** From one explanation to the next the drop only travels. */
-export const TRAVEL_MS = 240;
-/** The share of the time at which what is underneath starts to show, and at which the paint has left it. */
-const SHOWN = 0.42;
-/** A thread thinner than this the filter swallows; the neck tears at this length. */
-const NECK = 5.5;
-const TEARS = 110;
-const GONE = 0.64;
+// How a tooltip comes out of what it explains (D-459, D-501): as thick liquid. A drop shows at once at the
+// element's edge, creeps over to where the bubble stands, unevenly, and oozes out into it; closing, it goes
+// back the same way. One outline of a fixed number of points, computed ahead: it clips the real bubble and
+// a sheet of paint under its words, so no word is ever scaled or moved, and only clip-path and opacity
+// move (no script per frame). The same outline lets one movement go on from where the paint is.
 
 export interface Box {
   readonly left: number;
@@ -20,207 +11,281 @@ export interface Box {
   readonly height: number;
 }
 
-/** A rounded rectangle by its middle; a circle when `r` is half of both sides. */
-export interface Shape {
+export interface Point {
   readonly x: number;
   readonly y: number;
-  readonly w: number;
-  readonly h: number;
-  readonly r: number;
 }
+
+/** The outline: the left side from the top down, then the right side from the bottom up. */
+export type Outline = readonly Point[];
 
 export interface Ends {
   /** The coloured part it comes out of. */
   readonly from: Box;
   readonly bubble: Box;
-  readonly glass: Box | null;
-  /** Where the one before it stood: the drop comes from there. */
-  readonly last: Box | null;
 }
+
+/** Opening takes this long, by the bubble's size; closing is somewhat quicker. */
+export const OPEN_MS = { least: 450, most: 700 } as const;
+export const CLOSE_MS = { least: 300, most: 400 } as const;
+/** Points along the neck and along the bubble, on each side. */
+const NECK_POINTS = 10;
+const BODY_POINTS = 18;
+/** The bubble's own corner. */
+const CORNER = 10;
+/** A drop on a long way drags a tail of at most this length. */
+const TAIL = 120;
+const STEPS = 32;
 
 const clamp = (value: number, least = 0, most = 1): number => Math.max(least, Math.min(most, value));
 const lerp = (a: number, b: number, by: number): number => a + (b - a) * by;
-/** The share of the way from `start` to `end` that `t` has gone. */
 const span = (t: number, start: number, end: number): number => clamp((t - start) / (end - start));
 const out = (by: number): number => 1 - (1 - by) ** 3;
-/** Past the mark and back. */
-const over = (by: number, far = 1.7): number => 1 + (far + 1) * (by - 1) ** 3 + far * (by - 1) ** 2;
-const middle = (box: Box): readonly [number, number] => [box.left + box.width / 2, box.top + box.height / 2];
+const smooth = (by: number): number => by * by * (3 - 2 * by);
 
-const circle = (x: number, y: number, radius: number): Shape => ({ x, y, w: 2 * radius, h: 2 * radius, r: radius });
+export function openTime(bubble: Box): number {
+  return Math.round(clamp(400 + (bubble.width + bubble.height) * 0.7, OPEN_MS.least, OPEN_MS.most));
+}
 
-/** The paint at a share `t` of its time. */
-export function pourShapes(t: number, ends: Ends): Shape[] {
-  const { from, bubble, glass, last } = ends;
-  const [bx, by] = middle(bubble);
-  // the point of the coloured part that looks at the bubble
-  const sx = clamp(bx, from.left + Math.min(8, from.width / 2), from.left + from.width - Math.min(8, from.width / 2));
-  const sy = clamp(by, from.top, from.top + from.height);
-  const far = Math.max(1, Math.hypot(bx - sx, by - sy));
-  const [ux, uy] = [(bx - sx) / far, (by - sy) / far];
-  const root = clamp(Math.min(from.width, from.height) / 2 + 5, 10, 17);
+export function closeTime(bubble: Box): number {
+  return Math.round(clamp(openTime(bubble) * 0.58, CLOSE_MS.least, CLOSE_MS.most));
+}
 
-  const shapes: Shape[] = [];
-  // the drop: from the element, or on its way from the one before
-  const shot = last === null ? over(span(t, 0.08, 0.45) ** 1.7, 1.2) : out(span(t, 0, 0.42));
-  const [ox, oy] = last === null ? [sx, sy] : middle(last);
-  const x = lerp(ox, bx, shot);
-  const y = lerp(oy, by, shot);
-  const size = last === null ? lerp(root * 0.7, root * 1.25, clamp(shot)) : lerp(18, root * 1.25, shot);
+/** The paint at a share `p` of the way out. */
+export function oozeOutline(p: number, { from, bubble }: Ends): Outline {
+  const down = bubble.top + bubble.height / 2 >= from.top + from.height / 2;
+  const way = down ? 1 : -1;
+  // where it leaves the element, and how far it is from there to the bubble
+  const edge = down ? from.top + from.height : from.top;
+  const gap = Math.max(0, way * ((down ? bubble.top : bubble.top + bubble.height) - edge));
+  const reach = way * ((down ? bubble.top + bubble.height : bubble.top) - edge);
+  const root = clamp(Math.min(from.width, from.height) / 2, 13, 18);
+  const bx = bubble.left + bubble.width / 2;
+  const sx = clamp(bx, from.left + Math.min(root, from.width / 2), from.left + from.width - Math.min(root, from.width / 2));
 
-  // the bulge: it swells, gives the drop off, swings back and is gone
-  const swell = out(span(t, 0, 0.12));
-  const back = span(t, 0.24, 0.55);
-  const lean = last === null ? swell * 6 * (1 - back) - Math.sin(back * Math.PI * 2) * 5 * (1 - back)
-    : Math.sin(span(t, 0, 0.45) * Math.PI) * Math.min(far * 0.45, 46);
-  const bulge = root * swell * (1 - span(t, 0.38, 0.58)) * (1 + 0.25 * Math.sin(span(t, 0, 0.2) * Math.PI));
-  const [hx, hy] = [sx + ux * lean, sy + uy * lean];
-  if (bulge > 1) {
-    // small coloured parts (a dot, a line, a tag) swell as they are
-    if (from.width <= 64 && from.height <= 30 && lean < 10) {
-      const grow = 8 * swell * (1 - back);
-      const [fx, fy] = middle(from);
-      shapes.push({ x: fx, y: fy, w: from.width + grow, h: from.height + grow,
-        r: Math.min(from.width, from.height) / 2 + grow / 2 });
+  // the front creeps over; the tail stays at the element for a while and is then drawn in
+  const front = lerp(root, reach, 1 - (1 - span(p, 0, 0.46)) ** 2);
+  const tail = Math.min(front - 1.6 * root, Math.max(lerp(-root * 0.7, gap, smooth(span(p, 0.36, 0.9))),
+    Math.min(gap, front - bubble.height - TAIL)));
+  const near = clamp(gap, tail, front);
+  // round as a drop while it travels, the bubble's own corners as it lands
+  const corner = Math.min(lerp(64, CORNER, smooth(span(p, 0.35, 0.9))), (front - tail) / 2);
+  const domed = 1 - smooth(span(p, 0.45, 0.9));
+  // it spreads once it is there: when the front reaches the bubble's place
+  const arrival = 0.2 * clamp(gap / Math.max(1, reach));
+
+  const us: number[] = [];
+  const neck: number[] = [];
+  for (let index = 0; index < NECK_POINTS + BODY_POINTS; index += 1) {
+    const inNeck = index < NECK_POINTS;
+    // more points at the ends, where the corners are
+    const share = inNeck ? index / NECK_POINTS : (1 - Math.cos((index - NECK_POINTS) / (BODY_POINTS - 1) * Math.PI)) / 2;
+    us.push(inNeck ? lerp(tail, near, share) : lerp(near, front, share));
+  }
+  const middles = us.map((u) => lerp(sx, bx, smooth(gap === 0 ? 1 : clamp(u / gap))));
+  // thinnest in the middle of the neck, thinner as time goes
+  for (const u of us) {
+    const along = gap === 0 ? 1 : clamp(u / gap);
+    neck.push(root * (1 - 0.4 * Math.sin(along * Math.PI) * span(front, 0, gap + 1)) * (1 - 0.6 * smooth(span(p, 0.35, 0.85))));
+  }
+  const sides = [-1, 1].map((side) => {
+    let half = us.map((u, index) => {
+      const depth = clamp((u - gap) / bubble.height);
+      // each place spreads at its own time: a lobe that pushes ahead and one that follows
+      const late = 0.03 + arrival + 0.08 * depth + 0.12 * (0.5 + 0.5 * Math.sin(depth * 4 + side * 2.2));
+      // the neck keeps its own width; the step into the bubble is a slope
+      const spread = out(span(p, late, late + 0.55)) * smooth(clamp((u - gap + 30) / 30));
+      const full = side * ((side < 0 ? bubble.left : bubble.left + bubble.width) - middles[index]!);
+      return lerp(neck[index]!, full, spread);
+    });
+    // soft as paint is: no step between a place and its neighbours
+    const soft = 1 - smooth(span(p, 0.7, 1));
+    for (let pass = 0; pass < 4; pass += 1) {
+      half = half.map((value, index) => index === 0 || index === half.length - 1 ? value
+        : lerp(value, (half[index - 1]! + 2 * value + half[index + 1]!) / 4, soft));
     }
-    shapes.push(circle(hx, hy, bulge));
+    return half.map((value, index) => {
+      const end = Math.max(0, Math.min(us[index]! - tail, front - us[index]!));
+      // a drop's ends are domes across its whole width; a landed bubble's are its corners
+      const short = end < corner ? 1 - Math.sqrt(Math.max(0, 1 - ((corner - end) / corner) ** 2)) : 0;
+      const inset = lerp(corner * short, value * short, domed);
+      return middles[index]! + side * Math.max(0, value - inset);
+    });
+  });
+  const left = us.map((u, index): Point => ({ x: sides[0]![index]!, y: edge + way * u }));
+  const right = us.map((u, index): Point => ({ x: sides[1]![index]!, y: edge + way * u }));
+  if (!down) {
+    left.reverse();
+    right.reverse();
   }
-  // the neck between the two: thinner the longer it gets, and then it tears. Under NECK the filter would
-  // swallow it, so it goes from that to nothing at once
-  const length = Math.hypot(x - hx, y - hy);
-  const thick = Math.min(bulge, size) * (1 - 0.5 * span(length, 20, TEARS));
-  if (bulge > 1 && length < TEARS && t < 0.45) {
-    const beads = Math.ceil(length / 5);
-    for (let bead = 1; bead < beads; bead += 1) {
-      const at = bead / beads;
-      // waisted: thinnest in the middle
-      const waist = 1 - 0.55 * Math.sin(at * Math.PI) * span(length, 12, TEARS);
-      shapes.push(circle(lerp(hx, x, at), lerp(hy, y, at), Math.max(NECK, thick * waist)));
-    }
-  }
-
-  // it divides: into the bubble, and into the window where there is one
-  const open = span(t, 0.32, 0.54);
-  if (open === 0) {
-    // drawn out along its way while it flies
-    shapes.push(circle(x, y, size));
-    shapes.push(circle(x - ux * size * 0.7 * (1 - span(t, 0.2, 0.34)), y - uy * size * 0.7 * (1 - span(t, 0.2, 0.34)),
-      size * 0.75));
-    return shapes;
-  }
-  for (const into of glass === null ? [bubble] : [bubble, glass]) {
-    const [tx, ty] = middle(into);
-    const way = over(open, 1.1);
-    const wide = lerp(2 * size, into.width - 2, way);
-    const high = lerp(2 * size, into.height - 2, over(span(open, 0.1, 1), 1.4));
-    shapes.push({ x: lerp(x, tx, out(open)), y: lerp(y, ty, out(open)), w: wide, h: high,
-      // round as a drop for most of the way, square only as it lands
-      r: lerp(Math.min(wide, high) / 2, 10, open ** 3) });
-  }
-  return shapes;
+  return [...left, ...right.reverse()];
 }
 
-/** How much of the bubble (and window) shows, and of the paint over it. */
-export function pourAlpha(t: number): { readonly under: number; readonly paint: number } {
-  return { under: span(t, SHOWN, 0.53), paint: 1 - span(t, SHOWN + 0.04, GONE) };
+/** The bubble's own outline, as the movement ends. */
+export const boxOutline = (bubble: Box): Outline =>
+  oozeOutline(1, { bubble, from: { left: bubble.left + bubble.width / 2, top: bubble.top - 1, width: 0, height: 0 } });
+
+/** From one outline to another, the places nearest the goal first: it flows over, stretching. */
+export function flowOutline(from: Outline, to: Outline, t: number): Outline {
+  const goal = { x: to.reduce((sum, at) => sum + at.x, 0) / to.length, y: to.reduce((sum, at) => sum + at.y, 0) / to.length };
+  const far = from.map((at) => Math.hypot(at.x - goal.x, at.y - goal.y));
+  const least = Math.min(...far);
+  const range = Math.max(1, Math.max(...far) - least);
+  return to.map((at, index) => {
+    const late = 0.3 * (far[index]! - least) / range;
+    const by = out(span(t, late, late + 0.7));
+    return { x: lerp(from[index]!.x, at.x, by), y: lerp(from[index]!.y, at.y, by) };
+  });
 }
 
-const SVG = "http://www.w3.org/2000/svg";
-
-function part(name: string, attributes: Readonly<Record<string, string | number>>): SVGElement {
-  const element = document.createElementNS(SVG, name) as SVGElement;
-  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
-  return element;
+/** One movement: the outline and how much of the two sheets covers the bubble, by the share of its time. */
+export interface Movement {
+  readonly ms: number;
+  outline(t: number): Outline;
+  /** How far out it is, which says what the sheets show: 0 at the element, 1 the bubble. */
+  out(t: number): number;
 }
 
-let running: (() => void) | null = null;
+/** Out of the element; or on from where the paint is, when there is some. */
+export function opening(ends: Ends, paint: { readonly outline: Outline; readonly out: number } | null): Movement {
+  const ms = openTime(ends.bubble);
+  if (paint === null) return { ms, outline: (t) => oozeOutline(t, ends), out: (t) => t };
+  const goal = boxOutline(ends.bubble);
+  // the new words come under the paint and out of it
+  return { ms, outline: (t) => flowOutline(paint.outline, goal, t), out: (t) => lerp(0.15, 1, t) };
+}
 
-/** Takes the paint away at once; what was under it shows as it is. */
+/** Back the same way; broken off on the way out, it turns round where it is. */
+export function closing(ends: Ends, at: { readonly outline: Outline; readonly out: number } | null): Movement {
+  const start = at?.out ?? 1;
+  const back = (t: number): number => start * (1 - smooth(t));
+  return {
+    ms: closeTime(ends.bubble),
+    out: back,
+    outline: (t) => {
+      const goal = oozeOutline(back(t), ends);
+      if (at === null) return goal;
+      const by = smooth(span(t, 0, 0.4));
+      return goal.map((to, index) => ({ x: lerp(at.outline[index]!.x, to.x, by), y: lerp(at.outline[index]!.y, to.y, by) }));
+    },
+  };
+}
+
+/** How much the sheet over the words and the one under them cover. */
+export const sheets = (share: number): { readonly veil: number; readonly paint: number } =>
+  ({ veil: 1 - span(share, 0.18, 0.5), paint: 1 - smooth(span(share, 0.45, 0.95)) });
+
+const polygon = (outline: Outline, box: Box): string =>
+  `polygon(${outline.map((at) => `${(at.x - box.left).toFixed(1)}px ${(at.y - box.top).toFixed(1)}px`).join(", ")})`;
+
+interface Running {
+  readonly move: Movement;
+  readonly clip: Animation;
+  end(): void;
+}
+
+let running: Running | null = null;
+
+/** Where the paint of the running movement is. */
+export function paintNow(): { readonly outline: Outline; readonly out: number } | null {
+  if (running === null) return null;
+  const t = clamp(Number(running.clip.currentTime ?? 0) / running.move.ms);
+  return { outline: running.move.outline(t), out: running.move.out(t) };
+}
+
+/** Ends the movement at once; the bubble shows as it is. */
 export function stopPour(): void {
-  running?.();
+  running?.end();
 }
+
+function play(bubble: HTMLElement, box: Box, move: Movement, done: () => void): void {
+  const times = Array.from({ length: STEPS + 1 }, (_, index) => index / STEPS);
+  const outlines = times.map((t) => move.outline(t));
+  // the paint under the words reaches wherever the outline goes; the outline alone shapes it
+  const points = outlines.flat();
+  const left = Math.min(box.left, ...points.map((at) => at.x));
+  const top = Math.min(box.top, ...points.map((at) => at.y));
+  const right = Math.max(box.left + box.width, ...points.map((at) => at.x));
+  const bottom = Math.max(box.top + box.height, ...points.map((at) => at.y));
+  const sheet = (name: string): HTMLElement => {
+    const element = document.createElement("span");
+    element.className = name;
+    element.setAttribute("aria-hidden", "true");
+    bubble.append(element);
+    return element;
+  };
+  const paint = sheet("tip-ooze");
+  // inside the bubble's 2px border
+  Object.assign(paint.style, { left: `${left - box.left - 2}px`, top: `${top - box.top - 2}px`,
+    width: `${right - left}px`, height: `${bottom - top}px` });
+  const veil = sheet("tip-veil");
+  bubble.setAttribute("data-pouring", "true");
+  const timing: KeyframeAnimationOptions = { duration: move.ms, easing: "linear", fill: "both", id: "motion" };
+  const clip = bubble.animate(outlines.map((outline) => ({ clipPath: polygon(outline, box) })), timing);
+  const fades = [
+    paint.animate(times.map((t) => ({ opacity: sheets(move.out(t)).paint })), timing),
+    veil.animate(times.map((t) => ({ opacity: sheets(move.out(t)).veil })), timing),
+  ];
+  const own: Running = {
+    move,
+    clip,
+    end: () => {
+      if (running === own) running = null;
+      for (const animation of [clip, ...fades]) animation.cancel();
+      paint.remove();
+      veil.remove();
+      bubble.removeAttribute("data-pouring");
+      done();
+    },
+  };
+  running = own;
+  clip.onfinish = () => own.end();
+}
+
+const animated = (bubble: HTMLElement): boolean =>
+  typeof bubble.animate === "function" && typeof bubble.getBoundingClientRect === "function";
 
 export interface Pour {
   readonly bubble: HTMLElement;
-  /** The window above a finger, looked up at every frame: it moves and may be put away. */
-  readonly glass: () => HTMLElement | null;
   readonly from: Box;
-  readonly color: string;
-  readonly last: { readonly box: Box; readonly color: string } | null;
+  /** The one shown just before: the paint flows over from there. */
+  readonly last: { readonly box: Box } | null;
+  /** How long it takes, where not by its size (a menu, which is pressed rather than read). */
+  readonly ms?: number;
 }
 
-/** Runs one pour over the window. Nothing waits for it: the bubble is in its place from the start. */
-export function pour({ bubble, glass, from, color, last }: Pour): void {
+/** Brings the bubble out. Nothing waits for it: it is in its place from the start. */
+export function pour({ bubble, from, last, ms }: Pour): void {
+  const paint = paintNow() ?? (last === null ? null : { outline: boxOutline(last.box), out: 1 });
   stopPour();
-  if (typeof requestAnimationFrame !== "function" || typeof bubble.getBoundingClientRect !== "function") return;
-  const layer = document.createElement("div");
-  layer.className = "tip-pour";
-  layer.setAttribute("aria-hidden", "true");
-  layer.inert = true;
-  const svg = part("svg", { width: "100%", height: "100%" });
-  const filter = part("filter", { id: "tip-goo", x: "-25%", y: "-25%", width: "150%", height: "150%",
-    "color-interpolation-filters": "sRGB" });
-  filter.append(part("feGaussianBlur", { in: "SourceGraphic", stdDeviation: 5, result: "soft" }),
-    part("feColorMatrix", { in: "soft", type: "matrix", values: "1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -10" }));
-  const paint = part("g", { filter: "url(#tip-goo)" });
-  svg.append(filter, paint);
-  layer.append(svg);
-  document.body.append(layer);
-  if (typeof layer.showPopover === "function") {
-    layer.popover = "manual";
-    layer.showPopover();
+  if (!animated(bubble)) return;
+  const box = bubble.getBoundingClientRect();
+  if (box.width === 0) return;
+  const move = opening({ from, bubble: box }, paint);
+  play(bubble, box, ms === undefined ? move : { ...move, ms }, () => {});
+}
+
+/** A picture of the bubble goes back into its element; the bubble itself is gone with its tooltip. */
+export function flowBack(bubble: HTMLElement, from: Box): void {
+  const at = paintNow();
+  stopPour();
+  if (!animated(bubble) || typeof bubble.cloneNode !== "function") return;
+  const box = bubble.getBoundingClientRect();
+  if (box.width === 0) return;
+  const ghost = bubble.cloneNode(true) as HTMLElement;
+  for (const name of ["id", "role", "popover", "data-held", "data-stays", "data-hint"]) ghost.removeAttribute(name);
+  ghost.setAttribute("data-float", "true");
+  ghost.setAttribute("data-ghost", "true");
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.inert = true;
+  Object.assign(ghost.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`,
+    height: `${box.height}px`, translate: "none", transform: "none" });
+  // the real one goes without a fade of its own
+  bubble.setAttribute("data-gone", "true");
+  (bubble.closest("dialog") ?? document.body).append(ghost);
+  if (typeof ghost.showPopover === "function") {
+    ghost.popover = "manual";
+    ghost.showPopover();
   }
-  const rects: SVGElement[] = [];
-  const hidden = new Set<HTMLElement>();
-  const time = last === null ? POUR_MS : TRAVEL_MS;
-  let start: number | null = null;
-  let frame = 0;
-  const end = (): void => {
-    cancelAnimationFrame(frame);
-    for (const element of hidden) element.style.opacity = "";
-    layer.remove();
-    running = null;
-  };
-  running = end;
-  const draw = (): void => {
-    const now = performance.now();
-    start ??= now;
-    const t = (now - start) / time;
-    const box = bubble.getBoundingClientRect();
-    if (t >= 1 || !bubble.isConnected || box.width === 0) {
-      end();
-      return;
-    }
-    const window_ = glass();
-    const shapes = pourShapes(t, { from, bubble: box, last: last?.box ?? null,
-      glass: window_ === null || window_.style.visibility === "hidden" ? null : window_.getBoundingClientRect() });
-    while (rects.length < shapes.length) {
-      const rect = part("rect", {});
-      rects.push(rect);
-      paint.append(rect);
-    }
-    rects.forEach((rect, index) => {
-      const shape = shapes[index];
-      rect.setAttribute("width", shape === undefined ? "0" : Math.max(0, shape.w).toFixed(1));
-      if (shape === undefined) return;
-      rect.setAttribute("x", (shape.x - shape.w / 2).toFixed(1));
-      rect.setAttribute("y", (shape.y - shape.h / 2).toFixed(1));
-      rect.setAttribute("height", Math.max(0, shape.h).toFixed(1));
-      rect.setAttribute("rx", Math.max(0, shape.r).toFixed(1));
-    });
-    // on the way from the last one the paint takes the new colour
-    const mixed = last === null ? color
-      : `color-mix(in srgb, ${color} ${Math.round(span(t, 0, 0.45) * 100)}%, ${last.color})`;
-    // spreading out, it thins to the tint of the bubble it becomes
-    paint.style.fill = `color-mix(in srgb, ${mixed} ${Math.round(100 - 55 * span(t, 0.34, 0.55))}%, var(--surface-2))`;
-    const alpha = pourAlpha(t);
-    layer.style.opacity = alpha.paint.toFixed(3);
-    for (const element of window_ === null ? [bubble] : [bubble, window_]) {
-      hidden.add(element);
-      // the one before is still there to travel from: the window stays, only the words change
-      element.style.opacity = last !== null && element === window_ ? "" : alpha.under.toFixed(3);
-    }
-    frame = requestAnimationFrame(draw);
-  };
-  draw();
+  play(ghost, box, closing({ from, bubble: box }, at), () => ghost.remove());
 }
