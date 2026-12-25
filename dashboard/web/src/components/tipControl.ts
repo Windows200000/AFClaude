@@ -94,8 +94,8 @@ export class LongPress {
   }
 }
 
-/** "touch": a held finger. "tap": a short one, which leaves it up. */
-export type OpenedBy = "mouse" | "touch" | "tap" | "keys";
+/** "touch": a held finger. */
+export type OpenedBy = "mouse" | "touch" | "keys";
 /** "pop": let go or shaken, it bursts like a bubble. "moved": another one takes over. */
 export type ClosedBy = "plain" | "pop" | "burst" | "moved";
 
@@ -142,8 +142,6 @@ export interface Page {
   /** The guide's say: whether a sliding finger may go to this one, and whether a mouse leaving keeps it. */
   allows?(handle: TipHandle): boolean;
   keeps?(handle: TipHandle): boolean;
-  /** Its bubble has marked words to be tapped: letting go leaves it up. */
-  stays?(handle: TipHandle): boolean;
   /** Its words must still be read: no shake counts. */
   reading?(handle: TipHandle): boolean;
   /** Whether some text is selected. */
@@ -494,10 +492,7 @@ export class TipController {
     this.taken = false;
     this.press.end();
     if (this.press.held) this.hushed = true;
-    if (!this.press.held || this.openedBy !== "touch") return;
-    // as after a tap: a tap elsewhere closes it
-    if (why === "pop" && this.open !== null && this.page.stays?.(this.open) === true) this.openedBy = "tap";
-    else this.close(why);
+    if (this.press.held && this.openedBy === "touch") this.close(why);
   }
 
   /** The browser gave the whole touch up. A tooltip already held stays until the next touch: closing it here
@@ -555,14 +550,8 @@ export class TipController {
     }
     const handle = this.page.anchorOf(event.target);
     if (handle === null) return;
-    if (handle.content || handle.area === true) {
-      if (!hover) this.close();
-    } else if (hover) {
-      if (handle.control) this.close();
-    } else if (!handle.control) {
-      if (this.open === handle) this.close();
-      else this.show(handle, "tap", this.at);
-    } else this.close();
+    // a tap opens nothing: what a finger opens is gone when it lifts (D-552)
+    if (!hover || (handle.control && !handle.content && handle.area !== true)) this.close();
     const element = closest(event.target, CONTROLS);
     // the mouse, the keyboard and a screen reader press at once; so does a second tap
     if (event.pointerType !== "touch" || this.second || element === null || element.localName === "select") return;

@@ -88,9 +88,9 @@ page for, never from the fields the server has.
   its box. It goes back the same way. A tooltip takes its time and flows; quick looks jittery (D-501).
 - M6a. A tooltip comes out thick and unhurried (D-501): a drop shows at once, creeps over and oozes out into the
   bubble in 450 to 700 ms by size, slow at the end, the words readable by half the way; it goes back in 300 to 400 ms;
-  to a neighbour it flows over; a broken-off movement goes on from where the paint is. Only clip-path and opacity
-  move, one outline computed ahead (`components/liquid.ts`). A held finger's unrest does not move it; shaking
-  bursts it (T7).
+  a broken-off movement goes on from where the paint is. Only clip-path and opacity move, one outline computed
+  ahead (`components/liquid.ts`). While the finger or pointer moves, the hint never gets smaller, to a neighbour
+  too: it keeps its size and wobbles like a drop (D-542); shaking bursts it (T7).
 - M7. Movement never delays anything: the state counts at once, the page is changed first and then shown changing.
   A new menu can be pressed from its first frame.
 - M8. Nothing moves the layout under the reader: lines that fill in later have their room already. Nothing loops.
@@ -117,11 +117,11 @@ page for, never from the fields the server has.
   next. Plain words (D-263), no colour names (people change colours): name the thing or its state.
 - E4. A word that needs explaining is marked with `kw`, not found by searching. Its entry has a purpose and a "how",
   and may mark further words, never one that leads back (D-465).
-- E5. At most 5 marked words show at once, the text's own and those opened from it. Every chain ends and nothing is
-  cut off; a text that is too long is written again. `npm test` checks all of this (D-465).
-- E6. A marked word opens in the same bubble, on the far side from the finger or pointer, so nothing already read
-  moves. Resting on it opens it, passing over does not. Such a bubble stays when let go of; a tap elsewhere or a
-  shake closes it. With the keyboard, down opens the next word and up takes the last one back.
+- E5. At most 5 marked words show at once, the text's own and those their explanations use. Every chain ends and
+  nothing is cut off; a text that is too long with its explanations is written again. `npm test` checks all of this.
+- E6. The explanations of the marked words are always there, under the text in the same bubble, each word in its
+  colour; nothing opens by tapping. A hint closes the moment the finger lifts, with no exception; a mouse's when the
+  pointer leaves; either on a shake (D-552).
 - E7. The bubble wears the colour of what it explains and comes out of it as a drop; under a finger a magnifier
   shows what is beneath.
 - E8. The "?" starts a short guide the reader does themselves; each step waits long enough for a fast reader. It shows what to

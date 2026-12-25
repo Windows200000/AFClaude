@@ -53,7 +53,7 @@ test("letting go early goes back without a word; a mouse moving on is not lettin
 
 test("a tap and the keyboard are not the gesture; without a guide nothing is held back", () => {
   const guide = new Guide();
-  assert.equal(guide.opened("first", "tap"), null);
+  assert.equal(guide.opened("first", "keys"), null);
   assert.equal(guide.opened("first", "keys"), null);
   assert.equal(guide.opened("second", "touch"), null, "not before the first");
   assert.equal(guide.step, "first");
