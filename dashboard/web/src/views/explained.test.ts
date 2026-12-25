@@ -170,4 +170,8 @@ test("a message's explanation says whose it is and where it stands", () => {
   assert.equal(says([you]), "Your message, sent 48 minutes ago. No reply yet.");
   assert.ok(threadTip({ id: "t", needsYou: false, quiet: false, messages: [you] }, clock).short
     .includes("1 message, the last 48 minutes ago. Waiting for AFClaude."));
+  const thread = (...messages: Message[]) => threadTip({ id: "t", needsYou: false, quiet: false, messages }, clock);
+  assert.ok(thread({ ...you, failed: true }).short.endsWith("The last message did not arrive."));
+  assert.ok(!thread(you).verbose.includes("Dismiss"), "no such button before there is a reply");
+  assert.ok(thread(you, { from: "assistant", text: "y", at }).verbose.includes("Dismiss moves this to Past."));
 });

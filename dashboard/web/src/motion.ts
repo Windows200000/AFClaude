@@ -50,8 +50,13 @@ export class SpecialGate {
 
 /** Draws the change at once, and only then shows it moving: an animation never holds anything back. */
 export function animatedFlush<T>(flush: () => void, snapshot: () => T, play: (before: T) => void): void {
-  const before = motionLevel() === "off" ? null : snapshot();
-  flush();
+  let before: T | null = null;
+  try {
+    if (motionLevel() !== "off") before = snapshot();
+  } finally {
+    // also when looking at the page failed: Preact asks only once, so a redraw left out here would be the last
+    flush();
+  }
   if (before !== null) play(before);
 }
 
@@ -323,9 +328,14 @@ export function sending(form: Element | null): void {
   { duration: MS.soft, fill: "forwards" });
 }
 
+/** The page's own pieces: a ghost still fading is a copy of one, and touched it would stand there in full again. */
+export function tracked(page: ParentNode = document): HTMLElement[] {
+  return [...page.querySelectorAll<HTMLElement>(TRACKED)].filter((element) => element.closest(".motion-layer") === null);
+}
+
 function snapshot(): Snapshot {
   const seen = new Map<HTMLElement, Seen>();
-  for (const element of document.querySelectorAll<HTMLElement>(TRACKED)) {
+  for (const element of tracked()) {
     if (element.parentElement !== null) {
       seen.set(element, { box: element.getBoundingClientRect(), parent: element.parentElement });
     }
@@ -419,7 +429,7 @@ function play(before: Snapshot): void {
     turnPage();
     return;
   }
-  const now = [...document.querySelectorAll<HTMLElement>(TRACKED)];
+  const now = tracked();
   const entered = now.filter((element) => !before.seen.has(element));
   const left = [...before.seen.keys()].filter((element) => !element.isConnected);
   const finished = [...before.unfinished].find((phase) => phase.isConnected && phase.classList.contains("phase--done"));

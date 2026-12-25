@@ -57,3 +57,12 @@ test("any colour has a word", () => {
   assert.deepEqual(["#009e8e", "#d63f8c", "#2f7cf6", "#7f8c2e", "#888888", "#ef4444"].map(colorName),
     ["teal", "pink", "blue", "olive", "grey", "red"]);
 });
+
+test("what is only a line or an edge wears the shade that can be seen, not the one for fills (D-457)", () => {
+  // `--accent` is the fill inside a project: a dark one is close to the dark page
+  for (const selector of [".option", ".spin"]) {
+    const rule = styles.slice(styles.indexOf(`\n${selector} {`)).split("}")[0] ?? "";
+    assert.match(rule, /border[^;]*var\(--edge\)/, selector);
+    assert.doesNotMatch(rule, /var\(--accent\)/, selector);
+  }
+});
