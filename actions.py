@@ -4905,7 +4905,8 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
     supersedes are deleted when it is confirmed. `author` is
     always given (no default). At least one topic (D-284). The id is the next D-NNN from the DB alone (no
     id parameter, never the file's numbers); the slug (default: from the title) is unique per project;
-    project None = install-wide."""
+    project None: the project of the entries it supersedes, else install-wide ("none" says install-wide;
+    permissions.decision_home). The result's "where" names the place."""
     store._enum(author, store.DECISION_AUTHORS, "author")
     quotes = _quotes(words)
     autonomous = author == "owner" and decision_autonomous(conn, ctx)
@@ -4928,12 +4929,6 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
     f["words"] = '" ... "'.join(quotes) if quotes else None     # rendered inside one pair of quotes
     tops = _topics(topics, True)
     kws = [_keyword(k) for k in (keywords if isinstance(keywords, list) else [] if keywords is None else [keywords])]
-    pid: int | None = None
-    if project is not None:
-        p = store.get_project(conn, project, nearest=False)
-        if p is None:
-            raise store.NotFound(f"no project {project!r}")
-        pid = p["id"]
     sup = [_decision_row(conn, i)["id"] for i in _ids(supersedes)]
     if sup and author != "task-manager":
         raise ValueError("supersedes belongs to a task-manager proposal (confirming it replaces the originals); "
@@ -4942,6 +4937,7 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
         raise ValueError(f"supersedes names only task-manager entries nobody confirmed ({', '.join(sup)}): those "
                          "are yours to change (decision.edit) or delete; supersedes is for an entry that "
                          "replaces an owner's one, which waits for the owner (D-322)")
+    pid = permissions.decision_home(conn, project, sup)
     did = store.next_decision_id(conn)
     state = "proposed" if sup else "active"          # D-322: only a change to an owner's entry waits
     stat = f["status"] or ("active" if state == "active" else decisions.PROPOSED_STATUS)
@@ -4960,11 +4956,61 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
         "interpretation": f["interpretation"], "body": body, "slug": sl, "project_id": pid, "keywords": kws,
         "topics": tops, "supersedes": sup_text}, ctx.actor)
     view = _decision_view(row)
+    view["where"] = _project_name(conn, pid) or "for all projects"
     if state == "proposed":                           # the owner is asked, in this transaction (Q3)
         view["question"] = ask_decision_question(conn, ctx, row)["id"]
     if ev is not None:
         return Result(dict(view, **_topic_note(conn, tops), evidence=ev.ref), did, None, dict(view, evidence=ev.ref))
     return Result(dict(view, **_topic_note(conn, tops)), did, None, view)
+
+
+def _project_name(conn: sqlite3.Connection, pid: int | None) -> str | None:
+    """A project's name, None for "for all projects"."""
+    return None if pid is None else str(store._project_row(conn, pid)["name"])
+
+
+def plan_decision_move(conn: sqlite3.Connection, ids: Any, project: Any) -> dict[str, Any]:
+    """What decision.move would do, every id and slug checked, nothing written (also the dry run):
+    {"project": the target's name or None, "project_id", "move": [the entries], "already": [ids there]}."""
+    pid: int | None = None
+    if project is not None:
+        p = store.get_project(conn, project, nearest=False)
+        if p is None:
+            raise store.NotFound(f"no project {project!r}")
+        pid = p["id"]
+    if not isinstance(ids, list) or not ids:
+        raise ValueError("decision.move: ids must be a list of at least one decision id")
+    rows = [_decision_row(conn, i) for i in _ids(ids)]
+    move = [d for d in rows if d["project_id"] != pid]
+    name = _project_name(conn, pid)
+    where = f"project {name}" if name else "the decisions for all projects"
+    slugs = {d["slug"]: d["id"] for d in store.list_decision_entries(conn) if d["project_id"] == pid and d["slug"]}
+    clashes = []
+    for d in move:
+        if d["slug"] and slugs.setdefault(d["slug"], d["id"]) != d["id"]:
+            clashes.append(f"{d['id']} and {slugs[d['slug']]} both have the slug {d['slug']!r}")
+    if clashes:
+        raise ValueError(f"nothing moved, a slug must be unique in {where}: {'; '.join(clashes)} "
+                         "(rename one with `tasks.py decision edit ID --slug NEW`)")
+    return {"project": name, "project_id": pid, "move": move, "already": [d["id"] for d in rows if d not in move]}
+
+
+@action("decision.move", "decision")
+def decision_move(conn: sqlite3.Connection, ctx: Ctx, ids: Any, project: Any, reason: Any = None) -> Result:
+    """Move decisions to a project (None: for all projects), all or nothing (D-235). Text, words and body stay.
+    One audit row per moved decision with the project before and after, so moving back undoes it."""
+    why = store._text(reason, "reason")
+    plan = plan_decision_move(conn, ids, project)
+    for d in plan["move"]:
+        store.set_decision_project(conn, d["id"], plan["project_id"], ctx.actor)
+        after = {"project_id": plan["project_id"], "project": plan["project"]}
+        if why:
+            after["reason"] = why
+        store.add_audit(conn, ctx.actor, ctx.via, "decision.move", "decision", d["id"],
+                        {"project_id": d["project_id"], "project": _project_name(conn, d["project_id"])}, after,
+                        ctx.key, session=ctx.actor_session)
+    res = {"project": plan["project"], "moved": [d["id"] for d in plan["move"]], "already": plan["already"]}
+    return Result(res, changed=False)                   # audited above, one row per decision
 
 
 def _ids(value: Any) -> list[str]:
