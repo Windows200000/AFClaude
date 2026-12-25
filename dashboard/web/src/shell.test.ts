@@ -126,16 +126,15 @@ test("a tooltip's text belongs to what takes the focus: the button itself, or th
   assert.ok(own !== undefined && /^<span[^>]*aria-describedby="([^"]+)"/.exec(text)?.[1] === own, text);
 });
 
-test("the tooltip renders its short text by default and swaps to verbose when toggled", () => {
-  setVerboseTooltips(false);
-  const short = render(h(Tooltip, { short: "short text", verbose: "much longer explanation", children: "x" }));
-  assert.ok(short.includes("short text"));
-  assert.ok(!short.includes("much longer explanation"));
-
-  setVerboseTooltips(true);
+test("a tooltip always shows the full explanation, whatever the ? did (the owner, 25.12.)", () => {
+  for (const on of [false, true]) {
+    setVerboseTooltips(on);
+    const both = render(h(Tooltip, { short: "What it is.", verbose: "How it works.", children: "x" }));
+    assert.ok(both.includes("What it is. How it works."), both);
+    const once = render(h(Tooltip, { short: "What it is.", verbose: "What it is. And how.", children: "x" }));
+    assert.equal(once.match(/What it is\./g)?.length, 1, once);
+  }
   assert.equal(isVerboseTooltips(), true);
-  const verbose = render(h(Tooltip, { short: "short text", verbose: "much longer explanation", children: "x" }));
-  assert.ok(verbose.includes("much longer explanation"));
   setVerboseTooltips(false);   // leave global state as found for later tests in this process
 });
 
