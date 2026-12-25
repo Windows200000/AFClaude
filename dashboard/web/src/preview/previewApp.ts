@@ -6,7 +6,7 @@ import { Fragment, h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { suggest } from "../colorMath.ts";
 import { useMode } from "../colorPicker.ts";
-import { DEFAULT_PALETTE, projectsSeen, rolesSeen, statusColors, useRoleColors, withChecks,
+import { DEFAULT_PALETTE, projectsSeen, mayEditShared, rolesSeen, statusColors, useRoleColors, withChecks,
   type Colors } from "../palette.ts";
 import { formatAge } from "../format.ts";
 import { showSmear, showSplat } from "../motion.ts";
@@ -17,7 +17,7 @@ import { note } from "../views/explain.ts";
 import { TimeZonePopup } from "../views/auth.ts";
 import { replay } from "../welcome/pool.ts";
 import { Home } from "../views/home.ts";
-import { NewProjectColor } from "../views/newProjectColor.ts";
+import { NewProjectColor, unasked, useCalmMoment } from "../views/newProjectColor.ts";
 import { ColoursPage } from "../views/projectSettings.ts";
 import { NEW_PATH, Projects, type LinkProps } from "../views/projects.ts";
 import { mayCreate } from "../views/projectTypes.ts";
@@ -296,6 +296,13 @@ export function PreviewApp(props: PreviewAppProps) {
   const [generalState, setGeneralState] = useState<GeneralState>("normal");
   /** A new project whose own colour is still to be chosen. */
   const [asked, setAsked] = useState<string | null>(null);
+  // the projects this reader has been asked about, or that were there before (D-557)
+  const [known, setKnown] = useState<ReadonlySet<string>>(() => new Set(
+    [...sample(props.scenario ?? "typical").projects, ...projects.data.projects].map((project) => project.id)));
+  const know = (list: readonly { readonly id: string }[]): void => {
+    setKnown((current) => list.every((project) => current.has(project.id)) ? current
+      : new Set([...current, ...list.map((project) => project.id)]));
+  };
   const [defaults, setDefaults] = useState<Readonly<Record<string, string>>>(() =>
     Object.fromEntries(sample(props.scenario ?? "typical").projects.map((project) => [project.id, project.color])));
   const mode = useMode();
@@ -315,11 +322,21 @@ export function PreviewApp(props: PreviewAppProps) {
     setDefaults((current) => ({ ...current, [id]: color }));
     setData((current) => ({ ...current,
       projects: [...current.projects, { id, name, color, current: false, threads: [], canWrite: true }] }));
-    setAsked(id);
+    // "only for you" is one somebody else made: it is asked about by itself, like any such one
+    if (as !== "own") setAsked(id);
   };
+  const everyProject = [...data.projects, ...projects.data.projects];
+  // without own colours nothing has to be chosen, so what comes meanwhile counts as known
+  useEffect(() => {
+    if (!colors.onlyMe) know(everyProject);
+  }, [colors.onlyMe, data.projects, projects.data.projects]);
+  const waiting = asked !== null || view === "login" || view === "setup" ? undefined
+    : unasked(colors, everyProject, known);
+  const calm = useCalmMoment(waiting?.id ?? null);
+  const due = asked ?? calm;
   // a new project made on the Projects page asks for its colour too
-  const made = projects.data.projects.find((project) => project.id === asked);
-  const askedProject = data.projects.find((project) => project.id === asked) ?? made;
+  const made = projects.data.projects.find((project) => project.id === due);
+  const askedProject = data.projects.find((project) => project.id === due) ?? made;
   const openProject = path.startsWith(`${href("queue")}/`) ? path.slice(href("queue").length + 1) : null;
   const linkTo = (to: string): LinkProps => ({
     href: env.href === undefined ? to : env.href(to),
@@ -331,6 +348,7 @@ export function PreviewApp(props: PreviewAppProps) {
   });
   const show = (next: Scenario): void => {
     setScenario(next);
+    know(sample(next).projects);
     setData(sample(next));
     setDefaults(Object.fromEntries(sample(next).projects.map((project) => [project.id, project.color])));
   };
@@ -376,6 +394,7 @@ export function PreviewApp(props: PreviewAppProps) {
       onChange: (next) => {
         if (!isProjectsState(next)) return;
         projects.show(next);
+        know(projectSample(next).projects);
         // the empty state shows that project's page, the others the list
         env.go(next === "empty" ? `${href("queue")}/${EMPTY_ID}` : href("queue"));
       } }
@@ -457,7 +476,7 @@ export function PreviewApp(props: PreviewAppProps) {
           env.go(`${href("queue")}/${id}`);
           // the shared colour it starts with: the furthest from the others (D-496)
           projects.recolor(id, suggest(projects.data.projects, colors.checks, statusColors(colors.shared)));
-          if (mayCreate(projects.data)) setAsked(id);
+          if (mayCreate(projects.data) && (mayEditShared(projects.data.role) || colors.onlyMe)) setAsked(id);
         },
         actions: projects.actions,
       }),
@@ -476,6 +495,7 @@ export function PreviewApp(props: PreviewAppProps) {
       projects: made === undefined ? data.projects : projects.data.projects,
       colors,
       role: made === undefined ? viewAs : projects.data.role,
+      mineOnly: asked === null,
       onShared: (color) => made === undefined ? change({ kind: "color", project: askedProject.id, color })
         : projects.recolor(askedProject.id, color),
       onChecks: (checks, own) => setColors((current) => ({
@@ -485,6 +505,7 @@ export function PreviewApp(props: PreviewAppProps) {
           setColors((current) => ({ ...current,
             own: { ...current.own, projects: { ...current.own.projects, [askedProject.id]: color } } }));
         }
+        know([askedProject]);
         setAsked(null);
       },
     }),

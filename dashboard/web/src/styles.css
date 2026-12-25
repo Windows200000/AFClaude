@@ -8274,3 +8274,10 @@ span.pr-chip[data-marked="true"] {
     opacity: 0;
   }
 }
+
+/* a chip that only shows its colour (the new project's popup): the name stands where the button would */
+.cp-project span.cp-name {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
