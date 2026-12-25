@@ -38,14 +38,10 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
     ? newestFirst(project.threads.filter((thread) => !thread.needsYou), threadTimes) : [];
   const threads = mine.filter((thread) => !isQueued(thread) && settled(thread).length > 0);
   const queued = mine.filter(isQueued);
-  return note("article", say`Everything about the ${kw("project", "project")} ${project.name}: ${project.canWrite
-    ? "write in its box, the newest conversation comes first below it."
-    : "you can read it here, writing is for those who run it."}`, themed("project", project), [
+  return note("article", project.canWrite ? "" : "You can read along here; writing is for those who run it.",
+    themed("project", project), [
     h("header", { className: "item-head" }, [
-      h("h3", null, h(Tooltip, {
-        text: `${project.name}, known by its colour, ${colorName(project.color)}. ${PROJECT_MORE}`,
-        children: project.name,
-      })),
+      h("h3", null, project.name),
       project.current
         ? h(Tooltip, {
           text: data.holding.kind === "now" ? say`Being worked on right now, in a ${kw("run", "run")}.`
@@ -127,8 +123,7 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
   const { data, actions } = props;
   if (data.load === "loading") {
     return h("div", { className: "home-state", "aria-busy": "true" }, [
-      note("p", "The page is fetching its data and shows nothing until that is here.",
-        { className: "empty" }, "Loading…"),
+      h("p", { className: "empty" }, "Loading…"),
     ]);
   }
   if (data.load === "unreachable") {

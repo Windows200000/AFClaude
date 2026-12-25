@@ -128,9 +128,11 @@ test("one movement is worked out quickly enough for a touch", () => {
   const of = liquid({ w: 350, h: 56 }, corner, 1);
   run(of, empty(of), full(of));
   const times = [1, 2, 3, 4, 5].map(() => {
-    const began = performance.now();
+    // the processor's time, not the clock's: other work on the machine doesn't count
+    const began = process.cpuUsage();
     run(of, empty(of), full(of));
-    return performance.now() - began;
+    const used = process.cpuUsage(began);
+    return (used.user + used.system) / 1000;
   }).sort((a, b) => a - b);
   console.log(`one movement of a wide button: ${times[2]!.toFixed(1)} ms`);
   assert.ok(times[2]! < 25);

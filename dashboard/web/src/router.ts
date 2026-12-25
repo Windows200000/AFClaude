@@ -6,19 +6,18 @@
 
 export type ViewName =
   | "inbox"       // F1 (home)
-  | "stalled"     // F2
-  | "queue"       // F3
+  | "chats"       // F2 and F6: stopped chats and those Claude is in
+  | "queue" | "priority"       // F3
   | "window"      // F4
-  | "status"      // F5
-  | "driven"      // F6
   | "decisions"   // F7
   | "prompts"     // F8
-  | "docs"        // F9
-  | "settings"    // F10
+  | "settings"    // F10, the board of its pages
+  | "general"     // F10, the settings themselves
+  | "colors"      // Settings, Colours (D-511)
   | "account"     // F11
   | "people"      // F10, who may get in and do what
   | "audit"       // F12
-  | "host"        // F13
+  | "host"        // F13 and F5: the server and its health
   | "login"       // sign-in, outside the app's frame
   | "setup"       // the page a setup link opens, outside the frame too
   | "not_found";
@@ -32,15 +31,15 @@ export interface RouteEntry {
 
 export const ROUTES: readonly RouteEntry[] = [
   { name: "inbox", path: "/" },
-  { name: "stalled", path: "/stalled" },
+  { name: "chats", path: "/chats" },
   { name: "queue", path: "/queue" },
+  { name: "priority", path: "/priority" },
   { name: "window", path: "/window" },
-  { name: "status", path: "/status" },
-  { name: "driven", path: "/driven" },
   { name: "decisions", path: "/decisions" },
   { name: "prompts", path: "/prompts" },
-  { name: "docs", path: "/docs" },
   { name: "settings", path: "/settings" },
+  { name: "general", path: "/settings/general" },
+  { name: "colors", path: "/settings/colours" },
   { name: "account", path: "/account" },
   { name: "people", path: "/people" },
   { name: "audit", path: "/audit" },
@@ -52,10 +51,15 @@ export const ROUTES: readonly RouteEntry[] = [
 const BY_PATH: ReadonlyMap<string, KnownView> = new Map(ROUTES.map((route) => [route.path, route.name]));
 const BY_NAME: ReadonlyMap<KnownView, string> = new Map(ROUTES.map((route) => [route.name, route.path]));
 
+/** The addresses of pages that became part of another one (16_pages.md): old links and bookmarks lead on. */
+export const MOVED: Readonly<Record<string, string>> = {
+  "/stalled": "/chats", "/driven": "/chats", "/status": "/host", "/docs": "/", "/colours": "/settings/colours",
+};
+
 /** A project's own page hangs under the projects' address: "/queue/<id>". */
 export function resolve(pathname: string): ViewName {
   if (pathname.startsWith("/queue/")) return "queue";
-  return BY_PATH.get(pathname) ?? "not_found";
+  return BY_PATH.get(MOVED[pathname] ?? pathname) ?? "not_found";
 }
 
 export function href(name: KnownView): string {
@@ -127,6 +131,9 @@ export class Router {
   }
 
   current(): ViewName {
+    // an old address is put right in the address bar too
+    const moved = MOVED[this.env.pathname()];
+    if (moved !== undefined) this.env.replaceState(moved);
     return resolve(this.env.pathname());
   }
 

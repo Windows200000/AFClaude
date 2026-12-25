@@ -12,7 +12,7 @@ Each section is its own file; section numbers and anchors are unchanged, so refe
 |---|---|---|
 | 1 | Goals and non-goals | [`01_goals_and_non_goals.md`](01_goals_and_non_goals.md) |
 | 2 | Users, roles and access | [`02_users_roles_and_access.md`](02_users_roles_and_access.md) |
-| 3 | Main flows | [`03_main_flows.md`](03_main_flows.md) |
+| 3 | Main flows: behaviour and rights | [`03_main_flows.md`](03_main_flows.md) |
 | 4 | Architecture | [`04_architecture.md`](04_architecture.md) |
 | 5 | Runners | [`05_runners.md`](05_runners.md) |
 | 6 | Schedule | [`06_schedule.md`](06_schedule.md) |
@@ -25,3 +25,4 @@ Each section is its own file; section numbers and anchors are unchanged, so refe
 | 13 | Phased build plan | [`13_phased_build_plan.md`](13_phased_build_plan.md) |
 | 14 | Future | [`14_future.md`](14_future.md) |
 | 15 | UI guidelines: colour first | [`15_ui_guidelines.md`](15_ui_guidelines.md) |
+| 16 | Pages: what each one is for and how it looks | [`16_pages.md`](16_pages.md) |

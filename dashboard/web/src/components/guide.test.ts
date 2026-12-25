@@ -26,6 +26,11 @@ test("hold, slide, shake: each step's words, then done", () => {
   assert.deepEqual([WORDS.first, WORDS.second], ["Wow, so helpful!", "Interesting..."]);
 });
 
+test("while the words are read the caption stays and says to stay", () => {
+  assert.equal(caption("second", true, true), "Keep holding");
+  assert.equal(caption("shake", false, true), "Stay a moment");
+});
+
 test("letting go early goes back without a word; a mouse moving on is not letting go", () => {
   const { guide: touch, read } = guided();
   touch.opened("first", "touch");
