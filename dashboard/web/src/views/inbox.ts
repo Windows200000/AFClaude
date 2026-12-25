@@ -3,7 +3,9 @@
 import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useState } from "preact/hooks";
+import { pairs, Pictures, useViewer } from "../components/pictures.ts";
 import { Tooltip } from "../components/tooltip.ts";
+import { rich } from "../richText.ts";
 import { ago, note } from "./explain.ts";
 import { Bubbles, ThreadCard } from "./messages.ts";
 import { Age, Field, Heading, ProjectTag, themed, type Clock } from "./parts.ts";
@@ -16,6 +18,10 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
   readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { question, actions } = props;
   const [text, setText] = useState("");
+  const pictures = question.pictures ?? [];
+  const paired = pairs(question.options, pictures);
+  const loose = pictures.filter((picture) => ![...paired.values()].includes(picture));
+  const { thumb, viewer } = useViewer(pictures);
   return note("article", say`A ${kw("question", "question")} ${
     props.canAnswer ? "for you" : "to those who run the project"}, asked ${ago(question.at, props.clock.now)}. ${
     question.blocking ? "Work waits for the answer; the rest carries on." : "Nothing is stopped while it waits."}`,
@@ -32,13 +38,16 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
       h(Age, { at: question.at, clock: props.clock }),
     ]),
     note("p", props.canAnswer ? "What AFClaude wants to know. Pick an answer below or write your own."
-      : "What AFClaude wants to know. Those who run the project answer it.", { className: "item-text" }, question.text),
+      : "What AFClaude wants to know. Those who run the project answer it.", { className: "item-text" },
+    rich(question.text)),
+    loose.length === 0 ? null : h("div", { className: "pictures" }, loose.map(thumb)),
     question.options.length === 0
       ? null
-      : h("div", { className: "options", "data-one": true }, question.options.map((option) => {
+      : h("div", { className: paired.size === 0 ? "options" : "options options--pictured", "data-one": true },
+        question.options.map((option) => {
         const value = `${option.key}) ${option.text}`;
         const label = [h("span", { className: "option-key" }, option.key), h("span", null, option.text)];
-        return !props.canAnswer
+        const choice = !props.canAnswer
           ? note("div", "One of the possible answers. Those who run the project pick one.",
             { key: option.key, className: "option option--static" }, label)
           : h(Tooltip, {
@@ -52,7 +61,13 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
               onClick: () => setText(value),
             }, label),
           });
+        const picture = paired.get(option.key);
+        // the picture with the same letter stands right over its answer
+        return paired.size === 0 ? choice : h("div", { key: option.key,
+          className: text === value ? "choice choice--picked" : "choice" },
+        [picture === undefined ? null : thumb(picture), choice]);
       })),
+    viewer,
     !props.canAnswer
       ? null
       : h(Field, {
@@ -162,8 +177,10 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
       children: h("strong", null, notice.title),
     }),
     note("p", "What happened. Reply below if you want something done about it.", { className: "item-text" },
-      notice.text),
-    notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock }),
+      rich(notice.text)),
+    notice.pictures === undefined ? null : h(Pictures, { pictures: notice.pictures }),
+    notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock,
+      onSuggest: (text) => actions.replyNotice(notice.id, text) }),
     replying
       ? h(Field, { placeholder: "Reply", button: "Send",
         tip: say`Your reply, which goes to the ${kw("taskManager", "task-manager")}.`, onSend: (text, files) => actions.replyNotice(notice.id, text, files) })

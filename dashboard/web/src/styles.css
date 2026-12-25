@@ -7235,3 +7235,254 @@ button.pr-chip {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ---- replies: links, suggested answers, pictures ---------------------------- */
+
+.bubble p,
+.item-text {
+  overflow-wrap: anywhere;
+}
+
+.link-tip,
+.link-tip > * {
+  display: inline;
+}
+
+.text-link {
+  padding-block: 0.2em;
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+/* on the reader's side, as what is pressed becomes their bubble */
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  margin-top: 0.15rem;
+}
+
+.suggestion {
+  min-height: 36px;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  border-bottom-right-radius: 3px;
+  background: transparent;
+  font-size: 14px;
+  text-align: left;
+}
+
+:where([data-finger]) .suggestion {
+  min-height: 44px;
+}
+
+.pictures {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0.4rem 0 0.55rem;
+}
+
+/* its width is fixed and its height follows from the picture's own size, so nothing moves as it loads */
+.picture {
+  position: relative;
+  display: block;
+  width: 6.5rem;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  cursor: zoom-in;
+}
+
+.picture img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.picture-label {
+  position: absolute;
+  inset: auto auto 0 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0.05rem 0.45rem;
+  border-top-right-radius: var(--radius);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12px;
+  font-weight: 750;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.picture--removed {
+  width: auto;
+  padding: 0.3rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: auto;
+}
+
+/* each answer under its picture, three beside each other also on a phone */
+.inbox .options.options--pictured {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(6.25rem, 9rem));
+  align-items: start;
+  gap: 0.5rem;
+}
+
+.choice {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.choice .picture,
+.choice .picture-tip,
+.inbox .choice .option {
+  width: 100%;
+}
+
+.choice .picture-tip {
+  display: block;
+}
+
+.choice--picked .picture {
+  outline: 3px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* the large view: the whole screen, dark in both themes as around any photo */
+.viewer {
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  max-height: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: #0d0f12;
+  color: #f2f3f5;
+}
+
+.viewer::backdrop {
+  background: #0d0f12;
+}
+
+.viewer-stage {
+  position: absolute;
+  inset: 3.75rem 0.5rem 3rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.viewer-picture {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.viewer-caption {
+  position: absolute;
+  inset: auto 0 0.9rem;
+  margin: 0;
+  text-align: center;
+  font-size: 14px;
+}
+
+.viewer-close,
+.viewer-arrow {
+  position: absolute;
+}
+
+.viewer-close {
+  top: 0.5rem;
+  right: 0.5rem;
+}
+
+.viewer-arrow {
+  bottom: 0.25rem;
+}
+
+.viewer-arrow--back {
+  left: 0.5rem;
+}
+
+.viewer-arrow--on {
+  right: 0.5rem;
+}
+
+.viewer-button {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 1px solid #5b6068;
+  border-radius: 50%;
+  background: #0d0f12;
+  color: inherit;
+  font-size: 26px;
+  line-height: 1;
+}
+
+@media (min-width: 700px) {
+  .picture {
+    width: 9rem;
+  }
+
+  .viewer-stage {
+    inset: 3.75rem 5rem 3rem;
+  }
+
+  .viewer-arrow {
+    top: calc(50% - 24px);
+    bottom: auto;
+  }
+}
+
+:root[data-motion="vivid"] .viewer-picture--next {
+  animation: viewer-next 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-motion="vivid"] .viewer-picture--back {
+  animation: viewer-back 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-motion="minimal"] .viewer-picture--next,
+:root[data-motion="minimal"] .viewer-picture--back {
+  animation: viewer-fade 0.16s ease-out;
+}
+
+@keyframes viewer-next {
+  from {
+    opacity: 0;
+    translate: 30% 0;
+  }
+}
+
+@keyframes viewer-back {
+  from {
+    opacity: 0;
+    translate: -30% 0;
+  }
+}
+
+@keyframes viewer-fade {
+  from {
+    opacity: 0;
+  }
+}

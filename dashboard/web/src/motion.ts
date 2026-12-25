@@ -429,6 +429,12 @@ export function sending(form: Element | null): void {
   { duration: MS.soft, fill: "forwards" });
 }
 
+/** A suggested answer was pressed: its bubble comes out of that button, in its colour. */
+export function choosing(button: Element): void {
+  if (motionLevel() !== "vivid" || typeof getComputedStyle !== "function") return;
+  sent = { from: button.getBoundingClientRect(), color: colorOf(button), text: button.textContent ?? "" };
+}
+
 /** The page's own pieces: a ghost still fading is a copy of one, and touched it would stand there in full again. */
 export function tracked(page: ParentNode = document): HTMLElement[] {
   return [...page.querySelectorAll<HTMLElement>(TRACKED)].filter((element) => element.closest(".motion-layer") === null);
