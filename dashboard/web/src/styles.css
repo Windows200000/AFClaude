@@ -93,6 +93,11 @@
   box-sizing: border-box;
 }
 
+/* no blue box of the phone's browser around what is pressed: things show a press in their own colour (inherited by all) */
+:root {
+  -webkit-tap-highlight-color: transparent;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -1407,19 +1412,18 @@ h3 {
   }
 }
 
-/* A finger on a button explains by holding (D-458): nothing is selected, no menu comes. Anywhere else a plain
-   hold selects as usual and tap-then-hold explains; from that second touch on nothing can be selected. */
-@media (pointer: coarse) {
-  .tip-button,
-  button.tooltip,
-  a.tooltip {
-    -webkit-user-select: none;
-    user-select: none;
-    -webkit-touch-callout: none;
-  }
+/* A plain long press is the phone's, on everything: all text can be selected, buttons' words too. Tap and
+   hold explains (D-458); from that second touch on nothing can be selected. */
+button,
+summary,
+[role="button"] {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
-:root[data-taphold] *:not(textarea) {
+:root[data-taphold] *:not(textarea):not(input),
+:root[data-taphold] textarea:not(:focus),
+:root[data-taphold] input:not(:focus) {
   -webkit-user-select: none !important;
   user-select: none !important;
   -webkit-touch-callout: none !important;
@@ -1574,15 +1578,6 @@ h3 {
   border-radius: 50%;
   background: var(--drop);
   transform-origin: 7px 7px;
-}
-
-.motion-wave {
-  position: absolute;
-  width: 200px;
-  height: 200px;
-  margin: -100px;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, transparent 55%, var(--wave) 88%, transparent);
 }
 
 .motion-drop {
@@ -2322,48 +2317,59 @@ select {
   -webkit-touch-callout: none;
 }
 
-/* what shows through where no screen colour exists: dark in both looks, and flat, so that stripes only ever
-   mean a clash */
 .cp-canvas {
   display: block;
   width: 100%;
   aspect-ratio: 15 / 11;
-  background: #17171f;
 }
 
-.cp-label {
+/* another colour of about the slice's hue: a dot at its own place, fading there, never travelling */
+.cp-mark {
   position: absolute;
   top: var(--y);
   left: var(--x);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  max-width: 45%;
-  padding: 0.05rem 0.4rem;
-  border-radius: 999px;
-  background: rgba(13, 13, 18, 0.78);
-  color: #ececf4;
-  font-size: 11px;
-  white-space: nowrap;
-  transform: translate(-50%, -50%);
+  opacity: var(--o);
   pointer-events: none;
 }
 
-/* a name that has to move while the hue slides goes there steadily */
-@media (prefers-reduced-motion: no-preference) {
-  .cp-label {
-    transition: top 160ms linear, left 160ms linear;
-  }
-}
-
-.cp-label::before {
+.cp-mark::before {
   content: "";
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border: 1px solid #ececf4;
+  position: absolute;
+  top: -7px;
+  left: -7px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #ffffff;
   border-radius: 50%;
   background: var(--dot);
+  box-shadow: 0 0 0 1.5px #000000;
+}
+
+.cp-mark-name {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  max-width: 9rem;
+  overflow: hidden;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: rgba(13, 13, 18, 0.72);
+  color: #ececf4;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateY(-50%);
+}
+
+.cp-mark--left .cp-mark-name {
+  right: 12px;
+  left: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) .cp-mark {
+    transition: opacity 220ms ease;
+  }
 }
 
 /* a finger on the slider or just beside it slides, and never moves the page */
@@ -2962,7 +2968,8 @@ summary,
 .flow,
 .nav-link,
 .subnav-link,
-.preview-link {
+.preview-link,
+:where(a[href],[role="button"]) {
   position: relative;
   isolation: isolate;
 }
@@ -2972,7 +2979,8 @@ summary::before,
 .flow::before,
 .nav-link::before,
 .subnav-link::before,
-.preview-link::before {
+.preview-link::before,
+:where(a[href],[role="button"])::before {
   content: "";
   position: absolute;
   inset: calc(-1 * var(--flow-border, 0px));
@@ -3058,4 +3066,32 @@ summary::before,
 /* its own colour changes while the liquid passes it */
 :root:not([data-motion="off"]) .option-key {
   transition: color 80ms 70ms;
+}
+
+/* A press shows at once, in the thing's own colour, also without movement: the browser's :active (it ends when a
+   scroll takes the finger), and data-pressing while tipControl.ts holds a tap back. The paint that washes over
+   it afterwards is flow.ts's. */
+:is(button,summary,a[href],[role="button"],.flow):not(:disabled,[aria-disabled="true"]):is(:active,[data-pressing])::before {
+  clip-path: none;
+  opacity: 0.65;
+}
+
+/* the preview's touch log */
+.touch-log {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: 64px;
+  z-index: 90;
+  padding: 8px;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.touch-log pre {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
 }

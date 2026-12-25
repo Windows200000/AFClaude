@@ -64,7 +64,7 @@ function compound(element: Styled, selector: string): boolean {
     if (part === ":root") return element.tag === "html";
     if (part === ":first-child") return siblings(element)[0] === element;
     if (part === ":last-child") return siblings(element).at(-1) === element;
-    const either = /^:is\((.*)\)$/.exec(part)?.[1];
+    const either = /^:(?:is|where)\((.*)\)$/.exec(part)?.[1];
     if (either !== undefined) return either.split(",").some((one) => compound(element, one.trim()));
     const not = /^:not\((.*)\)$/.exec(part)?.[1];
     if (not !== undefined) return !compound(element, not);
