@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { motionLevel } from "../motion.ts";
 import { askMicrophone, micNotice, type MicFailure } from "./microphone.ts";
 import { Tooltip } from "./tooltip.ts";
-import { note, tip } from "../views/explain.ts";
+import { note } from "../views/explain.ts";
 
 /** The first one this browser records; none: its own choice. */
 const TYPES = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"];
@@ -167,16 +167,16 @@ export function Recorder(props: RecorderProps) {
   }, []);
 
   return h("div", { className: "recorder" }, [
-    note("span", tip("Recording sound.", "The paint is as thick as what the microphone hears."),
+    note("span", "Recording: the line is as thick as what the microphone hears, so you see that it works.",
       { className: "recorder-time", role: "status" }, recording ? clock(seconds) : "Waiting for the microphone…"),
     h("canvas", { ref: strip, className: "recorder-paint", width: 320, height: 40, "aria-hidden": "true" }),
     recording
-      ? h(Tooltip, { control: true, short: "Ends the recording.",
-        verbose: "It is added to your message, where you can listen to it or take it off.",
+      ? h(Tooltip, { control: true,
+        text: "Ends the recording and adds it to your message, where you can hear it or take it off.",
         children: h("button", { type: "button", className: "button recorder-stop",
           onClick: () => made.current?.stop() }, "Stop") })
       : null,
-    h(Tooltip, { control: true, short: "Throws the recording away.", verbose: "Nothing is added.",
+    h(Tooltip, { control: true, text: "Throws the recording away; nothing is added.",
       children: h("button", { type: "button", className: "chosen-remove", "aria-label": "Throw the recording away",
         onClick: () => props.onDiscard() }, "✕") }),
   ]);
@@ -221,15 +221,15 @@ export function Listen(props: { readonly file: File }) {
     });
   };
   return h("span", { className: "listen" }, [
-    h(Tooltip, { control: true, short: playing === null ? "Plays this sound." : "Stops the sound.",
-      verbose: "Played on your device; nothing is sent.",
+    h(Tooltip, { control: true,
+      text: `${playing === null ? "So you can check it: plays this sound" : "Stops the sound"}, on your device only.`,
       children: h("button", { type: "button", className: "listen-button", onClick: press,
         "aria-label": `${playing === null ? "Play" : "Stop"} ${props.file.name}` }, [
         playing === null || playing === 0 ? null
           : h("span", { className: "listen-paint", style: `animation-duration:${playing}s`, "aria-hidden": "true" }),
         h("span", { className: "listen-word press-text" }, playing === null ? "Play" : "Stop"),
       ]) }),
-    failed ? note("span", tip("This browser can't play it here.", "The file is attached all the same."),
+    failed ? note("span", "This browser can't play it here; the file is attached all the same.",
       { className: "listen-failed", role: "status" }, "Can't play it here") : null,
   ]);
 }

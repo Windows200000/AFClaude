@@ -3,7 +3,7 @@ import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { Dialog } from "../components/dialog.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { note, tip } from "./explain.ts";
+import { note } from "./explain.ts";
 import { Button } from "./forms.ts";
 
 /** Before a passkey is made: which kind each place gives (D-159). Shown everywhere, not only on phones: at a

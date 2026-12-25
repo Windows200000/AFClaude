@@ -11,7 +11,7 @@ import { Button, Check, CodeInput, ErrorText, failureText, Form, Input, MAX_NAME
   RecoveryInput, Submit, type Failure, type Refused, type Reply } from "./forms.ts";
 import { KindNote, SyncedWarning } from "./passkeys.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { around, note, tip } from "./explain.ts";
+import { around, note } from "./explain.ts";
 
 /** One centred column under the name. Each new step takes the keyboard and the screen reader along:
  * to its first field (`toField`), else to its heading, so nothing is scrolled past. */

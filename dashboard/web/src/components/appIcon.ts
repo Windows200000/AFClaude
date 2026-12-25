@@ -1,5 +1,5 @@
-// AFClaude's mark: a user picture that is away. The disc holds the Claude AI symbol in AFClaude's purple; a gap
-// cut out at the bottom right holds a yellow "away" badge with a white clock (our own drawing, after the look
+// AFClaude's mark: a user picture that is away. The Claude AI symbol in AFClaude's own colour, with no
+// background; a gap cut out at the bottom right holds a yellow "away" badge with a white clock (our own drawing, after the look
 // of chat programs). The gap shows whatever is behind, so it works on a dark and a light page.
 // The symbol: https://commons.wikimedia.org/wiki/File:Claude_AI_symbol.svg, CC0 1.0 (copyright waived there);
 // it is Anthropic's mark, used here on the owner's decision. favicon.svg holds the same drawing, simplified.
@@ -14,8 +14,7 @@ export function AppIcon() {
       h("circle", { cx: "76", cy: "76", r: "29", fill: "#000" }),
     ]),
     h("g", { mask: "url(#app-icon-gap)" }, [
-      h("circle", { cx: "50", cy: "50", r: "50", fill: "#e2dbff" }),
-      h("path", { d: SYMBOL, fill: "#6a45ef", transform: "translate(16 16) scale(0.68)" }),
+      h("path", { d: SYMBOL, fill: "var(--accent)", transform: "translate(1 1) scale(0.98)" }),
     ]),
     h("circle", { cx: "76", cy: "76", r: "23", fill: "#f5b400" }),
     h("path", { d: "M76 63v13l9 7", fill: "none", stroke: "#fff", "stroke-width": "6.5", "stroke-linecap": "round",
