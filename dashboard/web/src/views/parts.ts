@@ -52,7 +52,7 @@ export function themed(className: string, project: { readonly id: string; readon
     : { className: `${className} themed`, style: projectVars(project.color), "data-project": project.id };
 }
 
-export const PROJECT_MORE = "All that is its own carries that colour.";
+export const PROJECT_MORE = "All that is its own carries that colour. Change it under Settings, Colours.";
 
 /** The project's name, small, in its colour; without a project, that it is about all of them (D-452). */
 export function ProjectTag(props: { readonly project: { readonly id: string; readonly name: string;

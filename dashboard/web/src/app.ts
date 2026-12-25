@@ -274,12 +274,12 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
   }
   if (state.step === "signed_in" && state.user.role !== null) {
     if (fresh) {
-      const go = (view: "inbox" | "settings") => (): void => {
+      const go = (view: "inbox" | "settings" | "colors") => (): void => {
         props.env.replaceState(href(view));
         setFresh(false);
       };
       return h("main", { className: "bare", "data-view": "setup" }, h(WhatsNext, { onProject: go("inbox"),
-        onSettings: go("settings"), onColors: go("settings"), onSkip: go("inbox") }));
+        onSettings: go("settings"), onColors: go("colors"), onSkip: go("inbox") }));
     }
     // another person in this browser starts with a fresh app: nothing of the one before stays
     return h(SignedIn, { key: state.user.id, env: props.env, client: props.client, credentials, stepUpEnv, session,

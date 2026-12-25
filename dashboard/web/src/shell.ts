@@ -58,6 +58,7 @@ export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
   prompts: "Prompts",
   docs: "Notes",
   settings: "Settings",
+  colors: "Colours",
   account: "Account",
   people: "People",
   audit: "History",
@@ -78,6 +79,7 @@ const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   prompts: "Lets you shape how Claude works: the texts AFClaude sends when it starts, which you can change.",
   docs: "To catch up: each project's goals, progress and what went wrong.",
   settings: "Makes it yours: settings for the whole install and each project, and who may get in.",
+  colors: "So you know things at a glance: the colour of every project and meaning, and whose eyes they are checked for.",
   account: say`Keeps your sign-in safe: password, ${kw("passkey", "passkeys")}, ${kw("secondStep", "second step")} and signed-in devices.`,
   people: "So the right ones get in: who may use AFClaude, and what each may do.",
   audit: "So changes can be traced: every one made here, with who and when.",
@@ -91,7 +93,7 @@ const MAIN_PAGES = ["inbox", "queue", "stalled", "decisions", "docs", "settings"
 
 /** The pages under Settings, most used first (D-075). Their routes stay their own. */
 export const SETTINGS_PAGES: readonly KnownView[] = [
-  "settings", "window", "status", "account", "people", "prompts", "driven", "host", "audit",
+  "settings", "colors", "window", "status", "account", "people", "prompts", "driven", "host", "audit",
 ];
 
 /** The pages about the whole install are the owner's: stopped chats (D-299), the hours, the budget and the
@@ -266,7 +268,7 @@ function SettingsNav(props: { readonly nav: LinkContext }) {
 
 function ViewOutlet(props: { readonly nav: LinkContext; readonly home: ComponentChildren;
   readonly account: ComponentChildren; readonly settings: ComponentChildren;
-  readonly decisions: ComponentChildren; readonly notes: ComponentChildren;
+  readonly colors: ComponentChildren; readonly decisions: ComponentChildren; readonly notes: ComponentChildren;
   readonly projects: ComponentChildren; readonly hours: ComponentChildren; readonly stalled: ComponentChildren; readonly health: ComponentChildren;
   readonly prompts: ComponentChildren; readonly driven: ComponentChildren;
   readonly audit: ComponentChildren; readonly server: ComponentChildren;
@@ -274,7 +276,7 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
   const { view } = props.nav;
   const page = view === "account" ? props.account
     : !mayOpen(props.nav.role, view) ? undefined
-    : view === "settings" ? props.settings : view === "window" ? props.hours
+    : view === "settings" ? props.settings : view === "colors" ? props.colors : view === "window" ? props.hours
     : view === "status" ? props.health
     : view === "prompts" ? props.prompts : view === "driven" ? props.driven
     : view === "audit" ? props.audit : view === "people" ? props.people : view === "host" ? props.server : undefined;
@@ -332,6 +334,8 @@ export interface ShellProps {
   readonly priority?: ComponentChildren;
   /** Settings, General. */
   readonly settings?: ComponentChildren;
+  /** Settings, Colours. */
+  readonly colors?: ComponentChildren;
   readonly decisions?: ComponentChildren;
   readonly notes?: ComponentChildren;
   readonly hours?: ComponentChildren;
@@ -390,7 +394,7 @@ export function Shell(props: ShellProps) {
       ]),
     h(TopBar, { state, nav, onTogglePause: props.onTogglePause }),
     h("div", { className: "frame" }, [h(Nav, { nav }),
-      h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings,
+      h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings, colors: props.colors,
         decisions: props.decisions, notes: props.notes, priority: props.priority, projects: props.projects,
         hours: props.hours, stalled: props.stalled, health: props.health,
         prompts: props.prompts, driven: props.driven, audit: props.audit, server: props.server, people: props.people })]),

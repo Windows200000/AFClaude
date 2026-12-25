@@ -74,8 +74,9 @@ test("nobody but an owner gets the pages about the whole install, in the menu or
   const noRoles = ["/settings", "/people"];
   for (const [role, hidden, first] of [
     ["manager", owners, "/settings"],
-    ["editor", [...owners, ...noRoles], "/account"],
-    ["viewer", [...owners, ...noRoles], "/account"],
+    // without the install's General page, Settings opens their colours
+    ["editor", [...owners, ...noRoles], "/colours"],
+    ["viewer", [...owners, ...noRoles], "/colours"],
   ] as const) {
     const main = links(shell("/", role), "Pages").map(([path]) => path);
     assert.deepEqual(main, ["/", "/queue", "/decisions", "/docs", first], role);

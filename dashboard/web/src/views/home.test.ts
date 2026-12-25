@@ -601,8 +601,8 @@ test("everything of a project carries its colour, what concerns all of them stay
   }
 });
 
-test("a project's colour is changed under Settings and everything of it follows", () => {
-  const settings = page("typical", "/settings");
+test("a project's colour is changed under Settings, Colours, and everything of it follows", () => {
+  const settings = page("typical", "/colours");
   assert.ok(settings.includes("Hide Garden planner"));
   assert.ok(settings.includes('class="cp"'), "the picker is there at once");
   const changed = applyAction(sample("typical"), { kind: "color", project: "garden", color: "#9d3d74" });
@@ -613,7 +613,7 @@ test("a project's colour is changed under Settings and everything of it follows"
 
 test("the colour picker under Settings recolours at once and keeps its checks (D-460)", async () => {
   const { root, container } = fakeDom();
-  preactRender(h(PreviewApp, { env: env("/settings") }), container);
+  preactRender(h(PreviewApp, { env: env("/colours") }), container);
   const button = (start: string) => root.all().find((node) => node.localName === "button"
     && (node.attrs.get("aria-label") ?? node.textContent).startsWith(start)) as FakeElement;
   const press = async (start: string) => {

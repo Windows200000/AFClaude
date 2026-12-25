@@ -114,3 +114,12 @@ test("the preview can show the special moments: finishing a step, and the bar's 
   const settings = render(h(PreviewApp, { env: hashEnv(fakeWindow("#/settings").win) }));
   assert.ok(settings.includes("Animations") && settings.includes('value="minimal"'));
 });
+
+test("colours have their own tab: nothing of them is left under General, and set-up leads there", () => {
+  const page = (path: string) => render(h(PreviewApp, { env: hashEnv(fakeWindow(path).win) }));
+  const colours = page("#/colours");
+  assert.ok(colours.includes("project-settings") && colours.includes("cp-checks"));
+  assert.ok(!page("#/settings").includes("project-settings"));
+  // the preview's own bar leads there
+  assert.match(colours, /href="#\/colours"[^>]*>Colours</);
+});
