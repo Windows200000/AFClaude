@@ -6,6 +6,6 @@ export const NOT_DONE: readonly string[] = [
   "Projects page: a first version; the order with repeating projects is still open",
   "Hours page: works over made-up data, dragging not checked on a real phone yet",
   "Stopped page: a first version over made-up data, not checked on a phone yet",
-  "General settings: a first version, its look is still being worked on",
+  "General settings: complete over made-up data, not checked on a phone yet",
   "Settings: Health, Prompts, Sessions, Server and History are not built yet",
 ];
