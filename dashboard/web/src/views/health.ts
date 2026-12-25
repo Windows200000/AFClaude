@@ -64,12 +64,12 @@ function ProblemRow(props: { readonly problem: Problem }) {
   const { problem } = props;
   return h("li", { className: `hl-problem hl-problem--${problem.level}`, "data-problem": problem.id }, [
     h("h3", { className: "hl-title" }, [
-      note("span", "How bad it is.", { className: `hl-level ${statusClass(problem.level)}` },
+      h("span", { className: `hl-level ${statusClass(problem.level)}` },
         `${LEVEL_WORDS[problem.level]}: `),
-      note("span", "What is wrong.", {}, problem.title),
+      h("span", {}, problem.title),
     ]),
-    note("p", "What this means for you.", { className: "hl-means" }, problem.means),
-    note("p", "What you can do about it.", {}, problem.todo),
+    h("p", { className: "hl-means" }, problem.means),
+    h("p", {}, problem.todo),
     problem.command === undefined ? null : h(Command, { command: problem.command }),
   ]);
 }
@@ -199,7 +199,7 @@ export function HealthPage(props: { readonly data: HealthData; readonly actions:
   readonly role: Role }) {
   const { data, actions } = props;
   return h("div", { className: "health" }, data.load === "loading"
-    ? note("p", "The answer of the server is on its way.", { className: "hl-when", role: "status" }, "Checking…")
+    ? h("p", { className: "hl-when", role: "status" }, "Checking…")
     : data.load === "failed" ? h("div", { className: "hl-failed", role: "alert" }, [
       note("p", "So that no old or made-up state passes for the real one, nothing is shown.", {},
         "The health of AFClaude could not be loaded. Is the server up?"),

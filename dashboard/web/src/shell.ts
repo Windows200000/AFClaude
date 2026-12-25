@@ -14,7 +14,7 @@ import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
 import { recolor } from "./motion.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
 import { chooseTheme, storedTheme, type Theme } from "./theme.ts";
-import { around, note } from "./views/explain.ts";
+import { note } from "./views/explain.ts";
 import type { Role } from "./views/types.ts";
 
 export interface ShellState {
@@ -165,7 +165,6 @@ function Automation(props: { readonly state: ShellState; readonly onTogglePause:
 }
 
 const NOT_READY = "This part of the dashboard is still being built. It will appear here once it is done.";
-const PAGE_HEAD = "The page you are on. The menu takes you to the others.";
 
 function empty(text: Text, words: string) {
   return note("p", text, { className: "empty" }, words);
@@ -281,7 +280,7 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
     : view === "audit" ? props.audit : view === "people" ? props.people : view === "host" ? props.server : undefined;
   if (page !== undefined) {
     return h("main", { className: "view", "data-view": view }, [
-      around(PAGE_HEAD, h("h1", null, VIEW_LABELS.settings)),
+      h("h1", null, VIEW_LABELS.settings),
       h(SettingsNav, { nav: props.nav }),
       page,
     ]);
@@ -293,7 +292,7 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
     : view === "stalled" && mayOpen(props.nav.role, view) ? props.stalled : undefined;
   if (records !== undefined) {
     return h("main", { className: "view", "data-view": view }, [
-      around(PAGE_HEAD, h("h1", null, VIEW_LABELS[view as KnownView])),
+      h("h1", null, VIEW_LABELS[view as KnownView]),
       records,
     ]);
   }
@@ -309,13 +308,13 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
   if (view === "not_found" || !allowed) {
     const unknown = !allowed && props.nav.role === null;
     return h("main", { className: "view", "data-view": unknown ? undefined : "not_found" },
-      unknown ? empty("The page is fetching its data and shows nothing until that is here.", "Not loaded yet.")
-        : empty("There is nothing at this address. Use the menu to get to a page.", "No such page."));
+      unknown ? empty("", "Not loaded yet.")
+        : empty("", "No such page."));
   }
   const inSettings = SETTINGS_PAGES.includes(view);
   // every other view is a placeholder route until 6c and phase 7 build it
   return h("main", { className: "view", "data-view": view }, [
-    around(PAGE_HEAD, h("h1", null, VIEW_LABELS[inSettings ? "settings" : view])),
+    h("h1", null, VIEW_LABELS[inSettings ? "settings" : view]),
     inSettings ? h(SettingsNav, { nav: props.nav }) : null,
     empty(NOT_READY, "This page isn't ready yet."),
   ]);

@@ -78,18 +78,15 @@ export function shown(setting: Setting, value: Value = setting.value): string {
 
 function Press(props: { readonly label: ComponentChildren; readonly tip: Text; readonly on?: boolean;
   readonly name?: string; readonly className?: string; readonly disabled?: boolean; readonly onClick: () => void }) {
-  return h(Tooltip, {
-    text: props.tip,
-    control: true,
-    children: h("button", {
-      type: "button",
-      className: props.className ?? "chip flow",
-      disabled: props.disabled === true,
-      ...(props.on === undefined ? {} : { "aria-pressed": props.on ? "true" : "false" }),
-      ...(props.name === undefined ? {} : { "aria-label": props.name }),
-      onClick: props.onClick,
-    }, props.label),
-  });
+  const button = h("button", {
+    type: "button",
+    className: props.className ?? "chip flow",
+    disabled: props.disabled === true,
+    ...(props.on === undefined ? {} : { "aria-pressed": props.on ? "true" : "false" }),
+    ...(props.name === undefined ? {} : { "aria-label": props.name }),
+    onClick: props.onClick,
+  }, props.label);
+  return props.tip === "" ? button : h(Tooltip, { text: props.tip, control: true, children: button });
 }
 
 /** Keeps a number to the decimals its step has, so that 1.1 + 0.1 is 1.2. */
@@ -112,7 +109,7 @@ function Stepper(props: { readonly name: string; readonly value: number; readonl
           input.value = String(value);
           props.onSet(typed === "" ? Number.NaN : Number(typed));
         } }) }),
-    props.unit === undefined ? null : note("span", "What the number counts.", { className: "gs-unit" }, props.unit),
+    props.unit === undefined ? null : h("span", { className: "gs-unit" }, props.unit),
     h(Press, { label: "+", className: "button button--quiet gs-by", name: `More: ${props.name}`,
       disabled: value >= max, tip: `Raises it by ${step}, up to ${max} at the most.`,
       onClick: () => props.onSet(to(value + step)) }),
@@ -139,7 +136,7 @@ function Control(props: { readonly setting: Setting; readonly actions: GeneralAc
   const choices = (values: readonly string[]) => h("div", { className: "chips", role: "group", "data-one": true,
     "aria-label": meta.name }, values.map((choice) => {
     const label = meta.labels?.[choice] ?? choice;
-    return h(Press, { key: choice, label, on: setting.value === choice, tip: `Chooses “${label}”.`,
+    return h(Press, { key: choice, label, on: setting.value === choice, tip: "",
       onClick: () => set(choice) });
   }));
   switch (setting.type) {
@@ -176,7 +173,7 @@ function Control(props: { readonly setting: Setting; readonly actions: GeneralAc
       const free = Object.keys(LOG_NAMES).filter((log) => !(log in logs));
       return h("div", { className: "gs-rows" }, [
         ...Object.entries(logs).map(([log, days]) => h("div", { key: log, className: "gs-line" }, [
-          note("span", "Which part of AFClaude wrote these lines.", { className: "gs-log" }, LOG_NAMES[log] ?? log),
+          h("span", { className: "gs-log" }, LOG_NAMES[log] ?? log),
           h(Stepper, { name: LOG_NAMES[log] ?? log, value: days, min: 1, max: 3650, step: 1, unit: "days",
             onSet: (value) => set({ ...logs, [log]: value }) }),
           h(Press, { label: "Remove", className: "link-button", name: `Remove ${LOG_NAMES[log] ?? log}`,
@@ -201,7 +198,7 @@ function Control(props: { readonly setting: Setting; readonly actions: GeneralAc
     case "text":
       return h(TextBox, { name: meta.name, value: String(setting.value),
         ...(setting.key === "backup_time" ? { type: "time" } : {}),
-        tip: setting.key === "backup_time" ? "Sets the time, in hours and minutes." : "Saved when you leave the field.",
+        tip: "Saved when you leave the field.",
         onSet: set });
     default: throw new Error(`no control for the setting ${setting.key} of type ${setting.type}`);
   }
@@ -218,7 +215,7 @@ function Status(props: { readonly at: Place; readonly data: GeneralData; readonl
   const { at, data, actions } = props;
   if (data.problem?.at === at) {
     return h("span", { className: "gs-problem", role: "alert" }, [
-      note("span", "Why your change is not in force, and what to do.", {}, data.problem.text),
+      h("span", {}, data.problem.text),
       h(Press, { label: "Dismiss", className: "link-button", tip: "Puts this notice away.", onClick: actions.dismiss }),
     ]);
   }
@@ -234,7 +231,7 @@ function Current(props: Shared & { readonly setting: Setting }) {
   const { setting, data, actions } = props;
   if (ELSEWHERE[setting.key] !== undefined) {
     return h("div", { className: "gs-fixed" }, [
-      note("span", "How it stands now.", {}, shown(setting)),
+      h("span", {}, shown(setting)),
       !data.mayEdit ? null : ELSEWHERE[setting.key] === "hours"
         ? h(Tooltip, { text: "Opens the page where the hours and their zone are set.", control: true,
           children: h("a", { className: "gs-link", ...props.hours }, "Change on Hours") })
@@ -244,7 +241,7 @@ function Current(props: Shared & { readonly setting: Setting }) {
   }
   if (!data.mayEdit || fixed(setting)) {
     return h("div", { className: "gs-fixed" }, note("span",
-      fixed(setting) ? "How it stands. It is not changed here." : "How it stands. Only the owner can change it.",
+      fixed(setting) ? "It is not changed here." : "Only the owner can change it.",
       {}, shown(setting)));
   }
   return h(Control, { setting, actions });
@@ -329,19 +326,19 @@ export function GeneralSettings(props: GeneralProps) {
     data.mayEdit ? null : note("p", "These settings steer AFClaude for everyone, so only the owner changes them.",
       { className: "gs-warn", role: "status" }, "You can read these. Only the owner can change them."),
     h("section", null, [
-      h("h2", null, note("span", "The settings that matter most often.", {}, "Most used")),
+      h("h2", null, h("span", {}, "Most used")),
       rows(props, important, "Most used settings"),
       h(Reset, { at: "group:important", label: "Reset these", settings: important, data, actions }),
     ]),
     h("section", null, [
-      h("h2", null, note("span", "Everything else, sorted by what it is about. Open a group to see it.", {},
+      h("h2", null, h("span", {},
         "All other settings")),
       ...groups.map((group) => {
         const count = counts(group.settings, data.settings);
         return h("details", { key: group.id, className: "gs-group", "data-group": group.id }, [
-          h("summary", null, h(Tooltip, { text: "Press to show or hide these settings.",
-            children: [h("span", { key: "name" }, group.name),
-              count === "" ? null : h("span", { key: "count", className: "gs-count" }, count)] })),
+          h("summary", null, [h("span", { key: "name" }, group.name),
+            count === "" ? null : h(Tooltip, { key: "count", text: "Set differently from what AFClaude comes with, or against its advice.",
+              children: h("span", { className: "gs-count" }, count) })]),
           rows(props, group.settings, group.name),
           group.settings.some(resettable)
             ? h(Reset, { at: `group:${group.id}`, label: "Reset this group", settings: group.settings, data, actions })
