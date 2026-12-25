@@ -65,7 +65,7 @@ test("the owner has any decision changed, others their own, a viewer nothing", (
   const guest = decisionSample("guest");
   assert.ok(!guest.decisions.some((decision) => mayEdit(guest, decision)));
   const html = drawn(guest, "garden");
-  for (const word of ["Fix typos", "What should hold now?", "Confirm</button>", "Keep as it is"]) {
+  for (const word of ["Fix typos", ">New<", ">Change<", ">Confirm<", "Keep as it is"]) {
     assert.ok(!html.includes(word), `${word} is left out`);
   }
   assert.ok(html.includes("Waiting for the owner"));
@@ -144,30 +144,49 @@ test("a typo run counts up per project; corrections are taken, kept, tried again
   assert.equal(typoFix("Nothing wrong here.", false), undefined);
 });
 
-test("a project opens into its decisions, a decision into its reason, and typing searches by project", async () => {
+test("a project opens into its decisions in full, a chat only under the one to change", async () => {
   const data = decisionSample("normal");
   const closed: number[] = [];
   const view = mount(h(Decisions, { data, actions: { ...ACTIONS, close: (id: number) => closed.push(id) } }));
   const settle = () => new Promise((done) => setTimeout(done, 30));
-  const buttons = (name: string) => view.root.all().filter((node: FakeElement) => node.localName === "button"
-    && node.className === name);
-  assert.equal(buttons("dec-say").length, 0);
-  buttons("block-link")[1]!.dispatch("click");
+  const all = () => view.root.all() as FakeElement[];
+  const entries = () => all().filter((node) => node.localName === "li");
+  const button = (label: string) => all().filter((node) => node.localName === "button" && node.textContent === label);
+  assert.equal(entries().length, 0);
+  all().filter((node) => node.localName === "button" && node.className === "block-link")[1]!.dispatch("click");
   await settle();
-  assert.equal(buttons("dec-say").length, data.decisions.filter((d) => d.project === "garden").length);
-  buttons("dec-say")[0]!.dispatch("click");
-  await settle();
-  assert.equal(buttons("dec-say")[0]!.getAttribute("aria-expanded"), "true");
+  const garden = data.decisions.filter((d) => d.project === "garden");
+  assert.equal(entries().length, garden.length);
+  for (const decision of garden) assert.ok(view.text().includes(decision.words), decision.title);
   assert.ok(view.text().includes("Two of us grew up with different date orders."));
-  buttons("dec-say")[0]!.dispatch("click");
+  assert.ok(!all().some((node) => node.localName === "textarea"), "no box until asked for");
+  button("Change")[0]!.dispatch("click");
+  await settle();
+  assert.equal(button("Change")[0]!.getAttribute("aria-expanded"), "true");
+  assert.equal(all().filter((node) => node.localName === "textarea").length, 1);
+  button("Change")[0]!.dispatch("click");
   await settle();
   assert.equal(closed.length, 1);
+  button("New")[0]!.dispatch("click");
+  await settle();
+  assert.ok(all().some((node) => node.localName === "textarea"
+    && node.getAttribute("aria-label") === "A new decision, garden planner"));
+});
+
+test("a change shows the new words marked, the old ones only on asking", () => {
+  const data = decisionSample("normal");
+  const beds = of(data, "Centimetres everywhere");
+  const held = after(data, { kind: "talk", id: beds.id, text: "Leave the old beds as they are" },
+    { kind: "answer", id: beds.id });
+  const html = drawn(held.data, "garden");
+  assert.ok(html.includes("<ins>except</ins>") && !html.includes("<del>"));
+  assert.ok(html.includes("changed just now") && !html.includes("Before:"));
 });
 
 test("nothing decided yet: one line and the box", () => {
   const html = drawn(decisionSample("empty"));
-  assert.ok(html.includes("Nothing decided yet.") && html.includes("What should hold now?"));
-  assert.ok(!html.includes("Fix typos") && !html.includes("Search all"));
+  assert.ok(html.includes("Nothing decided yet.") && html.includes(">New<"));
+  assert.ok(!html.includes("Fix typos") && !html.includes("Search all") && !html.includes("textarea"));
 });
 
 test("headlines for words without one, and days as headings", () => {
