@@ -77,6 +77,9 @@ page for, never from the fields the server has.
   no two steps. Never a circle, ring or ripple.
 - M4a. In a row of choices the colour leaves the old button on the side facing the new one and enters the new one from the
   side facing the old one (D-500). The same between blocks: opening one drains the other.
+- M4b. Where the paint comes from may differ from button to button, but one button always fills from and drains to the
+  same spot (D-517); choices in a row keep M4a.
+- M4c. The same paint runs when a button becomes usable or unusable, such as Answer once something is typed (D-518).
 - M5. Draining is its own movement; a second press turns it round where it is. Text stays readable all the way.
 - M6. A movement starts where its cause is: a menu out of its button, a tooltip out of its element, a message out of
   its box. It goes back the same way. A tooltip takes its time and flows; quick looks jittery (D-501).
@@ -97,7 +100,8 @@ page for, never from the fields the server has.
 
 ### Tooltips and explanations
 
-- E1. Nearly everything has one, on mouse hover or tap-then-hold (D-458).
+- E1. Nearly everything has one, on mouse hover or tap-then-hold (D-458), but none that says nothing: no "This page", no
+  "A part of this page". Where there is nothing to say, it is "nothing here..." (D-514).
 - E2. One text per thing, always the long one; no short version and no switch for length (D-464).
 - E3. Purpose first, then how it works, then how it stands now (D-466). A control says what it does and what happens
   next. Plain words (D-263), no colour names (people change colours): name the thing or its state.
@@ -110,7 +114,8 @@ page for, never from the fields the server has.
   shake closes it. With the keyboard, down opens the next word and up takes the last one back.
 - E7. The bubble wears the colour of what it explains and comes out of it as a drop; under a finger a magnifier
   shows what is beneath.
-- E8. The "?" starts a short guide the reader does themselves; each step waits long enough for a fast reader.
+- E8. The "?" starts a short guide the reader does themselves; each step waits long enough for a fast reader. It shows what to
+  do with a drop of paint, never a finger or hand (D-515), and its text is always visible, on top of everything (D-516).
 
 ### Messages, files, refusals, settings
 
@@ -188,11 +193,12 @@ Account, Prompts, History, General, Sign in, Set up, every dialog and menu, the 
 4. Is there no box inside a box, and no coloured line on the left except at questions and notices (S1)?
 5. Is every choice filled = on, border = off, in its own colour, with no checkbox left (S2, S3)?
 6. Does every button fill and drain from a corner in one oozing movement, in a row of choices from the neighbour's side, with
-   no circle, ring or ripple (M4, M4a, M5)?
+   no circle, ring or ripple, always from its own same spot, and also when it becomes usable or not (M4 to M5)?
 7. Do menus, tooltips and messages start where their cause is, without delaying the action (M6, M7)?
 8. Does nothing shift the layout (M8)? Is minimal plain, and off completely still (M2)?
 9. Is all text selectable by a plain hold, and does tap-then-hold open a tooltip without selecting (T1, T2)?
-10. Does every element, and empty space, answer (E1, T3), with one long text that starts with the purpose (E2, E3)?
+10. Does every element, and empty space, answer (E1, T3), with one long text that starts with the purpose and
+    says something (E2, E3)?
 11. Are press feedback in own colour, 44px targets and input detection right (T4, T5, T6)?
 12. Are marked words reachable, ending and uncut (E4, E5, E6)?
 13. Box on top, latest first, subtle bubbles (F1, F2)? Paperclip inside every box, on the right (F3)?
@@ -209,6 +215,7 @@ Account, Prompts, History, General, Sign in, Set up, every dialog and menu, the 
 - Lists of text blocks with a coloured line on the left, filter pills above them, grey detail lines, small text links as
   the actions, two lines of tabs: the pages before 25.12. (D-512).
 - A page laid out from a list of the server's fields (D-512). A form for editing a decision (D-513).
+- A tooltip that only names the page or a part of it (D-514). A finger or hand in the guide (D-515).
 - One wave of paint, or filling in two steps (D-498). A tooltip that pops open fast (D-501).
 - Short tooltips, or a switch between short and long (D-464).
 - A plain hold that opens a tooltip, or blocking selection to stop it (D-463).
