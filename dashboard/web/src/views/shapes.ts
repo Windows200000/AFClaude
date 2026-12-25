@@ -87,13 +87,16 @@ export function Chip(props: { readonly tone: Tone | "plain"; readonly tip?: Text
 /** A button inside a block, in the block's own ink. `on` given: it stays filled while on. */
 export function BlockButton(props: { readonly label: string; readonly tip: Text;
   readonly onPress: (event: MouseEvent) => void; readonly on?: boolean; readonly disabled?: boolean;
+  /** For a one-off one that leads to a lasting state (Run): whether that state holds. It stays filled with it. */
+  readonly lasting?: boolean;
   /** For one that opens something: whether that is open. */
   readonly open?: boolean;
   /** For its paint (flow.ts): a fixed name where the label changes with its state, or the side it comes from. */
   readonly spot?: string; readonly side?: "left" }) {
   return h(Tooltip, { text: props.tip, control: true, children: h("button", {
     type: "button",
-    className: props.on === undefined ? "block-button" : "block-button flow",
+    className: props.on === undefined && props.lasting === undefined ? "block-button" : "block-button flow",
+    ...(props.lasting === undefined ? {} : { "data-on": props.lasting ? "true" : "false" }),
     ...(props.on === undefined ? {} : { "aria-pressed": props.on ? "true" : "false" }),
     ...(props.open === undefined ? {} : { "aria-expanded": props.open ? "true" : "false" }),
     disabled: props.disabled === true,
