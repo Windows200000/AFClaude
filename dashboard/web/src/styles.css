@@ -5086,3 +5086,269 @@ a.pj-new {
   align-items: center;
   min-height: 44px;
 }
+
+/* ---- hours page ----------------------------------------------------------- */
+.hours {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  max-width: 46rem;
+}
+
+.hours h2 {
+  margin: 0 0 0.3rem;
+  font-size: 18px;
+}
+
+.hours p {
+  margin: 0;
+}
+
+.hr-next p,
+.hr-exception,
+.hr-sum,
+.hr-reset p {
+  color: var(--muted);
+}
+
+/* its room is there before anything is said in it (nothing moves under the reader) */
+.hr-status {
+  min-height: 44px;
+  margin: -0.5rem 0;
+}
+
+.hr-done,
+.hr-problem {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+}
+
+.hr-problem,
+.hr-warn {
+  padding-left: 0.7rem;
+  border-left: 3px solid var(--status-warn);
+}
+
+.hr-axis {
+  position: relative;
+  height: 1.2rem;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.hr-axis span {
+  position: absolute;
+  left: var(--at);
+}
+
+.hr-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hr-row {
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.hr-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.chip.hr-day {
+  min-width: 4rem;
+  min-height: 36px;
+}
+
+:root[data-input="touch"] .hours .chip,
+:root[data-input="touch"] .hours .button,
+:root[data-input="touch"] .hours .link-button,
+:root[data-input="touch"] .hours select {
+  min-height: 44px;
+}
+
+.hr-words {
+  font-variant-numeric: tabular-nums;
+}
+
+.hr-count {
+  color: var(--muted);
+}
+
+.hr-line {
+  position: relative;
+  height: 46px;
+}
+
+.hr-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--at);
+  border-left: 1px solid var(--border);
+}
+
+.hr-tick--midnight {
+  border-left: 2px dashed var(--muted);
+}
+
+.hr-busy,
+.hr-key--busy {
+  background: repeating-linear-gradient(135deg, var(--muted) 0 2px, transparent 2px 5px);
+}
+
+.hr-busy {
+  position: absolute;
+  bottom: 0;
+  left: var(--at);
+  width: var(--len);
+  height: 9px;
+}
+
+.hr-usual {
+  position: absolute;
+  inset: auto 0 0;
+  height: 9px;
+}
+
+.hr-block {
+  position: absolute;
+  top: 1px;
+  left: var(--at);
+  width: var(--len);
+  height: 34px;
+}
+
+.hr-block > .tooltip.hr-grab {
+  display: block;
+  height: 100%;
+}
+
+.hr-segments {
+  display: flex;
+  gap: 3px;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: grab;
+  /* a sideways drag is the block's, an upward one still scrolls the page */
+  touch-action: pan-y;
+}
+
+.hr-segment {
+  flex: 1;
+  border-radius: 5px;
+  background: var(--accent);
+}
+
+/* reaches past the block's end, so that a finger finds it without covering the block */
+.hr-block > .tooltip.hr-end-wrap {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  left: calc(100% - 6px);
+}
+
+.hr-end {
+  position: relative;
+  width: 30px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+
+.hr-end::before {
+  content: "";
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  left: 9px;
+  width: 6px;
+  border-inline: 2px solid var(--accent-text);
+}
+
+.hr-row:not(.hr-row--reached) .hr-segment {
+  opacity: 0.6;
+}
+
+.hr-row--dragging .hr-segments {
+  cursor: grabbing;
+}
+
+.hr-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.hr-key {
+  display: inline-block;
+  width: 14px;
+  height: 10px;
+}
+
+.hr-key--work {
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.hr-editor,
+.hr-confirm {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.7rem;
+}
+
+.hr-editor {
+  padding-left: 0.8rem;
+  border-left: 3px solid var(--accent);
+}
+
+.hr-start {
+  display: flex;
+  align-items: end;
+  gap: 0.5rem;
+}
+
+.hr-time {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+}
+
+.hr-time select {
+  max-width: 100%;
+  min-height: 36px;
+}
+
+.hr-reset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--border);
+}
+
+/* the block slides to its new place; held by a finger it follows at once */
+:root[data-motion="vivid"] .hr-row:not(.hr-row--dragging) .hr-block {
+  transition: left 420ms cubic-bezier(0.34, 1.45, 0.5, 1), width 420ms cubic-bezier(0.34, 1.45, 0.5, 1);
+}
+
+:root[data-motion="minimal"] .hr-row:not(.hr-row--dragging) .hr-block {
+  transition: left 140ms ease, width 140ms ease;
+}
