@@ -41,7 +41,15 @@ export interface Variable {
   readonly what: string;
   /** For a system one, an example of what it may be; for a project one, the value without the project's own. */
   readonly sample: string;
+  /** An example where `sample` is not one: a project's value. */
+  readonly example?: string;
+  /** The prompts in which the name stands for something else, by their key. */
+  readonly in?: Readonly<Record<string, Variable>>;
 }
+
+/** What `{name}` stands for in the prompt `key`. */
+export const variableOf = (variables: Readonly<Record<string, Variable>>, name: string,
+  key: string): Variable | undefined => variables[name]?.in?.[key] ?? variables[name];
 
 export interface PromptProject {
   /** Highlighted on Priority (D-503): it looks leaky wherever it is shown. */
@@ -146,7 +154,7 @@ export type Filled = { readonly text: string } | { readonly name: string; readon
 export function filled(prompt: Prompt, variables: Readonly<Record<string, Variable>>,
   project: PromptProject): readonly Filled[] {
   const value = (name: string): string => (prompt.project.includes(name) ? project.values[name] : undefined)
-    ?? variables[name]?.sample ?? `{${name}}`;
+    ?? variableOf(variables, name, prompt.key)?.sample ?? `{${name}}`;
   const body = sent(prompt).split("\n")
     .filter((line) => {
       const alone = /^\{([a-z_]+)\}$/.exec(line);

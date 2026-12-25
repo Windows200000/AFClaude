@@ -38,7 +38,7 @@ page for, never from the fields the server has.
   "no colour vision" by the contrast between the button and its own text: Contrast in purple and black, High contrast in
   the usual yellow and black (D-531). The text stands on the colours, never on a patch
   that covers them. Switched off, the colours stay (the owner: "probably"); on and off differ by more than colour (C5).
-- C10. Every colour can be changed, today's being the default. "Only for me" gives a reader their own colours: a
+- C10. Every colour can be changed, today's being the default. "Personal colours" (D-610) gives a reader their own colours: a
   button that fills (not a slider), with a warning that this needs more upkeep (D-472, D-495).
 - C11. A new project's colour is first chosen for everyone, with everyone's checks, and says so; a reader with own
   colours then chooses again with their own checks (D-496), starting from everyone's colour, or the one furthest from their others if that clashes.
@@ -248,7 +248,7 @@ Account, Prompts, History, Config, Sign in, Set up, every dialog and menu, the t
 - Short tooltips, or a switch between short and long (D-464).
 - A plain hold that opens a tooltip, or blocking selection to stop it (D-463).
 - A picker whose other colours and cut-out wander while the hue slides.
-- A slider for "Only for me" (D-495). On check buttons: soft edges between status or project colours, a contrast shown as a
+- A slider for "Personal colours" (D-495). On check buttons: soft edges between status or project colours, a contrast shown as a
   scale (D-497), hard edges for the colour blindness ones, a patch behind the text (D-510).
 - A background behind the logo (D-489).
 - More than three animation levels (D-471). Holding long after the tap. A shake that large movements cannot do.

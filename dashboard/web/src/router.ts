@@ -13,7 +13,7 @@ export type ViewName =
   | "prompts"     // F8
   | "settings"    // F10, the board of its pages
   | "general"     // F10, the settings themselves
-  | "colors"      // Settings, Colours (D-511)
+  | "colors"      // Settings, Personalisation (D-511, D-611)
   | "account"     // F11
   | "people"      // F10, who may get in and do what
   | "audit"       // F12

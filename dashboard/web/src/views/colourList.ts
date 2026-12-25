@@ -1,5 +1,5 @@
 // The colours one is compared with, as chips in their own colours: the projects' and the meanings', each
-// with an eye that hides it from the picker's comparison. The Colours tab picks the one to edit from them;
+// with an eye that hides it from the picker's comparison. The Personalisation tab picks the one to edit from them;
 // the popup for a new project's colour shows the same list (D-554).
 import { h, type RefObject } from "preact";
 import { colorName, projectVars } from "../projectColor.ts";
@@ -21,7 +21,7 @@ export interface ColourEntry extends Item {
   readonly name: string;
   /** As the reader sees it, "#rrggbb". */
   readonly color: string;
-  /** It is the default (or, with "Only for me", the shared colour). */
+  /** It is the default (or, with "Personal colours", the shared colour). */
   readonly untouched?: boolean;
   /** A highlighted project's (D-503). */
   readonly highlighted?: boolean;

@@ -1,12 +1,13 @@
 // The colours (D-457, D-460), all in one place, so that they can be fitted to each other: the projects' and
 // the ones that carry a meaning. Every one is a button in its own colour; the pressed one is edited in the
-// colour picker, the others are what it is compared with, unless hidden. "Only for me" switches between the
+// colour picker, the others are what it is compared with, unless hidden. "Personal colours" switches between the
 // shared colours, which only roles with that permission change (D-473), and the reader's own (D-495). Each of the two sets has
 // its own checks (D-496).
 import { Fragment, h } from "preact";
 import { chooseMotion, motionLevel } from "../motion.ts";
 import { useRef, useState } from "preact/hooks";
 import { ColorPicker, useMode } from "../colorPicker.ts";
+import { Dialog } from "../components/dialog.ts";
 import { Icon } from "../components/icons.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { checksSeen, mayEditShared, projectsSeen, rolesSeen, statusColors, withChecks,
@@ -24,7 +25,7 @@ interface Change extends Item {
   readonly before: string | undefined;
 }
 
-/** The Colours page: what gets which colour, and last how much the dashboard moves. */
+/** The Personalisation page: what gets which colour, and last how much the dashboard moves. */
 export function ColoursPage(props: Parameters<typeof ProjectSettings>[0]) {
   const [motion, setMotion] = useState(motionLevel);
   return h(Fragment, null, [
@@ -53,6 +54,8 @@ export function ProjectSettings(props: {
   const [hidden, setHidden] = useState<readonly string[]>([]);
   const [past, setPast] = useState<readonly Change[]>([]);
   const [opened] = useState(() => new Map<string, Change>());
+  // the warning of more upkeep, asked before one's own colours are switched on (D-610)
+  const [warning, setWarning] = useState(false);
   // whether the next change starts a new step for undo
   const fresh = useRef(true);
   const editing = useRef<HTMLDivElement>(null);
@@ -71,7 +74,7 @@ export function ProjectSettings(props: {
   const entries = [...projects, ...roles];
   const selected = entries.find((entry) => entry.key === picked) ?? entries[0];
 
-  /** What this layer holds for an item: with "Only for me" the reader's own, else the shared colour. */
+  /** What this layer holds for an item: with "Personal colours" the reader's own, else the shared colour. */
   const held = (item: Item): string | undefined => {
     if (item.kind === "role") return (own ? colors.own.roles : colors.shared)[item.id as RoleId];
     return own ? colors.own.projects[item.id] : props.projects.find((project) => project.id === item.id)?.color;
@@ -148,7 +151,7 @@ export function ProjectSettings(props: {
 
   return h("section", { className: `project-settings${own ? " project-settings--own" : ""}` }, [
     h(Heading, {
-      text: "Colours",
+      text: "Personalisation",
       tip: "So you recognise things at a glance: every project and meaning has its colour. Press one to change it.",
     }),
     h("div", { className: "cp-whose" },
@@ -156,14 +159,24 @@ export function ProjectSettings(props: {
         text: own ? "Back to the shared colours; yours are kept for next time."
           : "Makes it yours: you start from the shared colours, and what you change only you see.",
         children: h("button", { type: "button", className: "cp-only flow", "aria-pressed": own ? "true" : "false",
-          onClick: toggle }, "Only for me") }),
-      note("p", "So you know what you take on: nobody else looks after your own colours.",
-        { className: "cp-upkeep" }, [h(Icon, { name: "warn" }), h("span", null, h("strong", null, "More upkeep: "),
-          own ? "new projects need your colour too, and clashes in yours are yours to settle."
-            : "you choose every new project's colour a second time, and settle clashes in your own yourself.")]),
+          onClick: () => { if (own) toggle(); else setWarning(true); } }, "Personal colours") }),
       h("p", { className: "cp-whose-text", "aria-live": "polite" },
         own || mayEdit ? whose
-          : h(Tooltip, { text: `"Only for me" gives you your own.`, children: whose }))),
+          : h(Tooltip, { text: `"Personal colours" gives you your own.`, children: whose }))),
+    !warning ? null : h(Dialog, { title: "Personal colours", onClose: () => setWarning(false), children: [
+      h("p", { className: "cp-upkeep" }, [h(Icon, { name: "warn" }), h("span", null, h("strong", null, "More upkeep: "),
+        "you choose every new project's colour a second time, and settle clashes in your own yourself.")]),
+      h("div", { className: "cp-ask" }, [
+        h(Tooltip, { control: true, text: "Closes this; you go on seeing the shared colours.",
+          children: h("button", { type: "button", className: "button button--quiet",
+            onClick: () => setWarning(false) }, "Keep shared colours") }),
+        h(Tooltip, { control: true, text: "Starts your own colours from the shared ones. Only you see what you change.",
+          children: h("button", { type: "button", className: "button", onClick: () => {
+            setWarning(false);
+            toggle();
+          } }, "Use personal colours") }),
+      ]),
+    ] }),
     h(ColourList, { projects, meanings: roles, own, use: mayEdit ? "pick" : "read", hidden, onHidden: setHidden,
       selected: selected?.key, box: names, onPick: (entry) => {
         fresh.current = true;

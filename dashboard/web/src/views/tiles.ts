@@ -8,7 +8,7 @@ import { join, kw, say, type Text } from "../glossary.ts";
 import { formatAge, formatDuration, formatFull } from "../format.ts";
 import { statusClass, type StatusLevel } from "../theme.ts";
 import { WhenText, type Clock } from "./parts.ts";
-import type { CacheStatus, ContextStatus, HomeData, HostStatus, Meter, OwnerStatus } from "./types.ts";
+import type { CacheStatus, ContextStatus, HomeData, HostIssue, HostStatus, Meter, OwnerStatus } from "./types.ts";
 
 const MINUTE_MS = 60_000;
 /** The prompt cache is about to run out. */
@@ -241,6 +241,22 @@ function Reread(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
   });
 }
 
+/** About two lines of names: a hint has to leave the magnifier its room (D-572). */
+const NAMES_ROOM = 60;
+
+/** The checks' names, at least one, and how many more there are: none is left out unsaid (D-584). */
+function named(issues: readonly HostIssue[]): string {
+  const out: string[] = [];
+  let length = 0;
+  for (const { name } of issues) {
+    if (out.length > 0 && length + name.length > NAMES_ROOM) break;
+    out.push(name);
+    length += name.length + 2;
+  }
+  const more = issues.length - out.length;
+  return `${out.join(", ")}${more === 0 ? "" : ` and ${more} more`}`;
+}
+
 function HostChecks(props: { readonly host: HostStatus | null; readonly clock: Clock }) {
   const { host, clock } = props;
   const what = "Warns you early if AFClaude's server is in trouble: the server checks.";
@@ -264,8 +280,9 @@ function HostChecks(props: { readonly host: HostStatus | null; readonly clock: C
       what,
       `${host.total} run ${formatAge(host.ranAt, clock.now)} ago.`,
       host.issues.length === 0 ? "All fine." : null,
-      ...[...failed, ...warned].map((issue) => `${issue.level === "fail" ? "Failing" : "Warning"}: ${issue.name}, `
-        + `${issue.detail}.${issue.fix === null ? "" : ` To fix: ${issue.fix}.`}`),
+      failed.length === 0 ? null : `${failed.length} failing: ${named(failed)}.`,
+      warned.length === 0 ? null : `${warned.length} ${warned.length === 1 ? "warning" : "warnings"}: ${named(warned)}.`,
+      host.issues.length === 0 ? null : "The Server page says how to fix each.",
     ),
   });
 }

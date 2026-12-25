@@ -1203,6 +1203,12 @@ h3 {
   color: var(--waiting);
 }
 
+/* open, the yellow is in the fill and the words are the page's */
+.queued > .tooltip > .link-button[aria-expanded="true"] {
+  --flow-fill: color-mix(in srgb, var(--waiting) 30%, transparent);
+  color: var(--fg);
+}
+
 .queued-list {
   position: absolute;
   bottom: 100%;
@@ -2138,6 +2144,66 @@ select {
   background: rgba(0, 0, 0, 0.6);
 }
 
+/* a serious warning (D-613): a red frame, a red head across it, and the dimmed page behind tinted red */
+.dialog--danger {
+  --danger: #b3151c;
+  border: 3px solid var(--status-error);
+  padding-top: 0;
+  overflow-x: hidden;
+}
+
+/* the head's wrapper (its hint) reaches the frame on both sides */
+.dialog--danger > :first-child {
+  margin: 0 -1.25rem;
+}
+
+.dialog--danger h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 1rem 1.25rem;
+  background: var(--danger);
+  color: #fff;
+  font-size: 20px;
+}
+
+.dialog--danger h2 .icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.dialog--danger::backdrop {
+  background: rgba(60, 0, 0, 0.72);
+}
+
+.dialog--danger p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.danger-lead {
+  font-size: 17px;
+}
+
+.danger-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.danger-buttons .button {
+  min-height: 44px;
+}
+
+.dialog--danger .button.danger-go {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #fff;
+}
+
 /* one way to confirm it's you, inside the step-up dialog: no box of its own (D-442) */
 .stepup-way {
   display: flex;
@@ -2790,20 +2856,30 @@ body:has(.welcome-pool) .preview-banner,
   cursor: pointer;
 }
 
-/* what one's own colours cost: the sign is amber, the words say it too */
+/* what one's own colours cost, in the popup before they are switched on: the sign is amber, the words say it too */
 .cp-upkeep {
   display: flex;
-  flex: 1 1 14rem;
   align-items: flex-start;
   gap: 0.45rem;
   margin: 0;
-  font-size: 13px;
-  line-height: 1.35;
+  font-size: 15px;
+  line-height: 1.4;
 }
 
 .cp-upkeep .icon {
   flex: none;
   color: var(--status-warn);
+}
+
+.cp-ask {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.cp-ask .button {
+  min-height: 44px;
 }
 
 .cp-whose-text {
@@ -4001,8 +4077,18 @@ details[open] > summary::before {
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
 }
 
-.flow:is([aria-pressed="true"],[aria-checked="true"],[data-on="true"]) {
+/* the words on the paint have its text colour, also on what is filled because it stands open (D-544) */
+.flow:is([aria-pressed="true"],[aria-checked="true"],[data-on="true"],[aria-expanded="true"]),
+.people :is(.head-button, .button--quiet, .pl-who)[aria-expanded="true"],
+button.sv-tile[aria-expanded="true"] {
   color: var(--flow-ink, var(--on-accent));
+}
+
+/* what has no paint of its own fills grey: the page's text colour reads on that, grey or coloured words and
+ * icons don't */
+:is(.link-button, .attach-button, .phase, .pp-line, .pr-icon)[aria-expanded="true"],
+:is(.link-button, .attach-button, .phase, .pp-line, .pr-icon)[aria-expanded="true"] * {
+  color: var(--fg);
 }
 
 .option {
@@ -5151,7 +5237,7 @@ a.pp-tile {
 }
 
 .hr-axis {
-  height: 1.1rem;
+  height: 2.2rem;
   margin: 0 calc(var(--count) + 4px) 0 calc(var(--day) + 4px);
   color: var(--muted);
   font-size: 11px;
@@ -5165,7 +5251,34 @@ a.pp-tile {
 
 .hr-axis-line > span {
   position: absolute;
+  top: 1.1rem;
   left: var(--at);
+}
+
+/* which day the hours on each side of midnight belong to (D-583) */
+.hr-axis-line > .hr-axis-own,
+.hr-axis-line > .hr-axis-next {
+  top: 0;
+  left: 50%;
+  white-space: nowrap;
+}
+
+.hr-axis-line > .hr-axis-own {
+  translate: calc(-100% - 6px) 0;
+}
+
+.hr-axis-line > .hr-axis-next {
+  translate: 6px 0;
+}
+
+.hr-axis-line > .hr-axis-midnight {
+  translate: -50% 0;
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.hr-axis-line > span:last-child {
+  translate: -100% 0;
 }
 
 .hr-rows {
@@ -5243,22 +5356,70 @@ a.pp-tile {
   border-left: 1px solid var(--border);
 }
 
+/* behind the pieces, so that it never runs through their times */
 .hr-tick--midnight {
-  border-left: 2px dashed var(--muted);
+  border-left: 2px solid color-mix(in srgb, var(--fg) 80%, transparent);
+  translate: -1px 0;
+  pointer-events: none;
+}
+
+/* another row's sessions (D-582): the same pieces, pale and outlined; pressed, not dragged */
+.hr-shadow {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: var(--at);
+  width: var(--len);
+}
+
+.hr-shadow > .tooltip {
+  display: block;
+  height: 100%;
+}
+
+.hr-shade {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.hr-shade > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--at);
+  width: calc(var(--len) - 2px);
+  border: 1px dashed var(--accent-text);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+:root[data-motion="vivid"] .hr-field:not(.hr-field--dragging) .hr-shadow {
+  transition: left 420ms cubic-bezier(0.34, 1.45, 0.5, 1), width 420ms cubic-bezier(0.34, 1.45, 0.5, 1);
+}
+
+:root[data-motion="minimal"] .hr-field:not(.hr-field--dragging) .hr-shadow {
+  transition: left 200ms ease, width 200ms ease;
 }
 
 .hr-off {
   position: absolute;
   top: 50%;
-  left: 0.6rem;
+  left: 33%;
   translate: 0 -50%;
   color: var(--muted);
   font-size: 13px;
 }
 
 /* above the pieces, and seen through: it says "yours", and takes no finger */
+/* over the pieces too: where the owner's usual hours and a session overlap has to show */
 .hr-busy {
   position: absolute;
+  z-index: 1;
   top: 0;
   bottom: 0;
   left: var(--at);
@@ -5272,6 +5433,7 @@ a.pp-tile {
 
 .hr-block {
   position: absolute;
+  z-index: 1;
   top: 2px;
   bottom: 2px;
   left: var(--at);
@@ -5294,8 +5456,8 @@ a.pp-tile {
   color: var(--on-accent);
   font: inherit;
   cursor: grab;
-  /* a sideways drag is the pieces', an upward one still scrolls the page */
-  touch-action: pan-y;
+  /* a finger on a piece drags it and never scrolls the page; beside the pieces it does */
+  touch-action: none;
 }
 
 .hr-segment {
@@ -5319,7 +5481,6 @@ a.pp-tile {
   line-height: 1.15;
 }
 
-/* the times stand above the hatch, which crosses the piece around them */
 .hr-times {
   position: relative;
   z-index: 1;
@@ -5352,7 +5513,7 @@ a.pp-tile {
   border: 0;
   background: transparent;
   cursor: ew-resize;
-  touch-action: pan-y;
+  touch-action: none;
 }
 
 .hr-end::before {
@@ -5482,6 +5643,22 @@ a.pp-tile {
   font-size: 1.4rem;
   text-align: center;
   font-variant-numeric: tabular-nums;
+}
+
+.hr-typed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.hr-typed input {
+  min-height: 44px;
+}
+
+.hr-typed .hr-seg {
+  flex: 1;
+  min-width: 8rem;
 }
 
 .hr-figures summary {
@@ -6016,10 +6193,6 @@ a.pp-tile {
   cursor: pointer;
   --flow-fill: var(--accent);
   --flow-ink: var(--on-accent);
-}
-
-.gs-door[aria-expanded="true"] {
-  color: var(--flow-ink);
 }
 
 .gs-marks {
@@ -7059,9 +7232,11 @@ button.pl-patch { cursor: pointer; }
 .pl-patch[aria-expanded="true"] .pl-area { outline: 3px solid var(--fg); outline-offset: 2px; }
 
 .pl-share { position: absolute; inset: 0; z-index: -1; border-radius: inherit; overflow: hidden;
-  clip-path: polygon(0 0, 50% 50%, 100% 100%, 0 100%); }
+  /* the front of poured paint, not a cut (D-614); both shapes have the same points, so that one flows into
+     the other */
+  clip-path: polygon(0% 0%, 3.25% 3%, 6.74% 5.76%, 10.4% 8.37%, 14.1% 10.9%, 17.7% 13.5%, 21.2% 16.3%, 24.4% 19.4%, 27.3% 22.7%, 29.8% 26.5%, 32% 30.5%, 34% 34.8%, 35.9% 39.1%, 37.9% 43.4%, 40.1% 47.4%, 42.6% 51.1%, 45.7% 54.3%, 49.4% 56.9%, 54.1% 58.4%, 59.6% 59.1%, 65.6% 59.4%, 70.7% 60.5%, 74.4% 63.1%, 76.9% 66.8%, 79% 71%, 81.4% 74.9%, 83.9% 78.6%, 86.5% 82.2%, 89.1% 85.9%, 91.6% 89.6%, 94.2% 93.3%, 97% 96.7%, 100% 100%, 0% 100%); }
 
-.pl-share--manager { clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+.pl-share--manager { clip-path: polygon(0% 0%, 6.25% 0%, 12.5% 0%, 18.8% 0%, 25% 0%, 31.2% 0%, 37.5% 0%, 43.8% 0%, 50% 0%, 56.2% 0%, 62.5% 0%, 68.8% 0%, 75% 0%, 81.2% 0%, 87.5% 0%, 93.8% 0%, 100% 0%, 100% 6.25%, 100% 12.5%, 100% 18.8%, 100% 25%, 100% 31.2%, 100% 37.5%, 100% 43.8%, 100% 50%, 100% 56.2%, 100% 62.5%, 100% 68.8%, 100% 75%, 100% 81.2%, 100% 87.5%, 100% 93.8%, 100% 100%, 0% 100%); }
 
 :root[data-motion="vivid"] .pl-share { transition: clip-path calc(700ms * var(--paint-pace)) cubic-bezier(0.3, 0.7, 0.3, 1); }
 
@@ -7082,6 +7257,9 @@ button.pl-patch { cursor: pointer; }
 .pl-patches > :has(> .pl-everything) { grid-column: 1 / -1; }
 
 button.pl-everything { cursor: pointer; }
+
+/* open, its own colour runs deeper, so that the white word stays readable on it */
+button.pl-everything { --flow-fill: color-mix(in srgb, var(--accent) 78%, #000); }
 
 /* what opened: a wash of the project's colour, no frame */
 .pl-panel, .pl-ask, .pl-result, .pl-secret, .pl-invite-form { display: flex; flex-direction: column; gap: 0.6rem; }

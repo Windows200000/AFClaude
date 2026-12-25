@@ -1,4 +1,4 @@
-// The "Animations" slider at the end of the Colours page (D-459): three steps, pressed or dragged, with its
+// The "Animations" slider at the end of the Personalisation page (D-459): three steps, pressed or dragged, with its
 // default and the way back to it (D-075).
 import { h } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";

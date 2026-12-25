@@ -3,8 +3,9 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { h } from "preact";
 import { render } from "preact-render-to-string";
-import { PROMPT_STATES, PROMPTS, VARIABLES, promptProjects, promptsSample, type PromptState }
+import { PROMPT_STATES, PROMPTS, promptProjects, promptsSample, type PromptState }
   from "../preview/promptsDemo.ts";
+import { VARIABLES } from "./promptVariables.ts";
 import { PromptsPage, type PromptsActions } from "./prompts.ts";
 import { check, filled, grouped, lineDiff, parts, sent, type Prompt } from "./promptsModel.ts";
 

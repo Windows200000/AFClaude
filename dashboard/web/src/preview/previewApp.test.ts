@@ -124,7 +124,7 @@ test("colours have their own tab: nothing of them is left under General, and set
   assert.match(colours, /Default: Vivid/);
   assert.ok(!page("#/settings/general").includes('value="minimal"'));
   // the preview's own bar leads there
-  assert.match(colours, /href="#\/settings\/colours"[^>]*>Colours</);
+  assert.match(colours, /href="#\/settings\/colours"[^>]*>Personalisation</);
 });
 
 test("from a project, Decisions opens at that project, and the address keeps it (D-555)", () => {

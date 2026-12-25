@@ -231,6 +231,7 @@ function Back(props: { readonly data: ServerState; readonly actions: ServerActio
   const { facts } = data;
   const [chosen, setChosen] = useState<number | null>(null);
   const [looked, setLooked] = useState<Looked | null>(null);
+  const [warning, setWarning] = useState(false);
   const now = Date.parse(facts.now);
   const bar = barOf(data.copies, data.historyFrom, data.gaps, facts.now);
   const away = data.movedAt !== null || data.move.phase !== "none";
@@ -259,9 +260,24 @@ function Back(props: { readonly data: ServerState; readonly actions: ServerActio
         tip: "Makes a safety copy right away, besides the daily one. It asks that it is you first.",
         onClick: actions.copyNow }),
       h("span", { className: moved ? "sv-go" : "sv-go sv-go--rest" }, h(Button, { text: "Go back to here", quiet: false,
-        busy: !moved, tip: "Checks it is you, then shows what would be lost and the steps to do on the server.",
-        onClick: () => void go() })),
+        busy: !moved, tip: "Warns you first, then checks it is you and shows what would be lost and the steps to do on the server.",
+        onClick: () => setWarning(true) })),
     ]),
+    !warning ? null : h(Dialog, { title: "Go back in time?", danger: true, onClose: () => setWarning(false), children: [
+      h("p", { className: "danger-lead" }, ["Everything AFClaude has recorded after ",
+        h("strong", null, `${words.day}, ${words.hour}:${words.minutes}`), " is taken out of its records."]),
+      h("p", null, "Chats that ran and code already sent stay as they are, so the records no longer match them."),
+      h("div", { className: "danger-buttons" }, [
+        h(Tooltip, { control: true, text: "Closes this and changes nothing.",
+          children: h("button", { type: "button", className: "button button--quiet",
+            onClick: () => setWarning(false) }, "Keep as it is") }),
+        h(Tooltip, { control: true, text: "Checks it is you, then shows what would be lost and the steps to do on the server.",
+          children: h("button", { type: "button", className: "button danger-go", onClick: () => {
+            setWarning(false);
+            void go();
+          } }, "Yes, go back") }),
+      ]),
+    ] }),
     looked === null || bar === null ? null
       : h(Steps, { looked, copy: copyAt(bar, looked.at)?.id ?? null, timeZone: facts.timeZone }),
   ]);

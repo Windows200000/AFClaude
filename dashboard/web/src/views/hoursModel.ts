@@ -14,11 +14,18 @@ export const SESSION_MINUTES = 300;
 /** The most session windows that fit into one day. */
 export const MAX_SESSIONS = 4;
 export const STEP = 30;
-const DAY_MINUTES = 1440;
+export const DAY_MINUTES = 1440;
 const WEEK_MINUTES = 7 * DAY_MINUTES;
 
+/** A day's row runs from 08:00 to 16:00 of the next day, so midnight is in its middle (D-583). Its times are
+ * minutes after the midnight the day begins with: 26 × 60 is 02:00 of the next day, still this day's row. */
+export const SCALE_FROM = 8 * 60;
+export const SCALE_TO = DAY_MINUTES + 16 * 60;
+/** The latest start at which `n` session windows still end within the row. */
+export const lastStart = (n: number): number => SCALE_TO - n * SESSION_MINUTES;
+
 export interface DayHours {
-  /** Minutes after midnight, on the half hour. */
+  /** Minutes after the row's midnight, on the half hour, from SCALE_FROM to lastStart(n). */
   readonly start: number;
   /** Whole session windows. */
   readonly n: number;
@@ -44,8 +51,9 @@ export const endOf = (hours: DayHours): number => hours.start + hours.n * SESSIO
 export const sameHours = (a: DayHours | null, b: DayHours | null): boolean =>
   a === null || b === null ? a === b : a.start === b.start && a.n === b.n;
 
-/** "23:00 to 09:00". */
-export const span = (hours: DayHours): string => `${clock(hours.start)} to ${clock(endOf(hours))}`;
+/** "23:00 to 09:00"; "02:00 (next day) to 07:00" for one that begins after its row's midnight. */
+export const span = (hours: DayHours): string =>
+  `${clock(hours.start)}${hours.start >= DAY_MINUTES ? " (next day)" : ""} to ${clock(endOf(hours))}`;
 
 export const nextDay = (day: Day, by = 1): Day => DAYS[(DAYS.indexOf(day) + by + 7) % 7]!;
 
@@ -118,18 +126,62 @@ export const short = (minutes: number): string => {
   return minute === "00" ? hour : `${hour}${[...minute].map((digit) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[Number(digit)]).join("")}`;
 };
 
-/** The minutes the week's field shows, from a day's midnight on. It holds every window with room to drag and at
- * least a day; it only ever grows (`shown`), so that the scale does not jump under a finger. */
-export function axisFor(week: Week, shown?: Span): Span {
-  const all = DAYS.flatMap((day) => week[day] ?? []);
-  const room = 3 * 60;
-  let from = Math.max(0, Math.min(18 * 60, ...all.map((hours) => Math.floor(hours.start / room) * room - room)));
-  let to = Math.max(36 * 60, ...all.map((hours) => Math.ceil(endOf(hours) / room) * room + room));
-  to = Math.min(to, 44 * 60);
-  if (shown !== undefined) [from, to] = [Math.min(from, shown[0]), Math.max(to, shown[1])];
-  if (to - from < DAY_MINUTES) from = Math.max(0, to - DAY_MINUTES);
-  return [from, to];
+/** The part of a stretch that is on a row's scale. */
+const onScale = (from: number, to: number): readonly Span[] => {
+  const [a, b] = [Math.max(from, SCALE_FROM), Math.min(to, SCALE_TO)];
+  return b > a ? [[a, b]] : [];
+};
+
+export interface Shadow {
+  /** The row the hours were set in. */
+  readonly day: Day;
+  /** The part of each of its session windows that is on this row's scale. */
+  readonly pieces: readonly Span[];
 }
+
+/** The hours of other rows that fall into a row's scale (D-582): 08:00 to 16:00 is on two rows, and Sunday
+ * and Monday are neighbours too. */
+export function shadowsOn(week: Week, row: Day): readonly Shadow[] {
+  return DAYS.flatMap((day) => {
+    const hours = week[day];
+    if (day === row || hours === null) return [];
+    const offset = (DAYS.indexOf(day) - DAYS.indexOf(row)) * DAY_MINUTES;
+    const pieces = [-WEEK_MINUTES, 0, WEEK_MINUTES].flatMap((shift) => sessionStarts(hours).flatMap((start) =>
+      onScale(start + offset + shift, start + offset + shift + SESSION_MINUTES)));
+    return pieces.length === 0 ? [] : [{ day, pieces }];
+  });
+}
+
+/** The owner's usual hours on a row's scale: the day's own, and those of the next morning. */
+export function usualOn(usual: Usual, row: Day): readonly Span[] {
+  return [-1, 0, 1].flatMap((by) => usual[nextDay(row, by)].flatMap(([from, to]) =>
+    onScale(from + by * DAY_MINUTES, to + by * DAY_MINUTES)));
+}
+
+/** How far a drag from `from` towards `to` gets before two days would run into each other (D-582): half hour
+ * by half hour, or session by session, and no further. */
+export function stopped(week: Week, days: readonly Day[], from: DayHours, to: DayHours):
+  { readonly hours: DayHours; readonly by: readonly [Day, Day] | null } {
+  const moves = from.start !== to.start;
+  const step = moves ? STEP * Math.sign(to.start - from.start) : Math.sign(to.n - from.n);
+  let hours = from;
+  while (!sameHours(hours, to)) {
+    const next = moves ? { start: hours.start + step, n: hours.n } : { start: hours.start, n: hours.n + step };
+    const result = change(week, days, next);
+    if ("clash" in result) return { hours, by: result.clash };
+    hours = next;
+  }
+  return { hours, by: null };
+}
+
+/** Where each day's pieces stand in its row, as shares of it, for the Settings board's small bars. */
+export const bars = (week: Week): readonly (readonly { readonly from: number; readonly to: number }[])[] =>
+  DAYS.map((day) => {
+    const hours = week[day];
+    const share = (minutes: number): number => (minutes - SCALE_FROM) / (SCALE_TO - SCALE_FROM);
+    return hours === null ? [] : sessionStarts(hours)
+      .map((start) => ({ from: share(start), to: share(start + SESSION_MINUTES) - 0.01 }));
+  });
 
 /** A choice the page advises against (D-479): from an hour of it on. */
 export const UNADVISED_MINUTES = 60;
@@ -143,6 +195,8 @@ export function wallClock(at: string, timeZone: string): { readonly day: Day; re
 }
 
 export interface Start {
+  /** The row the session window was set in, which may be the day before the one it starts on. */
+  readonly row: Day;
   /** Days from today. */
   readonly in: number;
   readonly day: Day;
@@ -156,20 +210,20 @@ export interface Start {
 export function nextStart(week: Week, at: string, timeZone: string): Start | null {
   const now = wallClock(at, timeZone);
   const here = DAYS.indexOf(now.day) * DAY_MINUTES + now.minute;
-  let best: { ahead: number; start: number } | null = null;
+  let best: { ahead: number; start: number; row: Day } | null = null;
   for (const day of DAYS) {
     const hours = week[day];
     if (hours === null) continue;
     for (const minute of sessionStarts(hours)) {
       const start = inWeek(day, [minute, minute])[0];
       const ahead = ((start - here - 1 + 2 * WEEK_MINUTES) % WEEK_MINUTES) + 1;
-      if (best === null || ahead < best.ahead) best = { ahead, start };
+      if (best === null || ahead < best.ahead) best = { ahead, start, row: day };
     }
   }
   if (best === null) return null;
   const minute = best.start % DAY_MINUTES;
   const days = Math.floor((now.minute + best.ahead) / DAY_MINUTES);
-  return { in: days, day: nextDay(now.day, days), minute, until: minute + SESSION_MINUTES };
+  return { row: best.row, in: days, day: nextDay(now.day, days), minute, until: minute + SESSION_MINUTES };
 }
 
 /** "today", "tomorrow" or the weekday. */
@@ -183,7 +237,8 @@ export function who(days: readonly Day[], today: Day, hours: DayHours | null): s
   if (days.length === 7) return "Every day";
   if (days.length > 1) return days.map(shortDay).join(", ");
   const day = days[0]!;
-  return day !== today ? DAY_NAMES[day] : hours !== null && hours.start >= 17 * 60 ? "Tonight" : "Today";
+  return day !== today ? DAY_NAMES[day]
+    : hours !== null && hours.start >= 17 * 60 && hours.start < DAY_MINUTES + SCALE_FROM ? "Tonight" : "Today";
 }
 
 export interface Sentence {
@@ -201,7 +256,9 @@ export function sentence(week: Week, usual: Usual | null, days: readonly Day[], 
   const name = who(days, today, hours);
   if (hours === null) return { text: `${name}: off. AFClaude doesn't start by itself then.`, warn: false };
   const end = endOf(hours);
-  const words = `${name} from ${short(hours.start)}, ${NUMBERS[hours.n]} session${hours.n === 1 ? "" : "s"}`;
+  const late = hours.start < DAY_MINUTES ? ""
+    : days.length > 1 ? " the next day" : ` on ${DAY_NAMES[nextDay(day)]}`;
+  const words = `${name} from ${short(hours.start)}${late}, ${NUMBERS[hours.n]} session${hours.n === 1 ? "" : "s"}`;
   if (usual === null) return { text: `${words}, until ${short(end)}.`, warn: false };
   const busy = days.filter((other) => busyOverlap(week, usual, other) >= UNADVISED_MINUTES);
   if (busy.length > 0) {
@@ -231,7 +288,7 @@ export function suggestion(week: Week, usual: Usual): Suggestion | null {
     for (let step = 1; step <= 8; step++) {
       for (const by of [-step * STEP, step * STEP]) {
         const start = hours.start + by;
-        if (start < 0 || start > DAY_MINUTES - STEP) continue;
+        if (start < SCALE_FROM || start > lastStart(hours.n)) continue;
         const moved = { start, n: hours.n };
         const result = change(week, days, moved);
         if ("week" in result && days.every((other) => busy(result.week, other) < UNADVISED_MINUTES)) {

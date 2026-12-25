@@ -3,12 +3,15 @@
 import { h, type ComponentChildren } from "preact";
 import { useId, useLayoutEffect, useRef } from "preact/hooks";
 import { around } from "../views/explain.ts";
+import { Icon } from "./icons.ts";
 
 export interface DialogProps {
   readonly title: string;
   readonly children: ComponentChildren;
   /** Room for more than a question's few lines. */
   readonly wide?: boolean;
+  /** A serious warning: red all over its head, before something that is hard to take back (D-613). */
+  readonly danger?: boolean;
   /** Escape was pressed. */
   readonly onClose: () => void;
 }
@@ -24,7 +27,7 @@ export function Dialog(props: DialogProps) {
   }, []);
   return h("dialog", {
     ref,
-    className: props.wide === true ? "dialog dialog--wide" : "dialog",
+    className: `dialog${props.wide === true ? " dialog--wide" : ""}${props.danger === true ? " dialog--danger" : ""}`,
     "aria-labelledby": id,
     "data-part": "",
     onCancel: (event: Event) => {
@@ -32,5 +35,6 @@ export function Dialog(props: DialogProps) {
       props.onClose();
     },
   }, [around("Escape closes it without a change.",
-    h("h2", { id }, props.title)), props.children]);
+    h("h2", { id }, props.danger === true ? [h(Icon, { name: "warn" }), h("span", null, props.title)] : props.title)),
+    props.children]);
 }

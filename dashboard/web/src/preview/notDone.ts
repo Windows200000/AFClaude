@@ -2,16 +2,11 @@
 // missing: what is built but not looked at on a phone doesn't belong here (D-563). Edited with every published
 // version; empty = no list.
 export const NOT_DONE: readonly string[] = [
-  "Colours becomes Personalisation; Personal colours with its warning as a popup",
-  "A serious red warning for Go back in time",
-  "Viewer, editor and manager fill like paint",
-  "Prompts: each part in {brackets} explained with an example",
   "Sign-in: no keyboard by itself, and the guide behind the question mark works",
   "Sign-up: the hint guide can't be skipped, new wording, more paint between the steps",
   "Sign-in options: only SSO, its set-up, and which group gets which role",
   "Someone without a role sees an empty dashboard",
   "History: only what you could have seen yourself",
-  "Hours: move sessions over the whole scale, 08:00 to 16:00 the next day, with shadows on other days",
   "Files you send show with a preview, and Claude can send any file",
   "Computers on the Server page, with a short setup guide",
   "No cards on the other pages",
