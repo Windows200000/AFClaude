@@ -17,6 +17,11 @@ services:
     # a `docker stop` reaches the runner directly (the entrypoint `exec`s it): its running runs get
     # up to 80 s (runner.STOP_GRACE) to end before it records its clean exit (phase 3a S2/S8)
     stop_grace_period: 90s
+    # memory and process limits (D-659, docs/memory_protection_plan.md); no swap; docker/env.example
+    mem_limit: ${AFCLAUDE_RUNNER_MEM:-2g}
+    memswap_limit: ${AFCLAUDE_RUNNER_MEM:-2g}
+    pids_limit: ${AFCLAUDE_RUNNER_PIDS:-512}
+    oom_score_adj: ${AFCLAUDE_OOM_SCORE_ADJ:-0}
     # phase 3a S8 (AFCLAUDE_SCHEDULER=runner): a live runner with a loop heartbeat under 3 min; the
     # off mode is always healthy. It only reports (docker ps); a stuck loop is ended by the
     # runner's own watchdog thread (exit 70) and `restart: unless-stopped` starts the container again.

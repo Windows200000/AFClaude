@@ -23,7 +23,11 @@ services:
       - ${AFCLAUDE_DATA}/api:/run/afclaude-api:ro       # inbox_api.py's unix socket (the message box, D-241)
     expose:
       - "80"
-    mem_limit: 64m
+    # limits from quickview/.env (D-659), no swap; see docker/env.example
+    mem_limit: ${AFCLAUDE_QUICKVIEW_MEM:-64m}
+    memswap_limit: ${AFCLAUDE_QUICKVIEW_MEM:-64m}
+    pids_limit: ${AFCLAUDE_QUICKVIEW_PIDS:-128}
+    oom_score_adj: ${AFCLAUDE_OOM_SCORE_ADJ:-0}
     networks:
       - traefik_default
     labels:

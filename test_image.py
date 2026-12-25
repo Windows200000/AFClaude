@@ -303,7 +303,8 @@ class BuiltImage(unittest.TestCase):
 
     def run_in(self, *argv, timeout=600):
         # AFCLAUDE_IN_CONTAINER off for the suites: they use local stubs, not the bridge (README, Deploy)
-        return subprocess.run(["docker", "run", "--rm", "-e", "AFCLAUDE_IN_CONTAINER=", "--entrypoint", argv[0], self.TAG, *argv[1:]],
+        return subprocess.run(["docker", "run", "--rm", "--memory", "2g", "--memory-swap", "2g", "--pids-limit", "512", "--oom-score-adj", "500",
+                               "-e", "AFCLAUDE_IN_CONTAINER=", "--entrypoint", argv[0], self.TAG, *argv[1:]],
                               capture_output=True, text=True, timeout=timeout)
 
     def test_afclaude_help(self):
