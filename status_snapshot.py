@@ -14,20 +14,36 @@ phase 6c R1 can build status.json from the same values):
   next_run   when the next autonomous run takes place (D-166, D-200, D-201: "holding until")
   threshold  the reserve threshold, the session/weekly ratio and the prediction error
   runner     the automation pause, the runs going now, the loop heartbeat
+  eta        every open stage's ETA (stage_eta)
+  fill       fill times, the planned fill-up, the expected start
+  context    the task-manager chat's size and prompt cache
+  review     the next usage review
+  limits     the session/weekly figures of the latest usage sample
+  split      AFClaude's and the owner's part of the week
+  usual      the hours the owner usually uses Claude
+  runtime    each driven session: alive and state
+  host       disk space, database size, versions
+eta, usual and host are built less often (store.SNAPSHOT_CADENCE). The web side reads them through
+dashboard/snapshot_models.py.
 
 A section that cannot be built is an error row (state 'error' and why), never an old value passed
 off as current; the rows carry computed_at, so the readers can show their age. A DB error is the
 job's failure: the write path alerts and pauses (D-234/D-235).
 """
 import json
+import os
+import re
+import shutil
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import actions
 import store
 
 BUILDER = 1                         # the payload format's version (status_snapshot.builder)
-SECTIONS = ("usage", "next_run", "threshold", "runner", "eta")
+SECTIONS = ("usage", "next_run", "threshold", "runner", "eta", "fill", "context", "review", "limits", "split",
+            "usual", "runtime", "host")
 ACTOR = "runner:status_snapshot"
 SELF_JOB = "status_snapshot"        # runner.JOBS name: its own running row is not "a run going"
 
@@ -39,7 +55,8 @@ def _usage(qv, u, now, decision):
            "age_minutes": round((now - u["fetched_at"]).total_seconds() / 60, 1)}
     for k in ("session", "weekly"):
         if u.get(k):
-            out[k] = {"percent": u[k]["percent"], "resets_at_berlin": qv.bstr(u[k]["resets_at"])}
+            out[k] = {"percent": u[k]["percent"], "resets_at": qv.iso(u[k]["resets_at"]),
+                      "resets_at_berlin": qv.bstr(u[k]["resets_at"])}
     out["budget"] = {k: decision.get(k) for k in ("mode", "go", "reason", "headroom", "text", "postpone")}
     return {"payload": out}
 
@@ -66,14 +83,179 @@ def _eta(qv, conn, u, now):
     return {"payload": dict(qv.eta_summary(res), stages=[{k: st[k] for k in keys} for st in res["stages"]])}
 
 
+def _fill(qv, now, next_run):
+    """How runs fill the session, the planned fill-up, and the next start if the owner goes on as usual."""
+    if "error" in next_run:
+        raise RuntimeError(f"no next run: {next_run['error']}")
+    fill = qv.fill_block()
+    if "error" in fill:
+        return {"error": str(fill["error"])}
+    return {"payload": {"fill": fill, "fillup": qv.fillup_block(now),
+                        "expected_start": next_run["payload"].get("expected")}}
+
+
+def _context(qv, now):
+    """The task-manager chat's size and prompt cache (D-237); live None while there is no task-manager."""
+    if not qv.self_session()[0]:
+        return {"payload": {"live": None}}
+    block = qv.context_block(now)
+    if "error" in block:
+        return {"error": str(block["error"])}
+    return {"payload": block}
+
+
+def _split(limits):
+    """AFClaude's and the owner's part of the week, from the limits block (the quickview's numbers).
+    Its "own" is AFClaude's sessions and its "user" the owner: named so here."""
+    if limits is None:
+        return {"payload": {"split": None}}
+    return {"payload": {"split": {
+        "status": limits.get("share_status"), "method": limits.get("share_method"),
+        "afclaude_pct_week": limits.get("own_pct_week"), "owner_pct_week": limits.get("user_pct_week"),
+        "as_of": limits.get("as_of")}}}
+
+
+USUAL_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+USUAL_WEEKS = 8             # the weeks looked at
+USUAL_MIN_DAYS = 28         # less history: not known yet
+USUAL_SHARE = 0.5           # an hour is usual when the owner was active in it on this share of that weekday's dates
+
+
+def usual_hours(rows, fires, zone, active):
+    """When the owner usually uses Claude, by weekday and hour in `zone` (D-035: nothing else counts).
+    rows: usage samples, oldest first; active(row, previous row, fires): the owner used Claude in it. An hour
+    of a weekday is usual if active on at least USUAL_SHARE of the dates of that weekday that have samples.
+    -> {mon: [[from minute, to minute], ...], ...}."""
+    seen, used = {d: set() for d in range(7)}, {}
+    prev = None
+    for row in rows:
+        at = store.parse_iso(row["at"]).astimezone(zone)
+        seen[at.weekday()].add(at.date())
+        if active(row, prev, fires):
+            used.setdefault((at.weekday(), at.hour), set()).add(at.date())
+        prev = row
+    out = {}
+    for d, name in enumerate(USUAL_DAYS):
+        spans = []
+        for h in range(24):
+            if seen[d] and len(used.get((d, h), ())) >= USUAL_SHARE * len(seen[d]):
+                if spans and spans[-1][1] == h * 60:
+                    spans[-1][1] = (h + 1) * 60
+                else:
+                    spans.append([h * 60, (h + 1) * 60])
+        out[name] = spans
+    return out
+
+
+def _usual(now):
+    import schedule
+    import telemetry
+    import usage_model
+    since = now - timedelta(weeks=USUAL_WEEKS)
+    rows = []
+    for line in telemetry.lines(usage_model.SAMPLES_FILE, since=since):
+        r = json.loads(line) if line.strip() else None
+        at = store.parse_iso(r.get("at")) if isinstance(r, dict) else None
+        if at is not None and since <= at <= now:
+            rows.append(r)
+    rows.sort(key=lambda r: store.parse_iso(r["at"]))
+    zone = schedule.load().tz
+    days = (now - store.parse_iso(rows[0]["at"])).days if rows else 0
+    usual = None
+    if days >= USUAL_MIN_DAYS:
+        usual = usual_hours(rows, usage_model.fire_times(), ZoneInfo(zone), usage_model.user_signal)
+    return {"payload": {"usual": usual, "zone": zone, "days": days}}
+
+
+def _runtime(conn):
+    """Each live driven session: whether its tmux session runs, and what it does: saving (a compaction of it is
+    running), working (a turn is running), waiting; done when tmux is gone. Unknown (None) with the reason when
+    the check fails (advisory, D-239)."""
+    import keepalive as ka
+    comps = (ka.load_state().get("compactions") or {}).values()
+    saving = {c.get(k) for c in comps if isinstance(c, dict) and c.get("status") == "running"
+              for k in ("session", "new_session")}
+    out = []
+    for r in store.driven_sessions(conn, include_ended=False):
+        if r["kind"] not in actions.DRIVEN_KINDS:
+            continue
+        sid = r["session_id"]
+        one = {"session_id": sid, "kind": r["kind"], "project_id": r["project_id"], "tmux": r["tmux"],
+               "alive": None, "state": None, "error": None}
+        try:
+            if not r["tmux"]:
+                raise LookupError("no stored tmux name (driven_sessions)")
+            one["alive"] = ka.tmux_has(r["tmux"])
+            if not one["alive"]:
+                one["state"] = "done"
+            elif sid in saving:
+                one["state"] = "saving"
+            else:
+                one["state"] = "waiting" if ka.session_idle(ka.transcript_path(sid, conn)) else "working"
+        except Exception as e:    # noqa: BLE001 - this session's state is unknown and says why (D-239)
+            one["error"] = f"{type(e).__name__}: {e}"[:300]
+        out.append(one)
+    return {"payload": {"sessions": out}}
+
+
+_CLAUDE_VERSION = re.compile(r"Claude Code ([0-9]+(?:\.[0-9]+)+)")
+
+
+def _disks():
+    """Free and total bytes: AFClaude's data here, the host's Claude directory and repo (the kit's df; on the
+    host itself the same figures read directly)."""
+    import host
+    import keepalive as ka
+    import runner_state
+
+    def local(place, path):
+        u = shutil.disk_usage(path)
+        return {"place": place, "free_bytes": u.free, "total_bytes": u.total}
+
+    out = [local("data", runner_state.data_dir())]
+    if not host.in_container():
+        return out + [local("claude", os.path.dirname(ka.PROJECTS_DIR)),
+                      local("projects", os.path.dirname(os.path.abspath(__file__)))]
+    r = host.run_on_host(["df"], timeout=60)
+    if r.returncode != 0:
+        raise OSError(f"df on the host failed (rc {r.returncode}): {(r.stderr or r.stdout).strip()[:200]}")
+    doc = json.loads(r.stdout)
+    return out + [{"place": place, "free_bytes": doc[k]["free_bytes"], "total_bytes": doc[k]["total_bytes"]}
+                  for place, k in (("claude", "claude_dir"), ("projects", "repo"))]
+
+
+def _host(conn):
+    """Disk space, the database's size and the versions. The Claude version is the last host check's (no call)."""
+    main = next(r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main")
+    size = sum(os.path.getsize(p) for p in (main, main + "-wal") if os.path.exists(p))
+    claude = next((m.group(1) for row in store.host_check_rows(conn) if row["name"] == "claude_version"
+                   for m in [_CLAUDE_VERSION.search(str(row.get("detail") or ""))] if m), None)
+    return {"payload": {"disks": _disks(), "database_bytes": size, "app_version": actions._code_version(),
+                        "claude_version": claude}}
+
+
+def _due(rows, name, now):
+    """A section with its own longer cadence (store.SNAPSHOT_CADENCE) is rebuilt when that has passed, or after
+    a failure."""
+    every, row = store.SNAPSHOT_CADENCE.get(name), rows.get(name)
+    if every is None or row is None or row["state"] != "ok" or row["builder"] != BUILDER:
+        return True
+    at = store.parse_iso(row["computed_at"])
+    return at is None or (now - at).total_seconds() >= every - 30     # -30: the job's own jitter
+
+
 def build(conn, now):
-    """-> {section: {"payload": dict} | {"error": text}} (actions.snapshot_put's `sections`). One
+    """-> {section: {"payload": dict} | {"error": text}} (actions.snapshot_put's `sections`), the sections due
+    now. One
     section's failure (any exception in building it) is that section's error row; the others stay."""
     import export_quickview as qv        # the blocks, the pause and the Berlin formatting (host and container)
     import keepalive as ka
     out = {}
+    rows = store.snapshot_rows(conn)
 
     def section(name, fn):
+        if not _due(rows, name, now):
+            return None
         try:
             out[name] = fn()
         except Exception as e:    # noqa: BLE001 - recorded as the section's error row, shown on the dashboard
@@ -86,10 +268,18 @@ def build(conn, now):
         decision = ka.budget_eval(u, now, display=True)       # a display path never pauses (D-234/D-235)
     section("usage", lambda: _usage(qv, u, now, decision))
     d = decision if decision else None
-    section("next_run", lambda: _wrap(qv.next_run_block(u, now, d)))
+    next_run = section("next_run", lambda: _wrap(qv.next_run_block(u, now, d)))
     section("threshold", lambda: _wrap(qv.threshold_block(now, d)))
     section("runner", lambda: _runner(qv, conn, now))
     section("eta", lambda: _eta(qv, conn, u, now))
+    section("fill", lambda: _fill(qv, now, next_run))
+    section("context", lambda: _context(qv, now))
+    section("review", lambda: _wrap(qv.next_review_block()))
+    limits = section("limits", lambda: {"payload": {"limits": qv.limits_block()}})
+    section("split", lambda: {"error": limits["error"]} if "error" in limits else _split(limits["payload"]["limits"]))
+    section("usual", lambda: _usual(now))
+    section("runtime", lambda: _runtime(conn))
+    section("host", lambda: _host(conn))
     for name, sec in list(out.items()):      # the cap: an oversized payload is an error row too
         if "payload" in sec:
             n = len(json.dumps(sec["payload"], ensure_ascii=False, default=str).encode("utf-8"))
@@ -111,6 +301,8 @@ def run(conn=None, now=None, builder=build):
         if own:
             conn.close()
     bad = sorted(k for k, v in sections.items() if "error" in v)
+    for k in bad:
+        print(f"status snapshot: section {k} failed: {sections[k]['error']}", file=sys.stderr)
     return f"status snapshot: {len(sections)} section(s)" + (f", error in {', '.join(bad)}" if bad else "")
 
 

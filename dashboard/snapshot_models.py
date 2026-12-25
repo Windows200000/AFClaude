@@ -51,7 +51,187 @@ class Eta(Section_):
     stages: list[StageEta]
 
 
-MODELS: dict[str, type[Section_]] = {"eta": Eta}
+# ---- usage, next_run, threshold, runner (phase 3a)
+
+class Meter(Section_):
+    percent: float
+    resets_at: str | None
+
+
+class Budget(Section_):
+    mode: str | None
+    go: bool | None
+    reason: str | None
+
+
+class Usage(Section_):
+    age_minutes: float
+    session: Meter | None = None
+    weekly: Meter | None = None
+    budget: Budget
+
+
+class Start(Section_):
+    at: str | None
+    kind: str | None
+    label: str | None
+    reason: str | None
+
+
+class NextRun(Start):
+    expected: Start | None
+
+
+class Value(Section_):
+    value: float | None
+
+
+class ThresholdLine(Section_):
+    active: float | None
+    dynamic_default: float | None
+    override: float | None
+
+
+class ThresholdNow(Section_):
+    predicted_end: float | None             # expected weekly % at the reset
+    threshold: float | None
+
+
+class Threshold(Section_):
+    ratio: Value
+    full_session_cost: Value
+    threshold: ThresholdLine
+    now: ThresholdNow | None = None
+
+
+class Automation(Section_):
+    paused: bool
+    install: bool
+
+
+class Running(Section_):
+    job: str
+    key: str | None
+    started_at: str
+
+
+class Runner(Section_):
+    automation: Automation
+    running: list[Running]
+    heartbeat_at: str | None
+
+
+# ---- fill, context, review, limits, split (Home and Hours)
+
+class LastFill(Section_):
+    start: str | None = None
+    session_start_pct: float | None
+    session_end_pct: float | None
+
+
+class Fill(Section_):
+    n: int
+    busy_full_min: float | None = None
+    recent_empty_to_full_min: float | None = None
+    last: LastFill | None = None
+
+
+class Fillup(Section_):
+    planned: bool
+    reason: str | None = None
+    at: str | None = None
+
+
+class FillSection(Section_):
+    fill: Fill
+    fillup: Fillup
+    expected_start: Start | None
+
+
+class Live(Section_):
+    context: int | None
+    estimated: bool = False
+    threshold: int
+    break_even: int
+    cache_expires_at: str | None = None
+    warm: bool = False
+    reread_cost: float | None = None        # percent of a session
+    reread_weekly: float | None = None      # percent of the week
+
+
+class Context(Section_):
+    live: Live | None
+
+
+class Review(Section_):
+    at: str | None = None            # None: nothing scheduled
+    which: str | None
+    label: str | None
+
+
+class LimitsFigures(Section_):
+    ratio_pref: float | None = None
+    windows_per_week_pref: float | None = None
+    windows_left_pref: float | None = None
+    total_pct_week: float | None = None
+    as_of: str | None = None
+
+
+class Limits(Section_):
+    limits: LimitsFigures | None
+
+
+class SplitShare(Section_):
+    status: str | None
+    method: str | None
+    afclaude_pct_week: float | None
+    owner_pct_week: float | None
+    as_of: str | None
+
+
+class Split(Section_):
+    split: SplitShare | None
+
+
+# ---- usual, runtime, host (Hours, Chats, Server)
+
+class Usual(Section_):
+    usual: dict[str, list[list[int]]] | None    # mon..sun: [from, to] minutes after midnight in `zone`; None: not known yet
+    zone: str
+    days: int                                   # of history
+
+
+class SessionState(Section_):
+    session_id: str
+    kind: str
+    project_id: int | None
+    tmux: str | None
+    alive: bool | None
+    state: Literal["working", "saving", "waiting", "done"] | None
+    error: str | None
+
+
+class Runtime(Section_):
+    sessions: list[SessionState]
+
+
+class Disk(Section_):
+    place: Literal["data", "claude", "projects"]
+    free_bytes: int
+    total_bytes: int
+
+
+class Host(Section_):
+    disks: list[Disk]
+    database_bytes: int
+    app_version: str | None
+    claude_version: str | None
+
+
+MODELS: dict[str, type[Section_]] = {
+    "usage": Usage, "next_run": NextRun, "threshold": Threshold, "runner": Runner, "eta": Eta, "fill": FillSection,
+    "context": Context, "review": Review, "limits": Limits, "split": Split, "usual": Usual, "runtime": Runtime,
+    "host": Host}
 
 
 @dataclass(frozen=True)

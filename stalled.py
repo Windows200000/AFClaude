@@ -55,8 +55,10 @@ from typing import Any
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import keepalive as ka  # noqa: E402  (detection)
+import owner_words  # noqa: E402
 import store  # noqa: E402
 import txsource  # noqa: E402  (the reader switch, K4: AFCLAUDE_READERS=bridge)
+import usage_split  # noqa: E402
 import usage_sampler as us  # noqa: E402  (own-session markers)
 
 UTC = timezone.utc
@@ -105,6 +107,28 @@ def is_own(sid, cwd, title, own_extra):
             or bool(OWN_NAME_RE.match(title or "")))
 
 
+def first_prompt(sid, lines):
+    """The owner's own first message among `lines`, shortened (D-299); '' if none is in them yet; None if an
+    entry before one can't be classified (then none is ever taken, rather than a later one)."""
+    for ln in lines:
+        if b'"user"' not in ln and b'"queued_command"' not in ln:
+            continue
+        e = _loads(ln)
+        if not isinstance(e, dict):
+            continue
+        try:
+            text = usage_split.real_prompt(e)
+        except usage_split.SplitError as exc:
+            print(f"stalled: no first message for session {sid[:8]}: {exc}", file=sys.stderr)
+            return None
+        if text is None or usage_split.prefix_driver(text) != "owner":
+            continue
+        text = " ".join(owner_words.unwrap_paste(text).split())
+        if text:
+            return text[:store.FIRST_PROMPT_MAX]
+    return ""
+
+
 def process_chunk(sid, chunk, row):
     """Parse the complete lines in `chunk` (bytes) of session `sid`; no DB access.
     `row` is the session's current DB state (dict). Returns (hits, updates): the limit
@@ -132,6 +156,12 @@ def process_chunk(sid, chunk, row):
         if si:
             hits.append((sid, si["uuid"] or f"{sid}:{e.get('timestamp')}", si["timestamp"],
                          si["kind"], si["reset_from_text"], si["text"]))
+
+    # the owner's first message: still looked for while the row holds '' (not in AFClaude's own sessions)
+    if row.get("first_prompt") == "" and not row.get("own"):
+        found = first_prompt(sid, lines)
+        if found != "":
+            upd["first_prompt"] = found
 
     # first entry timestamp (only once per session)
     if not row.get("first_seen"):
@@ -243,6 +273,9 @@ def scan(conn: sqlite3.Connection | None = None, projects_dir: str | None = None
             row = dict(row, **RESET_ON_RESCAN)
             upd.update(RESET_ON_RESCAN)
             st["rescanned"] += 1
+        if off == 0:      # read from the start: the first message can be told (an older row stays NULL)
+            row = dict(row, first_prompt="")
+            upd["first_prompt"] = ""
         if sizes is not None:
             chunk = txsource.read_scan_chunk(projects_dir, path, off, size)
         else:
@@ -275,6 +308,8 @@ def scan(conn: sqlite3.Connection | None = None, projects_dir: str | None = None
             own = int(is_own(sid, r.get("cwd"), r.get("title"), own_extra))
             if own != r.get("own"):
                 conn.execute("UPDATE sessions SET own=? WHERE session_id=?", (own, sid))
+            if own and r.get("first_prompt"):     # AFClaude's own session: what started it is no message of the owner's
+                conn.execute("UPDATE sessions SET first_prompt='' WHERE session_id=?", (sid,))
         st["seconds"] = round(time.monotonic() - t0, 3)
         store.set_meta(conn, "last_scan_at", now)
         store.set_meta(conn, "last_scan_seconds", st["seconds"])

@@ -592,7 +592,7 @@ def summary(rows):
     paced = [r for r in rows if not chat_run.is_chat(r) and r.get("kind") != "sprint"]
     rated = [r["empty_to_full_min"] for r in paced if r.get("empty_to_full_min")]
     fills = [r["fill_min"] for r in paced if r.get("fill_min") and (r.get("session_start_pct") or 0) <= 5]
-    keys = ("run_id", "kind", "start_berlin", "end_berlin", "end_reason", "limit_kind", "ongoing",
+    keys = ("run_id", "kind", "start", "end", "start_berlin", "end_berlin", "end_reason", "limit_kind", "ongoing",
             "duration_min", "session_start_pct", "session_end_pct", "weekly_delta", "t95_min",
             "fill_min", "fill_min_est", "rate_pct_per_h", "empty_to_full_min", "user_share")
     busy, n_busy = fillup.busy_rate(rows)
