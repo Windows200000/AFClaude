@@ -7,7 +7,7 @@ import { Fragment, h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { AppIcon } from "./components/appIcon.ts";
 import { Icon, type IconName } from "./components/icons.ts";
-import { SlideTrack } from "./components/slideSwitch.ts";
+import { ThemeBulb } from "./components/themeBulb.ts";
 import { StateButton } from "./components/stateButton.ts";
 import { kw, say, type Text } from "./glossary.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
@@ -240,7 +240,7 @@ function ThemeSwitch() {
         setTheme(next);
       },
     }, [
-      h(SlideTrack, { level: theme, knob: dark ? "right" : "left" }),
+      h(ThemeBulb, { theme }),
       h("span", null, ["Dark", h("span", { className: "theme-more" }, " mode")]),
     ]),
   });

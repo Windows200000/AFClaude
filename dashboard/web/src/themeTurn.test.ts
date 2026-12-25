@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { setMotion } from "./motion.ts";
 import { THEME_KEY, type MotionSetting, type Theme } from "./theme.ts";
-import { covered, pageShapes, turnTheme } from "./themeTurn.ts";
+import { covered, holdSticky, pageShapes, turnTheme } from "./themeTurn.ts";
 
 interface Movement {
   readonly frames: Keyframe[];
@@ -10,6 +10,7 @@ interface Movement {
   reversed: number;
   onfinish: (() => void) | null;
   reverse(): void;
+  cancel(): void;
 }
 
 interface Page {
@@ -40,7 +41,7 @@ function browser(motion: MotionSetting, transitions: boolean): Page {
     classList: { add: (name: string) => { attributes.set("class", name); }, remove: () => {} },
     animate: (frames: Keyframe[], options: KeyframeAnimationOptions) => {
       const movement: Movement = { frames, options, reversed: 0, onfinish: null,
-        reverse() { this.reversed += 1; } };
+        reverse() { this.reversed += 1; }, cancel() {} };
       movements.push(movement);
       return movement;
     },
@@ -51,10 +52,13 @@ function browser(motion: MotionSetting, transitions: boolean): Page {
     skipTransition: () => { page.skipped = true; },
   });
   Object.defineProperty(globalThis, "document", { configurable: true, value: {
-    documentElement: root, querySelector: () => null, addEventListener: () => {}, removeEventListener: () => {},
+    documentElement: root, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, removeEventListener: () => {},
     ...(transitions ? { startViewTransition } : {}),
   } });
   Object.defineProperty(globalThis, "window", { configurable: true, value: { innerWidth: 390, innerHeight: 844 } });
+  // the pictures' size: larger than the window, as on a phone with bars of its own
+  Object.defineProperty(globalThis, "getComputedStyle", { configurable: true,
+    value: () => ({ width: "390px", height: "1000px" }) });
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
     getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); },
   } });
@@ -67,7 +71,7 @@ const look = (page: Page): [string | undefined, string | undefined] =>
 
 afterEach(() => {
   setMotion(null);
-  for (const name of ["document", "window", "localStorage"]) Reflect.deleteProperty(globalThis, name);
+  for (const name of ["document", "window", "localStorage", "getComputedStyle"]) Reflect.deleteProperty(globalThis, name);
 });
 
 test("the paint pours from the top left until the page is covered, and drains back to it", () => {
@@ -87,6 +91,36 @@ test("the paint pours from the top left until the page is covered, and drains ba
     const middle = way[Math.round(way.length / 2)]!;
     assert.ok(covered(middle, w / 4, h / 4) === 169 && covered(middle, w, h) < 169);
   }
+});
+
+test("a sticking part is held where it is while the pictures stand, and let go after", () => {
+  // a top bar stuck at the window's top, 300px down a page on which it starts 40px below the top
+  const styles = new Map<string, string>();
+  const style = { removeProperty: (name: string) => { styles.delete(name); },
+    set position(value: string) { styles.set("position", value); },
+    set top(value: string) { styles.set("top", value); },
+    set bottom(value: string) { styles.set("bottom", value); } };
+  const bar = (position: string) => ({ position, style,
+    getBoundingClientRect: () => ({ top: styles.get("position") === "relative"
+      ? -260 + parseFloat(styles.get("top") ?? "0") : 0 }) });
+  const parts = [bar("sticky"), bar("fixed")];
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { querySelectorAll: () => parts } });
+  Object.defineProperty(globalThis, "getComputedStyle", { configurable: true,
+    value: (part: { position: string }) => part });
+  const letGo = holdSticky();
+  assert.deepEqual([styles.get("position"), styles.get("top"), styles.get("bottom")], ["relative", "260px", "auto"]);
+  assert.equal(parts[0]!.getBoundingClientRect().top, 0);
+  letGo();
+  assert.equal(styles.size, 0);
+});
+
+test("the paint is as large as the pictures, not only the window", async () => {
+  const page = browser("vivid", true);
+  turnTheme("light");
+  await page.ready();
+  const last = String(page.movements[0]!.frames.at(-1)!.clipPath);
+  assert.equal(covered(last, 390, 1000), 169);
+  await page.end();
 });
 
 test("to light the new picture is clipped, to dark the old one; the choice is kept at once", async () => {
