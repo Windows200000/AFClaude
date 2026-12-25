@@ -483,25 +483,17 @@ export class TipController {
     if (this.second) this.settle(true);
   }
 
-  /** The finger is gone: what it held up goes with it. Also asked at the touch's end, which comes where the
-   * browser took the pointer over; `why` "plain": the browser took the whole touch, so it goes quietly. */
-  lift(why: ClosedBy = "pop"): void {
+  /** The finger is gone: what it held up goes with it, at once (D-552). Asked at the lift, at the touch's end
+   * (which comes where the browser took the pointer over) and where the browser gives the whole touch up: it
+   * can't take a held one for scrolling or its own menu, as tooltip.ts keeps both from the second touch. */
+  lift(): void {
     this.free();
     if (!this.touching) return;
     this.touching = false;
     this.taken = false;
     this.press.end();
     if (this.press.held) this.hushed = true;
-    if (this.press.held && this.openedBy === "touch") this.close(why);
-  }
-
-  /** The browser gave the whole touch up. A tooltip already held stays until the next touch: closing it here
-   * would show it for a split second. */
-  touchCancel(): void {
-    if (this.touching && this.press.held) {
-      this.touching = false;
-      this.free();
-    } else this.lift("plain");
+    if (this.press.held && this.openedBy === "touch") this.close("pop");
   }
 
   /** The browser took the pointer over: to scroll, or for its own long press. The touch goes on, and its own

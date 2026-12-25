@@ -226,7 +226,7 @@ function controllerOf(page: Document): TipController {
   listen<PointerEvent>("pointerdown", (event) => controller.pointerDown(event));
   listen<PointerEvent>("pointerup", (event) => controller.pointerUp(event));
   listen("pointercancel", () => controller.pointerCancel());
-  listen("touchcancel", () => controller.touchCancel());
+  listen("touchcancel", () => controller.lift());
   if (typeof window !== "undefined") window.visualViewport?.addEventListener("resize", () => controller.resized());
   listen<TouchEvent>("touchmove", (event) => {
     const touch = event.touches?.[0];
