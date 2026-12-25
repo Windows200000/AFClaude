@@ -24,8 +24,6 @@ export const NOT_DONE: readonly string[] = [
   "Run on a repeating project no longer fills and drains",
   "The postbox opens a list of what others decided or answered; swipe each one away",
   "Notices: dismissed only for yourself, others' replies visible, a new reply brings one back",
-  "Projects: the orange bar is filled as far as the step really is, with a paint edge",
-  "On and Paused always fill from the left and drain back to it; every other button keeps its own side",
   "The hints on Highlight say how repeating projects run: highlighted ones together, others one after another",
   "Each project's own clearing point, its context colour and what a fresh start costs",
 ];
