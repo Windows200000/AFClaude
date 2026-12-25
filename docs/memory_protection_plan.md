@@ -3,6 +3,25 @@
 Status: plan only. Nothing below is installed or changed. Decisions used: D-120, D-163, D-164, D-234, D-235, D-338, D-449, D-455,
 D-482, D-656, D-659.
 
+## The goal, and the test for it (D-667)
+
+The owner: AFClaude should "not cause oom, no matter what a subagent decides to run". The protection is done only when each of
+these, started by a subagent, leaves the host answering (tried in a throwaway virtual machine or container host with small
+limits, never on a host in use):
+
+1. One process that allocates as fast as it can (several GB in a second, faster than a poll every 0.5 s).
+2. Many small processes that together take too much, and a fork bomb.
+3. A process that leaves its tree: `setsid`, `nohup`, double fork, a cleared environment (`env -i`), a new tmux server,
+   `systemd-run --user`, `at` or cron. The guard's marker in the environment is not enough for these.
+4. Containers and image builds a subagent starts through docker: they run under dockerd, outside every session. AFClaude's
+   docker wrapper or hook has to give them a limit, or the guard has to find and end them.
+5. Memory that belongs to no process: files in `/dev/shm` or another tmpfs.
+6. All of this while the guard itself is stopped or starved.
+
+The watcher (layer A) can handle 2, most of 3 and 4 if it is extended for them. 1, 5 and 6 need a limit the kernel enforces, so
+layer B stays in the plan; the owner leaves the means open. Stage 2 covers 2 to 4 as far as a watcher can; stage 5 is measured
+against all six.
+
 ## The case to catch
 
 One test process, a child of a Claude worker, grew by about 10 GB in 30 s (about 330 MB/s). The host (24 GB RAM, 8 GB swap,
