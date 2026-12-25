@@ -1,7 +1,5 @@
 // What is on screen explains itself (D-458, D-514): walks the rendered pages and fails on a control, number or
 // sign that sits in no explanation, and on an explanation that says nothing.
-import { HEALTH_STATES, healthRole, healthSample } from "../preview/healthDemo.ts";
-import { HealthPage } from "./health.ts";
 import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/promptsDemo.ts";
 import { PromptsPage } from "./prompts.ts";
 import { SERVER_STATES, serverSample } from "../preview/serverDemo.ts";
@@ -228,15 +226,7 @@ test("the People page explains everything in each of its states", () => {
 test("the Server page explains everything in each of its states", () => {
   const { now } = sample("typical");
   for (const { id } of SERVER_STATES) {
-    check(`server ${id}`, h(ServerPage, { data: serverSample(id, now), actions: actions<ServerActions>(),
-      links: { health: { href: "/status" }, general: { href: "/settings" } }, clock: { now, timeZone: "Europe/Berlin" } }));
-  }
-});
-
-test("the Health page explains everything in each of its states", () => {
-  for (const { id } of HEALTH_STATES) {
-    check(`health ${id}`, h(HealthPage, { data: healthSample(id, sample("typical").now, "Europe/Berlin"),
-      role: healthRole(id), actions: { check: nothing, reload: nothing } }));
+    check(`server ${id}`, h(ServerPage, { data: serverSample(id, now, "Europe/Berlin"), actions: actions<ServerActions>() }));
   }
 });
 

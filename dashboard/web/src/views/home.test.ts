@@ -16,8 +16,8 @@ import { sampleAccount } from "../preview/previewAuth.ts";
 import { sample, SCENARIOS, type Scenario } from "../preview/samples.ts";
 import { ROUTES, type NavigationEnv } from "../router.ts";
 import { Shell } from "../shell.ts";
-import { HEALTH_STATES, healthRole, healthSample } from "../preview/healthDemo.ts";
-import { HealthPage } from "./health.ts";
+import { SERVER_STATES, serverSample } from "../preview/serverDemo.ts";
+import { ServerPage, type ServerActions } from "./server.ts";
 import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/promptsDemo.ts";
 import { PromptsPage } from "./prompts.ts";
 import { cssRules, drawsBox } from "../testing/css.ts";
@@ -758,7 +758,7 @@ test("no internal word is shown anywhere, tooltips included", () => {
   for (const scenario of SCENARIO_NAMES) {
     for (const path of scenario === "typical" ? ["/", "/nope", ...ROUTES.map((route) => route.path)] : ["/"]) {
       const shown = shownWords(page(scenario, path));
-      // the Health page names the one program its reader may have to install (D-164)
+      // the Server page names the one program its reader may have to install (D-164)
       const words = path === "/host" ? shown.replace(/\btmux\b/g, "") : shown;
       for (const pattern of INTERNAL) {
         assert.equal(pattern.exec(words)?.[0], undefined, `${scenario} ${path} shows an internal word`);
@@ -779,11 +779,11 @@ test("the Prompts page adds no box in a box, on the list or an opened text (D-44
   }
 });
 
-test("the Health page adds no box in a box in any state (D-442)", async () => {
-  for (const { id } of HEALTH_STATES) {
-    const html = render(h(HealthPage, { data: healthSample(id, sample("typical").now, "Europe/Berlin"),
-      role: healthRole(id), actions: { check: nothing, reload: nothing } }));
-    assert.deepEqual(await nested(parse(html)), [], id);
+test("the Server page adds no box in a box in any state (D-442)", async () => {
+  const actions = new Proxy({}, { get: () => nothing }) as ServerActions;
+  for (const { id } of SERVER_STATES) {
+    const data = serverSample(id, sample("typical").now, "Europe/Berlin");
+    assert.deepEqual(await nested(parse(render(h(ServerPage, { data, actions })))), [], id);
   }
 });
 
