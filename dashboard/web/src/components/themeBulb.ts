@@ -14,16 +14,11 @@ const GLASS_BOX = { w: 22, h: 22 };
 const GLASS = "M11 1.5C5.5 1.5 1.5 5.6 1.5 10.6c0 3.4 1.9 5.4 3.5 7.2 1.2 1.4 1.8 2.4 2 3.7h8"
   + "c0.2-1.3 0.8-2.3 2-3.7 1.6-1.8 3.5-3.8 3.5-7.2 0-5-4-9.1-9.5-9.1Z";
 const BASE = "M7.5 24.2h7M8.5 26.8h5";
-const FADE_MS = 200;
 
 let seed = 1;
 
 /** The keyframes of the glass filling (to dark) or draining (to light). */
-export function bulbFrames(to: Theme, level: "vivid" | "minimal", seed: number): Keyframe[] {
-  if (level === "minimal") {
-    const [from, goal] = to === "dark" ? [0, 1] : [1, 0];
-    return [{ clipPath: "none", opacity: from }, { clipPath: "none", opacity: goal }];
-  }
+export function bulbFrames(to: Theme, seed: number): Keyframe[] {
   const of = liquid(GLASS_BOX, "bottom", seed);
   const [from, goal] = to === "dark" ? [empty(of), full(of)] : [full(of), empty(of)];
   return shapes(of, flowWay(of, from, goal, TURN_MS, seed)).map((clipPath) => ({ clipPath }));
@@ -37,14 +32,13 @@ export function ThemeBulb(props: { readonly theme: Theme }) {
     const last = kept.current;
     if (last.theme === props.theme) return;
     last.theme = props.theme;
-    const level = motionLevel();
-    if (level === "off" || paint.current === null) return last.movement?.cancel();
+    // "minimal": the style sheet fades the paint in and out (D-628)
+    if (motionLevel() !== "vivid" || paint.current === null) return last.movement?.cancel();
     if (last.movement?.playState === "running") return last.movement.reverse();
     last.movement?.cancel();
     seed += 1;
-    const frames = bulbFrames(props.theme, level, seed);
-    last.movement = paint.current.animate(frames,
-      { duration: level === "minimal" ? FADE_MS : (frames.length - 1) * STEP_MS });
+    const frames = bulbFrames(props.theme, seed);
+    last.movement = paint.current.animate(frames, { duration: (frames.length - 1) * STEP_MS });
   }, [props.theme]);
   return h("span", { className: "bulb", "data-level": props.theme, "aria-hidden": "true" }, [
     h("span", { key: "glass", className: "bulb-glass", style: `clip-path: path("${GLASS}")` },

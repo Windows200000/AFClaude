@@ -10,7 +10,7 @@ import { note } from "./explain.ts";
 
 const CHOICES: readonly { readonly id: MotionSetting; readonly label: string; readonly help: string }[] = [
   { id: "off", label: "Off", help: "Nothing moves." },
-  { id: "minimal", label: "Minimal", help: "Plain, short slides and fades." },
+  { id: "minimal", label: "Minimal", help: "Plain, short fades and slides, without paint." },
   { id: "vivid", label: "Vivid", help: "Flowing colour, splats and smears." },
 ];
 

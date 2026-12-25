@@ -419,10 +419,9 @@ function ragged(context: CanvasRenderingContext2D, x: number, y: number, radius:
 }
 
 /** The paint runs together, bursts over the window and opens: what is underneath is there already and takes
- * presses all along. Minimal: a short fade of the colour; off: nothing. */
+ * presses all along. Vivid only. */
 export function splash(at?: { readonly x: number; readonly y: number }): void {
-  const level = motionLevel();
-  if (!alive() || level === "off") return;
+  if (!alive() || motionLevel() !== "vivid") return;
   const canvas = document.createElement("canvas");
   const context = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
   if (context === null) return;
@@ -435,11 +434,6 @@ export function splash(at?: { readonly x: number; readonly y: number }): void {
     setTimeout(() => {
       if (canvas.isConnected) canvas.showPopover();
     }, 30);
-  }
-  if (level === "minimal") {
-    canvas.classList.add("welcome-splash--fade");
-    setTimeout(() => canvas.remove(), 400);
-    return;
   }
   const width = window.innerWidth;
   const height = window.innerHeight;

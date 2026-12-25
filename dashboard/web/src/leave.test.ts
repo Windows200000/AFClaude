@@ -196,7 +196,7 @@ test("gone with its section: it is shown inside a hollow copy of it", () => {
   assert.equal(hollow.parentElement, null);
 });
 
-test("animations off: gone at once, the focus still goes on; minimal: a short tint, nothing moves", () => {
+test("animations off: gone at once, the focus still goes on; minimal: the part fades, no paint", () => {
   let { found } = cards(2);
   setMotion("off");
   click(found[0]!.button);
@@ -207,9 +207,10 @@ test("animations off: gone at once, the focus still goes on; minimal: a short ti
   setMotion("minimal");
   click(found[0]!.button);
   take(found[0]!.card);
-  assert.equal(paints().length, 1);
-  assert.ok(paints()[0]!.options.duration < 300);
-  assert.equal(of(found[1]!.card).length, 0);
+  assert.equal(paints().length, 0);
+  const fade = of(found[0]!.card)[0]!;
+  assert.deepEqual(fade.frames.map((frame) => frame["opacity"]), [1, 0]);
+  assert.ok(fade.options.duration < 300);
 });
 
 test("after another button elsewhere, a later going is not put down to the press", () => {

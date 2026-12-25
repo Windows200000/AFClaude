@@ -349,7 +349,7 @@ export function showScene({ scene, touch, first, second, color, from, fromColor 
   const at = scene === "hold" ? a : b;
   const vivid = motionLevel() === "vivid";
   // the paint arrives where the drop first is: hovering over its place
-  if (from !== null) liquid(layer, centre(from), [at[0], at[1] - LIFT], color, fromColor);
+  if (from !== null && vivid) liquid(layer, centre(from), [at[0], at[1] - LIFT], color, fromColor);
   if (!vivid) calm(layer, scene, touch, a, at, color);
   else if (scene === "hold") hold(layer, touch, at, color, from === null ? 0 : FLOW_MS - 120);
   else if (scene === "slide") slide(layer, touch, a, at, color);
