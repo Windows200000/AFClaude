@@ -6215,3 +6215,194 @@ a.pj-new {
   min-height: 44px;
   text-decoration: none;
 }
+
+/* ---- history: changes by day, each a line in its project's colour ----- */
+.history {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.9rem;
+  max-width: var(--column);
+  margin-bottom: 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+.history h2,
+.history p,
+.history dl,
+.history dd {
+  margin: 0;
+}
+
+.history h2 {
+  margin: 0.5rem 0 0.4rem;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.hi-search {
+  width: 100%;
+  min-height: 44px;
+}
+
+.history > .button,
+.hi-undo .button,
+.hi-failed .button {
+  align-self: flex-start;
+  min-height: 44px;
+}
+
+.hi-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* no boxes (D-442): one line on the left, in the project's colour, else the app's */
+.hi-item {
+  border-left: 3px solid var(--accent);
+  padding-left: 0.75rem;
+}
+
+.hi-item summary {
+  display: block;
+  min-height: 44px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.hi-item summary::-webkit-details-marker {
+  display: none;
+}
+
+.hi-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.2rem 0;
+}
+
+.hi-row::after {
+  content: "▸";
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.hi-item details[open] .hi-row::after {
+  content: "▾";
+}
+
+.hi-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.hi-say {
+  font-weight: 600;
+}
+
+.hi-say--undone {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.hi-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem 0.7rem;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.hi-state {
+  color: var(--fg);
+}
+
+/* who: a round letter for a person, a speech bubble for a Claude chat, AFClaude's mark for itself */
+.hi-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.hi-mark--person {
+  border: 2px solid var(--fg);
+  border-radius: 50%;
+}
+
+.hi-mark--chat {
+  height: 17px;
+  margin-top: 3px;
+  border: 2px solid var(--fg);
+  border-radius: 5px 5px 5px 0;
+}
+
+.hi-mark--app svg {
+  width: 22px;
+  height: 22px;
+}
+
+.hi-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.4rem 0 0.4rem calc(22px + 0.6rem);
+}
+
+.hi-values {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.hi-values div {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.hi-values dt {
+  flex: none;
+  width: 3.6rem;
+  color: var(--muted);
+}
+
+.hi-undo,
+.hi-ask,
+.hi-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.hi-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.hi-muted {
+  color: var(--muted);
+}
+
+.hi-warn,
+.hi-bad {
+  border-left: 3px solid var(--status-warn);
+  padding-left: 0.6rem;
+}
+
+.hi-bad {
+  border-color: var(--status-alert);
+}

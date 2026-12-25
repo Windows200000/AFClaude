@@ -6,6 +6,8 @@ import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/prompts
 import { PromptsPage } from "./prompts.ts";
 import { SESSION_STATES, sessionsRole, sessionsSample, viewerProjects } from "../preview/sessionsDemo.ts";
 import { SessionsPage } from "./sessions.ts";
+import { HISTORY_STATES, historyRole, historySample } from "../preview/historyDemo.ts";
+import { HistoryPage } from "./history.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h, type VNode } from "preact";
@@ -144,6 +146,15 @@ test("the Sessions page explains everything in each of its states", () => {
   for (const { id } of SESSION_STATES) {
     check(`sessions ${id}`, h(SessionsPage, { data: sessionsSample(id, now, projects), actions: { reload: nothing },
       clock: { now, timeZone: "Europe/Berlin" }, role: sessionsRole(id), projects: viewerProjects(projects) }));
+  }
+});
+
+test("the History page explains everything in each of its states", () => {
+  const { now, projects } = sample("typical");
+  for (const { id } of HISTORY_STATES) {
+    check(`history ${id}`, h(HistoryPage, { data: historySample(id, now, projects), clock: { now,
+      timeZone: "Europe/Berlin" }, actions: { reload: nothing, older: nothing, undo: nothing },
+      role: historyRole(id), projects: projects.slice(0, 1).map((project) => project.id) }));
   }
 });
 
