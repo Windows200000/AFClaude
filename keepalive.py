@@ -359,6 +359,14 @@ def transcript_path(session_id):
     return hits[0] if hits else None
 
 
+def transcript_place(session_id):
+    """transcript_path for a caller that needs only where the file is, not its content: bridge mode fetches nothing."""
+    if txsource.bridge_on():
+        rel = txsource.session_main(session_id)
+        return txsource.mirror_path(rel) if rel else None
+    return transcript_path(session_id)
+
+
 def subagent_files(path, content=False):
     """The subagent transcripts of the session whose main transcript is `path` (bridge mode: mirror stubs
     with the host's mtime, or full copies for content=True)."""
@@ -382,6 +390,12 @@ def refresh(path):
     if txsource.bridge_on():
         return txsource.refresh_path(path, host_projects=PROJECTS_DIR)
     return path
+
+
+def refresh_listed(path):
+    """refresh() for a pass over many transcripts: one listing instead of a bridge call per file, at most a second old
+    (txsource.refresh_listed); a file that is gone raises FileNotFoundError."""
+    return txsource.refresh_listed(path, host_projects=PROJECTS_DIR) if txsource.bridge_on() else path
 
 
 def file_size(path):
@@ -4238,7 +4252,7 @@ def chain_subagent_files(path, chain):
     """The subagent transcripts of the session at `path` and of the ids it was cleared from (`chain`
     = session_chain, newest first; chain[0] is the session itself): a worker started before a /clear
     goes on writing under the old id's directory (D-328)."""
-    paths = [path] + [transcript_path(s) for s in chain[1:]]
+    paths = [path] + [transcript_place(s) for s in chain[1:]]      # one bridge read per cleared id saved, on every tick
     return [f for p in paths if p for f in subagent_files(p)]
 
 

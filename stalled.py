@@ -17,6 +17,10 @@ cost-state / atis-latch lines don't count) without transcript-only entries
 (queueTranscriptOnly, keepalive.last_turn_message(): they start no turn). A later
 user/assistant entry un-stalls the session.
 
+One transcript per session: of several copies (AFClaude's own sessions after a move to another
+folder) only the one in the session's Claude config dir, else the one written last, is read
+(txsource.deciding_mains).
+
 Incremental: per file it remembers the byte offset of the last complete line
 and only reads what was appended since; a file that shrank is rescanned from 0.
 Only lines that can matter are JSON-decoded: lines mentioning <synthetic> or a
@@ -97,8 +101,16 @@ def _loads(line):
 
 
 def transcripts(projects_dir):
-    """Top-level session transcripts only: <projects>/<proj>/<uuid>.jsonl."""
-    return sorted(glob.glob(os.path.join(projects_dir, "*", "*.jsonl")))
+    """Top-level session transcripts only: <projects>/<proj>/<uuid>.jsonl, one per session (txsource.newest_copies:
+    the state is per session, two copies would be read again on every pass)."""
+    files = {}
+    for path in glob.glob(os.path.join(projects_dir, "*", "*.jsonl")):
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        files[path] = (st.st_size, st.st_mtime)
+    return txsource.newest_copies(files)
 
 
 def is_own(sid, cwd, title, own_extra):
