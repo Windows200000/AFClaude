@@ -83,6 +83,7 @@ test("an arrow key goes half an hour, or one copy, and jumps a gap", () => {
 test("no history, no bar; words for moments, spans, sizes", () => {
   assert.equal(barOf([], null, [], NOW), null);
   assert.deepEqual(momentWords(Date.parse(NOW), "UTC"), { day: "Tuesday 10", hour: "12", minutes: "00" });
+  assert.equal(momentWords(Date.parse("2026-02-10T09:05:00Z"), "UTC", Date.parse(NOW)).day, "Tuesday 10 Feb");
   assert.deepEqual([28 * 24, 7 * 24, 5].map((hours) => spanWords(hours * 3_600_000)), ["4 weeks", "7 days", "5 hours"]);
   assert.deepEqual([48e6, 3.4e9, 41.6e9].map(sizeWords), ["48 MB", "3.4 GB", "42 GB"]);
 });

@@ -143,12 +143,14 @@ export function spanWords(ms: number): string {
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
-/** "Tuesday 16", and the clock's two parts. */
-export function momentWords(at: number, timeZone: string): { day: string; hour: string; minutes: string } {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(at))
-    .map((part) => [part.type, part.value]));
-  return { day: `${parts["weekday"]} ${parts["day"]}`, hour: parts["hour"]!, minutes: parts["minute"]! };
+/** "Tuesday 16" (with the month when it is not the one of `now`), and the clock's two parts. */
+export function momentWords(at: number, timeZone: string, now = at): { day: string; hour: string; minutes: string } {
+  const read = (moment: number) => Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long",
+    day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(new Date(moment)).map((part) => [part.type, part.value]));
+  const parts = read(at);
+  const month = parts["month"] === read(now)["month"] ? "" : ` ${parts["month"]}`;
+  return { day: `${parts["weekday"]} ${parts["day"]}${month}`, hour: parts["hour"]!, minutes: parts["minute"]! };
 }
 
 /** Why the password can't be used, or null. */

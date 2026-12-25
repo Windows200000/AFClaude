@@ -6687,6 +6687,14 @@ a.pj-new {
   padding-left: 1.3rem;
 }
 
+.sv-todo li {
+  list-style: decimal;
+}
+
+.sv-lost li {
+  list-style: disc;
+}
+
 .sv-todo .sv-command {
   margin-top: 0.3rem;
 }

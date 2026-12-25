@@ -110,7 +110,7 @@ const STATE_WORDS = { ok: "fine", warn: "look at this", error: "not working", sk
 function Checks(props: { readonly facts: HealthFacts; readonly found: readonly Problem[] }) {
   return h("ul", { className: "sv-checks", "aria-label": "Checks" }, checked(props.facts, props.found).map((one) =>
     h("li", { key: one.id, className: `sv-check sv-check--${one.state}` }, [
-      note("span", `${one.what} Now: ${STATE_WORDS[one.state]}.`, { className: "sv-check-name" }, one.name),
+      note("span", `${one.what} Now: ${STATE_WORDS[one.state]}.`, { className: "sv-check-name" }, one.fix?.title ?? one.name),
       one.fix === undefined ? null : h("span", { className: "sv-check-fix" }, one.fix.todo),
       one.fix?.command === undefined ? null : h(Command, { command: one.fix.command }),
     ])));
@@ -233,7 +233,7 @@ function Back(props: { readonly data: ServerState; readonly actions: ServerActio
   const away = data.movedAt !== null || data.move.phase !== "none";
   const at = chosen ?? now;
   const moved = bar !== null && at < now;
-  const words = momentWords(at, facts.timeZone);
+  const words = momentWords(at, facts.timeZone, now);
   const move = (next: number): void => {
     setChosen(next >= now ? null : next);
     setLooked(null);
@@ -336,8 +336,8 @@ function MoveSteps(props: { readonly data: ServerState; readonly actions: Server
   if (move.phase === "making") {
     return h("section", { className: "sv-part", role: "status" }, [
       h("h2", null, "Move to another server"), head(2),
-      h(StepMarks, { steps: MOVE_STEPS.map((_, at): Step => ({ state: at < move.step ? "done" : at === move.step ? "half" : "open" })) }),
-      note("p", "It takes a few minutes. You can leave this page.", {}, `${MOVE_STEPS[move.step]}…`),
+      note("p", "It takes a few minutes. You can leave this page.", {},
+        `${MOVE_STEPS[move.step]}… (${move.step + 1} of ${MOVE_STEPS.length})`),
     ]);
   }
   if (move.phase === "ready" || movedAt !== null) {
