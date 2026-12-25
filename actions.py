@@ -3949,6 +3949,7 @@ def refusal_reopen(conn: sqlite3.Connection, ctx: Ctx, cause_id: Any, note: Any 
 
 
 DISMISS_REASON_MAX = 500
+# D-564, D-568: only what no longer holds goes, and an updated notice takes its place unless the matter is fully solved
 DISMISS_RULE = ("remove a notice only when it no longer holds, say why in a reason, and say which it is: solved "
                 "(--solved: the matter is fully over) or replaced by an updated notice (--replaced-by N, or post the "
                 "new one with --replaces M)")
