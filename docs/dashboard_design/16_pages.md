@@ -112,15 +112,15 @@ the same colour; what belongs together moves together and visibly joins again. A
 
 ```
 Chats [Continue all]
-▓ Sort the holiday photos  17¹⁵ ▓   waiting colour, solid: it needs an answer
+▓ Sort the holiday photos  17¹⁵ ▓   app colour, outline in the waiting colour: it needs an answer
 ▓ [Continue] [Leave]            ▓
 RUNNING
-█ Garden planner      Open ›    █   the project's block; a press opens the chat in Claude
+█ Garden planner      Open ›    █   the project's colour; a press opens the chat in Claude
 ▸ Finished 5
 ```
 
-- **Colour:** unanswered stops are solid in the waiting colour. Continue: the "go" colour flows through the block and it
-  says "continues 17¹⁵"; Leave: it drains. Running chats wear their project's colour, those without one the app's.
+- **Colour (D-547):** every block is filled in its project's colour, calmer than on Projects (none: the app's). Its state
+  is only the outline and a word; when the state changes, the new colour pours through the block once and drains again.
 - **Actions:** Continue or Leave; open a chat.
 - **Opens:** a stopped chat: folder, Always for this chat or folder, Run now. A running one: its notes, when it began, its
   technical name. "Rules" at the end, when there are any.
