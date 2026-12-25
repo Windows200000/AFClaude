@@ -1410,16 +1410,28 @@ h3 {
 /* A finger on a button explains by holding (D-458): nothing is selected, no menu comes. Anywhere else a plain
    hold selects as usual and tap-then-hold explains; from that second touch on nothing can be selected. */
 @media (pointer: coarse) {
+  button,
+  a[href],
+  summary,
+  select,
+  label,
+  [role="button"],
+  [role="tab"],
+  [role="switch"],
   .tip-button,
-  button.tooltip,
-  a.tooltip {
+  button *,
+  a[href] *,
+  summary *,
+  label * {
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
   }
 }
 
-:root[data-taphold] *:not(textarea) {
+:root[data-taphold] *:not(textarea):not(input),
+:root[data-taphold] textarea:not(:focus),
+:root[data-taphold] input:not(:focus) {
   -webkit-user-select: none !important;
   user-select: none !important;
   -webkit-touch-callout: none !important;
@@ -2909,4 +2921,29 @@ select {
   position: absolute;
   top: 0.5rem;
   right: 0.5rem;
+}
+
+/* lifted, and not yet run (tipControl.ts): it keeps looking pressed */
+[data-pressing] {
+  filter: brightness(0.8);
+}
+
+/* the preview's touch log */
+.touch-log {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: 64px;
+  z-index: 90;
+  padding: 8px;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.touch-log pre {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
 }

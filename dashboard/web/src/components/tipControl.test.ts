@@ -6,7 +6,7 @@ import { flight, motionLevel, setMotion, tipFlowOut, tipPop, tipRecolor } from "
 import { dropStep, FINGER, LENS, shapeOf, stackAt, stretch, Wobble } from "./drop.ts";
 import { contrast, HINT_HEIGHT, HINT_WIDTH, hintPlace, inkFor, isColour, mix, parseColor, type Rgb, solid }
   from "./tipColor.ts";
-import { AGAIN_MS, LONG_PRESS_MS, STAY_MS, QUIET_MS, REST_MS, TipController, type TipHandle, WARM_MS, WARM_REST_MS }
+import { AGAIN_MS, IMITATED_MS, LONG_PRESS_MS, PRESS_DELAY_MS, STAY_MS, QUIET_MS, REST_MS, TipController, type TipHandle, WARM_MS, WARM_REST_MS }
   from "./tipControl.ts";
 
 /** Positions this far apart in time; whether any of them burst it, and how much it wobbled at most. */
@@ -90,7 +90,7 @@ function setup(t: TestContext) {
   const make = (name: string, kind: { control?: boolean; content?: boolean; focusable?: boolean } = {}): void => {
     const tip: TipHandle = {
       control: kind.control === true, content: kind.content === true, focusable: kind.focusable === true,
-      contains: (node) => node === name,
+      contains: (node) => tips.get(node) === tip,
       inBubble: (node) => node === `${name}:bubble`,
       show: (by) => { log.push(`show ${name} ${by}`); },
       hide: (why) => { log.push(`hide ${name} ${why}`); },
@@ -114,6 +114,8 @@ function setup(t: TestContext) {
     tick: (ms: number) => t.mock.timers.tick(ms),
     select: (value: boolean) => { selected = value; },
     guarded: () => guarded,
+    alias: (node: unknown, name: string) => { tips.set(node, tips.get(name)!); },
+    tip: (name: string) => tips.get(name)!,
     /** A tap, then the finger down again and staying. */
     tapHold: (target: unknown, x = 0, y = 0) => {
       controller.pointerDown(at(target, x, y));
@@ -132,9 +134,9 @@ function setup(t: TestContext) {
 }
 
 /** A click, and whether it was taken away. */
-function click(controller: TipController, target: unknown, hover = false, verbose = false): boolean {
+function click(controller: TipController, target: unknown, hover = false): boolean {
   let stopped = false;
-  controller.click({ target, preventDefault: () => { stopped = true; }, stopPropagation: () => {} }, hover, verbose);
+  controller.click({ target, preventDefault: () => { stopped = true; }, stopPropagation: () => {} }, hover);
   return stopped;
 }
 
@@ -189,7 +191,7 @@ test("shaking pops it, under a finger and under a mouse, and it stays away for a
   assert.equal(click(s.controller, "a"), true, "still no press");
 
   s.log.length = 0;
-  s.tick(QUIET_MS);
+  s.tick(IMITATED_MS);
   s.controller.pointerOver(s.mouse("b"));
   s.shake((x) => s.mouse("b", x));
   assert.deepEqual(s.log, ["show b mouse", "hide b burst"]);
@@ -361,4 +363,168 @@ test("with animations off or reduced motion a tooltip only appears and goes", (t
   assert.equal(animated, 0);
   // a thrown drop flies out and falls
   assert.deepEqual(flight(0, 0, 0, 40, 1).map(Math.round), [40, 46]);
+});
+
+/** A button on the page: `presses` counts what it did. */
+function button(s: ReturnType<typeof setup>, name: string) {
+  s.make(name, { control: true });
+  const node = { presses: 0, localName: "button", closest: (selector: string) => selector.startsWith("button") ? node : null,
+    setAttribute: () => {}, removeAttribute: () => {}, click: () => {
+      if (!tapped(true)) node.presses += 1;
+    } };
+  s.alias(node, name);
+  const tapped = (replay = false): boolean => {
+    let stopped = false;
+    s.controller.click({ target: node, pointerType: replay ? "" : "touch",
+      preventDefault: () => { stopped = true; }, stopPropagation: () => {} }, false);
+    return stopped;
+  };
+  const x = name === "two" ? 300 : 0;
+  const tap = (): void => {
+    s.controller.pointerDown(s.at(node, x));
+    s.controller.pointerUp(s.at(node, x));
+    if (!tapped()) node.presses += 1;
+  };
+  return { node, tap };
+}
+
+test("a finger's press runs a moment after lifting, once; coming back to hold drops it and explains", (t) => {
+  const s = setup(t);
+  const one = button(s, "one");
+  const two = button(s, "two");
+  one.tap();
+  assert.equal(one.node.presses, 0);
+  assert.equal(s.guarded(), false, "nothing stays protected after it");
+  s.tick(PRESS_DELAY_MS);
+  assert.equal(one.node.presses, 1);
+
+  s.tick(AGAIN_MS);
+  one.tap();
+  s.tick(100);
+  s.controller.pointerDown(s.at(one.node));
+  assert.equal(s.guarded(), true);
+  s.tick(STAY_MS);
+  assert.equal(s.log.at(-1), "show one touch");
+  s.controller.pointerUp(s.at(one.node));
+  s.tick(PRESS_DELAY_MS * 2);
+  assert.equal(one.node.presses, 1, "not pressed");
+
+  s.tick(AGAIN_MS);
+  one.tap();
+  s.tick(50);
+  two.tap();
+  s.tick(PRESS_DELAY_MS);
+  assert.deepEqual([one.node.presses, two.node.presses], [2, 1], "two buttons, both");
+  one.tap();
+  s.tick(50);
+  one.tap();
+  s.tick(PRESS_DELAY_MS);
+  assert.equal(one.node.presses, 3, "a second short tap presses once");
+});
+
+test("a plain hold on a button explains it, with nothing to select and no menu", (t) => {
+  const s = setup(t);
+  const one = button(s, "one");
+  let stopped = false;
+  s.controller.pointerDown(s.at(one.node));
+  assert.equal(s.guarded(), true);
+  s.controller.contextMenu({ preventDefault: () => { stopped = true; }, stopPropagation: () => {} });
+  s.tick(LONG_PRESS_MS);
+  assert.deepEqual([stopped, s.log], [true, ["show one touch"]]);
+});
+
+test("what is gone while held closes quietly", (t) => {
+  const s = setup(t);
+  s.make("a", { content: true });
+  s.tapHold("a");
+  s.controller.forget(s.tip("a"));
+  assert.equal(s.log.at(-1), "hide a plain");
+  assert.equal(s.controller.current, null);
+});
+
+function box(s: ReturnType<typeof setup>) {
+  s.make("box", { content: true });
+  const field = { focused: 0, writing: false, localName: "textarea", value: "",
+    closest: (selector: string) => selector.startsWith("textarea") ? field : null,
+    matches: () => field.writing, focus: () => { field.focused += 1; } };
+  s.alias(field, "box");
+  return field;
+}
+
+test("a tap on a text box writes in it a moment later; a hold or tap-hold explains it without focusing", (t) => {
+  const s = setup(t);
+  const field = box(s);
+  s.controller.pointerDown(s.at(field));
+  s.controller.pointerUp(s.at(field));
+  assert.equal(s.controller.hush, true, "the browser does not focus it itself");
+  assert.equal(field.focused, 0);
+  s.tick(PRESS_DELAY_MS);
+  assert.equal(field.focused, 1);
+
+  s.tick(1000);
+  s.controller.pointerDown(s.at(field));
+  s.tick(LONG_PRESS_MS);
+  assert.deepEqual(s.log, ["show box touch"]);
+  s.controller.pointerUp(s.at(field));
+  assert.equal(s.controller.hush, true);
+  s.tick(1000);
+  s.log.length = 0;
+  s.tapHold(field);
+  assert.deepEqual(s.log, ["show box touch"]);
+  s.controller.pointerUp(s.at(field));
+  s.tick(1000);
+  assert.equal(field.focused, 1);
+});
+
+test("a box being written in is left to the browser", (t) => {
+  const s = setup(t);
+  const field = box(s);
+  field.writing = true;
+  let stopped = false;
+  s.controller.pointerDown(s.at(field));
+  s.tick(LONG_PRESS_MS);
+  s.controller.contextMenu({ preventDefault: () => { stopped = true; }, stopPropagation: () => {} });
+  assert.deepEqual([s.log, stopped, s.guarded(), s.controller.hush], [[], false, false, false]);
+});
+
+test("Chromium's order: its long press cancels the pointer, the touch goes on, the tooltip stays", (t) => {
+  const s = setup(t);
+  const one = button(s, "one");
+  let stopped = 0;
+  const event = { preventDefault: () => { stopped += 1; }, stopPropagation: () => {} };
+  s.controller.pointerDown(s.at(one.node));
+  s.tick(200);
+  s.controller.pointerCancel();
+  s.tick(250);
+  s.controller.contextMenu(event);
+  s.controller.touchMove(2, 1);
+  assert.deepEqual([s.log, stopped, s.controller.owns], [["show one touch"], 1, true]);
+  s.controller.touchCancel();
+  assert.deepEqual(s.log, ["show one touch"], "no split second");
+});
+
+test("tap-hold holds through the browser's imitated mouse events and a redraw of what was tapped", (t) => {
+  const s = setup(t);
+  const one = button(s, "one");
+  const two = button(s, "two");
+  one.tap();
+  s.controller.pointerOver(s.mouse(one.node));
+  s.controller.pointerMove(s.mouse(one.node));
+  s.controller.pointerDown(s.mouse(one.node));
+  s.controller.pointerUp(s.mouse(one.node));
+  s.tick(100);
+  // drawn anew: another element at the same place
+  s.controller.pointerDown(s.at(two.node));
+  s.tick(STAY_MS);
+  assert.deepEqual(s.log, ["show two touch"]);
+  s.tick(PRESS_DELAY_MS * 2);
+  assert.equal(one.node.presses, 0);
+});
+
+test("the keyboard coming or going closes what is up", (t) => {
+  const s = setup(t);
+  s.make("a", { content: true });
+  s.tapHold("a");
+  s.controller.resized();
+  assert.equal(s.log.at(-1), "hide a plain");
 });
