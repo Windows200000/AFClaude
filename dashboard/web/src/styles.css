@@ -7317,11 +7317,11 @@ button.pr-chip {
   color: var(--on-accent);
   font-size: 12px;
   font-weight: 750;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  line-height: 1.3;
+  text-align: left;
 }
 
-.picture--removed {
+.picture.picture--removed {
   width: auto;
   padding: 0.3rem 0;
   border: 0;

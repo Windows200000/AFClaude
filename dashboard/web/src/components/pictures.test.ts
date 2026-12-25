@@ -38,17 +38,18 @@ test("a small picture opens large, the arrows and the cross work", async () => {
   // the room is held before the picture loads
   for (const img of all(page.root, "img")) assert.ok(img.getAttribute("width") && img.getAttribute("height"));
   await page.press(small[1]!);
-  const large = (): FakeElement | undefined => all(page.root, "dialog")[0];
+  const large = (): FakeElement | undefined => all(page.document.body, "dialog")[0];
   assert.ok(large()?.open);
-  assert.match(page.text(), /Picture B \u00b7 2 of 3/);
+  assert.match(page.document.body.textContent, /Picture B \u00b7 2 of 3/);
   const named = (name: string): FakeElement =>
-    all(page.root, "button").find((button) => button.getAttribute("aria-label")?.startsWith(name) === true)!;
+    all(page.document.body, "button").find((button) => button.getAttribute("aria-label")?.startsWith(name) === true)!;
+  const shown = (): string => page.document.body.textContent;
   await page.press(named("Next picture"));
-  assert.match(page.text(), /Picture C \u00b7 3 of 3/);
+  assert.match(shown(), /Picture C \u00b7 3 of 3/);
   await page.press(named("Next picture"));
-  assert.match(page.text(), /Picture A \u00b7 1 of 3/);
+  assert.match(shown(), /Picture A \u00b7 1 of 3/);
   await page.press(named("Previous picture"));
-  assert.match(page.text(), /Picture C \u00b7 3 of 3/);
+  assert.match(shown(), /Picture C \u00b7 3 of 3/);
   await page.press(named("Close"));
   assert.equal(large(), undefined);
 });

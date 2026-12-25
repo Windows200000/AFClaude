@@ -33,14 +33,14 @@ function grouped(groups: readonly (readonly [string, string, number])[]): string
 
 export const GROUPINGS: readonly Picture[] = [
   screen("A", "The plant list under one heading for each bed.", "By bed",
-    grouped([["Bed 1", "#4f9d69", 3], ["Bed 2", "#c9783c", 2], ["Bed 3", "#8a6fc0", 2]])),
+    grouped([["Bed 1", "#4f9d69", 2], ["Bed 2", "#c9783c", 2], ["Bed 3", "#8a6fc0", 2]])),
   screen("B", "The plant list under one heading for each sowing month.", "By month",
-    grouped([["March", "#d7a52c", 2], ["April", "#4f9d69", 4], ["May", "#c2566b", 1]])),
+    grouped([["March", "#d7a52c", 2], ["April", "#4f9d69", 3], ["May", "#c2566b", 1]])),
   screen("C", "The plant list under one heading for each plant family.", "By family",
-    grouped([["Beans", "#4f9d69", 2], ["Onions", "#8a6fc0", 3], ["Cabbages", "#3f88c5", 2]])),
+    grouped([["Beans", "#4f9d69", 2], ["Onions", "#8a6fc0", 2], ["Cabbages", "#3f88c5", 2]])),
 ];
 
-export const FROST: Picture = screen("A frost warning on a bed", "A bed of the plan with a frost warning over it.",
+export const FROST: Picture = screen("The warning", "A bed of the plan with a frost warning over it.",
   "Bed 2", [rect(14, 60, 212, 46, "#dbeafa"), words(26, 80, "Frost tonight", 16, "#1c4f80"),
     words(26, 98, "Cover the beans", 13, "#1c4f80"),
     ...[0, 1, 2, 3, 4, 5].map((n) => rect(14 + (n % 3) * 74, 124 + Math.floor(n / 3) * 92, 64, 80, "#8b6b4a")

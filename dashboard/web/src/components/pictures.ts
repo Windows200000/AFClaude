@@ -1,7 +1,7 @@
 // Pictures that come with a question, a notice or a reply (D-428): small ones in the text, with their room
 // held before they load, and one large view over the whole page. There: arrows or a swipe to the next one,
 // pinch or double tap to look closer; Escape, the back gesture or the cross closes it.
-import { h } from "preact";
+import { h, render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { motionLevel } from "../motion.ts";
 import { note } from "../views/explain.ts";
@@ -234,10 +234,27 @@ function Viewer(props: { readonly pictures: readonly Picture[]; readonly first: 
   ]);
 }
 
-/** The small pictures of one question, notice or reply, and their large view: `thumb` for each place a small
- * one stands, `viewer` once anywhere in the same element. */
+/** The large view stands at the end of the page, not inside its card: pointing into it must not explain the
+ * card behind it. Returns what closes it. */
+function openViewer(pictures: readonly Picture[], first: number, from: DOMRect | null): () => void {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  let open = true;
+  const close = (): void => {
+    if (!open) return;
+    open = false;
+    render(null, host);
+    host.remove();
+  };
+  render(h(Viewer, { pictures, first, from, onClose: close }), host);
+  return close;
+}
+
+/** The small pictures of one question, notice or reply: `thumb` gives each, and a press opens the large view
+ * of them all. It closes with them. */
 export function useViewer(pictures: readonly Picture[]) {
-  const [open, setOpen] = useState<{ readonly at: number; readonly from: DOMRect | null } | null>(null);
+  const shut = useRef<(() => void) | null>(null);
+  useEffect(() => () => shut.current?.(), []);
   const there = pictures.filter((picture) => picture.src !== null);
   const thumb = (picture: Picture) => {
     if (picture.src === null) {
@@ -255,7 +272,8 @@ export function useViewer(pictures: readonly Picture[]) {
         "aria-label": `${pictureName(picture)}, open large: ${picture.alt}`,
         onClick: (event: MouseEvent) => {
           const button = event.currentTarget as Element;
-          setOpen({ at: there.indexOf(picture), from: button.getBoundingClientRect?.() ?? null });
+          shut.current?.();
+          shut.current = openViewer(there, there.indexOf(picture), button.getBoundingClientRect?.() ?? null);
         },
       }, [
         // the button says what it shows
@@ -264,12 +282,9 @@ export function useViewer(pictures: readonly Picture[]) {
       ]),
     });
   };
-  const viewer = open === null || there.length === 0 ? null
-    : h(Viewer, { key: "viewer", pictures: there, first: open.at, from: open.from, onClose: () => setOpen(null) });
-  return { thumb, viewer };
+  return thumb;
 }
 
 export function Pictures(props: { readonly pictures: readonly Picture[] }) {
-  const { thumb, viewer } = useViewer(props.pictures);
-  return h("div", { className: "pictures" }, [...props.pictures.map(thumb), viewer]);
+  return h("div", { className: "pictures" }, props.pictures.map(useViewer(props.pictures)));
 }

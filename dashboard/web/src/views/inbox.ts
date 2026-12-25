@@ -21,7 +21,7 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
   const pictures = question.pictures ?? [];
   const paired = pairs(question.options, pictures);
   const loose = pictures.filter((picture) => ![...paired.values()].includes(picture));
-  const { thumb, viewer } = useViewer(pictures);
+  const thumb = useViewer(pictures);
   return note("article", say`A ${kw("question", "question")} ${
     props.canAnswer ? "for you" : "to those who run the project"}, asked ${ago(question.at, props.clock.now)}. ${
     question.blocking ? "Work waits for the answer; the rest carries on." : "Nothing is stopped while it waits."}`,
@@ -67,7 +67,6 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
           className: text === value ? "choice choice--picked" : "choice" },
         [picture === undefined ? null : thumb(picture), choice]);
       })),
-    viewer,
     !props.canAnswer
       ? null
       : h(Field, {
