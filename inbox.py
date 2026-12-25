@@ -767,7 +767,7 @@ def _past_item(kind: str, ref: str, iso: str | None, title: str, parts: list[tup
 def past(conn: sqlite3.Connection) -> dict[str, Any]:
     """The past items on the page (D-365: what the owner already reviewed, low and collapsed at the bottom),
     newest first, at most PAST_MAX: `items`, each `kind` (question: an answered one, thread: a dismissed
-    message thread, decision: one the owner made), `ref`, `at_berlin` (answered, dismissed, decided), `title`
+    message thread, notice: one the task-manager removed, decision: one the owner made), `ref`, `at_berlin` (answered, dismissed, decided), `title`
     and `parts` (who: question, notice, you, task-manager, decision; the text as stored: the page shows it as plain
     text); `shown`: how many the page lists before "Show more"."""
     found: list[tuple[datetime, dict[str, Any]]] = []
@@ -777,6 +777,7 @@ def past(conn: sqlite3.Connection) -> dict[str, Any]:
                           [("question", q["blocked_question"] or ""), ("you", q["answer"])])
         add_pictures(item[1]["parts"][0], pics.get(("task", q["id"], None)))
         found.append(item)
+    removed = {n["id"]: n for n in store.notice_removals(conn, PAST_MAX)}     # D-564
     for rows in store.inbox_past_threads(conn, PAST_MAX):
         rows = [m for m in rows if owner_facing(m)]
         if not rows:
@@ -798,11 +799,19 @@ def past(conn: sqlite3.Connection) -> dict[str, Any]:
             for i, r in enumerate(store.inbox_replies(m)):                                # D-387: one each
                 shots[len(parts)] = pics.get(("inbox", m["id"], i))
                 parts.append(("task-manager", r["text"]))
+        gone = removed.pop(root.get("notice_id"), None)
+        if gone is not None:
+            parts.append(("task-manager", gone["note"]))
         item = _past_item("thread", f"inbox #{root['id']}", root["dismissed_at"],
                           asked["title"] if asked is not None else
                           note["title"] if note is not None else one_line(root["text"]), parts)
         for at, found_pics in shots.items():
             add_pictures(item[1]["parts"][at], found_pics)
+        found.append(item)
+    for n in removed.values():
+        item = _past_item("notice", f"notice #{n['id']}", n["dismissed_at"], n["title"],
+                          [("notice", n["text"]), ("task-manager", n["note"])])
+        add_pictures(item[1]["parts"][0], pics.get(("notice", n["id"], None)))
         found.append(item)
     for d in store.past_owner_decisions(conn, PAST_MAX):
         text = d["words"] or d["summary"]
