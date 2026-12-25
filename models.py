@@ -230,8 +230,7 @@ def seen(conn: sqlite3.Connection, since: datetime) -> set[str]:
     and AFClaude's own calls without a transcript (the window pings, the Haiku alias's current version)."""
     import actions
     out: set[str] = set()
-    for (payload,) in conn.execute("SELECT payload FROM usage_samples WHERE account_id=? AND ts>=?",
-                                   (store.DEFAULT_ACCOUNT, since.strftime("%Y-%m-%dT%H:%M:%S"))):
+    for payload in store.telemetry_payloads(conn, "usage_samples", since=since.strftime("%Y-%m-%dT%H:%M:%S")):
         activity = json.loads(payload).get("activity") or {}
         for who in activity.values():
             out |= {m for m, t in ((who or {}).get("tokens") or {}).items() if t.get("out")}

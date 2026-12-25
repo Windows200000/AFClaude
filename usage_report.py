@@ -9,6 +9,7 @@ main session itself) has consumed, so the manager can watch the session cap.
 --since ISO    only count assistant turns whose timestamp is after ISO.
 --last         only count usage since the previous --record'ed report for
                this session (a delta). Ignored if --since is also given.
+               Both list only the subagents whose transcript changed since then.
 --json         machine-readable output instead of the table.
 --fresh        run the local /usage command first (keepalive.fresh_usage;
                no model call) instead of trusting the possibly-stale
@@ -87,27 +88,38 @@ def session_ids(session_id):
     return ka.session_chain(session_id, st)[::-1] + ka.session_successors(session_id, st)[1:]
 
 
-def main_transcripts(session_id):
-    """The main transcript files of the session's chain, sorted. AFCLAUDE_READERS=bridge (txsource.py): the
-    host's files by way of the mirror (brought up to date here); a bridge failure raises (D-235)."""
+def _touched(files, since, mtime):
+    """The files written to after `since` (None: all): the others hold nothing to count, and in bridge mode every
+    file costs calls to the host (a task-manager's chain has hundreds of worker transcripts)."""
+    return [f for f in files if since is None or mtime(f) >= int(since.timestamp())]
+
+
+def main_transcripts(session_id, since=None):
+    """The main transcript files of the session's chain, sorted (`since`: only those written to after it).
+    AFCLAUDE_READERS=bridge (txsource.py): the host's files by way of the mirror (brought up to date here); a
+    bridge failure raises (D-235)."""
     ids = session_ids(session_id)
     if txsource.bridge_on():
-        return [txsource.mirror(r) for r in sorted(r for sid in ids for r in txsource.session_mains(sid))]
-    return sorted(f for sid in ids
-                  for f in glob.glob(os.path.join(ka.PROJECTS_DIR, "*", f"{sid}.jsonl")))
+        rels = sorted(r for sid in ids for r in txsource.session_mains(sid))
+        lst = txsource.listing()
+        return [txsource.mirror(r) for r in _touched(rels, since, lambda r: lst.get(r, (0, 0.0))[1])]
+    return _touched(sorted(f for sid in ids for f in glob.glob(os.path.join(ka.PROJECTS_DIR, "*", f"{sid}.jsonl"))),
+                    since, os.path.getmtime)
 
 
-def subagent_files(session_id):
+def subagent_files(session_id, since=None):
     """agentId -> list of agent-<id>.jsonl paths (usually one, but a session's
     cwd can change mid-session, same as the main transcript), over every id of the
-    session's "cleared" chain (session_ids). Bridge mode: full mirror copies."""
+    session's "cleared" chain (session_ids). Bridge mode: full mirror copies. `since`: only those written to after it."""
     by_agent = {}
     for sid in session_ids(session_id):
         if txsource.bridge_on():
-            found = [txsource.mirror(r) for r in txsource.session_subagent_rels(sid)
-                     if os.path.basename(r).startswith("agent-")]
+            rels = [r for r in txsource.session_subagent_rels(sid) if os.path.basename(r).startswith("agent-")]
+            lst = txsource.listing()
+            found = [txsource.mirror(r) for r in _touched(rels, since, lambda r: lst.get(r, (0, 0.0))[1])]
         else:
-            found = glob.glob(os.path.join(ka.PROJECTS_DIR, "*", sid, "subagents", "agent-*.jsonl"))
+            found = _touched(glob.glob(os.path.join(ka.PROJECTS_DIR, "*", sid, "subagents", "agent-*.jsonl")),
+                             since, os.path.getmtime)
         for f in found:
             base = os.path.basename(f)
             agent_id = base[len("agent-"):-len(".jsonl")]
@@ -238,7 +250,7 @@ def short(text, n):
 def build_rows(session_id, since):
     now = now_utc()
     rows = []
-    for agent_id, paths in sorted(subagent_files(session_id).items(),
+    for agent_id, paths in sorted(subagent_files(session_id, since).items(),
                                    key=lambda kv: kv[0]):
         meta = load_meta(session_id, agent_id)
         r = scan(paths, since)
@@ -252,7 +264,7 @@ def build_rows(session_id, since):
         })
     rows.sort(key=lambda r: r["last_ts"] or datetime.min.replace(tzinfo=UTC))
 
-    main = scan(main_transcripts(session_id), since)
+    main = scan(main_transcripts(session_id, since), since)
     main_row = {"id": "main", "short_id": "main", "description": "(main session)",
                 "agent_type": "", **main, "status": status_of(main["last_ts"], now)}
 
