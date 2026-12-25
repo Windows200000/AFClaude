@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { drainShapes, floodShapes, isOn } from "./flow.ts";
 
@@ -34,4 +35,12 @@ test("draining goes from full to nothing, first where it was touched", () => {
 
 test("aria-current counts as on whatever it names", () => {
   assert.deepEqual([null, "false", "true", "page"].map(isOn), [false, false, true, true]);
+});
+
+test("everything that can be pressed has a look for the press, also without movement", async () => {
+  const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  const rule = css.split("\n").find((line) => line.includes(":is(:active,[data-pressing])::before {")) ?? "";
+  for (const kind of ["button", "summary", "a[href]", '[role="button"]']) assert.ok(rule.includes(kind), kind);
+  // not gated by the animation setting: it is a tint, not a movement
+  assert.ok(!rule.includes("data-motion"));
 });

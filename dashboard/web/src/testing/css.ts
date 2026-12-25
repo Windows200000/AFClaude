@@ -80,7 +80,7 @@ function compound(element: Styled, selector: string): boolean {
     if (part === ":root") return element.tag === "html";
     if (part === ":first-child") return siblings(element)[0] === element;
     if (part === ":last-child") return siblings(element).at(-1) === element;
-    const either = /^:is\((.*)\)$/.exec(part)?.[1];
+    const either = /^:(?:is|where)\(([\s\S]*)\)$/.exec(part)?.[1];
     if (either !== undefined) return either.split(",").some((one) => compound(element, one.trim()));
     const not = /^:not\((.*)\)$/.exec(part)?.[1];
     if (not !== undefined) return !compound(element, not);
@@ -108,7 +108,9 @@ function matches(element: Styled, parts: readonly string[]): boolean {
 
 /** Selector to [compound, combinator, compound, ...]. */
 const split = once((selector: string): string[] => {
-  const tokens = selector.replace(/\s*([>+~])(?![^[(]*[\])])\s*/g, " $1 ").trim().split(/\s+/);
+  // a space inside :is() is no combinator
+  const tokens = selector.replace(/\s*([>+~])(?![^[(]*[\])])\s*/g, " $1 ").trim()
+    .match(/(?:[^\s(]|\((?:[^()]|\([^()]*\))*\))+/g) ?? [];
   const parts: string[] = [];
   for (const token of tokens) {
     const combinator = token === ">" || token === "+" || token === "~";
@@ -128,7 +130,10 @@ const unseen = (value: string): boolean => /^(none|transparent|0|inherit|initial
  * round or a shadow. A line at one side is no box. */
 export function drawsBox(element: Styled, rules: readonly Rule[], media: readonly string[] = []): boolean {
   const applying = rules.filter((rule) => (rule.media === "" || media.includes(rule.media))
-    && !passing(rule.selector) && matches(element, split(rule.selector)));
+    && !passing(rule.selector)
+    // a rule about movement alone draws nothing
+    && !rule.declarations.every(([name]) => /^(animation|transition)/.test(name))
+    && matches(element, split(rule.selector)));
   applying.sort((one, other) => weight(one.selector) - weight(other.selector));
   let fill = false;
   let border = false;
