@@ -5,8 +5,8 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 
 import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
 import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, startGuide } from "./guide.ts";
 import { endDrop, glassBox, holdDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
-import { clearOf, HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
-import { LONG_PRESS_MS, LongPress, type OpenedBy, type Point, REST_MS, type Selected, TipController,
+import { HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
+import { LONG_PRESS_MS, LongPress, type OpenedBy, type Point, REST_MS, TipController,
   type TipHandle } from "./tipControl.ts";
 
 // One in-memory toggle for verbose tooltips (D-249): no web storage (design §9.8), so it resets
@@ -99,7 +99,8 @@ function controllerOf(page: Document): TipController {
   const controller = new TipController({
     anchorOf,
     hit: (x, y) => page.elementFromPoint?.(x, y) ?? null,
-    selection: selectedText,
+    selecting: () => (typeof window === "undefined" ? "" : window.getSelection?.()?.toString() ?? "") !== "",
+    guard: (on) => page.documentElement?.toggleAttribute("data-taphold", on),
     allows: (handle) => guideAllows(elements.get(handle)!),
     keeps: (handle) => guideKeeps(elements.get(handle)!),
     now: () => Date.now(),
@@ -115,13 +116,12 @@ function controllerOf(page: Document): TipController {
   listen<PointerEvent>("pointerdown", (event) => controller.pointerDown(event));
   listen<PointerEvent>("pointerup", (event) => controller.pointerUp(event));
   listen("pointercancel", () => controller.pointerCancel());
-  // the browser took the whole touch over, to select: the explanation goes quietly, the selection stays
+  // the browser took the whole touch over: the explanation goes quietly
   listen("touchcancel", () => controller.lift("plain"));
   listen<TouchEvent>("touchmove", (event) => {
     const touch = event.touches?.[0];
     if (touch !== undefined) controller.touchMove(touch.clientX, touch.clientY);
   });
-  listen("selectionchange", () => controller.selectionChanged());
   // not passive: a held finger that slides on must neither scroll the page nor end in a press
   for (const type of ["touchmove", "touchend"]) {
     listen(type, (event) => {
@@ -144,35 +144,6 @@ function controllerOf(page: Document): TipController {
   listen("wheel", () => controller.close());
   listen("contextmenu", (event) => controller.contextMenu(event), false);
   return controller;
-}
-
-function selectedText(): Selected | null {
-  const selection = typeof window === "undefined" ? null : window.getSelection?.() ?? null;
-  if (selection === null || selection.rangeCount === 0 || selection.toString() === "") return null;
-  const range = selection.getRangeAt(0).cloneRange();
-  return {
-    key: `${range.startOffset} ${range.endOffset} ${selection.toString()}`,
-    restore: () => {
-      selection.removeAllRanges();
-      selection.addRange(range);
-    },
-  };
-}
-
-/** Moves an open bubble off selected text, the browser's handles and its copy menu. */
-function dodge(anchor: HTMLElement, bubble: HTMLElement): void {
-  const selection = typeof window === "undefined" ? null : window.getSelection?.() ?? null;
-  if (selection === null || selection.rangeCount === 0 || selection.toString() === "") return;
-  const bar = anchor.closest("dialog") === null ? document.querySelector(".topbar") : null;
-  const ceiling = (bar === null ? 0 : bar.getBoundingClientRect().bottom) + EDGE;
-  const box = bubble.getBoundingClientRect();
-  const top = clearOf(box, selection.getRangeAt(0).getBoundingClientRect(), ceiling, floorOf() - EDGE);
-  if (top === null) return;
-  bubble.setAttribute("data-float", "true");
-  bubble.setAttribute("popover", "manual");
-  if (bubble.matches(":popover-open") === false) bubble.showPopover?.();
-  bubble.style.setProperty("top", `${Math.round(top)}px`);
-  bubble.style.setProperty("left", `${Math.round(box.left)}px`);
 }
 
 /** Whether this is inside something that explains itself. */
@@ -445,11 +416,6 @@ export function Tooltip(props: TooltipProps) {
         // a bubble with something of its own to point at holds still under the finger
         if (bubble?.firstElementChild != null) stayDrop(inside(bubble.getBoundingClientRect(), at));
         stirDrop(at, energy, axis);
-      },
-      dodge: () => {
-        const bubble = bubbleOf(anchor);
-        // a held one stands clear of the finger already; its glass hides itself
-        if (bubble !== null && !bubble.hasAttribute("data-held")) dodge(anchor, bubble);
       },
       hide: (why) => {
         const bubble = bubbleOf(anchor);

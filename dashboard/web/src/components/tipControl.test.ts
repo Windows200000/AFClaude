@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { flight, motionLevel, setMotion, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
 import { dropStep, FINGER, LENS, shapeOf, stackAt, stretch, Wobble } from "./drop.ts";
-import { clearOf, contrast, HINT_HEIGHT, HINT_WIDTH, hintPlace, inkFor, isColour, mix, parseColor, type Rgb, solid }
+import { contrast, HINT_HEIGHT, HINT_WIDTH, hintPlace, inkFor, isColour, mix, parseColor, type Rgb, solid }
   from "./tipColor.ts";
-import { LONG_PRESS_MS, QUIET_MS, REST_MS, SHAKING_MS, TipController, type TipHandle, WARM_MS, WARM_REST_MS }
+import { AGAIN_MS, LONG_PRESS_MS, STAY_MS, QUIET_MS, REST_MS, TipController, type TipHandle, WARM_MS, WARM_REST_MS }
   from "./tipControl.ts";
 
 /** Positions this far apart in time; whether any of them burst it, and how much it wobbled at most. */
@@ -83,9 +83,8 @@ test("finger, magnifier and tooltip: clear of the finger, on the screen, not fli
 function setup(t: TestContext) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const log: string[] = [];
-  /** The page's selection, and every time the controller put one back. */
-  let selected: string | null = null;
-  const restored: string[] = [];
+  let selected = false;
+  let guarded = false;
   const tips = new Map<unknown, TipHandle>();
   const under = new Map<number, unknown>();
   const make = (name: string, kind: { control?: boolean; content?: boolean; focusable?: boolean } = {}): void => {
@@ -96,18 +95,15 @@ function setup(t: TestContext) {
       show: (by) => { log.push(`show ${name} ${by}`); },
       hide: (why) => { log.push(`hide ${name} ${why}`); },
       stir: () => {},
-      dodge: () => { log.push(`dodge ${name}`); },
-    };
+          };
     tips.set(name, tip);
     tips.set(`${name}:bubble`, tip);
   };
   const controller = new TipController({
     anchorOf: (node) => tips.get(node) ?? null,
     hit: (x) => under.get(Math.floor(x / 100)) ?? null,
-    selection: () => {
-      const key = selected;
-      return key === null ? null : { key, restore: () => { selected = key; restored.push(key); } };
-    },
+    selecting: () => selected,
+    guard: (on) => { guarded = on; },
     now: () => Date.now(),
   });
   const at = (target: unknown, x = 0, y = 0, pointerType = "touch") =>
@@ -116,9 +112,16 @@ function setup(t: TestContext) {
   return {
     log, controller, make, under, at, mouse,
     tick: (ms: number) => t.mock.timers.tick(ms),
-    select: (value: string | null) => { selected = value; },
-    selected: () => selected,
-    restored,
+    select: (value: boolean) => { selected = value; },
+    guarded: () => guarded,
+    /** A tap, then the finger down again and staying. */
+    tapHold: (target: unknown, x = 0, y = 0) => {
+      controller.pointerDown(at(target, x, y));
+      controller.pointerUp(at(target, x, y));
+      t.mock.timers.tick(100);
+      controller.pointerDown(at(target, x, y));
+      t.mock.timers.tick(STAY_MS);
+    },
     shake: (event: (x: number) => ReturnType<typeof at>) => {
       for (const x of [0, 40, 0, 40, 0]) {
         t.mock.timers.tick(30);
@@ -155,8 +158,7 @@ test("a held finger slides from one thing to the next, pops on letting go and pr
 test("a touch the browser took over still ends at the touch's end", (t) => {
   const s = setup(t);
   s.make("a", { content: true });
-  s.controller.pointerDown(s.at("a"));
-  s.tick(LONG_PRESS_MS);
+  s.tapHold("a");
   s.controller.pointerCancel();
   assert.deepEqual(s.log, ["show a touch"]);
   s.controller.lift();
@@ -229,7 +231,7 @@ test("a mouse waits on a text, but not while one is showing or has just closed",
   s.controller.pointerOver(s.mouse("a"));
   s.tick(WARM_REST_MS);
   assert.deepEqual(s.log, [], "cold again");
-  s.select("words");
+  s.select(true);
   s.tick(REST_MS);
   assert.deepEqual(s.log, [], "selected words are not covered");
 });
@@ -247,57 +249,65 @@ test("a mouse closes it by leaving, Escape, a wheel or a press", (t) => {
   }
 });
 
-test("a selection made by the hold is never touched: not by opening, sliding, shaking or letting go", (t) => {
+test("tap, then hold opens on anything that is not a button, and nothing is selected from then on", (t) => {
   const s = setup(t);
   s.make("text", { content: true });
-  s.make("b", { content: true });
-  s.under.set(1, "b");
-  let stopped = false;
-  s.controller.pointerDown(s.at("text", 10, 10));
-  s.tick(LONG_PRESS_MS);
-  s.select("word");
-  s.controller.selectionChanged();
-  assert.equal(s.log.at(-1), "dodge text");
-  s.controller.contextMenu({ preventDefault: () => { stopped = true; }, stopPropagation: () => {} });
-  assert.equal(stopped, false, "the browser's copy menu");
-  assert.equal(s.controller.owns, false, "nothing of the touch is prevented");
-  s.controller.pointerMove(s.at("text", 130, 10));
-  s.controller.pointerUp(s.at("text", 130, 10));
-  assert.equal(s.selected(), "word");
-  assert.deepEqual(s.restored, []);
+  let stopped = 0;
+  const event = { preventDefault: () => { stopped += 1; }, stopPropagation: () => {} };
+  s.tapHold("text", 10, 10);
+  assert.deepEqual(s.log, ["show text touch"]);
+  assert.equal(s.guarded(), true);
+  assert.equal(s.controller.owns, true, "no scrolling");
+  s.controller.contextMenu(event);
+  assert.equal(stopped, 1, "no menu");
+  s.controller.pointerUp(s.at("text", 10, 10));
+  assert.deepEqual(s.log, ["show text touch", "hide text pop"]);
+  assert.equal(s.guarded(), false);
 });
 
-test("a shake that drags the selection along gives back what was selected when it began", (t) => {
+test("a plain long press on a text is the browser's: nothing opens and nothing is prevented", (t) => {
   const s = setup(t);
   s.make("text", { content: true });
+  let stopped = false;
   s.controller.pointerDown(s.at("text"));
-  s.tick(LONG_PRESS_MS);
-  s.select("word");
-  // a slow extension first: the person's own
-  s.tick(100);
-  s.controller.pointerMove(s.at("text", 10));
-  s.select("word and more");
-  s.controller.selectionChanged();
-  s.tick(SHAKING_MS);
-  s.controller.pointerMove(s.at("text", 0));
-  s.shake((x) => {
-    if (x > 0) s.select("word and more, dragged");
-    return s.at("text", x);
-  });
-  assert.equal(s.log.at(-1), "hide text burst");
-  assert.equal(s.selected(), "word and more");
-  s.select("word and more, dragged");
-  s.controller.pointerUp(s.at("text"));
-  assert.equal(s.selected(), "word and more", "also after the finger is lifted");
+  s.tick(LONG_PRESS_MS * 3);
+  s.controller.contextMenu({ preventDefault: () => { stopped = true; }, stopPropagation: () => {} });
+  assert.deepEqual([s.log, stopped, s.controller.owns, s.guarded()], [[], false, false, false]);
 });
+
+test("a double tap that does not stay does nothing; a tap then a scroll scrolls; a late second touch is a first",
+  (t) => {
+    const s = setup(t);
+    s.make("text", { content: true });
+    const tap = (): void => {
+      s.controller.pointerDown(s.at("text", 10, 10));
+      s.tick(STAY_MS - 50);
+      s.controller.pointerUp(s.at("text", 10, 10));
+    };
+    tap();
+    tap();
+    s.tick(LONG_PRESS_MS);
+    assert.deepEqual([s.log, s.guarded()], [[], false]);
+    tap();
+    s.controller.pointerDown(s.at("text", 10, 10));
+    s.controller.pointerMove(s.at("text", 10, 40));
+    s.tick(LONG_PRESS_MS);
+    assert.equal(s.controller.owns, false);
+    s.controller.pointerCancel();
+    assert.deepEqual([s.log, s.guarded()], [[], false]);
+    tap();
+    s.tick(AGAIN_MS + 1);
+    s.controller.pointerDown(s.at("text", 10, 10));
+    s.tick(LONG_PRESS_MS);
+    assert.deepEqual(s.log, []);
+  });
 
 test("where the browser takes the touch over, it follows the touch's own moves or goes quietly", (t) => {
   const s = setup(t);
   s.make("a", { content: true });
   s.make("b", { content: true });
   s.under.set(1, "b");
-  s.controller.pointerDown(s.at("a"));
-  s.tick(LONG_PRESS_MS);
+  s.tapHold("a");
   s.controller.touchMove(130, 0);
   assert.equal(s.log.length, 1, "the pointer still reports the finger");
   s.controller.pointerCancel();
@@ -305,16 +315,6 @@ test("where the browser takes the touch over, it follows the touch's own moves o
   assert.deepEqual(s.log, ["show a touch", "hide a moved", "show b touch"]);
   s.controller.lift("plain");
   assert.equal(s.log.at(-1), "hide b plain");
-});
-
-test("a bubble over a selection moves clear of it, its handles and its menu", () => {
-  const bubble = { left: 0, top: 300, width: 200, height: 60 };
-  assert.equal(clearOf(bubble, { left: 0, top: 600, width: 50, height: 20 }, 60, 780), null);
-  for (const top of [120, 330, 400, 700]) {
-    const to = clearOf(bubble, { left: 0, top, width: 50, height: 20 }, 60, 780);
-    if (to === null) continue;
-    assert.ok(to + bubble.height <= top - 64 || to >= top + 20 + 36, `${top} -> ${to}`);
-  }
 });
 
 test("the hint stays on the screen: above, below at the top, pushed in at the edges", () => {

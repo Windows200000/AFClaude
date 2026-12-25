@@ -1,9 +1,14 @@
 // Who is explained, and when: one set of listeners for the whole page (no handler per element) decides which
-// tooltip is open. A resting mouse, a held finger that may slide on to the next thing, a shake that puts the
-// explanation away (D-230, D-458). No DOM of its own: the page tells it what was hit.
+// tooltip is open. A resting mouse; a finger that holds a button, or taps and then holds anything else (a plain
+// long press stays the browser's, for selecting); a slide to the next thing; a shake that puts the explanation
+// away (D-230, D-458). No DOM of its own: the page tells it what was hit.
 import { Wobble } from "./drop.ts";
 
 export const LONG_PRESS_MS = 450;
+/** Tap, then hold: the finger comes down again this soon after the tap, this near it, and stays this long. */
+export const AGAIN_MS = 300;
+export const STAY_MS = 150;
+const AGAIN_PX = 30;
 /** A finger that moved this far is scrolling, not holding. */
 const MOVE_PX = 10;
 /** How long the pointer rests on a text before it is explained: passing over it or starting to select must
@@ -15,8 +20,6 @@ export const WARM_MS = 500;
 export const WARM_REST_MS = 60;
 /** After a shake nothing comes up for this long. */
 export const QUIET_MS = 600;
-/** A selection changed within this time before a burst was dragged along by the shake. */
-export const SHAKING_MS = 500;
 
 /** A finger or pen held still (D-458): `onLong` after a moment. The click such a press may end in is not one. */
 export class LongPress {
@@ -40,7 +43,7 @@ export class LongPress {
     return this.fired;
   }
 
-  down(x: number, y: number, pointer: string): void {
+  down(x: number, y: number, pointer: string, after = LONG_PRESS_MS): void {
     this.reset();
     if (pointer === "mouse") return;
     this.x = x;
@@ -49,7 +52,7 @@ export class LongPress {
       this.timer = null;
       this.fired = true;
       this.onLong();
-    }, LONG_PRESS_MS);
+    }, after);
   }
 
   move(x: number, y: number): void {
@@ -100,8 +103,6 @@ export interface TipHandle {
   hide(why: ClosedBy): void;
   /** The pointer moved while it is up: where it is and how shaken. */
   stir(at: Point, energy: number, axis: readonly [number, number]): void;
-  /** Some text is selected: the bubble keeps off it and off the browser's own menu. */
-  dodge(): void;
 }
 
 export interface PagePointer {
@@ -119,15 +120,11 @@ export interface Page {
   /** The guide's say: whether a sliding finger may go to this one, and whether a mouse leaving keeps it. */
   allows?(handle: TipHandle): boolean;
   keeps?(handle: TipHandle): boolean;
-  /** What is selected on the page, null when nothing is. */
-  selection(): Selected | null;
+  /** Whether some text is selected. */
+  selecting(): boolean;
+  /** While on, nothing can be selected and no menu comes: a finger that tapped and holds. */
+  guard(on: boolean): void;
   now(): number;
-}
-
-/** A selection as it was: `key` tells two apart, `restore` brings this one back. */
-export interface Selected {
-  readonly key: string;
-  restore(): void;
 }
 
 interface Stoppable {
@@ -154,18 +151,17 @@ export class TipController {
   private start: Point = { x: 0, y: 0 };
   private probed: Point = { x: 0, y: 0 };
   private touching = false;
-  /** The selection when the finger went down, and how it was at each move of a held one. */
-  private before: string | null = null;
-  private seen: { readonly time: number; readonly selected: Selected | null }[] = [];
-  private kept: Selected | null = null;
-  /** The browser took the pointer over (to select); the touch's own events may still come. */
+  /** The finger that just came down, while it could still be a tap, and the last tap. */
+  private down: { readonly handle: TipHandle; readonly x: number; readonly y: number; readonly time: number } | null = null;
+  private tap: { readonly handle: TipHandle; readonly x: number; readonly y: number; readonly time: number } | null = null;
+  private again = false;
+  /** The browser took the pointer over; the touch's own events may still come. */
   private taken = false;
 
   constructor(page: Page) {
     this.page = page;
     this.press = new LongPress(() => {
       this.shake.reset();
-      this.seen = [{ time: this.page.now(), selected: this.page.selection() }];
       if (this.pressed !== null) this.show(this.pressed, "touch", this.at);
     });
   }
@@ -174,12 +170,14 @@ export class TipController {
     return this.open;
   }
 
-  /** A held finger owns the page: it neither scrolls nor presses. Not once the hold has selected text: that
-   * gesture is the browser's, and nothing of it is prevented. */
+  /** A held finger owns the page: it neither scrolls nor presses. */
   get owns(): boolean {
-    if (!this.touching || !this.press.held) return false;
-    const selected = this.page.selection();
-    return selected === null || selected.key === this.before;
+    return this.touching && this.press.held;
+  }
+
+  private free(): void {
+    if (this.again) this.page.guard(false);
+    this.again = false;
   }
 
   show(handle: TipHandle, by: OpenedBy, at: Point | null): void {
@@ -214,34 +212,8 @@ export class TipController {
     this.timer = null;
   }
 
-  /** A shake drags a selection along: what was selected when it began comes back. A slow change before it is
-   * the person's own. */
-  private keepSelection(): void {
-    const since = this.page.now() - SHAKING_MS;
-    let from = 0;
-    for (let index = 0; index < this.seen.length; index += 1) if (this.seen[index]!.time <= since) from = index;
-    const held = this.seen.slice(from).find((entry) => entry.selected !== null)?.selected ?? null;
-    if (held === null) return;
-    this.kept = held;
-    this.restore();
-  }
-
-  private restore(): void {
-    if (this.kept !== null && this.page.selection()?.key !== this.kept.key) this.kept.restore();
-  }
-
-  selectionChanged(): void {
-    if (this.touching && this.press.held) this.note();
-    if (this.openedBy === "touch" && this.page.selection() !== null) this.open?.dodge();
-  }
-
   private stir(at: Point): void {
     this.open?.stir(at, this.shake.energy(this.page.now()), this.shake.axis);
-  }
-
-  private note(): void {
-    this.seen.push({ time: this.page.now(), selected: this.page.selection() });
-    if (this.seen.length > 60) this.seen.shift();
   }
 
   private shaken(): void {
@@ -290,7 +262,7 @@ export class TipController {
     this.calm();
     this.timer = setTimeout(() => {
       this.timer = null;
-      if (this.page.selection() === null) this.show(handle, "mouse", at);
+      if (!this.page.selecting()) this.show(handle, "mouse", at);
     }, warm ? WARM_REST_MS : REST_MS);
   }
 
@@ -322,17 +294,16 @@ export class TipController {
       return;
     }
     this.at = { x, y };
+    if (this.down !== null && Math.hypot(x - this.down.x, y - this.down.y) > MOVE_PX) this.down = null;
     if (!this.press.held) {
       this.press.move(x, y);
       return;
     }
     if (!this.touching) return;
     if (this.open !== null && this.shake.add(x, y, time)) {
-      this.keepSelection();
       this.shaken();
       return;
     }
-    this.note();
     this.stir({ x, y });
     if (Math.hypot(x - this.probed.x, y - this.probed.y) < 4) return;
     this.probed = { x, y };
@@ -355,9 +326,11 @@ export class TipController {
       return;
     }
     this.shake.reset();
-    this.kept = null;
     this.taken = false;
-    this.before = this.page.selection()?.key ?? null;
+    this.free();
+    this.down = null;
+    const tap = this.tap;
+    this.tap = null;
     this.start = this.at = this.probed = { x, y };
     this.pressed = null;
     // a tap on a bubble closes it (click), nothing underneath
@@ -365,9 +338,20 @@ export class TipController {
     if (this.open?.contains(target) === false) this.close();
     // in a text box a held finger pastes and selects: that stays the browser's
     if (handle === null || (target as { localName?: string }).localName === "textarea") return;
+    this.down = { handle, x, y, time: this.page.now() };
+    const again = tap !== null && tap.handle === handle && this.page.now() - tap.time <= AGAIN_MS
+      && Math.hypot(x - tap.x, y - tap.y) <= AGAIN_PX;
+    // a button has nothing to select and a hold presses nothing; anywhere else a plain hold is the browser's
+    if (!handle.control && !again) return;
+    if (!handle.control) {
+      this.again = true;
+      this.page.guard(true);
+      // what the tap put up gives way
+      this.close();
+    }
     this.pressed = handle;
     this.touching = true;
-    this.press.down(x, y, event.pointerType);
+    this.press.down(x, y, event.pointerType, handle.control ? LONG_PRESS_MS : STAY_MS);
   }
 
   pointerUp(event: PagePointer): void {
@@ -375,23 +359,27 @@ export class TipController {
       this.button = false;
       return;
     }
+    const down = this.down;
+    this.down = null;
+    if (down !== null && this.page.now() - down.time < LONG_PRESS_MS) this.tap = { ...down, time: this.page.now() };
     this.lift();
   }
 
   /** The finger is gone: what it held up goes with it. Also asked at the touch's end, which comes where the
    * browser took the pointer over; `why` "plain": the browser took the whole touch, so it goes quietly. */
   lift(why: ClosedBy = "pop"): void {
+    this.free();
     if (!this.touching) return;
     this.touching = false;
     this.taken = false;
     this.press.end();
-    this.restore();
     if (this.press.held && this.openedBy === "touch") this.close(why);
   }
 
-  /** The browser took the pointer over: to scroll, before the long press, or to select after it. */
+  /** The browser took the pointer over, most often to scroll. */
   pointerCancel(): void {
     this.button = false;
+    this.down = null;
     if (this.press.held) {
       this.taken = true;
       return;
@@ -459,9 +447,8 @@ export class TipController {
     if (this.open?.contains(target) === true) this.close();
   }
 
-  /** The browser's own menu for a held link or button would cover the explanation; a text's is wanted: it is
-   * how it is copied. */
+  /** The browser's own menu would cover the explanation of a held button, or of a tap and hold. */
   contextMenu(event: Stoppable): void {
-    if (this.press.active && this.pressed?.content === false) event.preventDefault();
+    if (this.again || (this.press.active && this.pressed?.control === true)) event.preventDefault();
   }
 }

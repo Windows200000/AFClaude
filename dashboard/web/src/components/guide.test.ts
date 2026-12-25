@@ -5,7 +5,7 @@ import { caption, Guide, guideAllows, guideKeeps, WORDS } from "./guide.ts";
 
 test("hold, slide, shake: each step's words, then done", () => {
   const guide = new Guide();
-  assert.equal(caption(guide.step, true), "Hold your finger here");
+  assert.equal(caption(guide.step, true), "Tap, then hold");
   assert.equal(caption(guide.step, false), "Hold your mouse still here");
   assert.equal(guide.opened("first", "touch"), WORDS.first);
   assert.equal(caption(guide.step, true), "Now slowly slide to here");
