@@ -8,6 +8,7 @@ import {
   maxChroma, rgbToHex, suggest, tint, toByte, type CheckId, type Judge, type Lch, type Mode, type NamedColor,
 } from "./colorMath.ts";
 import { Tooltip } from "./components/tooltip.ts";
+import { colorName } from "./projectColor.ts";
 
 /** The area's own pixels; the style sheet stretches it to the page. */
 export const AREA_WIDTH = 360;
@@ -20,7 +21,8 @@ export const MIN_LIGHTNESS = 0.3;
 export const MAX_LIGHTNESS = 0.85;
 const HUE_STEP = 3;
 const CHROMA_STEP = 0.01;
-const UNAVAILABLE = "Not available: screens can't show this colour.";
+/** A marker's colour this much lighter or darker than the slider shows a different colour than the area. */
+export const LIGHTNESS_APART = 0.04;
 
 /** Where a point of the area (0..1 from the left and from the top) lies in colour. */
 export function areaColor(x: number, y: number, l: number): Lch {
@@ -81,22 +83,51 @@ export function areaPixels(l: number, rules: Judge, out: Uint8ClampedArray): voi
   }
 }
 
+/** "Make it darker for a stronger purple": which way on the slider there is a colour this strong, if any. */
+export function notThisStrong(l: number, c: number, h: number): string {
+  const nearest = (step: number): number | null => {
+    for (let at = l + step; at >= MIN_LIGHTNESS - 0.005 && at <= MAX_LIGHTNESS + 0.005; at += step) {
+      if (maxChroma(at, h) >= c) return Math.abs(at - l);
+    }
+    return null;
+  };
+  const darker = nearest(-0.01);
+  const lighter = nearest(0.01);
+  if (darker === null && lighter === null) return "Not this strong at any lightness.";
+  const way = lighter === null || (darker !== null && darker <= lighter) ? "darker" : "lighter";
+  const name = colorName(rgbToHex(lchToRgb({ l, c: maxChroma(l, h), h })));
+  return `Not this strong at this lightness. Make it ${way} for a stronger ${name}.`;
+}
+
 interface Spot {
   readonly name: string;
   readonly color: string;
   readonly project: boolean;
 }
 
-function spotAt(color: string): { readonly x: number; readonly y: number } {
-  const { c, h } = hexToLch(color);
-  return { x: h / 360 * AREA_WIDTH, y: (1 - Math.min(c, MAX_AREA_CHROMA) / MAX_AREA_CHROMA) * AREA_HEIGHT };
+/** Where a colour's marker sits at the slider's lightness `l`: at its own hue and colourfulness, but on the
+ * edge of what exists here if it is stronger than that. `apart` is how much lighter the colour itself is. */
+export function spotAt(color: string, l: number): { readonly x: number; readonly y: number; readonly apart: number } {
+  const own = hexToLch(color);
+  const c = Math.min(own.c, MAX_AREA_CHROMA, maxChroma(l, own.h));
+  return { x: own.h / 360 * AREA_WIDTH, y: (1 - c / MAX_AREA_CHROMA) * AREA_HEIGHT, apart: own.l - l };
+}
+
+/** "The app's purple, a little darker than this." */
+export function markerText(name: string, apart: number): string {
+  const said = name.charAt(0).toUpperCase() + name.slice(1);
+  if (Math.abs(apart) <= LIGHTNESS_APART) return `${said}.`;
+  return `${said}, ${Math.abs(apart) <= 0.12 ? "a little " : ""}${apart > 0 ? "lighter" : "darker"} than this.`;
 }
 
 /** A dot per other project, a smaller square per status colour, a ring at the chosen spot. */
 function drawMarks(context: CanvasRenderingContext2D, spots: readonly Spot[], position: Lch): void {
   for (const spot of spots) {
-    const { x, y } = spotAt(spot.color);
-    const size = spot.project ? 6 : 4;
+    const { x, y, apart } = spotAt(spot.color, position.l);
+    // a colour that is really lighter or darker than the area is drawn smaller and fainter
+    const far = Math.abs(apart) > LIGHTNESS_APART;
+    const size = (spot.project ? 6 : 4) * (far ? 0.7 : 1);
+    context.globalAlpha = far ? 0.6 : 1;
     context.beginPath();
     if (spot.project) context.arc(x, Math.min(AREA_HEIGHT - size, Math.max(size, y)), size, 0, 2 * Math.PI);
     else context.rect(x - size, Math.min(AREA_HEIGHT - 2 * size, Math.max(0, y - size)), 2 * size, 2 * size);
@@ -109,6 +140,7 @@ function drawMarks(context: CanvasRenderingContext2D, spots: readonly Spot[], po
     context.fillStyle = spot.color;
     context.fill();
   }
+  context.globalAlpha = 1;
   const x = position.h / 360 * AREA_WIDTH;
   const y = (1 - Math.min(position.c, maxChroma(position.l, position.h)) / MAX_AREA_CHROMA) * AREA_HEIGHT;
   for (const [width, color] of [[5, "#000000"], [2.5, "#ffffff"]] as const) {
@@ -209,17 +241,20 @@ export function ColorPicker(props: ColorPickerProps) {
     return () => cancelAnimationFrame(frame);
   });
 
-  /** Why the point under the pointer is shaded, or whose marker it is. */
+  /** Whose marker the pointer is on, or why the point under it is shaded. */
   const describe = (x: number, y: number, width: number, height: number): string => {
-    const marked = [...others, ...status].find((spot) => {
-      const at = spotAt(spot.color);
-      return Math.hypot((at.x / AREA_WIDTH - x / width) * width, (at.y / AREA_HEIGHT - y / height) * height) < 10;
-    });
-    const name = marked === undefined ? "" : `Marker: ${marked.name}. `;
-    const rgb = lchToRgb(areaColor(x / width, y / height, position.l));
-    if (!inGamut(rgb)) return name + UNAVAILABLE;
-    const why = rules.reasons(rgb);
-    return name + (why.length === 0 ? "Free here." : `Here: ${why.join("; ")}.`);
+    const marked = [...others, ...status].map((spot) => ({ name: spot.name, at: spotAt(spot.color, position.l) }))
+      .filter(({ at }) => Math.hypot((at.x / AREA_WIDTH - x / width) * width,
+        (at.y / AREA_HEIGHT - y / height) * height) < 10)
+      // of two on one spot, the one nearest in lightness
+      .sort((one, two) => Math.abs(one.at.apart) - Math.abs(two.at.apart))[0];
+    const spot = areaColor(x / width, y / height, position.l);
+    const rgb = lchToRgb(spot);
+    const why = inGamut(rgb) ? rules.reasons(rgb) : [];
+    const here = why.length === 0 ? "" : `Here: ${why.join("; ")}.`;
+    if (marked !== undefined) return [markerText(marked.name, marked.at.apart), here].join(" ").trim();
+    if (!inGamut(rgb)) return notThisStrong(spot.l, spot.c, spot.h);
+    return here === "" ? "Free here." : here;
   };
 
   const pointer = (event: PointerEvent): void => {
@@ -292,7 +327,7 @@ export function ColorPicker(props: ColorPickerProps) {
         h("p", { id: whyId, className: reasons.length > 0 && over === null ? "cp-why cp-why--clash" : "cp-why",
           "aria-live": "polite" }, why),
         reduced && h("p", { className: "cp-note" },
-          "Less colourful than asked: screens can't show more at this lightness."),
+          `Less colourful than asked. ${notThisStrong(position.l, position.c, position.h)}`),
         h("div", { className: "cp-chosen" },
           h("code", null, value),
           button("Suggest a free one", "Picks the colour that is told apart best with the checks that are on.",

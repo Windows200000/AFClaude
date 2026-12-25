@@ -3,6 +3,7 @@
 // (D-365). A pure function of HomeData; no data access here (6c connects it).
 import { h } from "preact";
 import { Tooltip } from "../components/tooltip.ts";
+import { leaving } from "../motion.ts";
 import { Inbox, Notices } from "./inbox.ts";
 import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
 import { Overview } from "./overview.ts";
@@ -100,7 +101,13 @@ function Past(props: { readonly data: HomeData }) {
   if (data.past.length === 0) return null;
   const clock = { now: data.now, timeZone: data.timeZone };
   return h("details", { className: "past" }, [
-    h("summary", null, h(Tooltip, {
+    h("summary", {
+      onClick: (event: Event) => {
+        // about to close: the list fades where it was
+        const details = (event.currentTarget as Element).parentElement as HTMLDetailsElement | null;
+        if (details?.open === true) leaving(details.querySelector("ul"));
+      },
+    }, h(Tooltip, {
       short: "Answered, confirmed and put away.",
       verbose: "Settled questions and decisions and the conversations you dismissed. Press to open.",
       children: ["Past", h("span", { className: "count count--quiet" }, String(data.past.length))],

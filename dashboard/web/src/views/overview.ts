@@ -103,7 +103,7 @@ function Phases(props: { readonly data: HomeData }) {
             key: phase.id, phase, number: index + 1, open: shown?.id === phase.id, panel,
             onToggle: () => setOpen((current) => current === phase.id ? null : phase.id),
           }))),
-        shown === undefined ? null : h(Subtasks, { id: panel, phase: shown }),
+        shown === undefined ? null : h(Subtasks, { key: shown.id, id: panel, phase: shown }),
       ]),
     lineup.length === 0
       ? null

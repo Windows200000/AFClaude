@@ -6,10 +6,12 @@ import { Fragment, h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { DEFAULT_CHECKS, type CheckId } from "../colorMath.ts";
 import { formatAge } from "../format.ts";
+import { recolored, setMotion, showSmear, showSplat, type MotionSetting } from "../motion.ts";
 import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
 import { Shell, type ShellState } from "../shell.ts";
 import { TimeZonePopup } from "../views/auth.ts";
 import { Home } from "../views/home.ts";
+import { MotionSettingChoice } from "../views/motionSetting.ts";
 import { ProjectSettings } from "../views/projectSettings.ts";
 import { inboxCount, type HomeActions, type HomeData } from "../views/types.ts";
 import { applyAction, names, isSorting, type PreviewAction } from "./previewActions.ts";
@@ -32,8 +34,15 @@ export interface Choice {
   readonly onChange: (next: string) => void;
 }
 
+/** To see the special moments without waiting for one. */
+export interface Play {
+  readonly splat: () => void;
+  readonly smear: () => void;
+  readonly finishStep: () => void;
+}
+
 export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo: (path: string) => string;
-  readonly choice: Choice }) {
+  readonly choice: Choice; readonly play?: Play }) {
   const { choice } = props;
   return h("div", { className: "preview-banner", role: "note" }, [
     h("span", null, "Preview with made-up data"),
@@ -54,6 +63,13 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
         },
       }, choice.options.map((item) =>
         h("option", { key: item.id, value: item.id, selected: item.id === choice.value }, item.label))),
+    ]),
+    props.play === undefined ? null : h("span", { className: "preview-play" }, ["Play:",
+      h("button", { type: "button", className: "link-button", onClick: props.play.splat }, "Splat"),
+      h("button", { type: "button", className: "link-button", onClick: props.play.smear }, "Smear"),
+      props.view === "inbox"
+        ? h("button", { type: "button", className: "link-button", onClick: props.play.finishStep }, "Finish a step")
+        : null,
     ]),
   ]);
 }
@@ -140,11 +156,16 @@ export function PreviewApp(props: PreviewAppProps) {
   const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
   const [askZone, setAskZone] = useState(false);
   const [checks, setChecks] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
+  const [motion, setMotionChoice] = useState<MotionSetting>("on");
+  useEffect(() => setMotion(motion), [motion]);
   const show = (next: Scenario): void => {
     setScenario(next);
     setData(sample(next));
   };
-  const change = (action: PreviewAction): void => setData((current) => applyAction(current, action));
+  const change = (action: PreviewAction): void => {
+    setData((current) => applyAction(current, action));
+    if (action.kind === "color") recolored(action.color);
+  };
   useEffect(() => {
     if (!isSorting(data)) return undefined;
     const timer = setTimeout(() => change({ kind: "sorted" }), SORT_MS);
@@ -166,7 +187,16 @@ export function PreviewApp(props: PreviewAppProps) {
     : { value: scenario, options: SCENARIOS, onChange: (next) => { if (isScenario(next)) show(next); } };
   const setZone = (timeZone: string): void => setData((current) => ({ ...current, timeZone }));
   return h(Fragment, null, [
-    h(PreviewBanner, { view, choice, linkTo: (path) => env.href === undefined ? path : env.href(path) }),
+    h(PreviewBanner, { view, choice, linkTo: (path) => env.href === undefined ? path : env.href(path),
+      ...(view === "login" || view === "setup" ? {} : { play: {
+        splat: showSplat,
+        smear: showSmear,
+        finishStep: () => {
+          // on a phone the plan is below the fold: show it first, then finish the step
+          document.querySelector(".phase-grid")?.scrollIntoView({ block: "center" });
+          change({ kind: "finishPhase" });
+        },
+      } }) }),
     h(Shell, {
       env,
       state: shellState(data),
@@ -181,8 +211,11 @@ export function PreviewApp(props: PreviewAppProps) {
       setup: h(SetupDemo, { key: setupAnswer, answer: setupAnswer, onDone: () => env.go(href("login")) }),
       account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
-      settings: h(ProjectSettings, { projects: data.projects,
-        onColor: (project, color) => change({ kind: "color", project, color }), checks, onChecks: setChecks }),
+      settings: h(Fragment, null, [
+        h(MotionSettingChoice, { value: motion, onChange: setMotionChoice }),
+        h(ProjectSettings, { projects: data.projects,
+          onColor: (project, color) => change({ kind: "color", project, color }), checks, onChecks: setChecks }),
+      ]),
     }),
     askZone ? h(TimeZonePopup, {
       browser: browserZone(),

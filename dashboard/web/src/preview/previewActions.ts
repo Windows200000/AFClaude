@@ -16,6 +16,8 @@ export type PreviewAction =
   | { readonly kind: "dismissThread"; readonly project: string; readonly thread: string }
   | { readonly kind: "retry"; readonly project: string; readonly thread: string }
   | { readonly kind: "togglePause" }
+  /** A step of the shown plan gets done (the preview bar's own button). */
+  | { readonly kind: "finishPhase" }
   | { readonly kind: "color"; readonly project: string; readonly color: string }
   /** The message sorting has decided (the preview does this by itself a moment after a send). */
   | { readonly kind: "sorted" };
@@ -141,6 +143,22 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
           ? mine(data, message.text, message.files)
           : message),
       }));
+    case "finishPhase": {
+      const next = data.phases?.steps.find((phase) => phase.state !== "done");
+      if (data.phases === null || next === undefined) return data;
+      return {
+        ...data,
+        phases: {
+          ...data.phases,
+          steps: data.phases.steps.map((phase) => phase !== next ? phase : {
+            ...phase,
+            state: "done",
+            etaMs: null,
+            subtasks: phase.subtasks.map((subtask) => ({ ...subtask, state: "done" })),
+          }),
+        },
+      };
+    }
     case "togglePause": {
       if (data.paused === null) {
         return {

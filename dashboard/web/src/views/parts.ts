@@ -1,10 +1,11 @@
 // The small building blocks the views share: an instant in the dashboard's number style (D-230),
 // a status dot, a message bubble and the one-line text field.
 import { h, type ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { Attach, Chosen, fileDrop } from "../components/attach.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatAge, formatFull, formatWhen } from "../format.ts";
+import { sending } from "../motion.ts";
 import { colorName, projectVars } from "../projectColor.ts";
 import { statusClass, type StatusLevel } from "../theme.ts";
 
@@ -109,6 +110,7 @@ export function Field(props: FieldProps) {
     setOwn(next);
     props.onValue?.(next);
   };
+  const form = useRef<HTMLFormElement | null>(null);
   const [ownFiles, setOwnFiles] = useState<readonly File[]>([]);
   const files = props.files ?? ownFiles;
   const setFiles = (next: readonly File[]): void => {
@@ -119,6 +121,7 @@ export function Field(props: FieldProps) {
   const empty = value.trim() === "" && files.length === 0;
   const send = (): void => {
     if (empty) return;
+    if (value.trim() !== "") sending(form.current);
     props.onSend(value.trim(), files);
     set("");
     setFiles([]);
@@ -145,6 +148,7 @@ export function Field(props: FieldProps) {
     verbose: "Enter does the same on a keyboard; Shift and Enter make a new line. Greyed out while the box is empty.",
   };
   return h("form", {
+    ref: form,
     className: "field",
     ...fileDrop(addFiles),
     onSubmit: (event: Event) => {
