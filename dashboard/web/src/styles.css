@@ -5594,8 +5594,25 @@ a.pj-new {
 }
 
 .gs-problem {
+  flex-wrap: nowrap;
   padding-left: 0.7rem;
   border-left: 3px solid var(--status-error);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.gs-problem > .tooltip:first-child {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.gs-problem .link-button {
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+
+.gs-problem > .tooltip + .tooltip {
+  flex: none;
 }
 
 .gs-step,
@@ -5617,6 +5634,12 @@ a.pj-new {
 
 .gs-log {
   min-width: 9rem;
+}
+
+/* the steppers under one another line up whatever their units are called */
+.gs-rows .gs-unit {
+  display: inline-block;
+  min-width: 6rem;
 }
 
 .button.gs-by {
@@ -5683,7 +5706,7 @@ a.pj-new {
 .gs-changes {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
+  gap: 0.6rem;
 }
 
 .gs-all {

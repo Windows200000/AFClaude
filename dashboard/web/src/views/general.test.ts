@@ -132,3 +132,8 @@ test("saved and undo stand at the setting; a reset warns first and lists what ch
   press("Reset");
   assert.deepEqual(resets[0], toReset(settings).map((setting: Setting) => setting.key));
 });
+
+test("a setting without a default still says saved and offers undo", () => {
+  const html = page(data("normal", { done: { at: "claude_plan", what: "Saved.", before: {} } }));
+  assert.ok(html.includes("Undo"));
+});
