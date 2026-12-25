@@ -297,7 +297,7 @@ function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
   const manage = mayManage(data, project);
   const fixed = !manage || project.builtIn;
   const line = manage ? "Name, purpose, colour, people" : "Purpose and colour";
-  const link = (to: "settings" | "people", label: string, tip: string): ComponentChildren => h(Tooltip, {
+  const link = (to: "colors" | "people", label: string, tip: string): ComponentChildren => h(Tooltip, {
     text: tip, control: true, children: h("a", { className: "button button--quiet", ...page(to) }, label),
   });
   return h("section", { className: "pp-settings" }, [
@@ -324,7 +324,7 @@ function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
         }),
       h("div", { key: "links", className: "pp-links" }, [
         h("span", { className: "pp-swatch", role: "img", "aria-label": `Colour: ${colorName(project.color)}` }),
-        manage ? link("settings", "Change colour", "Opens the colour picker.") : null,
+        manage ? link("colors", "Change colour", "Opens the colour picker.") : null,
         manage ? link("people", "People", "Who sees this project and who runs it.") : null,
       ]),
     ]),

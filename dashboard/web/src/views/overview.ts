@@ -116,10 +116,7 @@ function Phases(props: { readonly data: HomeData }) {
             { key: index, ...themed("lineup-item", project) }, [
             h("span", { className: "lineup-position" }, String(index + 1)),
             h("span", { className: "lineup-name" }, [
-              h(Tooltip, {
-                text: `Number ${index + 1} in line: ${item.stage}. It starts when the ones above are done.`,
-                children: item.stage,
-              }),
+              item.stage,
               h(ProjectTag, { project }),
             ]),
             h(Tooltip, {

@@ -1,5 +1,5 @@
-// Everything on screen explains itself (D-458): walks the rendered pages and fails on a text or a control
-// that sits in no explanation, so that new things can't be added without one.
+// What is on screen explains itself (D-458, D-514): walks the rendered pages and fails on a control, number or
+// sign that sits in no explanation, and on an explanation that says nothing.
 import { HEALTH_STATES, healthRole, healthSample } from "../preview/healthDemo.ts";
 import { HealthPage } from "./health.ts";
 import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/promptsDemo.ts";
@@ -76,10 +76,25 @@ const skipped = (node: Node): boolean => node.attributes["role"] === "tooltip" |
   || node.attributes["aria-hidden"] === "true" || node.tag === "option"
   || classes(node).some((name) => name === "unseen");
 
-function unexplained(node: Node, inside: Node | null = null): string[] {
+/** A number or a sign standing for itself: up to two words that begin with a digit, or no letter at all. */
+const isSign = (words: string): boolean =>
+  words.split(/\s+/).length <= 2 && (/^\W*\d/.test(words) || (!/\p{L}/u.test(words) && /[\p{N}\p{S}%?]/u.test(words)));
+
+/** Controls that need no explanation: a choice in an explained group of which one is chosen, what only opens
+ * or folds, the preview's own links and the way back to the list: their label and place say it all. */
+const plainControl = (node: Node, group: boolean): boolean => node.tag === "summary"
+  || (group && node.tag === "button") || classes(node).includes("preview-link")
+  || (node.tag === "a" && node.attributes["href"] !== undefined && /^‹/.test(words(node).trim()));
+const words = (node: Node): string =>
+  node.children.map((child) => typeof child === "string" ? child : words(child)).join("");
+
+/** What can be pressed and what is a number or a sign needs an explanation; headings, sentences and areas
+ * don't (D-514). */
+function unexplained(node: Node, inside: Node | null = null, group = false): string[] {
   const own = explains(node) ? node : inside;
+  const grouped = group || "data-one" in node.attributes || node.attributes["role"] === "radiogroup";
   const found: string[] = [];
-  if (CONTROLS.includes(node.tag)) {
+  if (CONTROLS.includes(node.tag) && !plainControl(node, grouped)) {
     // its own explanation, not only that of a whole block around it
     const near = own !== null && all(own).filter((other) => CONTROLS.includes(other.tag)
       && !skipped(other)).length <= 1;
@@ -87,25 +102,46 @@ function unexplained(node: Node, inside: Node | null = null): string[] {
   }
   for (const child of node.children) {
     if (typeof child === "string") {
-      if (own === null && child.trim() !== "") found.push(`text "${child.trim()}" in ${node.tag}`);
-    } else if (!skipped(child)) found.push(...unexplained(child, own));
+      // a value under its name, a unit after its number, a colour's code and what a control says are read with what they belong to
+      if (own === null && !CONTROLS.includes(node.tag) && node.tag !== "code" && node.tag !== "dd" && !classes(node).includes("gs-unit")
+        && child.trim() !== "" && isSign(child.trim())) found.push(`sign "${child.trim()}" in ${node.tag}`);
+    } else if (!skipped(child)) found.push(...unexplained(child, own, grouped));
   }
   return found;
 }
 
+/** Explanations that say nothing: they name the kind of thing or say where one is. */
+const EMPTY: readonly RegExp[] = [
+  /^(this|the) (page|part|screen)\b/i, /\ba part of (this|the) (page|screen)\b/i, /^the page you are on/i,
+  /^(a|the) (heading|title|date|button|label|number|list|line|text)\.?$/i, /^show the screen\b/i, /^chooses [“"]/i,
+  /^what this (screen|text|page) is for/i, /^what (is wrong|you can do about it|this means)/i,
+  /^how (bad it is|it stands)/i, /^press to show or hide/i, /\bis (on its|on their) way\.$/i,
+  /^this step is (done|running|to come)\.$/i,
+];
+const plainly = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** Whether an explanation says nothing: of an empty kind, or only the label it belongs to. */
+const saysNothing = (text: string, label: string): boolean =>
+  EMPTY.some((pattern) => pattern.test(text)) || (label !== "" && plainly(text) === plainly(label));
+
 /** Every explanation the pages below showed: its words and the marked ones among them. */
-const bubbles: { readonly where: string; readonly words: string; readonly outside: string;
+const bubbles: { readonly where: string; readonly words: string; readonly outside: string; readonly label: string;
   readonly marks: KeywordId[] }[] = [];
 const wordsOf = (node: Node, marked = true): string => node.children.map((child) => typeof child === "string" ? child
   : marked || child.attributes["data-kw"] === undefined ? wordsOf(child, marked) : " ").join("");
 const unescaped = (words: string): string => words.replace(/&quot;/g, "\"").replace(/&lt;/g, "<").replace(/&amp;/g, "&");
 const collect = (where: string, root: Node): void => {
-  for (const node of all(root).filter((found) => found.attributes["role"] === "tooltip")) {
+  const hosts = all(root).filter((found) => found.children.some((child) =>
+    typeof child !== "string" && child.attributes["role"] === "tooltip"));
+  for (const host of hosts) {
+    const node = host.children.find((child): child is Node =>
+      typeof child !== "string" && child.attributes["role"] === "tooltip")!;
+    const label = unescaped(host.children.map((child) => typeof child === "string" ? child
+      : child === node ? "" : wordsOf(child)).join(""));
     const words = unescaped(wordsOf(node));
     const outside = unescaped(wordsOf(node, false));
     const marks = all(node).flatMap((found) => found.attributes["data-kw"] === undefined ? []
       : [found.attributes["data-kw"] as KeywordId]);
-    bubbles.push({ where, words, outside, marks });
+    bubbles.push({ where, words, outside, label, marks });
   }
 };
 
@@ -118,13 +154,21 @@ const check = (name: string, node: unknown): void => {
 };
 
 test("the check sees what has no explanation", () => {
-  assert.deepEqual(unexplained(parse('<div><p>Hi</p><button>Go</button></div>')),
-    ['text "Hi" in p', "button.", 'text "Go" in button']);
+  assert.deepEqual(unexplained(parse('<div><h2>Hi</h2><p>A plain sentence.</p><span>42%</span><button>Go</button></div>')),
+    ['sign "42%" in span', "button."]);
   assert.deepEqual(unexplained(parse('<div class="tooltip--content"><button>a</button><button>b</button></div>')),
     ["button.", "button."], "a block's explanation is not a button's");
 });
 
-test("every page of the preview explains everything on it", () => {
+test("the check sees an explanation that says nothing", () => {
+  for (const [text, label] of [["This page.", ""], ["A part of this page.", ""], ["A heading.", "Goals"],
+    ["The date.", "Today"], ["Sign out", "Sign out"], ["Chooses “Pro”.", "Pro"]] as const) {
+    assert.ok(saysNothing(text, label), text);
+  }
+  assert.ok(!saysNothing("Runs the checks on this page now.", "Check again"));
+});
+
+test("every page of the preview explains what has to be", () => {
   for (const scenario of SCENARIOS.map((item) => item.id)) {
     for (const path of ["/", "/login", "/setup", "/account", "/settings", "/decisions", "/docs", "/window", "/status", "/stalled", "/queue", "/queue/garden",
       "/queue/recipes", "/queue/photos", "/queue/blog", "/queue/self", "/queue/new", "/priority", "/nope"]) {
@@ -291,9 +335,10 @@ test("the preview's file test page", () => {
 test("every explanation shown is short, marks its technical words and shows few of them at once", () => {
   assert.ok(bubbles.length > 200, `the pages above gave ${bubbles.length} explanations`);
   const shown = [...bubbles, ...AREAS.map(([where, text]: readonly [string, Text]) =>
-    ({ where, words: plain(text), outside: bare(text), marks: [...refsOf(text)] }))];
+    ({ where, words: plain(text), outside: bare(text), label: "", marks: [...refsOf(text)] }))];
   const wrong = new Map<string, string>();
-  for (const { where, words, outside, marks } of shown) {
+  for (const { where, words, outside, label, marks } of shown) {
+    if (saysNothing(words, label)) wrong.set(`${words} empty`, `${where}: says nothing about "${label}": ${words}`);
     // what the server reports of itself is as long as it is
     const mine = (all: string): string => all.split("\n").filter((line) => !/^(Failing|Warning): /.test(line)).join("\n");
     const own = mine(words);

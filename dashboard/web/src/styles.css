@@ -350,23 +350,25 @@ sup {
   font-size: 20px;
 }
 
+/* the Settings pages' names above an open one: a wide screen's; a phone goes back to the board */
 .subnav {
-  display: flex;
+  display: none;
   flex-wrap: wrap;
-  gap: 0 1rem;
-  margin-bottom: 1rem;
-  border-bottom: 1px solid var(--border);
+  gap: 4px;
+  margin-bottom: 20px;
 }
 
 .subnav-link {
   display: inline-flex;
   align-items: center;
-  min-height: 34px;
-  border-bottom: 2px solid transparent;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius);
   color: var(--muted);
   text-decoration: none;
-  font-size: 13px;
-  font-weight: 550;
+  font-size: 14px;
+  font-weight: 650;
+  --flow-fill: var(--accent);
 }
 
 .subnav-link:hover {
@@ -374,8 +376,7 @@ sup {
 }
 
 .subnav-link[aria-current="page"] {
-  border-bottom-color: var(--accent);
-  color: var(--accent-text);
+  color: #fff;
 }
 
 /* ---- banners -------------------------------------------------------------- */
@@ -6838,7 +6839,7 @@ a.pp-tile {
   color: var(--p-on);
 }
 
-.block:not(.themed) {
+:where(.block:not(.themed)) {
   --p: var(--accent);
   --p-fill: var(--accent);
   --p-on: #fff;
@@ -6928,7 +6929,7 @@ a.pp-tile {
   margin-left: auto;
 }
 
-.block-status + .block-num {
+.block-head > .block-status + .block-num {
   margin-left: 0;
 }
 
@@ -7154,6 +7155,221 @@ a.block-button {
 
   .blocks--pairs {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ---- settings board (views/settingsBoard.ts) ------------------------------- */
+
+.board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.tooltip.door-wrap {
+  display: flex;
+  min-width: 0;
+}
+
+.door {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  height: 128px;
+  padding: 12px 13px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.door-name {
+  position: relative;
+  z-index: 1;
+  font-size: 17px;
+  font-weight: 750;
+}
+
+.door-state {
+  position: relative;
+  z-index: 1;
+  min-height: 1.4em;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.door--ok { background: var(--status-ok); color: #07130b; }
+.door--bad { background: #c81e1e; color: #fff; }
+:root[data-theme="light"] .door--ok { color: #fff; }
+.door--ok .door-state,
+.door--bad .door-state { color: inherit; }
+
+.door-week {
+  display: grid;
+  gap: 3px;
+}
+
+.door-week > span {
+  position: relative;
+  height: 7px;
+}
+
+.door-week i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* the projects' colours, slanted, over the tile's lower two thirds */
+.door--colors { position: relative; }
+
+.door-colours {
+  position: absolute;
+  inset: 44px 0 0;
+  display: flex;
+  transform: skewX(-14deg) scaleX(1.15);
+}
+
+.door-colours > span {
+  flex: 1;
+  background: var(--p-fill);
+}
+
+.door-people {
+  display: grid;
+  gap: 5px;
+}
+
+.door-people > span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.door-people b {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 3px;
+  border-radius: 50%;
+  background: var(--fg);
+  color: var(--bg);
+  font-size: 11px;
+}
+
+.door-people i {
+  width: 22px;
+  height: 16px;
+  border: 2px solid var(--p, var(--accent));
+  border-radius: 3px;
+}
+
+.door-people i.steers {
+  background: var(--p-fill, var(--accent));
+}
+
+.door-keys,
+.door-log,
+.door-squares {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.door-keys {
+  flex-wrap: nowrap;
+}
+
+.door-keys i {
+  flex: 1;
+  height: 26px;
+  border-radius: 5px;
+  background: var(--status-ok);
+}
+
+.door-keys i.amber {
+  background: #f59e0b;
+}
+
+.door-log {
+  gap: 4px;
+}
+
+.door-log i {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 3px;
+  background: var(--p-fill, var(--accent));
+}
+
+.door-lines {
+  display: grid;
+  gap: 5px;
+}
+
+.door-lines i {
+  height: 7px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--field-border) 55%, transparent);
+}
+
+.door-lines i:nth-child(2n) { width: 70%; }
+.door-lines i:nth-child(2n + 1) { width: 88%; }
+.door-lines i.changed { background: var(--accent); }
+
+.door-squares i {
+  width: 21px;
+  height: 21px;
+  border: 2px solid var(--field-border);
+  border-radius: 5px;
+}
+
+.door-squares i.changed {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+/* health and server, stopped and running, until one page does both */
+[data-view="host"] > div + div,
+[data-view="chats"] > div + div {
+  margin-top: 2rem;
+}
+
+@media (min-width: 900px) {
+  .board {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .door {
+    height: 150px;
+  }
+
+  .subnav {
+    display: flex;
+  }
+
+  /* the line above names the page and leads back: the heading stays for a screen reader, or for its button */
+  .view--setting .page-back {
+    display: none;
+  }
+
+  .view--setting .page-head--bare {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 }
 

@@ -24,7 +24,11 @@ import { themed } from "./parts.ts";
 export interface LinkTo {
   readonly href: string;
   readonly onClick: (event: MouseEvent) => void;
+  /** Leads to another site: opens in a new tab. */
+  readonly external?: boolean;
 }
+
+const NEW_TAB = { target: "_blank", rel: "noopener noreferrer" } as const;
 
 export type StepState = "done" | "half" | "open";
 export interface Step {
@@ -105,11 +109,12 @@ export function Block(props: BlockProps) {
     const block = (event.currentTarget as Element).closest(".block");
     link.onClick(event);
     // only when the page itself goes there, not into a new tab
-    if (event.defaultPrevented && block !== null) openOut(block);
+    if (link.external !== true && event.defaultPrevented && block !== null) openOut(block);
   });
   const cover = press === undefined ? null : h(Tooltip, { text: props.tip, control: true, className: "block-cover",
     children: link !== undefined && props.onOpen === undefined
-      ? h("a", { className: "block-link", "aria-label": props.name, href: link.href, onClick: press })
+      ? h("a", { className: "block-link", "aria-label": props.name, href: link.href, onClick: press,
+        ...(link.external === true ? NEW_TAB : {}) })
       : h("button", { type: "button", className: "block-link", "aria-label": props.name,
         ...(props.open === undefined ? {} : { "aria-expanded": props.open ? "true" : "false" }), onClick: press }) });
   const attrs = themed(classes, props.tone === undefined ? props.project : null);
@@ -161,7 +166,7 @@ export interface HeadAction {
 
 /** A page's heading, its New button beside it (D-507). Draw it on any page: it replaces the shell's plain one.
  * `fallback` is the shell's own. */
-export function PageHead(props: { readonly title: string; readonly tip: Text; readonly action?: HeadAction;
+export function PageHead(props: { readonly title: string; readonly tip?: Text; readonly action?: HeadAction;
   readonly fallback?: boolean; readonly children?: ComponentChildren }) {
   const back = useContext(SettingsBack);
   const { action } = props;
@@ -170,10 +175,12 @@ export function PageHead(props: { readonly title: string; readonly tip: Text; re
     .join(" ") }, [
     back === null ? null : h(Tooltip, { text: "Back to all the settings.", control: true, className: "page-back",
       children: h("a", { href: back.href, onClick: back.onClick }, "‹ Settings") }),
-    h("h1", null, h(Tooltip, { text: props.tip, children: props.title })),
+    // a plain heading says itself (D-514): a tooltip only where there is something to tell
+    h("h1", null, props.tip === undefined ? props.title : h(Tooltip, { text: props.tip, children: props.title })),
     action === undefined ? null : h(Tooltip, { text: action.tip, control: true, children: action.link === undefined
       ? h("button", { type: "button", className: "head-button", onClick: action.onPress }, action.label)
-      : h("a", { className: "head-button", href: action.link.href, onClick: action.link.onClick }, action.label) }),
+      : h("a", { className: "head-button", href: action.link.href, onClick: action.link.onClick,
+        ...(action.link.external === true ? NEW_TAB : {}) }, action.label) }),
     props.children,
   ]);
 }
@@ -182,9 +189,11 @@ export function PageHead(props: { readonly title: string; readonly tip: Text; re
  * move was asked for. The new page is uncovered from the element's box, its colour fading off. Only vivid;
  * the other levels have the page's ordinary arrival. */
 export function openOut(from: Element): void {
-  if (typeof requestAnimationFrame !== "function" || motionLevel() !== "vivid") return;
+  if (typeof requestAnimationFrame !== "function" || typeof getComputedStyle !== "function"
+    || motionLevel() !== "vivid") return;
   const box = from.getBoundingClientRect();
-  const paint = from.querySelector(".block-paint");
+  // a block's colour is its first layer's liquid; a tile's its own ground
+  const paint = from.classList?.contains("block") === true ? from.firstElementChild : null;
   const color = getComputedStyle(paint ?? from, paint === null ? null : "::before").backgroundColor;
   requestAnimationFrame(() => {
     const page = document.querySelector("main.view");
