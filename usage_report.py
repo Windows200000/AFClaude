@@ -39,7 +39,6 @@ than RUNNING_MAX_AGE; otherwise "done". There is no explicit completion
 marker in the transcript itself to fall back on.
 """
 import argparse
-import glob
 import json
 import os
 import sys
@@ -118,8 +117,8 @@ def subagent_files(session_id, since=None):
             lst = txsource.listing()
             found = [txsource.mirror(r) for r in _touched(rels, since, lambda r: lst.get(r, (0, 0.0))[1])]
         else:
-            found = _touched(glob.glob(os.path.join(txsource.local_projects(sid, ka.PROJECTS_DIR), "*", sid, "subagents",
-                                                    "agent-*.jsonl")), since, os.path.getmtime)
+            found = _touched(txsource.session_glob(txsource.local_projects(sid, ka.PROJECTS_DIR), sid, "subagents",
+                                                   "agent-*.jsonl"), since, os.path.getmtime)
         for f in found:
             base = os.path.basename(f)
             agent_id = base[len("agent-"):-len(".jsonl")]
@@ -142,8 +141,8 @@ def load_meta(session_id, agent_id):
                     continue
         return {}
     for f in (f for sid in session_ids(session_id)
-              for f in glob.glob(os.path.join(txsource.local_projects(sid, ka.PROJECTS_DIR), "*", sid, "subagents",
-                                              f"agent-{agent_id}.meta.json"))):
+              for f in txsource.session_glob(txsource.local_projects(sid, ka.PROJECTS_DIR), sid, "subagents",
+                                             f"agent-{agent_id}.meta.json")):
         # a file that is there but unreadable or not a JSON object raises (D-235), as bridge mode does; only a
         # missing file (older agents have none) is "no description"
         try:

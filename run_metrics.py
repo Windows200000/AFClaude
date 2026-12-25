@@ -43,7 +43,6 @@ decides from its own file which rows are final.
 CLI: `python3 run_metrics.py [--out PATH] [--print]` (default: update the DB's run rows; --out: a side file).
 """
 import argparse
-import glob
 import json
 import os
 import re
@@ -626,8 +625,8 @@ def session_activity(session_id, lo, hi, projects_dir=None):
         subs = [f for m in mains for f in txsource.subagent_files(m)]
     else:
         pdir = projects_dir or txsource.local_projects(session_id, ka.PROJECTS_DIR)
-        mains = glob.glob(os.path.join(pdir, "*", f"{session_id}.jsonl"))
-        subs = glob.glob(os.path.join(pdir, "*", session_id, "subagents", "*.jsonl"))
+        mains = txsource.session_glob(pdir, session_id)
+        subs = txsource.session_glob(pdir, session_id, "subagents", "*.jsonl")
     if not mains:
         return None, [], None
     acts, hits, work = [], [], {"tasks": [], "prompts": []}

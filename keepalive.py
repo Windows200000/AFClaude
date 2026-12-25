@@ -350,13 +350,13 @@ def parse_ts(s):
 
 # ---------------------------------------------------------------- transcript
 
-def transcript_path(session_id):
+def transcript_path(session_id, conn=None):
     """The session's main transcript file, in the Claude config dir its row names (txsource.local_projects).
     AFCLAUDE_READERS=bridge (txsource.py): the local mirror of the host's file, brought up to date by this call;
-    a bridge failure raises (D-235)."""
+    a bridge failure raises (D-235). `conn`: the database whose row counts (default: this process's)."""
     if txsource.bridge_on():
-        return txsource.session_transcript(session_id)
-    hits = txsource.local_mains(session_id, PROJECTS_DIR)
+        return txsource.session_transcript(session_id, conn)
+    hits = txsource.local_mains(session_id, PROJECTS_DIR, conn)
     return hits[0] if hits else None
 
 
@@ -1207,10 +1207,10 @@ def proc_starttime(pid):
 
 
 def session_entry(pid):
-    """The ~/.claude/sessions/<pid>.json registry entry of a process, or {}."""
+    """The ~/.claude/sessions/<pid>.json registry entry of a process, or {}. A registry that can't be looked up raises."""
+    files = {os.path.basename(p): p for p in registry_files()}
     try:
-        name = f"{int(pid)}.json"
-        path = next((p for p in registry_files() if os.path.basename(p) == name), None)
+        path = files.get(f"{int(pid)}.json")
         if path is None:
             return {}
         with open(path) as fh:
