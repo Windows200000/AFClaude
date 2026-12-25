@@ -24,3 +24,4 @@ Each section is its own file; section numbers and anchors are unchanged, so refe
 | 12 | Testing strategy | [`12_testing_strategy.md`](12_testing_strategy.md) |
 | 13 | Phased build plan | [`13_phased_build_plan.md`](13_phased_build_plan.md) |
 | 14 | Future | [`14_future.md`](14_future.md) |
+| 15 | UI guidelines: colour first | [`15_ui_guidelines.md`](15_ui_guidelines.md) |
