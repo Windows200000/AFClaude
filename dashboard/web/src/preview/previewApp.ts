@@ -56,8 +56,13 @@ const SCREENS = [
   { name: "login", label: "Sign in" },
   { name: "setup", label: "Set up" },
   { name: "account", label: "Account" },
-  { name: "settings", label: "Colours" },
+  { name: "colors", label: "Colours" },
 ] as const;
+
+/** Who the Colours page can be shown to. */
+const COLOR_ROLES: readonly { readonly id: Role; readonly label: string }[] = [
+  { id: "owner", label: "owner" }, { id: "editor", label: "editor" }, { id: "viewer", label: "viewer" },
+];
 
 /** Not one of the app's routes: a page of the preview alone. */
 const FILE_TEST = "/filetest";
@@ -139,7 +144,7 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
       explained("Starts the guide as set-up ends with it: it starts over when let go too early; Escape gives it up.",
         h("button", { type: "button", className: "link-button",
           onClick: (event: Event) => props.play!.setupGuide(event.currentTarget as HTMLElement) }, "Set-up guide")),
-      props.view === "settings"
+      props.view === "colors"
         ? h(Fragment, null, [
           explained("A new project appears. To see how it gets its colour.",
             h("button", { type: "button", className: "link-button", onClick: () => props.play!.newProject(newAs) },
@@ -363,6 +368,8 @@ export function PreviewApp(props: PreviewAppProps) {
         setGeneralState(state);
         setViewAs(state === "editor" || state === "viewer" ? state : "owner");
       } }
+    : view === "colors" ? { value: viewAs, options: COLOR_ROLES,
+      onChange: (next) => setViewAs(COLOR_ROLES.find((item) => item.id === next)?.id ?? "owner") }
     : { value: scenario, options: SCENARIOS, onChange: (next) => { if (isScenario(next)) show(next); } };
   const setZone = (timeZone: string): void => setData((current) => ({ ...current, timeZone }));
   return h(Fragment, null, [
@@ -391,6 +398,7 @@ export function PreviewApp(props: PreviewAppProps) {
         : view === "driven" ? { ...shellState(data), role: sessionsRole(sessionState) }
         : view === "audit" ? { ...shellState(data), role: historyRole(historyState) }
         : view === "people" ? { ...shellState(data), role: peopleRole(peopleState) }
+        : view === "colors" ? { ...shellState(data), role: viewAs }
         : view === "status" ? { ...shellState(data), role: healthRole(healthState),
           ...(healthState === "broken" ? { backupFailing: "1d" } : {}) }
         : shellState(data),
@@ -421,7 +429,7 @@ export function PreviewApp(props: PreviewAppProps) {
         } }),
       setup: h(SetupDemo, { key: `${setupAnswer} ${round}`, answer: setupAnswer,
         next: { onProject: () => env.go(`${href("queue")}/${NEW_PATH}`), onSettings: () => env.go(href("settings")),
-          onColors: () => env.go(href("settings")), onSkip: () => env.go(href("inbox")) } }),
+          onColors: () => env.go(href("colors")), onSkip: () => env.go(href("inbox")) } }),
       account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
       projects: h(Projects, {
@@ -446,9 +454,9 @@ export function PreviewApp(props: PreviewAppProps) {
           chooseMotion(next);
           setMotionChoice(next);
         } }),
-        h(ProjectSettings, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
-          onColor: (project, color) => change({ kind: "color", project, color }) }),
       ]),
+      colors: h(ProjectSettings, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
+        onColor: (project, color) => change({ kind: "color", project, color }) }),
     }),
     askedProject === undefined ? null : h(NewProjectColor, {
       key: askedProject.id,

@@ -15,6 +15,7 @@ export type ViewName =
   | "prompts"     // F8
   | "docs"        // F9
   | "settings"    // F10
+  | "colors"      // Settings, Colours (D-511)
   | "account"     // F11
   | "people"      // F10, who may get in and do what
   | "audit"       // F12
@@ -41,6 +42,7 @@ export const ROUTES: readonly RouteEntry[] = [
   { name: "prompts", path: "/prompts" },
   { name: "docs", path: "/docs" },
   { name: "settings", path: "/settings" },
+  { name: "colors", path: "/colours" },
   { name: "account", path: "/account" },
   { name: "people", path: "/people" },
   { name: "audit", path: "/audit" },

@@ -163,7 +163,7 @@ test("each step changes its own checks", async () => {
 });
 
 test("the preview's \"New project\" shows each of the three cases, chosen in its own bar", async () => {
-  const view = mount(h(PreviewApp, { env: browser("/settings").env }));
+  const view = mount(h(PreviewApp, { env: browser("/colours").env }));
   const all = () => view.root.all();
   const press = async (text: string) => view.press(all().find((node) => node.localName === "button"
     && node.textContent === text)!);

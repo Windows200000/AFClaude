@@ -216,8 +216,8 @@ function Flow(props: PageProps & { readonly background: Background }) {
   });
 }
 
-function Colour(props: PageProps & { readonly settings: LinkProps }) {
-  const { project, data, settings } = props;
+function Colour(props: PageProps & { readonly colours: LinkProps }) {
+  const { project, data, colours } = props;
   return h("div", { className: "pj-colour" }, [
     h(Tooltip, {
       text: `The project's colour, ${colorName(project.color)}: how you know what is its own, everywhere.`,
@@ -229,7 +229,7 @@ function Colour(props: PageProps & { readonly settings: LinkProps }) {
     mayManage(data, project) ? h(Tooltip, {
       text: "Opens the colour picker, where every project's colour is chosen.",
       control: true,
-      children: h("a", { className: "link-button", ...settings }, "Change colour"),
+      children: h("a", { className: "link-button", ...colours }, "Change colour"),
     }) : null,
   ]);
 }
@@ -257,7 +257,7 @@ export function ProjectPage(props: PageProps & { readonly back: LinkProps; reado
           link("decisions", "Decisions", project.decisions, "What was settled for this project, in the words used."),
           link("docs", "Notes", project.notes, "Its goals, its progress and what went wrong."),
         ]),
-        h(Colour, { ...props, settings: page("settings") }),
+        h(Colour, { ...props, colours: page("colors") }),
       ]),
     ]),
   ]);
