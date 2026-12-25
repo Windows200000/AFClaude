@@ -201,9 +201,10 @@ test("a new hue's overlay is quick once worked out, with 10 projects and every c
   const rules = judge(others, DEFAULT_CHECKS);
   const hues = Array.from({ length: 30 }, (_, at) => at * 12);
   for (const hue of hues) overlay(hue, rules);
-  const start = performance.now();
+  // this process's own computing time: the clock on the wall also counts what else the machine is doing
+  const start = process.cpuUsage();
   for (const hue of hues) slice(hue, rules);
-  const each = (performance.now() - start) / hues.length;
+  const each = process.cpuUsage(start).user / 1000 / hues.length;
   // some 4 ms on the server it was built on; far above that only if the work per step has grown a lot
   assert.ok(each < 40, `${each.toFixed(1)} ms per slice`);
 });

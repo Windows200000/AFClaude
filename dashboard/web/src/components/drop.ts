@@ -2,69 +2,92 @@
 // it), how the drop follows with mass, and where drop and magnifier stand around a finger. Numbers only;
 // lens.ts draws them.
 
-/** A movement is judged in pieces at least this long: trembling is shorter. */
-const PIECE = 8;
-/** A turn back counts after a swing of at least this: reading, or an unsteady hand, is not shaking. */
-export const SWING = 24;
-/** The wobble fades to a third in this many milliseconds: gone about half a second after calm. */
-export const FADE_MS = 200;
+/** A movement is judged in pieces at least this long: a resting finger's jitter is shorter. */
+const PIECE = 4;
+/** A turn back counts once the pointer has come this far back: reading, or an unsteady hand, stays under it. */
+export const SWING = 18;
+/** A way that bows out further than this share of its length is a curve, not a way there to turn back from. */
+const BOW = 0.35;
+/** A way this short in time counts in full, one this long not at all: the tempo makes a shake, not the width. */
+const QUICK = 400;
+const SLOW = 600;
+/** And it must be covered at least this fast, in pixels a millisecond: none of it below the first. */
+const CREEP = 0.06;
+const BRISK = 0.1;
+/** The wobble holds this long after a turn, then fades to a third in FADE_MS: gone soon after calm. */
+export const HOLD_MS = 400;
+export const FADE_MS = 100;
 /** At this much wobble the drop bursts: two quick turns back are enough. The one number to tune it with. */
 export const BURST = 1.45;
-/** A turn back after a longer swing than this counts half: the way back to the next line, not a shake. */
-const SWEEP = 150;
 
+const ramp = (value: number, none: number, full: number): number =>
+  Math.max(0, Math.min(1, (value - none) / (full - none)));
+
+interface Sample {
+  readonly x: number;
+  readonly y: number;
+  readonly time: number;
+}
+
+/** How hard the pointer is turned back and forth. It follows each way from where it set out to its furthest
+ * point; coming back from there is a turn, worth more the quicker the way was. */
 export class Wobble {
-  private x = 0;
-  private y = 0;
-  private started = false;
-  private way: readonly [number, number] | null = null;
-  /** How far the pointer has gone since it last turned back. */
-  private run = 0;
+  /** The way since the last turn: its first point is where it set out. */
+  private way: Sample[] = [];
+  private furthest = 0;
   private level = 0;
   private time = 0;
   /** The line along which it has been shaken. */
   axis: readonly [number, number] = [1, 0];
 
   reset(): void {
-    this.started = false;
-    this.way = null;
-    this.run = 0;
+    this.way = [];
+    this.furthest = 0;
     this.level = 0;
   }
 
   energy(time: number): number {
-    return this.level * Math.exp(-Math.max(0, time - this.time) / FADE_MS);
+    return this.level * Math.exp(-Math.max(0, time - this.time - HOLD_MS) / FADE_MS);
+  }
+
+  /** How far the way bows out from the straight line to its furthest point, as a share of that line. */
+  private bow(): number {
+    const [from, to] = [this.way[0]!, this.way[this.furthest]!];
+    const [dx, dy] = [to.x - from.x, to.y - from.y];
+    const long = dx * dx + dy * dy;
+    return this.way.slice(0, this.furthest).reduce((most, at) =>
+      Math.max(most, Math.abs((at.x - from.x) * dy - (at.y - from.y) * dx) / long), 0);
   }
 
   /** Whether this position bursts it. */
   add(x: number, y: number, time: number): boolean {
-    if (!this.started) {
-      this.started = true;
-      [this.x, this.y, this.time] = [x, y, time];
+    const last = this.way.at(-1);
+    if (last === undefined) {
+      this.way = [{ x, y, time }];
       return false;
     }
-    const [dx, dy] = [x - this.x, y - this.y];
-    const length = Math.hypot(dx, dy);
-    if (length < PIECE) return false;
-    [this.x, this.y] = [x, y];
-    const way = [dx / length, dy / length] as const;
-    const before = this.way;
-    this.way = way;
-    this.level = this.energy(time);
-    this.time = time;
-    const along = before === null ? 1 : way[0] * before[0] + way[1] * before[1];
-    if (along < 0) {
-      // back again: a full turn counts one, a sharp corner less
-      if (this.run >= SWING) {
-        this.level += -along * (this.run > SWEEP ? 0.5 : 1);
-        this.axis = way;
-      }
-      this.run = length;
-    } else {
-      // a bend adds next to nothing, a jagged one a little
-      this.level += (1 - along) ** 2 * 0.5;
-      this.run += length;
+    if (Math.hypot(x - last.x, y - last.y) < PIECE) return false;
+    // a finger that rested sets out when it moves, not when it came down
+    if (this.way.length === 1) this.way = [{ ...last, time: Math.max(last.time, time - 50) }];
+    this.way.push({ x, y, time });
+    const from = this.way[0]!;
+    const far = this.way[this.furthest]!;
+    const out = Math.hypot(far.x - from.x, far.y - from.y);
+    const now = Math.hypot(x - from.x, y - from.y);
+    if (now >= out) {
+      this.furthest = this.way.length - 1;
+      return false;
     }
+    if (out < SWING || Math.hypot(x - far.x, y - far.y) < SWING || out - now < SWING / 2) return false;
+    const took = Math.max(1, far.time - from.time);
+    const worth = this.bow() > BOW ? 0 : ramp(SLOW - took, 0, SLOW - QUICK) * ramp(out / took, CREEP, BRISK);
+    if (worth > 0) {
+      this.level = this.energy(time) + worth;
+      this.time = time;
+      this.axis = [(far.x - from.x) / out, (far.y - from.y) / out];
+    }
+    this.way = this.way.slice(this.furthest);
+    this.furthest = this.way.length - 1;
     if (this.level < BURST) return false;
     this.reset();
     return true;

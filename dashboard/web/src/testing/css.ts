@@ -16,7 +16,18 @@ export interface Rule {
   readonly declarations: readonly (readonly [string, string])[];
 }
 
-export function cssRules(css: string): Rule[] {
+/** The same text gives the same answer: worked out once (every element asks about every rule). */
+function once<T>(work: (text: string) => T): (text: string) => T {
+  const known = new Map<string, T>();
+  return (text) => {
+    if (!known.has(text)) known.set(text, work(text));
+    return known.get(text) as T;
+  };
+}
+
+export const cssRules: (css: string) => readonly Rule[] = once(readRules);
+
+function readRules(css: string): Rule[] {
   const rules: Rule[] = [];
   const stack: string[] = [];
   let text = "";
@@ -45,15 +56,20 @@ export function cssRules(css: string): Rule[] {
 
 /** Looks a press or the pointer gives, and parts that are no element: no box of the page as it lies there. */
 const PASSING = /:(hover|focus|focus-visible|active|disabled|read-only|empty)\b|::(before|after|backdrop|placeholder|-(webkit|moz)-)/;
+const passing = once((selector) => PASSING.test(selector));
 
 function siblings(element: Styled): Styled[] {
   return (element.parent?.children ?? []).filter((child): child is Styled => typeof child !== "string");
 }
 
-function compound(element: Styled, selector: string): boolean {
+const simple = once((selector) => {
   const parts = selector.match(/\*|^[a-z][a-z0-9]*|\.[\w-]+|\[[^\]]+\]|:[\w-]+(\([^)]*\))?/g) ?? [];
   if (parts.join("") !== selector) throw new Error(`the box check can't judge "${selector}"`);
-  return parts.every((part) => {
+  return parts;
+});
+
+function compound(element: Styled, selector: string): boolean {
+  return simple(selector).every((part) => {
     if (part === "*") return true;
     if (part.startsWith(".")) return (element.attributes["class"] ?? "").split(" ").includes(part.slice(1));
     if (part.startsWith("[")) {
@@ -91,7 +107,7 @@ function matches(element: Styled, parts: readonly string[]): boolean {
 }
 
 /** Selector to [compound, combinator, compound, ...]. */
-function split(selector: string): string[] {
+const split = once((selector: string): string[] => {
   const tokens = selector.replace(/\s*([>+~])(?![^[(]*[\])])\s*/g, " $1 ").trim().split(/\s+/);
   const parts: string[] = [];
   for (const token of tokens) {
@@ -100,11 +116,11 @@ function split(selector: string): string[] {
     parts.push(token);
   }
   return parts;
-}
+});
 
-const weight = (selector: string): number =>
+const weight = once((selector: string): number =>
   100 * (selector.match(/\.[\w-]+|\[[^\]]+\]|(?<!:):(?!not\b)[\w-]+/g)?.length ?? 0)
-  + (selector.match(/(^|[\s>+~])[a-z]/g)?.length ?? 0);
+  + (selector.match(/(^|[\s>+~])[a-z]/g)?.length ?? 0));
 
 const unseen = (value: string): boolean => /^(none|transparent|0|inherit|initial|unset)\b/.test(value);
 
@@ -112,7 +128,7 @@ const unseen = (value: string): boolean => /^(none|transparent|0|inherit|initial
  * round or a shadow. A line at one side is no box. */
 export function drawsBox(element: Styled, rules: readonly Rule[], media: readonly string[] = []): boolean {
   const applying = rules.filter((rule) => (rule.media === "" || media.includes(rule.media))
-    && !PASSING.test(rule.selector) && matches(element, split(rule.selector)));
+    && !passing(rule.selector) && matches(element, split(rule.selector)));
   applying.sort((one, other) => weight(one.selector) - weight(other.selector));
   let fill = false;
   let border = false;

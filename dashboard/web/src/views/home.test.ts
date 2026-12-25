@@ -6,7 +6,8 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { h, render as preactRender } from "preact";
 import render from "preact-render-to-string";
-import { LONG_PRESS_MS, pickSide, setVerboseTooltips, Tooltip } from "../components/tooltip.ts";
+import { pickSide, setVerboseTooltips, Tooltip } from "../components/tooltip.ts";
+import { STAY_MS } from "../components/tipControl.ts";
 import { applyAction } from "../preview/previewActions.ts";
 import { PreviewApp, shellState } from "../preview/previewApp.ts";
 import type { StepUpView } from "../auth/stepup.ts";
@@ -635,7 +636,7 @@ test("no explanation sits inside another one, and every one has a longer text (D
   }
 });
 
-test("holding a button explains it and does not press it (D-458)", async (t) => {
+test("tap, then hold on a button explains it and does not press it (D-458)", async (t) => {
   const { document, root, container } = fakeDom();
   preactRender(h(Tooltip, { short: "Explains.", verbose: "At length.", control: true,
     children: h("button", null, "Go") }), container);
@@ -643,8 +644,20 @@ test("holding a button explains it and does not press it (D-458)", async (t) => 
   const target = wrapper.all().find((element) => element.localName === "button");
   const at = { target, pointerType: "touch", clientX: 5, clientY: 5 };
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  let kept = 0;
+  const touch = { target, cancelable: true, preventDefault: () => { kept += 1; }, stopPropagation: () => {} };
+  // Chromium's order: pointerdown, touchstart, pointerup, touchend
   document.dispatch("pointerdown", at);
-  t.mock.timers.tick(LONG_PRESS_MS);
+  document.dispatch("touchstart", touch);
+  document.dispatch("contextmenu", touch);
+  assert.equal(kept, 0, "a plain hold stays the browser's");
+  document.dispatch("pointerup", at);
+  document.dispatch("pointerdown", at);
+  document.dispatch("touchstart", touch);
+  document.dispatch("contextmenu", touch);
+  document.dispatch("selectstart", touch);
+  assert.equal(kept, 3, "from the second touch on, nothing is selected and no menu comes");
+  t.mock.timers.tick(STAY_MS);
   t.mock.timers.reset();
   await settle();
   assert.equal(wrapper.attrs.get("data-tooltip-open"), "true");
