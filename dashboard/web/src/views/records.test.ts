@@ -96,7 +96,6 @@ test("an entry opens in place with its reason and links, and typing filters", as
   assert.equal(heads()[0]!.getAttribute("aria-expanded"), "true");
   assert.ok(view.text().includes("Two of us grew up with different date orders."));
   assert.ok(view.text().includes("Linked"));
-  view.unmount?.();
 });
 
 test("headlines for words without one, and days as headings", () => {
