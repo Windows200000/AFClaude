@@ -235,6 +235,11 @@ function tick(now: number): void {
   if (state === null) return;
   state.frame = 0;
   if (document.hidden) return;
+  // 60 pictures a second are enough, on a faster screen too: easier on the battery
+  if (now - state.last < 15) {
+    state.frame = requestAnimationFrame(tick);
+    return;
+  }
   const seconds = Math.min(0.032, Math.max(0, (now - state.last) / 1000));
   state.last = now;
   state.time += seconds;

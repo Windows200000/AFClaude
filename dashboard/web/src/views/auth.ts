@@ -8,6 +8,7 @@ import { projectVars } from "../projectColor.ts";
 import { holdPool, refused, sendingNow, splash, stir, STEP_COLORS, tint } from "../welcome/pool.ts";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { UNSUPPORTED } from "../auth/webauthn.ts";
+import { AppIcon } from "../components/appIcon.ts";
 import { Dialog } from "../components/dialog.ts";
 import type { FactorRequest } from "../api/types.gen.ts";
 import { Button, Check, CodeInput, ErrorText, failureText, Form, Input, MAX_NAME, MAX_PASSWORD_INPUT, NewPassword,
@@ -49,7 +50,7 @@ export function AuthCard(props: { readonly title: string; readonly stage?: 0 | 1
   return h("div", { ref, onSubmit: sendingNow,
     ...(color === null ? { className: "auth" } : { className: "auth themed", style: projectVars(color) }) }, [
     note("p", say`Uses the usage you would leave unused: ${kw("afclaude", "AFClaude")} works on your projects while you are away. This is its dashboard.`,
-      { className: "auth-brand" }, [h("span", { className: "brand-mark", "aria-hidden": "true" }), "AFClaude"]),
+      { className: "auth-brand" }, [h("span", { className: "brand-mark" }, h(AppIcon, {})), "AFClaude"]),
     stage === undefined ? null : note("p", "How far you are: setting up has three steps.",
       { className: "auth-step" }, [`Step ${stage + 1} of 3`, h(Trail, { stage })]),
     around("What this screen is for. Fill in what it asks to go on.", h("h1", { tabIndex: -1 }, props.title)),

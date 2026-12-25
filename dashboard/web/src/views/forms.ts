@@ -2,7 +2,7 @@
 // typed (passwords, one-time codes) stays in the form, is emptied once the answer to it arrives and is
 // kept nowhere else.
 import { kw, say, type Text } from "../glossary.ts";
-import { h, type ComponentChildren } from "preact";
+import { Fragment, h, type ComponentChildren } from "preact";
 import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { around, note } from "./explain.ts";
@@ -189,19 +189,19 @@ export function RecoveryInput() {
     maxlength: MAX_CODE, tip: say`Gets you in without your app: one ${kw("recoveryCode", "recovery code")}, each works once.` });
 }
 
+/** A yes or no as a button that fills while it is yes (guideline S2: no checkbox). The form reads it as
+ * `name`: "on" while filled. */
 export function Check(props: { readonly name: string; readonly label: string; readonly tip: Text;
   readonly onChange?: (checked: boolean) => void }) {
-  return h(Tooltip, { text: props.tip, control: true, className: "tip-button", children: h("label",
-    { className: "check" }, [
-      h("input", {
-        type: "checkbox",
-        name: props.name,
-        onChange: (event: Event) => {
-          if (event.target instanceof HTMLInputElement) props.onChange?.(event.target.checked);
-        },
-      }),
-      h("span", null, props.label),
-    ]) });
+  const [on, setOn] = useState(false);
+  return h(Fragment, null, [
+    h(Tooltip, { text: props.tip, control: true, className: "tip-button", children: h("button", { type: "button",
+      className: "option check", "aria-pressed": on ? "true" : "false", onClick: () => {
+        setOn(!on);
+        props.onChange?.(!on);
+      } }, props.label) }),
+    h("input", { type: "hidden", hidden: true, name: props.name, value: on ? "on" : "" }),
+  ]);
 }
 
 /** A button that waits while something is being sent. It stays focusable (`disabled` would drop the

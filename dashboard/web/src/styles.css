@@ -1914,17 +1914,18 @@ select {
   font-weight: 600;
 }
 
-.check {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  min-height: 32px;
+/* a yes or no: a button that fills (forms.ts Check) */
+.option.check {
+  justify-content: center;
+  min-height: 48px;
+  border-width: 2px;
+  border-radius: 999px;
+  text-align: center;
 }
 
-.check input {
-  flex: none;
-  width: 1.15rem;
-  height: 1.15rem;
+.option.check[aria-pressed="true"] {
+  color: var(--on-accent);
+  font-weight: 700;
 }
 
 /* dark on white in both themes, so a phone can read it */
@@ -2143,10 +2144,9 @@ body:has(.welcome-pool) .preview-banner,
   font-size: 17px;
 }
 
-.auth-brand .brand-mark {
-  width: 26px;
-  height: 26px;
-  border-radius: 46% 54% 52% 48% / 52% 46% 54% 48%;
+.auth-brand .app-icon {
+  width: 36px;
+  height: 36px;
 }
 
 /* a field is a drop: rounder and full of its colour while it is written in */
@@ -2344,8 +2344,7 @@ body:has(.welcome-pool) .preview-banner,
 .next-color--waiting { --c: var(--waiting); }
 
 :root[data-motion="vivid"] .next-drop,
-:root[data-motion="vivid"] .next-blot,
-:root[data-motion="vivid"] .bare .brand-mark {
+:root[data-motion="vivid"] .next-blot {
   animation: welcome-wobble 3.2s ease-in-out infinite alternate;
 }
 
