@@ -5875,6 +5875,12 @@ a.pj-new {
   margin: 0;
 }
 
+.prompts .pr-one h2 {
+  font-size: 22px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
 .pr-muted,
 .pr-what {
   color: var(--muted);
@@ -5886,9 +5892,9 @@ a.pj-new {
   box-sizing: border-box;
   font: inherit;
   color: inherit;
-  background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
   padding: 0.55rem 0.7rem;
 }
 
@@ -5920,7 +5926,7 @@ a.pj-new {
 
 /* a line on the left, in the app's colour where the text is your own: no boxes (D-442) */
 .pr-item {
-  border-left: 3px solid var(--line);
+  border-left: 3px solid var(--border);
 }
 
 .pr-item--changed {
@@ -5987,7 +5993,7 @@ a.pj-new {
   display: block;
   white-space: pre-wrap;
   line-height: 1.6;
-  border-left: 3px solid var(--line);
+  border-left: 3px solid var(--border);
   padding: 0.2rem 0 0.2rem 0.8rem;
   margin-bottom: 0.6rem;
 }
@@ -6099,4 +6105,8 @@ a.pj-new {
 
 .pr-line--removed .pr-line-text {
   text-decoration: line-through;
+}
+
+.pr-warnings .pr-warn::before {
+  color: var(--status-warn);
 }
