@@ -58,9 +58,10 @@ export const CHECKS: readonly { readonly id: CheckId; readonly label: string; re
     term: "Tritan (tritanopia), simulated after Machado et al. 2009." },
   { id: "mono", label: "No colour vision", weight: 0.15, help: "Only light and dark left to tell projects apart.",
     term: "Monochromacy (achromatopsia): luminance only." },
-  { id: "contrast", label: "Contrast", weight: 1.5, help: "Text 4.5:1 and lines 3:1 on the dark and the light "
-    + "background.", term: "WCAG 2.2, 1.4.3 and 1.4.11." },
-  { id: "high", label: "High contrast", weight: 0.3, help: "7:1 on the dark and the light background.",
+  { id: "contrast", label: "Contrast", weight: 1.5, help: "Readable for most people: text 4.5:1 and lines 3:1 "
+    + "on the dark and the light background.", term: "WCAG 2.2, 1.4.3 and 1.4.11." },
+  { id: "high", label: "High contrast", weight: 0.3, help: "Clearly stronger, 7:1, for people who see poorly or "
+    + "in bright sunlight.",
     term: "WCAG 2.2, 1.4.6." },
 ];
 

@@ -2492,23 +2492,29 @@ select {
   --b: #74747e;
 }
 
-/* black and white: the look's own text colour as the fill */
-.cp-check--contrast,
-.cp-check--high {
-  --a: var(--fg);
-  --b: var(--fg);
+/* contrast: the app's purple and black; off, a purple edge, which shows on either look */
+.cp-check--contrast {
+  --a: #6a45ef;
+  --b: #000000;
 }
 
-.cp-check--high {
-  border-width: 5px;
-  border-style: double;
+.cp-check.cp-check--contrast[aria-pressed="false"] {
+  border-color: #7654ff;
 }
 
-.cp-check--contrast[aria-pressed="true"],
-.cp-check--high[aria-pressed="true"] {
-  border-color: var(--fg);
-  background: var(--fg);
-  color: var(--bg);
+/* high contrast: the yellow on black such modes are known by. Off, the yellow edge with black beside it, which
+   alone would be lost on a light page */
+.cp-check.cp-check--high {
+  border-color: #ffff00;
+}
+
+.cp-check.cp-check--high[aria-pressed="false"] {
+  box-shadow: 0 0 0 2px #000000, inset 0 0 0 2px #000000;
+}
+
+.cp-check.cp-check--high[aria-pressed="true"] {
+  background: #000000;
+  color: #ffff00;
   text-shadow: none;
 }
 
