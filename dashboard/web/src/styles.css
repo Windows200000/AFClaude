@@ -2582,94 +2582,36 @@ select {
   background: var(--surface);
 }
 
-/* filled while on, only the border while off; --a and --b stand for what is checked. They blend into each
-   other, and the border takes the same blend in the same places, on and off (the flow, --flow-*) */
+/* filled while on, only the border while off (the flow): --fill is flat blocks side by side, in the same
+   places in both. The label sits on a plate, so that no colour is changed for it to be read */
 .cp-check {
-  --blend: var(--fill, linear-gradient(105deg, var(--a) 30%, var(--b) 70%));
-  --flow-fill: var(--blend);
-  --flow-ink: #ffffff;
-  --flow-border: 3px;
-  /* towards the text colour, so that the border of a check that is off shows at 3:1 whatever its colour */
-  --flow-edge: var(--edge-blend, linear-gradient(105deg, color-mix(in srgb, var(--a) 70%, var(--fg)) 30%,
-    color-mix(in srgb, var(--b) 70%, var(--fg)) 70%));
+  --flow-fill: var(--fill);
+  --flow-edge: var(--fill);
+  --flow-border: 4px;
   min-width: 44px;
-  min-height: 44px;
-  padding: 0 0.85rem;
-  border: 3px solid transparent;
+  min-height: 48px;
+  padding: 7px 14px;
+  border: 4px solid transparent;
   border-radius: var(--radius);
   background: transparent;
-  color: var(--fg);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 
-.cp-check[aria-pressed="true"] {
-  --flow-edge: var(--blend);
-  text-shadow: 0 0 3px rgba(0, 0, 0, 0.7);
+/* white blocks are kept apart from a light page */
+.cp-check--mono,
+.cp-check--contrast,
+.cp-check--high {
+  box-shadow: 0 0 0 1px var(--field-border);
 }
 
-.cp-check--all {
-  --a: #b0382c;
-  --b: #1f5cc0;
-  --fill: linear-gradient(105deg, #b0382c, #85650a 33%, #3d7a28 55%, #1f5cc0 80%, #6a45c8);
-  --edge-blend: var(--fill);
-}
-
-.cp-check--status {
-  --a: #157a3c;
-  --b: #b81f1f;
-  --fill: linear-gradient(105deg, #157a3c 12%, #95520a 37%, #b81f1f 63%, #5b3fd6 88%);
-  --edge-blend: var(--fill);
-}
-
-.cp-check--others {
-  --edge-blend: var(--fill);
-}
-
-.cp-check--deutan {
-  --a: #b0382c;
-  --b: #3d7a28;
-}
-
-.cp-check--protan {
-  --a: #8a2f4a;
-  --b: #5d6a1c;
-}
-
-.cp-check--tritan {
-  --a: #1f5cc0;
-  --b: #85650a;
-}
-
-.cp-check--mono {
-  --a: #45454d;
-  --b: #74747e;
-}
-
-/* contrast: the app's purple and black; off, a purple edge, which shows on either look */
-.cp-check--contrast {
-  --a: #6a45ef;
-  --b: #000000;
-  --edge-blend: linear-gradient(105deg, #7654ff, #7654ff);
-}
-
-/* high contrast: the yellow and black such modes are known by. Off, the yellow edge with black beside it, which
-   alone would be lost on a light page */
-.cp-check.cp-check--high {
-  --flow-fill: #ffff00;
-  --flow-edge: linear-gradient(#ffff00, #ffff00);
-  --flow-ink: #000000;
-}
-
-.cp-check.cp-check--high[aria-pressed="false"] {
-  box-shadow: 0 0 0 2px #000000, inset 0 0 0 2px #000000;
-}
-
-/* on: filled, like every other choice; the black edge keeps the yellow apart from a light page */
-.cp-check.cp-check--high[aria-pressed="true"] {
-  text-shadow: none;
-  box-shadow: 0 0 0 2px #000000;
+.cp-check-label {
+  display: block;
+  padding: 0.1rem 0.45rem;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg);
 }
 
 .cp-example {
