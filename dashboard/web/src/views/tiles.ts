@@ -237,7 +237,7 @@ function Reread(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
     quiet: !cold,
     tip: cache === null ? "What a message costs once the chat is cold could not be read." : lines(
       say`Know what a message costs: once the ${kw("cache", "cache")} is cold, the whole chat is read again.`,
-      `${cold ? "Now" : "Then"} that is this much of a session extra, once, and about ${
+      say`${cold ? "Now" : "Then"} that is this much of a ${kw("session", "session")} extra, once, and about ${
         cache.rereadWeek.toFixed(2)}% of the week.`,
       context === null ? null : `It reads ${kTokens(context.tokens)}.`,
     ),

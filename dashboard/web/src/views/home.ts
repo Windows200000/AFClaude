@@ -22,7 +22,7 @@ function RereadHint(props: { readonly data: HomeData }) {
   if (cache === null || cacheMinutes(cache, props.data.now) > 0) return null;
   const cost = `${cache.rereadSession.toFixed(1)}%`;
   return h(Tooltip, {
-    text: say`Saves usage to know before you send: an answer now costs about ${cost} of a session extra, once. A message read with the ${kw("run", "next run")} costs nothing extra: the ${kw("cache", "cache")} is cold.`,
+    text: say`Saves usage to know before you send: an answer now costs about ${cost} of a ${kw("session", "session")} extra, once. A message read with the ${kw("run", "next run")} costs nothing extra: the ${kw("cache", "cache")} is cold.`,
     className: "input-cost",
     children: h("span", { className: statusClass(rereadLevel(cache.rereadSession)) }, `+${cost} if now`),
   });

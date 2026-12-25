@@ -150,7 +150,7 @@ function Passkey(props: { readonly passkey: PasskeyView; readonly clock: Clock; 
   const off = passkey.disabled_at !== null;
   return note("li", say`One of your keys: a ${kw("passkey", "passkey")} that signs you in without a password.`, {}, [
     h("span", { className: "device-name" }, passkey.label),
-    h("span", { className: "tag" }, h(Tooltip, { text: `${passkey.message} This is how it was when it was added here.`,
+    h("span", { className: "tag" }, h(Tooltip, { text: say`How this ${kw("passkey", "passkey")} was when added: ${passkey.message}`,
       children: passkey.kind === "hardware" ? "Hardware" : "Synced" })),
     off ? h("span", { className: "tag tag-warn" }, h(Tooltip, {
       text: `${passkey.disabled_why ?? "It can't be used to sign in."} You can remove it here.`,

@@ -32,6 +32,40 @@ export interface Entry {
   readonly how: Text;
 }
 
+/** How long one explanation may be, so that it reads while a finger is down and fits a phone. */
+export const MAX_TEXT = 300;
+export const MAX_ENTRY = 220;
+
+/** The most marked words on screen for a text with these marks: its own, and those of each explanation opened
+ * from it, one after the other (one is open per step). `path` names the chain that gives the most. Throws when
+ * a chain leads back to a word already on it. */
+export function mostShown(marks: readonly KeywordId[], path: readonly KeywordId[] = [],
+  entries: Readonly<Record<KeywordId, Entry>> = GLOSSARY): { readonly count: number; readonly path: string } {
+  let count = 0;
+  let longest: string = path.join(" > ");
+  for (const id of marks) {
+    if (path.includes(id)) throw new Error(`explanations go in a circle: ${[...path, id].join(" > ")}`);
+    const entry = entries[id];
+    if (entry === undefined) throw new Error(`no entry for the marked word "${id}"`);
+    const next = mostShown([...refsOf(entry.purpose), ...refsOf(entry.how)], [...path, id], entries);
+    if (next.count > count || (next.count === count && next.path.length > longest.length)) {
+      count = next.count;
+      longest = next.path;
+    }
+  }
+  return { count: marks.length + count, path: longest };
+}
+
+/** The words outside the marks. */
+export const bare = (text: Text): string => typeof text === "string" ? text
+  : text.map((part) => typeof part === "string" ? part : " ").join("");
+
+/** The words with their own explanation that stand in `words` without being marked in `marks`. */
+export function unmarked(words: string, marks: readonly KeywordId[]): KeywordId[] {
+  return (Object.keys(GLOSSARY) as KeywordId[]).filter((id) => !marks.includes(id)
+    && GLOSSARY[id].forms.some((form) => new RegExp(`(?<![\\w-])${form}(?![\\w-])`, "i").test(words)));
+}
+
 /** A marked word: `word` is how it reads in this sentence. */
 export const kw = (id: KeywordId, word: string): Ref => ({ kw: id, word });
 
@@ -83,8 +117,8 @@ export function renderText(text: Text): ComponentChildren {
 export const GLOSSARY: Readonly<Record<KeywordId, Entry>> = {
   afclaude: { name: "AFClaude", forms: [], tone: "app",
     purpose: "Uses the Claude usage you would leave unused, on your projects.",
-    how: say`It starts ${kw("run", "runs")} inside your hours and asks you when it needs you.` },
-  run: { name: "run", forms: ["a run", "runs", "next run", "last run", "the run", "earlier runs"], tone: "app",
+    how: "It works by itself inside your hours when your usage allows, and asks you when it needs you." },
+  run: { name: "run", forms: ["a run", "next run", "last run", "the run", "earlier runs"], tone: "app",
     purpose: "Gets work done while you are away.",
     how: say`One stretch of AFClaude working, started at the start of a ${kw("session", "session")} if there is room.` },
   nextRun: { name: "holding until", forms: [], tone: "app",
@@ -142,7 +176,7 @@ export const GLOSSARY: Readonly<Record<KeywordId, Entry>> = {
     purpose: "Keeps others out even if they learn your password.",
     how: say`After the password, a code from your app or a ${kw("passkey", "passkey")}.` },
   recoveryCode: { name: "recovery code", forms: ["recovery code", "recovery codes"], tone: "ok",
-    purpose: "Gets you back in when your app or passkey is gone.",
+    purpose: "Gets you back in when you lose what you sign in with.",
     how: "One of the codes you saved when setting up. Each works once." },
   hostChecks: { name: "server checks", forms: ["host checks", "server checks"], tone: "warn",
     purpose: "Warn you early if the server AFClaude runs on is in trouble.",
