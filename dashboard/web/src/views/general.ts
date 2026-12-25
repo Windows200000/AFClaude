@@ -122,7 +122,7 @@ function Stepper(props: { readonly name: string; readonly value: number; readonl
 function TextBox(props: { readonly name: string; readonly value: string; readonly type?: string;
   readonly tip: string; readonly onSet: (value: string) => void }) {
   return h(Tooltip, { text: props.tip, control: true, children: h("input", { type: props.type ?? "text",
-    className: "gs-text", "aria-label": props.name, value: props.value,
+    className: "gs-text", "aria-label": props.name, value: props.value, placeholder: "none",
     onChange: (event: Event) => props.onSet((event.target as HTMLInputElement).value.trim()) }) });
 }
 
@@ -261,9 +261,11 @@ function Row(props: Shared & { readonly setting: Setting }) {
     h(Current, { ...props }),
     ...why.map((reason) => note("p", "Why this value is not recommended. It is saved all the same.",
       { key: reason, className: "gs-warn", role: "status" }, `Not advised: ${reason}`)),
-    fixed(setting) || setting.default === null || setting.default === "unset" ? null
+    fixed(setting) ? null
+      // the line is there without a default too: "Saved" and "Undo" stand in it
       : h("div", { className: "gs-foot" }, [
-        back ? [
+        // a refusal takes the default's place in the line, so that nothing below moves
+        data.problem?.at === setting.key || setting.default === null || setting.default === "unset" ? null : back ? [
           note("span", "This differs from what AFClaude comes with.", { key: "mark", className: "gs-mark" },
             "Changed"),
           h(Press, { key: "back", label: `Back to ${shown(setting, setting.default)}`, className: "link-button",
