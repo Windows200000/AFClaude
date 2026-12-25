@@ -1922,8 +1922,14 @@ select {
   gap: 0.5rem;
   min-height: 44px;
   padding-inline: 0.7rem 1rem;
+  --flow-border: 2px;
   border-width: 2px;
   border-radius: 10px;
+}
+
+/* as wide as its words only */
+.tip-check {
+  align-self: flex-start;
 }
 
 /* its room is always there, so that the words stay where they are */
@@ -2314,6 +2320,10 @@ body:has(.welcome-pool) .preview-banner,
   background: color-mix(in srgb, var(--c) 14%, transparent);
 }
 
+:root[data-theme="light"] .next-choice {
+  border-color: color-mix(in srgb, var(--c) 72%, #000);
+}
+
 .next-choice--settings { --c: #3b82f6; }
 .next-choice--colors { --c: #e0479e; }
 
@@ -2376,7 +2386,7 @@ body:has(.welcome-pool) .preview-banner,
 
 :root[data-motion="vivid"] .next-drop,
 :root[data-motion="vivid"] .next-blot {
-  animation: welcome-wobble 3.2s ease-in-out infinite alternate;
+  animation: welcome-wobble 3.2s ease-in-out 4 alternate;
 }
 
 :root[data-motion="vivid"] .next-color:nth-child(even) .next-blot {

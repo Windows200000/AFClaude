@@ -195,7 +195,7 @@ export function Check(props: { readonly name: string; readonly label: string; re
   readonly onChange?: (checked: boolean) => void }) {
   const [on, setOn] = useState(false);
   return h(Fragment, null, [
-    h(Tooltip, { text: props.tip, control: true, className: "tip-button", children: h("button", { type: "button",
+    h(Tooltip, { text: props.tip, control: true, className: "tip-button tip-check", children: h("button", { type: "button",
       className: "option check", "aria-pressed": on ? "true" : "false", onClick: () => {
         setOn(!on);
         props.onChange?.(!on);
