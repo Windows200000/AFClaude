@@ -270,6 +270,21 @@ class PaceText(unittest.TestCase):
         self.assertIn("from 03:00 CEST", t)
         self.assertNotIn("follows right after", t)                     # its session window resets 06:30
 
+    def test_the_pace_the_window_needs(self):
+        def t(u, before=225):
+            return ka.run_pace_text(SID, {"run_end": S2}, S2 - timedelta(minutes=before), {"session": u})
+        live = {"percent": 20.0, "resets_at": S2 + timedelta(milliseconds=400)}
+        self.assertIn("From 20% now, 95% by the window's end takes ~20 session %/h.", t(live))
+        self.assertIn("From 0% now, 95% by the window's end takes ~25 session %/h.", t({"percent": 0, "resets_at": None}))
+        self.assertIn("From 0% now", t({"percent": 80, "resets_at": S2 - timedelta(hours=5)}))      # that window is over
+        for u in ({}, {"percent": None, "resets_at": S2}, dict(live, percent=95.0),
+                  dict(live, resets_at=S2 - timedelta(hours=1))):                                   # resets on the way
+            self.assertNotIn("by the window's end takes", t(u))
+        self.assertNotIn("by the window's end takes", t(live, before=10))
+        testenv.set_setting("session_stop_pct", 80)
+        self.addCleanup(testenv.clear_settings)
+        self.assertIn("80% by the window's end takes ~16 session %/h", t(live))
+
     def test_chained_run(self):
         t = ka.run_pace_text(SID, {"run_end": S2}, NIGHT, {"session": {"percent": 0, "resets_at": None}})
         self.assertIn("follows right after this one (D-274)", t)

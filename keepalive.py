@@ -2493,11 +2493,28 @@ def _day_hm(t, now):
     return (f"{t:%d.%m.} " if t.date() != now.astimezone(BERLIN).date() else "") + _hm(t)
 
 
+def needed_pace_text(now, end, u):
+    """D-477: the session %/h from now to the session stop (session_stop_pct) at the window's end, one short
+    sentence after run_pace.md; "" when the session meter can't say (no reading, or a live session window
+    that resets elsewhere than at `end`), at the stop already, or in the last quarter of an hour."""
+    import fillup
+    s = (u or {}).get("session") or {}
+    pct, reset, stop, hours = s.get("percent"), s.get("resets_at"), float(session_stop_pct()), (end - now).total_seconds() / 3600
+    if reset is not None and reset > now and abs(end - reset) > fillup.CHAIN_GAP:
+        return ""
+    if reset is not None and reset <= now:
+        pct = 0                                 # the window the reading belonged to is over
+    if pct is None or pct >= stop or hours < 0.25:
+        return ""
+    return f"From {pct:.0f}% now, {stop:g}% by the window's end takes ~{(stop - pct) / hours:.0f} session %/h."
+
+
 def run_pace_text(sid, stall, now, u):
     """D-274/D-275: the pacing lines of a start's continue: fill the session window and finish
     only in its last hour (run_pace.md; the window's end: stall["run_end"], else the end of the
     live session window or now + one session length), and when the next start follows this run
-    right away (fillup.chained), keep going about an hour into it (run_chain.md). In the last
+    right away (fillup.chained), keep going about an hour into it (run_chain.md); between the two the
+    pace that takes (needed_pace_text). In the last
     stretch (any start in it: a slot, its top-up, a window start, a fill-up, the message after a
     mid-run compaction) run_last_stretch.md takes run_pace.md's place (D-368, D-389): fill the week
     to the target T just before the weekly reset, the session stop doesn't apply, and the week pace
@@ -2513,6 +2530,8 @@ def run_pace_text(sid, stall, now, u):
             aim_min=f"{fillup.PACE_AIM_BEFORE.total_seconds() / 60:.0f}")
     else:
         text = load_prompt("run_pace").format(end=_hm(end), last_hour=_hm(end - fillup.CACHE_HOUR))
+        need = needed_pace_text(now, end, u)
+        text += f" {need}" if need else ""
     nxt = next_start_after(sid, now, u)
     if fillup.chained(run_end=end, claude_reset=claude_reset, next_start=nxt):
         text += " " + load_prompt("run_chain").format(next=_hm(nxt), until=_hm(nxt + fillup.CACHE_HOUR))
