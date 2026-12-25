@@ -183,7 +183,8 @@ function leave(bubble: HTMLElement, why: ClosedBy): void {
     bubble.setAttribute("data-pop", "true");
     tipPop(box, color, why === "burst", glassBox());
   }
-  trail = popped ? null : { box, color, time: Date.now() };
+  // only one that makes way for another is travelled from
+  trail = why === "moved" ? { box, color, time: Date.now() } : null;
   stopPour();
   // the next one takes the drop and its glass over
   if (why !== "moved") endDrop();

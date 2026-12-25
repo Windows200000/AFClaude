@@ -8,6 +8,9 @@ export const POUR_MS = 300;
 export const TRAVEL_MS = 240;
 /** The share of the time at which what is underneath starts to show, and at which the paint has left it. */
 const SHOWN = 0.42;
+/** A thread thinner than this the filter swallows; the neck tears at this length. */
+const NECK = 5.5;
+const TEARS = 110;
 const GONE = 0.64;
 
 export interface Box {
@@ -59,7 +62,7 @@ export function pourShapes(t: number, ends: Ends): Shape[] {
 
   const shapes: Shape[] = [];
   // the drop: from the element, or on its way from the one before
-  const shot = last === null ? over(span(t, 0.07, 0.36), 1.2) : out(span(t, 0, 0.42));
+  const shot = last === null ? over(span(t, 0.08, 0.45) ** 1.7, 1.2) : out(span(t, 0, 0.42));
   const [ox, oy] = last === null ? [sx, sy] : middle(last);
   const x = lerp(ox, bx, shot);
   const y = lerp(oy, by, shot);
@@ -67,10 +70,10 @@ export function pourShapes(t: number, ends: Ends): Shape[] {
 
   // the bulge: it swells, gives the drop off, swings back and is gone
   const swell = out(span(t, 0, 0.12));
-  const back = span(t, 0.2, 0.52);
+  const back = span(t, 0.24, 0.55);
   const lean = last === null ? swell * 6 * (1 - back) - Math.sin(back * Math.PI * 2) * 5 * (1 - back)
     : Math.sin(span(t, 0, 0.45) * Math.PI) * Math.min(far * 0.45, 46);
-  const bulge = root * swell * (1 - span(t, 0.34, 0.56)) * (1 + 0.25 * Math.sin(span(t, 0, 0.2) * Math.PI));
+  const bulge = root * swell * (1 - span(t, 0.38, 0.58)) * (1 + 0.25 * Math.sin(span(t, 0, 0.2) * Math.PI));
   const [hx, hy] = [sx + ux * lean, sy + uy * lean];
   if (bulge > 1) {
     // small coloured parts (a dot, a line, a tag) swell as they are
@@ -82,20 +85,22 @@ export function pourShapes(t: number, ends: Ends): Shape[] {
     }
     shapes.push(circle(hx, hy, bulge));
   }
-  // the neck between the two: thinner the longer it gets, and then it tears
+  // the neck between the two: thinner the longer it gets, and then it tears. Under NECK the filter would
+  // swallow it, so it goes from that to nothing at once
   const length = Math.hypot(x - hx, y - hy);
-  const thick = Math.min(bulge, size) * 0.85 * (1 - span(length, 16, last === null ? 74 : 56));
-  if (thick > 2.5 && t < 0.5) {
-    const beads = Math.ceil(length / 7);
+  const thick = Math.min(bulge, size) * (1 - 0.5 * span(length, 20, TEARS));
+  if (bulge > 1 && length < TEARS && t < 0.45) {
+    const beads = Math.ceil(length / 5);
     for (let bead = 1; bead < beads; bead += 1) {
       const at = bead / beads;
       // waisted: thinnest in the middle
-      shapes.push(circle(lerp(hx, x, at), lerp(hy, y, at), thick * (1 - 0.35 * Math.sin(at * Math.PI))));
+      const waist = 1 - 0.55 * Math.sin(at * Math.PI) * span(length, 12, TEARS);
+      shapes.push(circle(lerp(hx, x, at), lerp(hy, y, at), Math.max(NECK, thick * waist)));
     }
   }
 
   // it divides: into the bubble, and into the window where there is one
-  const open = span(t, 0.27, 0.52);
+  const open = span(t, 0.32, 0.54);
   if (open === 0) {
     // drawn out along its way while it flies
     shapes.push(circle(x, y, size));
@@ -109,7 +114,8 @@ export function pourShapes(t: number, ends: Ends): Shape[] {
     const wide = lerp(2 * size, into.width - 2, way);
     const high = lerp(2 * size, into.height - 2, over(span(open, 0.1, 1), 1.4));
     shapes.push({ x: lerp(x, tx, out(open)), y: lerp(y, ty, out(open)), w: wide, h: high,
-      r: Math.min(wide, high) / 2 * (1 - out(open)) + 10 * out(open) });
+      // round as a drop for most of the way, square only as it lands
+      r: lerp(Math.min(wide, high) / 2, 10, open ** 3) });
   }
   return shapes;
 }
@@ -203,8 +209,10 @@ export function pour({ bubble, glass, from, color, last }: Pour): void {
       rect.setAttribute("rx", Math.max(0, shape.r).toFixed(1));
     });
     // on the way from the last one the paint takes the new colour
-    paint.style.fill = last === null ? color
+    const mixed = last === null ? color
       : `color-mix(in srgb, ${color} ${Math.round(span(t, 0, 0.45) * 100)}%, ${last.color})`;
+    // spreading out, it thins to the tint of the bubble it becomes
+    paint.style.fill = `color-mix(in srgb, ${mixed} ${Math.round(100 - 55 * span(t, 0.34, 0.55))}%, var(--surface-2))`;
     const alpha = pourAlpha(t);
     layer.style.opacity = alpha.paint.toFixed(3);
     for (const element of window_ === null ? [bubble] : [bubble, window_]) {
