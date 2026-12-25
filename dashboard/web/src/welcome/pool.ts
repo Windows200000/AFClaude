@@ -3,6 +3,7 @@
 // next: the outline where the drops' field passes a level (marching squares), filled, then coloured by each
 // drop's own glow. It never takes a press and nothing waits for it. Vivid moves; minimal and off stand still.
 // It stops when nothing has happened for a while and while the page is hidden.
+import { paintMs } from "../ooze.ts";
 import { motionLevel } from "../motion.ts";
 
 export const PAINT = ["#7654ff", "#e0479e", "#ff7a3d", "#14b8a6", "#3b82f6"] as const;
@@ -398,7 +399,7 @@ export function replay(): void {
 
 // ---- the big splat -----------------------------------------------------------
 
-export const SPLASH_MS = 1100;
+export const SPLASH_MS = paintMs(1100);
 
 /** How far the paint has spread and how far the opening in it has, as shares, at `t` of the splat. */
 export function splashAt(t: number): { readonly paint: number; readonly hole: number } {

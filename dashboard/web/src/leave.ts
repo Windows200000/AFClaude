@@ -5,10 +5,10 @@
 // parts lie in one another, the outermost one that goes leaves. The room closes at once; what is around it then
 // moves by `translate`, and the paint by a clip path: nothing is laid out again while it runs (D-536).
 import { motionLevel, yieldTo } from "./motion.ts";
-import { empty, flowWay, full, gone, liquid, shapes, type Paint, type Spot } from "./ooze.ts";
+import { empty, flowWay, full, gone, liquid, paintMs, shapes, type Paint, type Spot } from "./ooze.ts";
 
 /** Filling and draining together. */
-export const LEAVE_MS = 800;
+export const LEAVE_MS = paintMs(800);
 const FADE_MS = 240;
 /** The share of the time until all is covered and the draining starts. */
 export const COVERED = 0.45;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { duration, empty, holeShapes, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
+import { duration, PAINT_PACE, paintMs, empty, holeShapes, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
   type Liquid, type Origin, type Paint, type Size } from "./ooze.ts";
 
 type Point = [number, number];
@@ -187,4 +187,10 @@ test("a hole opens in the middle and grows past every edge, never shrinking (D-5
   // it never stands still on the way, and every keyframe has the same points
   assert.equal(new Set(holes).size, holes.length);
   assert.equal(new Set(rings.map((ring) => ring.length)).size, 1);
+});
+
+test("one pace times all the paint, and it still creeps rather than flashes (D-566)", () => {
+  assert.equal(paintMs(1000), 1000 * PAINT_PACE);
+  assert.ok(PAINT_PACE < 0.75);
+  assert.ok(duration({ w: 60, h: 30 }) >= 400 && duration({ w: 900, h: 600 }) <= 700);
 });
