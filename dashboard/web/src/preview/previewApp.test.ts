@@ -102,3 +102,15 @@ test("pressing things changes the made-up data, and only what was pressed", () =
   assert.notEqual(paused.paused, null);
   assert.equal(applyAction(paused, { kind: "togglePause" }).paused, null);
 });
+
+test("the preview can show the special moments: finishing a step, and the bar's own buttons", () => {
+  const data = sample("typical");
+  const next = data.phases?.steps.find((phase) => phase.state !== "done");
+  const after = applyAction(data, { kind: "finishPhase" }).phases?.steps.find((phase) => phase.id === next?.id);
+  assert.equal(after?.state, "done");
+  assert.ok(after?.subtasks.every((subtask) => subtask.state === "done"));
+  const html = render(h(PreviewApp, { env: hashEnv(fakeWindow("").win) }));
+  for (const label of [">Splat<", ">Smear<", ">Finish a step<"]) assert.ok(html.includes(label), label);
+  const settings = render(h(PreviewApp, { env: hashEnv(fakeWindow("#/settings").win) }));
+  assert.ok(settings.includes("Animations") && settings.includes('value="calm"'));
+});

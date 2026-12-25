@@ -7,6 +7,7 @@ import { h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Icon, type IconName } from "./components/icons.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
+import { recolor } from "./motion.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
 import { chooseTheme, statusClass, storedTheme, type Theme } from "./theme.ts";
 import type { Role } from "./views/types.ts";
@@ -232,6 +233,7 @@ function ThemeSwitch() {
       className: "nav-link",
       onClick: () => {
         const next: Theme = dark ? "light" : "dark";
+        recolor();
         chooseTheme(next);
         setTheme(next);
       },

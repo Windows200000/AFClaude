@@ -1,9 +1,10 @@
 // The small building blocks the views share: an instant in the dashboard's number style (D-230),
 // a status dot, a message bubble and the one-line text field.
 import { h, type ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatAge, formatFull, formatWhen } from "../format.ts";
+import { sending } from "../motion.ts";
 import { colorName, projectVars } from "../projectColor.ts";
 import { statusClass, type StatusLevel } from "../theme.ts";
 
@@ -104,9 +105,11 @@ export function Field(props: FieldProps) {
     setOwn(next);
     props.onValue?.(next);
   };
+  const form = useRef<HTMLFormElement | null>(null);
   const send = (): void => {
     const text = value.trim();
     if (text === "") return;
+    sending(form.current);
     props.onSend(text);
     set("");
   };
@@ -132,6 +135,7 @@ export function Field(props: FieldProps) {
     verbose: "Enter does the same on a keyboard; Shift and Enter make a new line. Greyed out while the box is empty.",
   };
   return h("form", {
+    ref: form,
     className: "field",
     onSubmit: (event: Event) => {
       event.preventDefault();
