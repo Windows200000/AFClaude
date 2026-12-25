@@ -3,6 +3,7 @@
 export const NOT_DONE: readonly string[] = [
   "On / Paused and the button fill are new and still being checked",
   "Sign-in and set-up as a big play of paint",
-  "Projects, Decisions and Notes pages: being built",
+  "Decisions and Notes pages: a first version, still being worked on",
+  "Projects page: being built",
   "A check of every page against all the design wishes",
 ];
