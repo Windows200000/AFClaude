@@ -16,6 +16,7 @@ import { Home } from "../views/home.ts";
 import { MotionSettingChoice } from "../views/motionSetting.ts";
 import { ProjectSettings } from "../views/projectSettings.ts";
 import { inboxCount, type HomeActions, type HomeData } from "../views/types.ts";
+import { toggleTouchLog } from "./touchLog.ts";
 import { FileTest } from "./fileTest.ts";
 import { NOT_DONE } from "./notDone.ts";
 import { applyAction, names, isSorting, type PreviewAction } from "./previewActions.ts";
@@ -68,6 +69,8 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
       href: props.linkTo(href(screen.name)),
     }, screen.label), screen.name)).concat(explained("Try the ways of choosing files.", "Only the preview has this page.",
       h("a", { className: "preview-link", href: props.linkTo(FILE_TEST) }, "File test"), "filetest"))),
+    explained("Show what the phone sends for a touch.", "For finding a fault only a real phone has.",
+      h("button", { type: "button", className: "link-button", onClick: toggleTouchLog }, "Touch log"), "touchlog"),
     explained("Show this screen in another situation.", "A normal day, something wrong, a guest, and so on.",
       h("label", null, [
       "Show: ",
