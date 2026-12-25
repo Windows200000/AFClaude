@@ -62,7 +62,10 @@ async function main() {
   // so it must ask for its files relative to its own page (docs/phase6a_plan.md §3.1)
   const asUrl = (outputPath) => `${isPreview ? "./" : "/"}${path.relative(outdir, outputPath)}`;
   const template = await readFile(templatePath, "utf8");
-  const html = template.replace("__THEME_JS__", asUrl(themeJs)).replace("__APP_CSS__", asUrl(css))
+  // one drawing for both builds, inside the page: the server hands out only assets/ and the app shell
+  const icon = `data:image/svg+xml,${encodeURIComponent((await readFile(path.join(here, "src/favicon.svg"), "utf8"))
+    .replace(/<!--.*?-->\n?/s, ""))}`;
+  const html = template.replace("__ICON__", () => icon).replace("__THEME_JS__", asUrl(themeJs)).replace("__APP_CSS__", asUrl(css))
     .replace("__APP_JS__", asUrl(js));
   if (/__[A-Z_]+__/.test(html)) {
     throw new Error(`${templatePath} has an unfilled placeholder`);

@@ -5,6 +5,7 @@
 // real data is 6c's. Built with Preact's `h()` directly (no JSX/.tsx).
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { AppIcon } from "./components/appIcon.ts";
 import { Icon, type IconName } from "./components/icons.ts";
 import { SlideTrack } from "./components/slideSwitch.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
@@ -201,7 +202,7 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
       verbose: "It starts Claude sessions on your projects when your usage allows it, and this page is where you "
         + "watch and steer them.",
       children: h("span", { className: "brand" }, [
-        h("span", { className: "brand-mark" }, "AF"),
+        h("span", { className: "brand-mark" }, h(AppIcon, {})),
         h("span", { className: "brand-name" }, "AFClaude"),
       ]),
     }),
