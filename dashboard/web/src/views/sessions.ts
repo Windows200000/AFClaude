@@ -44,9 +44,9 @@ function When(props: { readonly word: string; readonly tip: string; readonly at:
 }
 
 const PARTS = [
-  { id: "done", name: "Done", tip: "What it finished before saving these notes." },
+  { id: "done", name: "Done", tip: "" },
   { id: "doing", name: "In the middle of", tip: "What was begun and not finished, so the next chat picks it up." },
-  { id: "next", name: "Next", tip: "What it meant to do after that." },
+  { id: "next", name: "Next", tip: "" },
 ] as const;
 
 function Notes(props: { readonly handoff: Handoff | null; readonly clock: Clock }) {
@@ -87,17 +87,16 @@ function Item(props: { readonly session: Session; readonly clock: Clock }) {
   const { session, clock } = props;
   const { project } = session;
   return h("li", { ...themed("se-item", project), "data-session": session.id }, [
-    h("h3", null, note("span", say`One ${kw("session", "session")} of Claude, named by what it is for.`, {},
+    h("h3", null, h("span", {},
       session.name)),
     h("p", { className: "se-facts" }, [
       note("span", STATE_TIPS[session.state], { className: `se-state status-${STATE_LEVELS[session.state]}` },
         STATE_WORDS[session.state]),
       note("span", KIND_TIPS[session.kind], {}, KIND_WORDS[session.kind]),
       project === null
-        ? note("span", "It is not part of any project, so it wears the app's own colour.", { className: "tag" },
+        ? h("span", { className: "tag" },
           "No project")
-        : note("span", "The project this chat works for, known by its colour.",
-          { className: "tag tag--project" }, project.name),
+        : h("span", { className: "tag tag--project" }, project.name),
     ]),
     h("p", { className: "se-times" }, [
       h(When, { word: "Started", tip: "When AFClaude started or first continued it", at: session.startedAt, clock }),
@@ -118,7 +117,7 @@ export function SessionsPage(props: { readonly data: SessionsData; readonly acti
   const [chosen, setChosen] = useState<string | null>(null);
   if (data.load === "loading") {
     return h("div", { className: "sessions" },
-      note("p", "The list of chats is on its way.", { className: "se-muted", role: "status" }, "Loading…"));
+      h("p", { className: "se-muted", role: "status" }, "Loading…"));
   }
   if (data.load === "failed") {
     return h("div", { className: "sessions" }, h("div", { className: "se-failed", role: "alert" }, [
@@ -146,8 +145,7 @@ export function SessionsPage(props: { readonly data: SessionsData; readonly acti
         children: h("button", { type: "button", "aria-pressed": item === project,
           ...themed("chip flow", item), onClick: () => setChosen(item?.id ?? null) }, item?.name ?? "All") }))),
     open.length === 0
-      ? note("p", "No chat is working or waiting at the moment. Finished ones are below.",
-        { className: "se-muted" }, "Nothing is running")
+      ? h("p", { className: "se-muted" }, "Nothing is running")
       : h("ul", { className: "se-list" }, open.map((session) => h(Item, { key: session.id, session, clock }))),
     done.length === 0 ? null : h("details", { className: "se-fold se-done" }, [
       h("summary", null, h(Tooltip, { text: "The chats whose work is over, the latest first. Press to open or close.",

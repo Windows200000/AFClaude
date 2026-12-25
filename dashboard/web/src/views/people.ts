@@ -150,7 +150,7 @@ function Below(props: { readonly ctx: Ctx; readonly id: string; readonly spot?: 
     const { says, go } = describe(data, asking);
     const warn = (asking.kind === "grant" && steers(asking.to)) || (asking.kind === "owner" && asking.to);
     return h("div", { className: "pp-ask" }, [
-      note("p", "Read this before you go on.", { className: "pp-strong" }, says),
+      h("p", { className: "pp-strong" }, says),
       warn ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pp-warn" }, STEERS)
         : null,
       h("div", { className: "pp-buttons" }, [
@@ -202,7 +202,7 @@ function Roles(props: { readonly ctx: Ctx; readonly member: Member }) {
             label: to === null ? "No access" : ROLE_WORDS[to], on: role === to, off: busy,
             tip: `${ROLE_MEANS[to ?? "none"]} Press to choose; you read what happens first.`,
             onPress: () => ctx.ask({ kind: "grant", who: member.id, project: project.id, to }) }))),
-          muted(ROLE_MEANS[role ?? "none"], "What the role chosen now may do."),
+          muted(ROLE_MEANS[role ?? "none"], ""),
         ]),
       h(Below, { ctx, id: member.id, spot: project.id }),
     ]);
@@ -222,7 +222,7 @@ function OwnerPart(props: { readonly ctx: Ctx; readonly member: Member }) {
         tip: to ? `${ROLE_MEANS.owner} Press to choose; you read what happens first.`
           : "Only the project roles count. Press to choose; you read what happens first.",
         onPress: () => ctx.ask({ kind: "owner", who: member.id, to }) }))),
-    blocked === null ? muted(ROLE_MEANS.owner, "What an owner may do.") : null,
+    blocked === null ? muted(ROLE_MEANS.owner, "") : null,
     h(Below, { ctx, id: member.id, spot: "owner" }),
   ]);
 }
@@ -384,7 +384,7 @@ export function PeoplePage(props: { readonly data: PeopleData; readonly actions:
   const [asking, ask] = useState<Change | null>(null);
   if (data.load === "loading") {
     return h("div", { className: "people" },
-      muted("Loading…", "The list of people is on its way.", { role: "status" }));
+      muted("Loading…", "", { role: "status" }));
   }
   if (data.load === "failed") {
     return h("div", { className: "people" }, h("div", { role: "alert" }, [

@@ -37,7 +37,8 @@ export function Editable(props: EditableProps) {
     return h("div", { className: `pj-edit ${props.className}` }, [
       note(props.as, props.tip, {}, props.value === "" ? props.placeholder ?? "" : props.value),
       h(Tooltip, {
-        text: `Changes the ${props.what} here.`,
+        text: props.what === "name" ? "The new name shows everywhere, and Claude is told it."
+          : "Claude is told the change once.",
         control: true,
         children: h("button", { type: "button", className: "link-button",
           "aria-label": `${props.button} the ${props.what}`, onClick: () => setDraft(props.value) }, props.button),

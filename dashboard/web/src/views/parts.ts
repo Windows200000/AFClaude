@@ -58,10 +58,10 @@ export const PROJECT_MORE = "All that is its own carries that colour. Change it 
 export function ProjectTag(props: { readonly project: { readonly id: string; readonly name: string;
   readonly color: string } | null }) {
   const { project } = props;
+  if (project !== null) return h("span", themed("tag tag--project", project), project.name);
   return h(Tooltip, {
-    text: project === null ? "About AFClaude as a whole, not one project, so it wears the app's own colour."
-      : `${project.name}, known by its colour, ${colorName(project.color)}. ${PROJECT_MORE}`,
-    children: h("span", themed("tag tag--project", project), project === null ? "All projects" : project.name),
+    text: "About AFClaude as a whole, not one project.",
+    children: h("span", themed("tag tag--project", project), "All projects"),
   });
 }
 

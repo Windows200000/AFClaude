@@ -107,13 +107,14 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
   return note("div", "This line belongs to the preview, not the dashboard. Everything below is made up and nothing is sent.",
   { className: "preview-banner", role: "note" }, [
     h("span", null, "Preview with made-up data"),
-    h("nav", { "aria-label": "Preview screens" }, SCREENS.map((screen) => explained(`Show the screen "${screen.label}". Only the preview has these links.`, h("a", {
+    h("nav", { "aria-label": "Preview screens" }, [...SCREENS.map((screen) => h("a", {
+      key: screen.name,
       className: "preview-link",
       "aria-current": props.view === screen.name ? "page" : undefined,
       // a plain link: following it changes the fragment, which the router hears
       href: props.linkTo(href(screen.name)),
-    }, screen.label), screen.name)).concat(explained("Try the ways of choosing files. Only the preview has this page.",
-      h("a", { className: "preview-link", href: props.linkTo(FILE_TEST) }, "File test"), "filetest"))),
+    }, screen.label)), explained("Try the ways of choosing files. Only the preview has this page.",
+      h("a", { className: "preview-link", href: props.linkTo(FILE_TEST) }, "File test"), "filetest")]),
     explained("Show what the phone sends for a touch. For finding a fault only a real phone has.",
       h("button", { type: "button", className: "link-button", onClick: toggleTouchLog }, "Touch log"), "touchlog"),
     explained("Show this screen in another situation. A normal day, something wrong, a guest, and so on.",
