@@ -1,6 +1,6 @@
 // Made-up projects for the preview's Projects pages, one set per state the page can be shown in. Names and
 // colours are those of Home's samples, so a project looks the same on both.
-import type { ProjectInfo, ProjectsData } from "../views/projectTypes.ts";
+import type { GoalState, ProjectInfo, ProjectsData } from "../views/projectTypes.ts";
 import type { Phase, PhaseState } from "../views/types.ts";
 import { sample } from "./samples.ts";
 
@@ -39,18 +39,34 @@ function phases(prefix: string, specs: readonly (readonly [string, PhaseState, n
 
 const base = {
   canWrite: true, current: false, threads: [], paused: false, builtIn: false, phases: [], background: null,
-  activity: "turn", decisions: 0, notes: 0,
+  activity: "turn", decisions: 0, highlighted: false, lately: [], goals: [], reports: [], suggestions: [],
 } as const;
+
+/** "text" each, `days` apart, the newest first. */
+const lately = (prefix: string, days: number, texts: readonly string[]): ProjectInfo["lately"] =>
+  texts.map((text, at) => ({ id: `${prefix}-done-${at}`, at: ago((at * days + 1) * DAY), text }));
+
+const goals = (prefix: string, specs: readonly (readonly [string, GoalState])[]): ProjectInfo["goals"] =>
+  specs.map(([text, state], at) => ({ id: `${prefix}-goal-${at}`, text, state }));
+
+const report = (id: string, title: string, days: number, text: string, list: readonly string[] = []):
+  ProjectInfo["reports"][number] => ({ id, title, at: ago(days * DAY),
+  blocks: [{ text }, ...(list.length === 0 ? [] : [{ heading: "In short" }, { list }])] });
 
 const homeProject = (id: string) => HOME.projects.find((project) => project.id === id)!;
 
 const GARDEN: ProjectInfo = {
   ...base, ...homeProject("garden"), activity: "working", about: "Plan what grows where in the vegetable beds, "
-    + "with reminders for sowing and watering.", phases: HOME.phases!.steps, decisions: 23, notes: 4,
+    + "with reminders for sowing and watering.", phases: HOME.phases!.steps, decisions: 23,
 };
 const RECIPES: ProjectInfo = {
   ...base, ...homeProject("recipes"), activity: "you", about: "The family's recipes in one place, with photos "
-    + "and a shopping list.", decisions: 17, notes: 3,
+    + "and a shopping list.", decisions: 17,
+  lately: lately("rec", 2, ["Photos shrink before they are saved", "Search finds ingredients"]),
+  goals: goals("rec", [["Every family recipe in it", "done"], ["A shopping list from a week", "open"]]),
+  reports: [report("rec-units", "Cups or grams", 8, "Grams throughout; cups stay as a note beside them.")],
+  suggestions: [{ id: "rec-s1", text: "Keep deleted recipes for 30 days" },
+    { id: "rec-s2", text: "Add a print view for one recipe" }],
   threads: [
     { id: "th-keep", needsYou: true, quiet: false, messages: [
       { from: "you", text: "Make deleting a recipe safer", at: ago(2 * DAY) },
@@ -64,18 +80,21 @@ const RECIPES: ProjectInfo = {
 };
 const BIKES: ProjectInfo = {
   ...base, ...homeProject("bikes"), about: "A log of every ride, with distances and the bike used.",
-  decisions: 9, notes: 2, phases: phases("bike", [["Log a ride", "done", null], ["Old rides", "blocked", 16],
+  decisions: 9, lately: lately("bike", 4, ["A ride can be logged from the phone"]), phases: phases("bike", [["Log a ride", "done", null], ["Old rides", "blocked", 16],
     ["Yearly totals", "pending", 20]]),
 };
 const TRIPS: ProjectInfo = {
   ...base, ...homeProject("trips"), paused: true, about: "Plans for weekends away: trains, places to stay and "
-    + "what to pack.", decisions: 5, notes: 1,
+    + "what to pack.", decisions: 5,
+  lately: lately("trip", 6, ["The packing list is nearly done"]),
   phases: phases("trip", [["Plan a trip", "done", null], ["Packing list", "finishing", 2],
     ["Costs", "pending", null]]),
 };
 const BACKUPS: ProjectInfo = {
   ...base, id: "photos", name: "Photo backup check", color: "#c2703a", activity: "turn",
-  about: "Makes sure every photo has a second copy, and says which have none.", decisions: 6, notes: 2,
+  about: "Makes sure every photo has a second copy, and says which have none.", decisions: 6,
+  lately: lately("photos", 7, ["212 new photos, all of them copied", "Two photos copied again"]),
+  reports: [report("photos-copy", "Where the second copies are", 14, "All on the second disk, sorted by year.")],
   background: {
     steps: ["List the new photos", "Look for each one in the copy", "Report the missing ones"],
     schedule: "Every Monday night", nextAt: "2027-03-22T23:00:00+01:00", latestAfterDays: 10,
@@ -84,7 +103,7 @@ const BACKUPS: ProjectInfo = {
 };
 const LINKS: ProjectInfo = {
   ...base, id: "links", name: "Dead link sweep", color: "#3f7fd1", activity: "idle",
-  about: "Checks the links in the recipe box and lists the ones that no longer work.", decisions: 2, notes: 0,
+  about: "Checks the links in the recipe box and lists the ones that no longer work.", decisions: 2,
   background: {
     steps: ["Open every link", "List the broken ones"], schedule: null, nextAt: null, latestAfterDays: null,
     last: { at: ago(19 * DAY), ok: false, text: "Stopped half way: the connection was lost." },
@@ -92,12 +111,13 @@ const LINKS: ProjectInfo = {
 };
 const BLOG: ProjectInfo = {
   ...base, id: EMPTY_ID, name: "Old blog", color: "#7c8894", activity: "idle",
-  about: "The travel blog of past summers, moved to plain pages.", decisions: 14, notes: 2,
+  about: "The travel blog of past summers, moved to plain pages.", decisions: 14,
+  lately: lately("blog", 30, ["All posts moved to plain pages"]),
 };
 const SELF: ProjectInfo = {
   ...base, id: "self", name: "Self-improvement", color: "#7654ff", builtIn: true, activity: "turn",
   about: "AFClaude gets better at its own work: it looks at what went wrong in earlier work and fixes it.",
-  decisions: 31, notes: 6,
+  decisions: 31, lately: lately("self", 5, ["Two small fixes, nothing to ask"]),
   background: {
     steps: ["Read what went wrong lately", "Fix what can be fixed", "Ask you about the rest"],
     schedule: "Every second week", nextAt: "2027-03-26T23:00:00+01:00", latestAfterDays: 21,
@@ -114,7 +134,7 @@ const MORE = [
 
 const many = (): readonly ProjectInfo[] => MORE.map(([name, color], at) => ({
   ...base, id: `more-${at}`, name, color, about: `Everything about the ${name.toLowerCase()}.`,
-  activity: at % 3 === 0 ? "idle" : "turn", paused: at % 5 === 4, decisions: at, notes: at % 3,
+  activity: at % 3 === 0 ? "idle" : "turn", paused: at % 5 === 4, decisions: at,
   phases: at % 3 === 0 ? [] : phases(`m${at}`, [["Start", "done", null], ["Lists", at % 2 === 0 ? "doing" : "pending",
     6 + at], ["Export", "pending", 14 + at]]),
 }));

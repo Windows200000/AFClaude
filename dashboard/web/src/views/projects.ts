@@ -1,17 +1,14 @@
-// The Projects page (design F3): every project in its own colour, in today's order, and the page of the one
-// tapped. There is no control for the order here: how it is set is not decided yet.
+// The Projects page (16_pages.md "Projects"): every project as a block in its own colour, in the order of
+// Priority (highlighted ones on top, D-503), the repeating ones two abreast below (D-506), New beside the
+// heading (D-507); and the way to one project's page.
 import { h } from "preact";
-import { useRef } from "preact/hooks";
-import { Tooltip } from "../components/tooltip.ts";
-import { formatDuration } from "../format.ts";
-import { note } from "./explain.ts";
-import { themed } from "./parts.ts";
-import { carryColor, rectOf, type CarryFrom } from "./projectFlow.ts";
+import { forYou, standing, steps, workingLine } from "./projectParts.ts";
 import { NewProjectForm } from "./projectNew.ts";
 import { ProjectPage } from "./projectPage.ts";
-import { nextText, PhaseStrip, STATE_TIPS, StateMark } from "./projectParts.ts";
-import { mayCreate, progress, stateOf, type ProjectInfo, type ProjectsActions, type ProjectsData }
+import { mayCreate, mayManage, progress, type ProjectInfo, type ProjectsActions, type ProjectsData }
   from "./projectTypes.ts";
+import { WhenText } from "./parts.ts";
+import { Block, BlockButton, Blocks, Chip, PageHead } from "./shapes.ts";
 
 export const NEW_PATH = "new";
 
@@ -27,120 +24,124 @@ export interface ProjectsProps {
   /** A link to a project (by id), to the new form (`NEW_PATH`) or to the list (null). */
   readonly link: (to: string | null) => LinkProps;
   /** A link to another page of the app. */
-  readonly page: (name: "settings" | "decisions" | "docs" | "priority") => LinkProps;
+  readonly page: (name: "settings" | "decisions" | "people") => LinkProps;
   /** Goes to the new project's page. */
   readonly onCreated: (id: string) => void;
   readonly actions: ProjectsActions;
 }
 
-const scheduleShort = (project: ProjectInfo, data: ProjectsData): string => {
+interface ItemProps {
+  readonly project: ProjectInfo;
+  readonly data: ProjectsData;
+  readonly link: LinkProps;
+  readonly actions: ProjectsActions;
+}
+
+/** "1 for you", else nothing; "Paused" as a word, since the drained block already shows it. */
+function status(project: ProjectInfo, rest: string | null) {
+  const asked = forYou(project);
+  const word = project.paused ? "Paused" : rest;
+  if (asked === 0 && word === null) return undefined;
+  return [
+    asked === 0 ? null : h(Chip, { key: "asked", tone: "wait", children: `${asked} for you` }),
+    word === null ? null : h("span", { key: "word", className: "pl-word" }, word),
+  ];
+}
+
+function ProjectBlock(props: ItemProps) {
+  const { project } = props;
+  const { done, total } = progress(project.phases);
+  const working = project.activity === "working" && !project.paused;
+  return h(Block, {
+    project,
+    name: project.name,
+    tip: `Opens ${project.name}. ${standing(project)}`,
+    link: props.link,
+    look: project.paused ? "drained" : "full",
+    size: working ? "large" : "plain",
+    marked: project.highlighted === true,
+    num: total === 0 ? undefined : `${done}/${total}`,
+    status: status(project, project.activity === "idle" && total === 0 ? "Nothing to do" : null),
+    line: working ? workingLine(project) : undefined,
+    steps: steps(project.phases, working),
+  });
+}
+
+/** When it runs next, or what stands in the way of saying so. */
+function nextRun(project: ProjectInfo, data: ProjectsData) {
   const background = project.background!;
-  if (background.schedule === null) return "Runs when you press the button";
-  if (background.nextAt === null) return background.schedule;
-  const left = Date.parse(background.nextAt) - Date.parse(data.now);
-  return `${background.schedule} · next in ${formatDuration(left)}`;
-};
-
-/** What the row's explanation says: purpose first, then how it stands. */
-function rowTip(project: ProjectInfo, data: ProjectsData, position: number | null): string {
-  const state = stateOf(project);
-  const { done, total } = progress(project.phases);
-  const place = position === null ? "" : ` Number ${position} in today's order.`;
-  const steps = project.background !== null || total === 0 ? "" : ` ${done} of ${total} steps of its plan done.`;
-  return `Opens ${project.name}: its box, plan and settings. ${STATE_TIPS[state]}${steps}${place}`;
+  if (project.paused) return "Paused";
+  if (project.activity === "working") return "Running…";
+  if (background.last?.ok === false) return h(Chip, { tone: "error", children: "Failed" });
+  if (background.schedule === null || background.nextAt === null) return "On press";
+  return h(WhenText, { at: background.nextAt, clock: { now: data.now, timeZone: data.timeZone } });
 }
 
-function Row(props: { readonly project: ProjectInfo; readonly position: number | null; readonly data: ProjectsData;
-  readonly link: LinkProps; readonly onCarry: (from: CarryFrom) => void }) {
-  const { project, data } = props;
-  const { done, total } = progress(project.phases);
-  const next = nextText(project.phases, data);
-  const last = project.background?.last ?? null;
-  return h("li", themed("pj-item", project), h(Tooltip, {
-    text: rowTip(project, data, props.position),
-    control: true,
-    className: "pj-row-wrap tip-project",
-    children: h("a", {
-      className: "pj-row",
-      href: props.link.href,
-      onClick: (event: MouseEvent) => {
-        const from = rectOf(event.currentTarget as Element);
-        props.link.onClick(event);
-        if (event.defaultPrevented && from !== null) props.onCarry(from);
-      },
-    }, [
-      h("span", { className: "pj-position", "aria-hidden": props.position === null ? "true" : undefined },
-        props.position === null ? "↻" : String(props.position)),
-      h("span", { className: "pj-body" }, [
-        h("span", { className: "pj-top" }, [
-          h("span", { className: "pj-name" }, project.name),
-          project.builtIn ? h("span", { className: "tag" }, "Built in") : null,
-          h(StateMark, { state: stateOf(project) }),
-        ]),
-        project.about === "" ? null : h("span", { className: "pj-about" }, project.about),
-        project.background !== null
-          ? h("span", { className: "pj-meta" }, [
-            h("span", null, scheduleShort(project, data)),
-            last === null || last.ok ? null : h("span", { className: "status-error" }, "Last run failed"),
-          ])
-          : total === 0 ? null : h("span", { className: "pj-meta" }, [
-            h(PhaseStrip, { phases: project.phases }),
-            h("span", { className: "pj-count" }, `${done}/${total}`),
-            next === null ? null : h("span", { className: "pj-next" }, next),
-          ]),
-      ]),
-    ]),
-  }));
+function RepeatingBlock(props: ItemProps) {
+  const { project, data, actions } = props;
+  const running = project.activity === "working";
+  return h(Block, {
+    project,
+    name: project.name,
+    tip: `Opens ${project.name}, which repeats the same steps. ${standing(project)}`,
+    link: props.link,
+    look: project.paused ? "drained" : "full",
+    marked: project.highlighted === true,
+    status: forYou(project) === 0 ? undefined : h(Chip, { tone: "wait", children: `${forYou(project)} for you` }),
+    foot: nextRun(project, data),
+    buttons: mayManage(data, project) ? h(BlockButton, {
+      label: "Run",
+      tip: project.paused ? "It is paused: switch it on in its page first."
+        : running ? "It is running already."
+          : "Starts it straight away, outside the set hours. It uses your Claude usage.",
+      disabled: project.paused || running,
+      onPress: () => actions.runNow(project.id),
+    }) : undefined,
+  });
 }
 
-function List(props: ProjectsProps & { readonly onCarry: (id: string, from: CarryFrom) => void }) {
-  const { data } = props;
-  const own = data.projects.filter((project) => !project.builtIn);
-  let position = 0;
-  const create = mayCreate(data)
-    ? h(Tooltip, {
-      text: "Gives AFClaude something new to work on: a name, what it is for, and a colour.",
-      control: true,
-      className: "pj-new-wrap",
-      children: h("a", { className: own.length === 0 ? "button pj-new" : "button button--quiet pj-new",
-        ...props.link(NEW_PATH) }, own.length === 0 ? "Create your first project" : "New project"),
-    })
-    : null;
-  return h("div", { className: "pj-list-view" }, [
-    h("div", { className: "pr-head" }, [
-      note("h1", "Every project with what it is doing now. The order is the one they are worked on in today.", {},
-        "Projects"),
-      h(Tooltip, { text: "Opens the order your projects are worked in: move them, or mark what comes first.",
-        control: true, children: h("a", { className: "button button--quiet", ...props.page("priority") },
-          "Priority") }),
-    ]),
-    own.length === 0 ? h("div", { className: "pj-first" }, [
-      note("p", "A project is one thing you want done. AFClaude keeps at it over as many nights as it takes.", {},
-        "Name something you want done, and AFClaude works on it while you are away."),
-      create,
-    ]) : null,
-    h("ul", { className: "pj-list" }, data.projects.map((project) => h(Row, {
-      key: project.id, project, data,
-      position: project.background === null ? ++position : null,
-      link: props.link(project.id),
-      onCarry: (from) => props.onCarry(project.id, from),
-    }))),
-    own.length === 0 ? null : create,
+/** Highlighted ones first, the others in the order they are worked (D-503). */
+const ordered = (projects: readonly ProjectInfo[]): readonly ProjectInfo[] =>
+  [...projects.filter((project) => project.highlighted === true),
+    ...projects.filter((project) => project.highlighted !== true)];
+
+function List(props: ProjectsProps) {
+  const { data, actions } = props;
+  const all = ordered(data.projects);
+  const own = all.filter((project) => project.background === null);
+  const repeating = all.filter((project) => project.background !== null);
+  const first = data.projects.every((project) => project.builtIn);
+  const item = (project: ProjectInfo) => ({ key: project.id, project, data, actions, link: props.link(project.id) });
+  return h("div", { className: "pl" }, [
+    h(PageHead, {
+      title: "Projects",
+      tip: "Your projects, in the order they are worked on. Highlighted ones are on top.",
+      ...(mayCreate(data) ? { action: { label: "New",
+        tip: "Gives AFClaude something new to work on: a name, what it is for, and a colour.",
+        link: props.link(NEW_PATH) } } : {}),
+    }),
+    first && mayCreate(data) ? h(Blocks, { kind: "column" }, h(Block, {
+      project: null,
+      name: "Your first project",
+      tip: "Name something you want done, and AFClaude works on it while you are away.",
+      link: props.link(NEW_PATH),
+      look: "drained",
+      size: "large",
+    })) : null,
+    own.length === 0 ? null : h(Blocks, { kind: "stack" }, own.map((project) => h(ProjectBlock, item(project)))),
+    repeating.length === 0 ? null : h("h2", { key: "repeating", className: "pl-group" }, "Repeating"),
+    repeating.length === 0 ? null
+      : h(Blocks, { kind: "pairs" }, repeating.map((project) => h(RepeatingBlock, item(project)))),
   ]);
 }
 
 export function Projects(props: ProjectsProps) {
-  const root = useRef<HTMLDivElement | null>(null);
   const project = props.open === null ? undefined : props.data.projects.find((item) => item.id === props.open);
-  const onCarry = (id: string, from: CarryFrom): void => {
-    const color = props.data.projects.find((item) => item.id === id)?.color;
-    if (color !== undefined) carryColor(from, color, () => root.current?.querySelector(".pj-head") ?? null);
-  };
   const content = props.open === NEW_PATH && mayCreate(props.data)
     ? h(NewProjectForm, { link: props.link(null), onCreate: (made) => props.onCreated(props.actions.create(made)) })
     : project !== undefined
       ? h(ProjectPage, { key: project.id, project, data: props.data, back: props.link(null), page: props.page,
         actions: props.actions })
-      : h(List, { ...props, onCarry });
-  return h("div", { ref: root, className: "pj" }, content);
+      : h(List, props);
+  return h("div", { className: "pj" }, content);
 }

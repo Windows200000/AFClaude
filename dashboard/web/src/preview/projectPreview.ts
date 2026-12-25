@@ -46,11 +46,13 @@ export function useProjectsPreview() {
         background: project.background === null ? null : { ...project.background,
           last: { at: data.now, ok: true, text: "Ran at your press: all steps done." } } })), RUN_MS);
     },
+    decideSuggestion: (id, suggestion) => set(id, (project) => ({ ...project,
+      suggestions: project.suggestions.filter((other) => other.id !== suggestion) })),
     create: (made) => {
       const id = `new-${data.projects.length}`;
       const project: ProjectInfo = {
         id, name: made.name, about: made.about, color: "#7c8894", current: false, threads: [], canWrite: true,
-        activity: "idle", paused: false, builtIn: false, phases: [], decisions: 0, notes: 0,
+        activity: "idle", paused: false, builtIn: false, phases: [], decisions: 0, highlighted: false, lately: [], goals: [], reports: [], suggestions: [],
         background: made.background ? { steps: ["Planned after your first message"], schedule: null, last: null,
           nextAt: null, latestAfterDays: null } : null,
       };

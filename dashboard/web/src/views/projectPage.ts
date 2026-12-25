@@ -1,22 +1,24 @@
-// One project's page: its name and what it is for, its controls, its message box with the latest conversation
-// first (D-461), then its plan (phases, D-453), or for a background project its flow and schedule
-// (D-485 to D-487), and where its decisions and notes are. The order among projects is not set here.
+// One project's page (16_pages.md "Project page"): the project as a large block with its switch and Run in it,
+// its message box and conversations as on Home (D-461), its plan as Home's step tiles (D-453), then a row of
+// tiles that open in place (lately, goals, reports, proposals) or lead on (decisions), and last its settings.
+// A repeating project shows its steps, when it runs next and how the last run went instead of a plan.
 import { kw, say } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
-import { useId, useState } from "preact/hooks";
-import { StateButton } from "../components/stateButton.ts";
+import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
-import { formatDuration } from "../format.ts";
+import { formatFull } from "../format.ts";
+import { motionLevel, MS } from "../motion.ts";
 import { colorName } from "../projectColor.ts";
 import { note } from "./explain.ts";
 import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
 import { PhaseTile, Subtasks } from "./overview.ts";
-import { Age, Field, themed, TimeAt, type Clock } from "./parts.ts";
+import { Age, Field, themed, WhenText, type Clock } from "./parts.ts";
 import { Editable } from "./projectEdit.ts";
-import { STATE_TIPS, StateMark } from "./projectParts.ts";
-import { mayManage, progress, stateOf, type Background, type ProjectInfo, type ProjectsActions, type ProjectsData }
-  from "./projectTypes.ts";
+import { forYou, standing, workingLine } from "./projectParts.ts";
+import { mayManage, progress, type Background, type ProjectInfo, type ProjectsActions, type ProjectsData,
+  type Report } from "./projectTypes.ts";
 import type { LinkProps, ProjectsProps } from "./projects.ts";
+import { Block, BlockButton, Blocks, Chip, openOut } from "./shapes.ts";
 import { newestFirst, threadTimes } from "./types.ts";
 
 interface PageProps {
@@ -25,88 +27,76 @@ interface PageProps {
   readonly actions: ProjectsActions;
 }
 
-/** Where nothing is to be done and nothing waits: said calmly, with the way on (D-484). */
+/** Lately shows this many at once. */
+const SOME = 5;
+
+/** Nothing to be done and nothing planned: a calm state (D-484), said at the message box. */
 const isEmpty = (project: ProjectInfo): boolean => project.background === null && project.phases.length === 0
   && project.activity === "idle";
 
-function RunNow(props: PageProps) {
-  const { project, actions } = props;
-  const running = project.activity === "working" && !project.paused;
-  const off = project.paused || running;
-  const why = project.paused ? "It is paused: switch it on first."
-    : running ? "It is being worked on already."
-      : "Starts it straight away, ahead of its turn and outside the set hours. It uses your Claude usage.";
-  return h(Tooltip, {
-    text: why,
-    control: true,
-    children: h("button", {
-      type: "button",
-      className: "button button--quiet pj-run",
-      "aria-disabled": off ? "true" : undefined,
-      onClick: () => {
-        if (!off) actions.runNow(project.id);
-      },
-    }, running ? "Running…" : "Run now"),
-  });
-}
+const clockOf = (data: ProjectsData): Clock => ({ now: data.now, timeZone: data.timeZone });
 
-function PauseSwitch(props: PageProps) {
-  const { project, actions } = props;
-  return h(Tooltip, {
-    text: project.paused ? "Paused: nothing new starts in this project. Press to let it go on."
-      : "On: AFClaude works on it when its turn comes. Press to pause only this project.",
-    control: true,
-    className: "automation",
-    children: h(StateButton, { tone: project.paused ? "warn" : "ok", word: project.paused ? "Paused" : "On",
-      paused: project.paused, className: project.paused ? "pill pill--paused" : "pill",
-      label: `${project.paused ? "Resume" : "Pause"} ${project.name}`,
-      onClick: () => actions.setPaused(project.id, !project.paused) }),
-  });
+/** The one line under the name. */
+function headLine(project: ProjectInfo): string | undefined {
+  if (project.paused) return undefined;
+  if (project.activity === "working") return project.background === null ? workingLine(project) : "Running…";
+  if (project.activity === "you") return "Waiting for you";
+  if (project.activity === "idle") return project.background === null ? "Nothing to do" : undefined;
+  return "Waiting its turn";
 }
 
 function Head(props: PageProps) {
   const { project, data, actions } = props;
   const manage = mayManage(data, project);
-  const state = stateOf(project);
-  return h("header", { className: "pj-head" }, [
-    project.builtIn || !manage
-      ? note("h1", project.builtIn
-        ? "AFClaude's own project, on every install. It can't be renamed or deleted."
-        : "The project's name. Those who run it can change it.", { className: "pj-title" }, project.name)
-      : h(Editable, {
-        key: "name", as: "h1", className: "pj-title", value: project.name, what: "name",
-        tip: "The project's name, shown everywhere and told to Claude. Press Rename to change it.",
-        button: "Rename", required: true, onSave: (name) => actions.rename(project.id, name),
-      }),
-    h("div", { className: "pj-controls" }, [
-      h(Tooltip, { text: STATE_TIPS[state], children: h(StateMark, { state }) }),
-      project.builtIn ? h(Tooltip, {
-        text: "AFClaude's own project, on every install: it can be paused, but not renamed or deleted.",
-        children: h("span", { className: "tag" }, "Built in"),
-      }) : null,
-      h("span", { className: "spacer" }),
-      manage ? h(PauseSwitch, props) : null,
-      manage && project.background === null && !isEmpty(project) ? h(RunNow, props) : null,
-    ]),
-  ]);
+  const running = project.activity === "working" && !project.paused;
+  const { done, total } = progress(project.phases);
+  const asked = forYou(project);
+  return h(Blocks, { kind: "column", className: "pp-head" }, h(Block, {
+    project,
+    name: project.name,
+    tip: `${project.name}, known by its colour, ${colorName(project.color)}. ${standing(project)}`,
+    size: "large",
+    look: project.paused ? "drained" : "full",
+    marked: project.highlighted === true,
+    num: project.background !== null || total === 0 ? undefined : `${done}/${total}`,
+    status: asked === 0 && (manage || !project.paused) ? undefined : [
+      asked === 0 ? null : h(Chip, { key: "asked", tone: "wait", children: `${asked} for you` }),
+      manage || !project.paused ? null : h("span", { key: "paused" }, "Paused"),
+    ],
+    line: headLine(project),
+    beside: manage ? h(BlockButton, {
+      label: project.paused ? "Paused" : "On",
+      tip: project.paused ? "Paused: nothing new starts in this project. Press to let it go on."
+        : "On: AFClaude works on it when its turn comes. Press to pause only this project.",
+      on: !project.paused,
+      onPress: () => actions.setPaused(project.id, !project.paused),
+    }) : undefined,
+    buttons: manage && !isEmpty(project) ? h(BlockButton, {
+      label: "Run",
+      tip: project.paused ? "It is paused: switch it on first."
+        : running ? "It is being worked on already."
+          : "Starts it straight away, ahead of its turn and outside the set hours. It uses your Claude usage.",
+      disabled: project.paused || running,
+      onPress: () => actions.runNow(project.id),
+    }) : undefined,
+  }));
 }
 
-function About(props: PageProps) {
-  const { project, data, actions } = props;
-  if (project.builtIn || !mayManage(data, project)) {
-    return note("p", "What the project is for: the goal AFClaude works towards.", { className: "pj-description" },
-      project.about);
-  }
-  return h(Editable, {
-    key: "about", as: "p", className: "pj-description", value: project.about, what: "description", multiline: true,
-    tip: "What the project is for: the goal AFClaude works towards. A change is told to Claude once.",
-    button: "Edit", placeholder: "What is it for?", onSave: (about) => actions.describe(project.id, about),
-  });
+/** A repeating project whose last run stopped: said on top, as a notice to read (D-445). */
+function Trouble(props: PageProps) {
+  const last = props.project.background?.last ?? null;
+  if (last === null || last.ok) return null;
+  return note("div", "Why the last run stopped. Run starts it again from its first step.",
+    { className: "pp-trouble", role: "status" }, [
+      h("strong", null, "The last run failed"),
+      h("span", null, last.text),
+      h(Age, { at: last.at, clock: clockOf(props.data) }),
+    ]);
 }
 
 function Conversation(props: PageProps) {
   const { project, data, actions } = props;
-  const clock: Clock = { now: data.now, timeZone: data.timeZone };
+  const clock = clockOf(data);
   const mine = project.canWrite
     ? newestFirst(project.threads.filter((thread) => !thread.needsYou), threadTimes) : [];
   // one that asks the reader something stands first: this page is where it is answered
@@ -114,34 +104,25 @@ function Conversation(props: PageProps) {
     ? newestFirst(project.threads.filter((thread) => thread.needsYou), threadTimes) : [];
   const threads = [...asking, ...mine.filter((thread) => !isQueued(thread) && settled(thread).length > 0)];
   const queued = mine.filter(isQueued);
-  const empty = isEmpty(project);
-  return h("section", { className: "pj-talk" }, [
-    project.canWrite
-      ? h("div", { className: "composer" }, [
-        h(Queued, { threads: queued, clock,
-          onFollowUp: (id, text, files) => actions.followUp(project.id, id, text, files) }),
-        h(Field, {
-          placeholder: empty ? "Give it something to do…" : "Message…",
-          label: `Message to ${project.name}`,
-          button: "Send",
-          tip: say`Just write. AFClaude decides, ${kw("sorting", "now or next run")}, so that you don't spend usage for nothing.`,
-          onSend: (text, files) => actions.send(project.id, text, files),
-        }),
-        h(SendState, { threads: project.threads }),
-      ])
-      : note("p", "Writing here is for those who run the project.", { className: "empty" },
-        "You can look, not write."),
+  if (!project.canWrite) {
+    return note("p", "Writing here is for those who run the project.", { className: "empty" },
+      "You can look, not write.");
+  }
+  return h("section", { className: "pp-talk" }, [
+    h("div", { className: "composer" }, [
+      h(Queued, { threads: queued, clock,
+        onFollowUp: (id, text, files) => actions.followUp(project.id, id, text, files) }),
+      h(Field, {
+        placeholder: isEmpty(project) ? "Say what it should do first" : "Message…",
+        label: `Message to ${project.name}`,
+        button: "Send",
+        tip: say`Just write. AFClaude decides, ${kw("sorting", "now or next run")}, so that you don't spend usage for nothing.`,
+        onSend: (text, files) => actions.send(project.id, text, files),
+      }),
+      h(SendState, { threads: project.threads }),
+    ]),
     threads.length === 0 ? null : h("div", { className: "threads" }, threads.map((thread) =>
       h(ThreadCard, { key: thread.id, project, thread, clock, actions }))),
-  ]);
-}
-
-function Section(props: { readonly title: string; readonly tip: string; readonly className: string;
-  readonly aside?: string; readonly children: ComponentChildren }) {
-  return h("section", { className: `pj-section ${props.className}` }, [
-    h("h2", null, h(Tooltip, { text: props.tip, children: [props.title,
-      props.aside === undefined ? null : h("span", { className: "pj-aside" }, props.aside)] })),
-    props.children,
   ]);
 }
 
@@ -149,116 +130,223 @@ function Plan(props: PageProps) {
   const { project } = props;
   const [open, setOpen] = useState<string | null>(null);
   const panel = useId();
+  if (project.phases.length === 0) return null;
   const shown = project.phases.find((phase) => phase.id === open && phase.subtasks.length > 0);
-  const { done, total } = progress(project.phases);
-  return h(Section, {
-    title: "Plan", className: "pj-plan phases", aside: `${done}/${total}`,
-    tip: "Where the project stands, step by step. The colour tells how far each one is, the time when it is done.",
-    children: [
-      h("div", { className: "phase-grid" }, project.phases.map((phase, index) => h(PhaseTile, {
-        key: phase.id, phase, number: index + 1, open: shown?.id === phase.id, panel,
-        onToggle: () => setOpen((current) => current === phase.id ? null : phase.id),
-      }))),
-      shown === undefined ? null : h(Subtasks, { key: shown.id, id: panel, phase: shown }),
-    ],
-  });
+  return h("section", { className: "pp-plan phases" }, [
+    h("div", { className: "phase-grid" }, project.phases.map((phase, index) => h(PhaseTile, {
+      key: phase.id, phase, number: index + 1, open: shown?.id === phase.id, panel,
+      onToggle: () => setOpen((current) => current === phase.id ? null : phase.id),
+    }))),
+    shown === undefined ? null : h(Subtasks, { key: shown.id, id: panel, phase: shown }),
+  ]);
 }
 
-function Empty(props: PageProps) {
-  const { project } = props;
-  return h(Section, {
-    title: "Nothing to do", className: "pj-empty",
-    tip: "A project can rest: its decisions are kept, and new work starts where you left off.",
-    children: note("p", "Nothing is wrong: it waits until you want something done.", {},
-      project.decisions === 0 ? "It waits for your first wish."
-        : "Its decisions are kept. Write to it when you want something done."),
-  });
-}
-
+/** A repeating project's steps as tiles, when it is due again and how the last run went. */
 function Flow(props: PageProps & { readonly background: Background }) {
   const { project, data, background } = props;
-  const clock: Clock = { now: data.now, timeZone: data.timeZone };
-  const { last, schedule, nextAt, latestAfterDays } = background;
-  const fact = (name: string, tip: string, value: ComponentChildren) => h("div", { className: "pj-fact" }, [
-    h("dt", null, h(Tooltip, { text: tip, children: name })),
-    h("dd", null, value),
+  const { steps, schedule, nextAt, last, latestAfterDays } = background;
+  const clock = clockOf(data);
+  const next = schedule === null || nextAt === null || project.paused ? null : nextAt;
+  const waits = latestAfterDays === null ? ""
+    : ` More important work may go first, but for ${latestAfterDays} days at most.`;
+  return h("section", { className: "pp-flow" }, [
+    h("ol", { className: "pp-steps" }, steps.map((step, index) => h("li", { key: index },
+      h(Tooltip, { text: `Step ${index + 1} of ${steps.length}, done in this order each time.`,
+        children: [h("b", null, String(index + 1)), h("span", null, step)] })))),
+    note("p", schedule === null ? "It never starts by itself: only when somebody presses Run."
+      : `${schedule}${next === null ? "" : `, next ${formatFull(next, data.timeZone)}`}.${waits}`,
+    { className: "pp-next" }, [
+      h("strong", null, next !== null ? h(WhenText, { at: next, clock })
+        : schedule === null ? "On press" : "Paused"),
+      h("span", null, schedule ?? "Runs when you press Run"),
+    ]),
+    last !== null && !last.ok ? null : note("p", "How the last run went.", { className: "pp-last" }, last === null
+      ? "It has not run yet."
+      : [h("b", { "aria-label": "Went well" }, "✓"), h("span", null, last.text), h(Age, { at: last.at, clock })]),
   ]);
-  return h(Section, {
-    title: "Each run", className: "pj-flow",
-    tip: "Background work: the same steps every time, with no plan that ends.",
-    children: [
-      h("ol", { className: "pj-steps" }, background.steps.map((step, index) => h("li", { key: index },
-        h(Tooltip, { text: `Step ${index + 1} of ${background.steps.length}, done in this order each time.`,
-          children: step })))),
-      h("dl", { className: "pj-facts" }, [
-        fact("Runs", schedule === null ? "It never starts by itself: only when somebody presses Run now."
-          : "When it starts by itself. More important work may go first.", note("span",
-          schedule === null ? "It never starts by itself." : "Its schedule.", {},
-          schedule ?? "Only when you press the button")),
-        latestAfterDays === null || schedule === null ? null : fact("Waits",
-          "It lets more important work go first, but not for ever.", note("span",
-          "After this long it is started even if other work waits.", {},
-          `at the latest after ${latestAfterDays} days`)),
-        fact("Last run", "How it went the last time.", last === null
-          ? note("span", "It has not run yet.", {}, "Never yet")
-          : h("span", { className: "pj-last" }, [
-            h(Age, { at: last.at, clock }),
-            note("span", last.ok ? "All its steps were done." : "It stopped early.",
-              { className: last.ok ? "status-ok" : "status-error" }, last.ok ? "✓ Went well" : "✕ Failed"),
-            note("span", "What it found.", { className: "pj-found" }, last.text),
-          ])),
-        nextAt === null || schedule === null || project.paused ? null : fact("Next",
-          "When it is due again.", [h(TimeAt, { at: nextAt, clock }), note("span", "How long until then.",
-            { className: "pj-aside" }, `in ${formatDuration(Date.parse(nextAt) - Date.parse(data.now))}`)]),
-      ]),
-      mayManage(data, project) ? h(RunNow, props) : null,
-    ],
-  });
 }
 
-function Colour(props: PageProps & { readonly settings: LinkProps }) {
-  const { project, data, settings } = props;
-  return h("div", { className: "pj-colour" }, [
+type Drawer = "lately" | "goals" | "reports" | "suggestions";
+
+/** The panel flows out of the tile that opened it. Only vivid. */
+function unfold(panel: HTMLElement, tile: Element): void {
+  if (typeof panel.animate !== "function" || motionLevel() !== "vivid") return;
+  const to = panel.getBoundingClientRect();
+  const from = tile.getBoundingClientRect();
+  const left = Math.max(0, Math.round(from.left - to.left));
+  const right = Math.max(0, Math.round(to.right - from.right));
+  panel.animate([
+    { clipPath: `inset(0px ${right}px 100% ${left}px round 12px)` },
+    { clipPath: "inset(0px 0px 0% 0px round 10px)" },
+  ], { duration: MS.pop, easing: "cubic-bezier(0.2, 0.8, 0.25, 1)" });
+}
+
+function Lately(props: PageProps) {
+  const { project, data } = props;
+  const [shown, setShown] = useState(SOME);
+  if (project.lately.length === 0) return note("p", "What gets done is noted here.", {}, "Nothing done yet.");
+  return h("div", null, [
+    h("ul", { className: "pp-lately" }, project.lately.slice(0, shown).map((done) => h("li", { key: done.id }, [
+      h("span", null, done.text), h(Age, { at: done.at, clock: clockOf(data) }),
+    ]))),
+    project.lately.length <= shown ? null : h(Tooltip, { text: "Shows what was done before these.", control: true,
+      children: h("button", { type: "button", className: "button button--quiet",
+        onClick: () => setShown(shown + SOME) }, "More") }),
+  ]);
+}
+
+const GOAL_TIPS = { done: "Reached.", doing: "Being worked on.", open: "Not started yet." } as const;
+
+function Goals(props: PageProps) {
+  return h("ul", { className: "pp-goals" }, props.project.goals.map((goal) => h("li", { key: goal.id },
+    note("div", GOAL_TIPS[goal.state], { className: `pp-goal pp-goal--${goal.state}` }, [
+      h("span", null, goal.text),
+      h("span", { className: "unseen" }, GOAL_TIPS[goal.state]),
+    ]))));
+}
+
+function ReportBody(props: { readonly report: Report }) {
+  return h("div", { className: "pp-article" }, props.report.blocks.map((block, index) =>
+    "heading" in block ? h("h3", { key: index }, block.heading)
+      : "text" in block ? h("p", { key: index }, block.text)
+        : h("ul", { key: index }, block.list.map((item) => h("li", { key: item }, item)))));
+}
+
+function Reports(props: PageProps) {
+  const { project, data } = props;
+  const [open, setOpen] = useState<string | null>(null);
+  return h("ul", { className: "pp-reports" }, project.reports.map((report) => h("li", { key: report.id }, [
     h(Tooltip, {
-      text: `The project's colour, ${colorName(project.color)}: how you know what is its own, everywhere.`,
-      children: h("span", { className: "pj-swatch-line" }, [
-        h("span", { className: "pj-swatch", "aria-hidden": "true" }),
-        h("code", null, project.color),
-      ]),
-    }),
-    mayManage(data, project) ? h(Tooltip, {
-      text: "Opens the colour picker, where every project's colour is chosen.",
+      text: `Written ${formatFull(report.at, data.timeZone)}. ${open === report.id ? "Press to close it."
+        : "Press to read it here."}`,
       control: true,
-      children: h("a", { className: "link-button", ...settings }, "Change colour"),
-    }) : null,
+      className: "pp-report-wrap",
+      children: h("button", { type: "button", className: "pp-report", "aria-expanded": open === report.id
+        ? "true" : "false", onClick: () => setOpen(open === report.id ? null : report.id) }, report.title),
+    }),
+    open === report.id ? h(ReportBody, { report }) : null,
+  ])));
+}
+
+function Suggestions(props: PageProps) {
+  const { project, data, actions } = props;
+  const manage = mayManage(data, project);
+  const answer = (id: string, label: string, take: boolean, tip: string) => h(Tooltip, {
+    text: tip,
+    control: true,
+    children: h("button", { type: "button", className: take ? "button" : "button button--quiet",
+      onClick: () => actions.decideSuggestion(project.id, id, take) }, label),
+  });
+  return h("ul", { className: "pp-suggestions" }, project.suggestions.map((item) => h("li", { key: item.id }, [
+    h("span", null, item.text),
+    manage ? h("span", { className: "pp-answers" }, [
+      answer(item.id, "Take it", true, "It joins the project's work."),
+      answer(item.id, "Drop it", false, "Nothing is done with it."),
+    ]) : null,
+  ])));
+}
+
+const DRAWERS = { lately: Lately, goals: Goals, reports: Reports, suggestions: Suggestions } as const;
+
+function Tiles(props: PageProps & { readonly decisions: LinkProps }) {
+  const { project, decisions } = props;
+  const [open, setOpen] = useState<Drawer | null>(null);
+  const panel = useRef<HTMLDivElement | null>(null);
+  const tiles = useRef<HTMLDivElement | null>(null);
+  const id = useId();
+  useLayoutEffect(() => {
+    const tile = tiles.current?.querySelector('[aria-expanded="true"]');
+    if (panel.current !== null && tile !== null && tile !== undefined) unfold(panel.current, tile);
+  }, [open]);
+  const goalsDone = project.goals.filter((goal) => goal.state === "done").length;
+  const content = (label: string, value: string) => [h("b", null, value), h("span", null, label)];
+  const drawer = (name: Drawer, label: string, value: string, tip: string) => h(Tooltip, {
+    key: name, text: tip, control: true, className: "pp-tile-wrap",
+    children: h("button", { type: "button", className: "pp-tile flow", "aria-pressed": open === name
+      ? "true" : "false", "aria-expanded": open === name ? "true" : "false",
+    ...(open === name ? { "aria-controls": id } : {}), onClick: () => setOpen(open === name ? null : name) },
+    content(label, value)),
+  });
+  // one that has nothing left in it closes
+  const shown = open === "suggestions" && project.suggestions.length === 0 ? null : open;
+  return h("section", { className: "pp-more" }, [
+    h("div", { className: "pp-tiles", ref: tiles, "data-one": true }, [
+      project.lately.length === 0 ? null : drawer("lately", "Lately", String(project.lately.length),
+        "What was done, the newest first."),
+      project.goals.length === 0 ? null : drawer("goals", "Goals", `${goalsDone}/${project.goals.length}`,
+        "What the project is meant to reach, and how much of it is."),
+      project.reports.length === 0 ? null : drawer("reports", "Reports", String(project.reports.length),
+        "Longer write-ups and the project's other documents."),
+      project.suggestions.length === 0 ? null : drawer("suggestions", "Proposed",
+        String(project.suggestions.length), "What AFClaude's workers propose. Nothing happens until you answer."),
+      h(Tooltip, {
+        key: "decisions", text: "Opens what was decided for this project, in the words used.", control: true,
+        className: "pp-tile-wrap",
+        children: h("a", { className: "pp-tile", href: decisions.href, onClick: (event: MouseEvent) => {
+          const tile = event.currentTarget as Element;
+          decisions.onClick(event);
+          if (event.defaultPrevented) openOut(tile);
+        } }, content("Decisions", String(project.decisions))),
+      }),
+    ]),
+    shown === null ? null : h("div", { key: shown, id, ref: panel, className: "pp-panel" },
+      h(DRAWERS[shown], props)),
+  ]);
+}
+
+/** The last line: what rarely changes, opened in place. */
+function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
+  const { project, data, actions, page } = props;
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const manage = mayManage(data, project);
+  const fixed = !manage || project.builtIn;
+  const line = manage ? "Name, purpose, colour, people" : "Purpose and colour";
+  const link = (to: "settings" | "people", label: string, tip: string): ComponentChildren => h(Tooltip, {
+    text: tip, control: true, children: h("a", { className: "button button--quiet", ...page(to) }, label),
+  });
+  return h("section", { className: "pp-settings" }, [
+    h(Tooltip, {
+      text: manage ? "What this project is called and for, how it looks and who is in it."
+        : "What this project is for, and its colour.",
+      control: true,
+      className: "pp-line-wrap",
+      children: h("button", { type: "button", className: "pp-line", "aria-expanded": open ? "true" : "false",
+        "aria-controls": open ? id : undefined, onClick: () => setOpen(!open) }, line),
+    }),
+    !open ? null : h("div", { key: "panel", id, className: "pp-panel" }, [
+      fixed ? null : h(Editable, {
+        key: "name", as: "p", className: "pj-title", value: project.name, what: "name",
+        tip: "The project's name, shown everywhere and told to Claude. Press Rename to change it.",
+        button: "Rename", required: true, onSave: (name) => actions.rename(project.id, name),
+      }),
+      project.builtIn ? h("p", { key: "built" }, "AFClaude's own project: its name and purpose stay.") : null,
+      fixed ? note("p", "What the project is for.", { className: "pj-description" }, project.about)
+        : h(Editable, {
+          key: "about", as: "p", className: "pj-description", value: project.about, what: "description",
+          multiline: true, tip: "The goal AFClaude works towards. A change is told to Claude once.",
+          button: "Edit", placeholder: "What is it for?", onSave: (about) => actions.describe(project.id, about),
+        }),
+      h("div", { key: "links", className: "pp-links" }, [
+        h("span", { className: "pp-swatch", role: "img", "aria-label": `Colour: ${colorName(project.color)}` }),
+        manage ? link("settings", "Change colour", "Opens the colour picker.") : null,
+        manage ? link("people", "People", "Who sees this project and who runs it.") : null,
+      ]),
+    ]),
   ]);
 }
 
 export function ProjectPage(props: PageProps & { readonly back: LinkProps; readonly page: ProjectsProps["page"] }) {
   const { project, back, page } = props;
-  const link = (name: "decisions" | "docs", label: string, count: number, tip: string) => h(Tooltip, {
-    text: tip,
-    control: true,
-    children: h("a", { className: "pj-link", ...page(name) }, [label, h("span", { className: "pj-aside" },
-      String(count))]),
-  });
-  return h("article", themed("pj-page", project), [
-    h(Tooltip, { text: "Back to all projects.", control: true, className: "pj-back",
-      children: h("a", { className: "link-button", ...back }, "‹ All projects") }),
+  return h("article", themed("pp", project), [
+    h(Tooltip, { text: "Back to all projects.", control: true, className: "page-back",
+      children: h("a", { ...back }, "‹ Projects") }),
+    h("h1", { className: "unseen" }, project.name),
+    h(Trouble, props),
     h(Head, props),
-    h(About, props),
-    h("div", { className: "pj-columns" }, [
-      h(Conversation, props),
-      h("div", { className: "pj-side" }, [
-        project.background !== null ? h(Flow, { ...props, background: project.background })
-          : project.phases.length > 0 ? h(Plan, props) : null,
-        isEmpty(project) ? h(Empty, props) : null,
-        h("nav", { className: "pj-links", "aria-label": `More of ${project.name}` }, [
-          link("decisions", "Decisions", project.decisions, "What was settled for this project, in the words used."),
-          link("docs", "Notes", project.notes, "Its goals, its progress and what went wrong."),
-        ]),
-        h(Colour, { ...props, settings: page("settings") }),
-      ]),
-    ]),
+    h(Conversation, props),
+    project.background === null ? h(Plan, props) : h(Flow, { ...props, background: project.background }),
+    h(Tiles, { ...props, decisions: page("decisions") }),
+    h(Settings, props),
   ]);
 }
