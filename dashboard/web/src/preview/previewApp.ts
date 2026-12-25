@@ -184,7 +184,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
   const [askZone, setAskZone] = useState(false);
   const [checks, setChecks] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
-  const [motion, setMotionChoice] = useState<MotionSetting>("on");
+  const [motion, setMotionChoice] = useState<MotionSetting>("vivid");
   useEffect(() => setMotion(motion), [motion]);
   const show = (next: Scenario): void => {
     setScenario(next);

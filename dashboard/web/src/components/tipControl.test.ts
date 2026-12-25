@@ -383,7 +383,7 @@ test("a tooltip's words and hint read at 4.5:1 whatever the thing's colour", () 
 });
 
 test("with animations off or reduced motion a tooltip only appears and goes", (t) => {
-  t.after(() => setMotion("on"));
+  t.after(() => setMotion("vivid"));
   let animated = 0;
   const bubble = { animate: () => { animated += 1; return {}; } } as unknown as HTMLElement;
   const box = { left: 0, top: 0, width: 100, height: 40 };

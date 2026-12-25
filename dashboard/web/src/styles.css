@@ -2876,6 +2876,7 @@ select {
   padding-inline-start: 1.25rem;
   max-width: 34rem;
   text-align: start;
+}
 
 /* ---- the guide behind "?" (guide.ts) ---------------------------------------- */
 
@@ -2979,4 +2980,113 @@ select {
 .touch-log pre {
   margin: 0 0 6px;
   white-space: pre-wrap;
+}
+
+/* ---- flow ------------------------------------------------------------------
+   A button's fill is a liquid on its ::before (flow.ts moves it). At rest it is all there (on) or all gone, so
+   without movement nothing is missing. --flow-fill: the fill, any background; --flow-ink: the text on it;
+   --flow-border: the width of the border the fill also covers. Without --flow-fill a press washes the
+   button's own text colour over it, faintly. */
+
+button,
+summary,
+.flow,
+.nav-link,
+.subnav-link,
+.preview-link {
+  position: relative;
+  isolation: isolate;
+}
+
+button::before,
+summary::before,
+.flow::before,
+.nav-link::before,
+.subnav-link::before,
+.preview-link::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--flow-border, 0px));
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--flow-fill, color-mix(in srgb, currentColor 24%, transparent));
+  pointer-events: none;
+  clip-path: inset(0 0 0 100%);
+}
+
+.link-button::before {
+  inset: 0 -0.3rem;
+  border-radius: 4px;
+}
+
+:is(.flow,.option,.nav-link,.verbose-toggle,.filetest-button):is([aria-pressed="true"],[aria-checked="true"],[aria-current],[data-on="true"])::before {
+  clip-path: none;
+}
+
+/* two colours as the border too: a ring of --flow-edge over a border that only keeps the room */
+.flow--edged {
+  border-color: transparent;
+}
+
+.flow--edged::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--flow-border, 2px));
+  padding: var(--flow-border, 2px);
+  border-radius: inherit;
+  background: var(--flow-edge);
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.flow:is([aria-pressed="true"],[aria-checked="true"],[data-on="true"]) {
+  color: var(--flow-ink, var(--on-accent));
+}
+
+.option {
+  --flow-fill: var(--accent);
+}
+
+.option--picked,
+.option--picked .option-key {
+  background: transparent;
+  color: var(--on-accent);
+}
+
+.verbose-toggle {
+  --flow-fill: var(--accent);
+  --flow-border: 1px;
+}
+
+.verbose-toggle--on {
+  background: transparent;
+}
+
+.nav-link {
+  --flow-fill: var(--accent-soft);
+}
+
+.nav-link[aria-current] {
+  background: transparent;
+}
+
+.filetest-button {
+  --flow-fill: var(--accent);
+  --flow-border: 1px;
+}
+
+.filetest-button[aria-pressed="true"] {
+  background: transparent;
+}
+
+/* the colour of what has a state is the liquid's to change: no fading beside it */
+:root:not([data-motion="off"]) :is(.flow,.option,.nav-link,.verbose-toggle,.filetest-button) {
+  transition-property: transform, box-shadow, border-color;
+}
+
+/* its own colour changes while the liquid passes it */
+:root:not([data-motion="off"]) .option-key {
+  transition: color 80ms 70ms;
 }
