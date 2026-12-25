@@ -1199,13 +1199,14 @@ h3 {
 }
 
 /* yellow: these still wait for the task-manager (D-378) */
-.queued > .tooltip > .link-button:not([aria-expanded="true"]) {
+.queued > .tooltip > .link-button {
   color: var(--waiting);
 }
 
-/* open, the yellow is in the fill */
-.queued > .tooltip > .link-button {
+/* open, the yellow is in the fill and the words are the page's */
+.queued > .tooltip > .link-button[aria-expanded="true"] {
   --flow-fill: color-mix(in srgb, var(--waiting) 30%, transparent);
+  color: var(--fg);
 }
 
 .queued-list {
