@@ -1,4 +1,4 @@
-// The few line icons of the navigation and the top bar, drawn inline (no icon font or package;
+// The few line icons of the navigation, the top bar and warnings, drawn inline (no icon font or package;
 // img-src and font-src stay 'self'). Presentation attributes only, no `style`.
 import { h } from "preact";
 
@@ -13,6 +13,7 @@ const PATHS = {
   pause: "M9 6v12M15 6v12",
   play: "M8 5l11 7-11 7z",
   clip: "M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7",
+  warn: "M12 4 2.5 20h19zM12 10v4.5M12 17.5v.01",
 } as const;
 
 export type IconName = keyof typeof PATHS;

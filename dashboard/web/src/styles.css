@@ -2259,13 +2259,13 @@ select {
   margin-bottom: 0.4rem;
 }
 
-.cp-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.55rem;
+/* filled while on, only the border while off (the flow) */
+.cp-only {
+  --flow-fill: var(--accent);
+  --flow-border: 2px;
   min-height: 44px;
-  padding: 0 0.95rem 0 0.4rem;
-  border: 2px solid var(--field-border);
+  padding: 0 1.1rem;
+  border: 2px solid var(--accent);
   border-radius: 999px;
   background: transparent;
   color: var(--fg);
@@ -2274,26 +2274,25 @@ select {
   cursor: pointer;
 }
 
-.cp-switch[aria-checked="true"] {
-  border-color: var(--accent);
+/* what one's own colours cost: the sign is amber, the words say it too */
+.cp-upkeep {
+  display: flex;
+  flex: 1 1 14rem;
+  align-items: flex-start;
+  gap: 0.45rem;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.35;
 }
 
-.cp-switch .sw-track {
-  width: 46px;
-  height: 26px;
-}
-
-.cp-switch .sw-knob {
-  width: 20px;
-  height: 20px;
-}
-
-.cp-switch .sw-track[data-side="right"] .sw-knob {
-  left: calc(100% - 23px);
+.cp-upkeep .icon {
+  flex: none;
+  color: var(--status-warn);
 }
 
 .cp-whose-text {
-  flex: 1 1 12rem;
+  flex: 1 1 100%;
+  margin: 0;
   color: var(--muted);
   font-size: 13px;
 }
@@ -2558,10 +2557,76 @@ select {
   white-space: nowrap;
 }
 
+/* ---- a new project's colour (D-496) ---------------------------------------- */
+
 .cp-new {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+
+.cp-step h3 {
+  margin: 0 0 0.2rem;
+  font-size: 19px;
+}
+
+.cp-step p {
+  margin: 0;
+}
+
+.cp-step-count {
+  margin-right: 0.5rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+/* the two colours side by side: a dashed rim before there is one, the colour as a rim while it is chosen,
+   filled once it is; the step one is in has a ring */
+.cp-swatches {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.cp-swatches > * {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.cp-swatch {
+  --flow-fill: var(--p-fill);
+  --flow-border: 3px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 52px;
+  padding: 0.3rem 0.75rem;
+  border: 3px solid var(--p);
+  border-radius: var(--radius);
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.cp-swatch small {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.cp-swatch--empty {
+  border-style: dashed;
+  border-color: var(--field-border);
+  color: var(--muted);
+}
+
+.cp-swatch[data-current] {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+
+.flow.cp-swatch[data-on="true"] {
+  border-color: transparent;
+  color: var(--p-on);
 }
 
 .dialog--wide {
@@ -2575,11 +2640,25 @@ select {
 .cp-new-buttons {
   position: sticky;
   bottom: -1.25rem;
+  z-index: 2;
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 0.6rem;
+  gap: 0.4rem 0.6rem;
   padding: 0.6rem 0;
+  border-top: 1px solid var(--field-border);
   background: var(--surface);
+}
+
+.cp-new-closing {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.cp-new-buttons .cp-new-close {
+  margin-right: auto;
 }
 
 /* filled while on, only the border while off (the flow): --fill is flat blocks side by side, in the same
