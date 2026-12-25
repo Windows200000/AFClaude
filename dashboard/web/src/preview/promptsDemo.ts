@@ -2,7 +2,8 @@
 import { h } from "preact";
 import { useState } from "preact/hooks";
 import { PromptsPage, type PromptsActions, type PromptsData } from "../views/prompts.ts";
-import type { Moment, Prompt, PromptProject, Variable } from "../views/promptsModel.ts";
+import { VARIABLES } from "../views/promptVariables.ts";
+import type { Moment, Prompt, PromptProject } from "../views/promptsModel.ts";
 import type { Role } from "../views/types.ts";
 
 export const PROMPT_STATES = [
@@ -20,20 +21,6 @@ export function promptsRole(state: PromptState): Role {
   return state === "editor" || state === "viewer" ? state : "owner";
 }
 
-export const VARIABLES: Readonly<Record<string, Variable>> = {
-  reason: { what: "Why AFClaude started or went on", sample: "there is room left in this session" },
-  progress: { what: "Where the last run stopped", sample: "The sign-in page is built, its tests are not." },
-  reset: { what: "When the session's usage starts again", sample: "14:00" },
-  remaining: { what: "How much of the session is left", sample: "35%" },
-  handoff: { what: "The notes saved before the chat was cleared", sample: "Done: the form. Next: the tests." },
-  tasks: { what: "The tasks of this session", sample: "Build the sign-in page" },
-  message: { what: "What you wrote", sample: "Please start with the phone layout." },
-  days: { what: "The number of days the review looks back", sample: "7" },
-  notes_place: { what: "Where this project's progress notes are", sample: "the progress notes" },
-  goals_place: { what: "Where this project's goals are", sample: "the goal list" },
-  project_note: { what: "A line of your own for this project; empty leaves no line", sample: "" },
-};
-
 const make = (key: string, moment: Moment, name: string, what: string, usedBy: readonly string[],
   system: readonly string[], project: readonly string[], text: string): Prompt =>
   ({ key, moment, name, what, usedBy, system, project, text, override: null });
@@ -46,38 +33,38 @@ const AFTER = "After a chat was cleared";
 
 export const PROMPTS: readonly Prompt[] = [
   make("project_start", "start", "First start of a project", "Gets Claude going on a project it has not seen.",
-    [START], [], ["goals_place"], "Read {goals_place} first.\nThen make a short plan and begin with the first step."),
-  make("nightly_task", "start", "A task due tonight", "Starts one task that was set for the night.",
+    [START], [], ["goals_location"], "Read {goals_location} first.\nThen make a short plan and begin with the first step."),
+  make("nightly_tasks_due", "start", "A task due tonight", "Starts one task that was set for the night.",
     [START], ["tasks"], [], "These tasks are due tonight:\n{tasks}\nTake them one at a time."),
   make("continue", "go_on", "Carry on", "Sends Claude back to work when there is room again.",
     [RUN, STALL], ["reason", "progress"], [],
-    "Carry on with your work: {reason}.\nLast time you got this far:\n{progress}\nCheck it still holds before you build on it."),
+    "Carry on with your work: {reason}.\nRead {progress} and pick up from its latest state.\nCheck it still holds before you build on it."),
   make("fillup", "go_on", "One more go before the session end reset", "Asks for small work when a session still has room.",
     [RUN], ["reason", "progress", "remaining", "reset"], [],
     "You go on because {reason}.\n{remaining} of this session is left, until {reset}.\nPick small work that can be finished by then.\n{progress}"),
   make("compact_resume", "go_on", "After a cleared chat", "Hands the notes back to a fresh chat.",
     [AFTER], ["handoff"], [], "The chat was cleared. These are your notes:\n{handoff}\nGo on from there."),
   make("session_end_save", "end", "Save your notes", "Asks for notes before a session ends.",
-    [SAVE], ["tasks"], ["notes_place"],
-    "This session ends soon.\nWrite down what is done and what is left for: {tasks}.\nPut it in {notes_place}."),
+    [SAVE], ["tasks"], ["progress_location"],
+    "This session ends soon.\nWrite down what is done and what is left, with {tasks}.\nPut it in {progress_location}."),
   make("session_end_save_retry", "end", "Ask for the notes again", "Used when the first answer held no notes.",
-    [SAVE], ["tasks"], [], "No notes arrived yet. Save them now for: {tasks}."),
+    [SAVE], ["tasks"], [], "No notes arrived yet. Save them now with {tasks}."),
   make("inbox_now", "messages", "A message to read at once", "Delivers what you wrote that can't wait.",
-    [RUN], ["message"], [], "A message for you, answer it now:\n{message}"),
+    [RUN], ["text"], [], "A message for you, answer it now:\n{text}"),
   make("inbox_notes", "messages", "Messages for the next run", "Delivers what you wrote that could wait.",
-    [RUN, START], ["message"], [], "While you were away, this was written:\n{message}"),
+    [RUN, START], ["notes"], [], "While you were away, this was written:\n{notes}"),
   make("usage_review", "reviews", "Weekly look back", "Asks how the usage could have been spent better.",
-    ["Usage review"], ["days"], [], "Look at the last {days} days.\nSay where time and usage were lost, and what to do about it."),
+    ["Usage review"], ["since"], [], "Look at what happened since {since}.\nSay where time and usage were lost, and what to do about it."),
   make("manager", "rules", "Rules of a task-manager", "How the Claude that runs a project has to work.",
-    [RUN, START, AFTER], [], ["goals_place", "notes_place", "project_note"],
-    "You run this project and hand the work out.\nThe goals are in {goals_place}.\nKeep {notes_place} up to date.\n{project_note}\nAsk before you delete anything."),
+    [RUN, START, AFTER], [], ["goals_location", "progress_location", "project_notes"],
+    "You run this project and hand the work out.\nThe goals are in {goals_location}.\nKeep {progress_location} up to date.\n{project_notes}\nAsk before you delete anything."),
   make("guard_respect", "rules", "Respect the safety checks", "Keeps Claude from working around a refusal.",
     [RUN, START, STALL, AFTER], [], [], "If a safety check refuses something, do not work around it.\nSay so and go on with the rest."),
 ];
 
 const VALUES: readonly Readonly<Record<string, string>>[] = [
-  { goals_place: "GOALS.md", notes_place: "PROGRESS.md", project_note: "Keep the pages fast on a phone." },
-  { goals_place: "the wiki page “Plan”", notes_place: "the wiki page “Log”" },
+  { goals_location: "GOALS.md", progress_location: "PROGRESS.md", project_notes: "Keep the pages fast on a phone." },
+  { goals_location: "the wiki page “Plan”", progress_location: "the wiki page “Log”" },
 ];
 
 export function promptProjects(projects: readonly { id: string; name: string; color: string;
@@ -92,11 +79,11 @@ function edited(at: string): Prompt[] {
   return PROMPTS.map((prompt) => {
     if (prompt.key === "continue") {
       return { ...prompt, override: { defaultChanged: false, updatedAt: at,
-        body: "Carry on with your work: {reason}.\nLast time you got this far:\n{progress}\nRun the tests before you build on it.\nKeep your answers short." } };
+        body: "Carry on with your work: {reason}.\nRead {progress} and pick up from its latest state.\nRun the tests before you build on it.\nKeep your answers short." } };
     }
     if (prompt.key === "session_end_save") {
       return { ...prompt, override: { defaultChanged: true, updatedAt: at,
-        body: "This session ends soon.\nWrite down what is done and what is left for: {tasks}.\nName the files you changed.\nPut it in {notes_place}." } };
+        body: "This session ends soon.\nWrite down what is done and what is left, with {tasks}.\nName the files you changed.\nPut it in {progress_location}." } };
     }
     return prompt;
   });

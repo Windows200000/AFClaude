@@ -26,6 +26,8 @@ import { PreviewApp } from "../preview/previewApp.ts";
 import { sample, SCENARIOS } from "../preview/samples.ts";
 import { CHECK_WORDS } from "./healthModel.ts";
 import { UsageTiles } from "./tiles.ts";
+import { placeholderTip } from "./prompts.ts";
+import { VARIABLES } from "./promptVariables.ts";
 import { sampleAccount } from "../preview/previewAuth.ts";
 import type { StepUpView } from "../auth/stepup.ts";
 import type { FakeElement } from "../testing/dom.ts";
@@ -388,7 +390,10 @@ test("every explanation shown is short, marks its technical words and shows few 
       `Now: ${shownValue(setting)}.${setting.default === null || setting.default === "unset" ? ""
         : ` Default: ${shownValue(setting, setting.default)}.`}`])]));
   assert.equal(new Set(rows.map(([where]) => where.split(" ")[2])).size, Object.keys(SETTING_TEXTS).length);
-  const shown = [...bubbles, ...[...AREAS, ...rows].map(([where, text]: readonly [string, Text]) =>
+  // every placeholder's hint (D-615), also the ones the preview's texts don't use
+  const holes = Object.entries(VARIABLES).flatMap(([name, variable]) => [variable, ...Object.values(variable.in ?? {})]
+    .map((one): readonly [string, Text] => [`placeholder ${name}`, placeholderTip(one, variable.example !== undefined)]));
+  const shown = [...bubbles, ...[...AREAS, ...rows, ...holes].map(([where, text]: readonly [string, Text]) =>
     ({ where, words: plain(text), outside: bare(text), label: "", marks: [...refsOf(text)] }))];
   const wrong = new Map<string, string>();
   for (const { where, words, outside, label, marks } of shown) {
