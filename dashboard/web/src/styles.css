@@ -93,6 +93,11 @@
   box-sizing: border-box;
 }
 
+/* no blue box of the phone's browser around what is pressed: things show a press in their own colour (inherited by all) */
+:root {
+  -webkit-tap-highlight-color: transparent;
+}
+
 body {
   margin: 0;
   background: var(--bg);
