@@ -16,6 +16,8 @@ import { sampleAccount } from "../preview/previewAuth.ts";
 import { sample, SCENARIOS, type Scenario } from "../preview/samples.ts";
 import { ROUTES, type NavigationEnv } from "../router.ts";
 import { Shell } from "../shell.ts";
+import { HEALTH_STATES, healthRole, healthSample } from "../preview/healthDemo.ts";
+import { HealthPage } from "./health.ts";
 import { cssRules, drawsBox } from "../testing/css.ts";
 import { FakeElement, fakeDom, settle } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
@@ -146,7 +148,7 @@ test("no box sits inside another box, on any page or state", async () => {
     Array(3).fill("problem inside queued-list"));
   assert.deepEqual(await nested(parse('<div class="dialog"><div class="qr"></div></div>')).then((found) => found.length), 3);
   for (const scenario of SCENARIO_NAMES) {
-    for (const path of ["/", "/login", "/setup", "/account", "/settings"]) {
+    for (const path of ["/", "/login", "/setup", "/account", "/settings", "/status"]) {
       assert.deepEqual(await nested(parse(page(scenario, path))), [], `${scenario} ${path}`);
     }
   }
@@ -751,11 +753,21 @@ const INTERNAL = [
 test("no internal word is shown anywhere, tooltips included", () => {
   for (const scenario of SCENARIO_NAMES) {
     for (const path of scenario === "typical" ? ["/", "/nope", ...ROUTES.map((route) => route.path)] : ["/"]) {
-      const words = shownWords(page(scenario, path));
+      const shown = shownWords(page(scenario, path));
+      // the Health page names the one program its reader may have to install (D-164)
+      const words = path === "/status" ? shown.replace(/\btmux\b/g, "") : shown;
       for (const pattern of INTERNAL) {
         assert.equal(pattern.exec(words)?.[0], undefined, `${scenario} ${path} shows an internal word`);
       }
     }
+  }
+});
+
+test("the Health page adds no box in a box in any state (D-442)", async () => {
+  for (const { id } of HEALTH_STATES) {
+    const html = render(h(HealthPage, { data: healthSample(id, sample("typical").now, "Europe/Berlin"),
+      role: healthRole(id), actions: { check: nothing, reload: nothing } }));
+    assert.deepEqual(await nested(parse(html)), [], id);
   }
 });
 
