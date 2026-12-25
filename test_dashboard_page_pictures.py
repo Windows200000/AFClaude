@@ -110,6 +110,10 @@ class Pictures(DbCase):
             with self.subTest(name):
                 self.assertEqual(self.seen_by(self.picture(**item)), want)
 
+    def test_the_endpoint_and_its_role(self):
+        self.assertEqual([(e.name, e.method, e.access, e.role) for e in pictures.ENDPOINTS],
+                         [("picture", "GET", "session", "viewer")])
+
     def test_the_bytes_and_their_headers(self):
         picture = self.picture(notice_id=self.notice(self.a))
         r = self.clients["editor a"].get(f"/api/v1/pictures/{picture}")
