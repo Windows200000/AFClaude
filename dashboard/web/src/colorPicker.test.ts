@@ -5,7 +5,7 @@ import {
   CHECKS, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, type CheckId,
 } from "./colorMath.ts";
 import {
-  AREA_HEIGHT, AREA_WIDTH, areaColor, areaPixels, areaPoint, ColorPicker, hatchLevel, keyStep, MAX_AREA_CHROMA,
+  AREA_HEIGHT, AREA_WIDTH, areaColor, areaPixels, areaPoint, chromaScale, ColorPicker, hatchLevel, keyStep,
   MAX_LIGHTNESS, MIN_LIGHTNESS, notOnScreen, placeLabels, positionHex, shortReasons, underWhite,
 } from "./colorPicker.ts";
 import { sample } from "./preview/samples.ts";
@@ -50,8 +50,8 @@ function picker(value = "#2a8fa8", checks?: CheckId[]) {
 test("the area: one hue, colourfulness across, lightness up", () => {
   assert.deepEqual(areaColor(0, 0, 200), { l: MAX_LIGHTNESS, c: 0, h: 200 });
   const corner = areaColor(2, 2, 200);
-  assert.ok(Math.abs(corner.l - MIN_LIGHTNESS) < 1e-9 && corner.c === MAX_AREA_CHROMA);
-  const at = areaPoint(areaColor(0.3, 0.6, 10));
+  assert.ok(Math.abs(corner.l - MIN_LIGHTNESS) < 1e-9 && corner.c === chromaScale(200));
+  const at = areaPoint(areaColor(0.3, 0.6, 10), 10);
   assert.ok(Math.abs(at.x - 0.3) < 1e-9 && Math.abs(at.y - 0.6) < 1e-9);
 });
 
@@ -68,14 +68,14 @@ test("the picture: clear where no colour exists, hatched where it clashes", () =
   const plain = pixels();
   areaPixels(200, "dark", judge([], [], []), plain);
   const alpha = (x: number, y: number): number => plain[4 * (y * AREA_WIDTH + x) + 3]!;
-  assert.equal(alpha(AREA_WIDTH - 1, AREA_HEIGHT / 2), 0);
+  assert.equal(alpha(AREA_WIDTH - 1, 0), 0);
   assert.equal(alpha(10, AREA_HEIGHT / 2), 255);
   const { h: hue, c, l } = hexToLch(OTHERS[0]!.color);
   const before = pixels();
   areaPixels(hue, "dark", judge([], [], []), before);
   const hatched = pixels();
   areaPixels(hue, "dark", judge(OTHERS, ["others"], []), hatched);
-  const point = areaPoint({ l, c, h: hue });
+  const point = areaPoint({ l, c, h: hue }, hue);
   const start = 4 * (Math.round(point.y * AREA_HEIGHT) * AREA_WIDTH + Math.round(point.x * AREA_WIDTH));
   // a stripe passes within a period of any clashing spot
   assert.notDeepEqual([...hatched.slice(start, start + 4 * 16)], [...before.slice(start, start + 4 * 16)]);
@@ -91,7 +91,7 @@ test("the two looks draw the same slice differently", () => {
 });
 
 test("hatching gets denser with the score", () => {
-  assert.deepEqual([0, 0.1, 0.3, 1, 5].map(hatchLevel), [0, 0, 1, 2, 3]);
+  assert.deepEqual([0, 0.4, 0.6, 1.5, 5].map(hatchLevel), [0, 0, 1, 2, 3]);
 });
 
 test("the regions of the most similar colour are named, borders drawn between them", () => {
@@ -129,7 +129,7 @@ test("reasons are cut to the strongest and a count", () => {
 
 test("the text under the area: most similar colour, the clash, never a lock", () => {
   const { view, area } = picker();
-  assert.match(view.text(), /Most like Garden planner\. Clashes: too close to Garden planner/);
+  assert.match(view.text(), /Most similar: Garden planner\. Clashes: too close to Garden planner/);
   assert.equal(area.getAttribute("tabIndex"), "0");
 });
 
@@ -145,9 +145,9 @@ test("an arrow key on the area gives a new colour", async () => {
 test("a press picks, a move says what is there, an unavailable spot changes nothing", async () => {
   const { view, chosen, area } = picker("#2a8fa8");
   const hue = hexToLch("#2a8fa8").h;
-  await fire(area, "PointerMove", { clientX: AREA_WIDTH - 1, clientY: AREA_HEIGHT / 2, pointerType: "mouse" });
+  await fire(area, "PointerMove", { clientX: AREA_WIDTH - 1, clientY: 1, pointerType: "mouse" });
   assert.match(view.text(), /No screen shows/);
-  await fire(area, "PointerDown", { clientX: AREA_WIDTH - 1, clientY: AREA_HEIGHT / 2, pointerId: 1 });
+  await fire(area, "PointerDown", { clientX: AREA_WIDTH - 1, clientY: 1, pointerId: 1 });
   assert.equal(chosen.length, 0);
   const x = AREA_WIDTH * 0.2;
   const y = AREA_HEIGHT / 2;

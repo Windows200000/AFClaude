@@ -19,33 +19,51 @@ export const AREA_HEIGHT = 264;
  * (and interpolated, for smooth borders): a new hue has to be drawn while a finger drags the slider. */
 export const CELL = 8;
 export const GRID = 12;
-export const MAX_AREA_CHROMA = 0.32;
 export const MIN_LIGHTNESS = 0.3;
 export const MAX_LIGHTNESS = 0.92;
 const LIGHT_STEP = 0.01;
 const CHROMA_STEP = 0.01;
 const HUE_STEP = 10;
 /** From these clash scores on the hatching gets denser; below the first it is left out. */
-export const HATCH_FROM = [0.2, 0.7, 1.5] as const;
-const HATCH = [{ period: 16, width: 2, ink: 0.35 }, { period: 10, width: 3, ink: 0.55 },
-  { period: 6, width: 3, ink: 0.7 }] as const;
+export const HATCH_FROM = [0.5, 1.1, 2] as const;
+const HATCH = [{ period: 16, width: 2, ink: 0.22 }, { period: 11, width: 2, ink: 0.45 },
+  { period: 7, width: 3, ink: 0.6 }] as const;
 /** A chosen colour below this score has only small clashes. */
 export const SMALL_CLASH = 0.5;
 /** Other colours within this hue of the slice are dotted on it. */
 const SAME_HUE = 15;
 const MAX_LABELS = 5;
 const CACHED_SLICES = 40;
+/** A new slice gets its overlay once it has stayed this long: judging it takes longer than a frame. */
+const OVERLAY_MS = 90;
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
 
-/** Where a point of the area (0..1 from the left and from the top) lies in colour, at the slider's hue. */
-export function areaColor(x: number, y: number, hue: number): Lch {
-  return { l: MAX_LIGHTNESS - clamp01(y) * (MAX_LIGHTNESS - MIN_LIGHTNESS), c: clamp01(x) * MAX_AREA_CHROMA, h: hue };
+const scales = new Map<number, number>();
+
+/** The colourfulness at the area's right edge: the most this hue reaches at any lightness shown, so that every
+ * slice uses the whole width. */
+export function chromaScale(hue: number): number {
+  const key = Math.round(hue) % 360;
+  let scale = scales.get(key);
+  if (scale === undefined) {
+    scale = 0;
+    for (let l = MIN_LIGHTNESS; l <= MAX_LIGHTNESS; l += 0.01) scale = Math.max(scale, maxChroma(l, key));
+    scale *= 1.04;
+    scales.set(key, scale);
+  }
+  return scale;
 }
 
-/** The other way round: where a colour sits on the area, 0..1. */
-export function areaPoint({ l, c }: Lch): { readonly x: number; readonly y: number } {
-  return { x: clamp01(c / MAX_AREA_CHROMA), y: clamp01((MAX_LIGHTNESS - l) / (MAX_LIGHTNESS - MIN_LIGHTNESS)) };
+/** Where a point of the area (0..1 from the left and from the top) lies in colour, at the slider's hue. */
+export function areaColor(x: number, y: number, hue: number): Lch {
+  return { l: MAX_LIGHTNESS - clamp01(y) * (MAX_LIGHTNESS - MIN_LIGHTNESS), c: clamp01(x) * chromaScale(hue),
+    h: hue };
+}
+
+/** The other way round: where a colour sits on the slice of `hue`, 0..1. */
+export function areaPoint({ l, c }: Lch, hue: number): { readonly x: number; readonly y: number } {
+  return { x: clamp01(c / chromaScale(hue)), y: clamp01((MAX_LIGHTNESS - l) / (MAX_LIGHTNESS - MIN_LIGHTNESS)) };
 }
 
 /** The colour a position stands for: its own, or the most colourful one a screen has there. */
@@ -67,7 +85,7 @@ export function keyStep(position: Lch, key: string, shift: boolean): Lch | null 
   const shownC = Math.min(position.c, maxChroma(position.l, position.h));
   return {
     h: position.h,
-    c: chroma === 0 ? position.c : Math.min(MAX_AREA_CHROMA, Math.max(0, shownC + chroma * times * CHROMA_STEP)),
+    c: chroma === 0 ? position.c : Math.min(chromaScale(position.h), Math.max(0, shownC + chroma * times * CHROMA_STEP)),
     l: Math.min(MAX_LIGHTNESS, Math.max(MIN_LIGHTNESS, position.l + light * times * LIGHT_STEP)),
   };
 }
@@ -128,15 +146,16 @@ export function placeLabels(regions: readonly number[], columns: number,
 }
 
 /** One hue's slice as RGBA into `out` (clear where no screen colour exists, hatched where it clashes, with
- * the borders between the regions of the most similar colour), and the regions' labels. */
-export function areaPixels(hue: number, mode: Mode, rules: Judge, out: Uint8ClampedArray): AreaLabel[] {
+ * the borders between the regions of the most similar colour), and the regions' labels. Without `rules` the
+ * colours alone, which is quick enough to follow a finger. */
+export function areaPixels(hue: number, mode: Mode, rules: Judge | null, out: Uint8ClampedArray): AreaLabel[] {
   const picked = (x: number, y: number): Lch => {
     const spot = areaColor(x / AREA_WIDTH, y / AREA_HEIGHT, hue);
     return { ...spot, c: Math.min(spot.c, maxChroma(spot.l, hue)) };
   };
   const columns = AREA_WIDTH / GRID + 1;
   const grid: number[][] = [];
-  if (rules.against.length > 1) {
+  if (rules !== null && rules.against.length > 1) {
     for (let y = 0; y <= AREA_HEIGHT / GRID; y += 1) {
       for (let x = 0; x < columns; x += 1) {
         grid[y * columns + x] = rules.distances(lchToRgb(picked(x * GRID, y * GRID)));
@@ -145,7 +164,7 @@ export function areaPixels(hue: number, mode: Mode, rules: Judge, out: Uint8Clam
   }
   /** The most similar colour of a spot, by the four grid points around it. */
   const region = (x: number, y: number): number => {
-    if (grid.length === 0) return 0;
+    if (rules === null || grid.length === 0) return 0;
     const column = Math.min(columns - 2, Math.floor(x / GRID));
     const row = Math.min(AREA_HEIGHT / GRID - 1, Math.floor(y / GRID));
     const fx = x / GRID - column;
@@ -174,7 +193,7 @@ export function areaPixels(hue: number, mode: Mode, rules: Judge, out: Uint8Clam
     const drawnMax = maxChroma(drawnL, hue);
     const shade = l < 0.55 ? 255 : 0;
     for (let x = 0; x < AREA_WIDTH; x += 1) {
-      const c = (x + 0.5) / AREA_WIDTH * MAX_AREA_CHROMA;
+      const c = (x + 0.5) / AREA_WIDTH * chromaScale(hue);
       const at = 4 * (y * AREA_WIDTH + x);
       if (c > exists) {
         out[at + 3] = 0;
@@ -182,8 +201,8 @@ export function areaPixels(hue: number, mode: Mode, rules: Judge, out: Uint8Clam
       }
       const rgb = lchToRgb({ l: drawnL, c: Math.min(c, drawnMax), h: hue });
       const cell = Math.floor(y / CELL) * (AREA_WIDTH / CELL) + Math.floor(x / CELL);
-      const level = levels[cell] ??= hatchLevel(rules.assess(lchToRgb(picked(x - x % CELL + CELL / 2,
-        y - y % CELL + CELL / 2))).score);
+      const level = levels[cell] ??= rules === null ? 0 : hatchLevel(rules.assess(lchToRgb(picked(
+        x - x % CELL + CELL / 2, y - y % CELL + CELL / 2))).score);
       const hatch = level === 0 ? null : HATCH[level - 1]!;
       const stripe = hatch !== null && (x + y) % hatch.period < hatch.width;
       for (let channel = 0; channel < 3; channel += 1) {
@@ -209,7 +228,7 @@ export function areaPixels(hue: number, mode: Mode, rules: Judge, out: Uint8Clam
       }
     }
   }
-  if (rules.against.length === 0) return [];
+  if (rules === null || rules.against.length === 0) return [];
   const coarse = 4;
   const sampled: number[] = [];
   for (let y = coarse / 2; y < AREA_HEIGHT; y += coarse) {
@@ -269,12 +288,12 @@ function drawMarks(context: CanvasRenderingContext2D, marks: readonly { color: s
   for (const mark of marks) {
     const own = hexToLch(mark.color);
     if (Math.abs((own.h - position.h + 540) % 360 - 180) > SAME_HUE) continue;
-    const { x, y } = areaPoint(own);
+    const { x, y } = areaPoint(own, position.h);
     ring(x, y, 6, [[5, "#000000"], [3, "#ffffff"]]);
     context.fillStyle = mark.shade;
     context.fill();
   }
-  const spot = areaPoint({ ...position, c: Math.min(position.c, maxChroma(position.l, position.h)) });
+  const spot = areaPoint({ ...position, c: Math.min(position.c, maxChroma(position.l, position.h)) }, position.h);
   ring(spot.x, spot.y, 11, [[5, "#000000"], [2.5, "#ffffff"]]);
 }
 
@@ -338,6 +357,11 @@ function otherStripes(others: readonly NamedColor[]): Record<string, string> {
   return { "--a": colors[0]!, "--b": colors.at(-1)!, "--fill": `linear-gradient(105deg, ${stops.join(", ")})` };
 }
 
+interface Slice {
+  readonly image: ImageData;
+  readonly labels: AreaLabel[];
+}
+
 export interface ColorPickerProps {
   /** "#rrggbb" */
   readonly value: string;
@@ -366,7 +390,7 @@ export function ColorPicker(props: ColorPickerProps) {
   const [over, setOver] = useState<string | null>(null);
   const [labels, setLabels] = useState<readonly AreaLabel[]>([]);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const slices = useRef(new Map<string, { readonly image: ImageData; readonly labels: AreaLabel[] }>());
+  const slices = useRef(new Map<string, Slice>());
   const dragging = useRef(false);
   const whyId = useId();
 
@@ -393,29 +417,45 @@ export function ColorPicker(props: ColorPickerProps) {
     const element = canvas.current;
     // the tests' DOM draws nothing
     if (element === null || typeof element.getContext !== "function") return undefined;
+    let pause: ReturnType<typeof setTimeout> | undefined;
     const frame = requestAnimationFrame(() => {
       const context = element.getContext("2d");
       if (context === null) throw new Error("the browser gave no 2d canvas for the colour area");
-      let slice = slices.current.get(key);
-      if (slice === undefined) {
+      const draw = (slice: Slice): void => {
+        context.putImageData(slice.image, 0, 0);
+        drawMarks(context, marks, position);
+        setLabels(slice.labels);
+      };
+      const paint = (overlay: Judge | null): Slice => {
         const image = context.createImageData(AREA_WIDTH, AREA_HEIGHT);
-        slice = { image, labels: areaPixels(hue, mode, rules, image.data) };
+        return { image, labels: areaPixels(hue, mode, overlay, image.data) };
+      };
+      const known = slices.current.get(key);
+      if (known !== undefined) {
+        draw(known);
+        return;
+      }
+      draw(paint(null));
+      pause = setTimeout(() => {
+        const slice = paint(rules);
         const oldest = slices.current.keys().next().value;
         if (slices.current.size >= CACHED_SLICES && oldest !== undefined) slices.current.delete(oldest);
         slices.current.set(key, slice);
-      }
-      context.putImageData(slice.image, 0, 0);
-      drawMarks(context, marks, position);
-      setLabels(slice.labels);
+        draw(slice);
+      }, OVERLAY_MS);
     });
-    return () => cancelAnimationFrame(frame);
-  });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(pause);
+    };
+    // only when what is drawn changes: setting the labels redraws the page, which must not restart the wait
+  }, [key, position.l, position.c, position.h]);
 
   /** The most similar colour of a spot, in words. */
   const likeness = (spot: Lch): string => {
     const distances = rules.distances(lchToRgb(spot));
     const found = rules.against[distances.indexOf(Math.min(...distances))];
-    return found === undefined ? "" : `Most like ${found.label}. `;
+    return found === undefined ? "" : `Most similar: ${found.label}. `;
   };
   const verdict = (score: number, reasons: readonly string[]): string => {
     if (reasons.length === 0) return "No clashes.";

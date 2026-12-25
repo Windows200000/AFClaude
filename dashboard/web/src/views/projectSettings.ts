@@ -99,7 +99,10 @@ export function ProjectSettings(props: { readonly projects: readonly Project[];
               "aria-label": `Hide ${project.name}`,
               onClick: () => setHidden(off ? hidden.filter((id) => id !== project.id) : [...hidden, project.id]),
             }, h(Eye, { hidden: off })) }));
-      })),
+      }),
+      h("span", { className: "cp-history" },
+        step("Undo", "Takes back the last change.", past.length === 0, undo),
+        step("As it was", "Every colour as when you opened this page.", changed.length === 0, restore))),
     h("div", { className: "cp-fixed" },
       h(Tooltip, { short: "These carry a meaning, so they cannot be changed.",
         verbose: "Green, amber and red always tell a state, purple is AFClaude itself. A project should not look like "
@@ -108,10 +111,7 @@ export function ProjectSettings(props: { readonly projects: readonly Project[];
         verbose: `This is ${color.name}. It carries a meaning, so it cannot be changed.`, children: [
           h("svg", { width: "12", height: "12", "aria-hidden": "true" },
             h("rect", { width: "12", height: "12", rx: "3", fill: color[mode] })),
-          h("span", null, color.label)] })),
-      h("span", { className: "spacer" }),
-      step("Undo", "Takes back the last change.", past.length === 0, undo),
-      step("As it was", "Every colour as when you opened this page.", changed.length === 0, restore)),
+          h("span", null, color.label)] }))),
     selected === undefined ? null : h("div", themed("cp-edit", selected),
       h(ColorPicker, {
         key: selected.id,
