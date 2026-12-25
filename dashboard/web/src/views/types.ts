@@ -233,6 +233,9 @@ export function mayAnswer(data: HomeData, projectId: string): boolean {
   return data.role === "owner" || data.projects.some((project) => project.id === projectId && project.canWrite);
 }
 
+/** Only the owner confirms a change to what the owner decided (D-322, permissions.py decision.confirm). */
+export const mayConfirm = (data: { readonly role: Role }): boolean => data.role === "owner";
+
 /** What a message says in one line: its text, or for one that is only files their names. */
 export function saying(message: Message | undefined): string {
   if (message === undefined) return "";
@@ -258,6 +261,6 @@ export function repliesForYou(data: HomeData): readonly { readonly project: Proj
 /** The inbox badge: what needs the reader, notices not counted (they need nothing). */
 export function inboxCount(data: HomeData): number {
   if (data.load !== "ok") return 0;
-  return [...data.questions, ...data.proposals].filter((item) => mayAnswer(data, item.project)).length
-    + repliesForYou(data).length;
+  return data.questions.filter((item) => mayAnswer(data, item.project)).length
+    + (mayConfirm(data) ? data.proposals.length : 0) + repliesForYou(data).length;
 }

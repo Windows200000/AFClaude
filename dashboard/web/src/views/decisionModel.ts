@@ -15,6 +15,8 @@ export interface Decision {
   /** Word for word what its author said (D-242): the heart of the entry. */
   readonly words: string;
   readonly by: Author;
+  /** The owner's, or confirmed by the owner: its words are never edited, only removed and entered again. */
+  readonly fixed: boolean;
   /** Null: for all projects. */
   readonly project: string | null;
   readonly topics: readonly string[];
@@ -87,8 +89,9 @@ export function mayAdd(data: Pick<DecisionsData, "role" | "projects">, project: 
   return project !== null && data.projects.some((item) => item.id === project && item.canWrite);
 }
 
+/** The owner changes and deletes any entry; others their own. */
 export const mayEdit = (data: DecisionsData, decision: Decision): boolean =>
-  decision.by.you && mayAdd(data, decision.project);
+  data.role === "owner" || (decision.by.you && mayAdd(data, decision.project));
 
 // each entry's searchable words are put together once, however often the reader types
 const words = new WeakMap<Decision, string>();
