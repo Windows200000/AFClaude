@@ -183,7 +183,7 @@ function Open(props: Listing & { readonly decision: Decision }) {
       label: quote.at === null ? quote.label : `${quote.label}, ${ago(quote.at, data.now)}`,
       children: h(Words, { text: quote.words }) })),
     lines.length === 0 ? null : h(Affects, { key: "affects", data, lines, onGo: props.onGo }),
-    decision.supersedes === null ? null : h(Part, { key: "supersedes", label: "Replaced with this",
+    decision.supersedes === null ? null : h(Part, { key: "supersedes", label: "It also replaced",
       children: h("p", null, decision.supersedes) }),
     rule === null ? null : h(Part, { key: "rule", label: "What holds, in full", children: rule }),
     decision.reading === null ? null : h(Part, { key: "reading", label: "How AFClaude reads it (not binding)",

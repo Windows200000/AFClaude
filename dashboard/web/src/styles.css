@@ -4278,6 +4278,8 @@ button.pill::before {
   align-items: stretch;
   gap: 0.45rem;
   overflow-wrap: anywhere;
+  /* one gone to by its title stands below the bar at the top */
+  scroll-margin-top: 4.5rem;
 }
 
 .dec p,
