@@ -3,6 +3,7 @@
 import { Fragment, h } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { litClass, litMark } from "../components/marked.ts";
 import { formatFull } from "../format.ts";
 import { GLOSSARY, join, kw, say, type KeywordId, type Text } from "../glossary.ts";
 import { note } from "./explain.ts";
@@ -200,7 +201,8 @@ function AsSent(props: { readonly prompt: Prompt; readonly data: Loaded }) {
       data.projects.map((item) => h(Tooltip, { key: item.id, control: true,
         text: `Fills the text with what ${item.name} has set.`,
         children: h("button", { type: "button", "aria-pressed": item.id === project.id,
-          ...themed("chip flow", item), onClick: () => setId(item.id) }, item.name) }))),
+          ...themed(`chip flow${litClass(item)}`, item), onClick: () => setId(item.id) },
+          [item.name, litMark(item)]) }))),
     note("div", "What would be sent. The underlined parts are filled in; those of the moment are examples.",
       themed("pr-text pr-filled", project), filled(prompt, data.variables, project).map((part, at) =>
         "name" in part ? note("span", marked(`Filled in here: ${data.variables[part.name]?.what ?? part.name}.`), { key: at, className: "pr-value" },
