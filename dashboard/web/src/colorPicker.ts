@@ -438,10 +438,15 @@ export function drawSlice(context: CanvasRenderingContext2D, brush: Brushes, hue
 
 /** Works out the hues' slices ahead, one at a time between the page's own work, the nearest to `from` first:
  * after a moment no hue costs anything while the slider is dragged. Returns how to stop it. */
-function ahead(from: number, key: string, rules: Judge): () => void {
+function ahead(from: number, key: string, rules: Judge, busy: () => boolean): () => void {
   let step = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const next = (): void => {
+    // a finger's frames come first
+    if (busy()) {
+      timer = setTimeout(next, AHEAD_WAIT_MS);
+      return;
+    }
     for (; step < 180; step += 1) {
       const hue = (from + (step % 2 === 0 ? step : 360 - step - 1)) % 360 & ~1;
       if (kept.key !== key || !kept.slices.has(hue)) {
@@ -580,7 +585,10 @@ export interface ColorPickerProps {
   readonly value: string;
   /** The other projects' colours. */
   readonly others: readonly NamedColor[];
+  /** The chosen colour: of a drag only where it ended. */
   readonly onChange: (color: string) => void;
+  /** Every step of a drag, for what should show it at once without the page being redrawn. */
+  readonly onPreview?: (color: string) => void;
   /** A new change begins (a press, a drag, a key): what undo goes back over. */
   readonly onGesture?: () => void;
   /** What else not to look like; the dashboard's status colours if left out. */
@@ -595,22 +603,30 @@ export function ColorPicker(props: ColorPickerProps) {
   const [own, setOwn] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
   const checks = props.checks ?? own;
   const mode = useMode();
-  // the position keeps the asked-for colourfulness and the hue of greys, which the hex would lose
-  const [held, setHeld] = useState(() => ({ value, position: hexToLch(value) }));
-  const position = held.value === value ? held.position : hexToLch(value);
-  if (held.value !== value) setHeld({ value, position });
+  // the position keeps the asked-for colourfulness and the hue of greys, which the hex would lose. `from` is
+  // the caller's colour it stems from: while a finger drags, `color` is ahead of it
+  const [held, setHeld] = useState(() => ({ from: value, color: value, position: hexToLch(value) }));
+  const fresh = held.from === value ? held : { from: value, color: value, position: hexToLch(value) };
+  if (fresh !== held) setHeld(fresh);
+  const { color, position } = fresh;
   /** What the pointer is over, while it is over the area. */
   const [told, setTold] = useState<string | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const brush = useRef<Brushes | null>(null);
   const shade = useRef<{ key: string; slice: Slice; labels: AreaLabel[] } | null>(null);
   const dragging = useRef(false);
+  const sliding = useRef(false);
+  const slider = useRef<HTMLInputElement>(null);
+  /** The newest step of a drag, and the frame that will draw it: one drawing per frame, however many the
+   * pointer's events. */
+  const latest = useRef<{ color: string; position: Lch } | null>(null);
+  const frame = useRef<number | null>(null);
   const whyId = useId();
 
   const rulesKey = JSON.stringify([others, checks, status]);
   // judging the others once per change of them, not once per step of a drag
   const rules = useMemo(() => judge(others, checks, status), [rulesKey]);
-  const assessed = rules.assess(hexToRgb(value));
+  const assessed = rules.assess(hexToRgb(color));
   const hue = Math.round(position.h / 2) * 2 % 360;
   const key = JSON.stringify([hue, mode, rulesKey]);
   // worked out while rendering, so that names, stripes and colours reach the screen in the same frame
@@ -624,10 +640,36 @@ export function ColorPicker(props: ColorPickerProps) {
     .map((color, at) => ({ color, shade: rules.against[at]!.shade[mode], project: rules.against[at]!.project,
       name: rules.against[at]!.name }));
 
-  const choose = (next: Lch): void => {
-    const color = positionHex(next);
-    setHeld({ value: color, position: next });
-    if (color !== value) onChange(color);
+  const show = (): void => {
+    frame.current = null;
+    const next = latest.current;
+    if (next === null) return;
+    setHeld({ from: value, ...next });
+    props.onPreview?.(next.color);
+  };
+  /** A step of a drag: shown with the next frame, told to the caller when the drag ends. */
+  const follow = (next: Lch): void => {
+    latest.current = { color: positionHex(next), position: next };
+    if (typeof requestAnimationFrame !== "function") show();
+    else frame.current ??= requestAnimationFrame(show);
+  };
+  const tell = (chosen: string, at: Lch): void => {
+    setHeld({ from: chosen, color: chosen, position: at });
+    if (chosen !== value) onChange(chosen);
+  };
+  const choose = (next: Lch): void => tell(positionHex(next), next);
+  /** The drag is over: its last step counts. */
+  const release = (): void => {
+    dragging.current = false;
+    sliding.current = false;
+    if (frame.current !== null) cancelAnimationFrame(frame.current);
+    frame.current = null;
+    const last = latest.current;
+    latest.current = null;
+    if (last !== null) {
+      props.onPreview?.(last.color);
+      tell(last.color, last.position);
+    }
   };
   const setChecks = (next: CheckId[]): void => {
     setOwn(next);
@@ -644,7 +686,13 @@ export function ColorPicker(props: ColorPickerProps) {
     drawSlice(context, brush.current, hue, mode, drawn);
     drawMarks(context, marks, position);
   }, [key, position.l, position.c, position.h]);
-  useEffect(() => (typeof canvas.current?.getContext === "function" ? ahead(hue, rulesKey, rules) : undefined),
+  // the browser moves the thumb itself while it is slid: writing to it then would pull it back
+  useLayoutEffect(() => {
+    const element = slider.current;
+    if (element !== null && !sliding.current) element.value = String(Math.round(position.h) % 360);
+  }, [position.h]);
+  useEffect(() => (typeof canvas.current?.getContext === "function" ? ahead(hue, rulesKey, rules,
+    () => dragging.current || sliding.current) : undefined),
     [rulesKey]);
 
   /** The most similar colour of a spot, in words. */
@@ -674,7 +722,7 @@ export function ColorPicker(props: ColorPickerProps) {
       const next = areaColor(x, y, position.h);
       // an unavailable spot leaves the colour as it is, and the line below says why
       if (inGamut(lchToRgb(next))) {
-        choose(next);
+        follow(next);
         setTold(null);
         return;
       }
@@ -684,7 +732,6 @@ export function ColorPicker(props: ColorPickerProps) {
 
   const why = told ?? `${likeness(position)}${verdict(assessed.score, assessed.reasons)}`;
   const all = checks.length === CHECKS.length;
-  const lift = (): void => { dragging.current = false; };
 
   return h("div", { className: "cp" },
     h("div", { className: "cp-pick" },
@@ -710,8 +757,8 @@ export function ColorPicker(props: ColorPickerProps) {
           pointer(event);
         },
         onPointerMove: pointer,
-        onPointerUp: lift,
-        onPointerCancel: lift,
+        onPointerUp: release,
+        onPointerCancel: release,
         // a finger that lifts "leaves" too: what it was told stays
         onPointerLeave: (event: PointerEvent) => { if (event.pointerType === "mouse") setTold(null); },
       },
@@ -722,18 +769,29 @@ export function ColorPicker(props: ColorPickerProps) {
         h(Tooltip, { control: true, short: "Which hue: the area above shows all colours of it.",
           verbose: "Slide through the hues. The marks below show where the other colours lie: dots for projects, "
             + "squares for the fixed ones.", className: "cp-range", children: h("input", {
+            ref: slider,
             type: "range",
             min: 0,
             max: 359,
             step: 1,
-            value: String(Math.round(position.h) % 360),
             "aria-label": "Hue",
-            "aria-valuetext": `${Math.round(position.h)} degrees, ${colorName(value)}`,
-            onPointerDown: () => props.onGesture?.(),
+            "aria-valuetext": `${Math.round(position.h)} degrees, ${colorName(color)}`,
+            onPointerDown: (event: PointerEvent) => {
+              sliding.current = true;
+              props.onGesture?.();
+              (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
+            },
+            onPointerUp: release,
+            onPointerCancel: release,
+            // fires when the slider is let go, also where the pointer's end is not told
+            onChange: release,
             onKeyDown: (event: KeyboardEvent) => { if (!event.repeat) props.onGesture?.(); },
             onInput: (event: Event) => {
               setTold(null);
-              choose({ ...position, h: Number((event.currentTarget as HTMLInputElement).value) });
+              const next = { ...(latest.current?.position ?? position),
+                h: Number((event.currentTarget as HTMLInputElement).value) };
+              if (sliding.current) follow(next);
+              else choose(next);
             },
           }) }),
         h("svg", { className: "cp-marks", "aria-hidden": "true" }, marks.map((mark) => {
@@ -753,16 +811,15 @@ export function ColorPicker(props: ColorPickerProps) {
           children: why })),
       h("div", { className: "cp-chosen" },
         h(Tooltip, { short: "The chosen colour's code.", verbose: "The colour as picked; each look draws it a little "
-          + "lighter or darker so that it looks the same.", children: h("code", null, value) }),
+          + "lighter or darker so that it looks the same.", children: h("code", null, color) }),
         h(Tooltip, { control: true, short: "Picks the colour with the fewest clashes.",
           verbose: "Takes the colour with the least and weakest clashes under the checks that are on, and the most "
             + "room to the others. A new project gets its colour the same way.",
           children: h("button", { type: "button", className: "button button--quiet", onClick: () => {
-            const color = suggest(others, checks, status);
+            const free = suggest(others, checks, status);
             props.onGesture?.();
             setTold(null);
-            setHeld({ value: color, position: hexToLch(color) });
-            onChange(color);
+            tell(free, hexToLch(free));
           } }, "Suggest a colour") }))),
     h("div", { className: "cp-side" },
       h("div", { className: "cp-checks", role: "group", "aria-label": "Checks" },
@@ -779,8 +836,8 @@ export function ColorPicker(props: ColorPickerProps) {
           press: () => setChecks(CHECKS.map((other) => other.id)
             .filter((id) => id === check.id ? !checks.includes(id) : checks.includes(id))),
         }))),
-      h("div", { className: "cp-example" }, h(Example, { color: value, mode: "dark" }),
-        h(Example, { color: value, mode: "light" }))));
+      h("div", { className: "cp-example" }, h(Example, { color, mode: "dark" }),
+        h(Example, { color, mode: "light" }))));
 }
 
 /** A region's name on the area, at its place. */

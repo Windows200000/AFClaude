@@ -6,7 +6,7 @@ import { useRef, useState } from "preact/hooks";
 import { STATUS_COLORS, type CheckId } from "../colorMath.ts";
 import { ColorPicker, useMode } from "../colorPicker.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { colorName } from "../projectColor.ts";
+import { colorName, projectVars } from "../projectColor.ts";
 import { Heading, PROJECT_MORE, themed } from "./parts.ts";
 import type { Project } from "./types.ts";
 
@@ -35,6 +35,8 @@ export function ProjectSettings(props: { readonly projects: readonly Project[];
   const [opened] = useState(() => new Map(props.projects.map((project) => [project.id, project.color])));
   // whether the next change starts a new step for undo
   const fresh = useRef(true);
+  const editing = useRef<HTMLDivElement>(null);
+  const names = useRef<HTMLDivElement>(null);
   const selected = props.projects.find((project) => project.id === picked) ?? props.projects[0];
   const changed = props.projects.filter((project) => (opened.get(project.id) ?? project.color) !== project.color);
 
@@ -44,6 +46,15 @@ export function ProjectSettings(props: { readonly projects: readonly Project[];
       fresh.current = false;
     }
     props.onColor(project.id, color);
+  };
+  /** While a colour is dragged, only the picker and the edited project's button take it on; the rest of the
+   * page follows when it is let go, so that no step of a drag redraws the page. */
+  const preview = (color: string): void => {
+    const button = names.current?.querySelector?.(".cp-project--on");
+    for (const element of [editing.current, button]) {
+      const style = (element as unknown as ElementCSSInlineStyle | null | undefined)?.style;
+      for (const [name, value] of Object.entries(projectVars(color))) style?.setProperty(name, value);
+    }
   };
   const undo = (): void => {
     const last = past.at(-1);
@@ -70,7 +81,7 @@ export function ProjectSettings(props: { readonly projects: readonly Project[];
         + "move its colour; the others stay as what it must not look like.",
     }),
     selected === undefined ? h("p", { className: "empty" }, "No projects yet.") : null,
-    h("div", { className: "cp-projects", role: "group", "aria-label": "Project to edit" },
+    h("div", { ref: names, className: "cp-projects", role: "group", "aria-label": "Project to edit" },
       props.projects.map((project) => {
         const on = project === selected;
         const off = !on && hidden.includes(project.id);
@@ -112,13 +123,14 @@ export function ProjectSettings(props: { readonly projects: readonly Project[];
           h("svg", { width: "12", height: "12", "aria-hidden": "true" },
             h("rect", { width: "12", height: "12", rx: "3", fill: color[mode] })),
           h("span", null, color.label)] }))),
-    selected === undefined ? null : h("div", themed("cp-edit", selected),
+    selected === undefined ? null : h("div", { ref: editing, ...themed("cp-edit", selected) },
       h(ColorPicker, {
         key: selected.id,
         value: selected.color,
         others: props.projects.filter((other) => other !== selected && !hidden.includes(other.id))
           .map((other) => ({ name: other.name, color: other.color })),
         onChange: (color) => edit(selected, color),
+        onPreview: preview,
         onGesture: () => { fresh.current = true; },
         checks: props.checks,
         onChecksChange: props.onChecks,
