@@ -160,6 +160,10 @@ def all_docs():
     return out
 
 
+def iso(dt):
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if dt else None
+
+
 def bstr(dt):
     return dt.astimezone(ka.BERLIN).strftime("%a %d.%m. %H:%M %Z") if dt else None
 
@@ -995,10 +999,10 @@ def next_run_block(u, now, decision=None):
         return {"error": f"{type(e).__name__}: {e}"}
     r = lambda x: round(x, 1) if isinstance(x, (int, float)) else None   # noqa: E731
     e = d.get("expected") or {}
-    return {**({"sprint": d["sprint"]} if d.get("sprint") else {}), "at_berlin": bstr(d.get("at")), "kind": d.get("kind"), "label": d.get("label"),
+    return {**({"sprint": d["sprint"]} if d.get("sprint") else {}), "at": iso(d.get("at")), "at_berlin": bstr(d.get("at")), "kind": d.get("kind"), "label": d.get("label"),
             "reason": d.get("reason"), "predicted_end": r(d.get("predicted_end")),
             "threshold": r(d.get("threshold")), "last_stretch_berlin": bstr(d.get("last_stretch_at")),
-            "expected": {"at_berlin": bstr(e.get("at")), "kind": e.get("kind"), "label": e.get("label"),
+            "expected": {"at": iso(e.get("at")), "at_berlin": bstr(e.get("at")), "kind": e.get("kind"), "label": e.get("label"),
                          "reason": e.get("reason"), "predicted_end": r(e.get("predicted_end"))}
             if e else None}
 
@@ -1087,7 +1091,7 @@ def fillup_block(now):
         if isinstance(t, dict) and t.get("session") == own:
             start, reset = _ts(t.get("start")), _ts(t.get("reset"))
             if start and reset and reset > now:
-                return {"planned": True, "test": True, "at_berlin": bstr(start), "remaining": _r1(t.get("remaining")),
+                return {"planned": True, "test": True, "at": iso(start), "at_berlin": bstr(start), "remaining": _r1(t.get("remaining")),
                         "cost": _r1(t.get("cost")), "reset_berlin": bstr(reset), "status": "wait",
                         "reason": "TEST fill-up (--plan-fillup-test)"}
         if not afclaude_config.setting("fillup_enabled"):
@@ -1102,7 +1106,7 @@ def fillup_block(now):
     if reset is not None and reset <= now:
         return {"planned": False, "reason": "that session window has ended (no newer plan from the watcher)"}
     if p.get("status") in FILLUP_PLANNED and start is not None:
-        return {"planned": True, "test": False, "at_berlin": bstr(start), "remaining": _r1(p.get("remaining")),
+        return {"planned": True, "test": False, "at": iso(start), "at_berlin": bstr(start), "remaining": _r1(p.get("remaining")),
                 "cost": _r1(p.get("cost")), "reset_berlin": bstr(reset), "status": p.get("status"),
                 "reason": p.get("reason")}
     return {"planned": False, "reason": str(p.get("reason") or p.get("status") or "unknown")}
@@ -1199,7 +1203,7 @@ def next_review_block():
     if len(cands) > 1:
         nxt = cands[1]
         secondary = {"at_berlin": nxt["at_berlin"], "which": nxt["kind"], "label": nxt["label"]}
-    return {"at_berlin": win["at_berlin"], "which": win["kind"], "label": win["label"], "secondary": secondary}
+    return {"at": iso(win["at"]), "at_berlin": win["at_berlin"], "which": win["kind"], "label": win["label"], "secondary": secondary}
 
 
 RUNNER_MODES = ("runner",)     # AFCLAUDE_SCHEDULER values with the resident runner (phase 3a §4)

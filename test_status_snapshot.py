@@ -21,6 +21,7 @@ import runner  # noqa: E402
 import runner_jobs  # noqa: E402
 import status_snapshot  # noqa: E402
 import store  # noqa: E402
+from dashboard import snapshot_models  # noqa: E402
 
 UTC = timezone.utc
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
@@ -158,6 +159,195 @@ class Build(Base):
         with mock.patch.object(actions, "snapshot_put", side_effect=store.DBUnavailable("locked", "locked")):
             with self.assertRaises(store.DBError):
                 status_snapshot.run(self.conn, NOW, builder=lambda c, n: {"usage": {"payload": {}}})
+
+
+class Sections(Base):
+    """Phase 6c S2: each section with data, with none, and failing; the cadences and the models that read them."""
+
+    def setUp(self):
+        super().setUp()
+        import export_quickview as qv
+        import host
+        import stage_eta
+        self.qv, self.host, self.stage_eta = qv, host, stage_eta
+        for obj, name, value in ((ka, "read_usage_cache", lambda *a: USAGE), (ka, "budget_eval", lambda *a, **k: DECISION),
+                                 (qv, "next_run_block", lambda u, n, d=None: {"kind": "x", "at": None, "expected": None}),
+                                 (qv, "threshold_block", lambda n, d=None: {}), (qv, "automation_block", lambda: {}),
+                                 (qv, "self_session", lambda: (None, None)), (qv, "limits_block", lambda: None),
+                                 (qv, "fill_block", lambda: {"n": 0}), (qv, "fillup_block", lambda n: {"planned": False}),
+                                 (qv, "next_review_block", lambda: {"at": None, "which": None, "label": None}),
+                                 (host, "in_container", lambda: False)):
+            self.patch(obj, name, value)
+
+    def patch(self, obj, name, value):
+        p = mock.patch.object(obj, name, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def boom(self, *a, **k):
+        raise RuntimeError("broke")
+
+    def build(self):
+        return status_snapshot.build(self.conn, NOW)
+
+    def payload(self, name):
+        s = self.build()[name]
+        self.assertNotIn("error", s)
+        return s["payload"]
+
+    def error(self, name):
+        s = self.build()
+        self.assertIn("error", s[name])
+        self.assertIn("payload", s["runner"])            # the others are still built
+        return s[name]["error"]
+
+    def test_eta(self):
+        self.assertEqual(self.payload("eta")["stages"], [])
+        row = {"id": 3, "title": "t", "project": "p", "status": "pending", "sessions": 1.0, "source": "estimate",
+               "cum_sessions": 1.0, "done_at": None, "eta_days": None, "eta": "?", "this_week": False}
+        self.patch(self.stage_eta, "gather", lambda *a, **k: {"status": "ok", "stages": [row], "assumptions": {}})
+        st = self.payload("eta")["stages"][0]
+        self.assertEqual((st["id"], st["eta"]), (3, "?"))
+        self.assertNotIn("title", st)
+        self.patch(self.stage_eta, "gather", self.boom)
+        self.assertEqual(self.error("eta"), "RuntimeError: broke")
+
+    def test_fill(self):
+        self.assertEqual(self.payload("fill"), {"fill": {"n": 0}, "fillup": {"planned": False}, "expected_start": None})
+        self.patch(self.qv, "next_run_block", lambda u, n, d=None: {"expected": {"at": "2026-10-29T23:00:00Z"}})
+        self.assertEqual(self.payload("fill")["expected_start"], {"at": "2026-10-29T23:00:00Z"})
+        self.patch(self.qv, "fill_block", lambda: {"error": "no rows"})
+        self.assertEqual(self.error("fill"), "no rows")
+        self.patch(self.qv, "next_run_block", self.boom)
+        self.assertIn("no next run", self.error("fill"))
+
+    def test_context(self):
+        self.assertEqual(self.payload("context"), {"live": None})       # no task-manager yet
+        self.patch(self.qv, "self_session", lambda: ("s", None))
+        self.patch(self.qv, "context_block", lambda n: {"live": {"context": 5}})
+        self.assertEqual(self.payload("context"), {"live": {"context": 5}})
+        self.patch(self.qv, "context_block", lambda n: {"error": "no transcript", "compactions": []})
+        self.assertEqual(self.error("context"), "no transcript")
+
+    def test_review_limits_and_split(self):
+        self.assertIsNone(self.payload("review")["which"])
+        self.assertEqual((self.payload("limits"), self.payload("split")), ({"limits": None}, {"split": None}))
+        self.patch(self.qv, "limits_block", lambda: {"own_pct_week": 12.0, "user_pct_week": 30.0, "share_status": "ok"})
+        sp = self.payload("split")["split"]
+        self.assertEqual((sp["afclaude_pct_week"], sp["owner_pct_week"], sp["status"]), (12.0, 30.0, "ok"))
+        self.patch(self.qv, "limits_block", self.boom)
+        self.assertEqual(self.error("limits"), "RuntimeError: broke")
+        self.assertEqual(self.error("split"), "RuntimeError: broke")
+        self.patch(self.qv, "next_review_block", self.boom)
+        self.assertEqual(self.error("review"), "RuntimeError: broke")
+
+    def test_usual(self):
+        import telemetry
+        rows = []
+        self.patch(telemetry, "lines", lambda path, since=None: [json.dumps(r) for r in rows])
+        self.patch(__import__("usage_model"), "fire_times", lambda *a: [])
+        self.patch(__import__("usage_model"), "user_signal", lambda row, prev, fires: row["u"])
+        self.assertEqual((self.payload("usual")["usual"], self.payload("usual")["days"]), (None, 0))
+        def day(back, active_hours):
+            d = NOW - timedelta(days=back)
+            return [{"at": d.replace(hour=h).isoformat(), "u": h in active_hours} for h in (0, 8, 9, 20)]
+        rows[:] = [r for back in range(20, 0, -1) for r in day(back, (8, 9))]
+        self.assertIsNone(self.payload("usual")["usual"])                                   # under four weeks
+        rows[:] = [r for back in range(35, 0, -1) for r in day(back, (8, 9, 20) if back <= 7 else (8, 9))]
+        p = self.payload("usual")
+        self.assertEqual(set(p["usual"]), set(status_snapshot.USUAL_DAYS))
+        hours = p["usual"]["mon"]
+        self.assertEqual(len(hours), 1)                               # 8 and 9 merge; 20 h only one week: not usual
+        self.assertEqual(hours[0][1] - hours[0][0], 120)
+        self.patch(telemetry, "lines", self.boom)
+        self.assertEqual(self.error("usual"), "RuntimeError: broke")
+
+    def test_runtime(self):
+        self.assertEqual(self.payload("runtime"), {"sessions": []})
+        rows = [{"session_id": "a", "kind": "task-manager", "project_id": 1, "tmux": "ka-a"},
+                {"session_id": "b", "kind": "task-manager", "project_id": 2, "tmux": "ka-b"},
+                {"session_id": "c", "kind": "task-manager", "project_id": 3, "tmux": None}]
+        self.patch(store, "driven_sessions", lambda conn, include_ended=False: rows)
+        self.patch(ka, "tmux_has", lambda name: name == "ka-a")
+        self.patch(ka, "transcript_path", lambda sid, conn=None: None)
+        self.patch(ka, "load_state", lambda: {})
+        got = {s["session_id"]: s for s in self.payload("runtime")["sessions"]}
+        self.assertEqual([got[k]["state"] for k in "abc"], ["waiting", "done", None])
+        self.assertIn("no stored tmux name", got["c"]["error"])
+        self.patch(ka, "session_idle", lambda path: False)
+        self.assertEqual(self.payload("runtime")["sessions"][0]["state"], "working")
+        self.patch(ka, "load_state", lambda: {"compactions": {"k": {"status": "running", "session": "a"}}})
+        self.assertEqual(self.payload("runtime")["sessions"][0]["state"], "saving")
+        self.patch(store, "driven_sessions", self.boom)
+        self.assertEqual(self.error("runtime"), "RuntimeError: broke")
+
+    def test_host(self):
+        p = self.payload("host")
+        self.assertEqual([d["place"] for d in p["disks"]], ["data", "claude", "projects"])
+        self.assertGreater(p["database_bytes"], 0)
+        self.assertIsNone(p["claude_version"])                              # no host check yet
+        self.patch(store, "host_check_rows", lambda conn: [{"name": "claude_version",
+                                                            "detail": "Claude Code 2.1.325 (tested up to 2.1.x)"}])
+        self.assertEqual(self.payload("host")["claude_version"], "2.1.325")
+        self.patch(self.host, "in_container", lambda: True)
+        self.patch(self.host, "run_on_host", lambda argv, **k: mock.Mock(returncode=0, stdout=json.dumps(
+            {k: {"free_bytes": 1, "total_bytes": 2} for k in ("claude_dir", "repo")})))
+        self.assertEqual(self.payload("host")["disks"][2], {"place": "projects", "free_bytes": 1, "total_bytes": 2})
+        self.patch(self.host, "run_on_host", lambda argv, **k: mock.Mock(returncode=1, stdout="", stderr="no"))
+        self.assertIn("df on the host failed", self.error("host"))
+
+    def test_a_slow_section_has_its_own_cadence(self):
+        status_snapshot.run(self.conn, NOW)
+        again = status_snapshot.build(self.conn, NOW + timedelta(minutes=1))
+        self.assertNotIn("eta", again)
+        self.assertNotIn("usual", again)
+        self.assertIn("runtime", again)
+        later = status_snapshot.build(self.conn, NOW + timedelta(minutes=10))
+        self.assertIn("eta", later)
+        self.assertIn("host", later)
+        actions.snapshot_put(self.conn, {"eta": {"error": "x"}}, **W)
+        self.assertIn("eta", status_snapshot.build(self.conn, NOW + timedelta(minutes=1)))     # a failure: at once
+
+    def test_the_models_read_what_was_built(self):
+        self.patch(self.qv, "threshold_block", lambda n, d=None: {"ratio": {"value": 0.1}, "full_session_cost": {"value": 1.0},
+                                                                  "threshold": {"active": 90.0, "dynamic_default": 90.0,
+                                                                                "override": None}})
+        self.patch(self.qv, "automation_block", lambda: {"paused": False, "install": False})
+        self.patch(self.qv, "next_run_block", lambda u, n, d=None: {"at": None, "kind": "k", "label": "l",
+                                                                    "reason": "r", "expected": None})
+        status_snapshot.run(self.conn, NOW)
+        got = snapshot_models.read(self.conn, NOW)
+        self.assertEqual({k: v.error for k, v in got.items() if v.error}, {})
+        self.assertEqual(set(got), set(status_snapshot.SECTIONS))
+        self.assertEqual(set(snapshot_models.MODELS), set(status_snapshot.SECTIONS))
+        self.assertFalse(any(v.stale for v in got.values()))
+        old = snapshot_models.read(self.conn, NOW + timedelta(minutes=10))
+        self.assertEqual((old["runner"].stale, old["eta"].stale, old["host"].stale), (True, False, False))
+
+    def test_a_payload_that_does_not_fit_is_that_sections_error(self):
+        actions.snapshot_put(self.conn, {"review": {"payload": {"at": 5}}, "limits": {"payload": {"limits": None}},
+                                         "host": {"error": "boom"}}, computed_at=store.iso_ms(NOW), **W)
+        with self.assertLogs("afclaude.web", "ERROR") as logs:
+            got = snapshot_models.read(self.conn, NOW)
+        self.assertIn("does not fit", got["review"].error)
+        self.assertIsNone(got["review"].data)
+        self.assertIn("review", logs.output[0])
+        self.assertIsNone(got["limits"].error)
+        self.assertEqual((got["host"].error, got["host"].data), ("boom", None))
+
+
+class Migration(Base):
+    def test_an_old_database_gets_first_prompt_and_old_rows_stay_empty(self):
+        path = os.path.join(self.tmp, "old.db")
+        with mock.patch.dict(store.COLUMNS, {"sessions": []}):
+            old = store.connect(path, create=True)
+            old.execute("INSERT INTO sessions(session_id, title) VALUES ('old', 't')")
+            old.commit()
+            old.close()
+        conn = store.connect(path)
+        self.addCleanup(conn.close)
+        self.assertIsNone(conn.execute("SELECT first_prompt FROM sessions WHERE session_id='old'").fetchone()[0])
+        self.assertEqual(store.first_prompts(conn), {})
 
 
 class Job(Base):

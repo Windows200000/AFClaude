@@ -170,6 +170,7 @@ page for, never from the fields the server has.
 | Sliding dark mode switch | `SlideTrack` (`components/slideSwitch.ts`) inside the button that switches |
 | How much may move | `motionLevel()` (`motion.ts`), CSS `:root[data-motion=...]`; test it before animating |
 | Light and dark turning into each other (paint over the page, D-543) | `turnTheme()` (`themeTurn.ts`) |
+| The theme switch: a light bulb, full of purple in dark, empty and white in light (D-580) | `ThemeBulb` (`components/themeBulb.ts`) |
 | A part that a press puts away | `data-part` on it (`leave.ts`); give it a `key` where a sibling has the same tag, so that it is really removed |
 | Splat, smear, colour change | `splat()`, `smear()`, `recolor()` in `motion.ts` |
 | A message leaving, a part closing | `sending()`, `leaving()` in `motion.ts`; redraws animate by themselves |

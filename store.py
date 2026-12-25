@@ -822,6 +822,12 @@ WHEN NEW.version IS OLD.version
 BEGIN UPDATE status_snapshot SET version = OLD.version + 1 WHERE section = NEW.section AND account_id = NEW.account_id; END;
 """
 
+# Seconds between two builds of a section (status_snapshot.py; the job itself runs every minute). A section not
+# listed is built every time. A reader calls a section older than three times its cadence stale.
+SNAPSHOT_DEFAULT_CADENCE = 60
+SNAPSHOT_CADENCE: dict[str, int] = {"eta": 300, "host": 600, "usual": 3600}
+FIRST_PROMPT_MAX = 200     # sessions.first_prompt (D-299)
+
 # ---- the resident runner (phase 3a, docs/phase3a_plan.md §3.3; runner.py, written only through
 # actions.py: runner_job_set, run_begin, run_pid, run_end, runner.prune). Additive, no version bump.
 # runner_jobs: one row per job (its next due time and last outcome) plus the row 'runner' (the
@@ -1508,8 +1514,15 @@ COLUMNS = {
     # phase 6b P2: the random WebAuthn user handle (PASSKEY_SCHEMA); init() fills the rows that lack one
     "users": [("webauthn_handle", "BLOB")],
     "projects": [("manager_session", "TEXT"), VERSION_COL,
-                 ("manager_model", "TEXT"), ("manager_effort", "TEXT")],   # D-260: manager_launch.py
-    "sessions": [],
+                 ("manager_model", "TEXT"), ("manager_effort", "TEXT"),   # D-260: manager_launch.py
+                 # D-457: the project's own colour as "#rrggbb"; NULL until one is chosen (the page then shows a
+                 # fixed palette by project id). The column checks it for every writer
+                 ("color", "TEXT CHECK (color IS NULL OR color GLOB "
+                           "'#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]')")],
+    # D-299: the owner's own first message (at most FIRST_PROMPT_MAX characters), written by stalled.scan, for
+    # owners only: the reads of whole session rows leave it out (first_prompts() is the one way to it).
+    # NULL: not looked for (a row from before the column, or an entry that could not be classified); '': none yet
+    "sessions": [("first_prompt", "TEXT")],
     "limit_hits": [],
     # D-213: stage_eta.py. Phase 4b Q3: a question's answer choices (options: a JSON list of short strings,
     # optional) and the decision it asks about (decision_id, no FK: the decision may go while the closed
@@ -1604,7 +1617,7 @@ SESSION_FIELDS = (
     "project_dir", "path", "cwd", "title", "title_rank", "first_seen", "last_activity", "own",
     "last_scanned_offset", "last_scanned_size", "last_msg_uuid", "last_msg_type", "last_msg_ts",
     "stalled", "stalled_since", "stall_kind", "stall_reset_at", "stall_text", "stall_uuid",
-    "updated_at",
+    "updated_at", "first_prompt",
 )
 
 
@@ -2681,7 +2694,20 @@ def set_meta(conn: sqlite3.Connection, key: str, value: object) -> None:
 
 def get_session(conn: sqlite3.Connection, session_id: str) -> Row | None:
     r = conn.execute("SELECT * FROM sessions WHERE session_id=?", (session_id,)).fetchone()
-    return dict(r) if r else None
+    return _session(r) if r else None
+
+
+def _session(r: sqlite3.Row) -> Row:
+    """A session row without first_prompt: it is for owners only (D-299), and these rows reach agents."""
+    row = dict(r)
+    row.pop("first_prompt", None)
+    return row
+
+
+def first_prompts(conn: sqlite3.Connection) -> dict[str, str]:
+    """{session id: the owner's first message} of the sessions that have one. For owner-only reads (D-299)."""
+    return {str(r[0]): str(r[1]) for r in conn.execute(
+        "SELECT session_id, first_prompt FROM sessions WHERE first_prompt IS NOT NULL AND first_prompt != ''")}
 
 
 def upsert_session(conn: sqlite3.Connection, session_id: str, **fields: Any) -> None:
@@ -2719,11 +2745,11 @@ def stalled_sessions(conn: sqlite3.Connection, include_resolved: bool = False) -
                (SELECT MAX(ts) FROM limit_hits h WHERE h.session_id = s.session_id) AS last_hit
         FROM sessions s WHERE {where}
         ORDER BY s.stalled DESC, COALESCE(s.stalled_since, last_hit) DESC""").fetchall()
-    return [dict(r) for r in rows]
+    return [_session(r) for r in rows]
 
 
 def find_sessions(conn: sqlite3.Connection, prefix: str) -> list[Row]:
-    return [dict(r) for r in conn.execute(
+    return [_session(r) for r in conn.execute(
         "SELECT * FROM sessions WHERE session_id LIKE ? ORDER BY session_id", (prefix + "%",))]
 
 
@@ -7042,6 +7068,14 @@ def update_decision_entry(conn: sqlite3.Connection, decision: object, fields: Ma
     conn.execute(f"UPDATE decisions SET {sets}{extra}, updated_at = ?, updated_by = ? WHERE id = ?",
                  [*args, now_iso(), by, cur["id"]])
     return _decision_refresh(conn, cur["id"])
+
+
+def set_decision_project(conn: sqlite3.Connection, decision: str, project_id: int | None, by: str) -> Row:
+    """Move a decision to a project (None = for all projects). Text, words and body hash stay (decision.move,
+    which has checked the id and the slug)."""
+    conn.execute("UPDATE decisions SET project_id = ?, updated_at = ?, updated_by = ? WHERE id = ?",
+                 (project_id, now_iso(), by, decision))
+    return _decision_refresh(conn, decision)
 
 
 def set_decision_state(conn: sqlite3.Connection, decision: object, state: str, status: str | None, body: str,

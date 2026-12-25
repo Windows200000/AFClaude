@@ -47,6 +47,8 @@ HEADERS: tuple[tuple[bytes, bytes], ...] = tuple((k.encode(), v.encode()) for k,
 ASSETS_PREFIX = "/assets/"     # hashed file names: immutable, cacheable; everything else no-store
 CACHE_ASSET = b"public, max-age=31536000, immutable"
 CACHE_NONE = b"no-store"
+# what a handler may ask for instead, on a 200 only: the reader's own browser keeps it (routes.BytesReply)
+CACHE_PRIVATE = b"private, max-age=3600"
 # set here, never by a handler (a handler's own value would be dropped)
 _OWNED = frozenset(k for k, _ in HEADERS) | {b"cache-control"}
 
@@ -89,10 +91,11 @@ class SecurityMiddleware:
 
         async def send_secured(message: Message) -> None:
             if message["type"] == "http.response.start":
+                private = message["status"] == 200 and (b"cache-control", CACHE_PRIVATE) in message.get("headers", [])
                 headers = [(k, v) for k, v in message.get("headers", []) if k.lower() not in _OWNED]
                 headers.extend(HEADERS)
                 ok_asset = is_asset and message["status"] == 200
-                headers.append((b"cache-control", CACHE_ASSET if ok_asset else CACHE_NONE))
+                headers.append((b"cache-control", CACHE_ASSET if ok_asset else CACHE_PRIVATE if private else CACHE_NONE))
                 message = {**message, "headers": headers}
             await send(message)
 

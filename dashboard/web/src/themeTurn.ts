@@ -14,11 +14,11 @@ export const TURN_MS = paintMs(1100);
 const FADE_MS = 200;
 /** How much larger than a button's the tongues of a page's paint are. */
 const SCALE = 4;
-/** A phone's picture of the page reaches under its own bars, which come and go. */
-const UNDER_BARS = 96;
 /** A page's coverage is judged at this many places along each side. */
 const PROBES = 12;
 const SWITCH = ".nav-item--theme button";
+/** What may stick to an edge of the window (styles.css: every `position: sticky`). */
+const STICKY = ".topbar, .nav, .account-problem, .cp-new-buttons, .pr-wait";
 
 /** How many of the points spread over a page of this size lie inside an outline. */
 export function covered(shape: string, w: number, h: number): number {
@@ -81,6 +81,25 @@ function pressThrough(event: MouseEvent): void {
     && event.clientY <= box.bottom) button!.click();
 }
 
+/** Holds what sticks to the window where it is, as a plain offset, and returns how to let it go. While pictures of
+ * the page are taken, Chromium on Android measures a sticky part against their area, which reaches under the
+ * browser's bars: the part would jump by a bar's height. */
+export function holdSticky(): () => void {
+  const held = [...document.querySelectorAll<HTMLElement>(STICKY)]
+    .filter((part) => getComputedStyle(part).position === "sticky")
+    // measured before any of them is changed
+    .map((part) => ({ part, at: part.getBoundingClientRect().top }));
+  for (const { part, at } of held) {
+    part.style.position = "relative";
+    part.style.top = "0px";
+    part.style.bottom = "auto";
+    part.style.top = `${at - part.getBoundingClientRect().top}px`;
+  }
+  return () => {
+    for (const { part } of held) for (const name of ["position", "top", "bottom"]) part.style.removeProperty(name);
+  };
+}
+
 function move(turn: Turn, level: "vivid" | "minimal"): Animation {
   const root = document.documentElement;
   if (level === "minimal") {
@@ -88,7 +107,9 @@ function move(turn: Turn, level: "vivid" | "minimal"): Animation {
       { duration: FADE_MS, fill: "both", id: "theme", pseudoElement: "::view-transition-new(root)" });
   }
   seed += 1;
-  const frames = pageShapes(window.innerWidth, window.innerHeight + UNDER_BARS, turn.shown, seed)
+  // the pictures are as large as all the browser can show, its own bars' places included: the paint covers that
+  const { width, height } = getComputedStyle(root, "::view-transition-group(root)");
+  const frames = pageShapes(parseFloat(width), parseFloat(height), turn.shown, seed)
     .map((clipPath) => ({ clipPath }));
   // the light look is the one that is clipped: coming, it is the new picture; going, the old one, which lies on top
   return root.animate(frames, { duration: (frames.length - 1) * STEP_MS, fill: "both", id: "theme",
@@ -115,10 +136,14 @@ export function turnTheme(next: Theme): void {
   const turn: Turn = { shown: next, wanted: next, movement: null };
   turning = turn;
   root.setAttribute("data-turn", level === "vivid" ? next : "fade");
+  const letGo = holdSticky();
   document.addEventListener("click", pressThrough, true);
   const done = (): void => {
     showTheme(turn.wanted);
     root.removeAttribute("data-turn");
+    letGo();
+    // its last outline is held on the page and would lie on the next turn's pictures
+    turn.movement?.cancel();
     document.removeEventListener("click", pressThrough, true);
     turning = null;
   };

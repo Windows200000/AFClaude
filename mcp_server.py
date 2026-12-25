@@ -748,7 +748,7 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
                     scope=scope, interpretation=interpretation, keywords=keywords, project=project,
                     supersedes=supersedes)
             return out(compact({"id": r["id"], "title": r["title"], "state": r["state"], "topics": r["topics"],
-                                "supersedes": r["supersedes"], "new_topics": r.get("new_topics"),
+                                "supersedes": r["supersedes"], "where": r["where"], "new_topics": r.get("new_topics"),
                                 "topic_note": r.get("topic_note"),
                                 "note": ("Proposed: it changes an owner's decision, so it waits for the owner's "
                                          "confirmation." if r["state"] == "proposed"
@@ -759,7 +759,8 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             r = act(conn, "decision.add", title=title, topics=topics, author="owner", words=words,
                     scope=scope, interpretation=interpretation, keywords=keywords, project=project, ref=ref)
             return out(compact({"id": r["id"], "title": r["title"], "state": r["state"], "date": r["date"],
-                                "source": r["source"], "topics": r["topics"], "new_topics": r.get("new_topics"),
+                                "source": r["source"], "topics": r["topics"], "where": r["where"],
+                                "new_topics": r.get("new_topics"),
                                 "topic_note": r.get("topic_note"),
                                 "note": "Recorded as the owner's decision, active, against their message."}))
         if action == "show":

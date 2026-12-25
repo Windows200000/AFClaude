@@ -79,6 +79,57 @@ class Base(unittest.TestCase):
         return store.get_session(self.conn, sid)
 
 
+class FirstPrompt(Base):
+    """D-299: the owner's own first message, capped, only for owners (never in whole-row reads)."""
+
+    def user(self, uid, text, **more):
+        return dict({"type": "user", "uuid": uid, "timestamp": "2026-09-26T01:00:00.000Z", "cwd": "/x",
+                     "message": {"role": "user", "content": text}}, **more)
+
+    def test_the_owners_first_message_only(self):
+        self.write([self.user("u0", "[keep-alive] go on"), self.user("u1", "meta", isMeta=True),
+                    self.user("u2", "<command-name>/clear</command-name>"), self.user("u3", "side", isSidechain=True),
+                    self.user("u4", "fix  the\nthing " + "x" * 300), self.user("u5", "second")])
+        self.scan()
+        got = store.first_prompts(self.conn)[SID]
+        self.assertTrue(got.startswith("fix the thing x"))
+        self.assertEqual(len(got), store.FIRST_PROMPT_MAX)
+        for row in (self.sess(), store.find_sessions(self.conn, SID)[0]):
+            self.assertNotIn("first_prompt", row)
+
+    def test_a_later_chunk_and_no_stalled_leak(self):
+        self.write([self.user("u0", "[keep-alive] go on")])
+        self.scan()
+        self.assertEqual(store.first_prompts(self.conn), {})
+        self.write([self.user("u1", "hello"), S1], mode="a")
+        self.scan()
+        self.assertEqual(store.first_prompts(self.conn), {SID: "hello"})
+        self.assertNotIn("first_prompt", store.stalled_sessions(self.conn)[0])
+
+    def test_an_old_row_stays_empty(self):
+        store.upsert_session(self.conn, SID, path=self.path(), last_scanned_offset=0)
+        self.write([self.user("u1", "hello")])
+        self.scan()
+        self.assertEqual(store.first_prompts(self.conn), {SID: "hello"})     # read from the start: told truthfully
+        self.conn.execute("UPDATE sessions SET first_prompt=NULL")
+        self.conn.commit()
+        self.write([self.user("u2", "later")], mode="a")
+        self.scan()
+        self.assertEqual(store.first_prompts(self.conn), {})                 # an older row is never filled
+
+    def test_an_unclassified_entry_takes_none(self):
+        self.write([self.user("u0", "what", origin={"kind": "brand-new"}), self.user("u1", "hello")])
+        self.scan()
+        self.assertEqual(store.first_prompts(self.conn), {})
+
+    def test_afclaudes_own_session_has_none(self):
+        self.write([self.user("u1", "hello")])
+        with open(self.own_list, "w") as fh:
+            fh.write(SID + "\n")
+        self.scan()
+        self.assertEqual(store.first_prompts(self.conn), {})
+
+
 class Schema(Base):
     def test_idempotent(self):
         store.init(self.conn)

@@ -70,6 +70,19 @@ def _asset_urls(index_path: str, prefix: str) -> list[str]:
     return [u for u in urls if not u.startswith(prefix)]
 
 
+class NoSourceIsIgnored(unittest.TestCase):
+    """A rule of .gitignore for runtime state (`data/`) once left a whole folder of sources out of the commits."""
+
+    def test_git_ignores_no_source_under_dashboard(self) -> None:
+        root = os.path.dirname(os.path.abspath(__file__))
+        if not os.path.exists(os.path.join(root, ".git")):
+            self.skipTest("no git repository here")
+        found = subprocess.run(["git", "-C", root, "ls-files", "--others", "--ignored", "--exclude-standard",
+                                "--", "dashboard"], capture_output=True, text=True, check=True).stdout.splitlines()
+        built = {"node_modules", ".node", "dist", "dist-preview", "__pycache__"}
+        self.assertEqual([p for p in found if not built & set(p.split("/"))], [])
+
+
 class NodeExtractKeepsModes(unittest.TestCase):
     """tools/node.py unpacks the pinned tarball with its exec bits, also as an unmapped-uid root (`unshare -Ur`),
     where an extraction that keeps the archive's owner fails its chown and skips the chmod."""

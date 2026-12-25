@@ -1502,6 +1502,22 @@
     "title": "PasswordChangeRequest",
     "type": "object"
    },
+   "PictureParams": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "PictureParams",
+    "type": "object"
+   },
    "RecoveryCodesBeginResponse": {
     "additionalProperties": false,
     "description": "A new set of recovery codes, only this once. The old ones work until this set is confirmed.",
@@ -2099,6 +2115,95 @@
      "time_zone"
     ],
     "title": "TimeZoneResponse",
+    "type": "object"
+   },
+   "TopBarResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/topbar.",
+    "properties": {
+     "backup_failing_since": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Backup Failing Since"
+     },
+     "can_pause": {
+      "title": "Can Pause",
+      "type": "boolean"
+     },
+     "for_you": {
+      "title": "For You",
+      "type": "integer"
+     },
+     "login_expired_since": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Login Expired Since"
+     },
+     "paused": {
+      "title": "Paused",
+      "type": "boolean"
+     },
+     "runner": {
+      "enum": [
+       "working",
+       "idle",
+       "problem"
+      ],
+      "title": "Runner",
+      "type": "string"
+     },
+     "state_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "State At"
+     },
+     "why": {
+      "anyOf": [
+       {
+        "enum": [
+         "signed_out",
+         "runner_silent",
+         "state_unread",
+         "stopped_on_error"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Why"
+     }
+    },
+    "required": [
+     "paused",
+     "runner",
+     "why",
+     "for_you",
+     "can_pause",
+     "login_expired_since",
+     "backup_failing_since",
+     "state_at"
+    ],
+    "title": "TopBarResponse",
     "type": "object"
    }
   }
@@ -3346,6 +3451,65 @@
     "x-access": "public"
    }
   },
+  "/api/v1/pictures/{id}": {
+   "get": {
+    "operationId": "picture",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "image/jpeg": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "image/png": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "image/webp": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       }
+      },
+      "description": "A picture of a question, a notice or a reply, as stored (png, jpeg or webp). 404: none, or not yours to see."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A picture of a question, a notice or a reply, as stored (png, jpeg or webp). 404: none, or not yours to see.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/PictureParams"
+    },
+    "x-role": "viewer"
+   }
+  },
   "/api/v1/schema.json": {
    "get": {
     "operationId": "api_schema",
@@ -3637,6 +3801,36 @@
     },
     "summary": "Whether the first owner is still to be set up.",
     "x-access": "public"
+   }
+  },
+  "/api/v1/topbar": {
+   "get": {
+    "operationId": "topbar",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TopBarResponse"
+        }
+       }
+      },
+      "description": "What the top bar shows: paused, the runner's state, problems and how much waits for the reader."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "What the top bar shows: paused, the runner's state, problems and how much waits for the reader.",
+    "x-access": "session",
+    "x-role": "viewer"
    }
   }
  }

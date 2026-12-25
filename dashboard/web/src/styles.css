@@ -397,6 +397,31 @@ sup {
   font-size: 17px;
 }
 
+/* a part that is being read, or could not be (views/loadState.ts) */
+.load-state {
+  color: var(--muted);
+}
+
+.load-state--failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  color: var(--status-error);
+  font-weight: 700;
+}
+
+.load-state--failed .button {
+  min-height: 44px;
+}
+
+/* a press whose write comes later (phase 7): said, in the colour of what needs a look */
+.unbuilt {
+  margin: 0;
+  padding: 0.5rem 1rem;
+  color: var(--status-warn);
+}
+
 /* ---- shared pieces -------------------------------------------------------- */
 
 /* one entry of a list: set apart by a line above it, never boxed */
@@ -2629,6 +2654,18 @@ body:has(.welcome-pool) .preview-banner,
     background: var(--bg);
     /* above an open tooltip (.tooltip-bubble): no explanation is drawn over the bar */
     z-index: 60;
+  }
+
+  /* the bar goes on below the window: where a phone draws it higher for a moment (while its own bars move, or in
+     the pictures of themeTurn.ts), no page shows under it */
+  .nav::after {
+    content: "";
+    position: absolute;
+    top: 100%;
+    right: 0;
+    left: 0;
+    height: 160px;
+    background: var(--bg);
   }
 
   .nav-link {
@@ -8579,6 +8616,55 @@ span.pr-chip[data-marked="true"] {
   cursor: default;
 }
 
+/* ---- the theme switch's bulb (themeBulb.ts, D-580) ------------------------ */
+
+.bulb {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 22px;
+  height: 28px;
+}
+
+.bulb-glass, .bulb-line, .bulb-paint {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* white behind the paint in both looks */
+.bulb-glass {
+  width: 22px;
+  height: 28px;
+  background: #fff;
+}
+
+.bulb-paint {
+  width: 22px;
+  height: 22px;
+  background: var(--accent);
+}
+
+/* themeBulb.ts moves the paint's outline; this is how it rests */
+.bulb[data-level="light"] .bulb-paint {
+  clip-path: inset(100% 0 0 0);
+}
+
+/* one grey that stands out on the dark menu and on the light one, also while the look is turning */
+.bulb-line {
+  fill: none;
+  stroke: #7f7f96;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+@media (forced-colors: active) {
+  .bulb-glass, .bulb-paint { forced-color-adjust: none; }
+  .bulb-glass { background: Canvas; }
+  .bulb-paint { background: CanvasText; }
+  .bulb-line { stroke: CanvasText; }
+}
+
 /* ---- light and dark turning (themeTurn.ts, D-543) ------------------------- */
 
 /* the two pictures of the page only stand there: themeTurn.ts moves the one that is clipped */
@@ -8599,8 +8685,8 @@ span.pr-chip[data-marked="true"] {
   transition: none !important;
 }
 
-/* the switch stays live above the paint: its knob answers the press at once */
-:root[data-turn] .nav-item--theme .sw-track {
+/* the switch stays live above the paint: its bulb answers the press at once */
+:root[data-turn] .nav-item--theme .bulb {
   view-transition-name: theme-knob;
 }
 
