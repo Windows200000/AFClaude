@@ -2223,8 +2223,9 @@ select {
   color: var(--muted);
 }
 
-.cp-project--on {
-  background: var(--p-fill);
+.cp-project {
+  --flow-fill: var(--p-fill);
+  --flow-border: 2px;
 }
 
 .cp-project .cp-name[aria-pressed="true"],
@@ -2289,9 +2290,9 @@ select {
   background: #ffffff;
 }
 
-.cp-switch[aria-checked="true"] {
-  background: var(--accent);
-  color: var(--on-accent);
+.cp-switch {
+  --flow-fill: var(--accent);
+  --flow-border: 2px;
 }
 
 .cp-switch[aria-checked="true"] .cp-knob {
@@ -2600,15 +2601,20 @@ select {
   background: var(--surface);
 }
 
-/* filled while on, only the border while off; --a and --b stand for what is checked */
+/* filled while on, only the border while off; --a and --b stand for what is checked. They blend into each
+   other, and the border takes the same blend in the same places, on and off (the flow, --flow-*) */
 .cp-check {
+  --blend: var(--fill, linear-gradient(105deg, var(--a) 30%, var(--b) 70%));
+  --flow-fill: var(--blend);
+  --flow-ink: #ffffff;
+  --flow-border: 3px;
+  /* towards the text colour, so that the border of a check that is off shows at 3:1 whatever its colour */
+  --flow-edge: var(--edge-blend, linear-gradient(105deg, color-mix(in srgb, var(--a) 70%, var(--fg)) 30%,
+    color-mix(in srgb, var(--b) 70%, var(--fg)) 70%));
   min-width: 44px;
   min-height: 44px;
   padding: 0 0.85rem;
-  border: 3px solid;
-  /* towards the text colour, so that the border of a check that is off shows at 3:1 whatever its colour */
-  border-color: color-mix(in srgb, var(--a) 70%, var(--fg)) color-mix(in srgb, var(--b) 70%, var(--fg))
-    color-mix(in srgb, var(--b) 70%, var(--fg)) color-mix(in srgb, var(--a) 70%, var(--fg));
+  border: 3px solid transparent;
   border-radius: var(--radius);
   background: transparent;
   color: var(--fg);
@@ -2618,9 +2624,7 @@ select {
 }
 
 .cp-check[aria-pressed="true"] {
-  border-color: transparent;
-  background: var(--fill, linear-gradient(105deg, var(--a) 0 50%, var(--b) 50%)) border-box;
-  color: #ffffff;
+  --flow-edge: var(--blend);
   text-shadow: 0 0 3px rgba(0, 0, 0, 0.7);
 }
 
@@ -2628,12 +2632,18 @@ select {
   --a: #b0382c;
   --b: #1f5cc0;
   --fill: linear-gradient(105deg, #b0382c, #85650a 33%, #3d7a28 55%, #1f5cc0 80%, #6a45c8);
+  --edge-blend: var(--fill);
 }
 
 .cp-check--status {
   --a: #157a3c;
   --b: #b81f1f;
-  --fill: linear-gradient(105deg, #157a3c 0 25%, #95520a 25% 50%, #b81f1f 50% 75%, #5b3fd6 75%);
+  --fill: linear-gradient(105deg, #157a3c 12%, #95520a 37%, #b81f1f 63%, #5b3fd6 88%);
+  --edge-blend: var(--fill);
+}
+
+.cp-check--others {
+  --edge-blend: var(--fill);
 }
 
 .cp-check--deutan {
@@ -2660,16 +2670,15 @@ select {
 .cp-check--contrast {
   --a: #6a45ef;
   --b: #000000;
-}
-
-.cp-check.cp-check--contrast[aria-pressed="false"] {
-  border-color: #7654ff;
+  --edge-blend: linear-gradient(105deg, #7654ff, #7654ff);
 }
 
 /* high contrast: the yellow and black such modes are known by. Off, the yellow edge with black beside it, which
    alone would be lost on a light page */
 .cp-check.cp-check--high {
-  border-color: #ffff00;
+  --flow-fill: #ffff00;
+  --flow-edge: linear-gradient(#ffff00, #ffff00);
+  --flow-ink: #000000;
 }
 
 .cp-check.cp-check--high[aria-pressed="false"] {
@@ -2678,8 +2687,6 @@ select {
 
 /* on: filled, like every other choice; the black edge keeps the yellow apart from a light page */
 .cp-check.cp-check--high[aria-pressed="true"] {
-  background: #ffff00;
-  color: #000000;
   text-shadow: none;
   box-shadow: 0 0 0 2px #000000;
 }
@@ -3003,6 +3010,7 @@ select {
   padding-inline-start: 1.25rem;
   max-width: 34rem;
   text-align: start;
+}
 
 /* ---- the guide behind "?" (guide.ts) ---------------------------------------- */
 
@@ -3081,4 +3089,113 @@ select {
   position: absolute;
   top: 0.5rem;
   right: 0.5rem;
+}
+
+/* ---- flow ------------------------------------------------------------------
+   A button's fill is a liquid on its ::before (flow.ts moves it). At rest it is all there (on) or all gone, so
+   without movement nothing is missing. --flow-fill: the fill, any background; --flow-ink: the text on it;
+   --flow-border: the width of the border the fill also covers. Without --flow-fill a press washes the
+   button's own text colour over it, faintly. */
+
+button,
+summary,
+.flow,
+.nav-link,
+.subnav-link,
+.preview-link {
+  position: relative;
+  isolation: isolate;
+}
+
+button::before,
+summary::before,
+.flow::before,
+.nav-link::before,
+.subnav-link::before,
+.preview-link::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--flow-border, 0px));
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--flow-fill, color-mix(in srgb, currentColor 24%, transparent));
+  pointer-events: none;
+  clip-path: inset(0 0 0 100%);
+}
+
+.link-button::before {
+  inset: 0 -0.3rem;
+  border-radius: 4px;
+}
+
+:is(.flow,.option,.nav-link,.verbose-toggle,.filetest-button):is([aria-pressed="true"],[aria-checked="true"],[aria-current],[data-on="true"])::before {
+  clip-path: none;
+}
+
+/* two colours as the border too: a ring of --flow-edge over a border that only keeps the room */
+.flow--edged {
+  border-color: transparent;
+}
+
+.flow--edged::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--flow-border, 2px));
+  padding: var(--flow-border, 2px);
+  border-radius: inherit;
+  background: var(--flow-edge);
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.flow:is([aria-pressed="true"],[aria-checked="true"],[data-on="true"]) {
+  color: var(--flow-ink, var(--on-accent));
+}
+
+.option {
+  --flow-fill: var(--accent);
+}
+
+.option--picked,
+.option--picked .option-key {
+  background: transparent;
+  color: var(--on-accent);
+}
+
+.verbose-toggle {
+  --flow-fill: var(--accent);
+  --flow-border: 1px;
+}
+
+.verbose-toggle--on {
+  background: transparent;
+}
+
+.nav-link {
+  --flow-fill: var(--accent-soft);
+}
+
+.nav-link[aria-current] {
+  background: transparent;
+}
+
+.filetest-button {
+  --flow-fill: var(--accent);
+  --flow-border: 1px;
+}
+
+.filetest-button[aria-pressed="true"] {
+  background: transparent;
+}
+
+/* the colour of what has a state is the liquid's to change: no fading beside it */
+:root:not([data-motion="off"]) :is(.flow,.option,.nav-link,.verbose-toggle,.filetest-button) {
+  transition-property: transform, box-shadow, border-color;
+}
+
+/* its own colour changes while the liquid passes it */
+:root:not([data-motion="off"]) .option-key {
+  transition: color 80ms 70ms;
 }

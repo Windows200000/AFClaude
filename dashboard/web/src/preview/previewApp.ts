@@ -196,7 +196,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
   const [askZone, setAskZone] = useState(false);
   const [checks, setChecks] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
-  const [motion, setMotionChoice] = useState<MotionSetting>("on");
+  const [motion, setMotionChoice] = useState<MotionSetting>("vivid");
   const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
   const [viewAs, setViewAs] = useState<Role>("owner");
   /** A new project whose own colour is still to be chosen. */

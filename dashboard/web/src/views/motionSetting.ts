@@ -5,8 +5,8 @@ import type { MotionSetting } from "../motion.ts";
 import { note, tip } from "./explain.ts";
 
 const CHOICES: readonly { readonly id: MotionSetting; readonly label: string; readonly help: string }[] = [
-  { id: "on", label: "On", help: "Movement, and now and then a splash of a project's colour." },
-  { id: "calm", label: "Calm", help: "Movement only: no splats and smears." },
+  { id: "vivid", label: "Vivid", help: "Movement, and now and then a splash of a project's colour." },
+  { id: "minimal", label: "Minimal", help: "Movement only: no splats and smears." },
   { id: "off", label: "Off", help: "Nothing moves." },
 ];
 

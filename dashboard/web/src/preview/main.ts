@@ -5,6 +5,7 @@
 // build:preview` (build.mjs --preview) is the only thing that uses this file as its entry point,
 // and it never imports ../main.ts or the real `browserFetch` in ../api/client.ts.
 import { h, render } from "preact";
+import { installFlow } from "../flow.ts";
 import { installMotion } from "../motion.ts";
 import { hashEnv } from "./hashEnv.ts";
 import { PreviewApp } from "./previewApp.ts";
@@ -14,4 +15,5 @@ if (root === null) {
   throw new Error("index.html is missing #app");
 }
 installMotion();
+installFlow();
 render(h(PreviewApp, { env: hashEnv(window) }), root);

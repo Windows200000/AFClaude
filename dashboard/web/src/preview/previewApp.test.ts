@@ -112,5 +112,5 @@ test("the preview can show the special moments: finishing a step, and the bar's 
   const html = render(h(PreviewApp, { env: hashEnv(fakeWindow("").win) }));
   for (const label of [">Splat<", ">Smear<", ">Finish a step<"]) assert.ok(html.includes(label), label);
   const settings = render(h(PreviewApp, { env: hashEnv(fakeWindow("#/settings").win) }));
-  assert.ok(settings.includes("Animations") && settings.includes('value="calm"'));
+  assert.ok(settings.includes("Animations") && settings.includes('value="minimal"'));
 });
