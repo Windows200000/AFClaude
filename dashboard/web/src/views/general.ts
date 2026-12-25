@@ -214,13 +214,13 @@ interface Shared {
 function Status(props: { readonly at: Place; readonly data: GeneralData; readonly actions: GeneralActions }) {
   const { at, data, actions } = props;
   if (data.problem?.at === at) {
-    return h("span", { className: "gs-problem", role: "alert" }, [
+    return h("span", { className: "gs-problem", role: "alert", "data-part": "" }, [
       h("span", {}, data.problem.text),
       h(Press, { label: "Dismiss", className: "link-button", tip: "Puts this notice away.", onClick: actions.dismiss }),
     ]);
   }
   if (data.done?.at !== at) return null;
-  return h("span", { className: "gs-done", role: "status" }, [
+  return h("span", { className: "gs-done", role: "status", "data-part": "" }, [
     note("span", "Your change is in force now.", {}, data.done.what),
     h(Press, { label: "Undo", className: "link-button", tip: "Takes it back: everything is as before.",
       onClick: actions.undo }),
@@ -282,7 +282,7 @@ function Reset(props: { readonly at: Place; readonly label: string; readonly set
   const changed = toReset(props.settings);
   if (!props.data.mayEdit) return null;
   return h("div", { className: "gs-reset" }, [
-    asked && changed.length > 0 ? h("div", { className: "gs-confirm", role: "group",
+    asked && changed.length > 0 ? h("div", { key: "confirm", className: "gs-confirm", "data-part": "", role: "group",
       "aria-label": "Confirm the reset" }, [
       note("p", "What the reset changes. It can be undone.", { className: "gs-warn" },
         `This sets ${changed.length} setting${changed.length === 1 ? "" : "s"} back to the default:`),

@@ -370,7 +370,7 @@ export function useAttach(onFiles: (files: readonly File[]) => void,
       },
       onDiscard: () => setRecording(null),
     })
-    : notice === null ? null : h("div", { className: `attach-notice attach-notice--${notice.tone}`, role: "status" }, [
+    : notice === null ? null : h("div", { className: `attach-notice attach-notice--${notice.tone}`, role: "status", "data-part": "" }, [
       note("p", "What became of your last try; it stays until you dismiss it or try again.",
         { className: "attach-said" }, notice.text),
       ...notice.ways.map((way) => h(Tooltip, { key: way, control: true, text: `Another way: ${WAYS[way].tip}`,
@@ -450,7 +450,7 @@ function Thumbnail(props: { readonly file: File }) {
 export function Chosen(props: { readonly files: readonly File[]; readonly onRemove: (file: File) => void }) {
   if (props.files.length === 0) return null;
   return h("div", { className: "chosen" }, [
-    h("ul", null, props.files.map((file) => note("li", `Goes with your message: ${file.name}, ${formatSize(file.size)}.`, { key: fileId(file) }, [
+    h("ul", null, props.files.map((file) => note("li", `Goes with your message: ${file.name}, ${formatSize(file.size)}.`, { key: fileId(file), "data-part": "" }, [
       file.type.startsWith("image/") ? h(Thumbnail, { file }) : null,
       h("span", { className: "chosen-name" }, shortName(file.name)),
       h("span", { className: "age" }, formatSize(file.size)),

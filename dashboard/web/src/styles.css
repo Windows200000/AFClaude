@@ -8274,3 +8274,17 @@ span.pr-chip[data-marked="true"] {
     opacity: 0;
   }
 }
+
+/* a part that is put away (leave.ts): the paint over it, and what a screen reader is told */
+.leave-paint {
+  z-index: 6;
+}
+
+.leave-said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

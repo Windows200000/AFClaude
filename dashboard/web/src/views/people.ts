@@ -71,7 +71,7 @@ function SecretBox(props: { readonly secret: Secret; readonly clock: Clock; read
   const code = secret.kind === "code";
   const until = `Works once, until ${formatFull(secret.until, clock.timeZone)}.`;
   const share = typeof navigator !== "undefined" && "share" in navigator;
-  return h("div", { className: "pl-secret" }, [
+  return h("div", { className: "pl-secret", "data-part": "" }, [
     note("p", "It is not kept anywhere you could look it up again. If it is lost, make a new one.", { className: "pl-strong" },
       code ? "Run this on that computer. It is shown only now." : "Copy the link now. It is shown only this once."),
     note("pre", code ? "The command with its one-time code. Press and hold to select it."
@@ -108,7 +108,7 @@ function Outcome(props: { readonly ctx: Ctx; readonly job: Job }) {
   if (job.state === "done") {
     if (job.secret !== undefined) return h(SecretBox, { secret: job.secret, clock, onDone: () => actions.dismiss() });
     const undo = job.undo ?? null;
-    return h("div", { className: "pl-result", role: "status" }, [
+    return h("div", { className: "pl-result", role: "status", "data-part": "" }, [
       note("p", "The change is made and noted in History.", { className: "pl-good" }, "Saved."),
       h("div", { className: "pl-buttons" }, [
         undo === null ? null : h(Press, { label: "Undo", tip: "Puts it back as it was before, as a new change.",
@@ -118,7 +118,7 @@ function Outcome(props: { readonly ctx: Ctx; readonly job: Job }) {
     ]);
   }
   const conflict = job.state === "conflict";
-  return h("div", { className: "pl-result", role: "alert" }, [
+  return h("div", { className: "pl-result", role: "alert", "data-part": "" }, [
     note("p", conflict ? "So that nobody overwrites someone else unseen, yours was not saved. The page shows how it stands now."
       : "It is still as it was before you pressed.", { className: "pl-bad" }, conflict
       ? `${job.why ?? "Someone"} changed this while you were looking. Nothing of yours was saved.`
@@ -182,7 +182,7 @@ function Below(props: { readonly ctx: Ctx; readonly id: string; readonly spot: s
   if (asking !== null && toldAt(asking, id, spot)) {
     const { says, go } = describe(data, asking);
     const warn = (asking.kind === "grant" && steers(asking.to)) || (asking.kind === "owner" && asking.to);
-    return h("div", { className: "pl-ask" }, [
+    return h("div", { key: "ask", className: "pl-ask", "data-part": "" }, [
       // one sentence where the change hands out steering
       warn ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" }, STEERS)
         : h("p", { className: "pl-strong" }, says),
@@ -366,7 +366,7 @@ function Row(props: { readonly ctx: Ctx; readonly member: Member }) {
       if (spot === "+") patches.push(h(Add, { key: "+-panel", ctx, member, projects: lacks }));
     }
   }
-  return h("li", { className: "pl-member", "data-member": member.id }, [
+  return h("li", { className: "pl-member", "data-part": "", "data-member": member.id }, [
     h("div", { className: "pl-head" }, [
       !owner ? note("span", "Someone with a part in a project you manage.", { className: "pl-who" }, name)
         : h(Tooltip, { control: true, text: computer ? "Its name, key and ownership. Press to open or close."
@@ -439,7 +439,7 @@ function InviteForm(props: { readonly ctx: Ctx }) {
 
 function InviteRow(props: { readonly ctx: Ctx; readonly invite: Invite }) {
   const { ctx, invite } = props;
-  return h("li", { className: "pl-member pl-member--invite" }, [
+  return h("li", { className: "pl-member pl-member--invite", "data-part": "" }, [
     h("div", { className: "pl-head" }, [
       note("span", "A link you made that nobody has opened yet. The link itself can't be shown again.", { className: "pl-who" }, [
         h(Face, { member: invite, kind: "invite" }),

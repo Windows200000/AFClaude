@@ -154,7 +154,7 @@ function Stop(props: StopProps) {
   const state = chat.remote ? "It is open in Remote Control, so AFClaude never takes it over: go on in the Claude app."
     : verdict === "continue" ? "It will be continued." : verdict === "ignore" ? "It stays stopped."
       : "It hit a limit and waits for your answer.";
-  return h("div", { className: "ch-stop", "data-chat": chat.id, "data-status": status }, h(Block, {
+  return h("div", { className: "ch-stop", "data-part": "", "data-chat": chat.id, "data-status": status }, h(Block, {
     project: null,
     name: chat.title,
     tip: `${state} Press for more.`,
@@ -320,7 +320,7 @@ function Page(props: { readonly data: Loaded; readonly actions: ChatsActions; re
         tip: "Continues every chat that waits for your answer.",
         onPress: () => actions.decide(waiting, "continue") } } : {}),
     }),
-    data.problem === null || !owner ? null : h("div", { className: "ch-problem", role: "alert" }, [
+    data.problem === null || !owner ? null : h("div", { className: "ch-problem", role: "alert", "data-part": "" }, [
       h("span", null, data.problem),
       h(Tooltip, { control: true, text: "Puts this notice away.",
         children: h("button", { type: "button", className: "button button--quiet", onClick: actions.dismiss },
@@ -345,7 +345,7 @@ function Page(props: { readonly data: Loaded; readonly actions: ChatsActions; re
           const goes = rule.decision === "continue";
           const match = rule.scope === "project" ? rule.match
             : data.stopped.find((chat) => chat.id === rule.match)?.title ?? "one chat";
-          return h("div", { key: rule.id, className: "ch-rule", "data-status": goes ? "go" : "left" }, h(Block, {
+          return h("div", { key: rule.id, className: "ch-rule", "data-part": "", "data-status": goes ? "go" : "left" }, h(Block, {
             project: null, name: match,
             tip: `${goes ? "Always continued" : "Always left stopped"}: ${
               rule.scope === "project" ? "every chat in this folder" : "this chat"}.`,
@@ -353,7 +353,7 @@ function Page(props: { readonly data: Loaded; readonly actions: ChatsActions; re
             beside: h(BlockButton, { label: "Remove", tip: "From now on you are asked again.",
               onPress: () => actions.removeRule(rule.id) }) }));
         }),
-        data.removed === null ? null : h("div", { key: "undo", className: "ch-undo", role: "status" }, [
+        data.removed === null ? null : h("div", { key: "undo", className: "ch-undo", role: "status", "data-part": "" }, [
           h("span", null, "Rule removed."),
           h(Tooltip, { control: true, text: "Puts the rule back.", children: h("button", { type: "button",
             className: "button button--quiet", onClick: actions.restoreRule }, "Undo") }),
@@ -371,7 +371,7 @@ export function ChatsPage(props: { readonly data: ChatsData; readonly actions: C
   return h("div", { className: "chats" }, [
     h(PageHead, { title: "Chats" }),
     data.load === "loading" ? h("p", { className: "ch-empty", role: "status" }, "Loading…")
-      : h("div", { className: "ch-problem", role: "alert" }, [
+      : h("div", { className: "ch-problem", role: "alert", "data-part": "" }, [
         h("span", null, "The chats could not be loaded. Is the server up?"),
         h(Tooltip, { control: true, text: "Asks the server once more.",
           children: h("button", { type: "button", className: "button button--quiet", onClick: props.actions.reload },

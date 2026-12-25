@@ -102,7 +102,7 @@ function Devices(props: { readonly rows: readonly Row[]; readonly action: string
   readonly onRemoveAll: () => void }) {
   if (props.rows.length === 0) return note("p", props.row, { className: "empty" }, props.empty);
   return h("div", null, [
-    h("ul", { className: "devices" }, props.rows.map((row) => note("li", props.row, { key: row.id }, [
+    h("ul", { className: "devices" }, props.rows.map((row) => note("li", props.row, { key: row.id, "data-part": "" }, [
       h("span", { className: "device-name" }, row.label),
       row.detail === null
         ? h("span", { className: "tag" }, "This browser")
@@ -129,7 +129,7 @@ function Passkey(props: { readonly passkey: PasskeyView; readonly clock: Clock; 
   const [renaming, setRenaming] = useState(false);
   const pending = passkey.pending_until !== null;
   const off = passkey.disabled_at !== null;
-  return note("li", say`One of your keys: a ${kw("passkey", "passkey")} that signs you in without a password.`, {}, [
+  return note("li", say`One of your keys: a ${kw("passkey", "passkey")} that signs you in without a password.`, { "data-part": "" }, [
     h("span", { className: "device-name" }, passkey.label),
     h("span", { className: "tag" }, h(Tooltip, { text: say`How this ${kw("passkey", "passkey")} was when added: ${passkey.message}`,
       children: passkey.kind === "hardware" ? "Hardware" : "Synced" })),

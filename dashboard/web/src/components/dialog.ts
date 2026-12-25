@@ -26,6 +26,7 @@ export function Dialog(props: DialogProps) {
     ref,
     className: props.wide === true ? "dialog dialog--wide" : "dialog",
     "aria-labelledby": id,
+    "data-part": "",
     onCancel: (event: Event) => {
       event.preventDefault();
       props.onClose();

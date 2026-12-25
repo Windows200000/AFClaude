@@ -252,7 +252,7 @@ function Reset(props: { readonly data: HoursData; readonly actions: HoursActions
     return h("div", { className: "hr-reset" }, h(Button, { label: "Back to every night 23 to 09",
       tip: "The default hours. It first says which days would change.", onClick: () => setAsked(true) }));
   }
-  return h("div", { className: "hr-reset", role: "group", "aria-label": "Confirm the reset" }, [
+  return h("div", { key: "confirm", className: "hr-reset", "data-part": "", role: "group", "aria-label": "Confirm the reset" }, [
     h("p", { className: "hr-warn" }, `This changes ${changed.map(shortDay).join(", ")} to 23 to 09.`),
     h(Button, { label: "Reset", className: "button", tip: "Sets every day to the default hours.", onClick: () => {
       setAsked(false);
@@ -356,7 +356,7 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
     h("p", { className: said.warn ? "hr-say hr-say--warn" : "hr-say", "aria-live": "polite" }, said.text),
     // its room is kept: nothing below moves when a change is saved
     h("div", { className: "hr-status" }, problem !== null
-      ? h("div", { className: "hr-problem", role: "alert" }, [
+      ? h("div", { className: "hr-problem", role: "alert", "data-part": "" }, [
         h("span", {}, problem),
         h(Button, { label: "Dismiss", className: "link-button", tip: "Puts this notice away.", onClick: () => {
           setRefused(null);

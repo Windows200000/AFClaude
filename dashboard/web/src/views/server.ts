@@ -359,7 +359,7 @@ function MoveSteps(props: { readonly data: ServerState; readonly actions: Server
         : "Makes one file for the new server, step by step. Nothing happens until you confirm.",
       onClick: () => setStep(0) }));
   }
-  return h("section", { className: "sv-part" }, [
+  return h("section", { key: "steps", className: "sv-part", "data-part": "" }, [
     h("h2", null, "Move to another server"), head(step),
     step === 0 ? h(Fragment, null, [
       h("div", { className: "sv-buttons" }, h(Check, { name: "login", label: "Claude sign-in goes along", initial: login,

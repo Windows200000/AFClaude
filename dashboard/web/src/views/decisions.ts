@@ -58,7 +58,7 @@ function Button(props: { readonly label: string; readonly tip: string; readonly 
 
 /** What was just done, where it was done, with its way back. */
 function Undone(props: { readonly words: string; readonly onUndo: () => void }) {
-  return h("div", { className: "dec-done", role: "status" }, [
+  return h("div", { className: "dec-done", role: "status", "data-part": "" }, [
     h("span", null, props.words),
     h(Button, { label: "Undo", quiet: true, tip: "Takes it back: it is again as it was before.",
       onClick: props.onUndo }),
@@ -93,7 +93,7 @@ function Entry(props: Listing & { readonly decision: Decision }) {
     : typeof fix?.words === "string" ? h(Words, { text: decision.words, next: fix.words, look: "typo" })
     : h(Words, { text: decision.words });
   const links = decision.links.flatMap((id) => data.decisions.filter((item) => item.id === id));
-  return h("li", { "data-decision": decision.id, ...themed("dec", project) }, [
+  return h("li", { "data-decision": decision.id, "data-part": "", ...themed("dec", project) }, [
     h("h2", { className: "dec-title" }, decision.title),
     words,
     decision.reason === null ? null : h("p", { className: "dec-reason" }, `Why: ${decision.reason}`),
@@ -114,7 +114,7 @@ function Entry(props: Listing & { readonly decision: Decision }) {
     ]),
     !earlier || decision.replaces === null ? null : h("p", { className: "dec-before" },
       `Before: ${decision.replaces}`),
-    change === undefined ? null : h("div", { className: "dec-ask" }, [
+    change === undefined ? null : h("div", { className: "dec-ask", "data-part": "" }, [
       h("p", { className: "dec-why" }, change.why),
       mayConfirm(data) ? h("div", { className: "dec-buttons" }, [
         h(Button, { label: "Confirm", tip: "The new words replace the old and count from now on.",
@@ -123,13 +123,13 @@ function Entry(props: Listing & { readonly decision: Decision }) {
           onClick: () => actions.settle(change.id, false) }),
       ]) : h("p", { className: "dec-why" }, "Waiting for the owner."),
     ]),
-    typeof fix?.words !== "string" ? null : h("div", { className: "dec-buttons" }, [
+    typeof fix?.words !== "string" ? null : h("div", { key: "fix", className: "dec-buttons", "data-part": "" }, [
       h(Button, { label: "Take it", tip: "Takes the corrected words. It can be undone.",
         onClick: () => actions.take(decision.id) }),
       h(Button, { label: "Keep mine", quiet: true, tip: "Leaves your words as they are.",
         onClick: () => actions.keep(decision.id) }),
     ]),
-    fix?.words !== null ? null : h("div", { className: "dec-buttons" }, [
+    fix?.words !== null ? null : h("div", { key: "unchecked", className: "dec-buttons", "data-part": "" }, [
       h(Chip, { tone: "error", children: "Not checked" }),
       h(Button, { label: "Try again", tip: "The check failed and your words are unchanged. This runs it once more.",
         onClick: () => actions.retry(decision.id) }),
