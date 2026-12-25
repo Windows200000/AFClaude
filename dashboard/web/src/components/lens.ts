@@ -3,8 +3,8 @@
 // transforms change. The mouse has the drop's movement and no magnifier.
 import { type Body, dropStep, LENS, shapeOf, stackAt } from "./drop.ts";
 
-/** How much the magnifier enlarges. */
-const ZOOM = 1.7;
+/** How much the window above the finger enlarges: not at all, so that more fits into it. */
+const ZOOM = 1;
 /** What is this far off the screen is not painted in the magnifier's picture. */
 const MARGIN = 250;
 const DEPTH = 6;
@@ -180,12 +180,12 @@ function draw(state: Drop, time: number): boolean {
       glass.style.visibility = selecting() ? "hidden" : "";
       const { width } = stack.lens;
       glass.style.width = `${width}px`;
-      glass.style.translate = `${(stack.lens.x - width / 2).toFixed(1)}px `
-        + `${(stack.lens.y - LENS.height / 2).toFixed(1)}px`;
+      // whole pixels, so that the words in it are as sharp as on the page
+      glass.style.translate = `${Math.round(stack.lens.x - width / 2)}px ${Math.round(stack.lens.y - LENS.height / 2)}px`;
       glass.style.transform = shapeOf(state.body, energy, state.axis, time, 0.1);
       // the finger's own point in the middle of the glass, wherever the glass hangs
-      world.style.transform = `translate(${(width / 2 - ZOOM * (state.to.x + window.scrollX - left)).toFixed(1)}px, `
-        + `${(LENS.height / 2 - ZOOM * (state.to.y + window.scrollY - top)).toFixed(1)}px) scale(${ZOOM})`;
+      world.style.transform = `translate(${Math.round(width / 2 - ZOOM * (state.to.x + window.scrollX - left))}px, `
+        + `${Math.round(LENS.height / 2 - ZOOM * (state.to.y + window.scrollY - top))}px) scale(${ZOOM})`;
     }
   } else {
     bubble.style.translate = `${state.body.x.toFixed(1)}px ${state.body.y.toFixed(1)}px`;
