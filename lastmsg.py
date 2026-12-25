@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Print the last N user/assistant messages of a session transcript (debug helper)."""
-import glob, json, os, sys
+import json, os, sys
+import keepalive as ka, txsource
 sid, n = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 4
-f = next(iter(glob.glob(os.path.expanduser(f"~/.claude/projects/*/{sid}*.jsonl"))), None)
+f = ka.transcript_path(sid) or next(      # a full id, else the start of one
+    (p for p in sorted(txsource.local_scan(ka.PROJECTS_DIR, True).values()) if os.path.basename(p).startswith(sid)), None)
 if not f:
     sys.exit(f"no transcript for {sid}")
 rows = []

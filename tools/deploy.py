@@ -48,7 +48,7 @@ health checks (exit 1 if one is unhealthy or the wait ran out; the new runner's 
 --force rebuilds anyway, printing what was still running.
 5) clean up (D-354), only after a successful rebuild (the single layout: the compose up; services: all health
 checks passed): `docker image prune -f` (dangling images only, no -a: an image any container uses or that carries a tag is
-never touched) and `docker builder prune -f --filter until=168h` (build cache not used for a week; recent cache
+never touched) and `docker builder prune -f --filter until=48h` (build cache not used for two days; recent cache
 stays so the next rebuild is fast). No volumes, no containers, no data: the docker host also serves other projects.
 A prune that fails is an alert and printed, but the deploy that already succeeded keeps its exit status.
 """
@@ -90,7 +90,7 @@ START_GUARD = timedelta(minutes=30)           # no rebuild this close to a sessi
 DEFAULT_HEALTHY_WAIT = timedelta(minutes=6)   # runner start_period 120 s + a check every 60 s, with slack
 HEALTH_POLL = 5.0
 PRUNE_LIMIT = 300                             # seconds for one prune command
-BUILD_CACHE_KEEP = "168h"                     # build cache last used longer ago than this is removed (D-354)
+BUILD_CACHE_KEEP = "48h"                      # build cache last used longer ago than this is removed (D-354)
 # The cleanup after a successful rebuild (D-354): never -a / --all, never volumes, containers or networks.
 PRUNE_COMMANDS = (("docker", "image", "prune", "-f"),
                   ("docker", "builder", "prune", "-f", "--filter", f"until={BUILD_CACHE_KEEP}"))

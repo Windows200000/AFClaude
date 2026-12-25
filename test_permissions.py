@@ -64,7 +64,7 @@ CLASSES = [
     (("question.import setting.import install.stamp install.legacy_root install.claude_config install.restored install.moved prompt.defaults_sync prompt_var.migrate "
       "decision.import decision.seed decision.activate_own").split(), DEPLOY),
     (["install.validation"], OWNER_RUNNER),                            # 5d X6: the owner and a runner
-    (["writers.set", "start_insert.set", "models.forget"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
+    (["writers.set", "start_insert.set", "models.forget", "usage.correct"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
     (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
       "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune "

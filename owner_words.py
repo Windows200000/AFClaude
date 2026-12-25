@@ -176,10 +176,10 @@ def _entries(path: str) -> Iterator[dict[str, Any]]:
             yield e
 
 
-def _transcript_path(session: str) -> Optional[str]:
+def _transcript_path(conn: sqlite3.Connection, session: str) -> Optional[str]:
     import keepalive
-    fn: Callable[[str], Optional[str]] = getattr(keepalive, "transcript_path")
-    return fn(session)
+    fn: Callable[[str, sqlite3.Connection], Optional[str]] = getattr(keepalive, "transcript_path")
+    return fn(session, conn)
 
 
 def _ts(value: object) -> Optional[datetime]:
@@ -192,10 +192,11 @@ def _ts(value: object) -> Optional[datetime]:
     return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
-def transcript_messages(session: str) -> list[Evidence]:
-    """The owner prompts of the session's transcript, oldest first; none if it has no transcript yet.
+def transcript_messages(conn: sqlite3.Connection, session: str) -> list[Evidence]:
+    """The owner prompts of the session's transcript, oldest first; none if it has no transcript yet. `conn`, the database
+    the caller writes to, says which Claude config dir the session is in: the proof never rests on a guess without one.
     A transcript that exists but can't be read raises (OwnerWordsError, D-235)."""
-    path = _transcript_path(session)
+    path = _transcript_path(conn, session)
     if path is None:
         return []
     out: list[Evidence] = []
@@ -314,7 +315,7 @@ def find(conn: sqlite3.Connection, quotes: Sequence[str] | str, session: Optiona
     family = store.session_family(conn, session)
     if ref is not None:
         check_ref(ref, session, family)
-    pool = [m for s in family for m in inbox_messages(conn, s) + transcript_messages(s)]
+    pool = [m for s in family for m in inbox_messages(conn, s) + transcript_messages(conn, s)]
     if since is not None:
         pool = [m for m in pool if m.at >= since]
     if ref is not None:

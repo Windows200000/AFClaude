@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -468,7 +469,8 @@ def _fetch_sha(kit: export.Kit, scope: export.Scope, rel: str, stage: str) -> Op
 
 def _claude_added(kit: export.Kit, scope: export.Scope, want: str, stage: str) -> list[str]:
     """The keys Claude Code itself added to a settings.json that is otherwise exactly what was applied (checksum `want`); [] = something else
-    differs. Only on/off values of the keys in CLAUDE_WRITTEN count; the rest is compared through render_settings's own formatting."""
+    differs. Only on/off values of the keys in CLAUDE_WRITTEN count; the rest is compared through render_settings's own formatting, in any
+    order of its few top-level keys: writing its key, Claude Code sorts them its own way."""
     got = kit.fetch(scope, ["settings.json"], tempfile.mkdtemp(dir=stage))["settings.json"]
     with open(got.local, encoding="utf-8") as fh:
         try:
@@ -479,7 +481,10 @@ def _claude_added(kit: export.Kit, scope: export.Scope, want: str, stage: str) -
         return []
     added = [k for k in CLAUDE_WRITTEN if isinstance(d.get(k), bool)]
     rest = {k: v for k, v in d.items() if k not in added}
-    return added if sha((json.dumps(rest, indent=2) + "\n").encode("utf-8")) == want else []
+    if len(rest) > 6:                                  # the template has four; every order of many more would take too long
+        return []
+    same = any(sha((json.dumps({k: rest[k] for k in ks}, indent=2) + "\n").encode("utf-8")) == want for ks in itertools.permutations(rest))
+    return added if same else []
 
 
 def check(conn: sqlite3.Connection, kit: export.Kit, templates: Optional[Templates] = None) -> list[Finding]:

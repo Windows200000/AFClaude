@@ -183,8 +183,8 @@ class Callers(unittest.TestCase):
 
     def test_every_send_without_fire_records_first(self):
         """The sends that bypass fire(): rc_continue.send (the dispatcher's continue of a live rc thread) has
-        exactly one call site, and record_typed has exactly one call outside fire(): the dispatcher's, with
-        driver "auto" (§3.1: a send nothing records is a prompt the sampler calls the owner's)."""
+        exactly one call site, and record_typed has exactly two calls outside fire(): the dispatcher's and the phone
+        push's own session, with driver "auto" (§3.1: a send nothing records is a prompt the sampler calls the owner's)."""
         sends, records = [], []
         for root, dirs, files in os.walk(HERE):
             dirs[:] = [d for d in dirs if not d.startswith((".", "__")) and d not in ("data", "node_modules")]
@@ -202,7 +202,7 @@ class Callers(unittest.TestCase):
                             records.append((os.path.relpath(path, HERE), [a.value for a in n.args[2:3]
                                                                          if isinstance(a, ast.Constant)]))
         self.assertEqual(sends, ["dispatcher.py"])
-        self.assertEqual(records, [("dispatcher.py", ["auto"])])
+        self.assertEqual(sorted(records), [("dispatcher.py", ["auto"]), ("phone_push.py", ["auto"])])
 
     def test_the_live_compaction_tool_too(self):
         with open(os.path.join(HERE, "tools", "test_compact_live.sh")) as fh:
