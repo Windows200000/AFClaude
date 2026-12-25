@@ -1243,6 +1243,7 @@ class EveryAction(Base):
             ("decision.edit", {"decision": "D-002", "title": "Native 2"}),
             ("decision.topics", {"decision": "D-002", "op": "add", "topics": ["u"]}),
             ("decision.link", {"decision": "D-002", "to": "D-001", "kind": "refines"}),
+            ("decision.move", {"ids": ["D-002"], "project": "P"}),
             ("decision.add", {"title": "Base", "topics": ["t"], "words": "w", "author": "owner"}),
             ("decision.add", {"title": "Prop", "topics": ["t"], "author": "task-manager", "supersedes": ["D-003"]}),
             ("decision.confirm", {"decision": "D-004"}),

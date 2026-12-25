@@ -6294,6 +6294,14 @@ def update_decision_entry(conn: sqlite3.Connection, decision: object, fields: Ma
     return _decision_refresh(conn, cur["id"])
 
 
+def set_decision_project(conn: sqlite3.Connection, decision: str, project_id: int | None, by: str) -> Row:
+    """Move a decision to a project (None = for all projects). Text, words and body hash stay (decision.move,
+    which has checked the id and the slug)."""
+    conn.execute("UPDATE decisions SET project_id = ?, updated_at = ?, updated_by = ? WHERE id = ?",
+                 (project_id, now_iso(), by, decision))
+    return _decision_refresh(conn, decision)
+
+
 def set_decision_state(conn: sqlite3.Connection, decision: object, state: str, status: str | None, body: str,
                        by: str) -> Row:
     """Move a native decision to `state` (a confirmed proposal becomes active), with its Status line and

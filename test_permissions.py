@@ -72,7 +72,7 @@ CLASSES = [
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
       "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
       "decision.add decision.edit decision.delete decision.expire decision.keywords decision.topics "
-      "decision.link refusal.solve refusal.reopen").split(), PROJECT_WRITE),
+      "decision.link decision.move refusal.solve refusal.reopen").split(), PROJECT_WRITE),
     (["task.start"], TASK_START),
     (["task.answer", "task.forward"], exp("AAAARRARARRRR")),
     (["question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss"],
@@ -158,6 +158,7 @@ class Base(unittest.TestCase):
                     "refusal": {"cause_id": self.refusal}}.get(fam, {})
         p["task.add"] = p["task.ask"] = {"project": "alpha"}
         p["decision.add"] = {"project": "alpha"}
+        p["decision.move"] = {"ids": [self.dec], "project": "alpha"}
         p["notice.post"] = {"project": self.A}
         p["notice.dismiss"] = {"notice_id": self.notice}
         p["request.add"] = {"kind": "work_on_now", "target": "alpha"}
