@@ -3732,10 +3732,13 @@ body:has(.welcome-pool) .preview-banner,
 .guide-caption:popover-open {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 0.7rem;
 }
 
-.guide-skip {
+.guide-skip,
+.guide-step {
   flex: none;
   min-height: 44px;
   padding: 0 0.8rem;
@@ -3746,6 +3749,22 @@ body:has(.welcome-pool) .preview-banner,
   font: inherit;
   cursor: pointer;
   pointer-events: auto;
+}
+
+/* set-up's button for a keyboard or a screen reader: there for them, seen only once it has the focus */
+.guide-step:not(.guide-step--shown, :focus-visible) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.guide-step[aria-disabled="true"] {
+  opacity: 0.6;
 }
 
 .guide-ring {

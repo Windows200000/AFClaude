@@ -1,4 +1,4 @@
-// However the guide ends, the "?" is told; Skip ends it and counts as done.
+// However the guide ends, the "?" is told; its Skip ends it. Set-up's has none.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { endGuide, guiding, onGuideEnd, startGuide, startSetupGuide } from "./guide.ts";
@@ -10,7 +10,7 @@ interface Fake {
   readonly on: Record<string, () => void>;
 }
 
-test("Skip is always there and counts as done; every end lets the \"?\" go", (t) => {
+test("behind \"?\" Skip ends it, set-up's has none; every end lets the \"?\" go", (t) => {
   const made: Fake[] = [];
   const element = () => {
     const one: Record<string, unknown> = { textContent: "", className: "", made: [], on: {}, style: { setProperty: () => {} },
@@ -40,11 +40,12 @@ test("Skip is always there and counts as done; every end lets the \"?\" go", (t)
   const from = element() as unknown as HTMLElement;
   const skip = () => made.filter((one) => one.className === "guide-skip").at(-1)!;
 
+  // set-up's has no Skip (D-624)
   let done = 0;
   startSetupGuide(from, () => { done += 1; });
-  assert.equal(skip().textContent, "Skip");
-  skip().on["click"]!();
-  assert.deepEqual([done, let_go, guiding()], [1, 1, false]);
+  assert.equal(skip(), undefined);
+  endGuide();
+  assert.deepEqual([done, let_go, guiding()], [0, 1, false]);
 
   startGuide(from, false);
   skip().on["click"]!();

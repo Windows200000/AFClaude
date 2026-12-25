@@ -1,7 +1,9 @@
 // The short guide behind the "?" (D-249, D-458): the person does it themselves. A drop of paint
 // (guideShow.ts) shows where to hold, then where to slide, then how to shake; the real tooltips open, with two words of
-// their own, and each waits until a fast reader has read them. Behind "?" it never blocks the page; the one at
-// the end of set-up (startSetupGuide) has to be finished or skipped, and starts over when it is let go before that.
+// their own, and each waits until a fast reader has read them. Behind "?" it never blocks the page and has Skip; the
+// one at the end of set-up (startSetupGuide) can't be skipped (D-624) and starts over when it is let go before the
+// end. So that nobody is stuck there, its caption also holds a button that does one step per press, for a
+// keyboard, a screen reader or a switch: hidden until it has the focus.
 // Its caption stands at the top of the screen, over every other layer, the whole time (D-516).
 // `Guide` is the steps alone; the rest draws them.
 import { motionLevel, splat } from "../motion.ts";
@@ -72,6 +74,20 @@ export class Guide {
     return this.step === "shake" ? this.words.second : null;
   }
 
+  /** The button's way through (set-up's, for a keyboard or a screen reader): one step, with its words, and
+   * null while the last ones are still being read. */
+  keyed(): string | null {
+    if (this.step === "done" || this.reading) return null;
+    const words = this.step === "first" ? this.words.first : this.words.second;
+    if (this.step === "shake") {
+      this.step = "done";
+      return words;
+    }
+    this.readyAt = this.now() + readMs(words);
+    this.step = this.step === "first" ? "second" : "shake";
+    return words;
+  }
+
   /** It closed. Let go too early: back to the start, without a word about it. */
   closed(why: ClosedBy, by: OpenedBy): void {
     if (why === "moved" || this.step === "done" || (by !== "touch" && by !== "mouse")) return;
@@ -99,6 +115,12 @@ interface Run {
   show: Show | null;
   /** Where its element stood when it was set up. */
   shownAt: DOMRect | null;
+  /** Set-up's button for a keyboard or a screen reader; null behind "?". */
+  stepper: HTMLButtonElement | null;
+  /** Started with a key: the button shows, and the caption asks for it. */
+  keys: boolean;
+  /** The words the button just showed, over the caption's own until a gesture opens something. */
+  said: string | null;
   /** The paint has left the "?". */
   flowed: boolean;
   readonly unwatch: () => void;
@@ -140,6 +162,7 @@ export function guideOpened(element: Element, by: OpenedBy): string | null {
   // "done" from the start: the page has nothing to do this on
   if (run === null || run.shownFor === "done" || (element !== run.first && element !== run.second)) return null;
   const words = run.steps.opened(element === run.first ? "first" : "second", by);
+  if (words !== null) run.said = null;
   show();
   return words;
 }
@@ -188,6 +211,12 @@ function show(): void {
   const reading = state.steps.reading;
   const key = reading ? `${state.steps.step}?` : state.steps.step;
   if (reading) state.timer = setTimeout(show, state.steps.left);
+  const next = state.steps.step === "first" ? "Show this hint"
+    : state.steps.step === "second" ? "Show the next hint" : "Close the hint";
+  if (state.stepper !== null) {
+    state.stepper.textContent = next;
+    state.stepper.setAttribute("aria-disabled", reading ? "true" : "false");
+  }
   if (state.shownFor === key) return;
   state.shownFor = key;
   const target = state.steps.step === "first" ? state.first : state.second;
@@ -196,7 +225,8 @@ function show(): void {
   state.caption.style.setProperty("--ring", color);
   // while the words are read nothing else asks to be looked at
   state.ring.hidden = reading || state.steps.step === "shake";
-  state.words.textContent = caption(state.steps.step, state.touch, reading);
+  state.words.textContent = state.said
+    ?? (state.keys ? `Press Enter on "${next}".` : caption(state.steps.step, state.touch, reading));
   state.show?.stop();
   state.show = null;
   settle(state, target);
@@ -223,8 +253,11 @@ function settle(state: Run, target: Element): void {
 /** Over every other layer: what enters the browser's top layer last is on top, so it enters again. */
 function raise(line: HTMLElement): void {
   if (typeof line.showPopover !== "function" || !line.isConnected) return;
+  // taking it out takes the focus away: its button keeps it
+  const focused = line.contains(document.activeElement ?? null) ? document.activeElement as HTMLElement | null : null;
   if (line.matches(":popover-open")) line.hidePopover();
   line.showPopover();
+  focused?.focus();
 }
 
 const ROOM = 240;
@@ -291,9 +324,9 @@ export function startGuide(from: HTMLElement, keyboard: boolean): void {
   start(from, keyboard, null);
 }
 
-/** The guide at the end of set-up: nothing else can be pressed until it is finished (Escape gives it up, so that
- * nobody is caught), and then `done` is called. `keyboard`: started by a key; where the gesture can't be made it
- * only says how a keyboard does it and calls `done` at once. */
+/** The guide at the end of set-up: nothing else can be pressed until it is finished, with no way past it (D-624),
+ * and then `done` is called. `keyboard`: started by a key, so its button shows at once and has the focus. Where the
+ * screen has nothing to do it on, `done` is called at once. */
 export function startSetupGuide(from: HTMLElement, done: () => void, keyboard = false): void {
   start(from, keyboard, done);
 }
@@ -306,7 +339,7 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   // a tap whose press was repeated looks like a key's
   keyboard = keyboard && byKey();
   // a screen may hold little but buttons (sign-in does)
-  const pair = keyboard ? null : pick(false, from) ?? pick(true, from);
+  const pair = keyboard && done === null ? null : pick(false, from) ?? pick(true, from);
   const line = document.createElement("div");
   line.className = "guide-caption";
   line.setAttribute("role", "status");
@@ -317,12 +350,28 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   ring.setAttribute("aria-hidden", "true");
   document.body.append(ring, line);
   raise(line);
+  let stepper: HTMLButtonElement | null = null;
   const stop = new AbortController();
   if (pair === null) {
     ring.remove();
     words.textContent = keyboard ? "Tab to something to see what it is. The arrow keys go to the next."
       : "Nothing to explain here.";
     line.append(words);
+  } else if (done !== null) {
+    words.textContent = caption("first", touch);
+    stepper = document.createElement("button");
+    stepper.type = "button";
+    stepper.className = keyboard ? "guide-step guide-step--shown" : "guide-step";
+    stepper.textContent = "Show this hint";
+    stepper.addEventListener("click", () => {
+      if (run === null) return;
+      const words = run.steps.keyed();
+      if (words === null) return;
+      run.said = words;
+      if (run.steps.step === "done") finish();
+      else show();
+    });
+    line.append(words, stepper);
   } else {
     words.textContent = caption("first", touch);
     // the way past it, always there; skipped counts as done
@@ -336,10 +385,13 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   const [first, second] = pair ?? [from, from];
   const strict = done !== null && pair !== null;
   run = { steps: new Guide(strict ? SETUP_WORDS : WORDS, strict), touch, first, second, from, caption: line, words, ring,
+    stepper, keys: keyboard, said: null,
     show: null, shownAt: null, flowed: false, stop, shownFor: pair ? null : "done", timer: null,
     done: strict ? done : null, unwatch: onInput((input) => {
-      if (run === null || run.shownFor === "done" || run.touch === (input === "touch")) return;
+      if (run === null || run.shownFor === "done" || (!run.keys && run.touch === (input === "touch"))) return;
       run.touch = input === "touch";
+      run.keys = false;
+      run.said = null;
       // drawn again for the other one, where it is
       if (run.shownFor !== null) {
         run.shownFor = null;
@@ -362,9 +414,11 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   if (!strict) {
     for (const type of ["popstate", "hashchange"]) window.addEventListener(type, endGuide, options);
   }
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") finish();
-  }, options);
+  if (!strict) {
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") finish();
+    }, options);
+  }
   // a bubble, a magnifier or a dialog that opens comes to lie over the caption: it goes up again
   document.addEventListener("toggle", (event) => {
     if (event.target !== line && (event as ToggleEvent).newState === "open") raise(line);
@@ -398,6 +452,7 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   }, options);
   // once a gentle scroll has settled
   requestAnimationFrame(() => setTimeout(show, 350 * Number(pair !== null && !inView(first))));
+  if (keyboard) stepper?.focus();
   if (done !== null && !strict) done();
 }
 
