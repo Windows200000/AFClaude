@@ -13,5 +13,6 @@ export const NOT_DONE: readonly string[] = [
   "Sessions page: complete over made-up data, not checked on a phone yet",
   "Server page: complete over made-up data, not checked on a phone yet",
   "History page: complete over made-up data, not checked on a phone yet",
-  "People and their rights: no page yet",
+  "People and their rights: being built right now",
+  "The hint popup: opens too fast, a slower and flowing one is being built right now",
 ];

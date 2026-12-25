@@ -95,3 +95,9 @@ test("pressing a length changes the chosen day and its alikes; the reset warns f
   button("Reset").dispatch("click");
   assert.equal(saved.length, 2);
 });
+
+test("the chips that are always there come first: the alike one comes and goes and moves nothing", () => {
+  const html = page("normal");
+  assert.ok(html.includes(" alike<"));
+  assert.ok(html.indexOf(">Every day<") < html.indexOf(" alike<"));
+});
