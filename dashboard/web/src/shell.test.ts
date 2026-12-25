@@ -69,10 +69,11 @@ test("a page under Settings marks Settings and itself", () => {
 
 test("nobody but an owner gets the pages about the whole install, in the menu or by address (D-298, D-299)", () => {
   const owners = ["/stalled", "/window", "/status", "/prompts", "/host"];
+  const noRoles = ["/settings", "/people"];
   for (const [role, hidden, first] of [
     ["manager", owners, "/settings"],
-    ["editor", [...owners, "/settings"], "/account"],
-    ["viewer", [...owners, "/settings"], "/account"],
+    ["editor", [...owners, ...noRoles], "/account"],
+    ["viewer", [...owners, ...noRoles], "/account"],
   ] as const) {
     const main = links(shell("/", role), "Pages").map(([path]) => path);
     assert.deepEqual(main, ["/", "/queue", "/decisions", "/docs", first], role);
@@ -91,7 +92,7 @@ test("nobody but an owner gets the pages about the whole install, in the menu or
 test("while the role isn't known, nothing of the owner's is offered and its address says so", () => {
   assert.equal(PLACEHOLDER_STATE.role, null);
   assert.deepEqual(ROUTES.filter((route) => !mayOpen(null, route.name)).map((route) => route.name).sort(),
-    ["host", "prompts", "settings", "stalled", "status", "window"]);
+    ["host", "people", "prompts", "settings", "stalled", "status", "window"]);
   const html = shell("/stalled", null);
   assert.ok(html.includes("Not loaded yet.") && !html.includes("No such page."));
   assert.ok(!links(html, "Pages").some(([path]) => path === "/stalled"));

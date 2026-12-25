@@ -58,6 +58,7 @@ export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
   docs: "Notes",
   settings: "Settings",
   account: "Account",
+  people: "People",
   audit: "History",
   host: "Server",
   login: "Sign in",
@@ -76,6 +77,7 @@ const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   docs: "To catch up: each project's goals, progress and what went wrong.",
   settings: "Makes it yours: settings for the whole install and each project, and who may get in.",
   account: say`Keeps your sign-in safe: password, ${kw("passkey", "passkeys")}, ${kw("secondStep", "second step")} and signed-in devices.`,
+  people: "So the right ones get in: who may use AFClaude, and what each may do.",
   audit: "So changes can be traced: every one made here, with who and when.",
   host: say`So your work survives this server: its ${kw("backup", "safety copies")}, and moving to another one.`,
   login: "Sign in to use the dashboard.",
@@ -87,7 +89,7 @@ const MAIN_PAGES = ["inbox", "queue", "stalled", "decisions", "docs", "settings"
 
 /** The pages under Settings, most used first (D-075). Their routes stay their own. */
 export const SETTINGS_PAGES: readonly KnownView[] = [
-  "settings", "window", "status", "account", "prompts", "driven", "host", "audit",
+  "settings", "window", "status", "account", "people", "prompts", "driven", "host", "audit",
 ];
 
 /** The pages about the whole install are the owner's: stopped chats (D-299), the hours, the budget and the
@@ -102,6 +104,7 @@ const RESTRICTED: Partial<Record<ViewName, readonly Role[]>> = {
   prompts: ["owner"],
   host: ["owner"],
   settings: ["owner", "manager"],
+  people: ["owner", "manager"],
 };
 
 /** Shown without the app's frame, so no menu leads to them. */
@@ -264,14 +267,15 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
   readonly decisions: ComponentChildren; readonly notes: ComponentChildren;
   readonly projects: ComponentChildren; readonly hours: ComponentChildren; readonly stalled: ComponentChildren; readonly health: ComponentChildren;
   readonly prompts: ComponentChildren; readonly driven: ComponentChildren;
-  readonly audit: ComponentChildren; readonly server: ComponentChildren }) {
+  readonly audit: ComponentChildren; readonly server: ComponentChildren;
+  readonly people: ComponentChildren }) {
   const { view } = props.nav;
   const page = view === "account" ? props.account
     : !mayOpen(props.nav.role, view) ? undefined
     : view === "settings" ? props.settings : view === "window" ? props.hours
     : view === "status" ? props.health
     : view === "prompts" ? props.prompts : view === "driven" ? props.driven
-    : view === "audit" ? props.audit : view === "host" ? props.server : undefined;
+    : view === "audit" ? props.audit : view === "people" ? props.people : view === "host" ? props.server : undefined;
   if (page !== undefined) {
     return h("main", { className: "view", "data-view": view }, [
       around(PAGE_HEAD, h("h1", null, VIEW_LABELS.settings)),
@@ -329,6 +333,8 @@ export interface ShellProps {
   readonly prompts?: ComponentChildren;
   readonly driven?: ComponentChildren;
   readonly audit?: ComponentChildren;
+  /** Settings, People. */
+  readonly people?: ComponentChildren;
   /** Settings, Server. */
   readonly server?: ComponentChildren;
   /** The pages shown without the app's frame: nobody is signed in on them. */
@@ -380,6 +386,6 @@ export function Shell(props: ShellProps) {
       h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings,
         decisions: props.decisions, notes: props.notes, projects: props.projects,
         hours: props.hours, stalled: props.stalled, health: props.health,
-        prompts: props.prompts, driven: props.driven, audit: props.audit, server: props.server })]),
+        prompts: props.prompts, driven: props.driven, audit: props.audit, server: props.server, people: props.people })]),
   ]);
 }
