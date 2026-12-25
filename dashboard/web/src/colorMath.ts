@@ -450,6 +450,9 @@ export function judge(others: readonly NamedColor[], checks: readonly CheckId[],
     status: readonly FixedColor[] = STATUS_COLORS): Judge {
   const on = new Set(checks);
   const weight = new Map(CHECKS.map((check) => [check.id, check.weight]));
+  /** A score counts against the strongest check that is on, so that a check alone, however rare what it is
+   * about, is as loud as the others. */
+  const scale = Math.min(1, Math.max(0, ...checks.map((id) => weight.get(id)!))) || 1;
 
   const seenAll = (rgb: Uint8Array): Seen => {
     const seen = new Seen();
@@ -511,7 +514,7 @@ export function judge(others: readonly NamedColor[], checks: readonly CheckId[],
         onlyHigh[mode] = true;
         poor[mode] = weight.get("high")! * strength(best - 1, HIGH_CONTRAST - 1);
       }
-      short += poor[mode]!;
+      short += poor[mode]! / scale;
     }
     const stop = found === null ? enough : Infinity;
     if (short >= stop) return short;
@@ -533,7 +536,7 @@ export function judge(others: readonly NamedColor[], checks: readonly CheckId[],
       if (mask === 0) continue;
       near[index] = 1;
       const severity = weight.get(other.project ? "others" : "status")! * strength(Math.sqrt(least), limit);
-      score += severity;
+      score += severity / scale;
       found?.push({ text: `${other.project ? "too close to" : "looks like"} ${other.name}${looks(mask)}`,
         severity });
       if (score + short >= stop) return score + short;
@@ -563,7 +566,7 @@ export function judge(others: readonly NamedColor[], checks: readonly CheckId[],
         // the groups in the order they were found in, two bits each
         if (groups[mask] === 0) order = order * 4 + mask;
         groups[mask]! += strongest;
-        so += heavy * strongest;
+        so += heavy * strongest / scale;
         if (so >= stop) return so;
         if (found !== null) names[mask]!.push(other.name);
       }
@@ -571,7 +574,7 @@ export function judge(others: readonly NamedColor[], checks: readonly CheckId[],
         const mask = (order >> shift) & 3;
         if (mask === 0) continue;
         const severity = heavy * groups[mask]!;
-        score += severity;
+        score += severity / scale;
         if (found === null) continue;
         found.push({ text: `looks like ${listed(names[mask]!)} ${vision.words}${looks(mask)}`, severity });
         names[mask]!.length = 0;
@@ -580,7 +583,7 @@ export function judge(others: readonly NamedColor[], checks: readonly CheckId[],
     for (let mode = 0; mode < 2; mode += 1) {
       const severity = poor[mode]!;
       if (severity === 0) continue;
-      score += severity;
+      score += severity / scale;
       found?.push({ text: onlyHigh[mode] ? `not high contrast on ${MODES[mode]}`
         : `hard to ${spots.best[at * 2 + mode]! < LINE_CONTRAST ? "see" : "read"} on ${MODES[mode]}`, severity });
     }

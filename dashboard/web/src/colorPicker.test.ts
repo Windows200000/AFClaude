@@ -88,6 +88,19 @@ test("the overlay agrees with judge() for every cell, whatever the hue, the proj
   }
 });
 
+test("every check hatches on its own what fails it", () => {
+  // projects at the slice's own hue, so that there is something to be too close to
+  const others = [0.45, 0.6, 0.75].map((l, at) => ({ name: `p${at}`, color: positionHex({ l, c: 0.1, h: 30 }) }));
+  for (const check of CHECKS) {
+    const rules = judge(others, [check.id]);
+    const hatched = [30, 140, 260].flatMap((hue) => {
+      const { levels } = overlay(hue, rules);
+      return middles(hue).filter((at) => levels[at]! > 0);
+    });
+    assert.ok(hatched.length > 30, `${check.id}: ${hatched.length}`);
+  }
+});
+
 test("the colours: the look's own shade, and how far a screen has them", () => {
   const dark = new Uint8ClampedArray(4 * COLOR_COLUMNS * COLOR_ROWS);
   const light = new Uint8ClampedArray(4 * COLOR_COLUMNS * COLOR_ROWS);
