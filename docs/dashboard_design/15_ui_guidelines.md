@@ -80,6 +80,8 @@ page for, never from the fields the server has.
   side facing the old one (D-500). The same between blocks: opening one drains the other.
 - M4b. Where the paint comes from may differ from button to button, but one button always fills from and drains to the
   same spot (D-517); choices in a row keep M4a.
+  The spot hangs on the button's class and own name (`flow.ts`): one whose words change with its state takes a fixed
+  `data-spot`. On / Paused is painted green: it fills from the left and drains back there (`data-side`, D-641).
 - M4c. The same paint runs when a button becomes usable or unusable, such as Answer once something is typed (D-518).
 - M4d. A button that opens something stays filled while that is open and drains when it closes, however; a one-off
   press does not fill but splats a small uneven blot where it was pressed, which soaks in at once (`splat.ts`).

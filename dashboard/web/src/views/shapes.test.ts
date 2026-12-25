@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
 import { Block, BlockButton, Blocks, Chip, PageHead, SettingsBack, StepMarks } from "./shapes.ts";
+import { steps } from "./projectParts.ts";
 
 const project = { id: "garden", color: "#007783" };
 const link = { href: "/queue/garden", onClick: () => {} };
@@ -50,4 +51,29 @@ test("a heading has its button beside it, and the way back only under Settings",
   assert.ok(render(head).includes(">New<") && !render(head).includes("Settings"));
   const under = render(h(SettingsBack.Provider, { value: link, children: h(PageHead, { title: "People", tip: "Who." }) }));
   assert.ok(under.includes("‹ Settings") && under.includes("page-head--bare"));
+});
+
+test("a step being worked on is painted as far as its subtasks are done, and says so (D-638)", () => {
+  const bar = (parts?: { done: number; total: number }) =>
+    render(h(StepMarks, { steps: [parts === undefined ? { state: "doing" } : { state: "doing", parts }] }));
+  for (const [done, width] of [[1, "20%"], [4, "80%"], [5, "100%"]] as const) {
+    const html = bar({ done, total: 5 });
+    assert.ok(html.includes(`class="step-paint" style="--share:${width}"`), html);
+    assert.ok(html.includes(`being worked on (${done} of 5 done)`));
+  }
+  const none = bar({ done: 0, total: 5 });
+  assert.ok(none.includes("step-paint--blot") && none.includes("(0 of 5 done)"));
+  for (const html of [bar(), bar({ done: 0, total: 0 })]) {
+    assert.ok(html.includes("step-paint--blot") && !html.includes(" of 0 ") && !html.includes("(0"), html);
+  }
+  // only the step in hand carries paint
+  assert.ok(!render(h(StepMarks, { steps: [{ state: "done", parts: { done: 1, total: 2 } }, { state: "open" }] }))
+    .includes("step-paint"));
+});
+
+test("a plan's marks carry each step's x of y, finishing counted", () => {
+  const part = (state: "done" | "finishing" | "doing") => ({ id: state, title: state, state });
+  const [mark] = steps([{ id: "a", name: "A", state: "doing", etaMs: null,
+    subtasks: [part("done"), part("finishing"), part("doing")] }], false);
+  assert.deepEqual(mark!.parts, { done: 2, total: 3 });
 });

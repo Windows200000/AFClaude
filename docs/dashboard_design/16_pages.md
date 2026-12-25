@@ -29,7 +29,7 @@ on and where to press?
 | **Block** | a project, wherever projects are listed | full width, solid `--p-fill`, text `--p-on`, 10 px corners, 10 px apart, at least 52 px high; name bold 18 px, one number on the right |
 | **Drained block** | paused, or not the chosen one | 2 px edge in the colour, no fill (not chosen: 12% of it) |
 | **Leaky block** | highlighted (D-503) | uneven runs in groups along its lower edge, a splat at the top right corner; still; room below for the longest run |
-| **Step marks** | a plan, inside a block | one bar per step in `--p-on`: full = done, half = begun, edge = open; `x/y` beside the name |
+| **Step marks** | a plan, inside a block | one bar per step in `--p-on`: full = done, painted as far as its subtasks are done (at least a blot) = being worked on (D-638), edge = open; `x/y` beside the name |
 | **Chip** | the one state that matters now | solid status colour with its word: "1 for you", "Failed"; never the whole block |
 | **Bubble** | something somebody said | as on Home: own on the right, AFClaude's on the left |
 | **Tile** | one value, or a door to a page | as on Home |
