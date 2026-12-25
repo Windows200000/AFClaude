@@ -11,7 +11,7 @@ export function statusClass(level: StatusLevel): string {
 /** Dark unless the reader switched to light (D-443), whatever their system prefers. */
 export type Theme = "dark" | "light";
 
-/** The one thing the dashboard keeps in the browser; nothing about the reader or their sign-in. */
+/** With MOTION_KEY the only things the dashboard keeps in the browser; nothing about the reader or their sign-in. */
 export const THEME_KEY = "afclaude-theme";
 
 // Storage is guarded on purpose: a browser that refuses it (private window, blocked site data) shows
@@ -42,4 +42,38 @@ export function chooseTheme(theme: Theme): void {
   } catch {
     // not kept (see above)
   }
+}
+
+/** How much moves (the "Animations" slider). "vivid": everything. "minimal": short plain slides and fades in the
+ * thing's colour. "off": nothing moves. */
+export type MotionSetting = "vivid" | "minimal" | "off";
+
+export const MOTION_KEY = "afclaude-motion";
+
+export function storedMotion(): MotionSetting | null {
+  try {
+    const found = localStorage.getItem(MOTION_KEY);
+    return found === "vivid" || found === "minimal" || found === "off" ? found : null;
+  } catch {
+    return null;
+  }
+}
+
+export function keepMotion(setting: MotionSetting): void {
+  try {
+    localStorage.setItem(MOTION_KEY, setting);
+  } catch {
+    // not kept (see above)
+  }
+}
+
+export const reducedMotion = (): boolean => typeof window !== "undefined" && window.matchMedia !== undefined
+  && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** What applies: the reader's choice; without one, the device's setting decides. */
+export const motionFor = (chosen: MotionSetting | null): MotionSetting => chosen ?? (reducedMotion() ? "off" : "vivid");
+
+/** styles.css reads this attribute and nothing else to know what may move. */
+export function showMotion(level: MotionSetting): void {
+  document.documentElement?.setAttribute("data-motion", level);
 }

@@ -4,6 +4,7 @@
 // animated, nothing loops, and nothing waits for an animation: the page is changed first and the movement
 // shows what changed. `installMotion()` is called by the two browser entry points alone.
 import { options } from "preact";
+import { keepMotion, motionFor, showMotion, storedMotion, type MotionSetting } from "./theme.ts";
 
 /** The durations, in milliseconds; styles.css has the same ones as `--m-*`. */
 export const MS = {
@@ -12,22 +13,25 @@ export const MS = {
 } as const;
 const EASE = "cubic-bezier(0.2, 0.8, 0.25, 1)";
 
-/** "vivid": everything. "minimal": short plain slides and fades in the thing's colour. "off": nothing moves. */
-export type MotionSetting = "vivid" | "minimal" | "off";
+export type { MotionSetting };
 
-let setting: MotionSetting = "vivid";
+/** The reader's choice; null while they have made none. */
+let setting: MotionSetting | null = null;
 
-const reduced = (): boolean => typeof window !== "undefined" && window.matchMedia !== undefined
-  && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-/** What applies now: the setting, or nothing at all for a reader who asked their device for less motion. */
+/** What applies now. The one place that says it: the scripts ask here, the style sheet reads the attribute. */
 export function motionLevel(): MotionSetting {
-  return reduced() ? "off" : setting;
+  return motionFor(setting);
 }
 
-export function setMotion(next: MotionSetting): void {
+export function setMotion(next: MotionSetting | null): void {
   setting = next;
-  if (typeof document !== "undefined") document.documentElement?.setAttribute("data-motion", next);
+  if (typeof document !== "undefined") showMotion(motionLevel());
+}
+
+/** The reader's own choice, kept in this browser. */
+export function chooseMotion(next: MotionSetting): void {
+  setMotion(next);
+  keepMotion(next);
 }
 
 /** One special moment at a time, with a pause after it. */
@@ -274,6 +278,10 @@ export function tipFlowOut(bubble: HTMLElement, box: TipBox, color: string, from
   const [fx, fy] = middleOf(from);
   const x = Math.round(nearest(fx - box.left, 8, box.width - 8));
   const y = Math.round(fy < box.top + box.height / 2 ? 0 : box.height);
+  if (motionLevel() === "minimal") {
+    run(bubble, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.quick, fill: "none" });
+    return;
+  }
   const reach = Math.ceil(Math.hypot(Math.max(x, box.width - x), box.height)) + 40;
   run(bubble, [{ clipPath: `circle(12px at ${x}px ${y}px)` }, { clipPath: `circle(${reach}px at ${x}px ${y}px)` }],
     { duration: MS.flow, fill: "none" });
@@ -372,6 +380,44 @@ export function tipPop(box: TipBox, color: string, big: boolean, glass: TipBox |
   if (glass !== null) popOne(glass, color, big, 24, into);
 }
 
+// ---- the animations slider ---------------------------------------------------
+
+/** The slider arrives at "vivid": a smear from where the knob came, paint where it lands and drops thrown off in
+ * many colours. `from` and `to` are the knob's middle before and after; the longer the way, the more of it. */
+export function fanfare(from: readonly [number, number], to: readonly [number, number],
+  colors: readonly string[]): void {
+  if (motionLevel() !== "vivid" || typeof document === "undefined") return;
+  const way = Math.abs(to[0] - from[0]);
+  const into = layer("over", MS.splat);
+  const svg = svgPart("svg", { class: "motion-paint", width: 1, height: 1 });
+  Object.assign(svg.style, { left: `${from[0]}px`, top: `${from[1]}px` });
+  into.append(svg);
+  const colorAt = (index: number): string => colors[index % colors.length]!;
+  smearShapes(way).forEach((streak, index) => {
+    const line = svgPart("path", { d: streak.path, fill: "none", stroke: colorAt(index), opacity: streak.opacity,
+      "stroke-width": streak.width, "stroke-linecap": "round" });
+    svg.append(line);
+    run(line, [{ transform: "scaleX(0.02)", opacity: streak.opacity }, { transform: "scaleX(1)", offset: 0.5 },
+      { transform: "scaleX(1)", opacity: 0 }], { duration: MS.splat - 80, delay: streak.delay, fill: "forwards" });
+  });
+  const count = 18 + Math.round(way / 8);
+  for (let index = 0; index < count; index += 1) {
+    // mostly onward, the way the knob was thrown
+    const angle = (index / count - 0.5) * 1.7 * Math.PI + Math.random() * 0.4;
+    const speed = 30 + Math.random() * (40 + way / 2);
+    const drop = svgPart("circle", { cx: 0, cy: 0, r: 2 + Math.random() * (index % 4 === 0 ? 7 : 3.5),
+      fill: colorAt(index), opacity: 0 });
+    svg.append(drop);
+    const at = (share: number): string => {
+      const [x, y] = flight(to[0] - from[0], to[1] - from[1], angle, speed, share);
+      return `translate(${fixed(x)}px, ${fixed(y)}px)`;
+    };
+    run(drop, [{ transform: at(0), opacity: 1 }, { transform: at(0.55), opacity: 1 },
+      { transform: `${at(1)} scale(0.3)`, opacity: 0 }],
+    { duration: MS.splat - 160, delay: 140, fill: "forwards", easing: "cubic-bezier(0.1, 0.7, 0.4, 1)" });
+  }
+}
+
 // ---- what a redraw changed --------------------------------------------------
 
 /** What opens, closes, arrives or moves as one piece. Never a tooltip's own parts. */
@@ -408,6 +454,8 @@ const colorOf = (element: Element): string => getComputedStyle(element).getPrope
 export function sending(form: Element | null): void {
   if (form === null || motionLevel() === "off" || typeof form.querySelector !== "function"
     || typeof getComputedStyle !== "function") return;
+  // minimal: the new bubble only fades in
+  if (motionLevel() === "minimal") return;
   const box = form.querySelector("textarea");
   const button = form.querySelector("button[type=submit]");
   // an answer's card goes as a whole, with its own moment
@@ -470,7 +518,8 @@ export function ghost(element: HTMLElement, box: DOMRect, parent: Element): void
     inside = shell;
   }
   layer("ghost", MS.quick).append(inside);
-  run(copy, [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(0.97, 0.8)" }],
+  const shrunk = motionLevel() === "vivid" ? "scale(0.97, 0.8)" : "none";
+  run(copy, [{ opacity: 1, transform: "none" }, { opacity: 0, transform: shrunk }],
     { duration: MS.quick, fill: "forwards", easing: "ease-out" });
 }
 
@@ -482,7 +531,9 @@ export function leaving(element: Element | null): void {
 }
 
 function arrive(element: HTMLElement): void {
-  if (element.classList.contains("bubble--you") && sent !== null) {
+  if (motionLevel() === "minimal") {
+    run(element, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.quick });
+  } else if (element.classList.contains("bubble--you") && sent !== null) {
     const to = element.getBoundingClientRect();
     const dx = Math.max(-80, Math.min(80, sent.from.left - to.left));
     const dy = Math.max(-90, Math.min(90, sent.from.top - to.top));
@@ -493,7 +544,7 @@ function arrive(element: HTMLElement): void {
     run(element, [{ transform: "translateY(8px)", opacity: 0 }, { transform: "none", opacity: 1 }],
       { duration: MS.soft });
   }
-  if (element.matches(".bubble, .subtasks, .queued-list")) {
+  if (motionLevel() === "vivid" && element.matches(".bubble, .subtasks, .queued-list")) {
     const color = colorOf(element);
     run(element, [{ boxShadow: `0 0 0 3px ${color}` }, { boxShadow: "0 0 0 0 transparent" }],
       { duration: MS.wave, fill: "none", easing: "ease-out" });
@@ -657,7 +708,9 @@ export function showSmear(): void {
 
 /** Watches every redraw of the page. The first draw is not one, so nothing moves when the page loads. */
 export function installMotion(): void {
-  setMotion(setting);
+  setMotion(storedMotion());
+  // the device's setting decides while the reader has chosen nothing
+  window.matchMedia?.("(prefers-reduced-motion: reduce)").addEventListener?.("change", () => setMotion(setting));
   options.debounceRendering = (flush) => queueMicrotask(() => animatedFlush(flush, snapshot, play));
   document.addEventListener("click", onProject, true);
   document.addEventListener("focusin", onProject, true);

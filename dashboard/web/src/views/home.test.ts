@@ -102,7 +102,7 @@ function shownWords(html: string): string {
 
 // D-442: one level of box. What draws one is read off styles.css. Not counted as boxes: what one presses or
 // types into, small marks, the page and its two bars, and explanations (they float over the page).
-const NOT_A_BOX = ["brand-mark", "pill", "badge", "dot", "switch", "count", "tag", "bar", "spin", "tooltip-bubble",
+const NOT_A_BOX = ["brand-mark", "pill", "badge", "dot", "sw-track", "sw-liquid", "sw-knob", "ms", "ms-knob", "count", "tag", "bar", "spin", "tooltip-bubble",
   "topbar", "nav", "banner", "preview-banner",
   // the colour picker's example draws a line, a button and a phase tile on each look's background
   "cp-line", "cp-button", "cp-phase"];
@@ -544,19 +544,23 @@ test("the top bar has one state mark: a problem goes before paused, and everyone
     const root = parse(render(h(Shell, { env: env(), state: shellState(data) })));
     const header = all(root).find((element) => classes(element).includes("topbar"));
     assert.ok(header !== undefined);
-    assert.equal(all(header).filter((element) => classes(element).includes("dot")).length, 1);
+    assert.equal(all(header).filter((element) => classes(element).includes("pill")).length, 1);
     const pill = all(header).find((element) => classes(element).includes("pill"));
     assert.ok(pill !== undefined);
-    return { pill, word: onPage(pill).trim().replace(/\s+/g, " "), dot: all(pill)[0]?.attributes["class"] };
+    // the switch's colour; where there is no knob, the outline's
+    const look = classes(pill).includes("pill--problem") ? "error" : classes(pill).includes("pill--paused") ? "warn" : "ok";
+    const track = all(pill).find((element) => classes(element).includes("sw-track"));
+    assert.equal(track?.attributes["data-level"], pill.tag === "button" ? look : undefined);
+    return { pill, word: onPage(pill).trim().replace(/\s+/g, " "), look };
   };
   const typical = sample("typical");
   const paused = { since: typical.now, reason: "Paused by you", byError: false };
   for (const role of ["owner", "viewer"] as const) {
     const data: HomeData = { ...typical, role };
-    assert.deepEqual([bar(data).word, bar(data).dot], ["On", "dot status-ok"], role);
-    assert.deepEqual([bar({ ...data, paused }).word, bar({ ...data, paused }).dot], ["Paused", "dot status-warn"], role);
+    assert.deepEqual([bar(data).word, bar(data).look], ["On", "ok"], role);
+    assert.deepEqual([bar({ ...data, paused }).word, bar({ ...data, paused }).look], ["Paused", "warn"], role);
     const problem = bar({ ...data, paused, runner: "problem" });
-    assert.deepEqual([problem.word, problem.dot], ["Problem", "dot status-error"], role);
+    assert.deepEqual([problem.word, problem.look], ["Problem", "error"], role);
     assert.equal(problem.pill.tag, role === "owner" ? "button" : "span");
   }
   assert.equal(bar({ ...typical, runner: "problem" }).pill.attributes["aria-label"], "Problem. Pause AFClaude");

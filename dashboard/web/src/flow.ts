@@ -79,7 +79,7 @@ export function drainShapes(size: Size, from: Spot, seed: number): string[] {
 // ---- on the page -------------------------------------------------------------
 
 /** What shows its state by being filled. */
-const FILLED = ".flow, .option, .nav-link, .verbose-toggle, .filetest-button";
+const FILLED = ".flow, .option, .nav-link:not(.sw), .verbose-toggle, .filetest-button";
 const PRESSED = "button, summary, a[href], [role='button'], .flow";
 const STATES = ["aria-pressed", "aria-checked", "aria-current", "data-on", "data-level"];
 
