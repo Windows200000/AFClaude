@@ -80,6 +80,8 @@ export function Attach(props: { readonly onFiles: (files: readonly File[]) => vo
   const sources = SOURCES.filter((source) => touch || source.touchOnly !== true);
   const clip = (): HTMLButtonElement | null => root.current?.querySelector("button") ?? null;
 
+  useEffect(() => guardDrops(document), []);
+
   useLayoutEffect(() => {
     const box = root.current;
     const menu = box?.querySelector("ul");
@@ -174,6 +176,43 @@ export function Attach(props: { readonly onFiles: (files: readonly File[]) => vo
 }
 
 const THUMB = 64;
+/** Decoded this high: a full photo is some 200 MB in memory, and several at once end a phone's tab. */
+const DECODE_HIGH = 128;
+
+/** Pictures are decoded one after the other. */
+let decoding: Promise<unknown> = Promise.resolve();
+
+export function decodeInTurn(file: File, wanted: () => boolean, done: (picture: ImageBitmap) => void,
+  failed: () => void): Promise<unknown> {
+  decoding = decoding.then(async () => {
+    // one taken off meanwhile is not decoded
+    if (!wanted()) return;
+    let picture: ImageBitmap;
+    try {
+      picture = await createImageBitmap(file, { resizeHeight: DECODE_HIGH });
+    } catch {
+      failed();
+      return;
+    }
+    if (wanted()) done(picture);
+    picture.close();
+  });
+  return decoding;
+}
+
+const fileIds = new WeakMap<File, number>();
+let lastId = 0;
+
+/** The same file keeps its row, and its picture, when another one is taken off. */
+export function fileId(file: File): number {
+  let id = fileIds.get(file);
+  if (id === undefined) {
+    lastId += 1;
+    id = lastId;
+    fileIds.set(file, id);
+  }
+  return id;
+}
 
 /** A small square of a picture, drawn on a canvas: the page's policy (img-src) loads no blob: addresses. A
  * format this browser can't decode says so instead. */
@@ -181,15 +220,15 @@ function Thumbnail(props: { readonly file: File }) {
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (typeof createImageBitmap === "undefined") return undefined;
+    if (typeof createImageBitmap === "undefined") {
+      setFailed(true);
+      return undefined;
+    }
     let gone = false;
-    createImageBitmap(props.file).then((picture) => {
+    void decodeInTurn(props.file, () => !gone, (picture) => {
       const side = Math.min(picture.width, picture.height);
-      if (!gone) {
-        canvas.current?.getContext("2d")?.drawImage(picture, (picture.width - side) / 2,
-          (picture.height - side) / 2, side, side, 0, 0, THUMB, THUMB);
-      }
-      picture.close();
+      canvas.current?.getContext("2d")?.drawImage(picture, (picture.width - side) / 2,
+        (picture.height - side) / 2, side, side, 0, 0, THUMB, THUMB);
     }, () => setFailed(true));
     return () => { gone = true; };
   }, [props.file]);
@@ -201,8 +240,8 @@ function Thumbnail(props: { readonly file: File }) {
 export function Chosen(props: { readonly files: readonly File[]; readonly onRemove: (file: File) => void }) {
   if (props.files.length === 0) return null;
   return h("div", { className: "chosen" }, [
-    h("ul", null, props.files.map((file, index) => note("li", tip("A file that goes with your message.",
-      `${file.name}, ${formatSize(file.size)}.`), { key: `${index} ${file.name} ${file.size}` }, [
+    h("ul", null, props.files.map((file) => note("li", tip("A file that goes with your message.",
+      `${file.name}, ${formatSize(file.size)}.`), { key: fileId(file) }, [
       file.type.startsWith("image/") ? h(Thumbnail, { file }) : null,
       h("span", { className: "chosen-name" }, shortName(file.name)),
       h("span", { className: "age" }, formatSize(file.size)),
@@ -223,6 +262,22 @@ export function Chosen(props: { readonly files: readonly File[]; readonly onRemo
   ]);
 }
 
+const guarded = new WeakSet<Document>();
+
+/** A file dropped beside a box would be opened by the browser, in place of the page and what was typed. */
+export function guardDrops(page: Document): void {
+  if (guarded.has(page)) return;
+  guarded.add(page);
+  for (const type of ["dragover", "drop"] as const) {
+    page.addEventListener(type, (event: DragEvent) => {
+      // a box that takes the file has said so already
+      if (event.defaultPrevented || event.dataTransfer?.types.includes("Files") !== true) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
+    });
+  }
+}
+
 /** On a computer: files dragged onto a box and pictures pasted into it. To spread into the box's props. */
 export function fileDrop(onFiles: (files: readonly File[]) => void) {
   if (hasTouch()) return {};
@@ -236,7 +291,10 @@ export function fileDrop(onFiles: (files: readonly File[]) => void) {
       if (event.dataTransfer?.types.includes("Files") === true) event.preventDefault();
     },
     onDrop: (event: DragEvent) => take(event, [...(event.dataTransfer?.files ?? [])]),
-    onPaste: (event: ClipboardEvent) => take(event, [...(event.clipboardData?.files ?? [])]
-      .filter((file) => file.type.startsWith("image/"))),
+    onPaste: (event: ClipboardEvent) => {
+      // cells and formatted text come with a picture of themselves: there the words are what is meant
+      if (event.clipboardData?.types?.includes("text/plain") === true) return;
+      take(event, [...(event.clipboardData?.files ?? [])].filter((file) => file.type.startsWith("image/")));
+    },
   };
 }
