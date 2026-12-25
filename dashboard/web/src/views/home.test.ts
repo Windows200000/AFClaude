@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { h, render as preactRender } from "preact";
 import render from "preact-render-to-string";
-import { pickSide, setVerboseTooltips, Tooltip } from "../components/tooltip.ts";
+import { pickSide, Tooltip } from "../components/tooltip.ts";
 import { STAY_MS } from "../components/tipControl.ts";
 import { applyAction } from "../preview/previewActions.ts";
 import { PreviewApp, shellState } from "../preview/previewApp.ts";
@@ -645,7 +645,7 @@ test("no explanation sits inside another one, and every one has a longer text (D
 
 test("tap, then hold on a button explains it and does not press it (D-458)", async (t) => {
   const { document, root, container } = fakeDom();
-  preactRender(h(Tooltip, { short: "Explains.", verbose: "At length.", control: true,
+  preactRender(h(Tooltip, { text: "Explains. At length.", control: true,
     children: h("button", null, "Go") }), container);
   const wrapper = root.all()[0] as FakeElement;
   const target = wrapper.all().find((element) => element.localName === "button");
@@ -747,21 +747,14 @@ const INTERNAL = [
   /\b[a-z]+_[a-z_]+\b/, /\bundefined\b|\bnull\b|\bNaN\b|\[object/,
 ];
 
-test("no internal word is shown anywhere, short or longer tooltips", () => {
-  try {
-    for (const verbose of [false, true]) {
-      setVerboseTooltips(verbose);
-      for (const scenario of SCENARIO_NAMES) {
-        for (const path of scenario === "typical" ? ["/", "/nope", ...ROUTES.map((route) => route.path)] : ["/"]) {
-          const words = shownWords(page(scenario, path));
-          for (const pattern of INTERNAL) {
-            assert.equal(pattern.exec(words)?.[0], undefined, `${scenario} ${path} shows an internal word`);
-          }
-        }
+test("no internal word is shown anywhere, tooltips included", () => {
+  for (const scenario of SCENARIO_NAMES) {
+    for (const path of scenario === "typical" ? ["/", "/nope", ...ROUTES.map((route) => route.path)] : ["/"]) {
+      const words = shownWords(page(scenario, path));
+      for (const pattern of INTERNAL) {
+        assert.equal(pattern.exec(words)?.[0], undefined, `${scenario} ${path} shows an internal word`);
       }
     }
-  } finally {
-    setVerboseTooltips(false);
   }
 });
 

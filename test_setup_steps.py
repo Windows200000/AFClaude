@@ -19,6 +19,7 @@ import shutil
 import tempfile
 import unittest
 from typing import Any
+from unittest import mock
 
 import actions
 import hostcheck
@@ -123,6 +124,26 @@ class FullRun(Fixture):
         self.assertEqual((place.root, place.config_dir), (self.root, self.cdir))
         self.assertEqual(setup_steps.run(self.env()), 0)                  # again: nothing to do, nothing asked
         self.assertEqual(self.answers, [])
+
+    def test_the_checkout_inside_the_working_folder_is_accepted(self) -> None:
+        """D-396: the checkout is <working folder>/AFClaude, the data folder a sibling of the working folder."""
+        checkout = os.path.join(self.root, "AFClaude")
+        conf = {**self.kit.host_config(), "repo": checkout, "data": os.path.join(self.tmp, "data")}
+        with mock.patch.object(self.kit, "host_config", lambda: conf):
+            self.answers = self.new_install_answers()
+            self.assertEqual(setup_steps.run(self.env(repo_dir=lambda: checkout)), 0)
+        self.assertTrue(setupstate.finished(self.state()))
+        self.assertEqual(self.setting("working_root"), self.root)
+        self.assertFalse([s for s in self.said if s.startswith("refused")])
+
+    def test_a_working_folder_that_is_the_checkout_or_in_it_or_holds_the_data_is_refused(self) -> None:
+        for conf in ({"repo": self.root, "data": "/d"}, {"repo": self.tmp, "data": "/d"},
+                     {"repo": os.path.join(self.root, "AFClaude"), "data": os.path.join(self.root, "AFClaude", "data")}):
+            with self.subTest(conf=conf), mock.patch.object(self.kit, "host_config", lambda: {"roots": [], **conf}):
+                self.answers = [self.root] * setup_steps.MAX_TRIES
+                with self.assertRaises(setup_steps.StepError):
+                    setup_steps.step_working_root(self.env())
+                self.assertIsNone(self.setting("working_root"))
 
     def test_host_json_is_not_written_here_the_line_is_printed_and_waited_on(self) -> None:
         self.kit.listed = False

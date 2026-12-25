@@ -1,10 +1,13 @@
 """AFCLAUDE_DATA is required (phase 5c B7; D-180, D-187): the resolution rule (datadir.py, store.current_db), the
 readers that used AFCLAUDE_DATA_DIR, compose, the image and the entrypoint, every host-side entry point, and the
 data-folder part of `afclaude setup` (setup_cli.py) against stubs and one real restore."""
+import contextlib
 import io
 import json
 import os
+import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -15,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import testenv  # noqa: E402,F401  (hermetic: before the AFClaude imports)
 import datadir  # noqa: E402
+import keepalive as ka  # noqa: E402
 import service  # noqa: E402
 import setup_cli  # noqa: E402
 import store  # noqa: E402
@@ -107,6 +111,48 @@ def clean_env(**extra):
     env = {"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": os.environ.get("HOME", "/"), "PYTHONDONTWRITEBYTECODE": "1"}
     env.update(extra)
     return env
+
+
+class AtShim(unittest.TestCase):
+    """The real at-shim, started with the environment its two callers use (the sampler's weekly-reset samples, the
+    usage review's jobs): 24.12. it had no AFCLAUDE_DATA there, and AFClaude paused itself at the weekly reset."""
+
+    def test_the_callers_environment_is_enough_to_store_a_job(self):
+        d = tempfile.mkdtemp(prefix="afc-at-")
+        self.addCleanup(shutil.rmtree, d, True)
+        with mock.patch.dict(os.environ, {"AFCLAUDE_DATA": d}):
+            env = ka.at_env()
+        self.assertEqual((env["AFCLAUDE_DATA"], env["TZ"]), (d, "UTC"))
+        subprocess.run([PY, os.path.join(HERE, "store.py"), "init"], env=env, check=True, capture_output=True, timeout=60)
+        shim = [PY, os.path.join(HERE, "docker", "at_shim.py")]
+        r = subprocess.run(shim + ["--on-interrupt", "rerun", "-t", "203101021656"], input="echo x\n", text=True,
+                           capture_output=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("at 2031-01-02 16:56 UTC", r.stderr)
+        listed = subprocess.run(shim + ["-l"], text=True, capture_output=True, env=env, timeout=60)
+        self.assertIn("echo x", listed.stdout)
+
+    def test_a_job_is_stored_when_only_the_container_may_write(self):
+        d = tempfile.mkdtemp(prefix="afc-at-")
+        self.addCleanup(shutil.rmtree, d, True)
+        with mock.patch.dict(os.environ, {"AFCLAUDE_DATA": d, "AFCLAUDE_IN_CONTAINER": "1"}):
+            os.environ.pop("AFCLAUDE_DB", None)
+            env = ka.at_env()
+        subprocess.run([PY, os.path.join(HERE, "store.py"), "init"], env=env, check=True, capture_output=True, timeout=60)
+        with contextlib.closing(sqlite3.connect(os.path.join(d, "afclaude.db"))) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'container')", (store.WRITERS_KEY,))
+        r = subprocess.run([PY, os.path.join(HERE, "docker", "at_shim.py"), "--on-interrupt", "rerun", "-t", "203101021656"],
+                           input="echo x\n", text=True, capture_output=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_database_override_goes_along(self):
+        with mock.patch.dict(os.environ, {"AFCLAUDE_DATA": "/d", "AFCLAUDE_DB": "/d/other.db"}):
+            self.assertEqual(ka.at_env()["AFCLAUDE_DB"], "/d/other.db")
+
+    def test_both_callers_use_it(self):
+        for name in ("usage_sampler.py", "usage_review.py"):
+            calls = re.findall(r'subprocess\.run\(\["at",.*?env=([^\n]*)\)\n', read(name), re.S)
+            self.assertEqual(calls, ["ka.at_env()"], name)
 
 
 class Readers(unittest.TestCase):

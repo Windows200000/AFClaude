@@ -1,9 +1,11 @@
-// The short guide behind the "?" (D-249, D-458): the person does it themselves. A drop of the app's purple
-// shows where to hold, then where to slide, then asks to shake; the real tooltips open, with two words of
+// The short guide behind the "?" (D-249, D-458): the person does it themselves. A finger or a mouse pointer
+// (guideShow.ts) shows where to hold, then where to slide, then how to shake; the real tooltips open, with two words of
 // their own, and each waits until a fast reader has read them. Behind "?" it never blocks the page; the one at
 // the end of set-up (startSetupGuide) has to be finished, and starts over when it is let go before that.
 // `Guide` is the steps alone; the rest draws them.
 import { motionLevel, splat } from "../motion.ts";
+import { showScene, type Scene, type Show } from "./guideShow.ts";
+import { byKey, inputKind, onInput } from "./input.ts";
 import { paintOf } from "./tipColor.ts";
 import type { ClosedBy, OpenedBy } from "./tipControl.ts";
 
@@ -82,14 +84,20 @@ export class Guide {
 
 interface Run {
   readonly steps: Guide;
-  readonly touch: boolean;
+  /** A finger is in use, else a mouse: it changes over when the other one is used. */
+  touch: boolean;
   readonly first: HTMLElement;
   readonly second: HTMLElement;
   readonly from: HTMLElement;
   readonly caption: HTMLElement;
   readonly ring: HTMLElement;
-  /** Shows a finger how: it taps, comes down again and stays. */
-  finger: HTMLElement | null;
+  /** The gesture shown, over and over. */
+  show: Show | null;
+  /** Where its element stood when it was set up. */
+  shownAt: DOMRect | null;
+  /** The paint has left the "?". */
+  flowed: boolean;
+  readonly unwatch: () => void;
   readonly stop: AbortController;
   /** The step drawn, with "?" behind it while its words are being read. */
   shownFor: string | null;
@@ -148,49 +156,15 @@ function finish(): void {
 export function endGuide(): void {
   if (run === null) return;
   run.stop.abort();
+  run.unwatch();
   if (run.timer !== null) clearTimeout(run.timer);
   run.caption.remove();
   run.ring.remove();
-  run.finger?.remove();
+  run.show?.stop();
   run = null;
 }
 
 const centre = (box: DOMRect): readonly [number, number] => [box.left + box.width / 2, box.top + box.height / 2];
-
-/** A drop of paint from one place to the next, taking its colour. */
-function flow(from: Element, to: Element): void {
-  if (motionLevel() !== "vivid" || typeof document.body.animate !== "function") return;
-  const [ax, ay] = centre(from.getBoundingClientRect());
-  const [bx, by] = centre(to.getBoundingClientRect());
-  const drop = document.createElement("div");
-  drop.className = "guide-drop";
-  drop.setAttribute("aria-hidden", "true");
-  document.body.append(drop);
-  const at = (x: number, y: number, scale: string): string => `translate(${x}px, ${y}px) scale(${scale})`;
-  const angle = Math.atan2(by - ay, bx - ax);
-  drop.animate([{ transform: at(ax, ay, "1"), background: paintOf(from).color },
-    { transform: `${at((ax + bx) / 2, (ay + by) / 2, "1")} rotate(${angle}rad) scale(1.8, 0.7)`, offset: 0.5 },
-    { transform: at(bx, by, "1.4"), background: paintOf(to).color }],
-  { duration: 420, easing: "cubic-bezier(0.4, 0, 0.3, 1)" }).onfinish = () => drop.remove();
-}
-
-/** The gesture, over and over: a drop touches the element quickly, lifts, comes down again and stays. */
-function tapping(target: Element, delay: number): HTMLElement | null {
-  if (motionLevel() === "off" || typeof document.body.animate !== "function") return null;
-  const drop = document.createElement("div");
-  drop.className = "guide-drop";
-  drop.setAttribute("aria-hidden", "true");
-  drop.style.background = paintOf(target).color;
-  document.body.append(drop);
-  const up = { transform: "translateY(-22px) scale(1.3)", opacity: 0.5 };
-  const touch = { transform: "translateY(0) scale(1.35, 0.7)", opacity: 1 };
-  const stays = (scale: number): Keyframe => ({ transform: `translateY(0) scale(${scale})`, opacity: 1 });
-  drop.animate([{ ...up, offset: 0 }, { ...touch, offset: 0.12 }, { ...up, offset: 0.22 }, { ...touch, offset: 0.32 },
-    { ...stays(1), offset: 0.45 }, { ...stays(1.25), offset: 0.6 }, { ...stays(1), offset: 0.75 },
-    { ...stays(1.25), offset: 0.88 }, { ...up, offset: 1 }],
-  { duration: 2000, delay, iterations: Infinity, fill: "backwards" });
-  return drop;
-}
 
 /** Ring and caption where the current step is. */
 function show(): void {
@@ -202,7 +176,6 @@ function show(): void {
   const key = reading ? `${state.steps.step}?` : state.steps.step;
   if (reading) state.timer = setTimeout(show, state.steps.left);
   if (state.shownFor === key) return;
-  const before = state.shownFor?.replace("?", "") ?? null;
   state.shownFor = key;
   const target = state.steps.step === "first" ? state.first : state.second;
   const color = paintOf(target).color;
@@ -212,30 +185,39 @@ function show(): void {
   state.ring.hidden = reading || state.steps.step === "shake";
   state.caption.hidden = reading;
   state.caption.textContent = caption(state.steps.step, state.touch);
+  state.show?.stop();
+  state.show = null;
   settle(state, target);
-  state.finger?.remove();
-  state.finger = state.touch && state.steps.step === "first" ? tapping(target, before === null ? 420 : 0) : null;
   if (reading) return;
-  if (before === null) flow(state.from, target);
-  else if (state.steps.step === "second" && before !== "shake") flow(state.first, target);
+  state.show = showScene({ scene: SCENES[state.steps.step as Exclude<Step, "done">], touch: state.touch,
+    first: state.first, second: state.second, color, from: state.flowed ? null : state.from,
+    fromColor: paintOf(state.from).color });
+  state.shownAt = target.getBoundingClientRect();
+  state.flowed = true;
 }
 
-/** Ring and caption where their element is now. */
+const SCENES: Readonly<Record<Exclude<Step, "done">, Scene>> = { first: "hold", second: "slide", shake: "shake" };
+
+const elementOf = (state: Run): Element => state.steps.step === "first" ? state.first : state.second;
+
+/** Ring and caption where their element is now, and what is shown goes along. */
 function settle(state: Run, target: Element): void {
   const box = target.getBoundingClientRect();
-  if (state.finger !== null) {
-    const [x, y] = centre(box);
-    state.finger.style.translate = `${x}px ${y}px`;
-  }
+  if (state.show !== null && state.shownAt !== null) state.show.move(box.top - state.shownAt.top, box.left - state.shownAt.left);
   Object.assign(state.ring.style, { left: `${box.left - 4}px`, top: `${box.top - 4}px`, width: `${box.width + 8}px`,
     height: `${box.height + 8}px` });
-  // under the element, past the finger: what opens stands above
+  // under the element, past the hand that reaches in from below; what opens stands above. Where the window
+  // ends first, at its foot, to the side of the hand
   const size = state.caption.getBoundingClientRect();
   const width = document.documentElement.clientWidth;
-  const below = box.bottom + 40;
-  const top = below + size.height <= window.innerHeight - 70 ? below : box.top - 40 - size.height;
-  state.caption.style.left = `${Math.max(8, Math.min(box.left + box.width / 2 - size.width / 2,
-    width - 8 - size.width))}px`;
+  const gap = state.touch ? 96 : 68;
+  const foot = window.innerHeight - 62 - size.height;
+  const middle = box.left + box.width / 2;
+  let top = Math.min(box.bottom + gap, foot);
+  let left = middle - size.width / 2;
+  if (top < box.bottom + gap) left = middle < width / 2 ? middle + 56 : middle - 56 - size.width;
+  if (top < box.top) top = box.top - gap - size.height;
+  state.caption.style.left = `${Math.max(8, Math.min(left, width - 8 - size.width))}px`;
   state.caption.style.top = `${top}px`;
 }
 
@@ -291,7 +273,10 @@ export function startSetupGuide(from: HTMLElement, done: () => void, keyboard = 
 function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null): void {
   endGuide();
   if (typeof window === "undefined" || typeof from.getBoundingClientRect !== "function") return;
-  const touch = window.matchMedia?.("(hover: hover)").matches !== true;
+  // the press on "?" was the last thing used
+  const touch = inputKind() === "touch";
+  // a tap whose press was repeated looks like a key's
+  keyboard = keyboard && byKey();
   // a page at the end of set-up may hold little but buttons
   const pair = keyboard ? null : pick(false) ?? (done === null ? null : pick(true));
   const line = document.createElement("div");
@@ -313,7 +298,16 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   const [first, second] = pair ?? [from, from];
   const strict = done !== null && pair !== null;
   run = { steps: new Guide(strict ? SETUP_WORDS : WORDS, strict), touch, first, second, from, caption: line, ring,
-    finger: null, stop, shownFor: pair ? null : "done", timer: null, done: strict ? done : null };
+    show: null, shownAt: null, flowed: false, stop, shownFor: pair ? null : "done", timer: null,
+    done: strict ? done : null, unwatch: onInput((input) => {
+      if (run === null || run.shownFor === "done" || run.touch === (input === "touch")) return;
+      run.touch = input === "touch";
+      // drawn again for the other one, where it is
+      if (run.shownFor !== null) {
+        run.shownFor = null;
+        show();
+      }
+    }) };
   const options = { capture: true, signal: stop.signal };
   document.addEventListener("click", (event) => {
     if (strict) {
@@ -329,8 +323,15 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   }, options);
   // the gentle scroll to the first element takes them along
   document.addEventListener("scroll", () => {
-    if (run?.shownFor != null) settle(run, run.shownFor === "first" ? run.first : run.second);
+    if (run?.shownFor != null) settle(run, elementOf(run));
   }, options);
+  // one's own finger on the first: the one shown makes room for it
+  document.addEventListener("pointerdown", (event) => {
+    if (event.pointerType !== "mouse" && run?.steps.step === "first" && first.contains(event.target as Node)) run.show?.dim(true);
+  }, options);
+  for (const type of ["pointerup", "pointercancel"]) {
+    document.addEventListener(type, () => run?.show?.dim(false), options);
+  }
   // the page scrolled by hand
   if (!strict) document.addEventListener("wheel", endGuide, options);
   document.addEventListener("pointercancel", (event) => {

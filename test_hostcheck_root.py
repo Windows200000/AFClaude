@@ -3,6 +3,7 @@ logged_in in separate mode, owner_login, machine), each ok / warn / fail against
 the setup (kit 8, legacy root, shared mode, no setup state) giving no fail and no blocking fail, and the budget that stops a
 hung kit call. Nothing here reaches a bridge or a host."""
 import json
+import os
 import subprocess
 import threading
 import unittest
@@ -88,6 +89,21 @@ class WorkingRoot(RootBase):
         o = self.run_with_kit("working_root")
         self.assertEqual(o.status, "fail")
         self.assertIn("must not be, or hold", o.detail)
+
+    def test_the_checkout_in_the_root_beside_a_sibling_data_folder_is_ok(self):
+        """The layout since the move (D-396): <root>/AFClaude is the checkout, the data folder lies next to the root."""
+        self.start(conf={"roots": [ROOT], "repo": ROOT + "/AFClaude", "data": "/srv/afc-data"})
+        o = self.run_with_kit("working_root")
+        self.assertEqual(o.status, "ok", o.detail)
+
+    def test_a_root_that_is_the_checkout_or_inside_it_is_a_fail(self):
+        for repo in (ROOT, os.path.dirname(ROOT)):
+            with self.subTest(repo=repo):
+                self.start(conf={"roots": [ROOT], "repo": repo, "data": "/var/afc-data"})
+                o = self.run_with_kit("working_root")
+                self.assertEqual(o.status, "fail")
+                self.assertIn("AFClaude's checkout", o.detail)
+                self.assertIn("choose another root", o.fix)
 
     def test_settings_that_do_not_add_up_are_a_fail(self):
         self.start(profile={**HEALTHY, "working_root_origin": None})

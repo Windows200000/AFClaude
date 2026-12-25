@@ -668,7 +668,7 @@ class SettingActions(Base):
                           "runner_timeout_deferred_start": 95.0, "runner_timeout_fillup": 90.0,
                           "runner_timeout_sprint": 90.0,
                           "runner_timeout_compaction": 65.0, "runner_timeout_inbox": 5.0,
-                          "runner_timeout_inbox_verify": 0.5, "runner_timeout_request": 90.0, "runner_start_catchup": 30.0,
+                          "runner_timeout_inbox_verify": 0.5, "runner_timeout_phone_push": 12.0, "runner_timeout_request": 90.0, "runner_start_catchup": 30.0,
                           "runner_runs_retention_days": 30.0, "picture_retention_days": 30.0, "restore_starts_paused": True,
                           "auth_oidc_enabled": False, "auth_oidc_issuer": "", "auth_oidc_client_id": "",
                           "auth_oidc_client_secret": False, "auth_oidc_label": "Single sign-on",
@@ -1367,6 +1367,7 @@ class EveryAction(Base):
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
                                                  "masterkey.rotate",        # excluded: CLI only (test_key_rotate)
                                                  "install.path_map",        # excluded: needs a restore's staged bundle (test_restore_claude)
+                                                 "usage.correct",           # excluded: needs a stored sample (test_usage_move)
                                                  "install.validation",      # excluded: needs a restore record (test_validate_restore)
                                                  "auth.reset_user",         # excluded: only a signed-in owner (test_passkey_store)
                                                  # the sign-in provider's: need a set-up provider (test_dashboard_oidc)

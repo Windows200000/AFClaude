@@ -1339,11 +1339,9 @@ h3 {
 }
 
 /* on a touch screen a tap on the bubble is a tap on its own anchor: it closes it, nothing underneath */
-@media (hover: none) {
-  .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
-.tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
-    pointer-events: auto;
-  }
+:root[data-input="touch"] .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
+:root[data-input="touch"] .tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
+  pointer-events: auto;
 }
 
 /* A plain long press is the phone's, on everything: all text can be selected, buttons' words too. Tap and
@@ -2107,36 +2105,34 @@ select {
 
 /* ---- fingers: everything to press is at least 44px high ------------------- */
 
-@media (pointer: coarse) {
-  .button,
-  .option,
-  .motion-choice,
-  .link-button,
-  .nav-link,
-  .pill,
-  .subnav-link,
-  .field textarea,
-  .entry input,
-  .entry select,
-  .preview-banner select,
-  .preview-link,
-  .check {
-    min-height: 44px;
-  }
+:where([data-finger]) .button,
+:where([data-finger]) .option,
+:where([data-finger]) .motion-choice,
+:where([data-finger]) .link-button,
+:where([data-finger]) .nav-link,
+:where([data-finger]) .pill,
+:where([data-finger]) .subnav-link,
+:where([data-finger]) .field textarea,
+:where([data-finger]) .entry input,
+:where([data-finger]) .entry select,
+:where([data-finger]) .preview-banner select,
+:where([data-finger]) .preview-link,
+:where([data-finger]) .check {
+  min-height: 44px;
+}
 
-  .link-button {
-    min-width: 44px;
-  }
+:where([data-finger]) .link-button {
+  min-width: 44px;
+}
 
-  summary {
-    padding-block: 0.8rem;
-  }
+:where([data-finger]) summary {
+  padding-block: 0.8rem;
+}
 
-  .icon-button,
-  .verbose-toggle {
-    width: 44px;
-    height: 44px;
-  }
+:where([data-finger]) .icon-button,
+:where([data-finger]) .verbose-toggle {
+  width: 44px;
+  height: 44px;
 }
 
 /* ---- phone ---------------------------------------------------------------- */
@@ -2602,94 +2598,36 @@ select {
   background: var(--surface);
 }
 
-/* filled while on, only the border while off; --a and --b stand for what is checked. They blend into each
-   other, and the border takes the same blend in the same places, on and off (the flow, --flow-*) */
+/* filled while on, only the border while off (the flow): --fill is flat blocks side by side, in the same
+   places in both. The label sits on a plate, so that no colour is changed for it to be read */
 .cp-check {
-  --blend: var(--fill, linear-gradient(105deg, var(--a) 30%, var(--b) 70%));
-  --flow-fill: var(--blend);
-  --flow-ink: #ffffff;
-  --flow-border: 3px;
-  /* towards the text colour, so that the border of a check that is off shows at 3:1 whatever its colour */
-  --flow-edge: var(--edge-blend, linear-gradient(105deg, color-mix(in srgb, var(--a) 70%, var(--fg)) 30%,
-    color-mix(in srgb, var(--b) 70%, var(--fg)) 70%));
+  --flow-fill: var(--fill);
+  --flow-edge: var(--fill);
+  --flow-border: 4px;
   min-width: 44px;
-  min-height: 44px;
-  padding: 0 0.85rem;
-  border: 3px solid transparent;
+  min-height: 48px;
+  padding: 7px 14px;
+  border: 4px solid transparent;
   border-radius: var(--radius);
   background: transparent;
-  color: var(--fg);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 
-.cp-check[aria-pressed="true"] {
-  --flow-edge: var(--blend);
-  text-shadow: 0 0 3px rgba(0, 0, 0, 0.7);
+/* white blocks are kept apart from a light page */
+.cp-check--mono,
+.cp-check--contrast,
+.cp-check--high {
+  box-shadow: 0 0 0 1px var(--field-border);
 }
 
-.cp-check--all {
-  --a: #b0382c;
-  --b: #1f5cc0;
-  --fill: linear-gradient(105deg, #b0382c, #85650a 33%, #3d7a28 55%, #1f5cc0 80%, #6a45c8);
-  --edge-blend: var(--fill);
-}
-
-.cp-check--status {
-  --a: #157a3c;
-  --b: #b81f1f;
-  --fill: linear-gradient(105deg, #157a3c 12%, #95520a 37%, #b81f1f 63%, #5b3fd6 88%);
-  --edge-blend: var(--fill);
-}
-
-.cp-check--others {
-  --edge-blend: var(--fill);
-}
-
-.cp-check--deutan {
-  --a: #b0382c;
-  --b: #3d7a28;
-}
-
-.cp-check--protan {
-  --a: #8a2f4a;
-  --b: #5d6a1c;
-}
-
-.cp-check--tritan {
-  --a: #1f5cc0;
-  --b: #85650a;
-}
-
-.cp-check--mono {
-  --a: #45454d;
-  --b: #74747e;
-}
-
-/* contrast: the app's purple and black; off, a purple edge, which shows on either look */
-.cp-check--contrast {
-  --a: #6a45ef;
-  --b: #000000;
-  --edge-blend: linear-gradient(105deg, #7654ff, #7654ff);
-}
-
-/* high contrast: the yellow and black such modes are known by. Off, the yellow edge with black beside it, which
-   alone would be lost on a light page */
-.cp-check.cp-check--high {
-  --flow-fill: #ffff00;
-  --flow-edge: linear-gradient(#ffff00, #ffff00);
-  --flow-ink: #000000;
-}
-
-.cp-check.cp-check--high[aria-pressed="false"] {
-  box-shadow: 0 0 0 2px #000000, inset 0 0 0 2px #000000;
-}
-
-/* on: filled, like every other choice; the black edge keeps the yellow apart from a light page */
-.cp-check.cp-check--high[aria-pressed="true"] {
-  text-shadow: none;
-  box-shadow: 0 0 0 2px #000000;
+.cp-check-label {
+  display: block;
+  padding: 0.1rem 0.45rem;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg);
 }
 
 .cp-example {
@@ -2737,10 +2675,8 @@ select {
   text-align: center;
 }
 
-@media (pointer: coarse) {
-  .cp .button {
-    min-height: 44px;
-  }
+:where([data-finger]) .cp .button {
+  min-height: 44px;
 }
 
 /* ---- files at a message box (D-451) --------------------------------------- */
@@ -2986,11 +2922,9 @@ select {
   display: none;
 }
 
-@media (pointer: coarse) {
-  .listen-button,
-  .attach-way {
-    min-height: 44px;
-  }
+:where([data-finger]) .listen-button,
+:where([data-finger]) .attach-way {
+  min-height: 44px;
 }
 
 .bubble-files {
@@ -3006,21 +2940,19 @@ select {
   content: "+ " / "";
 }
 
-@media (pointer: coarse) {
-  .attach-button,
-  .chosen-remove {
-    width: 44px;
-    height: 44px;
-  }
+:where([data-finger]) .attach-button,
+:where([data-finger]) .chosen-remove {
+  width: 44px;
+  height: 44px;
+}
 
-  /* one line of text sits in the middle of the taller box */
-  .field textarea {
-    padding-block: 11px;
-  }
+/* one line of text sits in the middle of the taller box */
+:where([data-finger]) .field textarea {
+  padding-block: 11px;
+}
 
-  .attach-menu button {
-    min-height: 44px;
-  }
+:where([data-finger]) .attach-menu button {
+  min-height: 44px;
 }
 
 /* the box stands where the list ran out of a phone's screen at the right */
@@ -3172,7 +3104,7 @@ select {
 
 .guide-ring,
 .guide-caption,
-.guide-drop {
+.guide-show {
   position: fixed;
   z-index: 60;
   pointer-events: none;
@@ -3204,12 +3136,144 @@ select {
   font-weight: 700;
 }
 
-.guide-drop {
-  top: -9px;
-  left: -9px;
-  width: 18px;
-  height: 18px;
+/* the gesture shown (guideShow.ts): points of no size on a layer over the window */
+.guide-show {
+  inset: 0;
+  overflow: hidden;
+  transition: opacity 0.2s;
+}
+
+.guide-show[data-dim] {
+  opacity: 0.12;
+}
+
+.guide-show div,
+.guide-goo {
+  position: absolute;
+}
+
+.guide-goo {
+  inset: 0;
+}
+
+.guide-at,
+.guide-hand,
+.guide-arrow {
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+}
+
+.guide-hand svg,
+.guide-arrow svg {
+  position: absolute;
+  overflow: visible;
+  filter: drop-shadow(0 4px 6px rgb(0 0 0 / 0.45));
+}
+
+.guide-hand path,
+.guide-arrow path {
+  fill: var(--fg);
+  stroke: var(--bg);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+
+.guide-hand .guide-nail {
+  fill: color-mix(in srgb, var(--paint) 45%, var(--fg));
+  stroke: none;
+}
+
+.guide-hand {
+  z-index: 1;
+}
+
+.guide-spot,
+.guide-wave,
+.guide-trail,
+.guide-burst {
+  border-radius: 50%;
+}
+
+.guide-spot {
+  inset: -19px auto auto -19px;
+  width: 38px;
+  height: 38px;
+  background: var(--paint);
+  opacity: 0;
+}
+
+.guide-wave {
+  inset: -22px auto auto -22px;
+  width: 44px;
+  height: 44px;
+  border: 3px solid var(--paint);
+  opacity: 0;
+}
+
+.guide-trail {
+  inset: -13px auto auto -13px;
+  width: 26px;
+  height: 26px;
+  background: var(--paint);
+}
+
+.guide-fill {
+  position: absolute;
+  inset: -28px auto auto -28px;
+  rotate: -90deg;
+}
+
+.guide-fill circle {
+  fill: none;
+  stroke: var(--paint);
+  stroke-width: 5px;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  opacity: 0;
+}
+
+.guide-ghost {
+  top: -23px;
+  left: -54px;
+  box-sizing: border-box;
+  width: 108px;
+  height: 46px;
+  padding: 11px 14px;
+  border: 2px solid var(--paint);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--paint) 28%, var(--surface-2));
+}
+
+.guide-show .guide-ghost-line {
+  position: static;
+  height: 5px;
+  margin-bottom: 5px;
+  border-radius: 3px;
+  background: var(--fg);
+  opacity: 0.7;
+}
+
+.guide-ghost-line + .guide-ghost-line {
+  width: 65%;
+}
+
+.guide-burst {
+  inset: -34px auto auto -54px;
+  width: 108px;
+  height: 68px;
+  border: 3px solid var(--paint);
+  opacity: 0;
+}
+
+.guide-splash {
+  top: -5px;
+  left: -5px;
   border-radius: 46% 54% 50% 50%;
+  background: var(--paint);
+  opacity: 0;
 }
 
 :root:not([data-motion="off"]) .guide-ring::before,
@@ -3227,10 +3291,8 @@ select {
 }
 
 /* a disabled button swallows the finger: what is around it takes it, and explains */
-@media (pointer: coarse) {
-  button:disabled {
-    pointer-events: none;
-  }
+:where([data-finger]) button:disabled {
+  pointer-events: none;
 }
 
 /* the "?" of a page without the top bar */
@@ -3560,3 +3622,85 @@ button.pill::before {
 .kw--ok { --kw: var(--status-ok); }
 .kw--warn { --kw: var(--status-warn); }
 .kw--info { --kw: var(--status-info); }
+
+/* a bubble with marked words: as wide from the start, so that no word moves when an explanation opens under or
+   over it, and reachable by the pointer across the gap to what it explains (keywords.ts; a mouse's only,
+   a finger's next tap must reach the thing itself) */
+.tooltip-bubble:has(.kw) {
+  width: min(260px, calc(100vw - 32px));
+  pointer-events: auto;
+}
+
+.tooltip-bubble[data-by="mouse"]:has(.kw)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 28px;
+}
+
+.tooltip[data-tip-side="below"] > .tooltip-bubble[data-by="mouse"]:has(.kw)::after {
+  top: auto;
+  bottom: 100%;
+}
+
+/* let go of, it stays to be tapped */
+.tooltip-bubble[data-held][data-stays] {
+  pointer-events: auto !important;
+}
+
+.tooltip-bubble[data-stays]::before {
+  content: "tap elsewhere to close" / "";
+}
+
+.kw {
+  cursor: help;
+}
+
+.kw[data-on] {
+  background: var(--kw);
+  color: var(--bg);
+}
+
+.kw-more {
+  display: block;
+  margin: 0.45rem 0;
+  padding: 0.35rem 0.5rem;
+  border-radius: 8px;
+  background: var(--bg);
+  white-space: normal;
+}
+
+.kw-more > strong {
+  display: block;
+  color: var(--kw, var(--fg));
+}
+
+.kw-more > span {
+  display: block;
+}
+
+.kw-purpose {
+  font-weight: 650;
+}
+
+.kw-more .kw {
+  background: color-mix(in srgb, var(--fg) 10%, var(--bg));
+}
+
+.kw-more .kw[data-on] {
+  background: var(--kw);
+}
+
+/* the word's colour pours into its explanation; the words themselves never move or stretch */
+:root:not([data-motion="off"]) .kw-more {
+  animation: kw-pour var(--m-soft) ease-out;
+}
+
+@keyframes kw-pour {
+  from {
+    background: color-mix(in srgb, var(--kw, var(--fg)) 45%, var(--bg));
+    opacity: 0.3;
+  }
+}

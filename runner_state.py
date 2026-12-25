@@ -80,6 +80,7 @@ STATE_FILES: dict[str, str] = {   # component -> its legacy file, relative to th
     "usage_review": "usage_review_state.json",
     "nightly_tasks": "nightly_tasks_state.json",   # D-254/D-261: born in the DB, never a file (the name only)
     "inbox": "inbox_verify_state.json",   # phase 3a S7: born in the DB, never a file (the name only)
+    "phone_push": "phone_push_state.json",   # born in the DB, never a file (the name only)
     "models": "models_state.json",   # D-408: born in the DB, never a file (the name only)
 }
 LOG_FILES: dict[str, str] = {

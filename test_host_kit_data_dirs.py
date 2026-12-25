@@ -135,6 +135,26 @@ class WorkingRootAgainstHostJson(unittest.TestCase):
         old_shape = {k: v for k, v in self.CONF.items() if k != "data_dirs"}
         workroot.check_ancestors("/v/new-data/work", old_shape)                  # (without data_dirs nothing names it)
 
+    def test_the_checkout_may_lie_inside_the_root_and_nothing_else_may(self):
+        """D-396: the data folder and the working folder are siblings, AFClaude's own checkout is a project in the working folder."""
+        import workroot
+        real = {"data": "/v/AFClaude-data", "repo": "/v/AFClaude-work/AFClaude", "roots": ["/v/AFClaude-work"]}
+        workroot.check_ancestors("/v/AFClaude-work", real)
+        workroot.check_ancestors("/v/AFClaude-work", {**real, "roots": ["/v/old", "/v/AFClaude-work"], "data_dirs": ["/v/old-data"]})
+        workroot.check_ancestors("/v/AFClaude-wor", {**real, "roots": []})                  # a name's prefix is not a parent folder
+        for root, conf, why in (
+                ("/v/AFClaude-work/AFClaude", {**real, "roots": []}, "inside, AFClaude's checkout"),
+                ("/v/AFClaude-work/AFClaude/work", {**real, "roots": []}, "inside, AFClaude's checkout"),
+                ("/v", {**real, "roots": []}, "must not be, or hold, '/v/AFClaude-data'"),
+                ("/v/AFClaude-work", {**real, "data": "/v/AFClaude-work/AFClaude/data"}, "must not be, or hold"),
+                ("/v/AFClaude-work", {**real, "data_dirs": ["/v/AFClaude-work/data"]}, "must not be, or hold"),
+                ("/v/AFClaude-work", {**real, "roots": ["/v/AFClaude-work", "/v/AFClaude-work/other"]}, "must not be, or hold"),
+                ("/v/AFClaude-work", {**real, "roots": ["/v/AFClaude-work", "/v"]}, "must not be inside '/v'"),
+                ("/v/AFClaude-data/work", real, "must not be inside '/v/AFClaude-data'")):
+            with self.subTest(root=root, conf=conf), self.assertRaises(ValueError) as cm:
+                workroot.check_ancestors(root, conf)
+            self.assertIn(why, str(cm.exception))
+
 
 class Repos(TempDir):
     """host.json `repos` (D-406): the kit works on the checkout the container names with `--repo`, only if host.json lists it."""

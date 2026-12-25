@@ -647,8 +647,8 @@ def context_block(path: Optional[str], now: datetime, m: Optional[Mapping[str, A
 
 def _transcripts(projects_dir: str, main_session: Optional[str] = None) -> list[tuple[str, Optional[float]]]:
     """[(local path, mtime or None)] of the transcripts to read: every one under `projects_dir` (main sessions and
-    subagents), or the `main_session`'s main transcripts. Mount mode: `glob`, no mtime (the caller takes
-    getmtime). AFCLAUDE_READERS=bridge (txsource.py): the host's files, sorted, with the mtime of one listing and
+    subagents), or the `main_session`'s main transcripts. Mount mode: the local files, for the default projects
+    dir with the other config dirs in use (txsource.local_scan), no mtime (the caller takes getmtime). AFCLAUDE_READERS=bridge (txsource.py): the host's files, sorted, with the mtime of one listing and
     the mirror path (the reader's _iter_entries brings it up to date); a bridge failure raises TxError, never
     fewer files (D-235), and an explicit other projects dir raises (it would answer an empty scan once the
     mounts are gone)."""
@@ -656,6 +656,10 @@ def _transcripts(projects_dir: str, main_session: Optional[str] = None) -> list[
         lst = txsource.listing()
         rels = txsource.session_mains(main_session) if main_session else sorted(lst)
         return [(txsource.mirror_path(r), lst[r][1]) for r in rels]
+    if os.path.normpath(projects_dir) == os.path.normpath(txsource.host_projects_dir()):
+        found = txsource.local_mains(main_session, projects_dir) if main_session else \
+            sorted(txsource.local_scan(projects_dir, False).values())
+        return [(p, None) for p in found]
     if main_session:
         return [(p, None) for p in glob.glob(os.path.join(projects_dir, "*", f"{main_session}.jsonl"))]
     return [(p, None) for p in glob.glob(os.path.join(projects_dir, "**", "*.jsonl"), recursive=True)]
@@ -663,8 +667,9 @@ def _transcripts(projects_dir: str, main_session: Optional[str] = None) -> list[
 
 def all_requests(projects_dir: str, since: datetime) -> list[Request]:
     """Every request in every transcript under projects_dir (main sessions and subagents) at or
-    after `since` (files not modified since then are skipped)."""
-    out: list[Request] = []
+    after `since` (files not modified since then are skipped), each once: a transcript a restore copied
+    into a new working root is listed at both places."""
+    reqs: dict[str, Request] = {}
     cutoff = since.timestamp()
     bridge = txsource.bridge_on()
     for path, mtime in _transcripts(projects_dir):
@@ -675,7 +680,6 @@ def all_requests(projects_dir: str, since: datetime) -> list[Request]:
                 continue
         if mtime < cutoff:
             continue
-        reqs: dict[str, Request] = {}
         try:
             for e in _iter_entries(path):
                 if worker_carry.carried_line(path, e):     # a carried worker's copy: counted where written
@@ -690,9 +694,7 @@ def all_requests(projects_dir: str, since: datetime) -> list[Request]:
             if not bridge:
                 raise
             continue                  # deleted on the host since the listing (Claude Code's cleanup): as in mount mode
-        out.extend(reqs.values())
-    out.sort(key=lambda r: r.ts)
-    return out
+    return sorted(reqs.values(), key=lambda r: r.ts)
 
 
 def read_samples(since: datetime, conn: Optional[sqlite3.Connection] = None) -> list[dict[str, Any]]:
@@ -704,13 +706,14 @@ def read_samples(since: datetime, conn: Optional[sqlite3.Connection] = None) -> 
         rows = store.retrying(lambda: c.execute(
             "SELECT payload FROM usage_samples WHERE account_id=? AND stale=0 AND ts>=? ORDER BY ts, id",
             (store.DEFAULT_ACCOUNT, store.telemetry_ts(since.isoformat()))).fetchall(), c)
+        fixed = store.corrected_payloads(c, "usage_samples")
     finally:
         if own:
             c.close()
     out = []
     for (p,) in rows:
         try:
-            d = json.loads(p)
+            d = json.loads(fixed.get(p, p))
         except ValueError:
             continue
         if isinstance(d, dict):
