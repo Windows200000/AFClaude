@@ -8,7 +8,7 @@ import { options } from "preact";
 /** The durations, in milliseconds; styles.css has the same ones as `--m-*`. */
 export const MS = {
   press: 120, quick: 160, move: 200, soft: 240,
-  wave: 600, smear: 620, splat: 720, cooldown: 2500, flow: 180, pop: 300,
+  wave: 600, smear: 620, splat: 720, cooldown: 2500, flow: 180, pop: 460,
 } as const;
 const EASE = "cubic-bezier(0.2, 0.8, 0.25, 1)";
 
@@ -325,132 +325,88 @@ export function tipFlowOut(bubble: HTMLElement, box: TipBox, color: string, from
   strand(from, box, color);
 }
 
-/** The bubble flows from where the last one stood to its own place, taking its new colour on the way. */
-export function tipFlowOver(bubble: HTMLElement, box: TipBox, color: string,
-  last: { readonly box: TipBox; readonly color: string }): void {
+/** The bubble takes its new colour on the way from the last one (its movement is the drop's, lens.ts). */
+export function tipRecolor(bubble: HTMLElement, color: string, last: string): void {
   if (motionLevel() === "off" || typeof bubble.animate !== "function") return;
-  const [x, y] = middleOf(last.box);
-  const [toX, toY] = middleOf(box);
-  // the individual properties add to the bubble's own transform
-  run(bubble, [{ translate: `${x - toX}px ${y - toY}px`, scale: "0.92", "--tip": last.color },
-    { translate: "0px 0px", scale: "1", "--tip": color }], { duration: MS.flow, fill: "none" });
+  run(bubble, [{ "--tip": last }, { "--tip": color }], { duration: MS.flow, fill: "none" });
 }
 
-/** The one pop that is running: letting go happens often, so there is never more than this small one. */
+/** The pop that is running: there is never more than one. */
 let popping: HTMLElement | null = null;
 
-/** A tooltip that was let go or shaken: its empty skin wobbles, pops like a soap bubble and splatters into
- * nothing. The words are gone at once. Nothing under "calm". */
-export function tipPop(box: TipBox, color: string): void {
-  if (motionLevel() !== "on" || typeof document === "undefined") return;
-  popping?.remove();
-  popping = layer("over", MS.pop);
+/** Where a thrown drop is after a share of its flight: out from the edge, pulled down a little. */
+export function flight(x: number, y: number, angle: number, speed: number, share: number): readonly [number, number] {
+  return [x + Math.cos(angle) * speed * share, y + Math.sin(angle) * speed * share + 46 * share * share];
+}
+
+/** The empty skin of a bubble or of the magnifier, where it stood. */
+function skinOf(box: TipBox, color: string, round: boolean, into: HTMLElement): HTMLElement {
   const skin = document.createElement("div");
   skin.className = "motion-skin";
   skin.style.setProperty("--drop", color);
   Object.assign(skin.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`,
-    height: `${box.height}px` });
-  popping.append(skin);
-  const shape = (x: number, y: number): string => `scale(${x}, ${y})`;
-  run(skin, [{ transform: shape(1, 1), opacity: 1 }, { transform: shape(1.05, 0.9), offset: 0.14 },
-    { transform: shape(0.95, 1.08), offset: 0.28 }, { transform: shape(1.04, 0.96), offset: 0.42 },
-    { transform: shape(1.1, 1.14), opacity: 0.7, offset: 0.55 }, { transform: shape(1.16, 1.22), opacity: 0 }],
-  { duration: MS.pop, easing: "linear", fill: "forwards" });
+    height: `${box.height}px`, borderRadius: round ? "50%" : "" });
+  into.append(skin);
+  return skin;
+}
+
+/** A skin of paint swells, tears, and flies apart: drops of many sizes from all round its edge, a few leaving
+ * small splats, and a short ring. `big`: a burst from shaking. */
+function popOne(box: TipBox, color: string, big: boolean, round: boolean, into: HTMLElement): void {
+  const skin = skinOf(box, color, round, into);
+  // the last swell, then it is gone at once
+  run(skin, [{ transform: "scale(1)", opacity: 1 }, { transform: "scale(1.14, 1.22)", opacity: 1, offset: 0.98 },
+    { transform: "scale(1.14, 1.22)", opacity: 0 }], { duration: 62, fill: "forwards", easing: "ease-in" });
   const [x, y] = middleOf(box);
   const svg = svgPart("svg", { class: "motion-paint", width: 1, height: 1 });
   Object.assign(svg.style, { left: `${x}px`, top: `${y}px`, color });
-  popping.append(svg);
-  for (let index = 0; index < 10; index += 1) {
-    const angle = (index + Math.random() * 0.6) / 10 * 2 * Math.PI;
-    const [cx, cy] = [Math.cos(angle) * box.width / 2, Math.sin(angle) * box.height / 2];
-    const far = 10 + Math.random() * 18;
-    const drop = svgPart("circle", { cx: 0, cy: 0, r: 1.5 + Math.random() * 2.5, fill: "currentColor", opacity: 0 });
-    svg.append(drop);
-    run(drop, [{ transform: `translate(${cx}px, ${cy}px)`, opacity: 1 },
-      { transform: `translate(${cx + Math.cos(angle) * far}px, ${cy + Math.sin(angle) * far}px) scale(0.2)`,
-        opacity: 0 }], { duration: MS.pop / 2, delay: MS.pop / 2, fill: "forwards" });
-  }
-}
-
-/** The outline of a rounded box whose edge carries small waves. */
-export function ripplePath(width: number, height: number, radius: number, amplitude: number, phase: number): string {
-  const r = Math.min(radius, width / 2, height / 2);
-  const [w, h] = [width - 2 * r, height - 2 * r];
-  const arc = Math.PI / 2 * r;
-  // the four sides and corners, as a walk along the edge: position and the way out of the box
-  const parts: readonly (readonly [number, (at: number) => readonly [number, number, number, number]])[] = [
-    [w, (at) => [r + at, 0, 0, -1]],
-    [arc, (at) => corner(width - r, r, -Math.PI / 2 + at / r)],
-    [h, (at) => [width, r + at, 1, 0]],
-    [arc, (at) => corner(width - r, height - r, at / r)],
-    [w, (at) => [width - r - at, height, 0, 1]],
-    [arc, (at) => corner(r, height - r, Math.PI / 2 + at / r)],
-    [h, (at) => [0, height - r - at, -1, 0]],
-    [arc, (at) => corner(r, r, Math.PI + at / r)],
-  ];
-  function corner(x: number, y: number, angle: number): readonly [number, number, number, number] {
-    const [c, s] = [Math.cos(angle), Math.sin(angle)];
-    return [x + c * r, y + s * r, c, s];
-  }
-  const around = 2 * (w + h) + 4 * arc;
-  // a whole number of waves, about one per 34 px, so that the ends meet
-  const waves = Math.max(3, Math.round(around / 34));
-  const count = waves * 6;
-  const points: string[] = [];
-  let part = 0;
-  let before = 0;
+  into.append(svg);
+  const ring = svgPart("ellipse", { cx: 0, cy: 0, rx: box.width / 2, ry: box.height / 2, fill: "none",
+    stroke: "currentColor", "stroke-width": big ? 4 : 2.5, opacity: 0 });
+  svg.append(ring);
+  run(ring, [{ transform: "scale(1)", opacity: 0.9 }, { transform: "scale(1.45)", opacity: 0 }],
+    { duration: MS.pop / 2, delay: 60, fill: "forwards" });
+  const count = big ? 28 : 16;
   for (let index = 0; index < count; index += 1) {
-    const at = index / count * around;
-    while (part < parts.length - 1 && at - before > parts[part]![0]) before += parts[part++]![0];
-    const [x, y, outX, outY] = parts[part]![1](at - before);
-    const out = amplitude * Math.sin(index / 6 * 2 * Math.PI - phase);
-    points.push(`${fixed(x + outX * out)} ${fixed(y + outY * out)}`);
+    const angle = (index + Math.random() * 0.8) / count * 2 * Math.PI;
+    const [cx, cy] = [Math.cos(angle) * box.width / 2, Math.sin(angle) * box.height / 2];
+    const speed = (big ? 46 : 30) + Math.random() * (big ? 70 : 40);
+    const r = index % 5 === 0 ? 5 + Math.random() * 4 : 2 + Math.random() * 3;
+    const drop = svgPart("circle", { cx: 0, cy: 0, r, fill: "currentColor", opacity: 0 });
+    svg.append(drop);
+    const at = (share: number): string => {
+      const [px, py] = flight(cx, cy, angle, speed, share);
+      return `translate(${fixed(px)}px, ${fixed(py)}px)`;
+    };
+    run(drop, [{ transform: at(0), opacity: 1 }, { transform: at(0.45), opacity: 1 },
+      { transform: at(0.75), opacity: 0.85 }, { transform: `${at(1)} scale(0.3)`, opacity: 0 }],
+    { duration: MS.pop - 60, delay: 60, fill: "forwards", easing: "cubic-bezier(0.1, 0.7, 0.4, 1)" });
+    if (index % (big ? 5 : 7) !== 2) continue;
+    // where one lands it leaves a little splat
+    const [sx, sy] = flight(cx, cy, angle, speed * 1.1, 0.8);
+    const splatter = svgPart("path", { d: blob(Math.random, 9, r * 0.9, r * 1.6), fill: "currentColor", opacity: 0 });
+    svg.append(splatter);
+    const there = `translate(${fixed(sx)}px, ${fixed(sy)}px)`;
+    run(splatter, [{ transform: `${there} scale(0.4)`, opacity: 0.8 },
+      { transform: `${there} scale(1.1)`, opacity: 0.6, offset: 0.4 }, { transform: `${there} scale(1.1)`, opacity: 0 }],
+    { duration: MS.pop * 0.6, delay: MS.pop * 0.4, fill: "forwards" });
   }
-  return `M${points.join("L")}Z`;
 }
 
-const RIPPLE_PX = 2.5;
-let ripple: { readonly bubble: HTMLElement; readonly svg: SVGElement; readonly path: SVGElement;
-  width: number; height: number; kicked: number; frame: number } | null = null;
-
-export function tipRippleStop(): void {
-  if (ripple === null) return;
-  cancelAnimationFrame(ripple.frame);
-  ripple.svg.remove();
-  ripple.bubble.removeAttribute("data-ripple");
-  ripple = null;
-}
-
-/** The bubble is being pushed: waves run around its outline and settle once it rests. Only an outline
- * drawn behind the words moves; its size is read once. */
-export function tipRipple(bubble: HTMLElement): void {
-  if (motionLevel() === "off" || typeof requestAnimationFrame !== "function"
-    || typeof bubble.append !== "function" || typeof document === "undefined") return;
-  if (ripple?.bubble === bubble) {
-    ripple.kicked = performance.now();
+/** A tooltip that was let go or shaken pops, with its magnifier; the words are gone at once. Under "calm" its
+ * skin only shrinks away. */
+export function tipPop(box: TipBox, color: string, big: boolean, glass: TipBox | null): void {
+  const level = motionLevel();
+  if (level === "off" || typeof document === "undefined") return;
+  popping?.remove();
+  const into = popping = layer("over", MS.pop);
+  if (level === "calm") {
+    run(skinOf(box, color, false, into), [{ transform: "scale(1)", opacity: 1 },
+      { transform: "scale(0.6)", opacity: 0 }], { duration: MS.quick, fill: "forwards" });
     return;
   }
-  tipRippleStop();
-  const [width, height] = [bubble.offsetWidth, bubble.offsetHeight];
-  if (!(width > 0)) return;
-  const svg = svgPart("svg", { class: "tip-ripple", width, height, "aria-hidden": "true" });
-  const path = svgPart("path", {});
-  svg.append(path);
-  bubble.append(svg);
-  bubble.setAttribute("data-ripple", "true");
-  const state = { bubble, svg, path, width, height, kicked: performance.now(), frame: 0 };
-  ripple = state;
-  const draw = (time: number): void => {
-    // fades out over about a quarter of a second after the last push
-    const energy = Math.exp(-Math.max(0, time - state.kicked) / 90);
-    if (energy < 0.06 || !bubble.isConnected) {
-      tipRippleStop();
-      return;
-    }
-    path.setAttribute("d", ripplePath(state.width, state.height, 10, RIPPLE_PX * energy, time / 45));
-    state.frame = requestAnimationFrame(draw);
-  };
-  draw(state.kicked);
+  popOne(box, color, big, false, into);
+  if (glass !== null) popOne(glass, color, big, true, into);
 }
 
 // ---- what a redraw changed --------------------------------------------------

@@ -2,7 +2,8 @@
 // Preact's `h()` directly (no JSX/.tsx): keeps the toolchain to tsc + esbuild, nothing else.
 import { cloneElement, createContext, h, isValidElement, type ComponentChildren } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { tipFlowOut, tipFlowOver, tipPop, tipRipple, tipRippleStop } from "../motion.ts";
+import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
+import { endDrop, glassBox, holdDrop, stirDrop, swingDrop } from "./lens.ts";
 import { clearOf, HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
 import { LONG_PRESS_MS, LongPress, type OpenedBy, type Point, REST_MS, type Selected, TipController,
   type TipHandle } from "./tipControl.ts";
@@ -240,12 +241,18 @@ function dress(anchor: HTMLElement, bubble: HTMLElement, by: OpenedBy): void {
   const ceiling = bar === null || bar.contains(anchor) ? 0 : bar.getBoundingClientRect().bottom;
   const box = bubble.getBoundingClientRect();
   const hint = hintPlace(box, ceiling, document.documentElement.clientWidth);
-  bubble.setAttribute("data-hint", hint.side);
-  bubble.style.setProperty("--hint-shift", `${hint.shift}px`);
-  if (trail !== null && Date.now() - trail.time < FLOW_OVER_MS) {
-    tipFlowOver(bubble, box, color, trail);
-    tipRipple(bubble);
-  } else tipFlowOut(bubble, box, color, from);
+  // a held one's hint is on the far side from the magnifier (lens.ts), and it is never at an edge
+  if (!bubble.hasAttribute("data-held")) bubble.setAttribute("data-hint", hint.side);
+  bubble.style.setProperty("--hint-shift", `${bubble.hasAttribute("data-held") ? 0 : hint.shift}px`);
+  const last = trail !== null && Date.now() - trail.time < FLOW_OVER_MS ? trail : null;
+  if (last !== null) tipRecolor(bubble, color, last.color);
+  // a held one is already where the finger has it
+  if (bubble.hasAttribute("data-held")) return;
+  if (motionLevel() !== "off") {
+    swingDrop(bubble, last === null ? undefined : { x: last.box.left + last.box.width / 2 - box.left - box.width / 2,
+      y: last.box.top + last.box.height / 2 - box.top - box.height / 2 });
+  }
+  if (last === null) tipFlowOut(bubble, box, color, from);
 }
 
 export interface TooltipProps {
@@ -418,25 +425,25 @@ export function Tooltip(props: TooltipProps) {
         opened.current = { by, at };
         setOpen(true);
       },
-      stir: () => {
-        const bubble = bubbleOf(anchor);
-        if (bubble !== null) tipRipple(bubble);
-      },
+      stir: (at, energy, axis) => stirDrop(at, energy, axis),
       dodge: () => {
         const bubble = bubbleOf(anchor);
-        if (bubble !== null) dodge(anchor, bubble);
+        // a held one stands clear of the finger already; its glass hides itself
+        if (bubble !== null && !bubble.hasAttribute("data-held")) dodge(anchor, bubble);
       },
       hide: (why) => {
         const bubble = bubbleOf(anchor);
         if (typeof bubble?.getBoundingClientRect === "function" && bubble.style?.getPropertyValue !== undefined) {
           const box = bubble.getBoundingClientRect();
           const color = bubble.style.getPropertyValue("--tip");
-          if (why === "pop") {
+          const popped = why === "pop" || why === "burst";
+          if (popped) {
             bubble.setAttribute("data-pop", "true");
-            tipPop(box, color);
+            tipPop(box, color, why === "burst", glassBox());
           }
-          trail = why === "pop" ? null : { box, color, time: Date.now() };
-          tipRippleStop();
+          trail = popped ? null : { box, color, time: Date.now() };
+          // the next one takes the drop and its glass over
+          if (why !== "moved") endDrop();
         }
         setOpen(false);
       },
@@ -453,7 +460,10 @@ export function Tooltip(props: TooltipProps) {
   useLayoutEffect(() => {
     const anchor = ref.current;
     if (!open || anchor === null) return undefined;
-    const float = content || (anchor.closest?.("dialog, .queued-list, .attach-menu") ?? null) !== null;
+    const { by, at } = opened.current;
+    // a finger's stands past its magnifier, wherever the thing itself is
+    const held = by === "touch" && at !== null && typeof anchor.closest === "function";
+    const float = !held && (content || (anchor.closest?.("dialog, .queued-list, .attach-menu") ?? null) !== null);
     const bubble = bubbleOf(anchor);
     const move = (): void => {
       if (float && bubble !== null) placeFloat(anchor, bubble, opened.current.at);
@@ -461,14 +471,19 @@ export function Tooltip(props: TooltipProps) {
     if (float) {
       move();
       document.addEventListener("scroll", move, true);
-    } else if (typeof anchor.closest === "function") place(anchor);
+    } else if (!held && typeof anchor.closest === "function") place(anchor);
     if (bubble !== null) {
-      if (opened.current.by === "touch" && typeof anchor.closest === "function") dodge(anchor, bubble);
-      dress(anchor, bubble, opened.current.by);
+      if (held && at !== null) {
+        // the colour first: the magnifier's rim takes it
+        document.documentElement.style.setProperty("--held", paintOf(anchor).color);
+        holdDrop(bubble, at, motionLevel() !== "off");
+      }
+      dress(anchor, bubble, by);
     }
     return () => {
       if (float) document.removeEventListener("scroll", move, true);
       if (bubble?.matches(":popover-open") === true) bubble.hidePopover();
+      bubble?.removeAttribute("data-held");
     };
   }, [open, text]);
 
