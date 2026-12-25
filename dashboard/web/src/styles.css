@@ -2502,7 +2502,7 @@ select {
   border-color: #7654ff;
 }
 
-/* high contrast: the yellow on black such modes are known by. Off, the yellow edge with black beside it, which
+/* high contrast: the yellow and black such modes are known by. Off, the yellow edge with black beside it, which
    alone would be lost on a light page */
 .cp-check.cp-check--high {
   border-color: #ffff00;
@@ -2512,10 +2512,12 @@ select {
   box-shadow: 0 0 0 2px #000000, inset 0 0 0 2px #000000;
 }
 
+/* on: filled, like every other choice; the black edge keeps the yellow apart from a light page */
 .cp-check.cp-check--high[aria-pressed="true"] {
-  background: #000000;
-  color: #ffff00;
+  background: #ffff00;
+  color: #000000;
   text-shadow: none;
+  box-shadow: 0 0 0 2px #000000;
 }
 
 .cp-example {
