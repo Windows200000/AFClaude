@@ -1,0 +1,304 @@
+// The Prompts page (under Settings, owner only): every text AFClaude gives to Claude, by when it is used;
+// one opened to read, change and get back to the default (D-111, D-169, D-193, D-197).
+import { Fragment, h } from "preact";
+import { useState } from "preact/hooks";
+import { Tooltip } from "../components/tooltip.ts";
+import { formatFull } from "../format.ts";
+import { kw, say, type Text } from "../glossary.ts";
+import { note } from "./explain.ts";
+import { themed } from "./parts.ts";
+import { changed, check, filled, grouped, lineDiff, MOMENTS, parts, sent, type Check, type Prompt,
+  type PromptProject, type Variable } from "./promptsModel.ts";
+
+export type PromptsData =
+  | { readonly load: "loading" }
+  | { readonly load: "failed" }
+  | { readonly load: "ok"; readonly prompts: readonly Prompt[];
+    readonly variables: Readonly<Record<string, Variable>>; readonly projects: readonly PromptProject[];
+    /** The last change was refused or did not arrive. */
+    readonly problem: { readonly key: string; readonly text: string } | null;
+    readonly done: { readonly key: string; readonly what: string } | null };
+
+export interface PromptsActions {
+  /** False: not saved, `problem` says why. */
+  save(key: string, body: string): Promise<boolean>;
+  reset(key: string): Promise<boolean>;
+  undo(): void;
+  dismiss(): void;
+  reload(): void;
+}
+
+type Loaded = Extract<PromptsData, { load: "ok" }>;
+
+function Press(props: { readonly label: string; readonly tip: Text; readonly disabled?: boolean;
+  readonly className?: string; readonly onClick: () => void }) {
+  return h(Tooltip, {
+    text: props.tip,
+    control: true,
+    children: h("button", {
+      type: "button",
+      className: props.className ?? "button button--quiet",
+      disabled: props.disabled === true,
+      onClick: props.onClick,
+    }, props.label),
+  });
+}
+
+/** A placeholder as a marked word, saying what is filled in. */
+function Mark(props: { readonly name: string; readonly prompt: Prompt;
+  readonly variables: Readonly<Record<string, Variable>> }) {
+  const { name } = props;
+  const variable = props.variables[name];
+  const own = props.prompt.project.includes(name);
+  const tip = variable === undefined ? "A placeholder AFClaude does not know."
+    : `${variable.what}. ${own ? "Each project's settings say what goes here."
+      : "AFClaude fills it in when it sends the text."}${variable.sample === "" ? "" : ` For example: ${variable.sample}`}`;
+  return note("span", tip, { className: "pr-var" }, `{${name}}`, true);
+}
+
+function Template(props: { readonly body: string; readonly prompt: Prompt;
+  readonly variables: Readonly<Record<string, Variable>> }) {
+  const found = parts(props.body) ?? [{ text: props.body }];
+  return h(Fragment, null, found.map((part, at) => "name" in part
+    ? h(Mark, { key: at, name: part.name, prompt: props.prompt, variables: props.variables }) : part.text));
+}
+
+const SIGNS = { same: " ", added: "+", removed: "−" } as const;
+const LINE_TIPS = { same: "A line that is as in the default.", added: "A line you added.",
+  removed: "A line of the default that you took out." } as const;
+
+function Diff(props: { readonly before: string; readonly after: string }) {
+  return h("ol", { className: "pr-diff", "aria-label": "What differs from the default" },
+    lineDiff(props.before, props.after).map((line, at) => h("li", { key: at, className: `pr-line pr-line--${line.kind}` },
+      note("div", LINE_TIPS[line.kind], {}, [
+        h("span", { className: "pr-sign", "aria-hidden": "true" }, SIGNS[line.kind]),
+        h("span", { className: "unseen" }, line.kind === "same" ? "" : `${line.kind}: `),
+        h("span", { className: "pr-line-text" }, line.text),
+      ]))));
+}
+
+/** What the edit box has wrong, before anything is sent. */
+function Warnings(props: { readonly found: Check }) {
+  const { found } = props;
+  const names = (list: readonly string[]): string => list.map((name) => `{${name}}`).join(", ");
+  const lines = [
+    found.unbalanced ? "A curly bracket stands alone. Write it twice to mean the bracket itself." : null,
+    found.missing.length === 0 ? null
+      : `${names(found.missing)} is gone: Claude would not be told this. Put it back to save.`,
+    found.unknown.length === 0 ? null
+      : `${names(found.unknown)} does not exist: nothing would fill it. Take it out to save.`,
+  ].filter((line) => line !== null);
+  return h("div", { className: "pr-warnings", role: "status" }, lines.map((line) => note("p",
+    "A text is only saved with exactly its own placeholders, so that nothing is sent with a hole in it.",
+    { key: line, className: "pr-warn" }, line)));
+}
+
+function Problem(props: { readonly data: Loaded; readonly prompt: Prompt }) {
+  const { data, prompt } = props;
+  return data.problem?.key !== prompt.key ? null : h("div", { className: "pr-failed", role: "alert" },
+    note("span", "Why your change is not in force, and what to do.", {}, data.problem.text));
+}
+
+function Editor(props: { readonly prompt: Prompt; readonly data: Loaded; readonly actions: PromptsActions;
+  readonly draft: string; readonly setDraft: (draft: string | null) => void }) {
+  const { prompt, data, actions, draft, setDraft } = props;
+  const found = check(prompt, draft);
+  const [busy, setBusy] = useState(false);
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    const saved = await actions.save(prompt.key, draft);
+    setBusy(false);
+    if (saved) setDraft(null);
+  };
+  return h("div", { className: "pr-editor" }, [
+    h(Tooltip, { text: "The text Claude gets. Words in curly brackets are filled in when it is sent.", control: true,
+      children: h("textarea", { className: "pr-box", "aria-label": `Text of ${prompt.name}`, value: draft,
+        rows: Math.max(8, draft.split("\n").length + 3),
+        onInput: (event: Event) => setDraft((event.target as HTMLTextAreaElement).value) }) }),
+    h(Warnings, { found }),
+    found.missing.length === 0 ? null : h("div", { className: "actions" }, found.missing.map((name) => h(Press, {
+      key: name, label: `Put {${name}} back`, className: "link-button",
+      tip: "Adds it on a new line at the end; move it where you want it.",
+      onClick: () => setDraft(`${draft.replace(/\n$/, "")}\n{${name}}`) }))),
+    h(Problem, { data, prompt }),
+    h("div", { className: "actions" }, [
+      h(Press, { label: busy ? "Saving…" : "Save", className: "button",
+        disabled: busy || !found.fits || draft === sent(prompt),
+        tip: !found.fits ? "Not yet: the placeholders do not fit, see above."
+          : draft === sent(prompt) ? "Nothing is changed yet."
+            : say`Claude gets your text from the next ${kw("run", "next run")} on. You can undo it.`,
+        onClick: () => void save() }),
+      h(Press, { label: "Cancel", tip: "Drops what you typed; the text stays as it was.",
+        onClick: () => {
+          actions.dismiss();
+          setDraft(null);
+        } }),
+    ]),
+  ]);
+}
+
+/** Back to the default, only after it is said what that does. */
+function Reset(props: { readonly prompt: Prompt; readonly label: string; readonly tip: string;
+  readonly actions: PromptsActions }) {
+  const [asked, setAsked] = useState(false);
+  if (!asked) return h(Press, { label: props.label, tip: props.tip, onClick: () => setAsked(true) });
+  return h("div", { className: "pr-confirm", role: "group", "aria-label": "Confirm going back" }, [
+    note("p", "What happens to your text.", { className: "pr-warn" },
+      "Your text is dropped and Claude gets the default again. You can undo it."),
+    h("div", { className: "actions" }, [
+      h(Press, { label: "Yes, use the default", className: "button", tip: "Drops your text. Undo brings it back.",
+        onClick: () => {
+          setAsked(false);
+          void props.actions.reset(props.prompt.key);
+        } }),
+      h(Press, { label: "Keep mine", tip: "Changes nothing.", onClick: () => setAsked(false) }),
+    ]),
+  ]);
+}
+
+function Newer(props: { readonly prompt: Prompt; readonly data: Loaded; readonly actions: PromptsActions }) {
+  const { prompt, data, actions } = props;
+  return h("section", { className: "pr-newer" }, [
+    h("h3", null, note("span", "An update changed the text AFClaude comes with after you wrote yours.", {},
+      "The default has changed since your edit")),
+    note("p", "Nothing is taken over by itself.", { className: "pr-muted" },
+      "Claude still gets your text. This is the new default:"),
+    note("div", "The default as it is now.", { className: "pr-text pr-text--default" },
+      h(Template, { body: prompt.text, prompt, variables: data.variables })),
+    h("div", { className: "actions" }, [
+      h(Press, { label: "Keep my text", className: "button", tip: "Your text stays, and this note goes away.",
+        onClick: () => void actions.save(prompt.key, sent(prompt)) }),
+      h(Reset, { prompt, actions, label: "Take the new default", tip: "Asks first, then drops your text." }),
+    ]),
+  ]);
+}
+
+function AsSent(props: { readonly prompt: Prompt; readonly data: Loaded }) {
+  const { prompt, data } = props;
+  const [id, setId] = useState(data.projects[0]?.id ?? "");
+  const project = data.projects.find((item) => item.id === id) ?? data.projects[0];
+  if (project === undefined) return null;
+  return h("details", { className: "pr-fold pr-sent" }, [
+    h("summary", null, h(Tooltip, { text: "Shows the text with everything filled in, for one project. Press to open.",
+      children: h("span", null, "As Claude gets it") })),
+    h("div", { className: "chips", role: "group", "aria-label": "Which project's values" },
+      data.projects.map((item) => h(Tooltip, { key: item.id, control: true,
+        text: `Fills the text with what ${item.name} has set.`,
+        children: h("button", { type: "button", "aria-pressed": item.id === project.id,
+          ...themed("chip flow", item), onClick: () => setId(item.id) }, item.name) }))),
+    note("div", "What would be sent. The underlined parts are filled in; those of the moment are examples.",
+      themed("pr-text pr-filled", project), filled(prompt, data.variables, project).map((part, at) =>
+        "name" in part ? note("span", `Filled in for {${part.name}}.`, { key: at, className: "pr-value" },
+          part.value, true) : part.text)),
+  ]);
+}
+
+function Opened(props: { readonly prompt: Prompt; readonly data: Loaded; readonly actions: PromptsActions;
+  readonly onBack: () => void }) {
+  const { prompt, data, actions } = props;
+  const [draft, setDraft] = useState<string | null>(null);
+  const moment = MOMENTS.find((item) => item.id === prompt.moment)!;
+  const { override } = prompt;
+  return h("article", { className: "pr-one", "data-prompt": prompt.key }, [
+    h(Press, { label: "← All texts", className: "link-button pr-back", tip: "Back to the list of every text.",
+      onClick: () => {
+        actions.dismiss();
+        props.onBack();
+      } }),
+    h("header", null, [
+      h("h2", null, note("span", moment.tip, {}, prompt.name)),
+      note("p", "What this text is for.", { className: "pr-muted" }, prompt.what),
+      override === null ? note("p", "You have not changed it, so it follows AFClaude's updates.",
+        { className: "pr-muted" }, "As AFClaude comes with it")
+        : note("p", `You changed it on ${formatFull(override.updatedAt, "UTC")}.`, { className: "pr-mark" },
+          "Changed by you"),
+    ]),
+    // its line has its room already, so that nothing moves when "Saved" and "Undo" arrive
+    h("div", { className: "pr-status" }, data.done?.key !== prompt.key ? null : h("span", { role: "status" }, [
+      note("span", "Your change is in force.", {}, data.done.what),
+      data.done.what === "Undone" ? null : h(Press, { label: "Undo", className: "link-button",
+        tip: "Takes it back: the text is as before.", onClick: actions.undo }),
+    ])),
+    override?.defaultChanged === true && draft === null ? h(Newer, { prompt, data, actions }) : null,
+    h("section", null, [
+      h("h3", null, note("span", "What Claude is sent, before anything is filled in.", {}, "The text")),
+      draft === null ? h(Fragment, null, [
+        note("div", "The text as it stands. The marked words are filled in when it is sent.", { className: "pr-text" },
+          h(Template, { body: sent(prompt), prompt, variables: data.variables })),
+        h("div", { className: "actions" }, [
+          h(Press, { label: "Edit", className: "button", tip: "Change the words Claude gets. Nothing counts until you save.",
+            onClick: () => {
+              actions.dismiss();
+              setDraft(sent(prompt));
+            } }),
+          override === null || override.defaultChanged ? null : h(Reset, { prompt, actions, label: "Back to default",
+            tip: "Gets AFClaude's own text back. Asks first." }),
+        ]),
+        h(Problem, { data, prompt }),
+      ]) : h(Editor, { prompt, data, actions, draft, setDraft }),
+    ]),
+    override === null || draft !== null ? null : h("details", { className: "pr-fold", open: true }, [
+      h("summary", null, h(Tooltip, { text: "Your text next to the default, line by line. Press to show or hide.",
+        children: h("span", null, "What you changed") })),
+      h(Diff, { before: prompt.text, after: override.body }),
+    ]),
+    h("section", null, [
+      h("h3", null, note("span", "Which of Claude's chats are given this text.", {}, "Who gets it")),
+      h("ul", { className: "pr-uses" }, prompt.usedBy.map((use) => h("li", { key: use },
+        note("span", "A kind of chat that is sent this text.", {}, use)))),
+    ]),
+    draft !== null ? null : h(AsSent, { prompt, data }),
+  ]);
+}
+
+function List(props: { readonly data: Loaded; readonly search: string; readonly setSearch: (search: string) => void;
+  readonly onOpen: (key: string) => void }) {
+  const { data, search } = props;
+  const groups = grouped(data.prompts, search);
+  const count = data.prompts.filter(changed).length;
+  return h(Fragment, null, [
+    note("p", "Every text AFClaude gives to Claude is here. Yours count for all projects.", { className: "pr-muted" },
+      count === 0 ? "All as AFClaude comes with them" : `${count} changed by you`),
+    h(Tooltip, { text: "Shows only the texts with these words in their name or in the text itself.", control: true,
+      children: h("input", { type: "search", className: "pr-search", "aria-label": "Search the texts",
+        placeholder: "Search", value: search,
+        onInput: (event: Event) => props.setSearch((event.target as HTMLInputElement).value) }) }),
+    groups.length > 0 ? null : note("p", "No name and no text has these words.", { className: "pr-muted", role: "status" },
+      "Nothing found"),
+    ...groups.map((group) => h("section", { key: group.id, className: "pr-group" }, [
+      h("h2", null, note("span", group.tip, {}, group.name)),
+      h("ul", { className: "pr-list" }, group.prompts.map((prompt) => h("li", { key: prompt.key,
+        className: `pr-item${changed(prompt) ? " pr-item--changed" : ""}` },
+        h(Tooltip, { control: true, text: `${prompt.what} Press to read or change it.`,
+          children: h("button", { type: "button", className: "pr-open", onClick: () => props.onOpen(prompt.key) }, [
+            h("span", { className: "pr-name" }, prompt.name),
+            !changed(prompt) ? null : h("span", { className: "pr-mark" },
+              prompt.override!.defaultChanged ? "Changed · newer default" : "Changed"),
+            h("span", { className: "pr-what" }, prompt.what),
+          ]) })))),
+    ])),
+  ]);
+}
+
+export function PromptsPage(props: { readonly data: PromptsData; readonly actions: PromptsActions;
+  /** The prompt shown at first, the list without one. */
+  readonly open?: string }) {
+  const { data, actions } = props;
+  const [open, setOpen] = useState<string | null>(props.open ?? null);
+  const [search, setSearch] = useState("");
+  if (data.load === "loading") {
+    return h("div", { className: "prompts" },
+      note("p", "The texts are on their way.", { className: "pr-muted", role: "status" }, "Loading…"));
+  }
+  if (data.load === "failed") {
+    return h("div", { className: "prompts" }, h("div", { className: "pr-failed", role: "alert" }, [
+      note("p", "So that no old text passes for the one in use, nothing is shown.", {},
+        "The texts could not be loaded. Is the server up?"),
+      h(Press, { label: "Try again", tip: "Asks the server once more.", onClick: actions.reload }),
+    ]));
+  }
+  const prompt = data.prompts.find((item) => item.key === open);
+  return h("div", { className: "prompts" }, prompt === undefined
+    ? h(List, { data, search, setSearch, onOpen: setOpen })
+    : h(Opened, { key: prompt.key, prompt, data, actions, onBack: () => setOpen(null) }));
+}

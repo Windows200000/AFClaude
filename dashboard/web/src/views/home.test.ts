@@ -18,6 +18,8 @@ import { ROUTES, type NavigationEnv } from "../router.ts";
 import { Shell } from "../shell.ts";
 import { HEALTH_STATES, healthRole, healthSample } from "../preview/healthDemo.ts";
 import { HealthPage } from "./health.ts";
+import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/promptsDemo.ts";
+import { PromptsPage } from "./prompts.ts";
 import { cssRules, drawsBox } from "../testing/css.ts";
 import { FakeElement, fakeDom, settle } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
@@ -759,6 +761,18 @@ test("no internal word is shown anywhere, tooltips included", () => {
       for (const pattern of INTERNAL) {
         assert.equal(pattern.exec(words)?.[0], undefined, `${scenario} ${path} shows an internal word`);
       }
+    }
+  }
+});
+
+test("the Prompts page adds no box in a box, on the list or an opened text (D-442)", async () => {
+  const actions = { save: async () => true, reset: async () => true, undo: nothing, dismiss: nothing, reload: nothing };
+  const projects = promptProjects(sample("typical").projects);
+  for (const { id } of PROMPT_STATES) {
+    const data = promptsSample(id, sample("typical").now, projects);
+    for (const open of [undefined, "continue", "session_end_save"]) {
+      const html = render(h(PromptsPage, { data, actions, ...(open === undefined ? {} : { open }) }));
+      assert.deepEqual(await nested(parse(html)), [], `${id} ${open}`);
     }
   }
 });
