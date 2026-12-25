@@ -7,7 +7,8 @@ import { answered, applyRecord, type Held, type RecordAction } from "../preview/
 import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
 import {
-  FOR_ALL, headline, listOf, mayEdit, progressOf, search, type DecisionsActions, type DecisionsData,
+  BARE, FOR_ALL, headline, hits, inForce, listOf, mayEdit, progressOf, related, search, typedWords,
+  type Decision, type DecisionsActions, type DecisionsData,
 } from "./decisionModel.ts";
 import { Decisions, PAGE } from "./decisions.ts";
 import { byDay } from "./notesModel.ts";
@@ -16,9 +17,13 @@ import { diffWords } from "./typoModel.ts";
 
 const nothing = (): void => {};
 const ACTIONS: DecisionsActions = { add: nothing, talk: nothing, revert: nothing, close: nothing, settle: nothing,
-  fix: nothing, retry: nothing, take: nothing, keep: nothing, takeAll: nothing, undo: nothing };
-const drawn = (data: DecisionsData, start?: string): string =>
-  render(h(Decisions, { data, actions: ACTIONS, ...(start === undefined ? {} : { start }) }) as VNode);
+  confirm: nothing, fix: nothing, retry: nothing, take: nothing, keep: nothing, takeAll: nothing, undo: nothing };
+const drawn = (data: DecisionsData, start?: string, startAt?: number): string =>
+  render(h(Decisions, { data, actions: ACTIONS, ...(start === undefined ? {} : { start }),
+    ...(startAt === undefined ? {} : { startAt }) }) as VNode);
+/** What one opened decision shows. */
+const opened = (data: DecisionsData, decision: Decision): string =>
+  drawn(data, decision.project ?? FOR_ALL, decision.id);
 const after = (data: DecisionsData, ...actions: RecordAction[]): Held =>
   actions.reduce(applyRecord, { data, before: null } as Held);
 const changes = (before: string, next: string) => diffWords(before, next)
@@ -64,8 +69,9 @@ test("the owner has any decision changed, others their own, a viewer nothing", (
   }
   const guest = decisionSample("guest");
   assert.ok(!guest.decisions.some((decision) => mayEdit(guest, decision)));
-  const html = drawn(guest, "garden");
-  for (const word of ["Fix typos", ">New<", ">Change<", ">Confirm<", "Keep as it is"]) {
+  const waiting = guest.decisions.find((decision) => decision.id === guest.changes[0]!.decision)!;
+  const html = opened(guest, waiting);
+  for (const word of ["Fix typos", ">New<", "<textarea", ">Confirm<", "Keep as it is"]) {
     assert.ok(!html.includes(word), `${word} is left out`);
   }
   assert.ok(html.includes("Waiting for the owner"));
@@ -84,15 +90,17 @@ test("a change to confirm comes first, and either answer can be taken back", () 
   const data = decisionSample("waiting");
   const change = data.changes[0]!;
   const old = data.decisions.find((decision) => decision.id === change.decision)!;
-  assert.equal(listOf(data, "bikes", data.decisions)[0], old);
-  const html = drawn(data, "bikes");
-  assert.ok(html.includes("1 to confirm") && html.includes("<ins>kilometres</ins>") && html.includes("<del>miles"));
+  assert.ok(listOf(data, "bikes", data.decisions).slice(0, 2).includes(old), "what waits comes first");
+  assert.ok(drawn(data, "bikes").includes("To confirm"), "the title says it waits");
+  const html = opened(data, old);
+  assert.ok(html.includes("2 to confirm") && html.includes("<ins>kilometres</ins>") && html.includes("<del>miles"));
   const confirmed = after(data, { kind: "settle", change: change.id, accept: true });
   const now = confirmed.data.decisions.find((decision) => decision.id === old.id)!;
-  assert.deepEqual([now.words, now.replaces, confirmed.data.changes.length], [change.words, old.words, 0]);
+  assert.deepEqual([inForce(now), now.words, now.before, confirmed.data.changes.length],
+    [change.words, old.words, inForce(old), 0]);
   assert.deepEqual(applyRecord(confirmed, { kind: "undo" }).data, data);
   const kept = after(data, { kind: "settle", change: change.id, accept: false });
-  assert.equal(kept.data.decisions.find((decision) => decision.id === old.id)!.words, old.words);
+  assert.equal(inForce(kept.data.decisions.find((decision) => decision.id === old.id)!), inForce(old));
   const editor = { ...data, role: "editor" as const };
   assert.equal(after(editor, { kind: "settle", change: change.id, accept: true }).data, editor);
 });
@@ -103,11 +111,14 @@ test("writing about a decision changes it at once, shown until closed, and can b
   const held = after(data, { kind: "talk", id: beds.id, text: "Leave the old beds as they are" },
     { kind: "answer", id: beds.id });
   const now = of(held.data, beds.title);
-  assert.ok(now.words.includes("except for") && now.replaces === beds.words);
-  assert.equal(held.data.talks[beds.id]!.before, beds.words);
+  assert.equal(now.words, beds.words, "what was said first stays word for word");
+  assert.equal(now.also.at(-1)!.words, "Leave the old beds as they are");
+  assert.ok(now.rule !== beds.rule && now.before === inForce(beds));
+  assert.equal(held.data.talks[beds.id]!.before, inForce(beds));
   assert.deepEqual(held.data.talks[beds.id]!.messages.map((message) => message.from), ["you", "assistant"]);
   const back = applyRecord(held, { kind: "revert", id: beds.id });
-  assert.equal(of(back.data, beds.title).words, beds.words);
+  assert.equal(inForce(of(back.data, beds.title)), inForce(beds));
+  assert.deepEqual(of(back.data, beds.title).also, beds.also);
   assert.equal(back.data.talks[beds.id]!.before, null);
   assert.equal(applyRecord(held, { kind: "close", id: beds.id }).data.talks[beds.id]!.before, null);
   assert.equal(answered("Words.", "why is that?").words, "Words.");
@@ -144,43 +155,156 @@ test("a typo run counts up per project; corrections are taken, kept, tried again
   assert.equal(typoFix("Nothing wrong here.", false), undefined);
 });
 
-test("a project opens into its decisions in full, a chat only under the one to change", async () => {
+/** A page one can press, with the ways to find what is on it. */
+function pressable(data: DecisionsData, actions: DecisionsActions = ACTIONS) {
+  const view = mount(h(Decisions, { data, actions }));
+  const all = () => view.root.all() as FakeElement[];
+  const settle = () => new Promise((done) => setTimeout(done, 30));
+  const press = async (node: FakeElement | undefined) => {
+    assert.ok(node, "there is such a button");
+    node.dispatch("click");
+    await settle();
+  };
+  const buttons = () => all().filter((node) => node.localName === "button");
+  return { view, all, press, buttons,
+    row: (title: string) => buttons().find((node) => node.className === "dec-row"
+      && node.textContent.startsWith(title)),
+    named: (label: string) => buttons().find((node) => node.textContent.startsWith(label)) };
+}
+
+test("a project opens into titles; a title opens into everything, with the box to change it", async () => {
   const data = decisionSample("normal");
   const closed: number[] = [];
-  const view = mount(h(Decisions, { data, actions: { ...ACTIONS, close: (id: number) => closed.push(id) } }));
-  const settle = () => new Promise((done) => setTimeout(done, 30));
-  const all = () => view.root.all() as FakeElement[];
-  const entries = () => all().filter((node) => node.localName === "li");
-  const button = (label: string) => all().filter((node) => node.localName === "button" && node.textContent === label);
-  assert.equal(entries().length, 0);
-  all().filter((node) => node.localName === "button" && node.className === "block-link")[1]!.dispatch("click");
-  await settle();
+  const { view, all, press, buttons, row } = pressable(data,
+    { ...ACTIONS, close: (id: number) => closed.push(id) });
+  assert.equal(all().filter((node) => node.localName === "li").length, 0);
+  await press(buttons().filter((node) => node.className === "block-link")[1]);
   const garden = data.decisions.filter((d) => d.project === "garden");
-  assert.equal(entries().length, garden.length);
-  for (const decision of garden) assert.ok(view.text().includes(decision.words), decision.title);
-  assert.ok(view.text().includes("Two of us grew up with different date orders."));
-  assert.ok(!all().some((node) => node.localName === "textarea"), "no box until asked for");
-  button("Change")[0]!.dispatch("click");
-  await settle();
-  assert.equal(button("Change")[0]!.getAttribute("aria-expanded"), "true");
+  assert.equal(buttons().filter((node) => node.className === "dec-row").length, garden.length);
+  for (const decision of garden) assert.ok(!view.text().includes(decision.words), "only titles");
+  const dates = of(data, "Dates as day and month");
+  await press(row(dates.title));
+  assert.equal(row(dates.title)!.getAttribute("aria-expanded"), "true");
+  assert.ok(view.text().includes(dates.words) && view.text().includes(dates.also[0]!.words));
   assert.equal(all().filter((node) => node.localName === "textarea").length, 1);
-  button("Change")[0]!.dispatch("click");
-  await settle();
-  assert.equal(closed.length, 1);
-  button("New")[0]!.dispatch("click");
-  await settle();
+  await press(row(dates.title));
+  assert.deepEqual(closed, [dates.id]);
+  assert.ok(!view.text().includes(dates.words));
+  await press(buttons().find((node) => node.textContent === "New"));
   assert.ok(all().some((node) => node.localName === "textarea"
     && node.getAttribute("aria-label") === "A new decision, garden planner"));
 });
 
-test("a change shows the new words marked, the old ones only on asking", () => {
+const PARTS = ["What holds, in full", "How AFClaude reads it", "Applies to", "Keywords", "Topics", "What touches it",
+  "Replaced with this", "How it read before", "Changed by", "Confirmed by"];
+
+test("everything a decision carries is shown, and nothing it does not have", () => {
+  const data = decisionSample("normal");
+  const beds = of(data, "Centimetres everywhere");
+  const html = opened(data, beds);
+  for (const word of ["Your words", "Clarified, ", "Inches are fine while typing", ...PARTS.slice(0, 9),
+    "Every length is shown in centimetres", "Beds, spacing and plant heights", ">units<", ">data<",
+    "Said in a message of yours", "The setting that let each person pick a unit", "Counts, but the old beds",
+    "Bed sizes may be typed", "Decided by you", "D-024"]) {
+    assert.ok(html.includes(word), `${word} is shown`);
+  }
+  assert.ok(html.indexOf("Your words") < html.indexOf("What touches it")
+    && html.indexOf("What touches it") < html.indexOf("What holds, in full"), "the most telling first");
+  assert.ok(opened(data, of(data, "A copy before every import")).includes("Confirmed by you"));
+  const bare: Decision = { ...BARE, id: 900, title: "Bare", words: "Only words.", by: { name: "Sam", you: false },
+    project: "garden", at: data.now };
+  const plain = opened({ ...data, decisions: [bare] }, bare);
+  assert.ok(plain.includes("Sam&#39;s words") || plain.includes("Sam's words"));
+  for (const word of [...PARTS, "dec-affects", 'class="dec-tag"']) assert.ok(!plain.includes(word), `${word} is left out`);
+  // a rule that only says the title or the words again is not repeated
+  const same = { ...bare, rule: "Only words." };
+  assert.ok(!opened({ ...data, decisions: [same] }, same).includes("What holds"));
+});
+
+test("what touches a decision shows from both ends, and what its text names", () => {
+  const data = decisionSample("normal");
+  const lines = (title: string) => related(data, of(data, title))
+    .map((line) => [line.how, line.other?.title ?? line.id]);
+  const loud = lines("Nothing loud before nine");
+  assert.ok(loud.some(([how, title]) => how === "Replaces part of" && title === "Short answers first"));
+  assert.ok(loud.some(([how, title]) => how === "Clashes with" && title === "Frost warnings by evening"));
+  assert.ok(loud.some(([how]) => how === "Also names"), "D-22 in its text");
+  assert.ok(lines("Short answers first").some(([how, title]) => how === "Partly replaced by"
+    && title === "Nothing loud before nine"));
+  assert.ok(lines("Deleted recipes stay 30 days").some(([how, title]) => how === "Needed by"
+    && title === "Photos are stored twice"));
+  assert.ok(lines("Centimetres everywhere").some(([how]) => how === "Sharpened by"));
+  assert.ok(drawn(data, FOR_ALL).includes("Partly replaced"), "the title says it already");
+  assert.ok(opened(data, of(data, "Short answers first")).includes("No longer holds here: that a warning"));
+  // one that is gone is said to be gone
+  const old = of(data, "Miles for distances");
+  const gone = { ...old, links: [{ to: 7777, kind: "replaces" as const, part: null }] };
+  assert.ok(opened({ ...data, decisions: [gone] }, gone).includes("D-7777, no longer kept"));
+});
+
+test("a title it touches opens that one, with a way back; a keyword shows the others", async () => {
+  const data = decisionSample("normal");
+  const { view, press, buttons, row, named } = pressable(data);
+  await press(buttons().filter((node) => node.className === "block-link")[1]);
+  await press(row("Dates as day and month"));
+  await press(buttons().find((node) => node.className.startsWith("dec-link")
+    && node.textContent.startsWith("Centimetres everywhere")));
+  assert.equal(row("Centimetres everywhere")!.getAttribute("aria-expanded"), "true");
+  await press(named("‹ Back to “Dates as day and month”"));
+  assert.equal(row("Dates as day and month")!.getAttribute("aria-expanded"), "true");
+  assert.equal(named("‹ Back"), undefined);
+  const tag = () => buttons().find((node) => node.className === "dec-tag" && node.textContent === "format");
+  await press(tag());
+  assert.equal(tag()!.getAttribute("aria-expanded"), "true");
+  assert.ok(buttons().some((node) => node.className.startsWith("dec-link")
+    && node.textContent.startsWith("Centimetres everywhere")));
+  await press(tag());
+  assert.ok(!view.text().includes("Others with"));
+});
+
+test("search looks in every field and shows where it hit", () => {
+  const data = decisionSample("normal");
+  const full: Decision = { ...BARE, id: 901, title: "Theme", words: "alpha", by: { name: "Sam", you: false },
+    project: "garden", at: data.now, also: [{ label: "Added later", words: "bravo", at: null }], rule: "charlie",
+    reading: "delta", scope: "echo", keywords: ["foxtrot"], topics: ["golf"], source: "hotel", status: "india",
+    supersedes: "juliett", links: [{ to: 1, kind: "replaces", part: "kilo" }], before: "lima",
+    changed: { at: data.now, by: "mike" }, confirmed: { at: data.now, by: "november" } };
+  const all = { ...data, decisions: [full] };
+  for (const [word, label] of [["alpha", "Words"], ["bravo", "Added later"], ["charlie", "What holds"],
+    ["delta", "AFClaude's reading"], ["echo", "Applies to"], ["foxtrot", "Keywords"], ["golf", "Topics"],
+    ["hotel", "Said"], ["india", "State"], ["juliett", "Replaces"], ["kilo", "Replaces in part"], ["lima", "Before"],
+    ["mike", "Changed by"], ["november", "Confirmed by"], ["d-901", "Number"], ["sam", "Decided by"],
+    ["garden", "Project"]] as const) {
+    assert.deepEqual(search(all, word), [full], word);
+    assert.deepEqual(hits(all, full, typedWords(word)).map((hit) => hit.label), [label], word);
+  }
+  assert.deepEqual(hits(all, full, ["theme"]), [], "a title hit shows in the title");
+  const long = { ...full, rule: `${"x ".repeat(60)}needle${" y".repeat(60)}` };
+  const [hit] = hits({ ...data, decisions: [long] }, long, ["needle"]);
+  assert.ok(hit!.text.length < 100 && hit!.text.startsWith("... ") && hit!.text.endsWith(" ..."));
+});
+
+test("an entry of AFClaude's own waits for a yes or no", () => {
+  const data = decisionSample("waiting");
+  const own = data.decisions.find((decision) => decision.proposed)!;
+  const html = opened(data, own);
+  assert.ok(html.includes("AFClaude proposes this") && html.includes("Do not take it on"));
+  assert.ok(!html.includes("<textarea"));
+  const yes = after(data, { kind: "confirm", id: own.id, accept: true });
+  assert.equal(yes.data.decisions.find((decision) => decision.id === own.id)!.proposed, false);
+  const no = after(data, { kind: "confirm", id: own.id, accept: false });
+  assert.ok(!no.data.decisions.some((decision) => decision.id === own.id));
+  assert.deepEqual(applyRecord(no, { kind: "undo" }).data, data);
+});
+
+test("a change shows the new words marked, the old ones not beside them", () => {
   const data = decisionSample("normal");
   const beds = of(data, "Centimetres everywhere");
   const held = after(data, { kind: "talk", id: beds.id, text: "Leave the old beds as they are" },
     { kind: "answer", id: beds.id });
-  const html = drawn(held.data, "garden");
-  assert.ok(html.includes("<ins>except</ins>") && !html.includes("<del>"));
-  assert.ok(html.includes("changed just now") && !html.includes("Before:"));
+  const html = opened(held.data, of(held.data, beds.title));
+  assert.ok(html.includes("<ins>") && !html.includes("<del>"));
+  assert.ok(html.includes("Changed by you just now") && !html.includes("How it read before"));
 });
 
 test("nothing decided yet: one line and the box", () => {

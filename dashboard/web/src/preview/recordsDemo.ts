@@ -2,7 +2,7 @@
 import { h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Decision, DecisionsActions, DecisionsData, Talk } from "../views/decisionModel.ts";
-import { headline, inScope, mayAdd, mayEdit, running } from "../views/decisionModel.ts";
+import { BARE, headline, inForce, inScope, mayAdd, mayEdit, running } from "../views/decisionModel.ts";
 import { Decisions } from "../views/decisions.ts";
 import { Notes } from "../views/notes.ts";
 import { mayConfirm, type HomeData, type Message, type Project } from "../views/types.ts";
@@ -20,6 +20,7 @@ export type RecordAction =
   | { readonly kind: "answer"; readonly id: number }
   | { readonly kind: "revert" | "close" | "retry" | "take" | "keep"; readonly id: number }
   | { readonly kind: "settle"; readonly change: string; readonly accept: boolean }
+  | { readonly kind: "confirm"; readonly id: number; readonly accept: boolean }
   | { readonly kind: "fix"; readonly project?: string | null }
   | { readonly kind: "fixStep" }
   | { readonly kind: "takeAll" }
@@ -42,9 +43,10 @@ function withTalk(data: DecisionsData, id: number, talk: Partial<Talk>): Decisio
 
 const said = (data: DecisionsData, from: Message["from"], text: string): Message => ({ from, text, at: data.now });
 
-const rewritten = (data: DecisionsData, old: Decision, words: string): DecisionsData => ({ ...data,
+/** The rule in force is replaced; the words as said stay, and what was written now joins them. */
+const rewritten = (data: DecisionsData, old: Decision, next: Partial<Decision>): DecisionsData => ({ ...data,
   decisions: data.decisions.map((item) => item === old
-    ? { ...old, words, replaces: old.words, changed: { at: data.now, by: "you" } } : item) });
+    ? { ...old, changed: { at: data.now, by: "you" }, ...next } : item) });
 
 function fixed(data: DecisionsData, id: number): DecisionsData {
   const words = data.fixes[id]?.words;
@@ -52,7 +54,7 @@ function fixed(data: DecisionsData, id: number): DecisionsData {
   const fixes = { ...data.fixes };
   delete fixes[id];
   if (old === undefined || typeof words !== "string") return data;
-  return { ...rewritten(data, old, words), fixes };
+  return { ...rewritten(data, old, { words, before: old.words }), fixes };
 }
 
 /** Looks one decision over: a fix, a failure (the first time only) or nothing. */
@@ -76,9 +78,9 @@ export function applyRecord(held: Held, action: RecordAction): Held {
   const undoable = (next: DecisionsData): Held => ({ data: next, before: data });
   if (action.kind === "add") {
     if (!mayAdd(data, action.project)) return held;
-    const decision: Decision = { id: Math.max(0, ...data.decisions.map((item) => item.id)) + 1,
+    const decision: Decision = { ...BARE, id: Math.max(0, ...data.decisions.map((item) => item.id)) + 1,
       title: headline(action.words), words: action.words, by: { name: "You", you: true }, project: action.project,
-      topics: [], reason: null, replaces: null, links: [], at: data.now, changed: null };
+      source: "Typed on this page", at: data.now };
     return undoable({ ...data, decisions: [decision, ...data.decisions], done: { what: "added", decision } });
   }
   if (action.kind === "fix") {
@@ -103,12 +105,22 @@ export function applyRecord(held: Held, action: RecordAction): Held {
     if (!mayConfirm(data as unknown as HomeData) || change === undefined || old === undefined) return held;
     const changes = data.changes.filter((item) => item !== change);
     if (!action.accept) return undoable({ ...data, changes, done: { what: "kept", decision: old } });
-    const decision: Decision = { ...old, words: change.words, reason: change.why, replaces: old.words,
-      by: { name: "AFClaude", you: false }, changed: { at: data.now, by: "you, confirming AFClaude" } };
+    const decision: Decision = { ...old, rule: change.words, reading: change.why, before: inForce(old),
+      confirmed: { at: data.now, by: "you" }, changed: { at: data.now, by: "AFClaude" } };
     return undoable({ ...data, changes, decisions: data.decisions.map((item) => item === old ? decision : item),
       done: { what: "confirmed", decision } });
   }
   const old = data.decisions.find((item) => item.id === action.id);
+  if (action.kind === "confirm") {
+    if (!mayConfirm(data as unknown as HomeData) || old === undefined || !old.proposed) return held;
+    if (!action.accept) {
+      return undoable({ ...data, decisions: data.decisions.filter((item) => item !== old),
+        done: { what: "kept", decision: null } });
+    }
+    const decision: Decision = { ...old, proposed: false, confirmed: { at: data.now, by: "you" } };
+    return undoable({ ...data, decisions: data.decisions.map((item) => item === old ? decision : item),
+      done: { what: "confirmed", decision } });
+  }
   if (old === undefined || !mayEdit(data, old)) return held;
   const talk = data.talks[old.id];
   switch (action.kind) {
@@ -117,15 +129,20 @@ export function applyRecord(held: Held, action: RecordAction): Held {
     case "answer": {
       const last = talk?.messages.at(-1);
       if (talk === undefined || last?.from !== "you") return held;
-      const { words, reply } = answered(old.words, last.text);
+      const was = inForce(old);
+      const { words, reply } = answered(was, last.text);
       const messages = [...talk.messages, said(data, "assistant", reply)];
-      if (words === old.words) return now(withTalk(data, old.id, { messages }));
-      return now(withTalk(rewritten(data, old, words), old.id, { messages, before: talk.before ?? old.words }));
+      if (words === was) return now(withTalk(data, old.id, { messages }));
+      const also = [...old.also, { label: "You added", words: last.text, at: data.now }];
+      return now(withTalk(rewritten(data, old, { rule: words, before: was, also }), old.id,
+        { messages, before: talk.before ?? was }));
     }
     case "revert": {
       if (talk === undefined || talk.before === null) return held;
       const messages = [...talk.messages, said(data, "assistant", "Taken back. It reads as before.")];
-      return now(withTalk(rewritten(data, old, talk.before), old.id, { messages, before: null }));
+      return now(withTalk(rewritten(data, old, { rule: talk.before === old.words ? null : talk.before,
+        before: inForce(old), also: old.also.filter((quote) => quote.label !== "You added") }), old.id,
+      { messages, before: null }));
     }
     case "close":
       return talk === undefined ? held : now(withTalk(held.data, old.id, { before: null }));
@@ -166,6 +183,7 @@ export function DecisionsDemo(props: { readonly state: DecisionState;
     revert: (id) => act({ kind: "revert", id }),
     close: (id) => act({ kind: "close", id }),
     settle: (change, accept) => act({ kind: "settle", change, accept }),
+    confirm: (id, accept) => act({ kind: "confirm", id, accept }),
     fix: (project) => act(project === undefined ? { kind: "fix" } : { kind: "fix", project }),
     retry: (id) => act({ kind: "retry", id }),
     take: (id) => act({ kind: "take", id }),
