@@ -10,6 +10,9 @@ const EASE = "cubic-bezier(0.2, 0.8, 0.25, 1)";
 const STEP = 14;
 const ENTRY = 120;
 export const DRAIN_MS = 170;
+/** The menu's way out of the paperclip: quicker than a hint, it is there to be pressed. */
+const OOZE = 340;
+
 interface Box {
   readonly left: number;
   readonly top: number;
@@ -39,7 +42,8 @@ export function flowOpen(menu: HTMLElement, clip: HTMLElement): void {
       { duration: ENTRY, easing: EASE });
     return;
   }
-  tipFlowOut(menu, from, colorOf(menu), null, () => null);
+  menu.style.setProperty("--tip", colorOf(menu));
+  tipFlowOut(menu, from, null, OOZE);
   clip.animate([{ scale: 1 }, { scale: 1.35, offset: 0.4 }, { scale: 0.92, offset: 0.75 }, { scale: 1 }],
     { duration: MS.soft, easing: EASE });
   const entries = [...menu.querySelectorAll<HTMLElement>("button")];
