@@ -4143,18 +4143,17 @@ button.pill::before {
 
 .kw-more {
   display: block;
-  margin-top: 0.4rem;
-  padding: 0.25rem 0.45rem;
-  border-radius: 8px;
-  background: var(--bg);
-  color: var(--fg);
+  margin-top: 0.5rem;
+  color: inherit;
   font-weight: 400;
   text-align: left;
   white-space: normal;
 }
 
+/* on the hint's own colour the word's colour may not be readable: it stands out by weight */
 .kw-more > strong {
-  color: var(--kw, var(--fg));
+  color: inherit;
+  font-weight: 800;
 }
 
 .kw-more .kw {
