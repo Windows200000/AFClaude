@@ -59,7 +59,7 @@ function Row(props: { readonly project: ProjectInfo; readonly position: number |
   return h("li", themed("pj-item", project), h(Tooltip, {
     text: rowTip(project, data, props.position),
     control: true,
-    className: "pj-row-wrap",
+    className: "pj-row-wrap tip-project",
     children: h("a", {
       className: "pj-row",
       href: props.link.href,

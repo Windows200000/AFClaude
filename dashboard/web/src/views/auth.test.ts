@@ -45,12 +45,12 @@ const inputs = (html: string): Record<string, string>[] => [...html.matchAll(/<i
   Object.fromEntries([...(match[1] ?? "").matchAll(/([\w-]+)(?:="([^"]*)")?/g)]
     .map((pair) => [(pair[1] ?? "").toLowerCase(), pair[2] ?? ""])));
 const fields = (html: string): [string | undefined, string | undefined, string | undefined][] =>
-  inputs(html).filter((input) => input["type"] !== "checkbox")
+  inputs(html).filter((input) => input["type"] !== "hidden")
     .map((input) => [input["name"], input["type"], input["autocomplete"]]);
 /** What the tab key walks through: the fields and buttons as they stand in the page. */
 const tabOrder = (html: string): string[] =>
   [...html.replace(/<span class="press-text">([^<]*)<\/span>/g, "$1").matchAll(/<(input|button|select)\b([^>]*)>([^<]*)/g)]
-    .filter((match) => !(match[2] ?? "").includes('tabindex="-1"'))
+    .filter((match) => !/tabindex="-1"|type="hidden"/.test(match[2] ?? ""))
     .map((match) => match[1] === "button" ? (match[3] ?? "") : /name="([^"]*)"/.exec(match[2] ?? "")?.[1] ?? "");
 
 test("sign-in: fields a password manager fills, in tab order, in a form that never uses the address", () => {
@@ -79,12 +79,12 @@ test("second step: a one-time code or a recovery code, and remembering the devic
   assert.deepEqual(fields(html), [["code", "text", "one-time-code"]]);
   assert.equal(inputs(html)[0]?.["inputmode"], "numeric");
   assert.ok(html.includes("Skip the code here for 7 days"));
-  assert.deepEqual(tabOrder(html), ["code", "remember", "Continue", "Use a recovery code", "Start over"]);
-  assert.ok(!second({ remember_days: 0 }).includes("checkbox"));
+  assert.deepEqual(tabOrder(html), ["code", "Skip the code here for 7 days", "Continue", "Use a recovery code", "Start over"]);
+  assert.ok(!second({ remember_days: 0 }).includes('name="remember"'));
   // only the codes the server says are owed are offered
   const app = second({ second_factors: ["totp"] });
   assert.ok(!app.includes("recovery code"));
-  assert.deepEqual(tabOrder(app), ["code", "remember", "Continue", "Start over"]);
+  assert.deepEqual(tabOrder(app), ["code", "Skip the code here for 7 days", "Continue", "Start over"]);
   const recovery = second({ second_factors: ["recovery_code"] });
   assert.deepEqual(fields(recovery), [["code", "text", "off"]]);
   assert.ok(!recovery.includes("authenticator"));
@@ -92,7 +92,7 @@ test("second step: a one-time code or a recovery code, and remembering the devic
 });
 
 const maxLengths = (html: string): (string | undefined)[] =>
-  inputs(html).filter((input) => input["type"] !== "checkbox" && input["name"] !== "zone" && input["readonly"] === undefined)
+  inputs(html).filter((input) => input["type"] !== "hidden" && input["name"] !== "zone" && input["readonly"] === undefined)
     .map((input) => input["maxlength"]);
 
 test("every field stops at what the server takes", () => {
@@ -191,7 +191,7 @@ test("the preview shows each screen by its address", () => {
   assert.ok(at("/account").includes("Recovery codes") && at("/account").includes("topbar"));
   const demo = (node: VNode<never>): string => render(node);
   assert.ok(demo(h(SignInDemo, { answer: "works", onSignedIn: nothing }) as VNode<never>).includes("Sign in"));
-  assert.ok(demo(h(SetupDemo, { answer: "dead", onDone: nothing }) as VNode<never>).includes("no longer works"));
+  assert.ok(demo(h(SetupDemo, { answer: "dead", next: { onProject: nothing, onSettings: nothing, onColors: nothing, onSkip: nothing } }) as VNode<never>).includes("no longer works"));
   assert.ok(demo(h(AccountDemo, { answer: "works", role: "editor", now: NOW, timeZone: "Europe/Berlin",
     onSignOut: nothing, onTimeZone: nothing }) as VNode<never>).includes("Editor"));
 });

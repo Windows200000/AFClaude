@@ -6,6 +6,15 @@
  * it is their highest on any project; what they may do in one project is `Project.canWrite`. */
 export type Role = "viewer" | "editor" | "manager" | "owner";
 
+/** A right that a role carries beyond its projects. `sharedColors`: the colours everyone sees (D-473). */
+export type Permission = "sharedColors";
+
+export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = {
+  owner: ["sharedColors"], manager: [], editor: [], viewer: [],
+};
+
+export const mayDo = (role: Role, what: Permission): boolean => ROLE_PERMISSIONS[role].includes(what);
+
 export interface Option {
   readonly key: string;
   readonly text: string;

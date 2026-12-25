@@ -105,7 +105,8 @@ export function solid(color: string): string {
 }
 
 function find(anchor: Element): Paint {
-  const parts = [anchor, ...anchor.querySelectorAll("*")]
+  // "tip-project": it explains a whole project, not the state or the step shown in it
+  const parts = anchor.matches(".tip-project") ? [] : [anchor, ...anchor.querySelectorAll("*")]
     .filter((part) => part.closest(".tooltip-bubble, .attach-menu, .unseen") === null).slice(0, MOST_PARTS)
     .map((part) => ({ part, style: getComputedStyle(part), box: part.getBoundingClientRect() }))
     .filter(({ box }) => box.width > 0 && box.height > 0);

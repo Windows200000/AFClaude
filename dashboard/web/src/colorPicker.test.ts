@@ -442,7 +442,7 @@ test("only owners change the shared colours; everyone may have their own, which 
     const { view, named, changes, colors, project } = settings(role);
     assert.ok(named("Only for me"));
     assert.ok(!view.root.all().some((node) => node.getAttribute("role") === "application"), role);
-    assert.match(view.text(), /Only an owner changes them/);
+    assert.match(view.text(), /Your role may not change them/);
     await view.press(named("Only for me"));
     assert.ok(colors().onlyMe);
     assert.match(view.text(), /Your own colours/);
