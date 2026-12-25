@@ -200,6 +200,32 @@ def _r_task(conn: sqlite3.Connection, p: Params) -> Scope:
     return tuple(dict.fromkeys(out))
 
 
+FOR_ALL = "none"                     # the `project` word for "for all projects" where None means "not said"
+
+
+def decision_home(conn: sqlite3.Connection, project: Any, supersedes: Any) -> Optional[int]:
+    """The project (None = for all) a new decision goes to, read by the matrix and by decision.add alike: the
+    one named (FOR_ALL = for all); else that of the entries it supersedes, which must agree; else for all."""
+    if project == FOR_ALL:
+        return None
+    if project is not None:
+        p = store.get_project(conn, project, nearest=False)
+        if p is None:
+            raise store.NotFound(f"no project {project!r}")
+        return int(p["id"])
+    homes: dict[Optional[int], list[str]] = {}
+    for i in ([] if supersedes is None else supersedes if isinstance(supersedes, list) else [supersedes]):
+        d = store.get_decision_entry(conn, i)
+        if d is None:
+            raise store.NotFound(f"no decision {i}")
+        homes.setdefault(d["project_id"], []).append(d["id"])
+    if len(homes) > 1:
+        raise ValueError("the superseded decisions are in different projects ("
+                         + ", ".join(i for ids in homes.values() for i in ids)
+                         + f"): name one with --project (NAME, or {FOR_ALL} for all projects)")
+    return next(iter(homes), None)
+
+
 def _r_decision(conn: sqlite3.Connection, p: Params) -> Scope:
     """A decision's project; an install-wide one (project NULL) is global: owner only for humans (D-184 keeps
     global configuration out of project roles, plan §0). check() maps it to AFClaude's own project for a
@@ -211,14 +237,36 @@ def _r_decision(conn: sqlite3.Connection, p: Params) -> Scope:
             raise Unresolved(f"no decision {p['decision']}")
         pid = d.get("project_id")
     else:
-        pid = _project_ref(conn, p.get("project"))
+        try:
+            pid = decision_home(conn, p.get("project"), p.get("supersedes"))
+        except (ValueError, store.NotFound) as e:
+            raise Unresolved(str(e)) from None
     return SCOPE_GLOBAL if pid is None else (int(pid),)
+
+
+def _r_decision_move(conn: sqlite3.Connection, p: Params) -> Scope:
+    """Every moved decision's project and the target: rights are needed on the old and the new one. Anything
+    the action refuses anyway (no ids, an unknown id or project) is Unresolved."""
+    ids = p.get("ids")
+    if not isinstance(ids, list) or not ids:
+        raise Unresolved("no decision ids")
+    scope: list[Optional[int]] = []
+    for i in ids:
+        try:
+            d = store.get_decision_entry(conn, i)
+        except ValueError as e:
+            raise Unresolved(str(e)) from None
+        if d is None:
+            raise Unresolved(f"no decision {i}")
+        scope.append(d["project_id"])
+    scope.append(_project_ref(conn, p.get("project")))
+    return tuple(dict.fromkeys(scope))
 
 
 def _afclaude_scope(conn: sqlite3.Connection, perm: Perm, scope: Scope) -> Scope:
     """What a task-manager or agent is held to: an install-wide decision or a dismissed notice (scope NULL) counts as a thing of
     AFClaude's own project, so only a task-manager that manages it (or an agent working in it) qualifies."""
-    if perm.scope not in ("decision", "notice_dismiss") or None not in scope:
+    if perm.scope not in ("decision", "decision_move", "notice_dismiss") or None not in scope:
         return scope
     own = afclaude_project_id(conn)
     return tuple(own if p is None else p for p in scope)
@@ -331,6 +379,7 @@ SCOPES: dict[str, Resolver] = {
     "project_edit": _r_project_edit,
     "task": _r_task,
     "decision": _r_decision,
+    "decision_move": _r_decision_move,
     "doc": _r_project_strict,
     "handoff": _r_handoff,
     "inbox_post": _r_inbox_post,
@@ -709,6 +758,7 @@ MATRIX: dict[str, Perm] = {
     "decision.keywords": _proj("decision"),
     "decision.topics": _proj("decision"),
     "decision.link": _proj("decision"),
+    "decision.move": _proj("decision_move"),
     "decision.confirm": Perm(scope="decision", human="owner"),
     "decision.import": DEPLOY,
     "decision.seed": DEPLOY,
