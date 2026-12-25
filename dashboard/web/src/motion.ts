@@ -533,6 +533,12 @@ function turnPage(): void {
   }
 }
 
+/** Whether another shows what left this redraw and closes the room itself (leave.ts, D-551). */
+let taken: () => boolean = () => false;
+export function yieldTo(check: () => boolean): void {
+  taken = check;
+}
+
 function play(before: Snapshot): void {
   if (document.querySelector("main")?.getAttribute("data-view") !== before.view) {
     sent = null;
@@ -554,8 +560,12 @@ function play(before: Snapshot): void {
     riseSent(sent);
     sent = null;
   }
-  // nothing opened or closed: typing, hovering and dragging move nothing
-  if (entered.length === 0 && left.length === 0) return;
+  // nothing opened or closed: typing, hovering and dragging move nothing. A part put away is shown leaving
+  // by leave.ts, which moves the rest along with its paint.
+  if ((entered.length === 0 && left.length === 0) || taken()) {
+    sent = null;
+    return;
+  }
   const answered = [...before.questions].find(([card]) => !card.isConnected);
   const spot = answered === undefined ? undefined : before.seen.get(answered[0] as HTMLElement);
   if (answered !== undefined && spot !== undefined && spot.parent.isConnected && onScreen(spot.box)) {

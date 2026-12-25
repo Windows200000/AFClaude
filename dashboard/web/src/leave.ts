@@ -4,7 +4,7 @@
 // runs at once, and only a part that really goes is shown leaving; one that stays (a failure) just stays. Where
 // parts lie in one another, the outermost one that goes leaves. The room closes at once; what is around it then
 // moves by `translate`, and the paint by a clip path: nothing is laid out again while it runs (D-536).
-import { motionLevel } from "./motion.ts";
+import { motionLevel, yieldTo } from "./motion.ts";
 import { empty, flowWay, full, gone, liquid, shapes, type Paint, type Spot } from "./ooze.ts";
 
 /** Filling and draining together. */
@@ -262,6 +262,7 @@ export function installLeave(): void {
     said.setAttribute("role", "status");
     document.body.append?.(said);
   }
+  yieldTo(() => [...pressed].some((one) => one.held.some((held) => !held.part.isConnected)));
   document.addEventListener("click", remember, true);
   document.addEventListener("scroll", onScroll, { capture: true, passive: true });
 }
