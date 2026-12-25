@@ -6,8 +6,8 @@ import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/prompts
 import { PromptsPage } from "./prompts.ts";
 import { SERVER_STATES, serverSample } from "../preview/serverDemo.ts";
 import { ServerPage, type ServerActions } from "./server.ts";
-import { SESSION_STATES, sessionsRole, sessionsSample, viewerProjects } from "../preview/sessionsDemo.ts";
-import { SessionsPage } from "./sessions.ts";
+import { CHATS_STATES, chatsRole, chatsSample, viewerProjects } from "../preview/chatsDemo.ts";
+import { ChatsPage } from "./chats.ts";
 import { HISTORY_STATES, historyRole, historySample } from "../preview/historyDemo.ts";
 import { HistoryPage } from "./history.ts";
 import { PEOPLE_STATES, peopleSample } from "../preview/peopleDemo.ts";
@@ -145,11 +145,13 @@ test("the Prompts page explains everything: the list and each text, in each stat
   }
 });
 
-test("the Sessions page explains everything in each of its states", () => {
+test("the Chats page explains everything in each of its states", () => {
   const { now, projects } = sample("typical");
-  for (const { id } of SESSION_STATES) {
-    check(`sessions ${id}`, h(SessionsPage, { data: sessionsSample(id, now, projects), actions: { reload: nothing },
-      clock: { now, timeZone: "Europe/Berlin" }, role: sessionsRole(id), projects: viewerProjects(projects) }));
+  const actions = { decide: nothing, runNow: nothing, addRule: nothing, removeRule: nothing, restoreRule: nothing,
+    dismiss: nothing, reload: nothing };
+  for (const { id } of CHATS_STATES) {
+    check(`chats ${id}`, h(ChatsPage, { data: chatsSample(id, now, projects), actions,
+      clock: { now, timeZone: "Europe/Berlin" }, role: chatsRole(id), projects: viewerProjects(projects) }));
   }
 });
 
