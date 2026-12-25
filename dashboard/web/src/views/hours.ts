@@ -158,8 +158,7 @@ function Row(props: { readonly day: Day; readonly hours: DayHours | null; readon
       hours === null ? null : h("div", { className: "hr-block",
         style: { "--at": percent(hours.start), "--len": percent(hours.n * SESSION_MINUTES) } }, [
         h(Tooltip, {
-          // no marked word here: such a bubble can be pointed into, and then takes a press meant for the block
-          text: `When AFClaude may work on ${DAY_NAMES[day]}: each piece is 5 hours, one full limit of Claude's. Drag to move, or use the arrow keys: left and right move it, up and down add or take a piece.`,
+          text: say`When AFClaude may work on ${DAY_NAMES[day]}: each piece is one ${kw("session", "session")} of 5 hours. Drag to move, or use the arrow keys: left and right move it, up and down add or take a piece.`,
           control: true,
           className: "hr-grab",
           children: h("button", {
