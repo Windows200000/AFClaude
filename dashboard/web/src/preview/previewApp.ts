@@ -2,6 +2,7 @@
 // screens over made-up data, under one line that says so, links to them and switches their states.
 // Split from preview/main.ts (mirroring shell.ts/main.ts) so it can be rendered with
 // preact-render-to-string in a test, never touching the real DOM.
+import { kw, say, type Text } from "../glossary.ts";
 import { Fragment, h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { suggest } from "../colorMath.ts";
@@ -68,7 +69,7 @@ const COLOR_ROLES: readonly { readonly id: Role; readonly label: string }[] = [
 const FILE_TEST = "/filetest";
 
 /** Something to press in the preview's own line, with its explanation. */
-function explained(text: string, children: ComponentChildren, key?: string) {
+function explained(text: Text, children: ComponentChildren, key?: string) {
   return h(Tooltip, { ...(key === undefined ? {} : { key }), text, control: true, children });
 }
 
@@ -136,8 +137,8 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
       explained("Play the smear of paint. It comes when you move to another project.",
         h("button", { type: "button", className: "link-button", onClick: props.play.smear }, "Smear")),
       props.view === "inbox"
-        ? explained("Mark one step of the plan as done. To see what happens then.",
-          h("button", { type: "button", className: "link-button", onClick: props.play.finishStep }, "Finish a step"))
+        ? explained(say`Mark one ${kw("phase", "phase")} of the plan as done. To see what happens then.`,
+          h("button", { type: "button", className: "link-button", onClick: props.play.finishStep }, "Finish a phase"))
         : null,
       explained("Starts the guide behind the question mark, the same as pressing it.",
         h("button", { type: "button", className: "link-button",

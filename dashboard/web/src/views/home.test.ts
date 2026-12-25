@@ -478,7 +478,7 @@ test("with nothing waiting the page says so and shows no notices", () => {
 
 test("when something is wrong the page says what and what to do", () => {
   const html = page("problem");
-  for (const text of ["Backup is failing", "Claude is signed out", "sign in to Claude again", "Paused", "Not sent",
+  for (const text of ["Safety copy is failing", "Claude is signed out", "sign in to Claude again", "Paused", "Not sent",
     "Try again", "Resume AFClaude"]) {
     assert.ok(html.includes(text), `missing: ${text}`);
   }
@@ -489,7 +489,7 @@ test("the failing backup is an owner's warning, the signed-out Claude everyone's
     const data: HomeData = { ...sample("problem"), role };
     const html = render(h(Shell, { env: env(), state: shellState(data), home: h(Home, { data, actions: NO_ACTIONS }) }));
     assert.ok(html.includes("Claude is signed out"), role);
-    assert.equal(html.includes("Backup is failing"), role === "owner", role);
+    assert.equal(html.includes("Safety copy is failing"), role === "owner", role);
   }
 });
 

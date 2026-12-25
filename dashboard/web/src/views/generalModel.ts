@@ -217,18 +217,27 @@ export function apply(held: Held, change: Change, fails = false): Held {
 export interface Group {
   readonly id: string;
   readonly name: string;
+  /** What its settings are for. */
+  readonly about: string;
   readonly settings: readonly Setting[];
 }
 
 /** The tiles; the sprint's and the runner's time limits are groups of their own. */
-export const GROUPS: readonly { readonly id: string; readonly name: string }[] = [
-  { id: "budget", name: "Usage and budget" },
-  { id: "sprint", name: "Sprints" },
-  { id: "automation", name: "How it runs" },
-  { id: "limits", name: "Time limits for jobs" },
-  { id: "storage", name: "Backups and storage" },
-  { id: "auth", name: "Signing in" },
-  { id: "host", name: "This server" },
+export const GROUPS: readonly { readonly id: string; readonly name: string; readonly about: string }[] = [
+  { id: "budget", name: "Usage and budget",
+    about: "So your share stays yours: when AFClaude may start and how much of your usage it takes." },
+  { id: "sprint", name: "Sprints",
+    about: "For using up your week fast: how hard a sprint works and where it holds back." },
+  { id: "automation", name: "How it runs",
+    about: "Shapes how work goes on without you: starting, chats and tidying up." },
+  { id: "limits", name: "Time limits for jobs",
+    about: "So a stuck job cannot go on for ever: how long each background job may take." },
+  { id: "storage", name: "Safety copies and storage",
+    about: "So your data survives and the disk does not fill: what is copied and how long things stay." },
+  { id: "auth", name: "Signing in",
+    about: "Keeps others out: how long you stay signed in and when you are asked again." },
+  { id: "host", name: "This server",
+    about: "So AFClaude fits its server: its warnings, where chats run and its Claude folder." },
 ];
 
 export function groupOf(setting: Described): string {

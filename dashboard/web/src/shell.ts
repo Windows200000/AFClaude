@@ -398,7 +398,7 @@ export function Shell(props: ShellProps) {
         { className: "banner banner--backup", role: "alert" }, [
         h(Tooltip, {
           text: say`Without a ${kw("backup", "safety copy")} a mistake can't be undone. The ${kw("hostChecks", "server checks")} show why it stopped.`,
-          children: h("strong", null, "Backup is failing"),
+          children: h("strong", null, "Safety copy is failing"),
         }),
         h("span", null, `No new safety copy for ${state.backupFailing}. Your data is only on this server until it works `
           + "again."),
