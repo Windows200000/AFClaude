@@ -6403,6 +6403,12 @@ a.pj-new {
   border-color: var(--status-error);
 }
 
+/* dark text on the light red, light text on the dark red: white is too faint on the dark theme's (C6) */
+.sv-login .option.check[aria-pressed="true"] {
+  --flow-ink: var(--bg);
+  color: var(--bg);
+}
+
 .sv-red {
   color: var(--status-error);
 }
