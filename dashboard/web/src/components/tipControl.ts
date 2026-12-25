@@ -142,6 +142,8 @@ export interface Page {
   /** The guide's say: whether a sliding finger may go to this one, and whether a mouse leaving keeps it. */
   allows?(handle: TipHandle): boolean;
   keeps?(handle: TipHandle): boolean;
+  /** Its words must still be read: no shake counts. */
+  reading?(handle: TipHandle): boolean;
   /** Whether some text is selected. */
   selecting(): boolean;
   /** While on, nothing can be selected and no menu comes: a finger that tapped and holds. */
@@ -281,6 +283,10 @@ export class TipController {
 
   /** Whether the way here bursts it, through every place passed. */
   private shakes(event: PagePointer): boolean {
+    if (this.open !== null && this.page.reading?.(this.open) === true) {
+      this.shake.reset();
+      return false;
+    }
     const passed = event.passed?.length ? event.passed
       : [{ x: event.clientX, y: event.clientY, time: this.page.now() }];
     return passed.some((at) => this.shake.add(at.x, at.y, at.time));
@@ -302,6 +308,7 @@ export class TipController {
   }
 
   private point(found: TipHandle | null, at: Point): void {
+    if (found !== null && this.page.allows?.(found) === false) return;
     const handle = found?.area === true && this.open === null ? null : found;
     if (this.quiet(handle)) {
       this.over = null;
