@@ -123,3 +123,40 @@ export function Splatter(props: SplatterProps) {
   return h("span", { className: `mk${props.fresh === true ? " mk--fresh" : ""}`,
     "data-on": props.on ? "true" : "false", "aria-hidden": "true" }, [...swells, splat, ...runs, ...drops]);
 }
+
+/** A piece of paint as a mask: drawn at its own size, so that no height stretches it. */
+const shape = (width: number, height: number, inner: string): string => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${inner}</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+};
+
+/** The project-coloured line at the left of a highlighted project's thing, as a stroke of paint (D-550): a rough
+ * start, a middle of uneven width that repeats, a run with its drop at the end. The same for the same project,
+ * and still. */
+export function PaintedLine(props: { readonly seed: string }) {
+  const random = seeded(`line ${props.seed}`);
+  const between = (low: number, high: number): number => Math.round((low + random() * (high - low)) * 10) / 10;
+  const mask = (image: string) => ({ maskImage: image, WebkitMaskImage: image });
+  // every piece meets the next one between x = 2 and x = 7
+  const start = shape(10, 8, `<path d="M2 8C${between(0, 2)} 3 3 ${between(0, 2)} ${between(4, 6)} 2`
+    + `C7 0 ${between(8, 10)} 3 7 8Z"/>`);
+  const along = shape(10, 64, `<path d="M2 0H7C${between(8, 10)} 14 ${between(5, 6)} 24 ${between(7, 9)} 34`
+    + `S${between(5, 8)} 54 7 64H2C${between(0.5, 3)} 50 ${between(2, 4)} 40 ${between(0.5, 2)} 30`
+    + `S${between(1, 3)} 10 2 0Z"/>`);
+  const long = between(9, 12);
+  const end = shape(10, 18, `<path d="M2 0H7C7 5 6 6 6 ${long}A2 2 0 1 1 2.6 ${long}C2.8 6 2 5 2 0Z"/>`
+    + `<circle cx="${between(6.5, 8)}" cy="${between(15, 16)}" r="1.4"/>`);
+  return h("span", { className: "mk-line", "aria-hidden": "true" }, [
+    h("span", { key: "start", className: "mk-line-start", style: mask(start) }),
+    h("span", { key: "along", className: "mk-line-along", style: mask(along) }),
+    h("span", { key: "end", className: "mk-line-end", style: mask(end) }),
+    h("span", { key: "drop", className: "mk-line-drop", style: { top: `${between(18, 62)}%` } }),
+  ]);
+}
+
+/** An element with its project's line at the left: its class and the stroke, both empty while the project is not
+ * highlighted. */
+export const paintedClass = (project: Lit | null): string => project?.highlighted === true ? " painted" : "";
+
+export const paintedLine = (project: Lit | null) => project?.highlighted === true
+  ? h(PaintedLine, { key: "line", seed: project.name }) : null;

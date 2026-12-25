@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
-import { Splatter } from "../components/marked.ts";
+import { paintedClass, paintedLine, Splatter } from "../components/marked.ts";
 import { PriorityDemo, prioritySample, type PriorityState } from "../preview/priorityDemo.ts";
 import { runsOf } from "./priorityModel.ts";
 
@@ -63,4 +63,12 @@ test("an order changed inside a project says so on top; a normal day does not (D
   const text = seen(html);
   assert.ok(text.includes("Recipe box: order changed"));
   assert.ok(text.includes("rearranges the plan at its next window"));
+});
+
+test("the line beside a highlighted project's thing is paint, the same every time; others stay plain (D-550)", () => {
+  const project = { name: "Garden planner", highlighted: true };
+  assert.equal(render(paintedLine(project)!), render(paintedLine(project)!));
+  assert.equal(paintedClass(project), " painted");
+  assert.equal(paintedLine({ name: "Recipe box" }), null);
+  assert.equal(paintedClass(null), "");
 });

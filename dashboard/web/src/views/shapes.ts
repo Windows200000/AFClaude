@@ -71,11 +71,14 @@ export function Chip(props: { readonly tone: Tone | "plain"; readonly tip?: Text
 
 /** A button inside a block, in the block's own ink. `on` given: it stays filled while on. */
 export function BlockButton(props: { readonly label: string; readonly tip: Text;
-  readonly onPress: (event: MouseEvent) => void; readonly on?: boolean; readonly disabled?: boolean }) {
+  readonly onPress: (event: MouseEvent) => void; readonly on?: boolean; readonly disabled?: boolean;
+  /** For one that opens something: whether that is open. */
+  readonly open?: boolean }) {
   return h(Tooltip, { text: props.tip, control: true, children: h("button", {
     type: "button",
     className: props.on === undefined ? "block-button" : "block-button flow",
     ...(props.on === undefined ? {} : { "aria-pressed": props.on ? "true" : "false" }),
+    ...(props.open === undefined ? {} : { "aria-expanded": props.open ? "true" : "false" }),
     disabled: props.disabled === true,
     onClick: props.onPress,
   }, props.label) });

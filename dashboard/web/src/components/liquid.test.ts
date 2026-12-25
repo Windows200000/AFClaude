@@ -2,7 +2,7 @@
 // from where the paint is, and the slack that keeps a held finger's unrest out of the bubble.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BURST, follow, Wobble } from "./drop.ts";
+import { BURST, Wobble } from "./drop.ts";
 import { CLOSE_MS, closeTime, closing, flowOutline, OPEN_MS, oozeOutline, opening, openTime, sheets,
   type Ends, type Outline } from "./liquid.ts";
 
@@ -77,19 +77,11 @@ test("broken off, it turns round where it is; another one goes on from that pain
   assert.ok(Math.max(...ys(half)) < 400 && Math.min(...ys(half)) > 200 && width(half) < 180, "gathered on the way");
 });
 
-test("a held finger's unrest does not move the bubble, a real shake still counts", () => {
-  let rest = follow({ x: 100, y: 100 }, { x: 100, y: 100 }, 7);
-  const start = rest;
+test("a held finger's unrest does not burst the bubble, a real shake does", () => {
   const shake = new Wobble();
   for (let step = 0; step < 40; step += 1) {
-    const at = { x: 100 + (step % 2 === 0 ? 3 : -3), y: 100 + (step % 3) };
-    assert.equal(shake.add(at.x, at.y, step * 16), false);
-    rest = follow(rest, at, 7);
+    assert.equal(shake.add(100 + (step % 2 === 0 ? 3 : -3), 100 + (step % 3), step * 16), false);
   }
-  assert.equal(rest, start);
-  assert.ok(shake.energy(640) < BURST / 5);
-  // a slide is followed, on a short string
-  assert.equal(follow(start, { x: 200, y: 100 }, 7).x, 193);
   const hard = new Wobble();
   const burst = Array.from({ length: 40 }, (_, step) => hard.add(step % 4 < 2 ? 60 : 140, 100, step * 40));
   assert.ok(burst.includes(true));

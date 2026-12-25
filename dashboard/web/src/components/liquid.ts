@@ -275,15 +275,13 @@ const animated = (bubble: HTMLElement): boolean =>
 export interface Pour {
   readonly bubble: HTMLElement;
   readonly from: Box;
-  /** The one shown just before: the paint flows over from there. */
-  readonly last: { readonly box: Box } | null;
   /** How long it takes, where not by its size (a menu, which is pressed rather than read). */
   readonly ms?: number;
 }
 
 /** Brings the bubble out. Nothing waits for it: it is in its place from the start. */
-export function pour({ bubble, from, last, ms }: Pour): void {
-  const paint = paintNow() ?? (last === null ? null : { outline: boxOutline(last.box), out: 1 });
+export function pour({ bubble, from, ms }: Pour): void {
+  const paint = paintNow();
   stopPour();
   if (!animated(bubble)) return;
   const box = bubble.getBoundingClientRect();

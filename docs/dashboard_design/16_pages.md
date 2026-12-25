@@ -112,15 +112,15 @@ the same colour; what belongs together moves together and visibly joins again. A
 
 ```
 Chats [Continue all]
-▓ Sort the holiday photos  17¹⁵ ▓   waiting colour, solid: it needs an answer
+▓ Sort the holiday photos  17¹⁵ ▓   app colour, outline in the waiting colour: it needs an answer
 ▓ [Continue] [Leave]            ▓
 RUNNING
-█ Garden planner      Open ›    █   the project's block; a press opens the chat in Claude
+█ Garden planner      Open ›    █   the project's colour; a press opens the chat in Claude
 ▸ Finished 5
 ```
 
-- **Colour:** unanswered stops are solid in the waiting colour. Continue: the "go" colour flows through the block and it
-  says "continues 17¹⁵"; Leave: it drains. Running chats wear their project's colour, those without one the app's.
+- **Colour (D-547):** every block is filled in its project's colour, calmer than on Projects (none: the app's). Its state
+  is only the outline and a word; when the state changes, the new colour pours through the block once and drains again.
 - **Actions:** Continue or Leave; open a chat.
 - **Opens:** a stopped chat: folder, Always for this chat or folder, Run now. A running one: its notes, when it began, its
   technical name. "Rules" at the end, when there are any.
@@ -130,32 +130,39 @@ RUNNING
 - **Rights:** the stopped part is the owner's alone; others see their projects' running chats.
 - **Empty:** "Nothing stopped, nothing running." **Trouble:** no link to a chat: "Find it in Claude by this name".
 
-## Decisions (D-508, D-509, D-513)
+## Decisions (D-508, D-509, D-513, D-545)
 
-**For:** finding what you once said, and changing it by saying so.
+**For:** reading what was decided, and changing it by saying so.
 
 ```
-Decisions [Fix typos]
+Decisions [New] [Fix typos]
 [ Search all decisions            ]
 █ For all projects              8 █
 █ Garden planner 23   [Fix typos] █   open: filled, the others drained
-[ Say what should hold from now on ]
-      ( Dates as day and month     )   bubbles, yours on the right
-      ( Write dates as 3 April ... )
-( AFClaude's own, on the left    )
+  Dates as day and month              the title in the project's colour
+  Write dates as 3 April, never as    the words, whole, at reading size
+  04/03.
+  You  4h ago  D-24  see ...          one quiet line
+  [Change]
+
+  Plants by their common names
+  ...
 ```
 
-- **Colour:** the names are blocks. A decision is a bubble, because somebody said it: theme small on top, the words, the
-  age. "1 to confirm" is a chip on the block and that decision then comes first.
-- **Actions:** open a project; press a decision and write about it. The answer comes in the same place; the replaced words
-  are crossed out and the new ones filled until it is closed. A new decision is said in the box.
-- **Fix typos:** bubbles with a correction show the wrong word crossed out with the right one above it, and "Take it" and
+- **Colour:** the names are blocks; an open project's titles wear its colour. Entries are set like a page: left, full
+  width, space between them, no bubbles, boxes or edge lines. Who wrote one is said in the quiet line, not by side or
+  shape. "1 to confirm" is a chip on the block and that decision then comes first, with its two buttons.
+- **Actions:** open a project; "New" opens the box for a new one; "Change" under an entry opens its chat right there (only
+  there are bubbles) and stays filled while open. The entry then shows its new words with the changed piece filled, and
+  Undo, until the chat is closed. Viewers only read.
+- **Fix typos:** entries with a correction show the wrong word crossed out with the right one above it, and "Take it" and
   "Keep mine"; the others step aside. While it runs, each block counts up. At the end "Take all that are left".
-- **Opens:** reason, last change and linked decisions in the opened bubble. At 1280 px names left, bubbles right.
+- **Opens:** how it read before, from "changed 2d ago" in the quiet line; linked decisions from their names there. At
+  1280 px names left, entries right.
 - **Moves:** paint runs from the block closed to the one opened.
 - **Dropped:** filter rows, topics as filters (the search finds them), the form, Edit, "The last 7 days".
-- **Search:** the same bubbles, under a small block per project that has hits.
-- **Empty:** "Nothing decided yet" above the box. **Trouble:** a failed fix keeps its text and says "Try again".
+- **Search:** the same entries, under a small block per project that has hits.
+- **Empty:** "Nothing decided yet", and "New". **Trouble:** a failed fix keeps its text and says "Try again".
 
 ## Settings (the board)
 

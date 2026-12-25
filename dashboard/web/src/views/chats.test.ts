@@ -99,3 +99,12 @@ test("Continue answers, again takes it back; opening shows folder, Run now and A
   button("b", "Always leave").dispatch("click");
   assert.deepEqual(said.pop(), ["session", "b", "ignore"]);
 });
+
+test("a chat's state is its outline and a word, never another fill (D-547)", () => {
+  const normal = drawn("normal");
+  for (const status of ["wait", "go", "away", "working", "saving", "waiting", "done"]) {
+    assert.ok(normal.includes(`data-status="${status}"`), status);
+  }
+  for (const word of ["waits for you", "working", "saving notes", "finished"]) assert.ok(normal.includes(word), word);
+  assert.ok(!normal.includes("block--wait") && !normal.includes("block--drained"));
+});

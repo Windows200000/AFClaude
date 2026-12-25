@@ -3617,6 +3617,25 @@ body:has(.welcome-pool) .preview-banner,
   pointer-events: none;
 }
 
+.guide-caption:popover-open {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.guide-skip {
+  flex: none;
+  min-height: 44px;
+  padding: 0 0.8rem;
+  border: 2px solid var(--ring, var(--accent));
+  border-radius: 10px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
 .guide-ring {
   border: 2px solid var(--ring);
   border-radius: 12px;
@@ -3826,7 +3845,10 @@ summary::before,
   border-radius: 4px;
 }
 
-:is(.flow,.option,.nav-link,.verbose-toggle,.filetest-button):is([aria-pressed="true"],[aria-checked="true"],[aria-current],[data-on="true"])::before {
+:is(.flow,.option,.nav-link,.verbose-toggle,.filetest-button):is([aria-pressed="true"],[aria-checked="true"],[aria-current],[data-on="true"])::before,
+/* filled while what it opens is open */
+[aria-expanded="true"]::before,
+details[open] > summary::before {
   clip-path: none;
 }
 
@@ -4113,87 +4135,30 @@ button.pill::before {
 .kw--warn { --kw: var(--status-warn); }
 .kw--info { --kw: var(--status-info); }
 
-/* a bubble with marked words: as wide from the start, so that no word moves when an explanation opens under or
-   over it, and reachable by the pointer across the gap to what it explains (keywords.ts; a mouse's only,
-   a finger's next tap must reach the thing itself) */
-.tooltip-bubble:has(.kw) {
-  width: min(260px, calc(100vw - 32px));
-  pointer-events: auto;
-}
-
-.tooltip-bubble[data-by="mouse"]:has(.kw)::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 100%;
-  /* only the gap (keywords.ts bridge): what is explained stays free to be pressed */
-  height: var(--tip-bridge, 28px);
-}
-
-.tooltip[data-tip-side="below"] > .tooltip-bubble[data-by="mouse"]:has(.kw)::after {
-  top: auto;
-  bottom: 100%;
-}
-
-/* let go of, it stays to be tapped */
-.tooltip-bubble[data-held][data-stays] {
-  pointer-events: auto !important;
-}
-
-.tooltip-bubble[data-stays]::before {
-  content: "tap elsewhere to close" / "";
-}
-
-.kw {
-  cursor: help;
-}
-
-.kw[data-on] {
-  background: var(--kw);
-  color: var(--bg);
+/* a bubble with marked words has their explanations under its text: wider, so that it stays low */
+.tooltip-bubble:has(.kw-more) {
+  width: max-content;
+  max-width: min(360px, calc(100vw - 16px));
 }
 
 .kw-more {
   display: block;
-  margin: 0.45rem 0;
-  padding: 0.35rem 0.5rem;
-  border-radius: 8px;
-  background: var(--bg);
+  margin-top: 0.5rem;
+  color: inherit;
+  font-weight: 400;
+  text-align: left;
   white-space: normal;
 }
 
+/* on the hint's own colour the word's colour may not be readable: it stands out by weight */
 .kw-more > strong {
-  display: block;
-  color: var(--kw, var(--fg));
-}
-
-.kw-more > span {
-  display: block;
-}
-
-.kw-purpose {
-  font-weight: 650;
+  color: inherit;
+  font-weight: 800;
 }
 
 .kw-more .kw {
-  background: color-mix(in srgb, var(--fg) 10%, var(--bg));
-}
-
-.kw-more .kw[data-on] {
-  background: var(--kw);
-}
-
-/* the word's colour pours into its explanation; the words themselves never move or stretch */
-:root:not([data-motion="off"]) .kw-more {
-  animation: kw-pour var(--m-soft) ease-out;
-}
-
-@keyframes kw-pour {
-  from {
-    background: color-mix(in srgb, var(--kw, var(--fg)) 45%, var(--bg));
-    opacity: 0.3;
-  }
+  padding: 0;
+  background: none;
 }
 
 /* ---- decisions and notes -------------------------------------------------- */
@@ -4282,14 +4247,14 @@ button.pill::before {
 }
 
 .dec-projects > .dec-panel {
-  margin: 0 0 8px;
+  margin: 8px 0 18px;
 }
 
 .dec-panel,
 .dec-hit {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 20px;
   min-width: 0;
 }
 
@@ -4302,61 +4267,74 @@ button.pill::before {
 .dec-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 34px;
 }
 
-/* one decision: its bubble, and below it what was written about it */
+/* one decision, set out like a page: its title in the project's colour, the words, one quiet line. Space
+   alone keeps them apart. */
 .dec {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
-}
-
-/* own on the right, everybody else's on the left (.bubble--you and --assistant) */
-.dec-bubble {
-  width: 88%;
-  padding: 0;
-}
-
-.dec-bubble--open {
-  border: 2px solid var(--edge);
-}
-
-.dec-bubble .dec-wrap {
-  display: flex;
-}
-
-.dec-say {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 0.15rem;
-  padding: 0.55rem 0.75rem;
-  border: 0;
-  border-radius: inherit;
-  background: none;
-  color: var(--fg);
-  font: inherit;
-  text-align: left;
-  --flow-fill: color-mix(in srgb, var(--edge) 14%, transparent);
-}
-
-.dec-theme {
-  color: color-mix(in srgb, var(--edge) 55%, var(--fg));
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.dec-words {
+  align-items: flex-start;
+  gap: 0.45rem;
   overflow-wrap: anywhere;
 }
 
-.dec-say .bubble-meta {
-  align-self: stretch;
+.dec p,
+.dec h2 {
+  margin: 0;
 }
 
-.bubble--assistant .dec-say .bubble-meta {
-  justify-content: flex-start;
+.dec-title {
+  color: var(--p-ink, var(--accent-text));
+  font-size: 18px;
+  line-height: 1.3;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.dec-words {
+  font-size: 1rem;
+  line-height: 1.55;
+}
+
+.dec-reason {
+  color: var(--muted);
+}
+
+.dec-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 1rem;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.dec-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  column-gap: 0.6rem;
+}
+
+.dec-link {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--p-ink, var(--accent-text));
+  font: inherit;
+  text-decoration: underline;
+}
+
+.dec-meta .tooltip {
+  display: inline;
+}
+
+/* a finger's room around a link in the line, without moving the line */
+:where([data-finger]) .dec-link {
+  margin: -10px 0;
+  padding: 10px 0;
 }
 
 .dec-words del {
@@ -4366,11 +4344,12 @@ button.pill::before {
 
 /* a change: the new words filled */
 .dec-words ins {
-  padding: 0 0.3rem;
-  border-radius: 5px;
+  padding: 0 0.25rem;
+  border-radius: 4px;
   background: var(--p-fill, var(--accent));
   color: var(--p-on, var(--on-accent));
   text-decoration: none;
+  box-decoration-break: clone;
 }
 
 /* a typo: the right word above the wrong one */
@@ -4388,89 +4367,23 @@ button.pill::before {
   color: var(--status-error);
 }
 
-.dec-ask,
-.dec-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.dec-ask {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-.dec-buttons {
-  padding: 0 0.75rem 0.65rem;
-}
-
-.dec-why {
-  margin: 0;
-  padding: 0 0.75rem;
-  font-size: 14px;
-}
-
-p.dec-why:last-child {
-  padding-bottom: 0.65rem;
-}
-
-.dec-facts {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  margin: 0;
-  padding: 0 0.75rem 0.65rem;
-  font-size: 14px;
-}
-
-.dec-facts dt {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.dec-facts dd {
-  margin: 0;
-}
-
 .dec-before {
-  text-decoration: line-through;
-  opacity: 0.75;
+  color: var(--muted);
 }
 
-.dec-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-}
-
-.dec-link {
-  min-height: 32px;
-  padding: 0 0.7rem;
-  border: 2px solid var(--edge);
-  border-radius: 7px;
-  background: none;
-  color: var(--fg);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 700;
-}
-
+.dec-ask,
 .dec-talk {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
-  padding-left: 8%;
+  align-self: stretch;
+  gap: 0.5rem;
 }
 
-.dec-talk .dec-done {
-  justify-content: flex-start;
-}
-
-.dec-talk:empty {
-  display: none;
+.dec-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 .dec-next {
@@ -4481,7 +4394,7 @@ p.dec-why:last-child {
 
 /* wide: the names at the left, the open one's bubbles beside them */
 @media (min-width: 900px) {
-  .dec-projects--open {
+  .blocks.dec-projects--open {
     grid-template-columns: 290px minmax(0, 46rem);
     grid-template-rows: repeat(12, max-content) 1fr;
     column-gap: 28px;
@@ -4691,7 +4604,6 @@ p.dec-why:last-child {
 
 :where([data-finger]) .chip,
 :where([data-finger]) .tab,
-:where([data-finger]) .dec-link,
 :where([data-finger]) .decisions .button,
 :where([data-finger]) .notes .button {
   min-height: 44px;
@@ -5508,13 +5420,74 @@ a.pp-tile {
   max-width: 760px;
 }
 
-/* the colour of "go", poured over the waiting colour of a continued stop */
-.ch-go {
+/* a block is its project's colour (none: the app's), calmer than on Projects, with the page's words on it; its
+   state is the outline alone, at full strength (D-547) */
+.chats [data-status="wait"],
+.chats [data-status="waiting"] {
+  --st: var(--waiting);
+}
+
+.chats [data-status="go"],
+.chats [data-status="working"] {
+  --st: var(--status-ok);
+}
+
+.chats [data-status="saving"] {
+  --st: var(--status-info);
+}
+
+.chats [data-status="left"],
+.chats [data-status="away"],
+.chats [data-status="done"] {
+  --st: var(--neutral);
+}
+
+.chats .block {
+  --ch-fill: color-mix(in srgb, var(--p) 42%, var(--bg));
+  --p-on: var(--fg);
+}
+
+:root[data-theme="light"] .chats .block {
+  --ch-fill: color-mix(in srgb, var(--p) 30%, var(--bg));
+}
+
+.chats .block--full {
+  color: var(--fg);
+}
+
+.chats .block .block-paint {
+  --flow-fill: var(--ch-fill);
+}
+
+.chats .block-paint::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 3px solid var(--st);
+  border-radius: inherit;
+}
+
+.chats .block-button[aria-pressed="true"] {
+  --flow-ink: var(--bg);
+}
+
+/* a highlighted one's splatter is the block's own paint */
+.chats .mk {
+  fill: var(--ch-fill);
+}
+
+.chats .mk-drop {
+  background: var(--ch-fill);
+}
+
+/* the new state's colour on its way through the block (flow.ts) */
+.ch-tint {
   position: absolute;
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  --flow-fill: #22c55e;
+  --flow-fill: var(--st);
+  opacity: 0.8;
   pointer-events: none;
 }
 
@@ -5528,10 +5501,6 @@ a.pp-tile {
 
 .ch-stop .block-status {
   white-space: nowrap;
-}
-
-.ch-stop--go .block-button[aria-pressed="true"] {
-  --flow-ink: #22c55e;
 }
 
 .ch-chat .block-status {
@@ -8237,6 +8206,71 @@ span.pr-chip[data-marked="true"] {
 
 @keyframes viewer-fade {
   from {
+    opacity: 0;
+  }
+}
+
+/* ---- the painted line (components/marked.ts, D-550) ------------------------- */
+
+/* the plain line keeps its room; the stroke stands where it was */
+.themed.painted {
+  position: relative;
+  border-left-color: transparent !important;
+}
+
+.mk-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  width: 10px;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.mk-line > * {
+  background: var(--p-line, var(--p));
+}
+
+.mk-line-start,
+.mk-line-end {
+  flex: none;
+  height: 8px;
+  mask-repeat: no-repeat;
+  -webkit-mask-repeat: no-repeat;
+}
+
+.mk-line-end {
+  height: 18px;
+  margin-bottom: -4px;
+}
+
+.mk-line-along {
+  flex: 1;
+  min-height: 0;
+  mask-repeat: repeat-y;
+  -webkit-mask-repeat: repeat-y;
+}
+
+.mk-line-drop {
+  position: absolute;
+  left: 8px;
+  width: 3.5px;
+  height: 4.5px;
+  border-radius: 50%;
+}
+
+:root:not([data-motion="off"]) :is(.inbox .item, .notices .item, .phases, .lineup li, .past li, .project) {
+  transition: border-left-color var(--m-soft);
+}
+
+:root:not([data-motion="off"]) .mk-line {
+  transition: opacity var(--m-soft);
+}
+
+@starting-style {
+  :root:not([data-motion="off"]) .mk-line {
     opacity: 0;
   }
 }

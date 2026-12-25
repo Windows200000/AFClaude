@@ -112,7 +112,8 @@ function shownWords(html: string): string {
 const NOT_A_BOX = ["brand-mark", "pill", "toned-words", "toned-word", "badge", "dot", "sw-track", "sw-glass", "sw-old", "sw-liquid", "sw-knob", "ms", "ms-old", "ms-paint", "ms-knob", "count", "tag", "bar", "spin", "tooltip-bubble",
   "topbar", "nav", "banner", "preview-banner",
   // the colour picker's example draws a line, a button and a phase tile on each look's background
-  "cp-line", "cp-button", "cp-phase", "kw", "mk-drop"];
+  "cp-line", "cp-button", "cp-phase", "kw", "mk-drop",
+  "mk-line-start", "mk-line-along", "mk-line-end", "mk-line-drop"];
 const CONTROLS = ["html", "body", "root", "button", "input", "textarea", "select", "a"];
 const MEDIA = [[], ["@media (max-width: 760px)", "@media (pointer: coarse)", "@media (hover: none)"],
   ["@media (min-width: 1080px)"]];

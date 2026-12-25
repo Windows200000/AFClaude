@@ -4,11 +4,12 @@
 // goes on; the click changes nothing in it, and a press that becomes a scroll or a hold recedes. Where a choice
 // moves from one button to another, it is one liquid: out of the old on the side facing the new, into the new
 // from the side facing the old. A button that becomes usable or unusable fills or drains the same way (D-518).
-// The state counts at once: only the paint is late.
+// The state counts at once: only the paint is late. A button that opens something stays filled while that is
+// open, and a one-off press splats where it was pressed (splat.ts).
 //
 // How a button takes part: every `button` and `summary` washes by itself. One that stays filled while on has
 // the class "flow" (or is one of FILLED) and says so with aria-pressed, aria-checked, aria-current or
-// data-on="true"; `--flow-fill` (any background) is its fill and `--flow-ink` its text on it. One that is
+// data-on="true"; one that opens something says aria-expanded (a `summary` needs nothing); `--flow-fill` (any background) is its fill and `--flow-ink` its text on it. One that is
 // always filled, in the colour of its state (class "toned"), says the state with data-tone, and the one a press
 // leads to with data-next. A group of which only one is ever chosen says so with data-one (or is a
 // radiogroup), so that the choice can start leaving with the touch. Nothing else to call: the attributes are
@@ -16,6 +17,7 @@
 import { motionLevel } from "./motion.ts";
 import { duration, empty, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
   type Liquid, type Origin, type Paint, type Spot } from "./ooze.ts";
+import { splat, SPLAT_MS } from "./splat.ts";
 
 /** A finger still down this long is holding, not pressing. */
 const HOLD_MS = 420;
@@ -32,19 +34,24 @@ const clamp = (value: number, least: number, most: number): number => Math.max(l
 // ---- on the page -------------------------------------------------------------
 
 /** What shows its state by being filled. */
-const FILLED = ".flow, .option, .nav-link:not(.sw), .verbose-toggle, .filetest-button";
+const FILLED = ".flow, .option, .nav-link:not(.sw), .verbose-toggle, .filetest-button, [aria-expanded], summary";
 const PRESSED = "button, summary, a[href], [role='button'], .flow";
-const ON = ["aria-pressed", "aria-checked", "aria-current", "data-on"];
+const ON = ["aria-pressed", "aria-checked", "aria-current", "data-on", "aria-expanded"];
 const UNUSABLE = ["disabled", "aria-disabled"];
-const STATES = [...ON, ...UNUSABLE, "data-tone", "data-pressing"];
+// `open` is a `details`' own: its `summary` is what opens it
+const STATES = [...ON, ...UNUSABLE, "data-tone", "data-pressing", "open"];
 /** A group of which one is chosen; the last two only say what belongs together. */
 const ONE = "[data-one], [role='radiogroup']";
 const GROUP = `${ONE}, [role='group'], [role='tablist'], nav`;
 
 export const isOn = (value: string | null): boolean => value !== null && value !== "false";
 
-const onNow = (element: Element): boolean => element.matches(FILLED)
-  && ON.some((name) => isOn(element.getAttribute(name)));
+/** The value of the state `name` of `element`; a `summary`'s "open" is its `details`'. */
+const stateOf = (element: Element, name: string): string | null =>
+  (name === "open" ? element.parentElement! : element).getAttribute(name);
+
+const onNow = (element: Element): boolean => element.matches(FILLED) && (element.matches("summary")
+  ? element.parentElement?.hasAttribute("open") === true : ON.some((name) => isOn(element.getAttribute(name))));
 
 const groupOf = (element: Element): Element | null => element.closest(GROUP) ?? element.parentElement;
 
@@ -144,6 +151,7 @@ function play(element: Element, { part, goal, rest, stays, inks, tones, look, fr
   // a press's wash is not where a change of usable or not goes on from
   if (look !== undefined && now?.running.look === undefined) now = null;
   for (const animation of flowing.get(element)?.animations ?? []) animation.cancel();
+  splats.get(element)?.cancel();
   const calm = motionLevel() === "minimal";
   const box = element.getBoundingClientRect();
   // a toned button's paint keeps inside its see-through borders
@@ -196,10 +204,39 @@ export function pour(element: Element, on: boolean, part: string | null, inks?: 
     inks: inks === undefined ? undefined : on ? inks : [inks[1], inks[0]] });
 }
 
-/** A press on a button that keeps no state: the colour oozes over it and back. */
-export function wash(element: Element, stays = false): void {
-  if (motionLevel() === "off" || typeof element.animate !== "function") return;
-  play(element, { part: "::before", goal: "wash", rest: "empty", stays });
+/** The colour oozes over `element` and back: a button without a ground of its own that becomes usable or not. */
+export function wash(element: Element): void {
+  play(element, { part: "::before", goal: "wash", rest: "empty" });
+}
+
+// ---- a one-off press ------------------------------------------------------------
+
+const splats = new WeakMap<Element, Animation>();
+
+/** Splats on `element` where it was pressed, `at` in the window; a press by key has no place and takes the
+ * button's own spot. */
+export function splash(element: Element, at: Spot | null): void {
+  const level = motionLevel();
+  if (level === "off" || typeof element.animate !== "function") return;
+  splats.get(element)?.cancel();
+  const box = element.getBoundingClientRect();
+  if (box.width === 0) return;
+  const options: KeyframeAnimationOptions = { duration: level === "minimal" ? FADE_MS : SPLAT_MS, id: "flow",
+    pseudoElement: "::before" };
+  let frames: Keyframe[];
+  if (level === "minimal") {
+    frames = [{ clipPath: "none", opacity: 0 }, { clipPath: "none", opacity: 0.6 }, { clipPath: "none", opacity: 0 }];
+  } else {
+    const own = spotOf(element);
+    seed += 1;
+    const paths = splat({ w: box.width, h: box.height }, at === null
+      ? { x: clamp(own.x * box.width, 12, box.width - 12), y: clamp(own.y * box.height, 10, box.height - 10) }
+      : { x: at.x - box.left, y: at.y - box.top }, seed + Math.floor(performance.now()));
+    // it lands, spreads a little and soaks in
+    frames = paths.map((clipPath, index) => ({ clipPath, opacity: [1, 1, 0.7, 0][index]!,
+      offset: [0, 0.2, 0.55, 1][index]! }));
+  }
+  splats.set(element, element.animate(frames, options));
 }
 
 /** The words' colour if `name` had the value `value`: the attribute is put there for a look. */
@@ -321,7 +358,13 @@ function changed(records: readonly MutationRecord[], watch: MutationObserver): v
   // one change per element: the value from before the first record of it
   const first = new Map<Element, MutationRecord>();
   const unusable = new Map<Element, Map<string, string | null>>();
-  for (const record of records) {
+  for (let record of records) {
+    if (!(record.target instanceof Element)) continue;
+    if (record.attributeName === "open") {
+      const summary = record.target.matches("details") ? record.target.querySelector(":scope > summary") : null;
+      if (summary === null) continue;
+      record = { target: summary, attributeName: "open", oldValue: record.oldValue } as unknown as MutationRecord;
+    }
     if (!(record.target instanceof Element)) continue;
     if (UNUSABLE.includes(record.attributeName!)) {
       const held = unusable.get(record.target) ?? new Map<string, string | null>();
@@ -346,7 +389,7 @@ function changed(records: readonly MutationRecord[], watch: MutationObserver): v
       continue;
     }
     const old = record.oldValue;
-    const value = element.getAttribute(name);
+    const value = stateOf(element, name);
     if (name === "data-tone" ? old === value : isOn(old) === isOn(value) || !element.matches(FILLED)) continue;
     turned.push({ element, name, old, on: name !== "data-tone" && isOn(value) });
   }
@@ -355,7 +398,7 @@ function changed(records: readonly MutationRecord[], watch: MutationObserver): v
   const waiting = press;
   const hit = turned.find((one) => one.element === waiting?.element);
   if (waiting !== null && hit !== undefined) {
-    const value = hit.element.getAttribute(hit.name);
+    const value = stateOf(hit.element, hit.name);
     clearTimeout(waiting.timer);
     press = null;
     if (waiting.to === value || hit.name !== "data-tone" && waiting.to !== null && isOn(waiting.to) === isOn(value)) {
@@ -380,7 +423,9 @@ function changed(records: readonly MutationRecord[], watch: MutationObserver): v
       ? { from: sideOf(on ? others[0]!.element : element, on ? element : others[0]!.element),
         delay: on ? FOLLOW_MS : 0 }
       : undefined;
-    pour(element, on, "::before", [peek(element, name, old, watch), getComputedStyle(element).color], choice);
+    // a summary's words do not change with what it opens
+    pour(element, on, "::before", name === "open" ? undefined
+      : [peek(element, name, old, watch), getComputedStyle(element).color], choice);
   }
 }
 
@@ -398,8 +443,8 @@ interface Press {
   readonly element: Element;
   /** Where its paint goes back to if the press comes to nothing. */
   readonly rest: Goal;
-  /** The value of the state the movement under way leads to; null where the button keeps none. */
-  readonly to: string | null;
+  /** The value of the state the movement under way leads to. */
+  readonly to: string;
   /** The chosen button the choice is leaving. */
   readonly partner?: Element | undefined;
   down: boolean;
@@ -458,19 +503,18 @@ function start(element: Element): Press | null {
     retone(element, toneOf(element, element.getAttribute("data-tone"), watching), toneOf(element, next, watching), true);
     return { element, rest: "empty", to: next, down: true };
   }
-  const name = ON.find((held) => element.hasAttribute(held))
+  const name = element.matches("summary") ? "open" : ON.find((held) => element.hasAttribute(held))
     ?? (element.matches(".nav-link:not(.sw)") ? "aria-current" : null);
-  if (name === null) {
-    wash(element, true);
-    return { element, rest: "empty", to: null, down: true };
-  }
+  // a one-off press splats once it has really happened (onClick)
+  if (name === null) return null;
   const on = onNow(element);
   const group = element.closest(ONE) ?? (element.matches(".nav-link") ? element.closest("nav") : null);
   // what is chosen already stays chosen
   if (on && (group !== null || element.getAttribute("role") === "radio" || name === "aria-current")) return null;
   const to = on ? "false" : name === "aria-current" ? "page" : "true";
   const filled = element.matches(FILLED);
-  const inks = filled ? [getComputedStyle(element).color, peek(element, name, to, watching)] as const : undefined;
+  const inks = filled && name !== "open"
+    ? [getComputedStyle(element).color, peek(element, name, to, watching)] as const : undefined;
   const partner = on || group === null ? undefined
     : [...group.querySelectorAll(FILLED)].find((other) => other !== element && onNow(other));
   const from = partner === undefined ? undefined : sideOf(partner, element);
@@ -486,9 +530,27 @@ function start(element: Element): Press | null {
   return { element, rest: on ? "full" : "empty", to, partner, down: true };
 }
 
+/** Where the last finger or mouse went down, and on what; null after a key. */
+let touched: (Spot & { readonly on: Element }) | null = null;
+
+/** After a click without a state: the splat, unless the press turns out to have filled or drained the button. */
+function oneOff(element: Element, at: Spot | null): void {
+  const paint = under(element)?.running;
+  const show = (): void => {
+    // it opened something, was switched on, or cannot be used now: that movement is the answer
+    if (under(element)?.running !== paint || pressable(element) === null || onNow(element)
+      || element.isConnected === false) return;
+    splash(element, at);
+  };
+  // once the page has drawn what the press did; the action itself has started already
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(show);
+  else show();
+}
+
 function onDown(event: PointerEvent): void {
   seen = address();
   const element = pressable(event.target);
+  touched = element === null ? null : { x: event.clientX, y: event.clientY, on: element };
   if (press !== null) {
     if (press.element !== element) press.down = false;
     letGo();
@@ -511,28 +573,27 @@ function onCancel(): void {
 }
 
 /** Typing or a key: what changes now changes on this page. */
-function onInput(): void {
+function onInput(event: Event): void {
   seen = address();
+  if (event.type === "keydown") touched = null;
 }
 
 function onClick(event: Event): void {
   const element = pressable(event.target);
   if (element === null) return;
   const own = press?.element === element ? press : null;
+  // (a held-back tap is passed on without its place: the finger's counts)
+  const at = touched?.on === element ? touched : null;
   if (own === null) {
     // a press by key: what has a state shows its change by itself
-    if (!element.matches(".toned") && !ON.some((name) => element.hasAttribute(name))) wash(element);
+    if (!element.matches(".toned, summary") && !ON.some((name) => element.hasAttribute(name))
+      && !element.matches(".nav-link:not(.sw)")) oneOff(element, at);
     return;
   }
   clearTimeout(own.timer);
-  // a wash is on its way already; what has a state waits for the change, without which the paint goes back
-  if (own.to === null) {
-    release(element);
-    press = null;
-  } else {
-    own.down = false;
-    own.timer = setTimeout(letGo, CHANGE_MS);
-  }
+  // what has a state waits for the change, without which the paint goes back
+  own.down = false;
+  own.timer = setTimeout(letGo, CHANGE_MS);
 }
 
 /** Whether paint is under way somewhere. Its frames are worked on the main thread: work that can wait does, or

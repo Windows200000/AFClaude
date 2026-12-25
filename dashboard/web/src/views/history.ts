@@ -4,7 +4,7 @@ import { h } from "preact";
 import { useState } from "preact/hooks";
 import { AppIcon } from "../components/appIcon.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { litClass, litMark } from "../components/marked.ts";
+import { litClass, litMark, paintedClass, paintedLine } from "../components/marked.ts";
 import { formatAge, formatFull } from "../format.ts";
 import type { Text } from "../glossary.ts";
 import { note } from "./explain.ts";
@@ -62,9 +62,11 @@ function Values(props: { readonly change: Change }) {
 }
 
 function Press(props: { readonly tip: Text; readonly label: string; readonly quiet?: boolean;
-  readonly onPress: () => void }) {
+  readonly onPress: () => void; readonly open?: boolean }) {
   return h(Tooltip, { control: true, text: props.tip, children: h("button", { type: "button",
-    className: props.quiet === true ? "button button--quiet" : "button", onClick: props.onPress }, props.label) });
+    className: props.quiet === true ? "button button--quiet" : "button",
+    ...(props.open === undefined ? {} : { "aria-expanded": props.open ? "true" : "false" }), onClick: props.onPress },
+  props.label) });
 }
 
 function TakeBack(props: { readonly change: Change; readonly clock: Clock; readonly undoing: Undoing | undefined;
@@ -90,10 +92,9 @@ function TakeBack(props: { readonly change: Change; readonly clock: Clock; reado
       `Undo failed. ${undoing.why}`)),
     later === null ? null : note("p", "Undoing this would also throw away that later change.",
       { className: "hi-warn" }, later),
-    !asking
-      ? h(Press, { label: undoing === undefined ? "Undo…" : "Try undo again…", quiet: true,
-        tip: "Shows first what taking it back would do. Nothing changes yet.", onPress: () => setAsking(true) })
-      : h("div", { className: "hi-ask" }, [
+    h(Press, { label: undoing === undefined ? "Undo…" : "Try undo again…", quiet: true, open: asking,
+      tip: "Shows first what taking it back would do. Nothing changes yet.", onPress: () => setAsking(!asking) }),
+    !asking ? null : h("div", { className: "hi-ask" }, [
         h("p", { className: "hi-does" },
           overwrite ? `${undo.does} The later change is lost.` : undo.does),
         h("div", { className: "hi-buttons" }, [
@@ -116,7 +117,7 @@ function Item(props: { readonly change: Change; readonly clock: Clock; readonly 
     + "Press for before, after and undo.";
   const state = change.undone !== null ? "Undone" : props.undoing?.state === "running" ? "Undoing…"
     : props.undoing?.state === "failed" ? "Undo failed" : change.since !== null ? "Changed again since" : null;
-  return h("li", { ...themed("hi-item", project), "data-change": change.id }, h("details", null, [
+  return h("li", { ...themed(`hi-item${paintedClass(project)}`, project), "data-change": change.id }, [paintedLine(project), h("details", null, [
     h("summary", null, note("span", tip, { className: "hi-row" }, [
       h(Mark, { kind: actor.kind, name: actor.name }),
       h("span", { className: "hi-main" }, [
@@ -133,7 +134,7 @@ function Item(props: { readonly change: Change; readonly clock: Clock; readonly 
       h(Values, { change }),
       h(TakeBack, { change, clock, undoing: props.undoing, actions: props.actions }),
     ]),
-  ]));
+  ])]);
 }
 
 interface Chip {

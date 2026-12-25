@@ -33,20 +33,8 @@ export function Editable(props: EditableProps) {
     if (next !== props.value && (next !== "" || props.required !== true)) props.onSave(next);
     setDraft(null);
   };
-  if (draft === null) {
-    return h("div", { className: `pj-edit ${props.className}` }, [
-      note(props.as, props.tip, {}, props.value === "" ? props.placeholder ?? "" : props.value),
-      h(Tooltip, {
-        text: props.what === "name" ? "The new name shows everywhere, and Claude is told it."
-          : "Claude is told the change once.",
-        control: true,
-        children: h("button", { type: "button", className: "link-button",
-          "aria-label": `${props.button} the ${props.what}`, onClick: () => setDraft(props.value) }, props.button),
-      }),
-    ]);
-  }
   const attributes = {
-    value: draft,
+    value: draft ?? "",
     "aria-label": `The project's ${props.what}`,
     onInput: (event: Event) => setDraft((event.target as HTMLInputElement | HTMLTextAreaElement).value),
     onKeyDown: (event: KeyboardEvent) => {
@@ -57,21 +45,30 @@ export function Editable(props: EditableProps) {
       }
     },
   };
+  // one form for both, so that the button that opened the box stays, filled, while it is open
+  const opener = h(Tooltip, {
+    text: editing ? "Gives the change up."
+      : props.what === "name" ? "The new name shows everywhere, and Claude is told it." : "Claude is told the change once.",
+    control: true,
+    children: h("button", { type: "button", className: "link-button", "aria-expanded": editing ? "true" : "false",
+      "aria-label": `${props.button} the ${props.what}`,
+      onClick: () => setDraft(editing ? null : props.value) }, props.button),
+  });
   return h("form", {
     ref: form,
-    className: `pj-edit pj-edit--open ${props.className}`,
+    className: `pj-edit ${editing ? "pj-edit--open " : ""}${props.className}`,
     onSubmit: (event: Event) => {
       event.preventDefault();
       save();
     },
   }, [
-    h(Tooltip, { text: `The new ${props.what}. Enter saves it, Escape keeps the old one.`, control: true,
-      className: "pj-edit-box",
-      children: props.multiline === true ? h("textarea", { rows: 2, ...attributes })
-        : h("input", { type: "text", maxLength: 60, ...attributes }) }),
-    h(Tooltip, { text: "Keeps the change.", control: true,
+    !editing ? note(props.as, props.tip, {}, props.value === "" ? props.placeholder ?? "" : props.value)
+      : h(Tooltip, { text: `The new ${props.what}. Enter saves it, Escape keeps the old one.`, control: true,
+        className: "pj-edit-box",
+        children: props.multiline === true ? h("textarea", { rows: 2, ...attributes })
+          : h("input", { type: "text", maxLength: 60, ...attributes }) }),
+    opener,
+    !editing ? null : h(Tooltip, { text: "Keeps the change.", control: true,
       children: h("button", { type: "submit", className: "link-button" }, "Save") }),
-    h(Tooltip, { text: "Gives the change up.", control: true,
-      children: h("button", { type: "button", className: "link-button", onClick: () => setDraft(null) }, "Cancel") }),
   ]);
 }

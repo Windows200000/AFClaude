@@ -4,6 +4,7 @@ import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useId, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { paintedClass, paintedLine } from "../components/marked.ts";
 import { note } from "./explain.ts";
 import { formatEta } from "../format.ts";
 import { Heading, ProjectTag, themed } from "./parts.ts";
@@ -91,7 +92,8 @@ function Phases(props: { readonly data: HomeData }) {
   return h("section", { className: "plan" }, [
     phases === null
       ? null
-      : h("div", themed("phases", current), [
+      : h("div", themed(`phases${paintedClass(current)}`, current), [
+        paintedLine(current),
         h(Heading, {
           text: current?.name ?? phases.project,
           tip: say`Where the project stands, ${kw("phase", "phase")} by ${kw("phase", "phase")}. The colour tells how far, the time when it is done. Press one.`,
@@ -113,7 +115,8 @@ function Phases(props: { readonly data: HomeData }) {
         h("ol", null, lineup.map((item, index) => {
           const project = projectOf(props.data, item.project);
           return note("li", `Number ${index + 1} of what comes next. The list is worked through from the top.`,
-            { key: index, ...themed("lineup-item", project) }, [
+            { key: index, ...themed(`lineup-item${paintedClass(project)}`, project) }, [
+              paintedLine(project),
             h("span", { className: "lineup-position" }, String(index + 1)),
             h("span", { className: "lineup-name" }, [
               item.stage,

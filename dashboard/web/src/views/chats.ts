@@ -1,10 +1,12 @@
 // The Chats page (16_pages.md "Chats", D-519): the chats that stopped at a limit, each to continue or to leave
 // (owners only: they belong to no project, D-041, D-206, D-299), and the chats AFClaude is in, each with the
-// way into it (D-042). A block says its own state by its colour; the rest is behind a press. Nothing sinks or
-// moves while a finger is on the page. Styles: styles.css, section "chats".
+// way into it (D-042). A block is filled in its project's colour, calmer than on Projects (AFClaude's own without
+// one); its state is its outline and a word, and a change of state pours that colour through it once (D-547).
+// The rest is behind a press. Nothing sinks or moves while a finger is on the page. Styles: styles.css, "chats".
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { wash } from "../flow.ts";
 import { formatAge, formatFull, formatWhen } from "../format.ts";
 import { join, kw, say, type Text } from "../glossary.ts";
 import { motionLevel, MS } from "../motion.ts";
@@ -55,6 +57,32 @@ const KIND_TIPS: Readonly<Record<SessionKind, Text>> = {
   stall: say`A ${kw("stalled", "stalled chat")} of yours that AFClaude continued.`,
   review: say`A ${kw("review", "usage review")}: how your usage went.`,
 };
+
+/** A chat's state as its outline shows it (styles.css gives each its colour). */
+export type Status = "wait" | "go" | "left" | "away" | SessionState;
+
+const STATE_WORDS: Readonly<Record<SessionState, string>> = {
+  working: "working",
+  saving: "saving notes",
+  waiting: "waiting",
+  done: "finished",
+};
+
+export const stopStatus = (chat: Stopped, verdict: Verdict | null): Status => chat.remote ? "away"
+  : verdict === "continue" ? "go" : verdict === "ignore" ? "left" : "wait";
+
+/** The layer that carries the paint of a change: when `status` becomes another one, its colour pours over the
+ * block and drains again (flow.ts' wash: by the motion setting). Nothing on the first draw. */
+function Tint(props: { readonly status: Status }) {
+  const layer = useRef<HTMLSpanElement | null>(null);
+  const seen = useRef(props.status);
+  useLayoutEffect(() => {
+    if (seen.current === props.status) return;
+    seen.current = props.status;
+    if (layer.current !== null) wash(layer.current);
+  }, [props.status]);
+  return h("span", { ref: layer, className: "ch-tint flow", "aria-hidden": "true" });
+}
 
 /** "17¹⁵", "tomorrow 04": the day only when it is not today. */
 function Hour(props: { readonly at: string; readonly clock: Clock }) {
@@ -114,9 +142,8 @@ function Always(props: { readonly chat: Stopped; readonly actions: ChatsActions 
 function Stop(props: StopProps) {
   const { chat, upper, open, clock, actions } = props;
   const { verdict, rule } = effective(chat, props.rules);
-  const goes = verdict === "continue" && !chat.remote;
-  const drained = chat.remote || verdict === "ignore";
-  const look: Look = drained ? "drained" : props.other ? "unchosen" : "full";
+  const status = stopStatus(chat, verdict);
+  const look: Look = props.other ? "unchosen" : "full";
   const press = (answer: Verdict): void => actions.decide([chat.id], chat.decision === answer ? null : answer);
   const answers = chat.remote ? null : [
     h(BlockButton, { key: "go", label: "Continue", on: verdict === "continue", onPress: () => press("continue"),
@@ -127,21 +154,18 @@ function Stop(props: StopProps) {
   const state = chat.remote ? "It is open in Remote Control, so AFClaude never takes it over: go on in the Claude app."
     : verdict === "continue" ? "It will be continued." : verdict === "ignore" ? "It stays stopped."
       : "It hit a limit and waits for your answer.";
-  return h("div", { className: `ch-stop${goes ? " ch-stop--go" : ""}`, "data-chat": chat.id }, h(Block, {
+  return h("div", { className: "ch-stop", "data-chat": chat.id, "data-status": status }, h(Block, {
     project: null,
-    tone: "wait",
     name: chat.title,
     tip: `${state} Press for more.`,
     onOpen: props.onToggle,
     open,
     look,
     num: upper && verdict === null && !chat.remote ? h(Hour, { at: chat.resetAt, clock }) : undefined,
-    status: fate(chat, verdict, props.paused, clock),
+    status: fate(chat, verdict, props.paused, clock) ?? "waits for you",
     buttons: upper ? answers : undefined,
     children: [
-      // the colour of "go", poured by flow.ts over the waiting colour
-      h("span", { key: "go", className: "ch-go flow", "data-on": goes && !props.other ? "true" : "false",
-        "aria-hidden": "true" }),
+      h(Tint, { key: "tint", status }),
       !open ? null : h("div", { key: "more", className: "ch-more" }, [
         h("p", { className: "ch-folder" }, chat.folder),
         h("p", null, `Stopped ${formatAge(chat.stoppedAt, clock.now)} ago${
@@ -185,25 +209,29 @@ function Chat(props: { readonly session: Session; readonly open: boolean; readon
     text: "Opens this chat in Claude, in a new tab.",
     children: h("a", { className: "block-button ch-open-link", href: url, target: "_blank",
       rel: "noopener noreferrer" }, "Open in Claude ↗") });
-  return h("div", { className: "ch-chat", "data-session": session.id }, h(Block, {
+  return h("div", { className: "ch-chat", "data-session": session.id, "data-status": session.state }, h(Block, {
     project,
     ...(project === null ? {} : { marked: project.highlighted === true }),
     name,
     tip: join([KIND_TIPS[session.kind], STATE_TIPS[session.state],
       direct ? "Press to open it in Claude, in a new tab." : "Press to see what it noted."]),
     ...(direct ? { link: { href: url, external: true, onClick: () => {} } } : { onOpen: props.onToggle, open }),
-    look: done || props.other ? "unchosen" : "full",
+    look: props.other ? "unchosen" : "full",
+    line: STATE_WORDS[session.state],
     status: direct ? "Open ↗" : url === null ? "No link" : undefined,
-    ...(direct ? { beside: h(BlockButton, { label: open ? "Less" : "More",
+    ...(direct ? { beside: h(BlockButton, { label: open ? "Less" : "More", open,
       tip: "What it noted last, when it began and its name in Claude.", onPress: props.onToggle }) } : {}),
-    children: !open ? null : h("div", { className: "ch-more" }, [
-      h(Notes, { handoff: session.handoff }),
-      h("p", null, `Began ${formatAge(session.startedAt, clock.now)} ago (${
-        formatFull(session.startedAt, clock.timeZone)}), last active ${formatAge(session.lastAt, clock.now)} ago.`),
-      h("p", { className: "ch-folder" }, url === null ? `Find it in Claude by this name: ${session.claudeName}`
-        : session.claudeName),
-      done ? external : null,
-    ]),
+    children: [
+      h(Tint, { key: "tint", status: session.state }),
+      !open ? null : h("div", { key: "more", className: "ch-more" }, [
+        h(Notes, { handoff: session.handoff }),
+        h("p", null, `Began ${formatAge(session.startedAt, clock.now)} ago (${
+          formatFull(session.startedAt, clock.timeZone)}), last active ${formatAge(session.lastAt, clock.now)} ago.`),
+        h("p", { className: "ch-folder" }, url === null ? `Find it in Claude by this name: ${session.claudeName}`
+          : session.claudeName),
+        done ? external : null,
+      ]),
+    ],
   }));
 }
 
@@ -317,13 +345,13 @@ function Page(props: { readonly data: Loaded; readonly actions: ChatsActions; re
           const goes = rule.decision === "continue";
           const match = rule.scope === "project" ? rule.match
             : data.stopped.find((chat) => chat.id === rule.match)?.title ?? "one chat";
-          return h(Block, { key: rule.id, project: null, ...(goes ? { tone: "ok" as const } : {}), name: match,
-            look: goes ? "full" : "drained",
+          return h("div", { key: rule.id, className: "ch-rule", "data-status": goes ? "go" : "left" }, h(Block, {
+            project: null, name: match,
             tip: `${goes ? "Always continued" : "Always left stopped"}: ${
               rule.scope === "project" ? "every chat in this folder" : "this chat"}.`,
             line: goes ? "Always continue" : "Always leave",
             beside: h(BlockButton, { label: "Remove", tip: "From now on you are asked again.",
-              onPress: () => actions.removeRule(rule.id) }) });
+              onPress: () => actions.removeRule(rule.id) }) }));
         }),
         data.removed === null ? null : h("div", { key: "undo", className: "ch-undo", role: "status" }, [
           h("span", null, "Rule removed."),
