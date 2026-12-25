@@ -145,6 +145,8 @@ test("setup: the codes go on only after the saved tick, and busy steps send noth
   await page.press(page.button("I saved them"));
   await settle();
   await page.press(page.button("Done"));
+  assert.ok(page.text().includes("Where may chats run?"));
+  await page.press(page.button("Continue"));
   // the end of set-up: what comes next, and from there on into the app
   assert.ok(page.text().includes("What's next?"));
   await page.press(page.button("Go to the dashboard"));

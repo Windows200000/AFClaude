@@ -2,6 +2,8 @@
 // words for a change, and what a change does. No DOM. The server decides every request again; this only keeps
 // the page honest.
 
+import { placeOf, type Place, type Places } from "./places.ts";
+
 export type ProjectRole = "viewer" | "editor" | "manager";
 
 export interface Grant {
@@ -35,6 +37,8 @@ export interface Invite {
 }
 
 export interface PeopleProject {
+  /** Where its chats run; left out: the usual place (D-455). */
+  readonly place?: Place;
   /** Highlighted on Priority (D-503): it looks leaky wherever it is shown. */
   readonly highlighted?: boolean;
   readonly id: string;
@@ -48,15 +52,19 @@ export interface PeopleState {
   readonly invites: readonly Invite[];
   readonly computers: readonly Member[];
   readonly projects: readonly PeopleProject[];
+  readonly places: Places;
   /** Where AFClaude is reached, for the command a new computer runs. */
   readonly address: string;
 }
 
 export type Change =
-  | { readonly kind: "grant"; readonly who: string; readonly project: string; readonly to: ProjectRole | null }
+  /** `ownSpace`: the project moves to a space of its own with it, so that nobody gets into the server. */
+  | { readonly kind: "grant"; readonly who: string; readonly project: string; readonly to: ProjectRole | null;
+    readonly ownSpace?: boolean }
   | { readonly kind: "owner"; readonly who: string; readonly to: boolean }
   | { readonly kind: "remove"; readonly who: string }
-  | { readonly kind: "invite"; readonly name: string; readonly owner: boolean; readonly grants: readonly Grant[] }
+  | { readonly kind: "invite"; readonly name: string; readonly owner: boolean; readonly grants: readonly Grant[];
+    readonly ownSpace?: boolean }
   | { readonly kind: "withdraw"; readonly invite: string }
   | { readonly kind: "reset"; readonly who: string }
   | { readonly kind: "addComputer" }
@@ -88,6 +96,33 @@ export const ROLE_MEANS: Readonly<Record<ProjectRole | "none" | "owner", string>
 export const STEERS = "This lets them steer Claude on this server with its safety prompts off.";
 
 export const steers = (role: ProjectRole | null): boolean => role === "editor" || role === "manager";
+/** The same for a project whose chats run in a space of their own. */
+export const STEERS_OWN = "This lets them steer Claude with its safety prompts off, inside that project's own space.";
+
+export const onServer = (state: PeopleState, id: string): boolean =>
+  placeOf(state.places, state.projects.find((project) => project.id === id)?.place) === "server";
+
+/** Whether this one has a way into the server already: an owner, or writing to a chat that runs on it. */
+export const reachesServer = (state: PeopleState, member: Member): boolean =>
+  member.owner || member.grants.some((grant) => steers(grant.role) && onServer(state, grant.project));
+
+/** Who gets a way into the server by this change (D-455), and through which projects; null: nobody. */
+export function intoServerBy(state: PeopleState, change: Change):
+  { readonly name: string; readonly projects: readonly string[] } | null {
+  if (change.kind === "grant") {
+    const member = find(state, change.who);
+    return member === undefined || !steers(change.to) || !onServer(state, change.project)
+      || reachesServer(state, member) ? null : { name: member.name, projects: [change.project] };
+  }
+  if (change.kind !== "invite" || change.owner) return null;
+  const projects = change.grants.filter((grant) => steers(grant.role) && onServer(state, grant.project))
+    .map((grant) => grant.project);
+  return projects.length === 0 ? null : { name: change.name, projects };
+}
+
+/** The projects of this change that may be moved off the server with it; empty: there is no such choice. */
+export const movable = (state: PeopleState, projects: readonly string[]): boolean =>
+  state.places.offered === "both" && readerOf(state).kind === "owner" && projects.length > 0;
 
 export const roleIn = (member: Member, project: string): Grant | undefined =>
   member.grants.find((grant) => grant.project === project);
@@ -201,7 +236,7 @@ const nameOf = (state: PeopleState, id: string): string => {
   return find(state, id)?.name ?? "this one";
 };
 
-const projectName = (state: PeopleState, id: string): string =>
+export const projectName = (state: PeopleState, id: string): string =>
   state.projects.find((project) => project.id === id)?.name ?? "this project";
 
 /** Said before the change is made. `go` is the button that makes it. */
@@ -250,7 +285,11 @@ export function undoOf(state: PeopleState, change: Change): Change | null {
 }
 
 /** How things stand after a change. */
-export function applied(state: PeopleState, change: Change, until: string): PeopleState {
+export function applied(before: PeopleState, change: Change, until: string): PeopleState {
+  const moved = (change.kind === "grant" || change.kind === "invite") && change.ownSpace === true
+    ? intoServerBy(before, change)?.projects ?? [] : [];
+  const state: PeopleState = moved.length === 0 ? before : { ...before, projects: before.projects.map((project) =>
+    moved.includes(project.id) ? { ...project, place: "own" } : project) };
   const each = (who: string, next: (member: Member) => Member): PeopleState => {
     const on = (member: Member): Member => member.id === who ? { ...next(member), version: member.version + 1 } : member;
     return { ...state, people: state.people.map(on), computers: state.computers.map(on) };

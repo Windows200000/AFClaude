@@ -49,7 +49,17 @@ Home, Projects, Priority, Chats, Decisions, Settings, and the dark switch. **Not
 
 - After the usage tiles, "Last run": one small block per project it worked on, holding the number of things done.
   Pressed, it opens those things as short lines. Nothing ran: no row.
-- "Up next" is already there; Notes' second copy of it goes. Notices put away stay under "Past", at the bottom.
+- "Up next" is already there; Notes' second copy of it goes. Notices put away stay under "Past", at the bottom, the
+  title opening what they said and what was replied.
+
+## Where chats run (D-455)
+
+A project's chats run on the server itself or in a space of their own (no other words for it on screen). Set-up asks
+which of the two this server offers and what a new project gets; General settings hold both. The choice stands in a
+project's settings and on "New project", for owners only, and only with both offered; AFClaude's own project has none.
+Whoever writes to a chat on the server can reach the server: letting such a person in (People, invites) or moving a
+project there with such people in it is said first, by name, with the way out (cancel, or the project keeps or gets its
+own space).
 
 ## Projects
 

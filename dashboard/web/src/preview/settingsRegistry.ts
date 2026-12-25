@@ -110,6 +110,8 @@ export const REGISTRY: readonly Described[] = [
   {"key": "claude_plan", "section": "host", "type": "enum", "important": false, "default": "unset", "choices": ["unset", "free", "pro", "max_5x", "max_20x", "team", "enterprise", "api"]},
   {"key": "working_root", "section": "host", "type": "path", "important": false, "default": null},
   {"key": "working_root_origin", "section": "host", "type": "enum", "important": false, "default": null, "choices": ["setup", "restore", "legacy"], "readonly": true},
+  {"key": "chat_places", "section": "host", "type": "enum", "important": false, "default": "both", "choices": ["server", "own", "both"]},
+  {"key": "chat_place_default", "section": "host", "type": "enum", "important": false, "default": "own", "choices": ["server", "own"]},
   {"key": "claude_config_mode", "section": "host", "type": "enum", "important": false, "default": "separate", "choices": ["separate", "shared"]},
   {"key": "claude_transcript_retention_days", "section": "host", "type": "number", "important": false, "default": 90, "min": 30, "max": 3650},
   {"key": "owner_session_continuation", "section": "host", "type": "bool", "important": false, "default": true},

@@ -56,7 +56,7 @@ const report = (id: string, title: string, days: number, text: string, list: rea
 const homeProject = (id: string) => HOME.projects.find((project) => project.id === id)!;
 
 const GARDEN: ProjectInfo = {
-  ...base, ...homeProject("garden"), activity: "working", about: "Plan what grows where in the vegetable beds, "
+  ...base, ...homeProject("garden"), activity: "working", place: "own", newcomers: ["Kim", "Noa"], about: "Plan what grows where in the vegetable beds, "
     + "with reminders for sowing and watering.", phases: HOME.phases!.steps, decisions: 23, highlighted: true,
   lately: lately("garden", 1, ["The beds are drawn to scale", "Sowing months added for 40 plants",
     "Watering reminders follow the weather", "Plant list sorted by family", "Photos can be added to a bed",
@@ -159,5 +159,6 @@ export function projectSample(state: ProjectsState): ProjectsData {
       : state === "many" ? [...TYPICAL.slice(0, -1), ...many(), SELF]
         : state === "guest" ? TYPICAL.map((project) => ({ ...project, canWrite: false }))
           : TYPICAL;
-  return { now: HOME.now, timeZone: HOME.timeZone, role: state === "guest" ? "viewer" : "owner", projects };
+  return { now: HOME.now, timeZone: HOME.timeZone, role: state === "guest" ? "viewer" : "owner", projects,
+    places: { offered: "both", usual: "server" } };
 }

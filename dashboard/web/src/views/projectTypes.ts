@@ -4,6 +4,7 @@
 import { DAY_NAMES, DAYS, type Day } from "./hoursModel.ts";
 import type { Phase, Project, Role } from "./types.ts";
 
+import type { Place, Places } from "./places.ts";
 /** What a project is doing: a pause goes before the rest, and is told apart by `paused`. */
 export type Activity = "working" | "you" | "turn" | "idle";
 export type ProjectState = Activity | "paused";
@@ -74,6 +75,10 @@ export interface ProjectInfo extends Project {
   readonly about: string;
   readonly activity: Activity;
   readonly paused: boolean;
+  /** Where its chats run; left out: the usual place (D-455). */
+  readonly place?: Place;
+  /** Who would get a way into the server if its chats moved there, as the server works it out (D-455). */
+  readonly newcomers?: readonly string[];
   /** AFClaude's own project, on every install: its name and purpose are fixed, and it can't be deleted. */
   readonly builtIn: boolean;
   readonly phases: readonly Phase[];
@@ -98,12 +103,15 @@ export interface ProjectsData {
   readonly role: Role;
   /** In today's order. */
   readonly projects: readonly ProjectInfo[];
+  readonly places: Places;
 }
 
 export interface NewProject {
   readonly name: string;
   readonly about: string;
   readonly background: boolean;
+  /** Where its chats run; left out: the usual place. */
+  readonly place?: Place;
   /** A repeating one's steps and nights; left out for a normal one. */
   readonly steps?: readonly string[];
   readonly schedule?: Schedule | null;
@@ -117,6 +125,7 @@ export interface ProjectsActions {
   rename(projectId: string, name: string): void;
   describe(projectId: string, about: string): void;
   setPaused(projectId: string, paused: boolean): void;
+  setPlace(projectId: string, place: Place): void;
   runNow(projectId: string): void;
   setSchedule(projectId: string, schedule: Schedule | null): void;
   setSteps(projectId: string, steps: readonly string[]): void;

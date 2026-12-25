@@ -1308,8 +1308,15 @@ h3 {
 
 /* ---- the last run on Home (views/lastRun.ts) ------------------------------ */
 
-.last-run .block {
+.last-run .blocks {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.last-run .blocks > .block {
+  flex: 1 1 auto;
   min-height: 52px;
+  justify-content: center;
 }
 
 .lr-done {
@@ -8554,4 +8561,31 @@ span.pr-chip[data-marked="true"] {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* ---- where chats run (views/places.ts) ------------------------------------ */
+
+.places-offered,
+.places-usual,
+.pj-where,
+.pp-where,
+.pp-into {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.places-usual h2,
+.pj-where h2,
+.pp-where h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.pl-into {
+  margin: 0;
+}
+
+.pp-where {
+  margin-bottom: 0.6rem;
 }
