@@ -2,7 +2,7 @@
 // knows what is missing and what is a mistake. Edited with every published version; empty = no list.
 export const NOT_DONE: readonly string[] = [
   "Priority screen: dragging and the leaky look of highlighted projects not tried on a real phone yet; the leaky look comes to Home and Projects next",
-  "Decisions by project, chatting about them instead of editing, and fixing typos: being built right now",
+  "Decisions: project blocks, chatting about a decision and fixing typos are new, over made-up answers, not tried on a real phone yet",
   "Projects: the repeating ones in their own section, the New button at the top: being built right now",
   "Chats (was Stopped and Sessions), the new menu and the settings as a board of tiles: first versions, not tried on a real phone yet",
   "Suggested answers to press, pictures and clickable links in questions and replies: being built right now",
