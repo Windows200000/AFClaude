@@ -3913,11 +3913,11 @@ button.pill::before {
   flex: 1;
   min-width: 4px;
   border: 1px solid var(--track);
-  border-radius: 55% 40% 50% 45% / 60% 45% 55% 40%;
+  border-radius: 6px 3px 5px 3px / 4px 6px 3px 5px;
 }
 
 .pj-stroke:nth-child(even) {
-  border-radius: 42% 55% 45% 52% / 45% 60% 40% 55%;
+  border-radius: 3px 6px 3px 5px / 6px 4px 5px 3px;
 }
 
 .pj-stroke--done {

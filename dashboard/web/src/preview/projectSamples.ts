@@ -24,7 +24,6 @@ export const EMPTY_ID = "blog";
 const DAY = 24 * 60 * 60_000;
 const HOME = sample("typical");
 const ago = (ms: number): string => new Date(Date.parse(HOME.now) - ms).toISOString();
-const later = (ms: number): string => new Date(Date.parse(HOME.now) + ms).toISOString();
 
 /** "Name:state" each; a phase's parts follow its own state. */
 function phases(prefix: string, specs: readonly (readonly [string, PhaseState, number | null])[]): readonly Phase[] {
@@ -79,7 +78,7 @@ const BACKUPS: ProjectInfo = {
   about: "Makes sure every photo has a second copy, and says which have none.", decisions: 6, notes: 2,
   background: {
     steps: ["List the new photos", "Look for each one in the copy", "Report the missing ones"],
-    schedule: "Every Monday night", nextAt: later(5 * DAY), latestAfterDays: 10,
+    schedule: "Every Monday night", nextAt: "2027-03-22T23:00:00+01:00", latestAfterDays: 10,
     last: { at: ago(2 * DAY), ok: true, text: "212 new photos, all of them copied." },
   },
 };
@@ -101,7 +100,7 @@ const SELF: ProjectInfo = {
   decisions: 31, notes: 6,
   background: {
     steps: ["Read what went wrong lately", "Fix what can be fixed", "Ask you about the rest"],
-    schedule: "Every second week", nextAt: later(9 * DAY), latestAfterDays: 21,
+    schedule: "Every second week", nextAt: "2027-03-26T23:00:00+01:00", latestAfterDays: 21,
     last: { at: ago(5 * DAY), ok: true, text: "Two small fixes, nothing to ask." },
   },
 };
