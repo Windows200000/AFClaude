@@ -31,7 +31,7 @@ function MessageState(props: { readonly message: Message; readonly clock: Clock 
   }
   if (message.sorting === true) {
     return h(Tooltip, {
-      text: say`On its way. AFClaude is deciding: ${kw("sorting", "now or next run")}.`,
+      text: say`On its way. AFClaude decides: answered now, or read with the ${kw("run", "next run")}.`,
       children: h("span", null, [h(Spinner, null), "Sending…"]),
     });
   }
@@ -312,7 +312,7 @@ export function SendState(props: { readonly threads: readonly Thread[] }) {
   if (sorting.length > 0) shown = [h(Spinner, null), "Sending…"];
   else if (noted > 0) shown = [h("span", { "aria-hidden": "true" }, "✓ "), "Noted"];
   return h("p", { className: "send-state", role: "status" }, shown === null ? null : h(Tooltip, {
-    text: sorting.length > 0 ? say`Your message is on its way. AFClaude is deciding: ${kw("sorting", "now or next run")}.`
+    text: sorting.length > 0 ? say`Your message is on its way. AFClaude decides: answered now, or read with the ${kw("run", "next run")}.`
       : say`Kept, to save usage: it is read with the ${kw("run", "next run")} on this project.`,
     children: shown,
   }));

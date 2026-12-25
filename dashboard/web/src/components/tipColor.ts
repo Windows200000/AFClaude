@@ -1,6 +1,8 @@
 // The colour of the thing a tooltip explains (D-457, D-459): its project's colour, its status colour, purple
 // for the app, a neutral one for what has none. Read once from the computed styles when a tooltip opens.
 
+import { hexToRgb, rgbToLab, simulate, type Rgb as LinearRgb } from "../colorMath.ts";
+
 export type Rgb = readonly [number, number, number];
 
 /** "rgb()", "rgba()", "#rrggbb" and "color(srgb …)", which is what color-mix computes to. */
@@ -39,6 +41,44 @@ export function contrast(one: Rgb, other: Rgb): number {
 
 export function mix(one: Rgb, other: Rgb, share: number): Rgb {
   return one.map((part, index) => part * share + other[index]! * (1 - share)) as unknown as Rgb;
+}
+
+/** The blobs behind a bubble's marked words (D-585): pale ones with dark words on the dark page, deep ones with
+ * white words on the light page. */
+const BLOBS = {
+  dark: { words: "#0d0d12", fills: ["#ffd93d", "#4fd8ff", "#ff8ad4", "#9be15d", "#ffa24c", "#b9a0ff", "#ff7b7b", "#e8e8f0"] },
+  light: { words: "#ffffff", fills: ["#7a5c00", "#00667f", "#a3186c", "#2f6b12", "#a84300", "#5b3fd6", "#b3261e", "#33333d"] },
+} as const;
+const SIGHTS = ["protan", "deutan", "tritan"] as const;
+
+/** How unlike two colours are: with full colour vision, or with a colour blindness, whichever tells them apart
+ * worst (a blindness counts for less, as fewer read with it). */
+function apart(one: Rgb, other: Rgb): number {
+  const [a, b] = [one, other].map((rgb) => hexToRgb(`#${rgb.map((part) =>
+    Math.round(part).toString(16).padStart(2, "0")).join("")}`)) as [LinearRgb, LinearRgb];
+  const far = (x: LinearRgb, y: LinearRgb) => {
+    const [p, q] = [rgbToLab(x), rgbToLab(y)];
+    return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  };
+  return Math.min(far(a, b), ...SIGHTS.map((sight) => far(simulate(a, sight), simulate(b, sight)) * 1.6));
+}
+
+/** `count` blob colours that are unlike the hint's own colour and each other: each next one is the one furthest
+ * from all before it. */
+export function blobsFor(tip: string, mode: "dark" | "light", count = 5):
+  { readonly words: string; readonly fills: readonly string[] } {
+  const { words, fills } = BLOBS[mode];
+  const taken: Rgb[] = [parseColor(tip)?.rgb ?? [128, 128, 128]];
+  const left = fills.map((hex) => ({ hex, rgb: parseColor(hex)!.rgb }));
+  const out: string[] = [];
+  while (out.length < count && left.length > 0) {
+    const nearest = (rgb: Rgb) => Math.min(...taken.map((other) => apart(rgb, other)));
+    const at = left.reduce((best, item, index) => nearest(item.rgb) > nearest(left[best]!.rgb) ? index : best, 0);
+    const [found] = left.splice(at, 1);
+    taken.push(found!.rgb);
+    out.push(found!.hex);
+  }
+  return { words, fills: out };
 }
 
 /** The colour as text on the page: moved toward the page's text colour until it reads at 4.5:1. */

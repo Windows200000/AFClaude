@@ -140,9 +140,9 @@ test("what the provider sent back is said once, in plain words", async () => {
   await page.until(() => page.text().includes("which groups you are in"));
   const other = mount(h(App, { env: { ...at_.env, takeError: () => "<made up>" }, client: server.client(),
     credentials: null }));
-  await other.until(() => other.text().includes("Signing in with the provider didn't work"));
+  await other.until(() => other.text().includes("Signing in with the sign-in service didn't work"));
   // a name every object has is no error code
   for (const code of ["constructor", "toString", "__proto__"]) {
-    assert.match(providerRefusal(code).message, /^signing in with the provider didn't work/);
+    assert.match(providerRefusal(code).message, /^signing in with the sign-in service didn't work/);
   }
 });

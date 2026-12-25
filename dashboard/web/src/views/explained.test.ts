@@ -28,9 +28,10 @@ import { sampleAccount } from "../preview/previewAuth.ts";
 import type { StepUpView } from "../auth/stepup.ts";
 import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
-import { bare, GLOSSARY, explained, join, kw, MAX_BUBBLE, MAX_KEYWORDS_SHOWN, MAX_TEXT, mostShown, plain, refsOf, unmarked,
+import { bare, bubbleHeight, GLOSSARY, explained, join, kw, MAX_BUBBLE, MAX_KEYWORDS_SHOWN, MAX_TEXT, mostShown, plain, refsOf, unmarked,
   type KeywordId, type Text } from "../glossary.ts";
 import { SETTING_TEXTS } from "./generalTexts.ts";
+import { LENS_ROOM } from "../components/drop.ts";
 import { AREAS } from "../components/areas.ts";
 import { Account, AccountLoading, type AccountActions } from "./account.ts";
 import { NoAccess, SecondStep, Setup, TimeZonePopup, type SetupState } from "./auth.ts";
@@ -353,7 +354,7 @@ test("a message's explanation says whose it is and where it stands", () => {
   assert.equal(says([{ ...you, noted: true }]),
     `${mine} It is read with the next run on this project; until then you can add to it.`);
   assert.equal(says([{ ...you, failed: true }]), `${mine} It did not arrive and is still here: press Try again.`);
-  assert.equal(says([{ ...you, sorting: true }]), "Your message, on its way. AFClaude is deciding: now or next run.");
+  assert.equal(says([{ ...you, sorting: true }]), "Your message, on its way. AFClaude decides: answered now, or read with the next run.");
   assert.equal(says([{ ...you, heldUntil: "2027-03-17T23:00:00+01:00" }]),
     `${mine} Claude can't take it yet, so it is handed over today at 23:00.`);
   assert.equal(says([you]), `${mine} It stays marked until AFClaude has answered.`);
@@ -383,12 +384,16 @@ test("every explanation shown is short, marks its technical words and shows few 
     const whole = own.length + explained(marks.map((id) => kw(id, ""))).reduce((sum, id) => sum + GLOSSARY[id].name.length + 2
         + plain(join([GLOSSARY[id].purpose, GLOSSARY[id].how])).length, 0);
     if (marks.length > 0 && whole > MAX_BUBBLE) wrong.set(`${words} bubble`, `${where}: ${whole} characters with explanations, at most ${MAX_BUBBLE}: ${words}`);
+    const high = bubbleHeight(own, explained(marks.map((id) => kw(id, ""))));
+    if (high > LENS_ROOM) wrong.set(`${words} height`, `${where}: about ${high} px high on a phone, at most ${LENS_ROOM}: the magnifier would have no room: ${words}`);
     const most = mostShown(marks);
     if (most.count > MAX_KEYWORDS_SHOWN) wrong.set(`${words} count`, `${where}: ${most.count} marked words along ${most.path}: ${words}`);
     const missed = unmarked(mine(outside).replace(/“[^”]*”/g, ""), marks);
     if (missed.length > 0) wrong.set(`${words} bare`, `${where}: mark ${missed.join()} with kw(), or say it otherwise: ${words}`);
   }
-  const used = new Set(shown.flatMap(({ marks }) => marks));
+  // a setting's text is shown once its group is opened
+  const used = new Set([...shown.flatMap(({ marks }) => marks),
+    ...Object.values(SETTING_TEXTS).flatMap((meta) => refsOf(meta.about))]);
   for (const id of used) {
     for (const next of [...refsOf(GLOSSARY[id].purpose), ...refsOf(GLOSSARY[id].how)]) used.add(next);
   }

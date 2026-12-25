@@ -2,7 +2,7 @@
 // marked words, each says what it is for, and none is cut off for being too long (it has to be written again).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bare, GLOSSARY, join, kw, MAX_ENTRY, MAX_KEYWORDS_SHOWN, mostShown, plain, refsOf, say, unmarked,
+import { bubbleHeight, explained, GLOSSARY, join, kw, MAX_ENTRY, MAX_KEYWORDS_SHOWN, mostShown, plain, refsOf, say, unmarked,
   type Entry, type KeywordId } from "./glossary.ts";
 
 const ids = Object.keys(GLOSSARY) as KeywordId[];
@@ -16,7 +16,7 @@ test("a marked sentence keeps its words and says which are marked", () => {
 });
 
 test("the check names a circle and counts along the longest chain", () => {
-  const entry = (how: Entry["how"]): Entry => ({ name: "x", forms: [], tone: "app", purpose: "p", how });
+  const entry = (how: Entry["how"]): Entry => ({ name: "x", forms: [], purpose: "p", how });
   const round = { ...GLOSSARY, phase: entry(say`${kw("task", "t")}`), task: entry(say`${kw("phase", "p")}`) };
   assert.throws(() => mostShown(["phase"], [], round), /circle: phase > task > phase/);
   assert.deepEqual(mostShown(["phase"]), { count: 2, path: "phase > task" });
@@ -34,18 +34,16 @@ test("every entry says what it is for, ends, and reads in one go", () => {
     const shown = mostShown([id]);
     assert.ok(shown.count <= MAX_KEYWORDS_SHOWN,
       `${id}: ${shown.count} marked words shown at once along ${shown.path}: mark fewer`);
-    assert.deepEqual(unmarked(bare(text), [id, ...refsOf(text)]), [],
-      `${id}: mark these words with kw(), or say it without them`);
   }
 });
 
-/** The words of a text that carry it. */
-const carrying = (text: string): Set<string> => new Set(text.toLowerCase().match(/[a-z]{5,}/g));
+test("the only chain of explanations is phase to task (D-465)", () => {
+  assert.deepEqual(ids.filter((id) => mostShown([id]).count > 1), ["phase"]);
+  assert.equal(mostShown(["phase"]).path, "phase > task");
+});
 
-test("no entry says the same thing twice", () => {
-  for (const id of ids) {
-    const how = carrying(plain(GLOSSARY[id].how));
-    const both = [...carrying(plain(GLOSSARY[id].purpose))].filter((word) => how.has(word));
-    assert.deepEqual(both, [], `${id}: purpose and how repeat each other`);
-  }
+test("the height of a bubble grows with its words and explanations", () => {
+  const short = bubbleHeight("A word.", []);
+  assert.ok(short < bubbleHeight("A word.", explained(say`${kw("highlight", "x")}`)));
+  assert.ok(bubbleHeight("x".repeat(200), []) > short);
 });

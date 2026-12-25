@@ -12,7 +12,7 @@ import type { NewProject, Schedule } from "./projectTypes.ts";
 const KINDS = [
   { background: false, label: "Normal", says: "Has a goal and is worked on until done",
     tip: "For something to build or finish: AFClaude plans it in steps and works through them." },
-  { background: true, label: "Background", says: "Repeats the same steps, now and then",
+  { background: true, label: "Repeating", says: "Repeats the same steps, now and then",
     tip: "For checks and chores. You choose its steps and whether it starts by itself." },
 ] as const;
 
@@ -59,7 +59,7 @@ export function NewProjectForm(props: { readonly link: LinkProps; readonly onCre
           h("strong", null, kind.label), h("span", null, kind.says),
         ]) }))),
     places === undefined ? null : h("div", { key: "where", className: "pj-where" }, [
-      note("h2", "The server itself, or a space only this project has.", {}, "Where its chats run"),
+      note("h2", "So you decide how far its chats can reach: the server itself, or a space only this project has.", {}, "Where its chats run"),
       h(PlaceChoice, { value: place ?? places.usual, onChoose: setPlace }),
     ]),
     !background ? null : h("div", { key: "flow", className: "pj-flow" }, [

@@ -7,9 +7,8 @@ import { h, type ComponentChildren } from "preact";
 /** At most this many marked words are shown at once: the text and the explanations opened from it. */
 export const MAX_KEYWORDS_SHOWN = 5;
 
-export type KeywordId = "afclaude" | "run" | "nextRun" | "session" | "week" | "reset" | "cache" | "context"
-  | "taskManager" | "project" | "phase" | "task" | "review" | "decision" | "question" | "notice" | "sorting"
-  | "stalled" | "passkey" | "secondStep" | "recoveryCode" | "hostChecks" | "claudeAccount" | "backup";
+export type KeywordId = "afclaude" | "highlight" | "run" | "nextRun" | "session" | "cache" | "context"
+  | "taskManager" | "phase" | "task" | "review" | "decision" | "sprint" | "passkey";
 
 export interface Ref {
   readonly kw: KeywordId;
@@ -24,8 +23,6 @@ export interface Entry {
   /** How it reads in a sentence: where one of these stands unmarked, the check asks to mark it. Empty: an
    * everyday word, marked only where it helps. */
   readonly forms: readonly string[];
-  /** The colour of its meaning. */
-  readonly tone: "app" | "ok" | "warn" | "info" | "neutral";
   /** What it is good for, for the reader. */
   readonly purpose: Text;
   /** How it works here. */
@@ -34,9 +31,20 @@ export interface Entry {
 
 /** How long one explanation may be, so that it reads while a finger is down and fits a phone. */
 export const MAX_TEXT = 300;
-export const MAX_ENTRY = 90;
+export const MAX_ENTRY = 190;
 /** A hint and its explanations together, so that the bubble fits past the finger on a phone. */
 export const MAX_BUBBLE = 480;
+
+/** How high a bubble stands on a phone 390 px wide, estimated from its words (styles.css `.tooltip-bubble`: 260 px
+ * wide, 360 px with explanations; 12.5 px type at a line height of 1.35; 0.5 rem above each explanation). On the
+ * generous side: a check that fails has a hint written again, never cut. */
+export function bubbleHeight(words: string, ids: readonly KeywordId[]): number {
+  const paragraphs = [...words.split("\n"), ...ids.map((id) =>
+    `${GLOSSARY[id].name} ${plain(join([GLOSSARY[id].purpose, GLOSSARY[id].how]))}`)];
+  const wide = ids.length === 0 ? 38 : 56;
+  const lines = paragraphs.reduce((sum, paragraph) => sum + Math.max(1, Math.ceil(paragraph.length / wide)), 0);
+  return Math.ceil(lines * 16.9 + ids.length * 8 + 17);
+}
 
 /** The most marked words on screen for a text with these marks: its own, and those of each explanation opened
  * from it, one after the other (one is open per step). `path` names the chain that gives the most. Throws when
@@ -120,94 +128,67 @@ export function explained(text: Text): readonly KeywordId[] {
   return out;
 }
 
-/** What a bubble holds: the text, and under it at once each marked word with its explanation (D-552). */
+/** What a bubble holds: the text, and under it at once each marked word with its explanation (D-552). Each word
+ * has a blob of its own colour, the same at its explanation (D-585): the number says which. */
 export function renderBubble(text: Text): ComponentChildren {
-  return [renderText(text), ...explained(text).map((id) => {
+  const ids = explained(text);
+  return [renderText(text, ids), ...ids.map((id, index) => {
     const entry = GLOSSARY[id];
-    return h("span", { key: id, className: `kw-more kw--${entry.tone}` },
-      h("strong", null, entry.name), " ", renderText(entry.purpose), " ", renderText(entry.how));
+    return h("span", { key: id, className: "kw-more" },
+      h("strong", { className: `kw kw--${index}` }, entry.name), " ", renderText(entry.purpose, ids), " ",
+      renderText(entry.how, ids));
   })];
 }
 
-/** The words of a text, the marked ones in their colour. */
-export function renderText(text: Text): ComponentChildren {
+/** The words of a text, the marked ones on their blobs; `ids`: the bubble's words, in the order of their colours. */
+export function renderText(text: Text, ids: readonly KeywordId[] = refsOf(text)): ComponentChildren {
   if (typeof text === "string") return text;
   return text.map((part, index) => typeof part === "string" ? part : h("span", {
-    key: index, className: `kw kw--${GLOSSARY[part.kw].tone}`, "data-kw": part.kw,
+    key: index, className: `kw kw--${ids.indexOf(part.kw)}`, "data-kw": part.kw,
   }, part.word));
 }
 
 export const GLOSSARY: Readonly<Record<KeywordId, Entry>> = {
-  afclaude: { name: "AFClaude", forms: [], tone: "app",
-    purpose: "Uses your spare Claude usage on your projects.",
-    how: "Asks when it needs you." },
-  run: { name: "run", forms: ["a run", "next run", "last run", "the run", "earlier runs"], tone: "app",
-    purpose: "Work done while you are away.",
-    how: say`Starts with a ${kw("session", "session")}, if there is room.` },
-  nextRun: { name: "holding until", forms: [], tone: "app",
-    purpose: "When work goes on.",
-    how: say`Checked at each ${kw("session", "session")} start.` },
-  session: { name: "session", forms: ["session", "sessions"], tone: "info",
-    purpose: "So work fits your limit.",
-    how: say`5 hours of Claude; once full, you wait for the ${kw("reset", "reset")}.` },
-  week: { name: "week", forms: [], tone: "info",
-    purpose: "So nothing is wasted.",
-    how: say`A limit over seven days: what is left at its ${kw("reset", "reset")} is lost.` },
-  reset: { name: "reset", forms: ["reset", "resets"], tone: "info",
-    purpose: "When you can go on.",
-    how: "The limit starts again from zero." },
-  cache: { name: "cache", forms: ["cache", "cached"], tone: "info",
-    purpose: "Makes the next message cheap.",
-    how: "A chat stays ready for an hour." },
-  context: { name: "context", forms: ["context"], tone: "info",
-    purpose: "Tells what a message costs.",
-    how: "All a chat holds: the more, the dearer." },
-  taskManager: { name: "task-manager", forms: ["task-manager"], tone: "app",
-    purpose: "Keeps a project moving.",
-    how: "Its Claude chat: plans and asks you." },
-  project: { name: "project", forms: [], tone: "app",
-    purpose: "Keeps your things apart.",
-    how: "Own goals, messages and colour." },
-  phase: { name: "phase", forms: ["phase", "phases"], tone: "neutral",
-    purpose: "So you see how far it is.",
-    how: say`A group of ${kw("task", "tasks")} for one part.` },
-  task: { name: "task", forms: [], tone: "neutral",
-    purpose: "So progress can be seen.",
+  afclaude: { name: "AFClaude", forms: [],
+    purpose: "Puts the Claude usage you would leave unused to work on your projects,",
+    how: "and asks when it needs you." },
+  highlight: { name: "highlight", forms: ["highlight", "highlights", "highlighted"],
+    purpose: "For what you want done first.",
+    how: "Highlighted repeating projects start first, all at once. Then other highlighted ones, in list order. Then the other repeating ones, one by one. Then the rest." },
+  run: { name: "run", forms: ["a run", "next run", "last run", "the run", "earlier runs"],
+    purpose: "AFClaude's work while you are away.",
+    how: "It starts in your hours, at the start of a session, if your week has room." },
+  nextRun: { name: "holding until", forms: [],
+    purpose: "When AFClaude goes on by itself.",
+    how: "It is the next session start where a full session still fits your week." },
+  session: { name: "session", forms: ["session", "sessions"],
+    purpose: "Claude counts your use in blocks of 5 hours.",
+    how: "Once a block is full, all work waits for the session end reset." },
+  cache: { name: "cache", forms: ["cache", "cached"],
+    purpose: "Saves usage.",
+    how: "For an hour after a message, Claude still has the chat at hand, so the next message is cheap. Later it reads the whole chat again." },
+  context: { name: "context", forms: ["context"],
+    purpose: "Shows what a message costs.",
+    how: "It is everything the chat holds: the bigger, the more each message uses." },
+  taskManager: { name: "task-manager", forms: ["task-manager"],
+    purpose: "Keeps a project moving while you are away.",
+    how: "One Claude chat per project: it plans, hands out work and asks you." },
+  phase: { name: "phase", forms: ["phase", "phases"],
+    purpose: "Shows how far a project is.",
+    how: say`One part of its plan, made of ${kw("task", "tasks")}.` },
+  task: { name: "task", forms: [],
+    purpose: "Lets progress be seen.",
     how: "One piece of work, small enough to finish." },
-  review: { name: "usage review", forms: ["usage review"], tone: "app",
-    purpose: "Fills your week, out of your way.",
-    how: "Monthly, AFClaude learns how you use it." },
-  decision: { name: "decision", forms: [], tone: "warn",
-    purpose: "So you are not asked twice.",
-    how: "Yours change only with your yes." },
-  question: { name: "question", forms: [], tone: "warn",
-    purpose: "Your say, without stopping all.",
-    how: "Only that work waits." },
-  notice: { name: "notice", forms: [], tone: "app",
-    purpose: "So you know what happened.",
-    how: "Nothing waits on it; dismiss it once read." },
-  sorting: { name: "now or next run", forms: ["now or next run"], tone: "app",
-    purpose: "Saves your usage.",
-    how: say`What is urgent now, the rest in the ${kw("run", "next run")}.` },
-  stalled: { name: "stopped chat", forms: ["stopped chat", "stopped chats"], tone: "warn",
-    purpose: "So your chat is not left idle.",
-    how: say`Stopped at a limit; goes on at the ${kw("reset", "reset")}.` },
-  passkey: { name: "passkey", forms: ["passkey", "passkeys"], tone: "ok",
-    purpose: "Signs in with no password.",
-    how: "A key on your device, useless to fake pages." },
-  secondStep: { name: "second step", forms: ["second step"], tone: "ok",
-    purpose: "Keeps others out.",
-    how: say`A code or ${kw("passkey", "passkey")} after the password.` },
-  recoveryCode: { name: "recovery code", forms: ["recovery code", "recovery codes"], tone: "ok",
-    purpose: "Gets you back in.",
-    how: "Saved at set-up; each works once." },
-  hostChecks: { name: "server checks", forms: ["host checks", "server checks"], tone: "warn",
-    purpose: "Early word of server trouble.",
-    how: "Checked every hour." },
-  claudeAccount: { name: "Claude account", forms: ["Claude account"], tone: "app",
-    purpose: "Does the work and has the limits.",
-    how: "The server is signed in with it." },
-  backup: { name: "safety copy", forms: ["safety copy"], tone: "ok",
-    purpose: "Brings your data back.",
-    how: "A copy a day; a few are kept." },
+  review: { name: "usage review", forms: ["usage review"],
+    purpose: "Lets AFClaude fill your week without getting in your way.",
+    how: "Once a month it studies when and how much you use Claude." },
+  decision: { name: "decision", forms: [],
+    purpose: "Keeps choices stable, so none is forgotten or slowly drifts.",
+    how: "Yours change only with your yes. Two that clash must be resolved." },
+  sprint: { name: "sprint", forms: [],
+    purpose: "For using up your week fast.",
+    how: "Claude works without pauses until the week is full, holding back before a session limit." },
+  passkey: { name: "passkey", forms: ["passkey", "passkeys"],
+    purpose: "Signs you in without a password.",
+    how: "A key kept on your device or security key; a fake page can't use it." },
 };

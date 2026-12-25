@@ -115,6 +115,8 @@ page for, never from the fields the server has.
 
 ### Tooltips and explanations
 
+How their words are written: [18_hint_writing.md](18_hint_writing.md).
+
 - E1. Everything one can press, and every number, state, sign and special word, has one, on mouse hover or
   tap-then-hold (D-458). Plain headings, sentences and areas don't need one; where there is none, the background's
   "nothing here..." answers (D-514). Never one that says nothing: not one that names the kind of thing ("A heading"),
@@ -125,9 +127,10 @@ page for, never from the fields the server has.
 - E4. A word that needs explaining is marked with `kw`, not found by searching. Its entry has a purpose and a "how",
   and may mark further words, never one that leads back (D-465).
 - E5. At most 5 marked words show at once, the text's own and those their explanations use. Every chain ends and
-  nothing is cut off; a text that is too long with its explanations is written again. `npm test` checks all of this.
-- E6. The explanations of the marked words are always there, under the text in the same bubble, each word in its
-  colour; nothing opens by tapping. A hint closes the moment the finger lifts, with no exception, popping with its splatter as on a shake; a mouse's when the
+  nothing is cut off; a text that is too long with its explanations, or so high that the magnifier would have no
+  room on a phone 390 px wide (D-572), is written again. `npm test` checks all of this.
+- E6. The explanations of the marked words are always there, under the text in the same bubble, each word on a blob
+  of its own colour, the same at its explanation (D-585); nothing opens by tapping. A hint closes the moment the finger lifts, with no exception, popping with its splatter as on a shake; a mouse's when the
   pointer leaves; either on a shake (D-552).
 - E7. The bubble wears the colour of what it explains and comes out of it as a drop; under a finger a magnifier
   shows what is beneath.

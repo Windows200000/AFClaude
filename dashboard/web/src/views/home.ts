@@ -23,7 +23,8 @@ function RereadHint(props: { readonly data: HomeData }) {
   if (cache === null || cacheMinutes(cache, props.data.now) > 0) return null;
   const cost = `${cache.rereadSession.toFixed(1)}%`;
   return h(Tooltip, {
-    text: say`Saves usage to know before you send: an answer now costs about ${cost} of a ${kw("session", "session")} extra, once. A message read with the ${kw("run", "next run")} costs nothing extra: the ${kw("cache", "cache")} is cold.`,
+    text: say`Before you send: an answer now takes about ${cost} of your 5 hours extra, once. Read with the ${
+      kw("run", "next run")}, it costs nothing extra.`,
     className: "input-cost",
     children: h("span", { className: statusClass(rereadLevel(cache.rereadSession)) }, `+${cost} if now`),
   });
@@ -48,7 +49,7 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
       project.current
         ? h(Tooltip, {
           text: data.holding.kind === "now" ? say`Being worked on right now, in a ${kw("run", "run")}.`
-            : say`The ${kw("project", "project")} whose turn it is: first in your priority order.`,
+            : "The project whose turn it is: first in your priority order.",
           children: h("span", { className: "tag tag--current" }, "Current"),
         })
         : null,
@@ -64,7 +65,7 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
           button: "Send",
           // the cache figures are the current project's (one task-manager chat per project)
           hint: project.current ? h(RereadHint, { data }) : null,
-          tip: say`Just write. AFClaude decides, ${kw("sorting", "now or next run")}, so that you don't spend usage for nothing.`,
+          tip: say`Just write. It is answered now, or read with the ${kw("run", "next run")}, so no usage is spent for nothing.`,
           onSend: (text, files) => actions.send(project.id, text, files),
         }),
         h(SendState, { threads: project.threads }),
@@ -157,7 +158,7 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
         note("div", "Why nothing gets done right now. It stays here until the sign-in works again.",
           { key: problem.kind, className: "problem", role: "alert" }, [
           h(Tooltip, {
-            text: say`No work starts: the sign-in of the ${kw("claudeAccount", "Claude account")} on the server ran out.`,
+            text: "No work starts: the sign-in of the Claude account on the server ran out.",
             children: h("strong", null, "Claude is signed out"),
           }),
           h("p", null, ["Nothing can run since ", h(TimeAt, { at: problem.since, clock }),

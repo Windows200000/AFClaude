@@ -12,8 +12,17 @@ const link = (to: string | null) => ({ href: `#/queue${to === null ? "" : `/${to
 const page = (state: PriorityState): string =>
   render(h(PriorityDemo, { state, colors: (projects) => projects, link }));
 /** What a reader sees: without the explanations. */
-const seen = (html: string): string => html.replace(/<span[^>]*role="tooltip"[\s\S]*?<\/span>/g, "")
-  .replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+/** What is on screen: without the bubbles, whose marked words are spans inside them. */
+function seen(html: string): string {
+  let depth = 0;
+  let out = "";
+  for (const [part] of html.matchAll(/<[^>]*>|[^<]+/g)) {
+    if (depth > 0) depth += part.startsWith("<span") ? 1 : part === "</span>" ? -1 : 0;
+    else if (part.startsWith("<span") && part.includes('role="tooltip"')) depth = 1;
+    else out += part.startsWith("<") ? " " : part;
+  }
+  return out.replace(/\s+/g, " ");
+}
 const count = (html: string, part: string): number => html.split(part).length - 1;
 
 test("a normal day: one project split, the repeating ones beside the list, nothing on top", () => {

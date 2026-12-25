@@ -29,7 +29,7 @@ test("D-552 D-520: a hint that loses its place is gone at once, not faded where 
 });
 
 test("D-553: the marked words' explanations are always in the bubble, nothing to open", () => {
-  const all = JSON.stringify(renderBubble(say`A ${kw("notice", "notice")} to read.`), ["type", "props", "className",
+  const all = JSON.stringify(renderBubble(say`A ${kw("phase", "phase")} to read.`), ["type", "props", "className",
     "children"]);
   assert.match(all, /kw-more/);
   assert.doesNotMatch(all, /button|aria-expanded/);

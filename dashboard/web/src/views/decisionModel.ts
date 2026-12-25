@@ -245,10 +245,10 @@ export interface Related {
 // the name on the newer one, then the name on the older one
 const HOW: Readonly<Record<LinkKind, readonly [string, string]>> = {
   replaces: ["Replaces", "Replaced by"], conflicts: ["Clashes with", "Clashes with"],
-  refines: ["Sharpens", "Sharpened by"], needs: ["Needs", "Needed by"],
+  refines: ["Makes more exact", "Made more exact by"], needs: ["Needs", "Needed by"],
 };
-const ORDER = ["Replaced by", "Partly replaced by", "Replaces", "Replaces part of", "Clashes with", "Sharpened by",
-  "Sharpens", "Needs", "Needed by", "Also names", "Named in"];
+const ORDER = ["Replaced by", "Partly replaced by", "Replaces", "Replaces part of", "Clashes with", "Made more exact by",
+  "Makes more exact", "Needs", "Needed by", "Also names", "Named in"];
 
 /** The decisions a text names by their numbers. */
 function mentions(decision: Decision): ReadonlySet<number> {

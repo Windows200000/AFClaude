@@ -72,21 +72,21 @@ export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
 
 const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   inbox: "Your start page: what needs you first, then usage, plans and a message box per project.",
-  queue: say`Shows how all your ${kw("project", "projects")} stand, and takes you into one.`,
+  queue: "So you see how your projects stand: all of them at a glance, and into one.",
   priority: "So the right thing comes first: the order your projects are worked in, and what to do now.",
-  chats: say`So nothing is left lying or happens unseen: ${kw("stalled", "stopped chats")} to go on with, and the ones Claude is in.`,
-  decisions: say`So you are not asked twice: your ${kw("decision", "decisions")}, kept in your own words.`,
+  chats: "So nothing is left lying: chats stopped at a limit to go on with, and the ones Claude is in.",
+  decisions: say`To see and change what holds: each ${kw("decision", "decision")}, in your own words.`,
   settings: "Makes it yours: every setting of the install, and who may get in.",
-  general: "The many settings of how AFClaude works, for the whole install and each project.",
+  general: "So AFClaude works your way: every setting, for the whole install and each project.",
   window: "Keeps your day yours: set the hours in which AFClaude may start work.",
   colors: "So you know things at a glance: the colour of every project and meaning, and whose eyes they are checked for.",
   people: "So the right ones get in: who may use AFClaude, and what each may do.",
-  account: say`Keeps your sign-in safe: password, ${kw("passkey", "passkeys")}, ${kw("secondStep", "second step")} and signed-in devices.`,
+  account: say`Keeps your sign-in safe: password, ${kw("passkey", "passkeys")}, second sign-in step and signed-in devices.`,
   prompts: "Lets you shape how Claude works: the texts AFClaude sends when it starts, which you can change.",
-  host: say`So your work survives: whether AFClaude is all right, its ${kw("backup", "safety copies")}, and moving to another server.`,
+  host: "So your work survives: whether AFClaude is all right, its safety copies, and moving to another server.",
   audit: "So changes can be traced and taken back: every one made here, with who and when.",
   login: "Sign in to use the dashboard.",
-  setup: "The first steps after installing.",
+  setup: "So AFClaude can start: the first steps after installing.",
 };
 
 /** The main menu, and the phone's tab bar. */
@@ -196,7 +196,7 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
   const toggle = props.onTogglePause ?? (() => setUnbuilt((shown) => !shown));
   const bar = h("header", { className: "topbar" }, [
     h(Tooltip, {
-      text: say`Uses the Claude usage you would leave unused: ${kw("afclaude", "AFClaude")} works on your projects while you are away. Here you watch and steer it.`,
+      text: say`So you can watch and steer what ${kw("afclaude", "AFClaude")} does for you.`,
       children: h("span", { className: "brand" }, [
         h("span", { className: "brand-mark" }, h(AppIcon, {})),
         h("span", { className: "brand-name" }, "AFClaude"),
@@ -413,7 +413,7 @@ export function Shell(props: ShellProps) {
       : note("div", "A warning about your data. It stays until a copy works again.",
         { className: "banner banner--backup", role: "alert" }, [
         h(Tooltip, {
-          text: say`Without a ${kw("backup", "safety copy")} a mistake can't be undone. The ${kw("hostChecks", "server checks")} show why it stopped.`,
+          text: "Without a safety copy a mistake can't be undone. The server checks show why it stopped.",
           children: h("strong", null, "Safety copy is failing"),
         }),
         h("span", null, `No new safety copy for ${state.backupFailing}. Your data is only on this server until it works `

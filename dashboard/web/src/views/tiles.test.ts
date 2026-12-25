@@ -23,8 +23,8 @@ const tile = (html: string, caption: string): string =>
   html.split('class="tooltip tile').find((part) => part.includes(`>${caption}</span>`)) ?? "";
 
 test("the owner gets every tile, anyone else the two usage lines and the next start (D-298)", () => {
-  assert.deepEqual(captions(of("typical")), ["Session", "Week", "Holding until", "Context", "Cache", "After expiry",
-    "Host checks", "AFClaude / you", "Usage review"]);
+  assert.deepEqual(captions(of("typical")), ["Session", "Week", "Holding until", "Context", "Cache", "Cost after a long break",
+    "Server checks", "AFClaude / you", "Usage review"]);
   assert.deepEqual(captions(of("guest")), ["Session", "Week", "Holding until"]);
   assert.ok(!of("guest").includes('class="donut"'));
   for (const hidden of ["holds back", "Expected at the reset", "usual use", "Last run"]) {
@@ -35,8 +35,8 @@ test("the owner gets every tile, anyone else the two usage lines and the next st
 test("a warm cache shows the minutes left, a cold one says so and marks the next message", () => {
   const warm = of("typical");
   assert.ok(tile(warm, "Cache").includes('status-ok">60m<'));
-  assert.ok(tile(warm, "After expiry").includes('status-ok">2.1%<'));
-  assert.ok(!tile(warm, "After expiry").startsWith(" tile--"), "not edged while it costs nothing yet");
+  assert.ok(tile(warm, "Cost after a long break").includes('status-ok">2.1%<'));
+  assert.ok(!/^ tile--(ok|warn|error|info)/.test(tile(warm, "Cost after a long break")), "not edged while it costs nothing yet");
   assert.ok(tile(of("quiet"), "Cache").includes('status-warn">8m<'));
   const cold = of("problem");
   assert.ok(tile(cold, "Cache").includes('status-info">cold<'));
@@ -46,13 +46,13 @@ test("a warm cache shows the minutes left, a cold one says so and marks the next
 test("the state of each figure shows as a colour", () => {
   const good = of("typical");
   assert.ok(tile(good, "Context").includes('status-ok">80k<'));
-  assert.ok(tile(good, "Host checks").includes('status-ok">✓<'));
+  assert.ok(tile(good, "Server checks").includes('status-ok">✓<'));
   assert.ok(tile(of("quiet"), "Context").includes('status-warn">128k<'));
   const bad = of("problem");
   assert.ok(tile(bad, "Context").startsWith(" tile--error"));
   assert.ok(tile(bad, "Week").startsWith(" tile--warn tile--usage"), tile(bad, "Week").slice(0, 60));
   assert.ok(tile(bad, "Week").includes("bar--warn") && !tile(bad, "Session").includes("bar--warn"));
-  assert.ok(tile(bad, "Host checks").includes('<span class="status-error">1</span><span class="status-warn">2</span>'));
+  assert.ok(tile(bad, "Server checks").includes('<span class="status-error">1</span><span class="status-warn">2</span>'));
   assert.ok(bad.includes("To fix: delete old logs."));
 });
 
@@ -97,7 +97,7 @@ test("a figure that could not be read shows as unknown, its tile stays", () => {
     owner: { ...data.owner, context: null, cache: null, host: null, split: null, review: null },
   });
   assert.equal(captions(html).length, 9);
-  for (const caption of ["Session", "Week", "Context", "Cache", "After expiry", "Host checks"]) {
+  for (const caption of ["Session", "Week", "Context", "Cache", "Cost after a long break", "Server checks"]) {
     assert.ok(tile(html, caption).includes(">?<"), `${caption} must say it is unknown`);
   }
 });
@@ -105,7 +105,7 @@ test("a figure that could not be read shows as unknown, its tile stays", () => {
 test("a usage reading older than half an hour says how old it is instead of its reset", () => {
   const old = tile(of("problem"), "Week");
   assert.ok(old.includes('<span class="note-old">read 4h ago</span>'), old);
-  assert.ok(old.includes("Resets "), "the reset stays in the tooltip");
+  assert.ok(old.includes("Weekly usage reset: "), "the reset stays in the tooltip");
   assert.ok(!of("typical").includes("note-old"));
 });
 
@@ -132,7 +132,7 @@ test("old host check results are not shown as fine", () => {
   const data = sample("typical");
   assert.ok(data.owner !== null && data.owner.host !== null);
   const host = { ...data.owner.host, ranAt: "2027-03-17T09:00:00+01:00" };
-  assert.ok(tile(tiles({ ...data, owner: { ...data.owner, host } }), "Host checks").includes('status-warn">old<'));
+  assert.ok(tile(tiles({ ...data, owner: { ...data.owner, host } }), "Server checks").includes('status-warn">old<'));
 });
 
 test("minutes left and the price colour", () => {

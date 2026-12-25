@@ -201,16 +201,16 @@ export function accountTiles(data: AccountData, clock: Clock): readonly TileStat
   const waiting = data.passkeys.filter((key) => key.pending_until !== null || key.disabled_at !== null).length;
   const keys = data.passkeys.length;
   const bare = data.hasPassword && data.appSince === null;
-  const app: TileState = { id: "app", name: "Second step", ...(data.appSince === null
+  const app: TileState = { id: "app", name: "Second sign-in step", ...(data.appSince === null
     ? (bare ? { tone: "warn" as const, line: "Not set up" } : { line: "None" })
     : { tone: "ok" as const, line: ["App added ", h(Age, { at: data.appSince, clock }), " ago"] }),
-    tip: say`Keeps others out even with your password: your authenticator app gives the codes for the ${kw("secondStep", "second step")}.` };
+    tip: "Keeps others out even with your password: your authenticator app gives the codes of the second sign-in step." };
   const tiles: TileState[] = [
     ...(data.hasPassword ? [{ id: "password" as const, name: "Password", tone: "ok" as const, line: "Set",
       tip: "What you sign in with. Open it to change it; that signs your other devices out." }] : []),
     { id: "codes", name: "Recovery codes", tone: data.codesLeft <= FEW_CODES ? "warn" : "ok",
       line: data.codesLeft === 1 ? "1 code left" : `${data.codesLeft} codes left`,
-      tip: say`Gets you back in without your app: each ${kw("recoveryCode", "recovery code")} works once.` },
+      tip: "Gets you back in when your app is gone: each recovery code is a spare and works once." },
     { id: "passkeys", name: "Passkeys", ...(waiting > 0
       ? { tone: "warn" as const, line: `${waiting} to look at` }
       : keys === 0 ? { line: "None" } : { tone: "ok" as const, line: keys === 1 ? "1 passkey" : `${keys} passkeys` }),
@@ -296,7 +296,7 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
       rows: data.sessions.map((item) => ({ id: item.id, label: item.label,
         detail: item.current ? null : h(Age, { at: item.lastSeen, clock }) })),
       action: "Sign out", all: "Sign out all others", empty: "Nowhere else.", busy,
-      row: "A browser signed in as you, with when it was last used.",
+      row: "So you can spot a stranger: a browser signed in as you, and when it was last used.",
       one: "Signs that browser out; it has to sign in again.",
       every: "Signs out everywhere but here.",
       onRemove: actions.endSession, onRemoveAll: actions.endOtherSessions }),
@@ -305,7 +305,7 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
       rows: data.devices.map((item) => ({ id: item.id, label: item.label,
         detail: ["added ", h(Age, { at: item.added, clock }), " ago"] })),
       action: "Forget", all: "Forget all", empty: "Every device is asked for a code.", busy,
-      row: "A device that skips the code, with when you allowed it.",
+      row: "So you know which devices skip the code, and since when.",
       one: "Asks this device for a code again at its next sign-in.",
       every: "Asks every device for a code again at their next sign-in.",
       onRemove: actions.forgetDevice, onRemoveAll: actions.forgetAllDevices }),

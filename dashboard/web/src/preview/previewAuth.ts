@@ -30,7 +30,7 @@ export const SIGN_IN_ANSWERS = [
   { id: "no_access", label: "No access yet" },
   { id: "passkey_synced", label: "The passkey is a synced one" },
   { id: "passkey_cancelled", label: "Passkey cancelled" },
-  { id: "provider_failed", label: "Back from the provider with an error" },
+  { id: "provider_failed", label: "Back from the sign-in service with an error" },
 ] as const;
 
 export const SETUP_ANSWERS = [
@@ -54,8 +54,8 @@ export const ACCOUNT_ANSWERS = [
   { id: "step_up_synced", label: "Confirm it: the passkey is a synced one" },
   { id: "step_up_blocked", label: "Confirm it: sign-in window blocked" },
   { id: "step_up_closed", label: "Confirm it: sign-in window closed" },
-  { id: "step_up_other", label: "Confirm it: other account at the provider" },
-  { id: "step_up_not_fresh", label: "Confirm it: provider didn't ask again" },
+  { id: "step_up_other", label: "Confirm it: other account at the sign-in service" },
+  { id: "step_up_not_fresh", label: "Confirm it: sign-in service didn't ask again" },
   { id: "step_up_none", label: "Confirm it: nothing can" },
   { id: "away", label: "Server away" },
   { id: "synced", label: "A new passkey is a synced one" },

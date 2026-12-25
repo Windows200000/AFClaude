@@ -186,7 +186,7 @@ export function CodeInput() {
 
 export function RecoveryInput() {
   return h(Input, { label: "Recovery code", name: "code", autocomplete: "off", pattern: RECOVERY_CODE_PATTERN,
-    maxlength: MAX_CODE, tip: say`Gets you in without your app: one ${kw("recoveryCode", "recovery code")}, each works once.` });
+    maxlength: MAX_CODE, tip: "Gets you in when your app is gone: a spare code. Each works once." });
 }
 
 /** A yes or no as a button that fills while it is yes (guideline S2: no checkbox). The form reads it as

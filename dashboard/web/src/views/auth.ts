@@ -49,7 +49,7 @@ export function AuthCard(props: { readonly title: string; readonly stage?: 0 | 1
   }, [problem]);
   return h("div", { ref, onSubmit: sendingNow,
     ...(color === null ? { className: "auth" } : { className: "auth themed", style: projectVars(color) }) }, [
-    note("p", say`Uses the usage you would leave unused: ${kw("afclaude", "AFClaude")} works on your projects while you are away. This is its dashboard.`,
+    note("p", say`So you can watch and steer what ${kw("afclaude", "AFClaude")} does for you: sign in here.`,
       { className: "auth-brand" }, [h("span", { className: "brand-mark" }, h(AppIcon, {})), "AFClaude"]),
     stage === undefined ? null : h("p", { className: "auth-step" }, [`Step ${stage + 1} of 3`, h(Trail, { stage })]),
     h("h1", { tabIndex: -1 }, props.title),
@@ -125,8 +125,8 @@ export function SignIn(props: SignInProps) {
         busy: props.busy,
         onSend: (value) => props.onSignIn(value("username"), value("password")),
         children: [
-          h(Input, { label: "Name", tip: "The name of your sign-in, chosen when it was set up.", name: "username", autocomplete: "username", maxlength: MAX_NAME }),
-          h(Input, { label: "Password", tip: "The password of your sign-in. A code is asked for next, if you have one.", name: "password", type: "password", autocomplete: "current-password",
+          h(Input, { label: "Name", tip: "So AFClaude knows who you are: the name chosen when your sign-in was set up.", name: "username", autocomplete: "username", maxlength: MAX_NAME }),
+          h(Input, { label: "Password", tip: "So only you get in: your password. A code is asked for next, if you have one.", name: "password", type: "password", autocomplete: "current-password",
             maxlength: MAX_PASSWORD_INPUT }),
           h(ErrorText, { of: error, text: error === null ? null : failureText(error, "Name or password is wrong.") }),
           h(Submit, { text: "Sign in", tip: "Sends name and password; Enter does the same.", busy: props.busy }),
@@ -271,7 +271,7 @@ export function RecoveryCodes(props: { readonly codes: readonly string[]; readon
   const error = props.error ?? null;
   const [saved, setSaved] = useState(false);
   return h("div", { className: "codes" }, [
-    note("p", say`So you are never locked out. Keep these apart from your phone: each is a ${kw("recoveryCode", "recovery code")}.`, {},
+    note("p", "So you are never locked out: each is a spare code for when your app is gone. Keep them apart from your phone.", {},
       "Each works once if you lose your app. They are shown only now."),
     props.note === undefined ? null : note("p", "Your old codes stay until you finish here.", {},
       props.note),

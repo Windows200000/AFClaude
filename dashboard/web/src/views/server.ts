@@ -126,7 +126,7 @@ function Verdict(props: { readonly data: ServerState; readonly actions: ServerAc
   const found = troubles(data);
   const toggle = (): void => setOpen(!open);
   const again = h(BlockButton, { label: data.checking ? "Checking…" : "Check again", spot: "check", disabled: data.checking,
-    tip: say`Runs the ${kw("hostChecks", "server checks")} now, for right after you fixed something.`,
+    tip: "Runs the server checks now, for right after you fixed something.",
     onPress: actions.check });
   const tip = `Whether AFClaude is all right. Checked ${ago(facts.checkedAt, facts.now)}. Press for every check.`;
   return h("div", { className: "sv-verdicts" }, [
@@ -256,7 +256,7 @@ function Back(props: { readonly data: ServerState; readonly actions: ServerActio
     h(Track, { data, bar, at, moved, onMove: move }),
     h("div", { className: "sv-buttons" }, [
       h(Button, { text: data.copying ? "Copying…" : "Make a copy now", spot: "copy", busy: data.copying,
-        tip: say`Makes a ${kw("backup", "safety copy")} right away, besides the daily one. It asks that it is you first.`,
+        tip: "Makes a safety copy right away, besides the daily one. It asks that it is you first.",
         onClick: actions.copyNow }),
       h("span", { className: moved ? "sv-go" : "sv-go sv-go--rest" }, h(Button, { text: "Go back to here", quiet: false,
         busy: !moved, tip: "Checks it is you, then shows what would be lost and the steps to do on the server.",
@@ -280,11 +280,11 @@ function Tiles(props: { readonly data: ServerState }) {
     h("span", { className: "tile-caption" }, caption), h("span", { className: "tile-value" }, value)]);
   return h("div", { className: "sv-server" }, [
     h("div", { className: "sv-tiles" }, [
-      tile("Free", sizeWords(disk), `Room left where AFClaude's data is. The copies take ${sizeWords(copied)}.`),
+      tile("Free", sizeWords(disk), `So the server doesn't run full: the room left where AFClaude's data is. The copies take ${sizeWords(copied)}.`),
       tile("Last copy", facts.backup.at === null ? "none" : formatAge(facts.backup.at, facts.now),
-        facts.backup.at === null ? "No daily copy has been made yet." : `The last good daily copy, ${
+        facts.backup.at === null ? "No daily copy has been made yet." : `So your data can come back: the last good daily copy, ${
           formatFull(facts.backup.at, facts.timeZone)}. ${facts.backup.kept} are kept; you set how many in General.`),
-      h(Tooltip, { text: "The version running here. Press for this server's name and folders.", control: true,
+      h(Tooltip, { text: "So you know what is running here. Press for this server's name and folders.", control: true,
         className: "sv-tile-wrap", children: h("button", { type: "button", className: "tile sv-tile", "data-spot": "version", "aria-expanded": open ? "true" : "false",
           onClick: () => setOpen(!open) }, [h("span", { className: "tile-caption" }, "AFClaude"),
           h("span", { className: "tile-value" }, data.version)]) }),
@@ -366,7 +366,7 @@ function MoveSteps(props: { readonly data: ServerState; readonly actions: Server
     step === 0 ? h(Fragment, null, [
       h("div", { className: "sv-buttons" }, h(Check, { name: "login", label: "Claude sign-in goes along", initial: login,
         onChange: setLogin,
-        tip: say`Puts your ${kw("claudeAccount", "Claude account")} sign-in in the file, so the new server can work at once.` })),
+        tip: "Puts your Claude account sign-in in the file, so the new server can work at once." })),
       login ? note("p", "Using it on both servers signs one out.", { className: "sv-alert" },
         "Whoever has the file and its password can use your Claude account.")
         : note("p", "The sign-in stays out of the file.", {}, "You will sign in to Claude again on the new server."),
@@ -401,7 +401,7 @@ function MoveSteps(props: { readonly data: ServerState; readonly actions: Server
       ],
     }),
     choices === null ? null : h(Dialog, { title: "Move AFClaude away?", onClose: () => setChoices(null), children: [
-      note("p", say`So two servers never work on the same projects with one ${kw("claudeAccount", "Claude account")}.`, {},
+      note("p", "So two servers never work on the same projects with one Claude account.", {},
         "This server stops working for good once the file is made. Only an owner can unlock it, on the server."),
       h("p", { className: "sv-buttons" }, [
         h(Button, { text: "Yes, move", quiet: false, tip: "Checks it is you, then starts making the file.", onClick: () => {

@@ -2,7 +2,7 @@
 // its message box and conversations as on Home (D-461), its plan as Home's step tiles (D-453), then a row of
 // tiles that open in place (lately, goals, reports, proposals) or lead on (decisions), and last its settings.
 // A repeating project shows its steps, when it runs next and how the last run went instead of a plan.
-import { kw, say } from "../glossary.ts";
+import { join, kw, say } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
 import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
@@ -54,7 +54,7 @@ function Head(props: PageProps) {
   return h(Blocks, { kind: "column", className: "pp-head" }, h(Block, {
     project,
     name: project.name,
-    tip: `${project.name}, known by its colour, ${colorName(project.color)}. ${standing(project)}`,
+    tip: join([`${project.name}, known by its colour, ${colorName(project.color)}.`, standing(project)]),
     size: "large",
     look: project.paused ? "drained" : "full",
     marked: project.highlighted === true,
@@ -114,7 +114,7 @@ function Conversation(props: PageProps) {
         placeholder: isEmpty(project) ? "Say what it should do first" : "Message…",
         label: `Message to ${project.name}`,
         button: "Send",
-        tip: say`Just write. AFClaude decides, ${kw("sorting", "now or next run")}, so that you don't spend usage for nothing.`,
+        tip: say`Just write. It is answered now, or read with the ${kw("run", "next run")}, so no usage is spent for nothing.`,
         onSend: (text, files) => actions.send(project.id, text, files),
       }),
       h(SendState, { threads: project.threads }),
@@ -271,15 +271,15 @@ function Tiles(props: PageProps & { readonly decisions: LinkProps }) {
   return h("section", { className: "pp-more" }, [
     h("div", { className: "pp-tiles", ref: tiles, "data-one": true }, [
       project.lately.length === 0 ? null : drawer("lately", "Lately", String(project.lately.length),
-        "What was done, the newest first."),
+        "So you see what happened: what was done, the newest first."),
       project.goals.length === 0 ? null : drawer("goals", "Goals", `${goalsDone}/${project.goals.length}`,
         "What the project is meant to reach, and how much of it is."),
       project.reports.length === 0 ? null : drawer("reports", "Reports", String(project.reports.length),
-        "Longer write-ups and the project's other documents."),
-      project.suggestions.length === 0 ? null : drawer("suggestions", "Proposed",
-        String(project.suggestions.length), "What AFClaude's workers propose. Nothing happens until you answer."),
+        "To read more: longer write-ups and the project's other documents."),
+      project.suggestions.length === 0 ? null : drawer("suggestions", "Suggested by Claude",
+        String(project.suggestions.length), "What Claude's helper chats suggest. Nothing happens until you answer."),
       h(Tooltip, {
-        key: "decisions", text: "Opens what was decided for this project, in the words used.", control: true,
+        key: "decisions", text: say`To see and change what holds here: this project's ${kw("decision", "decisions")}, in the words used.`, control: true,
         className: "pp-tile-wrap",
         children: h("a", { className: "pp-tile", href: decisions.href, onClick: (event: MouseEvent) => {
           const tile = event.currentTarget as Element;
@@ -303,7 +303,7 @@ function Where(props: PageProps) {
     control: true, children: h("button", { type: "button", className: quiet ? "button button--quiet" : "button",
       onClick: onPress }, label) });
   return h("div", { className: "pp-where" }, [
-    note("h3", "The server itself, or a space only this project has.", {}, "Where its chats run"),
+    note("h3", "So you decide how far its chats can reach: the server itself, or a space only this project has.", {}, "Where its chats run"),
     h(PlaceChoice, { value: place, onChoose: (next) => {
       if (next === "server" && newcomers.length > 0) return setAsking(true);
       setAsking(false);
@@ -341,7 +341,7 @@ function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
   });
   return h("section", { className: "pp-settings" }, [
     h(Tooltip, {
-      text: manage ? "What this project is called and for, how it looks and who is in it."
+      text: manage ? "To change what this project is called and for, its colour and who is in it."
         : "What this project is for, and its colour.",
       control: true,
       className: "pp-line-wrap",

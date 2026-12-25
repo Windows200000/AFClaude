@@ -1,5 +1,6 @@
 // What the Projects list and a project's page share: how a project stands in a few words, and its plan as a
 // block's step marks.
+import { join, kw, say, type Text } from "../glossary.ts";
 import { formatEta, formatWhen } from "../format.ts";
 import type { Step, StepState } from "./shapes.ts";
 import type { Phase, PhaseState } from "./types.ts";
@@ -48,12 +49,12 @@ export const forYou = (project: ProjectInfo): number =>
   project.canWrite ? project.threads.filter((thread) => thread.needsYou).length : 0;
 
 /** What a block's explanation says after its name: how it stands. */
-export function standing(project: ProjectInfo): string {
+export function standing(project: ProjectInfo): Text {
   const { done, total } = progress(project.phases);
-  const plan = project.background !== null || total === 0 ? "" : ` Its plan: ${done} of ${total} done.`;
-  const first = project.highlighted ? " Highlighted: it goes before everything else." : "";
+  const plan = project.highlighted || project.background !== null || total === 0 ? null : say` ${done} of ${total} ${kw("phase", "phases")} done.`;
+  const first = project.highlighted ? say` ${kw("highlight", "Highlighted")}: you get it first.` : null;
   const inHand = project.background !== null ? "" : project.phases.filter((phase) => phase.state === "doing"
     && phase.subtasks.length > 0).map((phase) => ` ${phase.name}: ${partsOf(phase).done} of ${phase.subtasks.length} done.`)
     .join("");
-  return `${STATE_TIPS[stateOf(project)]}${plan}${inHand}${first}`;
+  return join([STATE_TIPS[stateOf(project)], plan, inHand, first], "");
 }

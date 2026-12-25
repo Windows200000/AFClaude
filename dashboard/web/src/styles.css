@@ -940,6 +940,11 @@ h3 {
   white-space: nowrap;
 }
 
+/* a name longer than its third of the row takes a second line */
+.tile--long .tile-caption {
+  white-space: normal;
+}
+
 /* the smallest phones: "AFClaude / you" must still fit a third of the row */
 @media (max-width: 370px) {
   .tile {
@@ -4233,23 +4238,23 @@ button.pill::before {
 /* ---- words explained further (glossary.ts, D-465) ------------------------- */
 
 /* a chip of the page's own ground: the word's colour stays readable on any bubble's paint */
+/* a marked word on a blob of its own colour, the same where it is explained (D-585); the colours are chosen
+   against the hint's own when it opens (tipColor.ts blobsFor) */
 .kw {
-  --kw: var(--fg);
-  padding: 0 0.2em;
-  border-radius: 4px;
-  background: var(--bg);
-  color: var(--kw);
-  font-weight: 650;
-  text-decoration: underline 2px color-mix(in srgb, var(--kw) 55%, transparent);
-  text-underline-offset: 2px;
+  padding: 0 0.3em;
+  border-radius: 0.7em 0.45em 0.65em 0.4em / 0.55em 0.7em 0.45em 0.65em;
+  background: var(--blob, var(--fg));
+  color: var(--kw-on, var(--bg));
+  font-weight: 750;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
 
-.kw--app { --kw: var(--accent-text); }
-.kw--ok { --kw: var(--status-ok); }
-.kw--warn { --kw: var(--status-warn); }
-.kw--info { --kw: var(--status-info); }
+.kw--0 { --blob: var(--kw0); }
+.kw--1 { --blob: var(--kw1); }
+.kw--2 { --blob: var(--kw2); }
+.kw--3 { --blob: var(--kw3); }
+.kw--4 { --blob: var(--kw4); }
 
 /* a bubble with marked words has their explanations under its text: wider, so that it stays low */
 .tooltip-bubble:has(.kw-more) {
@@ -4264,17 +4269,6 @@ button.pill::before {
   font-weight: 400;
   text-align: left;
   white-space: normal;
-}
-
-/* on the hint's own colour the word's colour may not be readable: it stands out by weight */
-.kw-more > strong {
-  color: inherit;
-  font-weight: 800;
-}
-
-.kw-more .kw {
-  padding: 0;
-  background: none;
 }
 
 /* ---- decisions ------------------------------------------------------------ */

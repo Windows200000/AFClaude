@@ -57,7 +57,7 @@ export function messageTip(messages: readonly Message[], index: number, clock: C
   }
   if (message.failed === true) return `${mine} It did not arrive and is still here: press Try again.`;
   if (message.sorting === true) {
-    return say`Your message, on its way. AFClaude is deciding: ${kw("sorting", "now or next run")}.`;
+    return say`Your message, on its way. AFClaude decides: answered now, or read with the ${kw("run", "next run")}.`;
   }
   if (message.heldUntil !== undefined) {
     return `${mine} Claude can't take it yet, so it is handed over ${at(message.heldUntil, clock)}.`;

@@ -67,7 +67,7 @@ function Values(props: { readonly change: Change; readonly back: boolean }) {
   if (detail.kind === "secret") return null;
   return h("span", { ...themed("hi-values", project), "data-one": true },
     ([["Before", detail.before, props.back], ["After", detail.after, !props.back]] as const).map(([word, value, on]) =>
-      note("span", `${word} the change.`, { key: word, className: "hi-value flow", "data-on": on ? "true" : "false" },
+      note("span", word === "Before" ? "How it was before, to compare." : "How it is since the change.", { key: word, className: "hi-value flow", "data-on": on ? "true" : "false" },
         [h("span", { className: "unseen" }, `${word}: `), value])));
 }
 

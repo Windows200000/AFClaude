@@ -106,10 +106,11 @@ function Usage(props: { readonly data: HomeData; readonly clock: Clock }) {
   const { data, clock } = props;
   const { usage, owner } = data;
   const read = usage.readAt === null ? "Not read yet." : `Read ${formatAge(usage.readAt, clock.now)} ago.`;
-  const resets = (meter: Meter | null): Text | null => {
+  const resets = (meter: Meter | null, kind: "session" | "week"): Text | null => {
     if (meter === null) return null;
     if (meter.resetsAt === null) return "It starts with the next use.";
-    return say`${kw("reset", "Resets")} ${formatFull(meter.resetsAt, clock.timeZone)}.`;
+    return kind === "week" ? `Weekly usage reset: ${formatFull(meter.resetsAt, clock.timeZone)}.`
+      : say`${kw("session", "Session")} end reset: ${formatFull(meter.resetsAt, clock.timeZone)}.`;
   };
   const fill = owner?.fill ?? null;
   const forecast = owner?.forecast ?? null;
@@ -122,14 +123,12 @@ function Usage(props: { readonly data: HomeData; readonly clock: Clock }) {
       readAt: usage.readAt,
       level: meterLevel(usage.session),
       tip: lines(
-        say`How much Claude you can use right now: this 5-hour ${kw("session", "session")}. At 100% everything waits.`,
-        resets(usage.session),
-        fill === null || fill.toFullMs === null ? null
-          : say`A ${kw("run", "run")} usually fills it in ${formatDuration(fill.toFullMs)}.`,
-        fill === null || fill.lastRun === null ? null : `Last one ${formatAge(fill.lastRun.at, clock.now)} ago: `
-          + `${fill.lastRun.from}% to ${fill.lastRun.to}%.`,
+        "So you see what is left now. At 100% all work waits.",
+        resets(usage.session, "session"),
+        fill === null || fill.toFullMs === null || fill.lastRun === null ? null
+          : `A fill takes ${formatDuration(fill.toFullMs)}; last one ${fill.lastRun.from}% to ${fill.lastRun.to}%.`,
         fill === null || fill.topUpAt === null ? null
-          : `What is left is used from ${formatFull(fill.topUpAt, clock.timeZone)}.`,
+          : `One more go from ${formatFull(fill.topUpAt, clock.timeZone)}.`,
         read,
       ),
     }),
@@ -140,13 +139,12 @@ function Usage(props: { readonly data: HomeData; readonly clock: Clock }) {
       readAt: usage.readAt,
       level: meterLevel(usage.week) ?? (overWeek ? "warn" : undefined),
       tip: lines(
-        say`Your ${kw("week", "week's limit")}, shared by ${data.owner === null ? "the owner" : "you"} and ${
-          kw("afclaude", "AFClaude")}. What is not used is lost.`,
-        resets(usage.week),
+        `Your weekly limit, shared with AFClaude${data.owner === null ? " by the owner" : ""}. Unused is lost.`,
+        resets(usage.week, "week"),
         // the forecast is the owner's: anyone else reads only what the bar itself says
-        forecast === null ? null : `Expected at the end: ~${forecast.weekEnd}%, with your usual use.`,
-        forecast === null ? null : `AFClaude holds back above ${forecast.threshold}%, to leave you one full stretch.`,
-        read,
+        forecast === null ? null : say`AFClaude holds back above ${forecast.threshold}%, to leave you one full ${
+          kw("session", "session")}.`,
+        forecast === null ? read : `Expected at the end: ~${forecast.weekEnd}%. ${read}`,
       ),
     }),
   ];
@@ -179,8 +177,7 @@ function Holding(props: { readonly data: HomeData; readonly clock: Clock }) {
     value = h(WhenText, { at: holding.at, clock });
     tip = lines(
       "When work goes on by itself, without using what you need.",
-      say`Next start: ${formatFull(holding.at, clock.timeZone)}, if a full ${kw("session", "session")} then fits in the ${
-        kw("week", "week")}.`,
+      say`Next start: ${formatFull(holding.at, clock.timeZone)}, if a full ${kw("session", "session")} still fits your weekly limit.`,
       expected === null ? null : `With your usual use: ${formatFull(expected, clock.timeZone)}.`,
     );
   }
@@ -202,9 +199,9 @@ function Context(props: { readonly context: ContextStatus | null }) {
     value: context === null ? "?" : `${context.estimated ? "~" : ""}${kTokens(context.tokens)}`,
     ...(context === null ? {} : { level: contextLevel(context) }),
     tip: context === null ? "How heavy the task-manager's chat has become could not be read." : lines(
-      say`Keeps messages affordable: the ${kw("context", "context")} of the ${kw("taskManager", "task-manager")}.`,
-      `${kTokens(context.tokens)} of ${kTokens(context.threshold)}; then it hands over to a fresh chat.`,
-      `A fresh chat pays off above about ${kTokens(context.breakEven)}.`,
+      say`So messages stay cheap: the ${kw("context", "context")} of the project's main chat.`,
+      `${kTokens(context.tokens)} of ${kTokens(context.threshold)}; then the chat is cleared and goes on from its notes.`,
+      `Clearing saves usage above about ${kTokens(context.breakEven)}.`,
     ),
   });
 }
@@ -231,24 +228,24 @@ function Reread(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
   const { cache, context } = props.owner;
   const cold = cache !== null && cacheMinutes(cache, props.clock.now) === 0;
   return h(Tile, {
-    caption: cold ? "Next message" : "After expiry",
+    caption: cold ? "Next message" : "Cost after a long break",
     value: cache === null ? "?" : percentText(cache.rereadSession),
     ...(cache === null ? {} : { level: rereadLevel(cache.rereadSession) }),
     quiet: !cold,
+    className: "tile--long",
     tip: cache === null ? "What a message costs once the chat is cold could not be read." : lines(
-      say`Know what a message costs: once the ${kw("cache", "cache")} is cold, the whole chat is read again.`,
-      say`${cold ? "Now" : "Then"} that is this much of a ${kw("session", "session")} extra, once, and about ${
-        cache.rereadWeek.toFixed(2)}% of the week.`,
-      context === null ? null : `It reads ${kTokens(context.tokens)}.`,
+      say`So a break brings no surprise: what the first message ${cold ? "now takes" : "then takes"} extra, as the ${
+        kw("cache", "cache")} is cold.`,
+      `Once, and about ${cache.rereadWeek.toFixed(2)}% of the week.`,
     ),
   });
 }
 
 function HostChecks(props: { readonly host: HostStatus | null; readonly clock: Clock }) {
   const { host, clock } = props;
-  const what = say`Warns you early if AFClaude's server is in trouble: the ${kw("hostChecks", "server checks")}.`;
+  const what = "Warns you early if AFClaude's server is in trouble: the server checks.";
   if (host === null) {
-    return h(Tile, { caption: "Host checks", value: "?", tip: lines(what, "No result yet.") });
+    return h(Tile, { caption: "Server checks", value: "?", tip: lines(what, "No result yet.") });
   }
   const failed = host.issues.filter((issue) => issue.level === "fail");
   const warned = host.issues.filter((issue) => issue.level === "warn");
@@ -260,7 +257,7 @@ function HostChecks(props: { readonly host: HostStatus | null; readonly clock: C
     warned.length === 0 ? null : h("span", { className: "status-warn" }, String(warned.length)),
   ].filter((count) => count !== null);
   return h(Tile, {
-    caption: "Host checks",
+    caption: "Server checks",
     value: counts.length > 0 ? h("span", { className: "tile-counts" }, counts) : stale ? "old" : "✓",
     level,
     tip: lines(
@@ -303,7 +300,7 @@ function Split(props: { readonly owner: OwnerStatus }) {
     caption: "AFClaude / you",
     value: share === null ? "–" : h(Donut, { share }),
     tip: lines(
-      say`Shows who used this ${kw("week", "week")}, so you see that AFClaude stays out of your way.`,
+      "Shows who used your weekly limit, so you see that AFClaude stays out of your way.",
       split === null ? "Not enough readings yet."
         : share === null ? null : `AFClaude ${share}%, you ${100 - share}% so far.`,
       split === null ? null : "Its work and design chats count as its own, all else as yours, other devices included.",

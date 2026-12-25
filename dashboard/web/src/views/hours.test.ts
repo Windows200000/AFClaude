@@ -142,5 +142,5 @@ test("with the simple rule nothing is kept for you, so it is not asked (D-538)",
     render(h(Hours, { data: { ...sample("normal"), usageModel }, actions: ACTIONS }) as VNode);
   assert.ok(draw("pacing").includes("Kept for you"));
   assert.ok(!draw("linear").includes("Kept for you"));
-  assert.ok(draw("linear").includes("Last hours before the week resets"));
+  assert.ok(draw("linear").includes("Last hours before the weekly usage reset"));
 });
