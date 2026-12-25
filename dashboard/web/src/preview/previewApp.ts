@@ -35,12 +35,14 @@ import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS
 import { DecisionsDemo, NotesDemo } from "./recordsDemo.ts";
 import { DECISION_STATES, NOTES_STATES, type DecisionState, type NotesState } from "./recordSamples.ts";
 import { HOURS_STATES, HoursDemo, type HoursState } from "./hoursDemo.ts";
+import { STALLED_STATES, StalledDemo, type StalledState } from "./stalledDemo.ts";
 import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
 
 const SCREENS = [
   { name: "inbox", label: "Home" },
   { name: "queue", label: "Projects" },
   { name: "decisions", label: "Decisions" },
+  { name: "stalled", label: "Stopped" },
   { name: "docs", label: "Notes" },
   { name: "window", label: "Hours" },
   { name: "login", label: "Sign in" },
@@ -246,6 +248,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [decisionState, setDecisionState] = useState<DecisionState>("normal");
   const [notesState, setNotesState] = useState<NotesState>("normal");
   const [hoursState, setHoursState] = useState<HoursState>("normal");
+  const [stalledState, setStalledState] = useState<StalledState>("normal");
   const [askZone, setAskZone] = useState(false);
   // "Play again": the screen starts over, with its paint
   const [round, setRound] = useState(0);
@@ -321,6 +324,8 @@ export function PreviewApp(props: PreviewAppProps) {
       onChange: (next) => setNotesState(NOTES_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "window" ? { value: hoursState, options: HOURS_STATES,
       onChange: (next) => setHoursState(HOURS_STATES.find((item) => item.id === next)?.id ?? "normal") }
+    : view === "stalled" ? { value: stalledState, options: STALLED_STATES,
+      onChange: (next) => setStalledState(STALLED_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "queue" ? { value: projects.state, options: PROJECT_STATES,
       onChange: (next) => {
         if (!isProjectsState(next)) return;
@@ -352,13 +357,16 @@ export function PreviewApp(props: PreviewAppProps) {
     fileTest ? h(FileTest, null) : h(Shell, {
       env,
       // what someone without the right sees: the page is not in their menu, and its address says nothing
-      state: view === "window" && hoursState === "guest" ? { ...shellState(data), role: "viewer" }
+      state: (view === "window" && hoursState === "guest") || (view === "stalled" && stalledState === "guest")
+        ? { ...shellState(data), role: "viewer" }
         : shellState(data),
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
       home: h(Home, { key: scenario, data: seen, actions }),
       decisions: h(DecisionsDemo, { key: decisionState, state: decisionState }),
       notes: h(NotesDemo, { key: notesState, state: notesState }),
+      stalled: h(StalledDemo, { key: stalledState, state: stalledState, now: data.now, timeZone: data.timeZone,
+        paused: data.paused !== null }),
       hours: h(HoursDemo, { key: hoursState, state: hoursState, now: data.now, timeZone: data.timeZone,
         paused: data.paused !== null }),
       login: h(SignInDemo, { key: `${signInAnswer} ${round}`, answer: signInAnswer,
