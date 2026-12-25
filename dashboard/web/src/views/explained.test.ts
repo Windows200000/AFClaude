@@ -10,6 +10,7 @@ import { SESSION_STATES, sessionsRole, sessionsSample, viewerProjects } from "..
 import { SessionsPage } from "./sessions.ts";
 import { HISTORY_STATES, historyRole, historySample } from "../preview/historyDemo.ts";
 import { HistoryPage } from "./history.ts";
+import { PRIORITY_STATES, PriorityDemo, prioritySample } from "../preview/priorityDemo.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h, type VNode } from "preact";
@@ -124,7 +125,7 @@ test("the check sees what has no explanation", () => {
 test("every page of the preview explains everything on it", () => {
   for (const scenario of SCENARIOS.map((item) => item.id)) {
     for (const path of ["/", "/login", "/setup", "/account", "/settings", "/decisions", "/docs", "/window", "/status", "/stalled", "/queue", "/queue/garden",
-      "/queue/recipes", "/queue/photos", "/queue/blog", "/queue/self", "/queue/new", "/nope"]) {
+      "/queue/recipes", "/queue/photos", "/queue/blog", "/queue/self", "/queue/new", "/priority", "/nope"]) {
       const env = { pathname: () => path, pushState: nothing, replaceState: nothing, onPopState: () => nothing };
       check(`${scenario} ${path}`, h(PreviewApp, { env, scenario }));
     }
@@ -157,6 +158,14 @@ test("the History page explains everything in each of its states", () => {
     check(`history ${id}`, h(HistoryPage, { data: historySample(id, now, projects), clock: { now,
       timeZone: "Europe/Berlin" }, actions: { reload: nothing, older: nothing, undo: nothing },
       role: historyRole(id), projects: projects.slice(0, 1).map((project) => project.id) }));
+  }
+});
+
+test("the Priority page explains everything in each of its states, with rows open", () => {
+  for (const { id } of PRIORITY_STATES) {
+    const all = new Set(prioritySample(id).order.map((leaf) => leaf.id));
+    check(`priority ${id}`, h(PriorityDemo, { state: id, colors: (projects) => projects,
+      link: () => ({ href: "#/queue", onClick: nothing }), opened: { runs: all, phases: all } }));
   }
 });
 
