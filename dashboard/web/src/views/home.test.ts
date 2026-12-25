@@ -397,7 +397,7 @@ test("a message still waiting among the threads can be followed up too, a failed
     thread: { id: "th-x", needsYou: false, quiet: false,
       messages: [{ from: "you", text: "Is it in?", at: CLOCK.now, failed }] },
   }));
-  assert.ok(card(false).includes(">Follow up</button>"));
+  assert.ok(card(false).includes(">Follow up</span></button>"));
   assert.ok(!card(true).includes("Follow up"));
 });
 

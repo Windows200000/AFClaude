@@ -167,6 +167,7 @@ export class TipController {
   private over: TipHandle | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private button = false;
+  private held: Point = { x: 0, y: 0 };
   private movedAt = 0;
   private muted: { readonly on: TipHandle | null; readonly until: number } | null = null;
   /** The finger: what it went down on, where it is, where the last look under it was. */
@@ -395,6 +396,7 @@ export class TipController {
     const handle = this.page.anchorOf(target);
     if (event.pointerType === "mouse") {
       this.button = true;
+      this.held = { x, y };
       // selecting with the mouse
       if (handle?.content === true || this.open?.contains(target) === false) this.close();
       return;
@@ -518,13 +520,20 @@ export class TipController {
   }
 
   /** `hover`: the device has a pointer that can rest; `verbose`: the "?" switch. */
-  click(event: Stoppable & { readonly target: unknown; readonly pointerType?: string }, hover: boolean): void {
+  click(event: Stoppable & { readonly target: unknown; readonly pointerType?: string; readonly clientX?: number;
+    readonly clientY?: number }, hover: boolean): void {
     if (this.replaying) return;
     const stop = (): void => {
       event.preventDefault();
       event.stopPropagation();
     };
     if (this.press.takeClick()) {
+      stop();
+      return;
+    }
+    // words dragged over with the mouse: they are selected, nothing is pressed
+    if (event.pointerType === "mouse" && closest(event.target, CONTROLS) !== null && this.page.selecting()
+      && Math.hypot((event.clientX ?? 0) - this.held.x, (event.clientY ?? 0) - this.held.y) > MOVE_PX) {
       stop();
       return;
     }

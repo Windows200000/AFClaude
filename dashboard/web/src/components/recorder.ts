@@ -227,7 +227,7 @@ export function Listen(props: { readonly file: File }) {
         "aria-label": `${playing === null ? "Play" : "Stop"} ${props.file.name}` }, [
         playing === null || playing === 0 ? null
           : h("span", { className: "listen-paint", style: `animation-duration:${playing}s`, "aria-hidden": "true" }),
-        h("span", { className: "listen-word" }, playing === null ? "Play" : "Stop"),
+        h("span", { className: "listen-word press-text" }, playing === null ? "Play" : "Stop"),
       ]) }),
     failed ? note("span", tip("This browser can't play it here.", "The file is attached all the same."),
       { className: "listen-failed", role: "status" }, "Can't play it here") : null,

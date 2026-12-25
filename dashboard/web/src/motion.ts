@@ -4,6 +4,7 @@
 // animated, nothing loops, and nothing waits for an animation: the page is changed first and the movement
 // shows what changed. `installMotion()` is called by the two browser entry points alone.
 import { options } from "preact";
+import { pour, type Pour } from "./components/liquid.ts";
 
 /** The durations, in milliseconds; styles.css has the same ones as `--m-*`. */
 export const MS = {
@@ -247,37 +248,14 @@ const middleOf = (box: TipBox): readonly [number, number] => [box.left + box.wid
 
 const nearest = (value: number, least: number, most: number): number => Math.max(least, Math.min(value, most));
 
-/** A drop of paint pulled from the coloured part to the bubble's near edge, and gone into it. */
-function strand(from: TipBox, to: TipBox, color: string): void {
-  const [fx, fy] = middleOf(from);
-  const start = [nearest(to.left + to.width / 2, from.left, from.left + from.width), fy] as const;
-  const end = [nearest(start[0], to.left + 10, to.left + to.width - 10),
-    fy < to.top + to.height / 2 ? to.top + 3 : to.top + to.height - 3] as const;
-  const length = Math.hypot(end[0] - start[0], end[1] - start[1]);
-  const drop = document.createElement("div");
-  drop.className = "motion-strand";
-  drop.style.setProperty("--drop", color);
-  Object.assign(drop.style, { left: `${start[0] - 7}px`, top: `${start[1] - 7}px`,
-    width: `${Math.round(length) + 14}px` });
-  layer("over", MS.flow).append(drop);
-  const turn = `rotate(${Math.atan2(end[1] - start[1], end[0] - start[0]).toFixed(3)}rad)`;
-  run(drop, [{ transform: `${turn} scale(${(14 / (length + 14)).toFixed(3)}, 0.6)`, opacity: 1 },
-    { transform: `${turn} scale(1, 0.75)`, opacity: 0.85, offset: 0.45 },
-    { transform: `translate(${end[0] - start[0]}px, ${end[1] - start[1]}px) ${turn} `
-      + `scale(${(20 / (length + 14)).toFixed(3)}, 1)`, opacity: 0 }], { duration: MS.flow, fill: "forwards" });
-}
-
-/** The bubble spreads out of the coloured part of what it explains. Its words are there from the first
- * frame; only how much of them is uncovered grows, and fast. */
-export function tipFlowOut(bubble: HTMLElement, box: TipBox, color: string, from: TipBox): void {
-  if (motionLevel() === "off" || typeof bubble.animate !== "function") return;
-  const [fx, fy] = middleOf(from);
-  const x = Math.round(nearest(fx - box.left, 8, box.width - 8));
-  const y = Math.round(fy < box.top + box.height / 2 ? 0 : box.height);
-  const reach = Math.ceil(Math.hypot(Math.max(x, box.width - x), box.height)) + 40;
-  run(bubble, [{ clipPath: `circle(12px at ${x}px ${y}px)` }, { clipPath: `circle(${reach}px at ${x}px ${y}px)` }],
-    { duration: MS.flow, fill: "none" });
-  strand(from, box, color);
+/** The bubble comes out of the coloured part of what it explains, or over from the one before: as liquid
+ * (liquid.ts). Under "minimal" it only fades in. */
+export function tipFlowOut(bubble: HTMLElement, box: Pour["from"], color: string,
+  last: Pour["last"], glass: Pour["glass"]): void {
+  const level = motionLevel();
+  if (level === "off" || typeof bubble.animate !== "function") return;
+  if (level === "minimal") run(bubble, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.press, fill: "none" });
+  else pour({ bubble, glass, from: box, color, last });
 }
 
 /** The bubble takes its new colour on the way from the last one (its movement is the drop's, lens.ts). */
