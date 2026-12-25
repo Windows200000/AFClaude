@@ -19,15 +19,15 @@ const WORKDAY: readonly Span[] = [[8 * HOUR, 12 * HOUR], [17 * HOUR, 22.5 * HOUR
 const USUAL = Object.fromEntries(DAYS.map((day) => [day, day === "fri" ? [[8 * HOUR, 12 * HOUR], [17 * HOUR, 25 * HOUR]]
   : day === "sat" || day === "sun" ? [[10 * HOUR, 20 * HOUR]] : WORKDAY])) as unknown as Usual;
 
-const MIXED: Week = {
+export const MIXED: Week = {
   mon: { start: 23 * HOUR, n: 2 }, tue: { start: 23 * HOUR, n: 2 }, wed: { start: 22.5 * HOUR, n: 2 },
-  thu: { start: 23 * HOUR, n: 1 }, fri: { start: 4 * HOUR, n: 2 }, sat: { start: 2 * HOUR, n: 1 }, sun: null,
+  thu: { start: 23 * HOUR, n: 1 }, fri: { start: 28 * HOUR, n: 2 }, sat: { start: 26 * HOUR, n: 1 }, sun: null,
 };
 /** Seven different ones, some long, one over the owner's own day. */
 const MANY: Week = {
   mon: { start: 23 * HOUR, n: 2 }, tue: { start: 22 * HOUR, n: 2 }, wed: { start: 23.5 * HOUR, n: 1 },
-  thu: { start: 9 * HOUR, n: 2 }, fri: { start: 0.5 * HOUR, n: 2 }, sat: { start: 23 * HOUR, n: 3 },
-  sun: { start: 20 * HOUR, n: 1 },
+  thu: { start: 9 * HOUR, n: 2 }, fri: { start: 24.5 * HOUR, n: 2 }, sat: { start: 23 * HOUR, n: 3 },
+  sun: { start: 27 * HOUR, n: 1 },
 };
 
 const FIGURES: HoursData["figures"] = {

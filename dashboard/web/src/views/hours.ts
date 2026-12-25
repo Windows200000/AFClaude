@@ -1,7 +1,9 @@
-// The Hours page (docs/dashboard_design/16_pages.md, D-030, D-034, D-539): the week as one field, a row per day
-// with one solid piece per session, its times written in it, the owner's usual hours hatched over it. Pieces are
-// dragged, by finger or mouse or arrow keys; the number at a row's end is that day's count of sessions. Which
-// days follow is chosen below, and one sentence says what the hours mean. Every change can be taken back.
+// The Hours page (docs/dashboard_design/16_pages.md, D-030, D-034, D-539, D-582, D-583): the week as one field, a
+// row per day from 08:00 to 16:00 of the next, midnight in the middle, with one solid piece per session, its
+// times written in it, the owner's usual hours hatched over it and the other rows' sessions as light shadows.
+// Pieces are dragged, by finger or mouse or arrow keys, or their start is typed; the number at a row's end is
+// that day's count of sessions. Which days follow is chosen below, and one sentence says what the hours mean.
+// Every change can be taken back.
 import { h, type ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
@@ -11,9 +13,9 @@ import { zones } from "./auth.ts";
 import { UNADVISED } from "./generalModel.ts";
 import { visible } from "./visibility.ts";
 import {
-  axisFor, change, clock, DAY_NAMES, DAYS, daysFor, DEFAULT_WEEK, endOf, everyDay, MAX_SESSIONS, nextStart,
-  sameHours, sentence, SESSION_MINUTES, sessionStarts, short, shortDay, span, STEP, suggestion, wallClock,
-  type Day, type DayHours, type Scope, type Span, type Usual, type Week,
+  change, clock, DAY_MINUTES, DAY_NAMES, DAYS, daysFor, DEFAULT_WEEK, everyDay, lastStart, MAX_SESSIONS, nextDay,
+  nextStart, sameHours, SCALE_FROM, SCALE_TO, sentence, SESSION_MINUTES, sessionStarts, shadowsOn, short, shortDay,
+  span, STEP, stopped, suggestion, usualOn, wallClock, type Day, type DayHours, type Scope, type Usual, type Week,
 } from "./hoursModel.ts";
 
 /** "Automatic" or the reader's own number. */
@@ -53,7 +55,11 @@ export interface HoursActions {
 /** A pointer that moves less than this is a press, not a drag. */
 const DRAG_PX = 6;
 const DEFAULT_START = DEFAULT_WEEK.mon!.start;
-const LAST_START = 24 * 60 - STEP;
+const LENGTH = SCALE_TO - SCALE_FROM;
+const at = (minutes: number): string => `${((minutes - SCALE_FROM) / LENGTH) * 100}%`;
+const wide = (minutes: number): string => `${(minutes / LENGTH) * 100}%`;
+/** The hours written over the field: its ends, and every sixth hour in between. */
+const MARKS: readonly number[] = [8, 12, 18, 24, 30, 36, 40].map((hour) => hour * 60);
 
 const hintUp = (): boolean => [...document.querySelectorAll(".tooltip-bubble")]
   .some((bubble) => bubble.getBoundingClientRect().width > 0);
@@ -82,32 +88,47 @@ interface Drag {
   readonly day: Day;
   readonly kind: "move" | "end";
   readonly x: number;
-  /** The width of the line in pixels, and the minutes it shows. */
+  /** The width of the line in pixels. */
   readonly width: number;
-  readonly span: number;
   readonly from: DayHours;
   readonly to: DayHours;
   readonly moved: boolean;
+  /** The two days that would run into each other further on: the drag has stopped there. */
+  readonly blocked?: readonly [Day, Day] | null;
 }
 
-/** The hours a drag of `dx` pixels leads to, snapped to half hours or whole sessions. */
-export function dragged(drag: Pick<Drag, "kind" | "width" | "span" | "from">, dx: number): DayHours {
-  const minutes = (dx / drag.width) * drag.span;
+/** A day's hours kept within its row: sessions that would end past it start earlier instead. */
+export const fitted = (start: number, n: number): DayHours => ({ start: clamp(start, SCALE_FROM, lastStart(n)), n });
+
+/** The hours a drag of `dx` pixels leads to, snapped to half hours or whole sessions, within the row. */
+export function dragged(drag: Pick<Drag, "kind" | "width" | "from">, dx: number): DayHours {
+  const minutes = (dx / drag.width) * LENGTH;
   if (drag.kind === "end") {
     const n = Math.round((drag.from.n * SESSION_MINUTES + minutes) / SESSION_MINUTES);
-    return { start: drag.from.start, n: clamp(n, 1, MAX_SESSIONS) };
+    const room = Math.floor((SCALE_TO - drag.from.start) / SESSION_MINUTES);
+    return { start: drag.from.start, n: clamp(n, 1, Math.min(MAX_SESSIONS, room)) };
   }
-  return { start: clamp(Math.round((drag.from.start + minutes) / STEP) * STEP, 0, LAST_START), n: drag.from.n };
+  return fitted(Math.round((drag.from.start + minutes) / STEP) * STEP, drag.from.n);
 }
 
 /** What an arrow key does to a day's pieces: left and right half an hour, up and down a session. */
 export function keyed(hours: DayHours, key: string): DayHours | null | undefined {
-  if (key === "ArrowLeft") return { ...hours, start: Math.max(0, hours.start - STEP) };
-  if (key === "ArrowRight") return { ...hours, start: Math.min(LAST_START, hours.start + STEP) };
-  if (key === "ArrowUp") return { ...hours, n: Math.min(MAX_SESSIONS, hours.n + 1) };
+  if (key === "ArrowLeft") return fitted(hours.start - STEP, hours.n);
+  if (key === "ArrowRight") return fitted(hours.start + STEP, hours.n);
+  if (key === "ArrowUp") return fitted(hours.start, Math.min(MAX_SESSIONS, hours.n + 1));
   if (key === "ArrowDown") return { ...hours, n: Math.max(1, hours.n - 1) };
   if (key === "Delete" || key === "Backspace") return null;
   return undefined;
+}
+
+/** A typed clock time as a start on the row, to the nearest half hour: from 16:00 on it can only mean that day,
+ * before 08:00 only the next; in between it is either, and `next` says which. */
+export function typedStart(value: string, next: boolean): number | null {
+  const match = /^(\d\d):(\d\d)/.exec(value);
+  if (match === null) return null;
+  const minutes = (Math.round((Number(match[1]) * 60 + Number(match[2])) / STEP) * STEP) % DAY_MINUTES;
+  if (minutes < SCALE_FROM) return minutes + DAY_MINUTES;
+  return next && minutes < SCALE_TO - DAY_MINUTES ? minutes + DAY_MINUTES : minutes;
 }
 
 const busyWords = (usual: Usual | null, day: Day): string => usual === null ? ""
@@ -118,7 +139,8 @@ interface RowProps {
   readonly day: Day;
   readonly hours: DayHours | null;
   readonly data: HoursData;
-  readonly axis: Span;
+  /** The week as drawn, with what a finger holds: the shadows move along. */
+  readonly week: Week;
   readonly chosen: boolean;
   readonly reached: boolean;
   readonly tonight: boolean;
@@ -127,21 +149,20 @@ interface RowProps {
   readonly onDrag: (drag: Drag | null) => void;
   readonly onDrop: (hours: DayHours | null) => void;
   readonly onCount: () => void;
+  /** A shadow pressed: to the row its hours were set in. */
+  readonly onGoTo: (day: Day) => void;
 }
 
 function Row(props: RowProps) {
-  const { day, data, drag, hours, axis } = props;
+  const { day, data, drag, hours } = props;
   const line = useRef<HTMLDivElement | null>(null);
-  const length = axis[1] - axis[0];
-  const at = (minutes: number): string => `${((minutes - axis[0]) / length) * 100}%`;
-  const wide = (minutes: number): string => `${(minutes / length) * 100}%`;
   const grab = (kind: Drag["kind"]) => (event: PointerEvent): void => {
     if (hours === null || event.button > 0 || line.current === null) return;
     // a mouse would select text on its way; a finger's long hold stays the phone's
     if (event.pointerType === "mouse") event.preventDefault();
     (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
     props.onSelect();
-    props.onDrag({ day, kind, x: event.clientX, width: line.current.getBoundingClientRect().width, span: length,
+    props.onDrag({ day, kind, x: event.clientX, width: line.current.getBoundingClientRect().width,
       from: hours, to: hours, moved: false });
   };
   const move = (event: PointerEvent): void => {
@@ -161,9 +182,7 @@ function Row(props: RowProps) {
     if (drag.moved && !sameHours(drag.from, drag.to)) props.onDrop(drag.to);
   };
   const pointers = { onPointerMove: move, onPointerUp: drop, onPointerCancel: () => props.onDrag(null) };
-  const hatch = data.usual === null ? [] : data.usual[day].filter(([from, to]) => to > axis[0] && from < axis[1]);
-  const marks: number[] = [];
-  for (let minute = Math.ceil(axis[0] / 360) * 360; minute < axis[1]; minute += 360) marks.push(minute);
+  const hatch = data.usual === null ? [] : usualOn(data.usual, day);
   return h("li", { className: ["hr-row", props.reached ? "hr-row--reached" : "", props.tonight ? "hr-row--tonight" : "",
     drag !== null && drag.moved ? "hr-row--dragging" : ""].filter((name) => name !== "").join(" ") }, [
     h(Button, { label: shortDay(day), className: "hr-day", spot: DAY_NAMES[day], on: props.chosen,
@@ -171,8 +190,24 @@ function Row(props: RowProps) {
       tip: `${props.tonight ? "Today. " : ""}Chooses ${DAY_NAMES[day]} for the buttons below.${busyWords(data.usual, day)}`,
       onClick: props.onSelect }),
     h("div", { className: "hr-line", ref: line }, [
-      ...marks.map((minute) => h("span", { key: `t${minute}`, "aria-hidden": "true", style: { "--at": at(minute) },
-        className: minute === 1440 ? "hr-tick hr-tick--midnight" : "hr-tick" })),
+      ...MARKS.slice(1, -1).filter((minute) => minute !== DAY_MINUTES).map((minute) =>
+        h("span", { key: `t${minute}`, "aria-hidden": "true", className: "hr-tick", style: { "--at": at(minute) } })),
+      ...shadowsOn(props.week, day).map((shadow) => {
+        const from = Math.min(...shadow.pieces.map(([begin]) => begin));
+        const length = Math.max(...shadow.pieces.map(([, end]) => end)) - from;
+        const whose = DAY_NAMES[shadow.day];
+        return h("div", { key: `s${shadow.day}`, className: "hr-shadow",
+          style: { "--at": at(from), "--len": wide(length) } },
+        h(Tooltip, {
+          text: `So you see what is taken: a shadow of ${whose}'s hours, ${span(props.week[shadow.day]!)}. Press to go to ${whose}; only there can they be moved.`,
+          control: true,
+          children: h("button", { type: "button", className: "hr-shade",
+            "aria-label": `${whose}'s hours, shown on ${DAY_NAMES[day]}. Press to go to ${whose}.`,
+            onClick: () => props.onGoTo(shadow.day) },
+          shadow.pieces.map(([begin, end]) => h("span", { key: begin, style: {
+            "--at": `${((begin - from) / length) * 100}%`, "--len": `${((end - begin) / length) * 100}%` } }))),
+        }));
+      }),
       hours === null ? h("span", { key: "off", className: "hr-off" }, "off")
         : h("div", { key: "block", className: "hr-block",
           style: { "--at": at(hours.start), "--len": wide(hours.n * SESSION_MINUTES) } }, [
@@ -185,8 +220,9 @@ function Row(props: RowProps) {
               className: "hr-segments",
               role: "slider",
               "aria-label": `Hours on ${DAY_NAMES[day]}`,
-              "aria-valuemin": 0,
-              "aria-valuemax": LAST_START,
+              "data-hours": day,
+              "aria-valuemin": SCALE_FROM,
+              "aria-valuemax": lastStart(hours.n),
               "aria-valuenow": hours.start,
               "aria-valuetext": `${span(hours)}, ${sessions(hours.n)}`,
               onPointerDown: grab("move"),
@@ -212,8 +248,10 @@ function Row(props: RowProps) {
               onClick: props.onSelect }),
           }),
         ]),
+      h("span", { key: "midnight", className: "hr-tick hr-tick--midnight", "aria-hidden": "true",
+        style: { "--at": at(DAY_MINUTES) } }),
       ...hatch.map(([from, to]) => h("span", { key: `b${from}`, className: "hr-busy", "aria-hidden": "true",
-        style: { "--at": at(Math.max(from, axis[0])), "--len": wide(Math.min(to, axis[1]) - Math.max(from, axis[0])) } })),
+        style: { "--at": at(from), "--len": wide(to - from) } })),
     ]),
     h(Button, { label: String(hours?.n ?? 0), className: "hr-count", spot: DAY_NAMES[day],
       name: `${DAY_NAMES[day]}: ${hours === null ? "off" : sessions(hours.n)}. Press to change.`,
@@ -276,15 +314,18 @@ function Reset(props: { readonly data: HoursData; readonly actions: HoursActions
 
 export function Hours(props: { readonly data: HoursData; readonly actions: HoursActions }) {
   const { data, actions } = props;
-  const today = wallClock(data.now, data.timeZone).day;
-  const tonight = nextStart(data.week, data.now, data.timeZone)?.in === 0 ? today : null;
+  // before 08:00 it is still the row of the day before
+  const wall = wallClock(data.now, data.timeZone);
+  const today = wall.minute < SCALE_FROM ? nextDay(wall.day, -1) : wall.day;
+  const upcoming = nextStart(data.week, data.now, data.timeZone);
+  const tonight = upcoming !== null && (upcoming.row === today || upcoming.row === nextDay(today, -1))
+    ? upcoming.row : null;
   const [day, setDay] = useState<Day>(today);
   const [scope, setScope] = useState<Scope>("same");
   const [drag, setDrag] = useState<Drag | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
   /** Where a day that was switched off began, so that it comes back there. */
   const starts = useRef<Partial<Record<Day, number>>>({});
-  const scale = useRef<Span | undefined>(undefined);
   const startOf = (of: Day): number => data.week[of]?.start ?? starts.current[of] ?? DEFAULT_START;
 
   const save = (week: Week, days: readonly Day[], hours: DayHours | null): void => {
@@ -312,7 +353,7 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
     setDay(from);
     const n = (data.week[from]?.n ?? 0) + 1;
     const days = daysFor(data.week, from, scope);
-    const hours = n > MAX_SESSIONS ? null : { start: startOf(from), n };
+    const hours = n > MAX_SESSIONS ? null : fitted(startOf(from), n);
     const result = change(data.week, days, hours);
     if (!("clash" in result)) {
       save(result.week, days, hours);
@@ -328,41 +369,64 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
   const following = daysFor(data.week, moving?.day ?? day, scope);
   const shown: Week = moving === null ? data.week
     : { ...data.week, ...Object.fromEntries(following.map((other) => [other, moving.to])) };
-  // the scale makes room for what is under the finger, so that no piece and no time runs out of the field;
-  // the drag itself keeps measuring in the scale it was grabbed in
-  const axis = scale.current = axisFor(shown, scale.current);
-  const inWay = moving === null ? null : change(data.week, following, moving.to);
-  const said = inWay !== null && "clash" in inWay
-    ? { warn: true, text: `${clashWords(inWay.clash)}: let go and nothing changes.` }
+  // what the finger asks for, held where another day's hours begin
+  const hold = (next: Drag | null): void => {
+    if (next === null || !next.moved) {
+      setDrag(next);
+      return;
+    }
+    const { hours: to, by } = stopped(data.week, daysFor(data.week, next.day, scope), next.from, next.to);
+    setDrag({ ...next, to, blocked: by });
+  };
+  const said = moving !== null && moving.blocked
+    ? { warn: true, text: `Stops here: ${clashWords(moving.blocked)}.` }
     : sentence(shown, data.usual, following, moving?.day ?? day, today);
   const better = data.usual === null || moving !== null ? null : suggestion(data.week, data.usual);
   const hours = data.week[day];
   const same = daysFor(data.week, day, "same").length;
   const scoped: Scope = scope === "same" && same === 1 ? "day" : scope === "same" && same === 7 ? "week" : scope;
   const shift = (by: number): void => {
-    if (hours !== null) applyTo(day, { ...hours, start: clamp(hours.start + by, 0, LAST_START) });
+    if (hours !== null) applyTo(day, fitted(hours.start + by, hours.n));
   };
   const resize = (by: number): void => {
     const n = (hours?.n ?? 0) + by;
-    applyTo(day, n === 0 ? null : { start: startOf(day), n });
+    applyTo(day, n === 0 ? null : fitted(startOf(day), n));
+  };
+  const late = hours !== null && hours.start >= DAY_MINUTES;
+  // a time between 08:00 and 16:00 is on the row twice
+  const either = hours !== null && hours.start % DAY_MINUTES >= SCALE_FROM
+    && hours.start % DAY_MINUTES < SCALE_TO - DAY_MINUTES;
+  const type = (value: string, next: boolean): void => {
+    const start = typedStart(value, next);
+    if (start === null || hours === null || start === hours.start) return;
+    if (start > lastStart(hours.n)) {
+      setRefused(`Nothing changed: with ${sessions(hours.n)} the latest start is ${clock(lastStart(hours.n))}${
+        lastStart(hours.n) >= DAY_MINUTES ? " the next day" : ""}.`);
+      return;
+    }
+    applyTo(day, { start, n: hours.n });
   };
   const problem = refused ?? data.problem;
-  const marks: number[] = [];
-  for (let minute = Math.ceil(axis[0] / 360) * 360; minute < axis[1]; minute += 360) marks.push(minute);
   const lastOff = UNADVISED.find((rule) => rule.key === "last_mile_hours")!;
 
   return h("div", { className: "hours" }, [
     data.paused ? h("p", { className: "hr-warn" }, "AFClaude is paused: nothing new starts until you switch it on.") : null,
     h("div", { className: moving === null ? "hr-field" : "hr-field hr-field--dragging" }, [
-      h("div", { className: "hr-axis", "aria-hidden": "true" }, h("span", { className: "hr-axis-line" },
-        marks.map((minute) => h("span", { key: minute,
-          style: { "--at": `${((minute - axis[0]) / (axis[1] - axis[0])) * 100}%` } },
-        String((minute / 60) % 24))))),
+      h("div", { className: "hr-axis", "aria-hidden": "true" }, h("span", { className: "hr-axis-line" }, [
+        h("span", { key: "own", className: "hr-axis-own" }, "that day"),
+        h("span", { key: "next", className: "hr-axis-next" }, "next day"),
+        ...MARKS.map((minute) => h("span", { key: minute, style: { "--at": at(minute) },
+          className: minute === DAY_MINUTES ? "hr-axis-midnight" : "hr-axis-hour" }, String((minute / 60) % 24))),
+      ])),
       h("ul", { className: "hr-rows", "aria-label": "Your week" }, DAYS.map((other) => h(Row, {
-        key: other, day: other, hours: shown[other], data, axis, chosen: other === day,
+        key: other, day: other, hours: shown[other], data, week: shown, chosen: other === day,
         reached: following.includes(other), tonight: other === tonight, drag,
         onSelect: () => setDay(other),
-        onDrag: setDrag,
+        onDrag: hold,
+        onGoTo: (to) => {
+          setDay(to);
+          document.querySelector<HTMLElement>(`[data-hours="${to}"]`)?.focus();
+        },
         onDrop: (next) => applyTo(other, next),
         onCount: () => count(other),
       }))),
@@ -392,14 +456,29 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
         tip: "Whatever you change now, all seven days get it.", onClick: () => setScope("week") }),
     ]),
     h("div", { className: "hr-moves", role: "group", "aria-label": `Hours on ${DAY_NAMES[day]}` }, [
-      h(Button, { label: "Earlier", disabled: hours === null || hours.start === 0,
+      h(Button, { label: "Earlier", disabled: hours === null || hours.start === SCALE_FROM,
         tip: "Moves the start half an hour earlier.", onClick: () => shift(-STEP) }),
-      h(Button, { label: "Later", disabled: hours === null || hours.start === LAST_START,
+      h(Button, { label: "Later", disabled: hours === null || hours.start === lastStart(hours.n),
         tip: "Moves the start half an hour later.", onClick: () => shift(STEP) }),
       h(Button, { label: "− session", disabled: hours === null, tip: say`One ${kw("session", "session")} fewer; with none the day is off.`,
         onClick: () => resize(-1) }),
       h(Button, { label: "+ session", disabled: hours?.n === MAX_SESSIONS, tip: say`One ${kw("session", "session")} more: 5 hours longer.`,
         onClick: () => resize(1) }),
+    ]),
+    hours === null ? null : h("div", { className: "hr-typed" }, [
+      note("label", "The start of the day chosen above, typed. It goes to the nearest half hour.",
+        { className: "hr-time" }, [
+          "Starts at",
+          h("input", { type: "time", step: STEP * 60, value: clock(hours.start),
+            onChange: (event: Event) => type((event.target as HTMLInputElement).value, late) }),
+        ]),
+      !either ? null : h("div", { className: "hr-seg", role: "group", "data-one": true, "aria-label": "On which day" }, [
+        h(Button, { key: "own", label: shortDay(day), className: "chip", on: !late,
+          tip: `Starts on ${DAY_NAMES[day]} itself.`, onClick: () => type(clock(hours.start), false) }),
+        h(Button, { key: "next", label: shortDay(nextDay(day)), className: "chip", on: late,
+          tip: `Starts on ${DAY_NAMES[nextDay(day)]}, still as part of ${DAY_NAMES[day]}'s hours.`,
+          onClick: () => type(clock(hours.start), true) }),
+      ]),
     ]),
     better === null ? null : h(Button, { className: "hr-better",
       label: `Start ${better.days.map(shortDay).join(", ")} at ${short(better.hours.start)} instead: clear of your usual hours`,

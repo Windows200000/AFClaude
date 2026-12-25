@@ -5141,7 +5141,7 @@ a.pp-tile {
 }
 
 .hr-axis {
-  height: 1.1rem;
+  height: 2.2rem;
   margin: 0 calc(var(--count) + 4px) 0 calc(var(--day) + 4px);
   color: var(--muted);
   font-size: 11px;
@@ -5155,7 +5155,34 @@ a.pp-tile {
 
 .hr-axis-line > span {
   position: absolute;
+  top: 1.1rem;
   left: var(--at);
+}
+
+/* which day the hours on each side of midnight belong to (D-583) */
+.hr-axis-line > .hr-axis-own,
+.hr-axis-line > .hr-axis-next {
+  top: 0;
+  left: 50%;
+  white-space: nowrap;
+}
+
+.hr-axis-line > .hr-axis-own {
+  translate: calc(-100% - 6px) 0;
+}
+
+.hr-axis-line > .hr-axis-next {
+  translate: 6px 0;
+}
+
+.hr-axis-line > .hr-axis-midnight {
+  translate: -50% 0;
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.hr-axis-line > span:last-child {
+  translate: -100% 0;
 }
 
 .hr-rows {
@@ -5233,14 +5260,60 @@ a.pp-tile {
   border-left: 1px solid var(--border);
 }
 
+/* over the pieces, under their times */
 .hr-tick--midnight {
-  border-left: 2px dashed var(--muted);
+  border-left: 2px solid color-mix(in srgb, var(--fg) 80%, transparent);
+  translate: -1px 0;
+  pointer-events: none;
+}
+
+/* another row's sessions (D-582): the same pieces, pale and outlined; pressed, not dragged */
+.hr-shadow {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: var(--at);
+  width: var(--len);
+}
+
+.hr-shadow > .tooltip {
+  display: block;
+  height: 100%;
+}
+
+.hr-shade {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.hr-shade > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--at);
+  width: calc(var(--len) - 2px);
+  border: 1px dashed var(--accent-text);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+:root[data-motion="vivid"] .hr-field:not(.hr-field--dragging) .hr-shadow {
+  transition: left 420ms cubic-bezier(0.34, 1.45, 0.5, 1), width 420ms cubic-bezier(0.34, 1.45, 0.5, 1);
+}
+
+:root[data-motion="minimal"] .hr-field:not(.hr-field--dragging) .hr-shadow {
+  transition: left 200ms ease, width 200ms ease;
 }
 
 .hr-off {
   position: absolute;
   top: 50%;
-  left: 0.6rem;
+  left: 33%;
   translate: 0 -50%;
   color: var(--muted);
   font-size: 13px;
@@ -5284,8 +5357,8 @@ a.pp-tile {
   color: var(--on-accent);
   font: inherit;
   cursor: grab;
-  /* a sideways drag is the pieces', an upward one still scrolls the page */
-  touch-action: pan-y;
+  /* a finger on a piece drags it and never scrolls the page; beside the pieces it does */
+  touch-action: none;
 }
 
 .hr-segment {
@@ -5342,7 +5415,7 @@ a.pp-tile {
   border: 0;
   background: transparent;
   cursor: ew-resize;
-  touch-action: pan-y;
+  touch-action: none;
 }
 
 .hr-end::before {
@@ -5472,6 +5545,22 @@ a.pp-tile {
   font-size: 1.4rem;
   text-align: center;
   font-variant-numeric: tabular-nums;
+}
+
+.hr-typed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.hr-typed input {
+  min-height: 44px;
+}
+
+.hr-typed .hr-seg {
+  flex: 1;
+  min-width: 8rem;
 }
 
 .hr-figures summary {
