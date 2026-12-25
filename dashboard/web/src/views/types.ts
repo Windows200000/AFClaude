@@ -33,12 +33,27 @@ export interface Picture {
   readonly height: number;
 }
 
+/** A file of a message, the reader's own or the task-manager's (D-579). */
+export interface SentFile {
+  readonly name: string;
+  readonly type: string;
+  /** Bytes. */
+  readonly size: number;
+  /** Where it is read from; null: removed after its item was closed (D-435). */
+  readonly src: string | null;
+  /** A text file's content (or its beginning), if it came with the data. */
+  readonly text?: string;
+  /** A file of this device, not uploaded. */
+  readonly body?: Blob;
+}
+
 export interface Question {
   readonly id: string;
   readonly project: string;
   readonly text: string;
   readonly options: readonly Option[];
   readonly pictures?: readonly Picture[];
+  readonly files?: readonly SentFile[];
   /** A task waits on the answer. */
   readonly blocking: boolean;
   readonly at: string;
@@ -59,6 +74,7 @@ export interface Notice {
   readonly text: string;
   readonly at: string;
   readonly pictures?: readonly Picture[];
+  readonly files?: readonly SentFile[];
   /** The reader's own replies under it (D-409). */
   readonly replies: readonly Message[];
 }
@@ -67,8 +83,8 @@ export interface Message {
   readonly from: "you" | "assistant";
   readonly text: string;
   readonly at: string;
-  /** The names of the files that went with it. */
-  readonly files?: readonly string[];
+  /** The files that went with it. */
+  readonly files?: readonly SentFile[];
   readonly pictures?: readonly Picture[];
   /** Answers AFClaude offers with its reply (D-440): each says with a verb what it approves. */
   readonly suggestions?: readonly string[];
@@ -276,7 +292,7 @@ export const mayConfirm = (data: { readonly role: Role }): boolean => data.role 
 export function saying(message: Message | undefined): string {
   if (message === undefined) return "";
   if (message.text !== "") return message.text;
-  return [...message.files ?? [], ...(message.pictures ?? []).map((picture) => picture.label)].join(", ");
+  return [...(message.files ?? []).map((file) => file.name), ...(message.pictures ?? []).map((picture) => picture.label)].join(", ");
 }
 
 const lastAt = (times: readonly string[]): number => Math.max(...times.map((at) => Date.parse(at)));

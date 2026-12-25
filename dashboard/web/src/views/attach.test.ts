@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
-import { decodeInTurn, fileDrop, fileId, formatSize, guardDrops, outOfSight, shortName, SOURCES }
+import { fileDrop, formatSize, guardDrops, outOfSight, shortName, SOURCES }
   from "../components/attach.ts";
-import { applyAction, names } from "../preview/previewActions.ts";
+import { applyAction, sentFiles } from "../preview/previewActions.ts";
 import { sample } from "../preview/samples.ts";
 import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
@@ -85,7 +85,7 @@ test("the menu does not stay once its paperclip has left the screen", () => {
 test("chosen files can be removed, and are sent with no text", async () => {
   const sent: [string, readonly string[]][] = [];
   const view = mount(h(Field, { placeholder: "Message…", button: "Send",
-    onSend: (text, files) => sent.push([text, names(files)]) }));
+    onSend: (text, files) => sent.push([text, sentFiles(files).map((file) => file.name)]) }));
   const input = view.root.querySelectorAll("input")[0] as FakeElement;
   const choose = async (...chosen: string[]) => {
     Object.assign(input, { files: chosen.map((name) => new File(["1234"], name)) });
@@ -108,11 +108,12 @@ test("chosen files can be removed, and are sent with no text", async () => {
   assert.ok(!view.text().includes("plan.pdf"), "the row is empty again");
 });
 
-test("the sent message shows the file names, also after it was sorted", () => {
+test("the sent message keeps its files, also after it was sorted", () => {
+  const ticket = sentFiles([new File(["1"], "ticket.pdf", { type: "application/pdf" })]);
   const data = applyAction(applyAction(sample("typical"),
-    { kind: "send", project: "trips", text: "Is this the one?", files: ["ticket.pdf"] }), { kind: "sorted" });
+    { kind: "send", project: "trips", text: "Is this the one?", files: ticket }), { kind: "sorted" });
   assert.deepEqual(data.projects.find((project) => project.id === "trips")?.threads[0]?.messages[0]?.files,
-    ["ticket.pdf"]);
+    ticket);
   assert.ok(render(h(Home, { data, actions: ACTIONS })).includes("ticket.pdf"));
 });
 
@@ -122,31 +123,7 @@ test("sizes and long names are short", () => {
   assert.ok(short.length <= 24 && short.endsWith(".jpeg") && short.includes("…"), short);
 });
 
-test("pictures are decoded small and one after the other, and not those taken off", async (t) => {
-  const order: string[] = [];
-  let running = 0;
-  Object.assign(globalThis, { createImageBitmap: async (file: File, options: { resizeHeight: number }) => {
-    assert.equal(running, 0, file.name);
-    running += 1;
-    await later();
-    running -= 1;
-    order.push(`${file.name} ${options.resizeHeight}`);
-    return { close: nothing };
-  } });
-  t.after(() => { delete (globalThis as { createImageBitmap?: unknown }).createImageBitmap; });
-  const decode = (name: string, wanted = true): Promise<unknown> =>
-    decodeInTurn(new File(["1"], name), () => wanted, nothing, nothing);
-  decode("a");
-  decode("b", false);
-  await decode("c");
-  assert.deepEqual(order, ["a 128", "c 128"]);
-});
-
-test("a file keeps its id; pasted words stay words; a drop beside a box does not leave the page", () => {
-  const [one, two] = [new File(["1"], "x"), new File(["1"], "x")];
-  assert.equal(fileId(one), fileId(one));
-  assert.notEqual(fileId(one), fileId(two));
-
+test("pasted words stay words; a drop beside a box does not leave the page", () => {
   Object.assign(globalThis, { window: { matchMedia: () => ({ matches: false }) } });
   const taken: File[] = [];
   let prevented = 0;

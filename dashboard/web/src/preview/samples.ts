@@ -2,6 +2,7 @@
 // questions and numbers, one set per state Home can be in. Nothing here comes from a real
 // install. Times are fixed, so the page reads the same whenever it is opened.
 import type { HomeData, Thread } from "../views/types.ts";
+import { SENT } from "./sampleFiles.ts";
 import { FROST, GONE, GROUPINGS } from "./samplePictures.ts";
 
 export const SCENARIOS = [
@@ -237,7 +238,7 @@ const TYPICAL: HomeData = {
           quiet: false,
           messages: [
             { from: "you", text: "Did the photo upload get faster?", at: ago(3 * HOURS) },
-            { from: "assistant", text: "Yes, a photo now takes about 2 seconds instead of 9.", at: ago(170) },
+            { from: "assistant", text: "Yes, a photo now takes about 2 seconds instead of 9.", at: ago(170), files: SENT },
             { from: "assistant", text: "The old photos were shrunk too.", at: ago(140) },
           ],
         },

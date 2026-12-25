@@ -2,6 +2,8 @@
 // of chosen files, and on a computer dropping and pasting. No browser is told apart: every browser gets the
 // same menu, each entry asking in the way that opened something on all phones tried, and features are asked
 // for at the moment of use. Nothing is uploaded here; a field hands the chosen files to its onSend.
+export { formatSize, shortName } from "./fileNames.ts";
+import { fileOf, Files, forgetFile } from "./files.ts";
 import { hasFinger, inputKind } from "./input.ts";
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -9,7 +11,7 @@ import { note } from "../views/explain.ts";
 import { Icon } from "./icons.ts";
 import { flowOpen, flowShut } from "./menuFlow.ts";
 import { canRecord, micReport } from "./microphone.ts";
-import { Listen, newAudio, Recorder } from "./recorder.ts";
+import { newAudio, Recorder } from "./recorder.ts";
 import { Tooltip } from "./tooltip.ts";
 
 /** One entry of the menu. */
@@ -102,17 +104,6 @@ type Picker = (options: { multiple: boolean }) => Promise<readonly { getFile(): 
 
 const picker = (): Picker | undefined => typeof window === "undefined" ? undefined
   : (window as unknown as { showOpenFilePicker?: Picker }).showOpenFilePicker?.bind(window);
-
-export function formatSize(bytes: number): string {
-  if (bytes < 1000) return `${bytes} B`;
-  if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} kB`;
-  return `${(bytes / 1_000_000).toFixed(1)} MB`;
-}
-
-/** Cut in the middle, so that the ending stays readable. */
-export function shortName(name: string, max = 24): string {
-  return name.length <= max ? name : `${name.slice(0, max - 9)}…${name.slice(-8)}`;
-}
 
 const EDGE = 8;
 
@@ -412,88 +403,16 @@ export function useAttach(onFiles: (files: readonly File[]) => void,
   return { clip: menu, status, nothing: () => setNotice(nothingAdded(FILES)) };
 }
 
-const THUMB = 64;
-/** Decoded this high: a full photo is some 200 MB in memory, and several at once end a phone's tab. */
-const DECODE_HIGH = 128;
-
-/** Pictures are decoded one after the other. */
-let decoding: Promise<unknown> = Promise.resolve();
-
-export function decodeInTurn(file: File, wanted: () => boolean, done: (picture: ImageBitmap) => void,
-  failed: () => void): Promise<unknown> {
-  decoding = decoding.then(async () => {
-    // one taken off meanwhile is not decoded
-    if (!wanted()) return;
-    let picture: ImageBitmap;
-    try {
-      picture = await createImageBitmap(file, { resizeHeight: DECODE_HIGH });
-    } catch {
-      failed();
-      return;
-    }
-    if (wanted()) done(picture);
-    picture.close();
-  });
-  return decoding;
-}
-
-const fileIds = new WeakMap<File, number>();
-let lastId = 0;
-
-/** The same file keeps its row, and its picture, when another one is taken off. */
-export function fileId(file: File): number {
-  let id = fileIds.get(file);
-  if (id === undefined) {
-    lastId += 1;
-    id = lastId;
-    fileIds.set(file, id);
-  }
-  return id;
-}
-
-/** A small square of a picture, drawn on a canvas: the page's policy (img-src) loads no blob: addresses. A
- * format this browser can't decode says so instead. */
-function Thumbnail(props: { readonly file: File }) {
-  const canvas = useRef<HTMLCanvasElement | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (typeof createImageBitmap === "undefined") {
-      setFailed(true);
-      return undefined;
-    }
-    let gone = false;
-    void decodeInTurn(props.file, () => !gone, (picture) => {
-      const side = Math.min(picture.width, picture.height);
-      canvas.current?.getContext("2d")?.drawImage(picture, (picture.width - side) / 2,
-        (picture.height - side) / 2, side, side, 0, 0, THUMB, THUMB);
-    }, () => setFailed(true));
-    return () => { gone = true; };
-  }, [props.file]);
-  if (failed) return h("span", { className: "age" }, "No preview");
-  return h("canvas", { ref: canvas, width: THUMB, height: THUMB, "aria-hidden": "true" });
-}
-
-/** The files chosen for one message, each with its remove button. */
+/** The files chosen for one message, shown as they will be in it, each with its remove button. */
 export function Chosen(props: { readonly files: readonly File[]; readonly onRemove: (file: File) => void }) {
   if (props.files.length === 0) return null;
   return h("div", { className: "chosen" }, [
-    h("ul", null, props.files.map((file) => note("li", `Goes with your message: ${file.name}, ${formatSize(file.size)}.`, { key: fileId(file), "data-part": "" }, [
-      file.type.startsWith("image/") ? h(Thumbnail, { file }) : null,
-      h("span", { className: "chosen-name" }, shortName(file.name)),
-      h("span", { className: "age" }, formatSize(file.size)),
-      file.type.startsWith("audio/") ? h(Listen, { file }) : null,
-      h(Tooltip, {
-        text: "Takes this file off the message. The file itself stays on your device.",
-        control: true,
-        children: h("button", {
-          type: "button",
-          className: "chosen-remove",
-          "aria-label": `Remove ${file.name}`,
-          onClick: () => props.onRemove(file),
-        }, "✕"),
-      }),
-    ]))),
-    note("p", "This preview uploads nothing: your files stay on your device, a message only shows their names.",
+    h(Files, { files: props.files.map(fileOf), onRemove: (at) => {
+      const file = props.files[at]!;
+      forgetFile(file);
+      props.onRemove(file);
+    } }),
+    note("p", "This preview uploads nothing: your files stay on your device and are gone when the page is closed.",
       { className: "chosen-note" }, "Preview: files are not sent yet."),
   ]);
 }
