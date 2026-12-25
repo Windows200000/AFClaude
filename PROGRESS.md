@@ -1896,3 +1896,4 @@ Then: merge host-reader-dir 9d1dde0 (all tests green), deploy, record tonight's 
 - 22:13 Hours page checked against D-582, D-583, D-539 and D-148; the midnight line ran through a session's times, fixed; being published. What it needs from the server is kept in ui-backend-needs.md in the data folder. Usage 58%, faster than the pace: no third worker for now (settings points and sign-in run).
 - 22:19 Settings points (6c-settings) checked against D-610, D-611, D-613, D-614, D-615, D-585, D-544; being published. Red-warning list asked as #153. Next: typo fixes one by one + the Run button (6c-typos).
 - 22:21 Settings points published (8edf453edc49), worklist ticked. Worker on typo fixes and the Run button started (6c-typos); sign-in worker goes on. Usage 59%.
+- 22:22 Status: Minimal, Hours and settings points published; workers 6c-welcome and 6c-typos held for the hand-off; #149-#153 wait for the owner. Usage 59%, week 75%.
