@@ -129,6 +129,9 @@ export interface PagePointer {
   readonly pointerType: string;
   readonly clientX: number;
   readonly clientY: number;
+  /** The places passed since the last event, where the browser gathers them (at a quick shake, most of
+   * the way), each with its time on the page's clock. */
+  readonly passed?: readonly { readonly x: number; readonly y: number; readonly time: number }[];
 }
 
 export interface Page {
@@ -275,6 +278,13 @@ export class TipController {
     this.open?.stir(at, this.shake.energy(this.page.now()), this.shake.axis);
   }
 
+  /** Whether the way here bursts it, through every place passed. */
+  private shakes(event: PagePointer): boolean {
+    const passed = event.passed?.length ? event.passed
+      : [{ x: event.clientX, y: event.clientY, time: this.page.now() }];
+    return passed.some((at) => this.shake.add(at.x, at.y, at.time));
+  }
+
   private shaken(): void {
     this.muted = { on: this.open, until: this.page.now() + QUIET_MS };
     this.close("burst");
@@ -347,7 +357,7 @@ export class TipController {
       // one that rested after a shake is new again
       if (this.muted !== null && time >= this.muted.until && time - this.movedAt >= REST_MS) this.muted = null;
       this.movedAt = time;
-      if (this.open !== null && this.shake.add(x, y, time)) this.shaken();
+      if (this.open !== null && this.shakes(event)) this.shaken();
       else {
         this.stir({ x, y });
         this.point(this.page.anchorOf(event.target), { x, y });
@@ -363,7 +373,7 @@ export class TipController {
       return;
     }
     if (!this.touching) return;
-    if (this.open !== null && this.shake.add(x, y, time)) {
+    if (this.open !== null && this.shakes(event)) {
       this.shaken();
       return;
     }

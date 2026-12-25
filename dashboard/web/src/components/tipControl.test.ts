@@ -36,14 +36,47 @@ test("one swipe, a curve, reading, a neighbour and back, trembling, slowness: li
   for (const [name, points, step, most] of [
     ["one swipe", xs(10, 60, 120, 180, 240, 300, 360), 30, 0],
     ["a curve", curve, 30, 0.2],
-    ["the eyes' way back to the next line", xs(20, 120, 260, 360, 200, 20, 90, 180), 60, 1.2],
+    ["the eyes' way back to the next line", xs(20, 110, 200, 290, 360, 190, 20, 90, 180, 270, 360, 190, 20), 220, 1.2],
     ["an unsteady hand", xs(100, 112, 101, 113, 100, 114, 102, 112, 100), 40, 0.5],
-    ["slowly to and fro", xs(100, 140, 100, 140, 100, 140, 100, 140, 100), 250, 1.42],
+    ["slowly to and fro", xs(100, 140, 100, 140, 100, 140, 100, 140, 100), 700, 1],
   ] as const) {
     const found = moved(points, step);
     assert.equal(found.burst, false, name);
     assert.ok(found.most <= most, `${name}: ${found.most}`);
   }
+});
+
+/** A shake as a finger makes it: there and back `turns` times a second over `wide` pixels, a flat oval
+ * rather than a line, unsteady by a pixel or two, sampled 120 times a second. Turns back before it burst. */
+function turnsToBurst(wide: number, turns: number, angle = 0, oval = 0.2, seconds = 3): number | null {
+  const wobble = new Wobble();
+  for (let time = 0; time < seconds * 1000; time += 1000 / 120) {
+    const phase = Math.PI * turns * time / 1000;
+    const along = -wide / 2 * Math.cos(phase) + 1.5 * Math.sin(time / 7);
+    const across = oval * wide / 2 * Math.sin(phase) + 1.5 * Math.cos(time / 11);
+    if (wobble.add(200 + along * Math.cos(angle) - across * Math.sin(angle),
+      400 + along * Math.sin(angle) + across * Math.cos(angle), time)) return Math.floor(time * turns / 1000);
+  }
+  return null;
+}
+
+test("shakes of 40, 150 and 380 px at 3 to 6 turns a second burst it after two or three turns", () => {
+  for (const wide of [40, 150, 380]) {
+    for (const turns of [3, 4, 5, 6]) {
+      for (const angle of [0, Math.PI / 2, 0.7]) {
+        const found = turnsToBurst(wide, turns, angle);
+        assert.ok(found !== null && found <= 3, `${wide} px, ${turns}/s, ${angle}: ${found}`);
+      }
+    }
+  }
+});
+
+test("slow to and fro of any width, round and round, and a small fidget never burst it", () => {
+  for (const wide of [40, 150, 380]) {
+    assert.equal(turnsToBurst(wide, 1.5, 0, 0.2, 8), null, `slow, ${wide} px`);
+    for (const turns of [1, 3, 5]) assert.equal(turnsToBurst(wide, turns, 0, 1, 6), null, `round, ${wide} ${turns}`);
+  }
+  for (const turns of [3, 6, 9]) assert.equal(turnsToBurst(12, turns), null, `fidget ${turns}`);
 });
 
 test("the drop lags, overshoots once and rests; it stretches along its way and keeps its volume", () => {
