@@ -12,7 +12,7 @@ import { SessionScreen, StepUpLayer, useSession } from "../app.ts";
 import { SignInSession } from "../session.ts";
 import { Account, type AccountActions, type AccountData } from "../views/account.ts";
 import { Setup, type AppSecret, type SetupState } from "../views/auth.ts";
-import { WhatsNext } from "../views/whatsNext.ts";
+import { WhatsNext, type WhatsNextProps } from "../views/whatsNext.ts";
 import type { Failure } from "../views/forms.ts";
 import type { Role } from "../views/types.ts";
 import { FIXTURES } from "./fixtures.ts";
@@ -173,7 +173,9 @@ export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn
   return h(SessionScreen, { session, state, leave: () => props.onSignedIn() });
 }
 
-export function SetupDemo(props: { readonly answer: Answer; readonly onDone: () => void }) {
+export function SetupDemo(props: { readonly answer: Answer;
+  /** Where the things offered at the end lead. */
+  readonly next: WhatsNextProps }) {
   const [next, setNext] = useState(props.answer === "next");
   const name = props.answer === "reset" ? { name: "sam", reset: true } : { reset: false };
   const offer: SetupState = { step: "offer", ...name };
@@ -194,8 +196,7 @@ export function SetupDemo(props: { readonly answer: Answer; readonly onDone: () 
     setState(props.answer === "lost" ? { step: "done", unsure: true } : { step: "done" });
   };
   if (next) {
-    return h(WhatsNext, { onProject: props.onDone, onSettings: props.onDone, onColors: props.onDone,
-      onSkip: props.onDone });
+    return h(WhatsNext, props.next);
   }
   return h(Setup, {
     state,

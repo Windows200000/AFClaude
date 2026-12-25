@@ -14,7 +14,7 @@ export function AppIcon() {
       h("circle", { cx: "76", cy: "76", r: "29", fill: "#000" }),
     ]),
     h("g", { mask: "url(#app-icon-gap)" }, [
-      h("path", { d: SYMBOL, fill: "var(--accent)", transform: "translate(1 1) scale(0.98)" }),
+      h("path", { d: SYMBOL, fill: "var(--app)", transform: "translate(1 1) scale(0.98)" }),
     ]),
     h("circle", { cx: "76", cy: "76", r: "23", fill: "#f5b400" }),
     h("path", { d: "M76 63v13l9 7", fill: "none", stroke: "#fff", "stroke-width": "6.5", "stroke-linecap": "round",

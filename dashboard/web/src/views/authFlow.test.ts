@@ -18,6 +18,8 @@ const account = (answer: Answer, onSignOut = nothing) => mount(h(AccountDemo,
   { answer, role: "owner", now: NOW, timeZone: "Europe/Berlin", onSignOut, onTimeZone: nothing }));
 const CREDENTIALS = { username: "alex", password: "made up one" };
 
+const NEXT = { onProject: nothing, onSettings: nothing, onColors: nothing, onSkip: nothing };
+
 test("sign-in: password, then code, then in; the focus goes to each step's first field", async () => {
   let signedIn = 0;
   const page = signIn("works", () => { signedIn += 1; });
@@ -110,14 +112,14 @@ test("while something is being sent, another press or Enter sends nothing and th
 });
 
 test("setup: away at first can be retried; the app step leads back; a wrong code empties", async () => {
-  const offline = mount(h(SetupDemo, { answer: "offline", onDone: nothing }));
+  const offline = mount(h(SetupDemo, { answer: "offline", next: NEXT }));
   await settle();
   const first = offline.alert();
   assert.ok(first?.textContent.includes("reach AFClaude"));
   await offline.press(offline.button("Try again"));
   assert.notEqual(offline.alert(), first);
 
-  const page = mount(h(SetupDemo, { answer: "wrong_code", onDone: nothing }));
+  const page = mount(h(SetupDemo, { answer: "wrong_code", next: NEXT }));
   await page.press(page.button("Use a password instead"));
   await page.send(CREDENTIALS);
   assert.ok(page.text().includes("Step 2 of 3"));
@@ -133,7 +135,7 @@ test("setup: away at first can be retried; the app step leads back; a wrong code
 
 test("setup: the codes go on only after the saved tick, and busy steps send nothing", async () => {
   let done = 0;
-  const page = mount(h(SetupDemo, { answer: "new", onDone: () => { done += 1; } }));
+  const page = mount(h(SetupDemo, { answer: "new", next: { ...NEXT, onSkip: () => { done += 1; } } }));
   await page.press(page.button("Use a password instead"));
   await page.send(CREDENTIALS);
   await page.send({ code: "123456" });

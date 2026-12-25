@@ -199,7 +199,8 @@ export function Check(props: { readonly name: string; readonly label: string; re
       className: "option check", "aria-pressed": on ? "true" : "false", onClick: () => {
         setOn(!on);
         props.onChange?.(!on);
-      } }, props.label) }),
+      } }, [props.label, h("svg", { className: "check-tick", viewBox: "0 0 18 18", "aria-hidden": "true" },
+        h("path", { d: "M3 9.5l4 4 8-9", pathLength: "1" }))]) }),
     h("input", { type: "hidden", hidden: true, name: props.name, value: on ? "on" : "" }),
   ]);
 }
