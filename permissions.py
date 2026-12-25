@@ -702,6 +702,7 @@ MATRIX: dict[str, Perm] = {
     "decision.keywords": _proj("decision"),
     "decision.topics": _proj("decision"),
     "decision.link": _proj("decision"),
+    "decision.resolve": _proj("decision"),
     "decision.move": _proj("decision_move"),
     "decision.confirm": Perm(scope="decision", human="owner"),
     "decision.import": DEPLOY,

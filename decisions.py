@@ -333,7 +333,7 @@ def question_kind(d: dict[str, Any]) -> Optional[str]:
     """What the owner is asked about entry `d`: "proposal" (state proposed: a task-manager entry that changes
     an owner's decision), None (nothing: an owner's entry, an active task-manager entry, which needs no
     confirmation since D-322, any other state)."""
-    return "proposal" if d["state"] == "proposed" else None
+    return "proposal" if d["state"] == "proposed" and not store.decision_open_conflicts(d) else None
 
 
 def _entry_lines(d: dict[str, Any]) -> list[str]:
@@ -362,6 +362,57 @@ def question_text(d: dict[str, Any], replaced: list[dict[str, Any]]) -> tuple[st
               + ". edit: you rewrite its summary, then it is approved. reject: it is deleted and "
               + ("the entries above stay." if replaced else "nothing else changes.")]
     return title, "\n".join(lines)
+
+
+# ---------------------------------------------------------------- judging a new entry (D-588, D-593)
+
+VERDICTS = ("fits", "refines", "replaces", "conflicts")
+
+
+class Unjudged(ValueError):
+    """decision add without everything it needs: nothing was saved. `missing` are the entries still to judge,
+    `shown` every entry the list held (what --none-touch names)."""
+
+    def __init__(self, text: str, missing: list[str], shown: list[str], need_maybe: bool) -> None:
+        super().__init__(text)
+        self.missing, self.shown = missing, shown
+        self.need_maybe = need_maybe
+
+
+def unjudged_text(missing: list[dict[str, Any]], shown: list[str], problems: list[str]) -> str:
+    """The refusal: what is missing, then every entry still to judge in full."""
+    out = ["NOT SAVED (nothing is lost: repeat the same call with what is asked for)."] + problems
+    if missing:
+        out += [f"{len(missing)} current decisions could be about the same thing. Judge each: fits | refines (the new "
+                "one makes it more precise) | replaces:QUOTE (the owner knowingly changes it: QUOTE is the part of "
+                "the new words that shows it) | conflicts (both stay, neither holds, the owner is asked). Going "
+                "against a 'maybe' is a conflict too.",
+                "CLI: --judge ID=VERDICT per entry, or --none-touch \"WHY\" --shown " + ",".join(shown)
+                + " if none of them touches this.",
+                "MCP: judged={\"ID\": \"VERDICT\"}, or none_touch=\"WHY\" with shown=[...]."]
+        for d in missing:
+            out += ["", d["body"]]
+            out.append(f"- (state: {d['state']}; {'MAYBE' if d.get('firmness') == 'maybe' else 'firm'})")
+            out += [f"- ({m})" for m in store.decision_marks(d)]
+    return "\n".join(out)
+
+
+def _whose(d: dict[str, Any]) -> list[str]:
+    out = [f"{d['id']} ({d.get('date') or 'no date'}): {d['title']}"
+           + (" [a maybe]" if d.get("firmness") == "maybe" else "")]
+    out.append(f"Your words: \"{d['words']}\"" if d.get("words") and d["author"] == "owner"
+               else "This one is the task-manager's own, not your words" + (f": {d['summary']}" if d.get("summary")
+                                                                           else "."))
+    return out
+
+
+def conflict_text(new: dict[str, Any], old: dict[str, Any]) -> tuple[str, str, list[str]]:
+    """(title, text, choices) of the question about two entries that contradict each other (D-263)."""
+    title = f"Which holds: {new['id']} or {old['id']}?"
+    lines = ["Two decisions contradict each other. Neither is followed until you answer.", "", "The newer one:",
+             *_whose(new), "", "The older one:", *_whose(old), "",
+             "Pick the one that holds (the other one is removed), or write how both go together."]
+    return title, "\n".join(lines), [f"{new['id']} holds (the newer one)", f"{old['id']} holds (the older one)"]
 
 
 # ---------------------------------------------------------------- the seeding (Q2)
@@ -702,7 +753,7 @@ def tldr_line(row: dict[str, Any]) -> str:
     """'D-NNN title', plus ' [partly superseded]' etc. when the state isn't active (the status
     line's details, e.g. 'active (to build)', are in the full entry; a TLDR line stays short)."""
     tag = STATE_TAGS[row["state"]]
-    return f"{row['id']} {row['title']}" + (f" [{tag}]" if tag else "")
+    return f"{row['id']} {row['title']}" + (f" [{tag}]" if tag else "") + store.decision_tags(row)
 
 
 def tldr_lines(conn: sqlite3.Connection) -> list[str]:

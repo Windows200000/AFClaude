@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -171,6 +172,14 @@ store.update_project(_conn, "testenv-task-manager", manager_session=SID)
 _conn.close()
 
 
+def no_decision_gate(test):
+    """For a suite about something else: decision.add saves without the judging and keyword checks (D-588), which
+    test_decisions_conflicts covers."""
+    patch = mock.patch.object(actions, "_judge_gate", return_value=[])
+    patch.start()
+    test.addCleanup(patch.stop)
+
+
 def fresh_db(test):
     """A new, empty DB for one test: store.DB_PATH and $AFCLAUDE_DB point at it until the test's
     cleanup puts the shared one back. For a test that needs a table to itself (e.g. no other
@@ -326,7 +335,6 @@ def runner_pass(ka, job, key=None, now=None, session=SID):
     fresh process: the module's process-local memory reset first (a child starts without it; the
     log-once memory comes from the DB), its clock at `now`, the task-manager session `session`."""
     from datetime import datetime, timezone
-    from unittest import mock
 
     def fresh():
         for n in ("_WATCH_LINE", "_FILLUP_LINE", "_COMPACT_LINE", "_DB_PAUSE"):

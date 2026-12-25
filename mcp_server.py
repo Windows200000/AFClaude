@@ -714,12 +714,14 @@ FULL_NOTICE = ("This is the entry to act on; a title, list line or summary names
 
 def decision_line(d: Mapping[str, Any]) -> dict[str, Any]:
     """What a find lists without full: id, title, state, topics and links (D-284); no rule text."""
-    return compact({"id": d["id"], "title": d["title"], "state": d["state"], "topics": d["topics"] or None,
+    return compact({"id": d["id"], "title": d["title"] + store.decision_tags(d), "state": d["state"],
+                    "topics": d["topics"] or None,
                     "links": [store.link_text(x) for x in d["links"]] or None})
 
 
 def decision_full(d: Mapping[str, Any]) -> dict[str, Any]:
-    return compact({"id": d["id"], "title": d["title"], "state": d["state"], "status": d["status"],
+    return compact({"id": d["id"], "title": d["title"] + store.decision_tags(d), "state": d["state"],
+                    "status": d["status"], "marks": store.decision_marks(d) or None,
                     "topics": d["topics"] or None, "keywords": d["effective_keywords"],
                     "links": [store.link_text(x) + " " + x["title"] for x in d["links"]] or None, "entry": d["body"]})
 
@@ -730,23 +732,35 @@ def decision_full(d: Mapping[str, Any]) -> dict[str, Any]:
       "own decision, active at once (D-322; if supersedes names an owner's entry it waits for the owner's confirmation); topics are few free keywords ('all' if general), reuse existing ones. "
       "record (title, topics, words = the owner's verbatim quote(s) from one owner message of this session, inbox "
       "or chat; ref only if several match; ref inbox:N may also name the owner's click on an answer button, "
-      "then words = that option's exact text): the owner's decision, active at once.")
-async def afclaude_decisions(action: Literal["find", "show", "propose", "record"],
+      "then words = that option's exact text): the owner's decision, active at once. Both list the close current "
+      "decisions when they aren't judged yet: repeat with judged={id: fits|refines|replaces[:quote]|conflicts}, or "
+      "none_touch=why plus shown=[ids]. resolve (id, other, keep = id or both, words = the owner's): settle an open "
+      "conflict.")
+async def afclaude_decisions(action: Literal["find", "show", "propose", "record", "resolve"],
                              keywords: Optional[list[str]] = None,
                              id: Optional[str] = None, full: bool = False, all: bool = False,
                              title: Optional[str] = None, topics: Optional[list[str]] = None,
                              words: Optional[str | list[str]] = None, scope: Optional[str] = None,
                              interpretation: Optional[str] = None, project: Optional[str] = None,
-                             supersedes: Optional[list[str]] = None, ref: Optional[str] = None) -> str:
+                             supersedes: Optional[list[str]] = None, ref: Optional[str] = None,
+                             judged: Optional[dict[str, str]] = None, none_touch: Optional[str] = None,
+                             shown: Optional[list[str]] = None, maybe: Optional[bool] = None,
+                             other: Optional[str] = None, keep: Optional[str] = None) -> str:
     conn = db()
     try:
+        judging: dict[str, Any] = {"judged": judged, "none_touch": none_touch, "shown": shown, "maybe": maybe}
+        if action == "resolve":
+            if not id or not other or not keep:
+                raise ValueError("resolve needs id, other and keep")
+            return out(act(conn, "decision.resolve", decision=id, other=other, keep=keep, words=words, ref=ref))
         if action == "propose":
             if not title:
                 raise ValueError("propose needs title")
             r = act(conn, "decision.add", title=title, topics=topics, author="task-manager", words=words,
                     scope=scope, interpretation=interpretation, keywords=keywords, project=project,
-                    supersedes=supersedes)
+                    supersedes=supersedes, **judging)
             return out(compact({"id": r["id"], "title": r["title"], "state": r["state"], "topics": r["topics"],
+                                "replaced": r.get("replaced"), "conflict_questions": r.get("conflict_questions"),
                                 "supersedes": r["supersedes"], "where": r["where"], "new_topics": r.get("new_topics"),
                                 "topic_note": r.get("topic_note"),
                                 "note": ("Proposed: it changes an owner's decision, so it waits for the owner's "
@@ -756,8 +770,10 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             if not title or not words:
                 raise ValueError("record needs title and words (the owner's exact quote)")
             r = act(conn, "decision.add", title=title, topics=topics, author="owner", words=words,
-                    scope=scope, interpretation=interpretation, keywords=keywords, project=project, ref=ref)
+                    scope=scope, interpretation=interpretation, keywords=keywords, project=project, ref=ref,
+                    **judging)
             return out(compact({"id": r["id"], "title": r["title"], "state": r["state"], "date": r["date"],
+                                "replaced": r.get("replaced"), "conflict_questions": r.get("conflict_questions"),
                                 "source": r["source"], "topics": r["topics"], "where": r["where"],
                                 "new_topics": r.get("new_topics"),
                                 "topic_note": r.get("topic_note"),
@@ -772,10 +788,10 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
         hits = visible(conn, "decisions", store.find_decision_entries(conn, keywords or [],
                                                                       None if all else ("active", "partial")),
                        lambda x: x.get("project_id"), public_global=True)
-        shown = hits[:DECISION_HITS]
-        res: dict[str, Any] = {"hits": [decision_full(d) if full else decision_line(d) for d in shown]}
-        if len(hits) > len(shown):
-            res["more"] = [d["id"] for d in hits[len(shown):]]
+        listed = hits[:DECISION_HITS]
+        res: dict[str, Any] = {"hits": [decision_full(d) if full else decision_line(d) for d in listed]}
+        if len(hits) > len(listed):
+            res["more"] = [d["id"] for d in hits[len(listed):]]
         res["note"] = FULL_NOTICE if full else EXPAND_NOTICE
         return out(res)
     finally:

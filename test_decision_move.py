@@ -19,6 +19,7 @@ from test_permissions import Base
 
 class MoveBase(Base):
     def setUp(self):
+        testenv.no_decision_gate(self)
         super().setUp()
         self.wide = self.add("wide one")
         self.words = self.add("owner's one", author="owner", words="keep this exactly")

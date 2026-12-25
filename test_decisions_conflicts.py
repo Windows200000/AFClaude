@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Tests for the judging of a new decision (D-588, D-593): the closest entries (decision_near), the refusal until
+each is judged, open conflicts and how they are settled, "maybe", through the actions, the CLI and MCP. Synthetic data.
+
+    python3 -m unittest test_decisions_conflicts
+"""
+import contextlib
+import io
+import json
+import os
+import shutil
+import tempfile
+import unittest
+
+import testenv  # noqa: F401  (hermetic DB/config; before any AFClaude module)
+import actions
+import decision_near
+import decisions as dec
+import host
+import store
+import tasks
+from testenv import SID
+
+OLD = "the export button is always green"
+NEW = "make the export button red from now on"
+MCP = dict(actor=f"task-manager:{SID}", via="mcp", autonomous=True, session=SID)
+
+
+class Env(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="afc-decconf-")
+        self.db = os.path.join(self.tmp, "afclaude.db")
+        self.conn = store.connect(self.db, create=True)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(self.conn.close)
+        self.project = store.add_project(self.conn, "AFClaude", None, host.repo_dir())
+        store.update_project(self.conn, self.project["id"], manager_session=SID)
+        self.conn.commit()
+
+    def do(self, name, *, actor="cli", via="cli", autonomous=False, session=None, **params):
+        return actions.perform(self.conn, name, params, actor=actor, via=via, autonomous=autonomous, session=session)
+
+    def add(self, title="Export button colour", words=OLD, **kw):
+        kw.setdefault("author", "owner")
+        kw.setdefault("topics", ["buttons"])
+        kw.setdefault("keywords", ["export"])
+        return self.do("decision.add", title=title, words=words, **kw)
+
+    def get(self, did):
+        return store.get_decision_entry(self.conn, did)
+
+    def open_conflict(self):
+        """D-001, then D-002 judged against it; -> the question's id."""
+        self.add()
+        return self.add("Export button red", NEW, judged={"D-001": "conflicts"})["conflict_questions"]["D-001"]
+
+
+class Near(unittest.TestCase):
+    def entry(self, n, title, topics=("t",)):
+        return {"id": f"D-{n:03}", "title": title, "topics": list(topics), "keywords": []}
+
+    def test_the_entry_about_the_same_thing_comes_first_and_a_named_one_is_always_there(self):
+        entries = [self.entry(1, "Night runs fill the week"), self.entry(2, "The export button is green"),
+                   self.entry(3, "Sessions are listed by name")]
+        got = decision_near.nearest({"title": "Export button red", "topics": []}, entries, 1)
+        self.assertEqual([e["id"] for e in got], ["D-002"])
+        got = decision_near.nearest({"title": "Export button red, not D-003", "topics": []}, entries, 1)
+        self.assertEqual([e["id"] for e in got], ["D-002", "D-003"])
+        self.assertEqual(decision_near.nearest({"title": "xylophone", "topics": []}, entries), [])
+
+    def test_hedging_words(self):
+        self.assertEqual(decision_near.reads_as_maybe("Maybe make it red"), "Maybe")
+        self.assertIsNone(decision_near.reads_as_maybe("Make it red"))
+
+
+class Judge(Env):
+    def test_nothing_is_saved_until_every_close_entry_is_judged(self):
+        self.add()
+        with self.assertRaises(dec.Unjudged) as cm:
+            self.add("Export button red", NEW)
+        text = str(cm.exception)
+        self.assertEqual(cm.exception.missing, ["D-001"])
+        self.assertIn(OLD, text)                                   # the full words
+        self.assertIn("(state: active; firm)", text)
+        self.assertIsNone(self.get("D-002"))
+        r = self.add("Export button red", NEW, judged={"D-001": "refines"})
+        self.assertEqual((r["id"], r["judged"]), ("D-002", {"D-001": "refines"}))
+        self.assertEqual([x["kind"] for x in self.get("D-002")["links"]], ["refines"])
+
+    def test_none_touch_needs_a_reason_and_covers_only_what_was_shown(self):
+        self.add()
+        with self.assertRaisesRegex(ValueError, "say in a few words"):
+            self.add("Export button red", NEW, none_touch="no", shown=["D-001"])
+        self.add("Export button size", "the export button is large", judged={"D-001": "fits"})
+        with self.assertRaises(dec.Unjudged) as cm:                # D-002 came in after the list was shown
+            self.add("Export button red", NEW, none_touch="another button entirely", shown=["D-001"])
+        self.assertEqual(cm.exception.missing, ["D-002"])
+        r = self.add("Export button red", NEW, none_touch="another button entirely", shown=["D-001", "D-002"])
+        audit = store.audit_log(self.conn, 5, target_type="decision", target_id=r["id"])[0]["after"]
+        self.assertEqual((audit["none_touch"], audit["judged"]),
+                         ("another button entirely", {"D-001": "fits", "D-002": "fits"}))
+
+    def test_what_another_connection_added_meanwhile_is_judged_too(self):
+        self.add()
+        other = store.connect(self.db)
+        self.addCleanup(other.close)
+        actions.perform(other, "decision.add", {"title": "Export button large", "words": "a large export button",
+                                                "author": "owner", "topics": ["buttons"], "keywords": ["export"],
+                                                "judged": {"D-001": "fits"}}, actor="cli", via="cli")
+        with self.assertRaises(dec.Unjudged) as cm:
+            self.add("Export button red", NEW, judged={"D-001": "conflicts"})
+        self.assertEqual(cm.exception.missing, ["D-002"])
+        self.assertEqual(store.decision_conflicts(self.conn), [])
+
+    def test_bad_verdicts(self):
+        self.add()
+        for judged, err in (({"D-001": "ignore"}, "fits"), ({"D-009": "fits"}, "no current decision")):
+            with self.assertRaisesRegex((ValueError, LookupError), err):
+                self.add("Export button red", NEW, judged=judged)
+
+
+class Conflicts(Env):
+    def test_neither_wins_both_are_marked_and_the_owner_is_asked(self):
+        qid = self.open_conflict()
+        for did, other in (("D-001", "D-002"), ("D-002", "D-001")):
+            d = self.get(did)
+            self.assertEqual(store.decision_open_conflicts(d), [other])
+            self.assertIn(f"OPEN CONFLICT with {other}", "\n".join(store.decision_marks(d)))
+        self.assertIn(f"[OPEN CONFLICT with D-002]", "\n".join(dec.tldr_lines(self.conn)))
+        q = store.get_task(self.conn, qid)
+        for text in (OLD, NEW):
+            self.assertIn(text, q["blocked_question"])
+        with self.assertRaisesRegex(actions.Forbidden, "not by hand"):
+            self.do("task.cancel", task_id=qid, reason="x")
+
+    def test_the_answer_picks_one(self):
+        qid = self.open_conflict()
+        self.do("question.answer", task_id=qid, option=1)                       # the older one holds
+        self.assertIsNone(self.get("D-002"))
+        self.assertEqual(store.decision_open_conflicts(self.get("D-001")), [])
+        self.assertNotIn("CONFLICT", "\n".join(dec.tldr_lines(self.conn)))
+
+    def test_the_answer_says_how_both_go_together(self):
+        qid = self.open_conflict()
+        self.do("question.answer", task_id=qid, answer="green in the list, red on the page")
+        for did in ("D-001", "D-002"):
+            d = self.get(did)
+            self.assertEqual((d["state"], store.decision_open_conflicts(d)), ("active", []))
+            self.assertIn("red on the page", "\n".join(store.decision_marks(d)))
+
+    def test_resolve_and_delete_close_the_question(self):
+        qid = self.open_conflict()
+        with self.assertRaisesRegex(actions.Forbidden, "owner's words"):
+            self.do("decision.resolve", decision="D-001", other="D-002", keep="D-002", **MCP)
+        self.do("decision.resolve", decision="D-001", other="D-002", keep="D-002")
+        self.assertIsNone(self.get("D-001"))
+        self.assertIn("newer", [(a["after"] or {}).get("kept") for a in store.audit_log(self.conn, 50)
+                                if a["action"] == "decision.resolve"])
+        self.assertEqual(store.get_task(self.conn, qid)["status"], "cancelled")
+        r = self.add("Export button blue", "a blue export button", judged={"D-002": "conflicts"})
+        self.do("decision.delete", decision=r["id"], reason="x")
+        self.assertEqual(store.decision_open_conflicts(self.get("D-002")), [])
+        self.assertEqual(store.get_task(self.conn, r["conflict_questions"]["D-002"])["status"], "cancelled")
+
+    def test_replaces_needs_the_owners_words_that_show_it(self):
+        self.add()
+        with self.assertRaisesRegex(ValueError, "knowingly changes it"):
+            self.add("Export button red", NEW, judged={"D-001": "replaces"})
+        r = self.add("Export button red", NEW, judged={"D-001": "replaces:from now on"})
+        self.assertEqual((r["replaced"], self.get("D-001")), (["D-001"], None))
+
+    def test_an_older_message_never_replaces_a_newer_entry(self):
+        self.add()                                                      # dated now
+        m = store.add_inbox(self.conn, NEW, SID, "owner")
+        self.conn.execute("UPDATE inbox_messages SET created_at = '2020-01-01T10:00:00.000Z' WHERE id = ?", (m["id"],))
+        self.conn.commit()
+        with self.assertRaisesRegex(ValueError, "older than that entry"):
+            self.add("Export button red", NEW, judged={"D-001": "replaces:from now on"}, **MCP)
+        self.conn.execute("UPDATE inbox_messages SET created_at = '2999-01-01T10:00:00.000Z' WHERE id = ?", (m["id"],))
+        self.conn.commit()
+        r = self.add("Export button red", NEW, judged={"D-001": "replaces:from now on"}, **MCP)
+        self.assertEqual(r["replaced"], ["D-001"])
+
+    def test_the_task_managers_entry_never_wins_against_the_owners(self):
+        self.add()
+        r = self.add("Export button red", None, author="task-manager", judged={"D-001": "conflicts"})
+        self.assertEqual(r["state"], "proposed")                                # not in force while open
+        self.do("decision.resolve", decision="D-001", other="D-002", keep="both", words="both, on two pages")
+        self.assertEqual(self.get("D-002")["state"], "active")
+        r = self.add("Export button gone", None, author="task-manager",
+                     judged={"D-001": "replaces", "D-002": "fits"})
+        self.assertEqual((r["state"], self.get("D-001")["state"]), ("proposed", "active"))   # D-322
+
+    def test_a_held_proposal_is_asked_about_once_its_conflict_is_settled(self):
+        self.add()
+        self.add("Export button label", "the export button says save", judged={"D-001": "fits"})
+        r = self.add("Export button red", None, author="task-manager", supersedes=["D-002"],
+                     judged={"D-001": "conflicts"})
+        self.assertIsNone(store.open_decision_question(self.conn, r["id"]))
+        self.do("decision.resolve", decision="D-001", other=r["id"], keep="both", words="both, on two pages")
+        self.assertEqual(self.get(r["id"])["state"], "proposed")
+        self.assertIsNotNone(store.open_decision_question(self.conn, r["id"]))
+
+
+class Maybe(Env):
+    def test_a_hedged_quote_asks_and_the_maybe_is_shown(self):
+        with self.assertRaises(dec.Unjudged) as cm:
+            self.add(words="maybe make the export button green")
+        self.assertTrue(cm.exception.need_maybe)
+        self.add(words="maybe make the export button green", maybe=True)
+        self.assertEqual(self.get("D-001")["firmness"], "maybe")
+        self.assertIn("D-001 Export button colour [maybe]", "\n".join(dec.tldr_lines(self.conn)))
+        with self.assertRaises(dec.Unjudged) as cm:
+            self.add("Export button red", NEW)
+        self.assertIn("MAYBE", str(cm.exception))
+
+
+class OldDatabase(Env):
+    def test_a_database_without_the_new_column_and_table_reads_and_migrates(self):
+        self.add()
+        self.conn.execute("DROP TABLE decision_conflicts")
+        sql = self.conn.execute("SELECT sql FROM sqlite_master WHERE name = 'decisions'").fetchone()[0]
+        cols = ", ".join(r[1] for r in self.conn.execute("PRAGMA table_info(decisions)") if r[1] != "firmness")
+        self.assertIn(", firmness TEXT", sql)                # this host's SQLite has no DROP COLUMN
+        self.conn.executescript("ALTER TABLE decisions RENAME TO old;" + sql.replace(", firmness TEXT", "")
+                                + f"; INSERT INTO decisions({cols}) SELECT {cols} FROM old; DROP TABLE old;")
+        self.conn.commit()
+        self.assertEqual(store.decision_conflicts(self.conn), [])
+        self.assertEqual(self.get("D-001")["conflicts"], [])
+        again = store.connect(self.db)
+        self.addCleanup(again.close)
+        self.assertIsNone(store.get_decision_entry(again, "D-001").get("firmness"))
+        self.assertEqual(store.decision_conflicts(again), [])
+
+
+class Visibility(Env):
+    def test_another_projects_entry_is_not_shown_or_judged(self):
+        other = store.add_project(self.conn, "Other", None, os.path.join(self.tmp, "other"))
+        self.conn.commit()
+        self.add(project=other["name"])
+        r = self.add("Export button red", NEW, project="AFClaude", author="task-manager", **MCP)
+        self.assertNotIn("judged", r)
+        with self.assertRaises(LookupError) as cm:
+            self.add("Export button blue", "blue", project="AFClaude", author="task-manager",
+                     judged={"D-001": "fits"}, **MCP)
+        self.assertNotIn(OLD, str(cm.exception))
+
+
+class Cli(Env):
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = tasks.main(["--db", self.db, "decision", *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_refusal_gives_the_command_then_conflict_and_resolve(self):
+        base = ["add", "--topic", "buttons", "--author", "owner", "--keyword", "export", "--title"]
+        self.assertEqual(self.cli(*base, "Export button colour", "--words", OLD)[0], 0)
+        code, _, err = self.cli(*base, "Export button red", "--words", NEW)
+        self.assertEqual(code, 1)
+        self.assertIn("Repeat with:", err)
+        self.assertIn("'Export button red'", err)
+        self.assertIn("--judge D-001=VERDICT", err)
+        code, out, _ = self.cli(*base, "Export button red", "--words", NEW, "--judge", "D-001=conflicts")
+        self.assertEqual(code, 0)
+        self.assertIn("OPEN CONFLICT with D-001", out)
+        self.assertIn("(OPEN CONFLICT with D-001", self.cli("show", "D-002")[1])
+        self.assertIn("[OPEN CONFLICT with D-002]", self.cli("tldr")[1])
+        code, out, _ = self.cli("resolve", "D-001", "D-002", "--keep", "D-002")
+        self.assertEqual((code, self.get("D-001")), (0, None))
+
+
+class Mcp(Env):
+    def test_record_refusal_conflict_and_marks(self):
+        import asyncio
+        from unittest import mock
+        import mcp_server as ms
+        from mcp.server.mcpserver.exceptions import ToolError
+        self.add(maybe=True)
+        with mock.patch.object(ms, "db", lambda: store.connect(self.db)):
+            def call(*a, **kw):
+                return json.loads(asyncio.run(ms.afclaude_decisions(*a, **kw)))
+            kw = dict(title="Export button red", topics=["buttons"], keywords=["export"], words="as I read it")
+            with self.assertRaisesRegex(ToolError, "NOT SAVED"):
+                call("propose", **kw)
+            r = call("propose", judged={"D-001": "conflicts"}, **kw)
+            self.assertIn("D-001", r["conflict_questions"])
+            shown = call("show", id="D-001")
+            self.assertIn("[maybe] [OPEN CONFLICT with D-002]", shown["title"])
+            self.assertEqual(len(shown["marks"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

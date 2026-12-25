@@ -33,6 +33,7 @@ MCP = dict(actor=f"task-manager:{SID}", via="mcp", autonomous=True)
 
 class Env(unittest.TestCase):
     def setUp(self):
+        testenv.no_decision_gate(self)
         self.tmp = tempfile.mkdtemp(prefix="afc-questions-")
         self.db = os.path.join(self.tmp, "afclaude.db")
         self.conn = store.connect(self.db, create=True)
