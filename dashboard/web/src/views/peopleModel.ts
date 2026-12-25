@@ -72,6 +72,9 @@ export interface Secret {
 
 export const ROLE_WORDS: Readonly<Record<ProjectRole, string>> = { viewer: "Viewer", editor: "Editor", manager: "Manager" };
 
+/** On the patch, so that the right never hangs on how full it is alone. */
+export const ROLE_LETTER: Readonly<Record<ProjectRole, string>> = { viewer: "V", editor: "E", manager: "M" };
+
 export const ROLE_MEANS: Readonly<Record<ProjectRole | "none" | "owner", string>> = {
   none: "Sees nothing of this project.",
   viewer: "Reads along and changes nothing.",
@@ -145,6 +148,11 @@ export function grantBlock(state: PeopleState, member: Member, project: string):
 export function offered(state: PeopleState): readonly (ProjectRole | null)[] {
   return readerOf(state).kind === "owner" ? [null, "viewer", "editor", "manager"] : [null, "viewer", "editor"];
 }
+
+/** The projects they have no part in and the reader may give them: what "+" offers. */
+export const lacking = (state: PeopleState, member: Member): readonly PeopleProject[] => member.owner ? []
+  : visibleProjects(state).filter((project) => roleIn(member, project.id) === undefined
+    && grantBlock(state, member, project.id) === null);
 
 /** Owners who are people and were made so here: at least one must stay (D-183). */
 const ownOwners = (state: PeopleState): number =>

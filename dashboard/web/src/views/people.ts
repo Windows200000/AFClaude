@@ -1,15 +1,17 @@
-// The People page (under Settings): who may use AFClaude, what they may do, the invites still open and the
-// computers whose Claude may use it (design §2, §9.4, §9.7). Every change is read before it is made.
+// The People page (under Settings, 16_pages.md "People"): per person a picture, a name and a patch of paint for
+// every project they are in; how full the patch is shows the right. Invites and computers look the same way.
+// Every change of rights is read before it is made.
 import { Fragment, h, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatAge, formatFull } from "../format.ts";
 import type { Text } from "../glossary.ts";
 import { note } from "./explain.ts";
-import { Heading, themed, type Clock } from "./parts.ts";
-import { describe, grantBlock, isComputer, offered, ownerBlock, readerOf, removeBlock, ROLE_MEANS, ROLE_WORDS,
-  roleIn, STEERS, steers, visiblePeople, visibleProjects, waiting, type Change, type Invite, type Member,
-  type PeopleState, type Secret } from "./peopleModel.ts";
+import { themed, type Clock } from "./parts.ts";
+import { Chip, PageHead } from "./shapes.ts";
+import { describe, grantBlock, isComputer, lacking, offered, ownerBlock, readerOf, removeBlock, ROLE_LETTER, ROLE_MEANS,
+  ROLE_WORDS, roleIn, STEERS, steers, visiblePeople, visibleProjects, waiting, type Change, type Grant, type Invite,
+  type Member, type PeopleProject, type PeopleState, type ProjectRole, type Secret } from "./peopleModel.ts";
 
 /** The one change under way or just made. */
 export interface Job {
@@ -37,12 +39,20 @@ export interface PeopleActions {
 
 type Loaded = Extract<PeopleData, { load: "ok" }>;
 
-/** What the rows share. `ask`: the change being read before it is made. */
+/** What is open: under one member (`id`) a project's patch, "+", their name or "Everything". */
+interface Open {
+  readonly id: string;
+  readonly spot: string;
+}
+
+/** What the rows share. `asking`: the change being read before it is made. */
 interface Ctx {
   readonly data: Loaded;
   readonly actions: PeopleActions;
   readonly clock: Clock;
+  readonly open: Open | null;
   readonly asking: Change | null;
+  readonly show: (open: Open | null) => void;
   readonly ask: (change: Change | null) => void;
 }
 
@@ -54,39 +64,20 @@ function Press(props: { readonly label: string; readonly tip: Text; readonly qui
     onClick: () => { if (props.busy !== true) props.onPress(); } }, props.label) });
 }
 
-/** A choice: filled while it is how things stand. */
-function Choice(props: { readonly label: string; readonly on: boolean; readonly tip: Text; readonly off?: boolean;
-  readonly onPress: () => void }) {
-  return h(Tooltip, { control: true, text: props.tip, children: h("button", { type: "button", className: "option flow",
-    "aria-pressed": props.on ? "true" : "false", "aria-disabled": props.off === true ? "true" : undefined,
-    onClick: () => { if (props.off !== true && !props.on) props.onPress(); } }, props.label) });
-}
-
-const muted = (text: string, tip: Text, more: Record<string, string> = {}) =>
-  note("p", tip, { className: "pp-muted", ...more }, text);
-
-/** Which row a change belongs to. */
-const subject = (change: Change): string => "who" in change ? change.who
-  : change.kind === "withdraw" ? change.invite : change.kind === "addComputer" ? "computers" : "invites";
-
-/** Where in the row it is said: right under the buttons it came from. */
-const spotOf = (change: Change): string =>
-  change.kind === "grant" ? change.project : change.kind === "owner" ? "owner" : "actions";
-
 function SecretBox(props: { readonly secret: Secret; readonly clock: Clock; readonly onDone: () => void }) {
   const { secret, clock } = props;
   const [refused, setRefused] = useState<string | null>(null);
   const code = secret.kind === "code";
   const until = `Works once, until ${formatFull(secret.until, clock.timeZone)}.`;
   const share = typeof navigator !== "undefined" && "share" in navigator;
-  return h("div", { className: "pp-secret" }, [
-    note("p", "It is not kept anywhere you could look it up again. If it is lost, make a new one.", { className: "pp-strong" },
+  return h("div", { className: "pl-secret" }, [
+    note("p", "It is not kept anywhere you could look it up again. If it is lost, make a new one.", { className: "pl-strong" },
       code ? "Run this on that computer. It is shown only now." : "Copy the link now. It is shown only this once."),
     note("pre", code ? "The command with its one-time code. Press and hold to select it."
-      : "Whoever opens this link first gets the access. Send it only to the one it is for.", { className: "pp-link" },
+      : "Whoever opens this link first gets the access. Send it only to the one it is for.", { className: "pl-link" },
       h("code", null, secret.text)),
     muted(until, "After that it opens nothing and you make a new one."),
-    h("div", { className: "pp-buttons" }, [
+    h("div", { className: "pl-buttons" }, [
       h(Press, { label: code ? "Copy command" : "Copy link", quiet: false, tip: "Puts it on the clipboard, to paste where you send it.",
         onPress: () => {
           void Promise.resolve().then(() => navigator.clipboard.writeText(secret.text))
@@ -102,7 +93,7 @@ function SecretBox(props: { readonly secret: Secret; readonly clock: Clock; read
         } }),
       h(Press, { label: "I have it", tip: "Closes this. It can't be shown again.", onPress: props.onDone }),
     ]),
-    refused === null ? null : note("p", "Nothing was copied or sent.", { className: "pp-bad", role: "alert" }, refused),
+    refused === null ? null : note("p", "Nothing was copied or sent.", { className: "pl-bad", role: "alert" }, refused),
   ]);
 }
 
@@ -116,9 +107,9 @@ function Outcome(props: { readonly ctx: Ctx; readonly job: Job }) {
   if (job.state === "done") {
     if (job.secret !== undefined) return h(SecretBox, { secret: job.secret, clock, onDone: () => actions.dismiss() });
     const undo = job.undo ?? null;
-    return h("div", { className: "pp-result", role: "status" }, [
-      note("p", "The change is made and noted in History.", { className: "pp-good" }, "Saved."),
-      h("div", { className: "pp-buttons" }, [
+    return h("div", { className: "pl-result", role: "status" }, [
+      note("p", "The change is made and noted in History.", { className: "pl-good" }, "Saved."),
+      h("div", { className: "pl-buttons" }, [
         undo === null ? null : h(Press, { label: "Undo", tip: "Puts it back as it was before, as a new change.",
           onPress: () => actions.act(undo) }),
         h(Press, { label: "OK", tip: "Closes this note.", onPress: () => actions.dismiss() }),
@@ -126,12 +117,12 @@ function Outcome(props: { readonly ctx: Ctx; readonly job: Job }) {
     ]);
   }
   const conflict = job.state === "conflict";
-  return h("div", { className: "pp-result", role: "alert" }, [
+  return h("div", { className: "pl-result", role: "alert" }, [
     note("p", conflict ? "So that nobody overwrites someone else unseen, yours was not saved. The page shows how it stands now."
-      : "It is still as it was before you pressed.", { className: "pp-bad" }, conflict
+      : "It is still as it was before you pressed.", { className: "pl-bad" }, conflict
       ? `${job.why ?? "Someone"} changed this while you were looking. Nothing of yours was saved.`
       : `Not saved. ${job.why ?? ""}`.trim()),
-    h("div", { className: "pp-buttons" }, [
+    h("div", { className: "pl-buttons" }, [
       h(Press, { label: conflict ? "Make my change anyway" : "Try again", tip: describe(data, job.change).says,
         onPress: () => actions.act(job.change) }),
       h(Press, { label: conflict ? "Keep theirs" : "Leave it", tip: "Closes this and changes nothing.",
@@ -140,22 +131,63 @@ function Outcome(props: { readonly ctx: Ctx; readonly job: Job }) {
   ]);
 }
 
+/** A choice: filled while it is how things stand. */
+function Choice(props: { readonly label: string; readonly on: boolean; readonly tip: Text; readonly off?: boolean;
+  readonly onPress: () => void }) {
+  return h(Tooltip, { control: true, text: props.tip, children: h("button", { type: "button", className: "pl-choice flow",
+    "aria-pressed": props.on ? "true" : "false", "aria-disabled": props.off === true ? "true" : undefined,
+    onClick: () => { if (props.off !== true && !props.on) props.onPress(); } }, props.label) });
+}
+
+const muted = (text: string, tip: Text, more: Record<string, string> = {}) =>
+  note("p", tip, { className: "pl-muted", ...more }, text);
+
+/** Which row a change belongs to. */
+const subject = (change: Change): string => "who" in change ? change.who
+  : change.kind === "withdraw" ? change.invite : change.kind === "addComputer" ? "computers" : "invites";
+
+/** Where in the row it is said: under the patch or the name it came from. */
+const spotOf = (change: Change): string => change.kind === "grant" ? change.project : "name";
+
+/** Whether `change` is told at `spot` of the row `id`; an owner's is told under the name and under "Everything". */
+const toldAt = (change: Change, id: string, spot: string): boolean => subject(change) === id
+  && (spot === spotOf(change) || (spot === "all" && change.kind === "owner"));
+
+/** What stands open under this member. A secret stays open until it is put away; a change told elsewhere
+ * keeps its place. */
+function openSpot(ctx: Ctx, id: string): string | null {
+  const job = ctx.data.job;
+  const told = job !== null && subject(job.change) === id ? spotOf(job.change) : null;
+  if (job?.secret !== undefined && told !== null) return told;
+  return ctx.open?.id === id ? ctx.open.spot : told;
+}
+
+/** Opens or closes; what was said about a change there goes with the closing. */
+function toggle(ctx: Ctx, id: string, spot: string): void {
+  const shown = openSpot(ctx, id) === spot;
+  const job = ctx.data.job;
+  if (shown && job !== null && job.state !== "running" && job.secret === undefined && toldAt(job.change, id, spot)) {
+    ctx.actions.dismiss();
+  }
+  ctx.ask(null);
+  ctx.show(shown ? null : { id, spot });
+}
+
 /** The question before a change, or what became of one. */
-function Below(props: { readonly ctx: Ctx; readonly id: string; readonly spot?: string }) {
+function Below(props: { readonly ctx: Ctx; readonly id: string; readonly spot: string }) {
   const { ctx, id, spot } = props;
   const { asking, data, actions, ask } = ctx;
-  const here = (change: Change): boolean => subject(change) === id && (spot === undefined || spotOf(change) === spot);
-  const job = data.job !== null && here(data.job.change) ? data.job : null;
-  if (asking !== null && here(asking)) {
+  const job = data.job !== null && toldAt(data.job.change, id, spot) ? data.job : null;
+  if (asking !== null && toldAt(asking, id, spot)) {
     const { says, go } = describe(data, asking);
     const warn = (asking.kind === "grant" && steers(asking.to)) || (asking.kind === "owner" && asking.to);
-    return h("div", { className: "pp-ask" }, [
-      h("p", { className: "pp-strong" }, says),
-      warn ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pp-warn" }, STEERS)
-        : null,
-      h("div", { className: "pp-buttons" }, [
-        h(Press, { label: go, quiet: false, tip: asking.kind === "rename" ? says
-          : "Checks that it is you, then makes the change.", onPress: () => { ask(null); actions.act(asking); } }),
+    return h("div", { className: "pl-ask" }, [
+      // one sentence where the change hands out steering
+      warn ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" }, STEERS)
+        : h("p", { className: "pl-strong" }, says),
+      h("div", { className: "pl-buttons" }, [
+        h(Press, { label: go, quiet: false, tip: `${says} Checks that it is you, then makes the change.`,
+          onPress: () => { ask(null); actions.act(asking); } }),
         h(Press, { label: "Keep as it is", tip: "Closes this and changes nothing.", onPress: () => ask(null) }),
       ]),
     ]);
@@ -163,76 +195,69 @@ function Below(props: { readonly ctx: Ctx; readonly id: string; readonly spot?: 
   return job === null ? null : h(Outcome, { ctx, job });
 }
 
-function Face(props: { readonly member: Member; readonly computer: boolean }) {
-  const { member, computer } = props;
-  return h("span", { className: computer ? "pp-face pp-face--computer" : "pp-face", "aria-hidden": "true" },
-    member.picture === undefined ? computer ? ">_" : member.name.slice(0, 1).toUpperCase()
-      : h("img", { src: member.picture, alt: "" }));
+/** The paint of a patch: nothing but the edge (viewer), the half below the diagonal (editor), all (manager).
+ * flow.ts pours it in and out; the step from half to all is the style sheet's. */
+const Paint = (props: { readonly role: ProjectRole | null }) =>
+  h("span", { className: `pl-share pl-share--${props.role ?? "none"}`, "aria-hidden": "true" },
+    h("span", { className: "pl-paint flow", "data-on": steers(props.role) ? "true" : "false" }));
+
+/** One project's patch. */
+function Patch(props: { readonly project: PeopleProject; readonly role: ProjectRole | null; readonly tip: Text;
+  readonly open?: boolean; readonly onPress?: () => void }) {
+  const { project, role } = props;
+  const face = [
+    h("span", { key: "area", className: `pl-area pl-area--${role ?? "none"}` }, [
+      h(Paint, { role }),
+      role === null ? null : h("span", { className: "pl-letter" }, ROLE_LETTER[role]),
+    ]),
+    h("span", { key: "name", className: "pl-project" }, project.name),
+  ];
+  const attrs = themed("pl-patch tip-project", project);
+  const label = `${project.name}: ${role === null ? "no access" : ROLE_WORDS[role]}`;
+  if (props.onPress === undefined) return note("span", props.tip, { ...attrs, "aria-label": label }, face);
+  return h(Tooltip, { control: true, text: props.tip, children: h("button", { type: "button", ...attrs,
+    "aria-label": label, "aria-expanded": props.open === true ? "true" : "false", onClick: props.onPress }, face) });
 }
 
-function Tags(props: { readonly ctx: Ctx; readonly grants: Member["grants"]; readonly owner: boolean }) {
-  const projects = visibleProjects(props.ctx.data);
-  return h(Fragment, null, [
-    props.owner ? h("span", { className: "tag pp-owner" }, "Owner") : null,
-    ...projects.map((project) => {
-      const grant = props.grants.find((item) => item.project === project.id);
-      return grant === undefined ? null
-        : h("span", { key: project.id, ...themed("tag tag--project", project) }, `${project.name}: ${ROLE_WORDS[grant.role]}`);
-    }),
+/** The four choices for one project, or why there are none. */
+function Rights(props: { readonly ctx: Ctx; readonly member: Member; readonly project: PeopleProject }) {
+  const { ctx, member, project } = props;
+  const { data } = ctx;
+  const role = roleIn(member, project.id)?.role ?? null;
+  const blocked = grantBlock(data, member, project.id);
+  const busy = data.job?.state === "running";
+  return h("div", { ...themed("pl-panel", project), role: "group", "aria-label": project.name }, [
+    h("h3", null, note("span", `Their rights in ${project.name} only.`, {}, project.name)),
+    blocked !== null ? h(Fragment, null, [
+      muted(role === null ? "No access" : ROLE_WORDS[role], ROLE_MEANS[role ?? "none"]),
+      muted(blocked, "So there are no buttons here."),
+    ]) : h("div", { className: "pl-choices", "data-one": "true" }, offered(data).map((to) => h(Choice, {
+      key: to ?? "none", label: to === null ? "No access" : ROLE_WORDS[to], on: role === to, off: busy,
+      tip: `${ROLE_MEANS[to ?? "none"]} Press to choose; you read what happens first.`,
+      onPress: () => ctx.ask({ kind: "grant", who: member.id, project: project.id, to }) }))),
+    h(Below, { ctx, id: member.id, spot: project.id }),
   ]);
 }
 
-function Roles(props: { readonly ctx: Ctx; readonly member: Member }) {
-  const { ctx, member } = props;
-  const { data } = ctx;
-  const busy = data.job?.state === "running";
-  return h(Fragment, null, visibleProjects(data).map((project) => {
-    const grant = roleIn(member, project.id);
-    const blocked = grantBlock(data, member, project.id);
-    const role = grant?.role ?? null;
-    return h("div", { key: project.id, ...themed("pp-project", project), role: "group", "aria-label": project.name }, [
-      h("h3", null, note("span", `Their role in ${project.name} only.`, {}, project.name)),
-      blocked !== null
-        ? h(Fragment, null, [
-          muted(role === null ? "No access" : ROLE_WORDS[role], ROLE_MEANS[role ?? "none"]),
-          muted(blocked, "So there are no buttons here."),
-        ])
-        : h(Fragment, null, [
-          h("div", { className: "pp-buttons" }, offered(data).map((to) => h(Choice, { key: to ?? "none",
-            label: to === null ? "No access" : ROLE_WORDS[to], on: role === to, off: busy,
-            tip: `${ROLE_MEANS[to ?? "none"]} Press to choose; you read what happens first.`,
-            onPress: () => ctx.ask({ kind: "grant", who: member.id, project: project.id, to }) }))),
-          muted(ROLE_MEANS[role ?? "none"], ""),
-        ]),
-      h(Below, { ctx, id: member.id, spot: project.id }),
-    ]);
-  }));
-}
-
+/** Making or unmaking an owner, or why that can't be done. */
 function OwnerPart(props: { readonly ctx: Ctx; readonly member: Member }) {
   const { ctx, member } = props;
+  if (readerOf(ctx.data).kind !== "owner") return muted("An owner has everything already.", ROLE_MEANS.owner);
   const blocked = ownerBlock(ctx.data, member);
-  return h("div", { className: "pp-project", role: "group", "aria-label": "Owner" }, [
-    h("h3", null, note("span", ROLE_MEANS.owner, {}, "Owner")),
-    blocked !== null ? h(Fragment, null, [
-      muted(member.owner ? "Is an owner" : "Not an owner", ROLE_MEANS.owner),
-      muted(blocked, "So there are no buttons here."),
-    ]) : h("div", { className: "pp-buttons" }, ([[false, "No"], [true, "Owner"]] as const).map(([to, label]) =>
-      h(Choice, { key: label, label, on: member.owner === to, off: ctx.data.job?.state === "running",
-        tip: to ? `${ROLE_MEANS.owner} Press to choose; you read what happens first.`
-          : "Only the project roles count. Press to choose; you read what happens first.",
-        onPress: () => ctx.ask({ kind: "owner", who: member.id, to }) }))),
-    blocked === null ? muted(ROLE_MEANS.owner, "") : null,
-    h(Below, { ctx, id: member.id, spot: "owner" }),
-  ]);
+  if (blocked !== null) return muted(blocked, "So there is no button for this.");
+  return h("div", { className: "pl-buttons" }, h(Press, { label: member.owner ? "Stop being owner" : "Make owner",
+    busy: ctx.data.job?.state === "running",
+    tip: member.owner ? "Only the project roles count then. You read what happens first."
+      : `${ROLE_MEANS.owner} You read what happens first.`,
+    onPress: () => ctx.ask({ kind: "owner", who: member.id, to: !member.owner }) }));
 }
 
 function Rename(props: { readonly ctx: Ctx; readonly member: Member }) {
   const { ctx, member } = props;
   const [name, setName] = useState(member.name);
-  return h("div", { className: "pp-buttons" }, [
+  return h("div", { className: "pl-buttons" }, [
     h(Tooltip, { control: true, text: "The name it goes by here and in History. Change it, then press Rename.",
-      children: h("input", { type: "text", className: "pp-input", "aria-label": `Name of ${member.name}`, value: name,
+      children: h("input", { type: "text", className: "pl-input", "aria-label": `Name of ${member.name}`, value: name,
         maxLength: 64, onInput: (event: Event) => setName((event.target as HTMLInputElement).value) }) }),
     h(Press, { label: "Rename", tip: "Saves the new name. Its access stays the same.",
       busy: name.trim() === "" || name.trim() === member.name,
@@ -240,135 +265,195 @@ function Rename(props: { readonly ctx: Ctx; readonly member: Member }) {
   ]);
 }
 
-function Row(props: { readonly ctx: Ctx; readonly member: Member }) {
+/** What the name opens: reset sign-in, make owner, remove; for a computer its name and key. */
+function Own(props: { readonly ctx: Ctx; readonly member: Member }) {
   const { ctx, member } = props;
   const { data, clock } = ctx;
   const computer = isComputer(data, member.id);
   const you = member.id === data.you;
-  const owner = readerOf(data).kind === "owner";
-  const full = visibleMember(data, member);
-  const wait = waiting(full);
-  const used = !computer ? null : member.lastUsed === undefined || member.lastUsed === null ? "Never used"
-    : `Used ${formatAge(member.lastUsed, clock.now)} ago`;
-  const group = member.ownerGroup ?? member.grants.find((grant) => grant.group !== null)?.group ?? null;
+  const removed = removeBlock(data, member);
   const steer = member.owner || member.grants.some((grant) => steers(grant.role));
-  const removed = removeBlock(data, full);
-  const active = data.job !== null && subject(data.job.change) === member.id;
-  return h("li", { className: wait ? "pp-item pp-item--wait" : "pp-item", "data-member": member.id },
-    h("details", active ? { open: true } : null, [
-      h("summary", null, note("span", computer ? "Claude on this computer may use AFClaude as shown. Press to open or close."
-        : "What this person may do. Press to open or close.", { className: "pp-row" }, [
-        h(Face, { member, computer }),
-        h("span", { className: "pp-main" }, [
-          h("span", { className: "pp-name" }, [member.name, you ? h("strong", { className: "pp-you" }, "You") : null]),
-          h("span", { className: "pp-facts" }, [
-            wait ? h("strong", { className: "pp-state" }, computer ? "No access yet" : "Waiting for access") : null,
-            h(Tags, { ctx, grants: member.grants, owner: member.owner }),
-            group === null ? null : h("span", { className: "pp-group" }, `From group ${group}`),
-            used === null ? null : h("span", null, used),
-          ]),
-        ]),
-      ])),
-      h("div", { className: "pp-body" }, [
-        owner ? h(OwnerPart, { ctx, member: full }) : null,
-        member.owner ? muted("An owner needs no project roles.", "Every project is open to them already.")
-          : h(Roles, { ctx, member: full }),
-        steer ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pp-warn" },
-          computer ? "Claude there can steer Claude on this server with its safety prompts off."
-            : you ? "You can steer Claude on this server with its safety prompts off."
-              : "Can steer Claude on this server with its safety prompts off.") : null,
-        !owner ? null : computer ? h(Fragment, null, [
-          h(Rename, { ctx, member }),
-          h("div", { className: "pp-buttons" }, [
-            h(Press, { label: "New key", tip: "For a lost or copied key, or a cloned machine. You read what happens first.",
-              onPress: () => ctx.ask({ kind: "token", who: member.id }) }),
-            h(Press, { label: "Revoke", tip: "Shuts this computer out. You read what happens first.",
-              onPress: () => ctx.ask({ kind: "revoke", who: member.id }) }),
-          ]),
-        ]) : h(Fragment, null, [
-          h("div", { className: "pp-buttons" }, [
-            you ? null : h(Press, { label: "Reset sign-in", tip: "For someone locked out. Only a signed-in owner can, never a Claude chat.",
-              onPress: () => ctx.ask({ kind: "reset", who: member.id }) }),
-            removed !== null ? null : h(Press, { label: "Remove", tip: "Takes them off AFClaude. You read what happens first.",
-              onPress: () => ctx.ask({ kind: "remove", who: member.id }) }),
-          ]),
-          removed === null || (member.owner && removed === ownerBlock(data, full)) ? null
-            : muted(removed, "So there is no button to remove them."),
-        ]),
-        h(Below, { ctx, id: member.id, spot: "actions" }),
-      ]),
-    ]));
+  return h("div", { className: "pl-panel pl-own", role: "group", "aria-label": member.name }, [
+    !computer ? null : muted(member.lastUsed === undefined || member.lastUsed === null ? "Never used"
+      : `Used ${formatAge(member.lastUsed, clock.now)} ago`, "When its Claude last asked AFClaude for something."),
+    steer ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" },
+      computer ? "Claude there can steer Claude on this server with its safety prompts off."
+        : you ? "You can steer Claude on this server with its safety prompts off."
+          : "Can steer Claude on this server with its safety prompts off.") : null,
+    computer ? h(Rename, { ctx, member }) : null,
+    h(OwnerPart, { ctx, member }),
+    h("div", { className: "pl-buttons" }, computer ? [
+      h(Press, { label: "New key", tip: "For a lost or copied key, or a cloned machine. You read what happens first.",
+        onPress: () => ctx.ask({ kind: "token", who: member.id }) }),
+      h(Press, { label: "Revoke", tip: "Shuts this computer out. You read what happens first.",
+        onPress: () => ctx.ask({ kind: "revoke", who: member.id }) }),
+    ] : [
+      you ? null : h(Press, { label: "Reset sign-in", tip: "For someone locked out. Only a signed-in owner can, never a Claude chat.",
+        onPress: () => ctx.ask({ kind: "reset", who: member.id }) }),
+      removed !== null ? null : h(Press, { label: "Remove", tip: "Takes them off AFClaude. You read what happens first.",
+        onPress: () => ctx.ask({ kind: "remove", who: member.id }) }),
+    ]),
+    computer || removed === null || (member.owner && removed === ownerBlock(data, member)) ? null
+      : muted(removed, "So there is no button to remove them."),
+    h(Below, { ctx, id: member.id, spot: "name" }),
+  ]);
 }
 
-/** A manager's list leaves other projects out; the rights are judged on the whole of what is seen. */
-const visibleMember = (data: Loaded, member: Member): Member =>
-  data.computers.find((item) => item.id === member.id)
-    ?? visiblePeople(data).find((item) => item.id === member.id) ?? member;
+/** "+": which of the projects they lack; one press on it shows the four choices. */
+function Add(props: { readonly ctx: Ctx; readonly member: Member; readonly projects: readonly PeopleProject[] }) {
+  const { ctx, member } = props;
+  return h("div", { className: "pl-panel pl-add", role: "group", "aria-label": "Another project" },
+    props.projects.map((project) => h(Tooltip, { key: project.id, control: true,
+      text: `${member.name} has no part in ${project.name} yet. Press to choose their rights there.`,
+      children: h("button", { type: "button", ...themed("pl-pick tip-project", project),
+        onClick: () => { ctx.ask(null); ctx.show({ id: member.id, spot: project.id }); } }, project.name) })));
+}
 
+const Face = (props: { readonly member: Pick<Member, "name" | "picture">; readonly kind: "person" | "computer" | "invite" }) =>
+  h("span", { className: `pl-face pl-face--${props.kind}`, "aria-hidden": "true" },
+    props.member.picture !== undefined ? h("img", { src: props.member.picture, alt: "" })
+      : props.kind === "computer" ? ">_" : props.member.name.slice(0, 1).toUpperCase());
+
+/** One person or computer: picture and name, their patches, and under the pressed one its choices. */
+function Row(props: { readonly ctx: Ctx; readonly member: Member }) {
+  const { ctx, member } = props;
+  const { data } = ctx;
+  const computer = isComputer(data, member.id);
+  const you = member.id === data.you;
+  const owner = readerOf(data).kind === "owner";
+  const spot = openSpot(ctx, member.id);
+  const projects = visibleProjects(data);
+  const group = member.ownerGroup ?? member.grants.find((grant) => grant.group !== null)?.group ?? null;
+  const lacks = lacking(data, member);
+  const name = [
+    h(Face, { key: "face", member, kind: computer ? "computer" : "person" }),
+    h("span", { key: "name", className: "pl-name" }, member.name),
+    you ? h("strong", { key: "you", className: "pl-you" }, "You") : null,
+  ];
+  const patches: ComponentChildren[] = [];
+  if (member.owner) {
+    patches.push(h(Tooltip, { key: "all", control: true, text: `${ROLE_MEANS.owner} Press to open or close.`,
+      children: h("button", { type: "button", className: "pl-everything", "aria-expanded": spot === "all" ? "true" : "false",
+        onClick: () => toggle(ctx, member.id, "all") }, "Everything") }));
+    if (spot === "all") {
+      patches.push(h("div", { key: "all-panel", className: "pl-panel" }, [
+        h(OwnerPart, { ctx, member }), h(Below, { ctx, id: member.id, spot: "all" })]));
+    }
+  } else {
+    for (const project of projects) {
+      const role = roleIn(member, project.id)?.role ?? null;
+      const open = spot === project.id;
+      // an open choice keeps its patch, so the paint has somewhere to go
+      if (role === null && !open) continue;
+      const blocked = grantBlock(data, member, project.id);
+      patches.push(h(Patch, { key: project.id, project, role, open,
+        tip: `${project.name}: ${role === null ? "no access" : ROLE_WORDS[role]}. ${ROLE_MEANS[role ?? "none"]} ${
+          blocked === null ? "Press to change it." : "Press to see why it can't be changed here."}`,
+        onPress: () => toggle(ctx, member.id, project.id) }));
+      if (open) patches.push(h(Rights, { key: `${project.id}-panel`, ctx, member, project }));
+    }
+    if (lacks.length > 0) {
+      patches.push(h(Tooltip, { key: "+", control: true,
+        text: "A project they have no part in yet. Press to add one.",
+        children: h("button", { type: "button", className: "pl-patch pl-plus", "aria-label": `Add a project for ${member.name}`,
+          "aria-expanded": spot === "+" ? "true" : "false",
+          onClick: () => lacks.length === 1 ? toggle(ctx, member.id, lacks[0]!.id) : toggle(ctx, member.id, "+") },
+        h("span", { className: "pl-area pl-area--plus" }, "+")) }));
+      if (spot === "+") patches.push(h(Add, { key: "+-panel", ctx, member, projects: lacks }));
+    }
+  }
+  return h("li", { className: "pl-member", "data-member": member.id }, [
+    h("div", { className: "pl-head" }, [
+      !owner ? note("span", "Someone with a part in a project you manage.", { className: "pl-who" }, name)
+        : h(Tooltip, { control: true, text: computer ? "Its name, key and ownership. Press to open or close."
+          : "Sign-in, ownership and removal. Press to open or close.",
+        children: h("button", { type: "button", className: "pl-who", "aria-expanded": spot === "name" ? "true" : "false",
+          onClick: () => toggle(ctx, member.id, "name") }, name) }),
+      !waiting(member) ? null : h(Chip, { tone: "wait", tip: "They see nothing until you give them a project.",
+        children: "No access yet" }),
+      group === null ? null : note("span", `The sign-in service's group “${group}” gives this. Change it there.`,
+        { className: "pl-muted" }, `From group ${group}`),
+    ]),
+    spot === "name" ? h(Own, { ctx, member }) : null,
+    h("div", { className: "pl-patches" }, patches),
+  ]);
+}
+
+/** A new person: the same patches, chosen before the link is made. */
 function InviteForm(props: { readonly ctx: Ctx }) {
   const { ctx } = props;
   const { data, actions } = ctx;
   const [name, setName] = useState("");
   const [owner, setOwner] = useState(false);
-  const [roles, setRoles] = useState<Readonly<Record<string, "viewer" | "editor" | "manager">>>({});
-  const grants = owner ? [] : data.projects.flatMap((project) => {
+  const [roles, setRoles] = useState<Readonly<Record<string, ProjectRole>>>({});
+  const [picked, pick] = useState<string | null>(null);
+  const grants: Grant[] = owner ? [] : data.projects.flatMap((project) => {
     const role = roles[project.id];
     return role === undefined ? [] : [{ project: project.id, role, group: null }];
   });
-  const gets = owner ? "everything, as an owner" : grants.length === 0 ? "no access yet; you give it later"
-    : grants.map((grant) => `${ROLE_WORDS[grant.role]} of ${data.projects.find((p) => p.id === grant.project)?.name ?? ""}`)
-      .join(", ");
   const ready = name.trim() !== "";
-  return h("details", { className: "pp-fold" }, [
-    h("summary", null, h(Tooltip, { text: "A one-time link lets a new person in. Press to open or close.",
-      children: h("span", null, "Invite someone") })),
-    h("div", { className: "pp-body" }, [
-      note("div", "What you call them here, so you know whose link it is.", { className: "entry" }, [
-        h("label", { for: "pp-invite-name" }, "Name"),
-        h("input", { id: "pp-invite-name", type: "text", className: "pp-input", value: name, maxLength: 64,
-          onInput: (event: Event) => setName((event.target as HTMLInputElement).value) }),
-      ]),
-      h("div", { className: "pp-buttons", role: "group", "aria-label": "Owner" }, [
-        h(Choice, { label: "Project roles", on: !owner, tip: "They get only the roles you choose per project.",
+  const patches: ComponentChildren[] = [];
+  if (!owner) {
+    for (const project of data.projects) {
+      const role = roles[project.id] ?? null;
+      const open = picked === project.id;
+      patches.push(h(Patch, { key: project.id, project, role, open,
+        tip: `The rights they get in ${project.name}. ${ROLE_MEANS[role ?? "none"]} Press to choose.`,
+        onPress: () => pick(open ? null : project.id) }));
+      if (open) {
+        patches.push(h("div", { key: `${project.id}-panel`, ...themed("pl-panel", project), role: "group",
+          "aria-label": project.name }, h("div", { className: "pl-choices", "data-one": "true" },
+          ([null, "viewer", "editor", "manager"] as const).map((to) => h(Choice, { key: to ?? "none",
+            label: to === null ? "No access" : ROLE_WORDS[to], on: role === to, tip: ROLE_MEANS[to ?? "none"],
+            onPress: () => {
+              const { [project.id]: _, ...rest } = roles;
+              setRoles(to === null ? rest : { ...rest, [project.id]: to });
+            } })))));
+      }
+    }
+  }
+  return h("div", { className: "pl-invite-form", role: "group", "aria-label": "Invite someone" }, [
+    h("div", { className: "pl-buttons" }, [
+      h(Tooltip, { control: true, text: "What you call them here, so you know whose link it is.",
+        children: h("input", { type: "text", className: "pl-input", "aria-label": "Name", placeholder: "Their name",
+          value: name, maxLength: 64, onInput: (event: Event) => setName((event.target as HTMLInputElement).value) }) }),
+      h("div", { className: "pl-choices", "data-one": "true", role: "group", "aria-label": "Owner" }, [
+        h(Choice, { label: "Projects", on: !owner, tip: "They get only what you choose per project.",
           onPress: () => setOwner(false) }),
         h(Choice, { label: "Owner", on: owner, tip: ROLE_MEANS.owner, onPress: () => setOwner(true) }),
       ]),
-      owner ? null : h(Fragment, null, data.projects.map((project) =>
-        h("div", { key: project.id, ...themed("pp-project", project), role: "group", "aria-label": project.name }, [
-          h("h3", null, note("span", `The role they get in ${project.name}.`, {}, project.name)),
-          h("div", { className: "pp-buttons" }, ([undefined, "viewer", "editor", "manager"] as const).map((role) =>
-            h(Choice, { key: role ?? "none", label: role === undefined ? "No access" : ROLE_WORDS[role],
-              on: roles[project.id] === role, tip: ROLE_MEANS[role ?? "none"], onPress: () => {
-                const { [project.id]: _, ...rest } = roles;
-                setRoles(role === undefined ? rest : { ...rest, [project.id]: role });
-              } }))),
-        ]))),
-      note("p", "What whoever opens the link will be able to do.", { className: "pp-strong" }, `They get: ${gets}.`),
-      owner || grants.some((grant) => steers(grant.role))
-        ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pp-warn" }, STEERS)
-        : null,
-      h("div", { className: "pp-buttons" }, h(Press, { label: "Make the link", quiet: false, busy: !ready,
-        tip: ready ? "Checks that it is you, then shows the link once." : "Give a name first.",
-        onPress: () => actions.act({ kind: "invite", name: name.trim(), owner, grants }) })),
     ]),
+    owner ? null : h("div", { className: "pl-patches" }, patches),
+    owner || grants.some((grant) => steers(grant.role))
+      ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" }, STEERS)
+      : null,
+    h("div", { className: "pl-buttons" }, h(Press, { label: "Make the link", quiet: false, busy: !ready,
+      tip: ready ? "Checks that it is you, then shows the link once." : "Give a name first.",
+      onPress: () => actions.act({ kind: "invite", name: name.trim(), owner, grants }) })),
   ]);
 }
 
 function InviteRow(props: { readonly ctx: Ctx; readonly invite: Invite }) {
   const { ctx, invite } = props;
-  return h("li", { className: "pp-item" }, [
-    h("div", { className: "pp-invite" }, [
-      note("span", "A link you made that nobody has opened yet. The link itself can't be shown again.", { className: "pp-main" }, [
-        h("span", { className: "pp-name" }, invite.name),
-        h("span", { className: "pp-facts" }, [
-          h(Tags, { ctx, grants: invite.grants, owner: invite.owner }),
-          h("span", null, `Until ${formatFull(invite.until, ctx.clock.timeZone)}`),
-        ]),
+  return h("li", { className: "pl-member pl-member--invite" }, [
+    h("div", { className: "pl-head" }, [
+      note("span", "A link you made that nobody has opened yet. The link itself can't be shown again.", { className: "pl-who" }, [
+        h(Face, { member: invite, kind: "invite" }),
+        h("span", { className: "pl-name" }, invite.name),
       ]),
+      h(Chip, { tone: "plain", tip: `The link works until ${formatFull(invite.until, ctx.clock.timeZone)}.`,
+        children: "Invite open" }),
       h(Press, { label: "Take back", tip: "Makes the link stop working. You read what happens first.",
         onPress: () => ctx.ask({ kind: "withdraw", invite: invite.id }) }),
     ]),
-    h(Below, { ctx, id: invite.id }),
+    h("div", { className: "pl-patches" }, invite.owner
+      ? note("span", ROLE_MEANS.owner, { className: "pl-everything" }, "Everything")
+      : ctx.data.projects.map((project) => {
+        const role = invite.grants.find((grant) => grant.project === project.id)?.role;
+        return role === undefined ? null : h(Patch, { key: project.id, project, role,
+          tip: `${project.name}: ${ROLE_WORDS[role]} once they open the link.` });
+      })),
+    h(Below, { ctx, id: invite.id, spot: "name" }),
   ]);
 }
 
@@ -382,49 +467,50 @@ function placed(data: Loaded, change: Change): boolean {
 export function PeoplePage(props: { readonly data: PeopleData; readonly actions: PeopleActions; readonly clock: Clock }) {
   const { data, actions, clock } = props;
   const [asking, ask] = useState<Change | null>(null);
-  if (data.load === "loading") {
-    return h("div", { className: "people" },
-      muted("Loading…", "", { role: "status" }));
-  }
+  const [open, show] = useState<Open | null>(null);
+  const [inviting, setInviting] = useState(false);
+  const head = (more: Partial<Parameters<typeof PageHead>[0]> = {}) => h(PageHead, { title: "People", ...more });
+  const page = (children: ComponentChildren) => h("div", { className: "people" }, children);
+  if (data.load === "loading") return page([head(), muted("Loading…", "", { role: "status" })]);
   if (data.load === "failed") {
-    return h("div", { className: "people" }, h("div", { role: "alert" }, [
-      note("p", "So that no old list passes for who may get in now, nothing is shown.", { className: "pp-bad" },
+    return page([head(), h("div", { role: "alert" }, [
+      note("p", "So that no old list passes for who may get in now, nothing is shown.", { className: "pl-bad" },
         "This page could not be loaded. Is the server up?"),
       h(Press, { label: "Try again", tip: "Asks the server once more.", onPress: () => actions.reload() }),
-    ]));
+    ])]);
   }
   const reader = readerOf(data);
   if (reader.kind === "none") {
-    return h("div", { className: "people" },
-      muted("Only owners and project managers see who has access.", "Ask one of them to change yours."));
+    return page([head(), muted("Only owners and project managers see who has access.", "Ask one of them to change yours.")]);
   }
   const owner = reader.kind === "owner";
-  const ctx: Ctx = { data, actions, clock, asking, ask };
+  const ctx: Ctx = { data, actions, clock, open, asking, show, ask };
   const people = visiblePeople(data);
-  const part = (title: string, tip: string, children: ComponentChildren) =>
-    h("section", { className: "pp-part" }, [h(Heading, { text: title, tip }), children]);
-  const rows = (members: readonly Member[]) => h("ul", { className: "pp-list" },
+  const invitation = data.job !== null && data.job.change.kind === "invite" ? data.job : null;
+  const rows = (members: readonly Member[]) => h("ul", { className: "pl-list" },
     members.map((member) => h(Row, { key: member.id, ctx, member })));
-  const alone = owner && people.length === 1 && data.invites.length === 0;
-  return h("div", { className: "people" }, [
+  return page([
+    head(owner ? { action: { label: "Invite", tip: "A one-time link lets a new person in. Press to open or close.",
+      onPress: () => { if (invitation !== null) actions.dismiss(); setInviting(!inviting && invitation === null); } } }
+      : { tip: "Who has a part in a project you manage. You can give and take Editor and Viewer there." }),
     data.job !== null && !placed(data, data.job.change) ? h(Outcome, { ctx, job: data.job }) : null,
-    part("People", owner ? "Everyone who can sign in. Those still waiting for access come first."
-      : "Who has a role in a project you manage. You can give and take Editor and Viewer there.", [
-      rows(people),
-      alone ? muted("Only you so far.", "Invite someone to let them in; nobody gets in without it.") : null,
-    ]),
-    !owner ? null : part("Invites", "Links you made that nobody has opened yet, and the way to make one.", [
-      data.invites.length === 0 ? null : h("ul", { className: "pp-list" },
-        data.invites.map((invite) => h(InviteRow, { key: invite.id, ctx, invite }))),
-      h(Below, { ctx, id: "invites" }),
-      h(InviteForm, { ctx }),
-    ]),
-    !owner ? null : part("Computers", "Claude Code on other machines that may use AFClaude, each with its own rights.", [
+    invitation !== null ? h(Outcome, { ctx, job: invitation }) : null,
+    owner && inviting && invitation === null ? h(InviteForm, { ctx }) : null,
+    rows(people),
+    !owner || data.invites.length === 0 ? null : h("ul", { className: "pl-list" },
+      data.invites.map((invite) => h(InviteRow, { key: invite.id, ctx, invite }))),
+    owner && people.length === 1 && data.invites.length === 0
+      ? muted("Only you so far.", "Invite someone to let them in; nobody gets in without it.") : null,
+    !owner ? null : h("section", { className: "pl-computers" }, [
+      h("div", { className: "pl-section" }, [
+        h("h2", null, note("span", "Claude Code on other machines that may use AFClaude, each with its own rights.", {},
+          "Computers")),
+        h(Tooltip, { control: true, text: "Gives a one-time code and the command to run there. You read what happens first.",
+          children: h("button", { type: "button", className: "head-button",
+            onClick: () => ask({ kind: "addComputer" }) }, "Add") }),
+      ]),
+      h(Below, { ctx, id: "computers", spot: "name" }),
       data.computers.length === 0 ? muted("None yet.", "A computer gets in with a one-time code.") : rows(data.computers),
-      h(Below, { ctx, id: "computers" }),
-      h("div", { className: "pp-buttons pp-add" }, h(Press, { label: "Add a computer",
-        tip: "Gives a one-time code and the command to run there. You read what happens first.",
-        onPress: () => ask({ kind: "addComputer" }) })),
     ]),
   ]);
 }
