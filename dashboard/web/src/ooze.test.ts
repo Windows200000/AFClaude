@@ -16,13 +16,22 @@ function inside(outline: readonly Point[], x: number, y: number): boolean {
   return found;
 }
 
-/** The share of the button under the paint. */
+/** The share of the button under the paint, counted line by line. */
 function covered(shape: string, { w, h }: Size): number {
   const outline = points(shape);
   let hit = 0;
-  for (let i = 0; i < 40; i += 1) {
-    for (let j = 0; j < 20; j += 1) {
-      if (inside(outline, (i + 0.5) * w / 40, (j + 0.5) * h / 20)) hit += 1;
+  for (let j = 0; j < 20; j += 1) {
+    const y = (j + 0.5) * h / 20;
+    const edges: number[] = [];
+    outline.forEach(([ax, ay], at) => {
+      const [bx, by] = outline[(at + 1) % outline.length]!;
+      if (ay > y !== by > y) edges.push(ax + (bx - ax) * (y - ay) / (by - ay));
+    });
+    for (let i = 0; i < 40; i += 1) {
+      const x = (i + 0.5) * w / 40;
+      let odd = 0;
+      for (const edge of edges) if (x < edge) odd ^= 1;
+      hit += odd;
     }
   }
   return hit / 800;
@@ -136,4 +145,27 @@ test("one movement is worked out quickly enough for a touch", () => {
   }).sort((a, b) => a - b);
   console.log(`one movement of a wide button: ${times[2]!.toFixed(1)} ms`);
   assert.ok(times[2]! < 25);
+});
+
+test("the paint never stands still on its way (the owner saw it freeze): at once, then on at a gait that only slows", () => {
+  for (const size of SIZES) {
+    for (const origin of [...SPOTS, "left", "right"] as Origin[]) {
+      for (const seed of [1, 3]) {
+        const of = liquid(size, origin, seed);
+        for (const [from, to] of [[empty(of), full(of)], [full(of), empty(of)], [full(of), gone(of)]] as const) {
+          const shares = run(of, from, to, seed).map((shape) => covered(shape, size));
+          const done = shares[0]! > shares.at(-1)! ? shares.map((share) => 1 - share) : shares;
+          const first = done.findIndex((share) => share > 0.05);
+          const last = done.findIndex((share) => share >= 0.95);
+          const where = `${JSON.stringify(origin)} on ${size.w}, seed ${seed}`;
+          assert.ok(first <= 5, `starts at once, not at step ${first}: ${where}`);
+          const usual = (done[last]! - done[first]!) / (last - first);
+          // a tenth of a second (six steps) always brings a fair part of what it does on average
+          for (let at = first + 6; at <= last; at += 1) {
+            assert.ok(done[at]! - done[at - 6]! > 6 * usual / 4, `stands still at step ${at}: ${where}`);
+          }
+        }
+      }
+    }
+  }
 });
