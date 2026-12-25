@@ -137,7 +137,8 @@ export const guideKeeps = (element: Element): boolean =>
   run !== null && run.steps.step === "shake" && element === run.second;
 
 export function guideOpened(element: Element, by: OpenedBy): string | null {
-  if (run === null || (element !== run.first && element !== run.second)) return null;
+  // "done" from the start: the page has nothing to do this on
+  if (run === null || run.shownFor === "done" || (element !== run.first && element !== run.second)) return null;
   const words = run.steps.opened(element === run.first ? "first" : "second", by);
   show();
   return words;
@@ -180,7 +181,8 @@ const centre = (box: DOMRect): readonly [number, number] => [box.left + box.widt
 /** Ring and caption as the current step wants them. */
 function show(): void {
   const state = run;
-  if (state === null) return;
+  // nothing to do on this page: the sentence stays as it is
+  if (state === null || state.shownFor === "done") return;
   if (state.timer !== null) clearTimeout(state.timer);
   state.timer = null;
   const reading = state.steps.reading;
@@ -227,9 +229,15 @@ function raise(line: HTMLElement): void {
 
 const ROOM = 240;
 
+/** Not things of the page to explain: the frame around it, the "?" on the screens without one, and the preview's
+ * own line. */
+const OUTSIDE = ".topbar, .nav, .bare-help, .preview-banner";
+
 /** Two things next to each other that are in full view, with no words one might select: tiles and marks, and
- * things to press only where the next of the others is more than a screen away. */
-function pick(buttons: boolean): readonly [HTMLElement, HTMLElement] | null {
+ * things to press only where the next of the others is more than a screen away. Only things with a hint of
+ * their own, so that doing a step is always heard, and never the button that started it (`from`). Null:
+ * the page has fewer than two. */
+function pick(buttons: boolean, from: HTMLElement): readonly [HTMLElement, HTMLElement] | null {
   const bar = document.querySelector(".topbar");
   const nav = document.querySelector(".nav");
   const ceiling = bar?.getBoundingClientRect().bottom ?? 0;
@@ -237,9 +245,13 @@ function pick(buttons: boolean): readonly [HTMLElement, HTMLElement] | null {
   const floor = fixed ? nav.getBoundingClientRect().top : window.innerHeight;
   const boxes = (pressed: boolean) => [...document.querySelectorAll<HTMLElement>(pressed ? ".tooltip" : ".tooltip[data-stop]")]
     .filter((element) => pressed || element.querySelector("button, a, textarea, input") === null)
-    .filter((element) => element.closest(".topbar, .nav") === null)
+    .filter((element) => element.closest(OUTSIDE) === null && !element.contains(from) && !from.contains(element))
+    // nothing that is folded away: it has a box, but a finger could not get there
+    .filter((element) => element.checkVisibility?.() !== false)
+    // holding a handle that drags would drag it
+    .filter((element) => element.querySelector("[aria-roledescription]") === null)
     .map((element) => ({ element, box: element.getBoundingClientRect() }))
-    .filter(({ box }) => box.width >= 24 && box.height >= 16 && box.height <= 140);
+    .filter(({ box }) => box.width >= 24 && box.height >= 16 && box.height <= 140)
   // with room above, where a finger's magnifier and tooltip stand, so that the caption below stays free
   const inSight = (list: typeof all) =>
     list.filter(({ box }) => box.top >= ceiling + ROOM && box.bottom <= floor - 120);
@@ -248,21 +260,28 @@ function pick(buttons: boolean): readonly [HTMLElement, HTMLElement] | null {
   const low = all.filter(({ box }) => box.top + window.scrollY >= ceiling + ROOM);
   const far = low.length < 2 || low[0]!.box.top > 2 * window.innerHeight;
   const seen = still.length >= 2 || !far ? still : inSight(boxes(true));
-  const [list, first] = seen.length >= 2 ? [seen, seen[0]] : [low, low[0]];
-  // a page with little on it: its parts explain themselves too
-  if (first === undefined || list.length < 2) {
-    const parts = [...document.querySelectorAll<HTMLElement>("main, .auth, form, section")];
-    const one = first?.element ?? parts[parts.length - 1];
-    const other = parts.find((part) => part !== one && !part.contains(one ?? null));
-    return one === undefined || other === undefined ? null : [one, other];
+  // with room above where the page has two such; else any two, and the hint then stands below the finger
+  for (const list of [seen, low, all]) {
+    const pair = twoOf(list);
+    if (pair === null) continue;
+    if (list !== seen) pair[0].scrollIntoView({ block: "center", behavior: motionLevel() === "off" ? "auto" : "smooth" });
+    return pair;
   }
+  return null;
+}
+
+/** The first of the list and what is nearest to it, preferably of another colour. */
+function twoOf(list: readonly { readonly element: HTMLElement; readonly box: DOMRect }[]):
+  readonly [HTMLElement, HTMLElement] | null {
+  const first = list[0];
+  if (first === undefined) return null;
   const [x, y] = centre(first.box);
   const near = list.slice(1).map((other) => ({ other,
     far: Math.hypot(centre(other.box)[0] - x, centre(other.box)[1] - y) })).sort((a, b) => a.far - b.far);
   const color = paintOf(first.element).color;
   const second = near.find(({ other, far }) => far < 260 && paintOf(other.element).color !== color) ?? near[0];
-  if (second === undefined) return null;
-  if (seen.length < 2) first.element.scrollIntoView({ block: "center", behavior: motionLevel() === "off" ? "auto" : "smooth" });
+  // the two must both be on the screen: nobody can slide to what isn't
+  if (second === undefined || second.far > window.innerHeight / 2 - 60) return null;
   return [first.element, second.other.element];
 }
 
@@ -286,8 +305,8 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   const touch = inputKind() === "touch";
   // a tap whose press was repeated looks like a key's
   keyboard = keyboard && byKey();
-  // a page at the end of set-up may hold little but buttons
-  const pair = keyboard ? null : pick(false) ?? (done === null ? null : pick(true));
+  // a screen may hold little but buttons (sign-in does)
+  const pair = keyboard ? null : pick(false, from) ?? pick(true, from);
   const line = document.createElement("div");
   line.className = "guide-caption";
   line.setAttribute("role", "status");

@@ -14,8 +14,10 @@ test("Skip is always there and counts as done; every end lets the \"?\" go", (t)
   const made: Fake[] = [];
   const element = () => {
     const one: Record<string, unknown> = { textContent: "", className: "", made: [], on: {}, style: { setProperty: () => {} },
-      setAttribute: () => {}, remove: () => {}, contains: () => false, closest: () => null, isConnected: true,
+      setAttribute: () => {}, remove: () => {}, contains: () => false, closest: () => null, querySelector: () => null,
+      querySelectorAll: () => [], childNodes: [], children: [], parentElement: null, matches: () => false, isConnected: true,
       getBoundingClientRect: () => ({ left: 0, top: 300, width: 100, height: 40, bottom: 340 }) };
+    one["contains"] = (other: unknown) => other === one;
     one["append"] = (...children: Fake[]) => (one["made"] as Fake[]).push(...children);
     one["addEventListener"] = (type: string, listener: () => void) => {
       (one["on"] as Record<string, () => void>)[type] = listener;
@@ -26,7 +28,9 @@ test("Skip is always there and counts as done; every end lets the \"?\" go", (t)
   const parts = [element(), element()];
   Object.assign(globalThis, { requestAnimationFrame: () => 0, window: { innerHeight: 800, addEventListener: () => {} },
     document: { createElement: element, body: { append: () => {} }, addEventListener: () => {},
-      querySelector: () => null, querySelectorAll: (which: string) => which.startsWith("main") ? parts : [] } });
+      querySelector: () => null, querySelectorAll: (which: string) => which === ".tooltip" ? parts : [] },
+    getComputedStyle: () => new Proxy({ getPropertyValue: () => "" } as Record<string, unknown>,
+      { get: (target, name) => name in target ? target[name as string] : "" }) });
   t.after(() => {
     endGuide();
     Object.assign(globalThis, { document: undefined, window: undefined, requestAnimationFrame: undefined });
