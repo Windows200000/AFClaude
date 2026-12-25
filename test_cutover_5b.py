@@ -404,7 +404,7 @@ class ApplyTest(Base):
                                  "docker exec afclaude-runner afclaude host check --blocking",
                                  "docker exec afclaude-runner afclaude host check",
                                  "docker image prune -f",                                   # D-354, last
-                                 "docker builder prune -f --filter until=168h"])
+                                 "docker builder prune -f --filter until=48h"])
         up = [(a, kw) for a, kw in self.docker.calls if a[:2] == ["docker", "compose"] and "up" in a][0]
         self.assertNotIn("--build", up[0])
         self.assertEqual(up[1]["env"]["AFCLAUDE_CODE_VERSION"], "abc1234")

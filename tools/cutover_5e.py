@@ -73,6 +73,7 @@ import deploy  # noqa: E402
 import export  # noqa: E402  (the selection summary's own check, so the driver and the move agree)
 import host  # noqa: E402  (the oldest kit the move runs with)
 import identity  # noqa: E402
+import phone_push  # noqa: E402  (whether a push went out; its own record is no use of the new install)
 import plans  # noqa: E402  (D-229: the Claude plan's names)
 import schedule  # noqa: E402
 import sync_venv  # noqa: E402  (the Python version the new venv needs)
@@ -97,8 +98,9 @@ PASSWORD_FILE = "move.pw"
 MOVE_DIR = "move"
 TMUX_SOCKET = "tmux.sock"
 # what marks a process as a Claude session's (identity.in_claude_session, and the agent id). The task-manager starts the driver, but neither it
-# nor anything it runs is that session: a write of its deploy would otherwise count as use of the new install and refuse the rollback
-SESSION_ENV = (identity.SESSION_VAR, identity.CLAUDE_VAR, identity.AGENT_VAR, identity.GUARD_VAR)
+# nor anything it runs is that session: a write of its deploy would otherwise count as use of the new install and refuse the rollback.
+# TMUX, TMUX_PANE: set by the driver's own private server, they make every plain `tmux` ask that server, where no AFClaude session is ever alive
+SESSION_ENV = (identity.SESSION_VAR, identity.CLAUDE_VAR, identity.AGENT_VAR, identity.GUARD_VAR, "TMUX", "TMUX_PANE")
 TMUX_SESSION = "afclaude-cutover-5e"
 CONTAINER_RUN = "/cutover"             # where the run folder is mounted in a one-off container
 CONTAINER_DATA = "/app/data"
@@ -520,9 +522,27 @@ class Cutover:
                 res = notify.push(text)  # type: ignore[no-untyped-call]  # notify.py is untyped legacy
         except Exception as e:  # noqa: BLE001 - noted loudly, the run goes on
             res = f"push failed: {type(e).__name__}: {e}"
-        if isinstance(res, str) and res.startswith("push failed"):
-            self.notes.append(res)
-            self.out(f"!! {res}")
+        if phone_push.delivered(res):
+            self.out(f"  {res}")
+        else:                          # an answer that does not say "sent" is a push that did not reach the owner
+            self.notes.append(f"the owner did NOT get this message on the phone ({res}): {text}")
+            self.out(f"!! the owner did NOT get this message on the phone: {res}")
+
+    def tell_on_page(self, key: str, title: str, text: str) -> None:
+        """A step the owner has to do, as a notice on the new install's dashboard page (D-306), once per `key`; a push alone may never reach
+        them. The page is written right here: the runner's own export waits until the setup is finished. Failing is said, not a reason to stop."""
+        if self.mode == "rehearse" or not self.apply:
+            return
+        try:
+            if self.new_db_facts() is None:
+                raise CutoverError("the new install has no database yet")
+            argv, env = self.oneoff(True, ["tasks.py", "notice", "post", "--cutover", "--source", f"cutover:{key}", "--title", title, "--text", text])
+            self.step(argv, "writing the notice into the new install", timeout=STEP_LIMIT, env=env)
+            argv, env = self.oneoff(True, ["export_quickview.py"])
+            self.step(argv, "showing the notice on the new dashboard page", timeout=STEP_LIMIT, env=env)
+        except Exception as e:  # noqa: BLE001 - said and kept in the notes; the push is the other way to the owner
+            self.notes.append(f"the dashboard does NOT show the owner's step '{title}' ({type(e).__name__}: {e})")
+            self.out(f"!! the dashboard does NOT show the owner's step '{title}': {type(e).__name__}: {e}")
 
     def missing_interfaces(self) -> List[str]:
         """The stubbed interfaces (PROBES): each real command is asked for its `--help` (rc 0 and the options it must show), so a word
@@ -1259,8 +1279,8 @@ class Cutover:
         self.cmd(*self.oneoff(True, self.start_insert_argv("<task-manager session>"), [self.run_mount("ro")]))
 
     def plan_ready(self) -> None:
-        self.out(f"    push: ready, finish the setup (`{SETUP_REST}`: the steps the answers file can't give), resume (one tap on "
-                 "the quickview or `automation resume`); the runner's next start resumes the task-manager")
+        self.out(f"    push: ready, finish the setup (`{SETUP_REST}`: the steps the answers file can't give), resume "
+                 "(`automation resume`); the runner's next start resumes the task-manager")
 
     # --- running the phases ------------------------------------------------------------------------------------
 
@@ -1767,9 +1787,15 @@ class Cutover:
             if waited >= LOGIN_WAIT.total_seconds():
                 raise CutoverError("nobody signed in within 24 hours")
             if refused and asked:
+                self.tell_on_page(f"login-refused:{stamp(self.now())}", "Claude did not accept the sign-in of AFClaude's new copy",
+                                  f"Please sign in again in a terminal on the server with this line:\n\n{self.login_line()}")
                 self.push(f"Claude did not accept the sign-in of AFClaude's new copy ({refused}). Please sign in again on the server: " + self.login_line())
             elif not asked:
                 asked = True
+                self.tell_on_page(f"login:{stamp(self.now())}", "AFClaude's new copy needs you to sign in to Claude once",
+                                  "AFClaude is moving to its new folders and waits for you: its new copy may not use your Claude account until you "
+                                  f"sign in. In a terminal on the server, run this line and follow it:\n\n{self.login_line()}\n\nIt waits up to 24 "
+                                  "hours, paused, and goes on by itself after the sign-in. You can dismiss this message then.")
                 self.push("AFClaude's new copy needs you to sign in once so it can use your Claude account. On the server run: "
                           + self.login_line() + " (it waits up to 24 hours and stays paused meanwhile). A second message about an "
                           "expired Claude login may come from the new copy: this line is the answer to it, not `/login`.")
@@ -1803,9 +1829,12 @@ class Cutover:
         self.state["continue_line"] = line
 
     def do_ready(self) -> None:
+        self.tell_on_page(f"ready:{stamp(self.now())}", "AFClaude's new copy is ready: two steps for you",
+                          f"AFClaude has moved to its new folders and is paused.\n\n1) In a terminal on the server, run this line and answer its few "
+                          f"questions (no session starts before that):\n\n{SETUP_REST}\n\n2) Then start the work again with this line:\n\n"
+                          f"{RESUME_NEW}")
         self.push(f"AFClaude's new copy is ready and paused. 1) Finish its setup at a terminal: `{SETUP_REST}` (a few questions; without it "
-                  "no session starts). 2) Tap resume on the quickview (or run `python3 tasks.py "
-                  f"automation resume` in {self.new_checkout()}). To get the old copy back instead, run "
+                  f"no session starts). 2) Resume it: `{self.resume_line(self.new_checkout())}`. To get the old copy back instead, run "
                   f"`{self.cmd_line('rollback')}` at a terminal before both steps.")
 
     # --- failure and the end --------------------------------------------------------------------------------------
@@ -1813,6 +1842,10 @@ class Cutover:
     def cmd_line(self, sub: str) -> str:
         """The driver's command with the OLD checkout's absolute path (where the owner runs it; from elsewhere `--rundir` names the run folder)."""
         return f"python3 {os.path.join(self.old, 'tools', 'cutover_5e.py')} {sub}"
+
+    def resume_line(self, checkout: str) -> str:
+        """The command that lifts the pause of that checkout's install (the quickview only shows the pause: it has no button for it)."""
+        return f"python3 {os.path.join(checkout, 'tasks.py')} automation resume"
 
     def failed(self, phase: str, reason: str) -> None:
         fenced = self.mode == "cutover" and (bool(self.state.get("fenced")) or (phase == FENCE_PHASE and self.safe_old_fenced()))
@@ -1865,6 +1898,9 @@ class Cutover:
                 self.out(f"!! the alert could not be written ({type(e).__name__}: {e}); it is in the state file, the log and the push")
             if self.state.get("fenced") and self.mode == "cutover":
                 self.alert_new_install(f"5e cut-over failed in {phase}", text)
+                self.tell_on_page(f"failed:{stamp(self.now())}", "AFClaude's move to its new folders stopped",
+                                  f"It stopped at this step: {PHASE_TEXT[phase]}. AFClaude does not work until this is solved. The window the move "
+                                  "was started in shows the cause and what to do next; the task-manager's alerts have the same text.")
         self.push(f"AFClaude's move to the new folders stopped at '{PHASE_TEXT[phase]}': {reason[:200]}. {where} What to do: {nxt}")
 
     def alert_new_install(self, subject: str, text: str) -> None:
@@ -2125,7 +2161,8 @@ class Cutover:
         self.save_state()
         self.out("rolled back: the old copy runs again, automation is left paused for you to resume; the new folders stay for a look "
                  f"(`{self.cmd_line('clean --apply')}` empties them before the next attempt); the move file and its password are deleted")
-        self.push("AFClaude is back on its old copy and paused. Resume it when you are ready (tap resume on the quickview). The new folders "
+        self.push("AFClaude is back on its old copy and paused. Resume it when you are ready: "
+                  f"`{self.resume_line(self.old)}`. The new folders "
                   "are kept for a look until the next attempt.")
 
     def restored_files(self) -> dict[str, str]:
@@ -2267,6 +2304,7 @@ PHASE_TEXT = {
 # the setup's steps after --stop-before services (login, trust, machine, time zone, finish) ask the owner; the launch gate refuses every session
 # until `finish` is recorded. In the runner container: the only one with the host bridge
 SETUP_REST = "docker exec -it afclaude-runner afclaude setup"
+RESUME_NEW = "afclaude tasks automation resume"      # the same by the new install's own command: a notice may not name a script (D-345)
 
 # what a PAUSED install's runners write on their own (seen in the live audit log); anything else a runner writes (`run.open` by the hook,
 # `inbox.deliver`, `typed.record`, `handoff.consume`, `session.cleared`, `job.started`) is a trace of a session and counts as use
@@ -2321,6 +2359,8 @@ def db_facts(db: str) -> dict[str, Any]:
                         resumed = resumed or flag is False
                         continue
                 if str(actor).startswith("runner:") and action in UPKEEP_ACTIONS:
+                    continue
+                if actor == phone_push.ACTOR and action == "typed.record":      # an alert's phone message (its own helper session)
                     continue
                 if actor == "runner:import" and action == "doc.sync":
                     doc_imports += 1
