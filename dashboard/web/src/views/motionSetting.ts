@@ -17,8 +17,7 @@ export function MotionSettingChoice(props: { readonly value: MotionSetting;
     note("legend", tip("How much the dashboard moves.", "This browser remembers the choice."), {}, "Animations"),
     CHOICES.map((choice) => h(Tooltip, { key: choice.id, control: true, short: choice.help,
       verbose: `${choice.help} If your phone or computer is set to reduce motion, nothing moves either way.`,
-      children: h("label", { className: "motion-choice" },
-        h("input", { type: "radio", name: "motion", value: choice.id, checked: props.value === choice.id,
-          onChange: () => props.onChange(choice.id) }),
-        h("span", null, choice.label)) })));
+      children: h("button", { type: "button", className: "motion-choice", name: "motion", value: choice.id,
+        "aria-pressed": props.value === choice.id ? "true" : "false",
+        onClick: () => props.onChange(choice.id) }, choice.label) })));
 }

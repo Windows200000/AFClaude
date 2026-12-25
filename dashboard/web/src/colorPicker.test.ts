@@ -129,7 +129,7 @@ test("reasons are cut to the strongest and a count", () => {
 
 test("the text under the area: most similar colour, the clash, never a lock", () => {
   const { view, area } = picker();
-  assert.match(view.text(), /Most similar: Garden planner\. Clashes: too close to Garden planner/);
+  assert.match(view.text(), /Most similar: the colour of Garden planner\. Clashes: too close to Garden planner/);
   assert.equal(area.getAttribute("tabIndex"), "0");
 });
 

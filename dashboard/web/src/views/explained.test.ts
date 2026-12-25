@@ -53,11 +53,10 @@ const all = (node: Node): Node[] =>
   node.children.flatMap((child) => (typeof child === "string" ? [] : [child, ...all(child)]));
 
 /** Left out on purpose: what a screen reader alone gets or is told to skip (icons, arrows, the colour
- * stripes), the explanations themselves, the choices inside a list box, and the project colours page, which
- * is being rebuilt. */
+ * stripes), the explanations themselves and the choices inside a list box. */
 const skipped = (node: Node): boolean => node.attributes["role"] === "tooltip" || "hidden" in node.attributes
   || node.attributes["aria-hidden"] === "true" || node.tag === "option"
-  || classes(node).some((name) => name === "unseen" || name === "project-setting");
+  || classes(node).some((name) => name === "unseen");
 
 function unexplained(node: Node, inside: Node | null = null): string[] {
   const own = explains(node) ? node : inside;

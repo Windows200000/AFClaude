@@ -455,7 +455,8 @@ export function ColorPicker(props: ColorPickerProps) {
   const likeness = (spot: Lch): string => {
     const distances = rules.distances(lchToRgb(spot));
     const found = rules.against[distances.indexOf(Math.min(...distances))];
-    return found === undefined ? "" : `Most similar: ${found.label}. `;
+    if (found === undefined) return "";
+    return `Most similar: ${found.project ? `the colour of ${found.name}` : found.name}. `;
   };
   const verdict = (score: number, reasons: readonly string[]): string => {
     if (reasons.length === 0) return "No clashes.";
@@ -569,7 +570,8 @@ export function ColorPicker(props: ColorPickerProps) {
           } }, "Suggest a colour") }))),
     h("div", { className: "cp-side" },
       h("div", { className: "cp-checks", role: "group", "aria-label": "Checks" },
-        h("h3", null, "Checks"),
+        h("h3", null, h(Tooltip, { short: "What the chosen colour is checked against.",
+          verbose: "Filled checks are on. Each one hatches the spots of the area that fail it.", children: "Checks" })),
         h(CheckButton, { id: "all", label: "All", on: all,
           short: all ? "Switch every check off." : "Switch every check on.",
           verbose: "A check that is on hatches the spots that fail it and says why. Clashes only warn.",

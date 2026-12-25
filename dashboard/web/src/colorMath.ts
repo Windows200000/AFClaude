@@ -36,7 +36,7 @@ export const STATUS_COLORS: readonly FixedColor[] = [
   { name: "the green for done", label: "done", dark: "#22c55e", light: "#15803d" },
   { name: "the amber for warnings", label: "warnings", dark: "#f59e0b", light: "#b45309" },
   { name: "the red for errors", label: "errors", dark: "#ef4444", light: "#d32020" },
-  { name: "the app's purple", label: "AFClaude itself", dark: "#7654ff", light: "#6a45ef" },
+  { name: "AFClaude's own purple", label: "AFClaude itself", dark: "#7654ff", light: "#6a45ef" },
 ];
 
 export type CheckId = "others" | "status" | "deutan" | "protan" | "tritan" | "mono" | "contrast" | "high";

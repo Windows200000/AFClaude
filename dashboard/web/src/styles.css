@@ -717,9 +717,9 @@ h3 {
   width: 100%;
   min-height: 36px;
   padding: 0.35rem 0.6rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--accent);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: transparent;
   font-size: 14px;
   text-align: left;
 }
@@ -732,9 +732,11 @@ h3 {
   background: transparent;
 }
 
-.option--picked {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+/* filled in the project's colour while chosen */
+.option--picked,
+.option--picked .option-key {
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .option-key {
@@ -776,14 +778,18 @@ h3 {
 }
 
 /* the answer field over the whole width, its button below */
-.inbox .question .field {
-  flex-direction: column;
-  align-items: flex-start;
+.inbox .question .field textarea {
+  width: 100%;
 }
 
-.inbox .question .field textarea {
-  flex: none;
-  align-self: stretch;
+/* a line of its own for the box; the paperclip and the button follow below */
+.inbox .question .field .field-box {
+  flex: 1 0 100%;
+  order: -1;
+}
+
+.inbox .question .field .chosen {
+  order: -2;
 }
 
 .replies h3 {
@@ -1509,10 +1515,22 @@ h3 {
   font-weight: 750;
 }
 
+/* a choice is a button: filled while chosen, else only the border (docs/dashboard_design/15_ui_guidelines.md) */
 .motion-choice {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
+  min-width: 44px;
+  min-height: 36px;
+  padding: 0 0.9rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.motion-choice[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 /* all of it only where the reader wants movement: their device's setting first, then the one under Settings */
@@ -1968,6 +1986,7 @@ select {
 @media (pointer: coarse) {
   .button,
   .option,
+  .motion-choice,
   .link-button,
   .nav-link,
   .pill,
