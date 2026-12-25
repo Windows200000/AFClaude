@@ -1870,3 +1870,4 @@ Then: merge host-reader-dir 9d1dde0 (all tests green), deploy, record tonight's 
 - 20:23 Owner missed the separate review tasks: 8a is now four stages of its own (decisions + docs, token use, code, security).
 - 20:24 Owner: the full review runs with ultracode; written into all four 8a stages.
 - 20:31 New session window (0%, week 66%). Three Sonnet workers: decision store (resumed, branch decision-conflicts), kit repo (1.3.0, then 1.4.0 with the MCP server), two small UI fixes (6c-fillside: side buttons fill from, progress bar x of y). Next: hints (brief-keywords).
+- 20:35 The decision store worker is a fresh one (the old one couldn't be resumed), from its original brief and the uncommitted code. Hand-off for the /clear; three workers held.
