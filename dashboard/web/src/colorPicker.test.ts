@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
-import { CHECKS, hexToLch, hexToRgb, judge, type CheckId } from "./colorMath.ts";
+import { CHECKS, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, type CheckId } from "./colorMath.ts";
 import {
-  AREA_HEIGHT, AREA_WIDTH, areaColor, areaPixels, ColorPicker, keyStep, MAX_AREA_CHROMA, positionHex,
+  AREA_HEIGHT, AREA_WIDTH, areaColor, areaPixels, ColorPicker, keyStep, markerText, MAX_AREA_CHROMA, MAX_LIGHTNESS,
+  MIN_LIGHTNESS, notThisStrong, positionHex, spotAt,
 } from "./colorPicker.ts";
 import { settle, type FakeElement } from "./testing/dom.ts";
 import { mount } from "./testing/mount.ts";
@@ -90,7 +91,8 @@ test("a press picks, a move says why, an unavailable spot changes nothing", asyn
   const { view, chosen, area } = picker("#888888");
   const l = hexToLch("#888888").l;
   await fire(area, "PointerMove", { clientX: AREA_WIDTH * 195 / 360, clientY: 1, pointerType: "mouse" });
-  assert.match(view.text(), /Not available/);
+  assert.match(view.text(), /Not this strong/);
+  assert.doesNotMatch(view.text(), /Not available/);
   await fire(area, "PointerDown", { clientX: AREA_WIDTH * 195 / 360, clientY: 1, pointerId: 1 });
   assert.equal(chosen.length, 0);
   const x = AREA_WIDTH * 300 / 360;
@@ -101,7 +103,7 @@ test("a press picks, a move says why, an unavailable spot changes nothing", asyn
   const other = hexToLch(OTHERS[0]!.color);
   await fire(area, "PointerMove", { clientX: AREA_WIDTH * other.h / 360,
     clientY: AREA_HEIGHT * (1 - other.c / MAX_AREA_CHROMA), pointerType: "mouse" });
-  assert.match(view.text(), /Marker: Garden planner/);
+  assert.match(view.text(), /Garden planner[.,]/);
 });
 
 test("the lightness slider", async () => {
@@ -139,4 +141,38 @@ test("suggest gives a free colour", async () => {
   await view.press(view.button("Suggest a free one"));
   assert.deepEqual(judge(OTHERS, ["others", "status", "contrast"]).reasons(
     hexToRgb(chosen[0]!)), []);
+});
+
+test("a marker always sits where there is colour, at any lightness", () => {
+  for (const { color } of [...STATUS_COLORS, ...OTHERS]) {
+    for (let l = MIN_LIGHTNESS; l <= MAX_LIGHTNESS + 0.001; l += 0.05) {
+      const at = spotAt(color, l);
+      const spot = areaColor(at.x / AREA_WIDTH, at.y / AREA_HEIGHT, l);
+      assert.ok(spot.c <= maxChroma(l, spot.h) + 1e-6, `${color} at ${l}`);
+      assert.ok(inGamut(lchToRgb({ ...spot, c: Math.max(0, spot.c - 0.001) })), `${color} at ${l}`);
+    }
+  }
+});
+
+test("a marker says what it is and whether it is lighter or darker", () => {
+  assert.equal(markerText("the app's purple", 0.01), "The app's purple.");
+  assert.equal(markerText("the app's purple", -0.08), "The app's purple, a little darker than this.");
+  assert.equal(markerText("Bike log", 0.2), "Bike log, lighter than this.");
+});
+
+test("hovering a marker never says it doesn't exist, also far from its lightness", async () => {
+  // a grey of lightness 0.7: the slider stands there, well above the purple's 0.58
+  const { view, area } = picker("#9e9e9e");
+  const at = spotAt("#7654ff", hexToLch("#9e9e9e").l);
+  await fire(area, "PointerMove", { clientX: at.x, clientY: at.y - 3, pointerType: "mouse" });
+  assert.match(view.text(), /The app's purple, (a little )?darker than this\./);
+  assert.doesNotMatch(view.text(), /Not this strong/);
+});
+
+test("a spot that is too strong names the way on the slider that helps", () => {
+  const { h: hue } = hexToLch("#7654ff");
+  assert.equal(notThisStrong(0.7, 0.22, hue),
+    "Not this strong at this lightness. Make it darker for a stronger purple.");
+  assert.match(notThisStrong(0.45, 0.2, hexToLch("#22c55e").h), /lighter|any lightness/);
+  assert.equal(notThisStrong(0.6, 0.39, hue), "Not this strong at any lightness.");
 });
