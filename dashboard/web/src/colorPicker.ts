@@ -1,13 +1,15 @@
 // The project colour picker (D-460): one hue's slice of the colour space (colourfulness across, lightness
 // up), with a slider through the hues. On the slice: what clashes is hatched, the more the denser, and thin
-// borders part the spots by which other colour is the most similar there. Colours are drawn as the current
+// borders part the spots by which other colour is the most similar there. All of it follows the slider in the
+// same frame: what a hue's slice is by itself is worked out once (`hueTable`), a frame only compares that with
+// the few other colours and lets the canvas paint. Colours are drawn as the current
 // look shows them (colorMath `shades`). A clash warns and never locks. Spots no sRGB screen shows stay dark.
 import { h } from "preact";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   adjustedL, CHECKS, DEFAULT_CHECKS, STATUS_COLORS, BACKGROUNDS, hexToLch, hexToRgb, inGamut, judge, lchToRgb,
-  maxChroma, rgbToHex, shown, suggest, toByte, type CheckId, type FixedColor, type Judge, type Lch, type Mode,
-  type NamedColor,
+  maxChroma, rgbToHex, sample, samples, shown, suggest, toByte, type CheckId, type FixedColor, type Judge,
+  type Lch, type Mode, type NamedColor, type Samples,
 } from "./colorMath.ts";
 import { Tooltip } from "./components/tooltip.ts";
 import { colorName, contrast, mix } from "./projectColor.ts";
@@ -15,10 +17,15 @@ import { colorName, contrast, mix } from "./projectColor.ts";
 /** The area's own pixels; the style sheet stretches it to the page. */
 export const AREA_WIDTH = 360;
 export const AREA_HEIGHT = 264;
-/** Clashes are judged once per this many pixels in each direction, similarity on a grid this much coarser
- * (and interpolated, for smooth borders): a new hue has to be drawn while a finger drags the slider. */
+/** Clashes and the most similar colour are judged once per this many pixels in each direction (borders are
+ * interpolated in between): a new hue has to be drawn while a finger drags the slider. */
 export const CELL = 8;
-export const GRID = 12;
+export const COLUMNS = AREA_WIDTH / CELL;
+export const ROWS = AREA_HEIGHT / CELL;
+/** The colours are worked out this coarsely (they change slowly) and stretched smoothly. */
+export const COLOR_COLUMNS = 30;
+export const COLOR_ROWS = 88;
+const COLOR_ROW = AREA_HEIGHT / COLOR_ROWS;
 export const MIN_LIGHTNESS = 0.3;
 export const MAX_LIGHTNESS = 0.92;
 const LIGHT_STEP = 0.01;
@@ -30,12 +37,16 @@ const HATCH = [{ period: 16, width: 2, ink: 0.22 }, { period: 11, width: 2, ink:
   { period: 7, width: 3, ink: 0.6 }] as const;
 /** A chosen colour below this score has only small clashes. */
 export const SMALL_CLASH = 0.5;
+/** This share of a slice, its best spots, is left unhatched even where they clash a little (no more than the
+ * sparsest hatching would say), so that the eye finds where to go. The words under the area still name it. */
+export const BEST_SHARE = 0.1;
+export const FREE_BELOW = HATCH_FROM[1];
 /** Other colours within this hue of the slice are dotted on it. */
 const SAME_HUE = 15;
 const MAX_LABELS = 5;
-const CACHED_SLICES = 40;
-/** A new slice gets its overlay once it has stayed this long: judging it takes longer than a frame. */
-const OVERLAY_MS = 90;
+/** Between two of the hues worked ahead, the page gets to do its own work. */
+const AHEAD_MS = 4;
+const AHEAD_WAIT_MS = 150;
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
 
@@ -103,139 +114,346 @@ export function hatchLevel(score: number): number {
 }
 
 /** A label per region of most similar colour, where the region is widest; the biggest regions first, none
- * over another. `regions` is a grid of region numbers, -1 where no colour exists. */
-export function placeLabels(regions: readonly number[], columns: number,
-    what: readonly { readonly text: string; readonly color: string }[]): AreaLabel[] {
-  const rows = regions.length / columns;
-  // how many steps each spot is from the edge of its region
-  const depth = regions.map(() => Infinity);
-  const near = (at: number): number[] => [at % columns > 0 ? at - 1 : -1,
-    at % columns < columns - 1 ? at + 1 : -1, at - columns, at + columns];
-  let front = regions.flatMap((region, at) => near(at).some((other) => regions[other] !== region) ? [at] : []);
-  for (const at of front) depth[at] = 0;
-  for (let step = 1; front.length > 0; step += 1) {
-    const next: number[] = [];
-    for (const at of front) {
-      for (const other of near(at)) {
-        if (regions[other] === regions[at] && depth[other]! > step) {
-          depth[other] = step;
-          next.push(other);
-        }
-      }
-    }
-    front = next;
+ * over another. `regions` is a grid of region numbers, -1 where no colour exists. A label of `before` stays
+ * where it was while its region is still wide enough there, so that names don't jump about while the hue
+ * slides. */
+export function placeLabels(regions: ArrayLike<number>, columns: number,
+    what: readonly { readonly text: string; readonly color: string }[],
+    before: readonly AreaLabel[] = []): AreaLabel[] {
+  const size = regions.length;
+  const rows = size / columns;
+  // how many steps each spot is from the edge of its region (the area's own sides count): two sweeps
+  const depth = new Int16Array(size);
+  const same = (at: number, other: number, inside: boolean): number =>
+    inside && regions[other] === regions[at] ? depth[other]! + 1 : 0;
+  for (let at = 0; at < size; at += 1) {
+    depth[at] = Math.min(same(at, at - 1, at % columns > 0), same(at, at - columns, at >= columns));
+  }
+  for (let at = size - 1; at >= 0; at -= 1) {
+    depth[at] = Math.min(depth[at]!, same(at, at + 1, at % columns < columns - 1),
+      same(at, at + columns, at + columns < size));
   }
   const best = new Map<number, { at: number; size: number }>();
-  regions.forEach((region, at) => {
-    if (region < 0) return;
+  for (let at = 0; at < size; at += 1) {
+    const region = regions[at]!;
+    if (region < 0) continue;
     const found = best.get(region) ?? { at, size: 0 };
     found.size += 1;
     if (depth[at]! > depth[found.at]!) found.at = at;
     best.set(region, found);
-  });
+  }
+  const earlier = new Map(before.map((label) => [label.text, label]));
   const labels: AreaLabel[] = [];
-  for (const [region, { at }] of [...best].sort((one, two) => two[1].size - one[1].size)) {
-    if (labels.length >= MAX_LABELS || depth[at]! < 2) continue;
+  const ordered = [...best].sort((one, two) => Number(earlier.has(what[two[0]]!.text))
+    - Number(earlier.has(what[one[0]]!.text)) || two[1].size - one[1].size);
+  for (const [region, { at }] of ordered) {
+    if (labels.length >= MAX_LABELS) break;
+    const old = earlier.get(what[region]!.text);
+    let x = (at % columns + 0.5) / columns;
+    let y = (Math.floor(at / columns) + 0.5) / rows;
+    if (old !== undefined) {
+      const spot = Math.min(rows - 1, Math.floor(old.y * rows)) * columns
+        + Math.min(columns - 1, Math.floor(old.x * columns));
+      if (regions[spot] === region && depth[spot]! * 2 >= depth[at]!) ({ x, y } = old);
+      else if (depth[at]! < 1 && best.get(region)!.size < 4) continue;
+    } else if (depth[at]! < 1) {
+      continue;
+    }
     // kept far enough from the sides that the text fits
-    const x = Math.min(0.8, Math.max(0.2, (at % columns + 0.5) / columns));
-    const y = Math.min(0.94, Math.max(0.06, (Math.floor(at / columns) + 0.5) / rows));
+    x = Math.min(0.8, Math.max(0.2, x));
+    y = Math.min(0.94, Math.max(0.06, y));
     if (labels.some((other) => Math.abs(other.x - x) < 0.34 && Math.abs(other.y - y) < 0.1)) continue;
     labels.push({ ...what[region]!, x, y });
   }
   return labels;
 }
 
-/** One hue's slice as RGBA into `out` (clear where no screen colour exists, hatched where it clashes, with
- * the borders between the regions of the most similar colour), and the regions' labels. Without `rules` the
- * colours alone, which is quick enough to follow a finger. */
-export function areaPixels(hue: number, mode: Mode, rules: Judge | null, out: Uint8ClampedArray): AreaLabel[] {
-  const picked = (x: number, y: number): Lch => {
-    const spot = areaColor(x / AREA_WIDTH, y / AREA_HEIGHT, hue);
-    return { ...spot, c: Math.min(spot.c, maxChroma(spot.l, hue)) };
-  };
-  const columns = AREA_WIDTH / GRID + 1;
-  const grid: number[][] = [];
-  if (rules !== null && rules.against.length > 1) {
-    for (let y = 0; y <= AREA_HEIGHT / GRID; y += 1) {
-      for (let x = 0; x < columns; x += 1) {
-        grid[y * columns + x] = rules.distances(lchToRgb(picked(x * GRID, y * GRID)));
+/** What one hue's slice is before anything is compared with it: per cell whether a screen has a colour
+ * there, and that colour as judged (colorMath `samples`). Kept for every hue once worked out (some 30 KB
+ * each), whatever the checks and the other colours are. */
+export interface HueTable {
+  readonly spots: Samples;
+  /** 0: no colour anywhere in the cell; 1: at its edge only; 2: at its middle too. */
+  readonly exists: Uint8Array;
+}
+
+const tables = new Map<number, HueTable>();
+
+/** The spot a cell is judged at: its middle, or the most colourful one a screen has in that row. */
+export function cellColor(column: number, row: number, hue: number): Lch {
+  const spot = areaColor((column + 0.5) / COLUMNS, (row + 0.5) / ROWS, hue);
+  return { ...spot, c: Math.min(spot.c, maxChroma(spot.l, hue)) };
+}
+
+export function hueTable(hue: number): HueTable {
+  const known = tables.get(hue);
+  if (known !== undefined) return known;
+  const spots = samples(COLUMNS * ROWS);
+  const exists = new Uint8Array(COLUMNS * ROWS);
+  const scale = chromaScale(hue);
+  for (let row = 0; row < ROWS; row += 1) {
+    const { l } = areaColor(0, (row + 0.5) / ROWS, hue);
+    // the most the row's top or bottom reaches
+    const widest = Math.max(maxChroma(areaColor(0, row / ROWS, hue).l, hue), maxChroma(l, hue),
+      maxChroma(areaColor(0, (row + 1) / ROWS, hue).l, hue));
+    for (let column = 0; column < COLUMNS; column += 1) {
+      const left = column / COLUMNS * scale;
+      if (left > widest) continue;
+      const at = row * COLUMNS + column;
+      exists[at] = (column + 0.5) / COLUMNS * scale <= maxChroma(l, hue) ? 2 : 1;
+      sample(cellColor(column, row, hue), spots, at);
+    }
+  }
+  const table = { spots, exists };
+  tables.set(hue, table);
+  return table;
+}
+
+/** What the area shows over the colours: per cell how dense the hatching is (0: none) and which of the
+ * compared colours is the most similar (-1: none), and how much each of them differs. */
+export interface Overlay {
+  readonly levels: Uint8Array;
+  readonly regions: Int8Array;
+  readonly distances: Float32Array;
+}
+
+export function overlay(hue: number, rules: Judge): Overlay {
+  const { spots, exists } = hueTable(hue);
+  const count = rules.against.length;
+  const levels = new Uint8Array(exists.length);
+  const regions = new Int8Array(exists.length).fill(-1);
+  const distances = new Float32Array(exists.length * count);
+  const scores = new Float32Array(exists.length);
+  const shownScores = new Float32Array(exists.length);
+  let shownCells = 0;
+  for (let at = 0; at < exists.length; at += 1) {
+    if (exists[at] === 0) continue;
+    // past the densest hatching nothing changes any more
+    scores[at] = rules.score(spots, at, HATCH_FROM[2]);
+    if (exists[at] === 2) shownScores[shownCells++] = scores[at]!;
+    if (count > 1) regions[at] = rules.nearest(spots, at, distances, at * count);
+  }
+  const ranked = shownScores.subarray(0, shownCells).sort();
+  const free = ranked[Math.floor(shownCells * BEST_SHARE)] ?? 0;
+  for (let at = 0; at < exists.length; at += 1) {
+    const score = scores[at]!;
+    levels[at] = exists[at] === 0 || (score <= free && score < FREE_BELOW) ? 0 : hatchLevel(score);
+  }
+  return { levels, regions, distances };
+}
+
+/** The borders between the regions of the most similar colour, as line pieces x1, y1, x2, y2 in the area's
+ * pixels: between the middles of neighbouring cells, where the two are equally similar. */
+export function borders({ regions, distances }: Overlay, count: number): number[] {
+  const lines: number[] = [];
+  // the middles of the cells, and the area's own sides as copies of the outermost ones
+  const place = (step: number, last: number): number => Math.min(last * CELL, Math.max(0, (step - 0.5) * CELL));
+  const corner = [0, 0, 0, 0];
+  const crossing: number[] = [];
+  for (let row = 0; row <= ROWS; row += 1) {
+    for (let column = 0; column <= COLUMNS; column += 1) {
+      const top = Math.max(0, row - 1) * COLUMNS;
+      const bottom = Math.min(ROWS - 1, row) * COLUMNS;
+      const west = Math.max(0, column - 1);
+      const east = Math.min(COLUMNS - 1, column);
+      corner[0] = top + west;
+      corner[1] = top + east;
+      corner[2] = bottom + east;
+      corner[3] = bottom + west;
+      const first = regions[corner[0]]!;
+      if (first === regions[corner[1]] && first === regions[corner[2]] && first === regions[corner[3]]) continue;
+      const xs = [place(column, COLUMNS), place(column + 1, COLUMNS)];
+      const ys = [place(row, ROWS), place(row + 1, ROWS)];
+      crossing.length = 0;
+      for (let side = 0; side < 4; side += 1) {
+        const from = corner[side]!;
+        const to = corner[(side + 1) % 4]!;
+        const one = regions[from]!;
+        const two = regions[to]!;
+        if (one === two || one < 0 || two < 0) continue;
+        // how much nearer the first corner's colour is than the second's, at both ends
+        const before = distances[from * count + one]! - distances[from * count + two]!;
+        const after = distances[to * count + one]! - distances[to * count + two]!;
+        const at = before === after ? 0.5 : before / (before - after);
+        const ax = xs[side === 1 || side === 2 ? 1 : 0]!;
+        const ay = ys[side >> 1]!;
+        const bx = xs[side === 0 || side === 1 ? 1 : 0]!;
+        const by = ys[side === 1 || side === 2 ? 1 : 0]!;
+        crossing.push(ax + (bx - ax) * at, ay + (by - ay) * at);
+      }
+      if (crossing.length === 4) {
+        lines.push(crossing[0]!, crossing[1]!, crossing[2]!, crossing[3]!);
+      } else if (crossing.length > 4) {
+        const x = (xs[0]! + xs[1]!) / 2;
+        const y = (ys[0]! + ys[1]!) / 2;
+        for (let at = 0; at < crossing.length; at += 2) lines.push(crossing[at]!, crossing[at + 1]!, x, y);
       }
     }
   }
-  /** The most similar colour of a spot, by the four grid points around it. */
-  const region = (x: number, y: number): number => {
-    if (rules === null || grid.length === 0) return 0;
-    const column = Math.min(columns - 2, Math.floor(x / GRID));
-    const row = Math.min(AREA_HEIGHT / GRID - 1, Math.floor(y / GRID));
-    const fx = x / GRID - column;
-    const fy = y / GRID - row;
-    const top = row * columns + column;
-    let best = 0;
-    let least = Infinity;
-    for (let at = 0; at < rules.against.length; at += 1) {
-      const distance = (grid[top]![at]! * (1 - fx) + grid[top + 1]![at]! * fx) * (1 - fy)
-        + (grid[top + columns]![at]! * (1 - fx) + grid[top + columns + 1]![at]! * fx) * fy;
-      if (distance < least) {
-        least = distance;
-        best = at;
-      }
-    }
-    return best;
-  };
+  return lines;
+}
 
-  const levels: number[] = [];
-  const regions = new Int8Array(AREA_WIDTH * AREA_HEIGHT).fill(-1);
-  for (let y = 0; y < AREA_HEIGHT; y += 1) {
-    const { l } = areaColor(0, (y + 0.5) / AREA_HEIGHT, hue);
-    // the whole row has one lightness: the edges of what exists are searched once
-    const exists = maxChroma(l, hue);
+/** A slice as drawn: the overlay with its borders' line pieces, small enough to keep for every hue. */
+export interface Slice {
+  readonly levels: Uint8Array;
+  readonly regions: Int8Array;
+  readonly lines: readonly number[];
+}
+
+export function slice(hue: number, rules: Judge): Slice {
+  const over = overlay(hue, rules);
+  return { levels: over.levels, regions: over.regions, lines: borders(over, rules.against.length) };
+}
+
+/** The slices compared with the colours and checks of the moment: a hue the slider comes back to, or that was
+ * worked out ahead, costs nothing. */
+let kept: { readonly key: string; readonly slices: Map<number, Slice> } = { key: "", slices: new Map() };
+
+function keptSlice(key: string, hue: number, rules: Judge): Slice {
+  if (kept.key !== key) kept = { key, slices: new Map() };
+  let found = kept.slices.get(hue);
+  if (found === undefined) {
+    found = slice(hue, rules);
+    kept.slices.set(hue, found);
+  }
+  return found;
+}
+
+/** The names on the slice: a label per region, only where a screen has the colour at the cell's middle. */
+export function areaLabels(hue: number, mode: Mode, rules: Judge, { regions }: Pick<Overlay, "regions">,
+    before: readonly AreaLabel[] = []): AreaLabel[] {
+  if (rules.against.length === 0) return [];
+  const { exists } = hueTable(hue);
+  return placeLabels(regions.map((region, at) => exists[at] === 2 ? Math.max(0, region) : -1), COLUMNS,
+    rules.against.map((other) => ({ text: other.label, color: other.shade[mode] })), before);
+}
+
+/** The colours of the slice as a look draws them, RGBA, COLOR_COLUMNS by COLOR_ROWS, and per row how far in pixels a screen has the colour. */
+export function colorRows(hue: number, mode: Mode, out: Uint8ClampedArray): number[] {
+  const scale = chromaScale(hue);
+  const widths: number[] = [];
+  for (let row = 0; row < COLOR_ROWS; row += 1) {
+    const { l } = areaColor(0, (row + 0.5) / COLOR_ROWS, hue);
     const drawnL = adjustedL(l, mode);
     const drawnMax = maxChroma(drawnL, hue);
-    const shade = l < 0.55 ? 255 : 0;
-    for (let x = 0; x < AREA_WIDTH; x += 1) {
-      const c = (x + 0.5) / AREA_WIDTH * chromaScale(hue);
-      const at = 4 * (y * AREA_WIDTH + x);
-      if (c > exists) {
-        out[at + 3] = 0;
-        continue;
-      }
-      const rgb = lchToRgb({ l: drawnL, c: Math.min(c, drawnMax), h: hue });
-      const cell = Math.floor(y / CELL) * (AREA_WIDTH / CELL) + Math.floor(x / CELL);
-      const level = levels[cell] ??= rules === null ? 0 : hatchLevel(rules.assess(lchToRgb(picked(
-        x - x % CELL + CELL / 2, y - y % CELL + CELL / 2))).score);
-      const hatch = level === 0 ? null : HATCH[level - 1]!;
-      const stripe = hatch !== null && (x + y) % hatch.period < hatch.width;
-      for (let channel = 0; channel < 3; channel += 1) {
-        const value = toByte(rgb[channel]!);
-        // between the stripes the colour stays as it is; on dark colours the stripes are light
-        out[at + channel] = stripe ? value * (1 - hatch.ink) + shade * hatch.ink : value;
-      }
+    widths.push(maxChroma(l, hue) / scale * AREA_WIDTH);
+    for (let column = 0; column < COLOR_COLUMNS; column += 1) {
+      const rgb = lchToRgb({ l: drawnL, c: Math.min((column + 0.5) / COLOR_COLUMNS * scale, drawnMax), h: hue });
+      const at = 4 * (row * COLOR_COLUMNS + column);
+      out[at] = toByte(rgb[0]);
+      out[at + 1] = toByte(rgb[1]);
+      out[at + 2] = toByte(rgb[2]);
       out[at + 3] = 255;
-      regions[y * AREA_WIDTH + x] = region(x + 0.5, y + 0.5);
     }
   }
-  for (let y = 0; y < AREA_HEIGHT - 1; y += 1) {
-    for (let x = 0; x < AREA_WIDTH - 1; x += 1) {
-      const at = y * AREA_WIDTH + x;
-      const own = regions[at]!;
-      const other = [regions[at + 1]!, regions[at + AREA_WIDTH]!].find((next) => next >= 0 && next !== own);
-      if (own < 0 || other === undefined) continue;
-      // a light line with a dark one beside it: seen on any colour
-      for (const [pixel, value] of [[at, 255], [at + 1, 0]] as const) {
-        for (let channel = 0; channel < 3; channel += 1) {
-          out[4 * pixel + channel] = out[4 * pixel + channel]! * 0.3 + value * 0.7;
+  return widths;
+}
+
+/** What drawing the colours and the stripes needs and is made once per canvas. */
+export interface Brushes {
+  readonly colors: HTMLCanvasElement;
+  readonly image: ImageData;
+  /** Per density its stripes in white (for dark colours) and in black. */
+  readonly stripes: readonly (readonly CanvasPattern[])[];
+}
+
+export function brushes(context: CanvasRenderingContext2D, makeCanvas: () => HTMLCanvasElement): Brushes {
+  const surface = (width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] => {
+    const canvas = makeCanvas();
+    canvas.width = width;
+    canvas.height = height;
+    const own = canvas.getContext("2d");
+    if (own === null) throw new Error("the browser gave no 2d canvas for the colour area");
+    return [canvas, own];
+  };
+  const [colors, own] = surface(COLOR_COLUMNS, COLOR_ROWS);
+  const stripes = HATCH.map(({ period, width, ink }) => [255, 0].map((shade) => {
+    const [tile, pen] = surface(period, period);
+    pen.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${ink})`;
+    for (let y = 0; y < period; y += 1) {
+      for (let x = 0; x < period; x += 1) if ((x + y) % period < width) pen.fillRect(x, y, 1, 1);
+    }
+    const pattern = context.createPattern(tile, "repeat");
+    if (pattern === null) throw new Error("the browser gave no pattern for the colour area's stripes");
+    return pattern;
+  }));
+  return { colors, image: own.createImageData(COLOR_COLUMNS, COLOR_ROWS), stripes };
+}
+
+/** The whole slice onto the canvas in one go, so that colours, stripes and borders always belong to the
+ * same hue. Without `shade` the colours alone. */
+export function drawSlice(context: CanvasRenderingContext2D, brush: Brushes, hue: number, mode: Mode,
+    shade: Pick<Slice, "levels" | "lines"> | null): void {
+  const widths = colorRows(hue, mode, brush.image.data);
+  brush.colors.getContext("2d")!.putImageData(brush.image, 0, 0);
+  context.clearRect(0, 0, AREA_WIDTH, AREA_HEIGHT);
+  context.save();
+  // only where a screen has the colour
+  context.beginPath();
+  context.moveTo(0, 0);
+  widths.forEach((width, row) => context.lineTo(width, (row + 0.5) * COLOR_ROW));
+  context.lineTo(widths.at(-1)!, AREA_HEIGHT);
+  context.lineTo(0, AREA_HEIGHT);
+  context.clip();
+  context.drawImage(brush.colors, 0, 0, AREA_WIDTH, AREA_HEIGHT);
+  if (shade !== null) {
+    const { levels, lines } = shade;
+    HATCH.forEach((_, density) => {
+      // on dark colours the stripes are light
+      for (const tone of [0, 1] as const) {
+        context.beginPath();
+        let any = false;
+        for (let row = 0; row < ROWS; row += 1) {
+          const dark = areaColor(0, (row + 0.5) / ROWS, hue).l < 0.55;
+          if (dark !== (tone === 0)) continue;
+          for (let column = 0, start = -1; column <= COLUMNS; column += 1) {
+            const on = column < COLUMNS && levels[row * COLUMNS + column] === density + 1;
+            if (on && start < 0) start = column;
+            if (!on && start >= 0) {
+              context.rect(start * CELL, row * CELL, (column - start) * CELL, CELL);
+              start = -1;
+              any = true;
+            }
+          }
         }
+        if (!any) continue;
+        context.fillStyle = brush.stripes[density]![tone]!;
+        context.fill();
+      }
+    });
+    // a light line with a dark one beside it: seen on any colour
+    for (const [offset, color] of [[1, "rgba(0, 0, 0, 0.7)"], [0, "rgba(255, 255, 255, 0.7)"]] as const) {
+      context.beginPath();
+      for (let at = 0; at < lines.length; at += 4) {
+        context.moveTo(lines[at]! + offset, lines[at + 1]! + offset);
+        context.lineTo(lines[at + 2]! + offset, lines[at + 3]! + offset);
+      }
+      context.lineWidth = 1.2;
+      context.strokeStyle = color;
+      context.stroke();
+    }
+  }
+  context.restore();
+}
+
+/** Works out the hues' slices ahead, one at a time between the page's own work, the nearest to `from` first:
+ * after a moment no hue costs anything while the slider is dragged. Returns how to stop it. */
+function ahead(from: number, key: string, rules: Judge): () => void {
+  let step = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const next = (): void => {
+    for (; step < 180; step += 1) {
+      const hue = (from + (step % 2 === 0 ? step : 360 - step - 1)) % 360 & ~1;
+      if (kept.key !== key || !kept.slices.has(hue)) {
+        keptSlice(key, hue, rules);
+        timer = setTimeout(next, AHEAD_MS);
+        return;
       }
     }
-  }
-  if (rules === null || rules.against.length === 0) return [];
-  const coarse = 4;
-  const sampled: number[] = [];
-  for (let y = coarse / 2; y < AREA_HEIGHT; y += coarse) {
-    for (let x = coarse / 2; x < AREA_WIDTH; x += coarse) sampled.push(regions[y * AREA_WIDTH + x]!);
-  }
-  return placeLabels(sampled, AREA_WIDTH / coarse,
-    rules.against.map((other) => ({ text: other.label, color: other.shade[mode] })));
+  };
+  // not at once: the checks and colours may still be changing
+  timer = setTimeout(next, AHEAD_WAIT_MS);
+  return () => clearTimeout(timer);
 }
 
 /** Why a spot of the area is empty, and which way there is colour. */
@@ -357,11 +575,6 @@ function otherStripes(others: readonly NamedColor[]): Record<string, string> {
   return { "--a": colors[0]!, "--b": colors.at(-1)!, "--fill": `linear-gradient(105deg, ${stops.join(", ")})` };
 }
 
-interface Slice {
-  readonly image: ImageData;
-  readonly labels: AreaLabel[];
-}
-
 export interface ColorPickerProps {
   /** "#rrggbb" */
   readonly value: string;
@@ -387,17 +600,25 @@ export function ColorPicker(props: ColorPickerProps) {
   const position = held.value === value ? held.position : hexToLch(value);
   if (held.value !== value) setHeld({ value, position });
   /** What the pointer is over, while it is over the area. */
-  const [over, setOver] = useState<string | null>(null);
-  const [labels, setLabels] = useState<readonly AreaLabel[]>([]);
+  const [told, setTold] = useState<string | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const slices = useRef(new Map<string, Slice>());
+  const brush = useRef<Brushes | null>(null);
+  const shade = useRef<{ key: string; slice: Slice; labels: AreaLabel[] } | null>(null);
   const dragging = useRef(false);
   const whyId = useId();
 
-  const rules = judge(others, checks, status);
+  const rulesKey = JSON.stringify([others, checks, status]);
+  // judging the others once per change of them, not once per step of a drag
+  const rules = useMemo(() => judge(others, checks, status), [rulesKey]);
   const assessed = rules.assess(hexToRgb(value));
   const hue = Math.round(position.h / 2) * 2 % 360;
-  const key = JSON.stringify([hue, mode, others, checks, status]);
+  const key = JSON.stringify([hue, mode, rulesKey]);
+  // worked out while rendering, so that names, stripes and colours reach the screen in the same frame
+  if (shade.current?.key !== key) {
+    const now = keptSlice(rulesKey, hue, rules);
+    shade.current = { key, slice: now, labels: areaLabels(hue, mode, rules, now, shade.current?.labels) };
+  }
+  const { slice: drawn, labels } = shade.current;
   // as `rules.against` is ordered: the projects, then the fixed colours
   const marks = [...others.map((other) => other.color), ...status.map((spot) => spot[mode])]
     .map((color, at) => ({ color, shade: rules.against[at]!.shade[mode], project: rules.against[at]!.project,
@@ -413,43 +634,18 @@ export function ColorPicker(props: ColorPickerProps) {
     props.onChecksChange?.(next);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = canvas.current;
     // the tests' DOM draws nothing
-    if (element === null || typeof element.getContext !== "function") return undefined;
-    let pause: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(() => {
-      const context = element.getContext("2d");
-      if (context === null) throw new Error("the browser gave no 2d canvas for the colour area");
-      const draw = (slice: Slice): void => {
-        context.putImageData(slice.image, 0, 0);
-        drawMarks(context, marks, position);
-        setLabels(slice.labels);
-      };
-      const paint = (overlay: Judge | null): Slice => {
-        const image = context.createImageData(AREA_WIDTH, AREA_HEIGHT);
-        return { image, labels: areaPixels(hue, mode, overlay, image.data) };
-      };
-      const known = slices.current.get(key);
-      if (known !== undefined) {
-        draw(known);
-        return;
-      }
-      draw(paint(null));
-      pause = setTimeout(() => {
-        const slice = paint(rules);
-        const oldest = slices.current.keys().next().value;
-        if (slices.current.size >= CACHED_SLICES && oldest !== undefined) slices.current.delete(oldest);
-        slices.current.set(key, slice);
-        draw(slice);
-      }, OVERLAY_MS);
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(pause);
-    };
-    // only when what is drawn changes: setting the labels redraws the page, which must not restart the wait
+    if (element === null || typeof element.getContext !== "function") return;
+    const context = element.getContext("2d");
+    if (context === null) throw new Error("the browser gave no 2d canvas for the colour area");
+    brush.current ??= brushes(context, () => element.ownerDocument.createElement("canvas"));
+    drawSlice(context, brush.current, hue, mode, drawn);
+    drawMarks(context, marks, position);
   }, [key, position.l, position.c, position.h]);
+  useEffect(() => (typeof canvas.current?.getContext === "function" ? ahead(hue, rulesKey, rules) : undefined),
+    [rulesKey]);
 
   /** The most similar colour of a spot, in words. */
   const likeness = (spot: Lch): string => {
@@ -479,14 +675,14 @@ export function ColorPicker(props: ColorPickerProps) {
       // an unavailable spot leaves the colour as it is, and the line below says why
       if (inGamut(lchToRgb(next))) {
         choose(next);
-        setOver(null);
+        setTold(null);
         return;
       }
     }
-    setOver(describe(x, y));
+    setTold(describe(x, y));
   };
 
-  const why = over ?? `${likeness(position)}${verdict(assessed.score, assessed.reasons)}`;
+  const why = told ?? `${likeness(position)}${verdict(assessed.score, assessed.reasons)}`;
   const all = checks.length === CHECKS.length;
   const lift = (): void => { dragging.current = false; };
 
@@ -504,7 +700,7 @@ export function ColorPicker(props: ColorPickerProps) {
           if (next === null) return;
           event.preventDefault();
           if (!event.repeat) props.onGesture?.();
-          setOver(null);
+          setTold(null);
           choose(next);
         },
         onPointerDown: (event: PointerEvent) => {
@@ -517,7 +713,7 @@ export function ColorPicker(props: ColorPickerProps) {
         onPointerUp: lift,
         onPointerCancel: lift,
         // a finger that lifts "leaves" too: what it was told stays
-        onPointerLeave: (event: PointerEvent) => { if (event.pointerType === "mouse") setOver(null); },
+        onPointerLeave: (event: PointerEvent) => { if (event.pointerType === "mouse") setTold(null); },
       },
       h("canvas", { ref: canvas, className: "cp-canvas", width: AREA_WIDTH, height: AREA_HEIGHT,
         "aria-hidden": "true" }),
@@ -536,7 +732,7 @@ export function ColorPicker(props: ColorPickerProps) {
             onPointerDown: () => props.onGesture?.(),
             onKeyDown: (event: KeyboardEvent) => { if (!event.repeat) props.onGesture?.(); },
             onInput: (event: Event) => {
-              setOver(null);
+              setTold(null);
               choose({ ...position, h: Number((event.currentTarget as HTMLInputElement).value) });
             },
           }) }),
@@ -548,7 +744,7 @@ export function ColorPicker(props: ColorPickerProps) {
               fill: mark.shade });
         }))),
       h("p", { id: whyId, "aria-live": "polite",
-        className: over === null && assessed.score >= SMALL_CLASH ? "cp-why cp-why--clash" : "cp-why" },
+        className: told === null && assessed.score >= SMALL_CLASH ? "cp-why cp-why--clash" : "cp-why" },
         h(Tooltip, {
           short: assessed.reasons.length === 0 ? "No clashes with the checks that are on."
             : `All clashes of the chosen colour: ${assessed.reasons.join("; ")}.`,
@@ -564,7 +760,7 @@ export function ColorPicker(props: ColorPickerProps) {
           children: h("button", { type: "button", className: "button button--quiet", onClick: () => {
             const color = suggest(others, checks, status);
             props.onGesture?.();
-            setOver(null);
+            setTold(null);
             setHeld({ value: color, position: hexToLch(color) });
             onChange(color);
           } }, "Suggest a colour") }))),

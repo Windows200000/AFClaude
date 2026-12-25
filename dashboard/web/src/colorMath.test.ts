@@ -95,11 +95,25 @@ test("legibility wins for lines: 3:1 on the page and the surface, whatever was p
     for (const mode of ["dark", "light"] as const) {
       const { line, fill } = shown(color, mode);
       for (const back of [BACKGROUNDS[mode], SURFACES[mode]]) {
-        assert.ok(contrast(hexToRgb(line), hexToRgb(back)) >= LINE_CONTRAST - 0.05, `${color} ${mode} ${back}`);
+        assert.ok(contrast(hexToRgb(line), hexToRgb(back)) >= LINE_CONTRAST, `${color} ${mode} ${back}`);
       }
       // black or white reads on any fill
       const on = Math.max(contrast(hexToRgb(fill), [0, 0, 0]), contrast(hexToRgb(fill), [1, 1, 1]));
       assert.ok(on >= 4.5, `${color} ${mode}`);
+    }
+  }
+});
+
+test("the drawn line keeps 3:1 after rounding to the screen's 8 bits", () => {
+  for (let hue = 0; hue < 360; hue += 5) {
+    for (const l of [0.3, 0.45, 0.6, 0.75, 0.9]) {
+      for (const mode of ["dark", "light"] as const) {
+        const color = rgbToHex(lchToRgb({ l, c: maxChroma(l, hue) * 0.9, h: hue }));
+        const { line } = shown(color, mode);
+        for (const back of [BACKGROUNDS[mode], SURFACES[mode]]) {
+          assert.ok(contrast(hexToRgb(line), hexToRgb(back)) >= LINE_CONTRAST, `${color} ${mode} ${back} ${line}`);
+        }
+      }
     }
   }
 });
