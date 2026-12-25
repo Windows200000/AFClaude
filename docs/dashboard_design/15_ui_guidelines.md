@@ -113,6 +113,8 @@ page for, never from the fields the server has.
 
 ### Tooltips and explanations
 
+How their words are written: [18_hint_writing.md](18_hint_writing.md).
+
 - E1. Everything one can press, and every number, state, sign and special word, has one, on mouse hover or
   tap-then-hold (D-458). Plain headings, sentences and areas don't need one; where there is none, the background's
   "nothing here..." answers (D-514). Never one that says nothing: not one that names the kind of thing ("A heading"),

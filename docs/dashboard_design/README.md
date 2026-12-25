@@ -26,3 +26,4 @@ Each section is its own file; section numbers and anchors are unchanged, so refe
 | 14 | Future | [`14_future.md`](14_future.md) |
 | 15 | UI guidelines: colour first | [`15_ui_guidelines.md`](15_ui_guidelines.md) |
 | 16 | Pages: what each one is for and how it looks | [`16_pages.md`](16_pages.md) |
+| 18 | Writing hints and keywords | [`18_hint_writing.md`](18_hint_writing.md) |
