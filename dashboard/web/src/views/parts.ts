@@ -4,6 +4,7 @@ import { h, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatAge, formatFull, formatWhen } from "../format.ts";
+import { colorName, projectVars } from "../projectColor.ts";
 import { statusClass, type StatusLevel } from "../theme.ts";
 
 export interface Clock {
@@ -20,20 +21,49 @@ export function WhenText(props: { readonly at: string; readonly clock: Clock }) 
   ]);
 }
 
+const zoneNote = (clock: Clock): string => `Shown in your time zone, ${clock.timeZone}.`;
+
 export function Age(props: { readonly at: string; readonly clock: Clock }) {
+  const full = formatFull(props.at, props.clock.timeZone);
   return h(Tooltip, {
-    short: formatFull(props.at, props.clock.timeZone),
+    short: full,
+    verbose: `${full}, ${formatAge(props.at, props.clock.now)} ago. ${zoneNote(props.clock)}`,
     className: "age",
     children: formatAge(props.at, props.clock.now),
   });
 }
 
-export function Dot(props: { readonly level: StatusLevel; readonly tip: string; readonly verbose?: string }) {
+/** An instant with its full date on hover. Not inside another tooltip: there WhenText alone. */
+export function TimeAt(props: { readonly at: string; readonly clock: Clock }) {
+  const full = formatFull(props.at, props.clock.timeZone);
   return h(Tooltip, {
-    short: props.tip,
-    ...(props.verbose === undefined ? {} : { verbose: props.verbose }),
-    className: "dot-wrap",
-    children: h("span", { className: `dot ${statusClass(props.level)}`, role: "img", "aria-label": props.tip }),
+    short: full,
+    verbose: `${full}. ${zoneNote(props.clock)}`,
+    children: h(WhenText, props),
+  });
+}
+
+/** What marks an element as a project's (D-457): its class and colour, to spread into its props. What
+ * belongs to no project keeps the app's purple. */
+export function themed(className: string, project: { readonly id: string; readonly color: string } | null) {
+  return project === null
+    ? { className }
+    : { className: `${className} themed`, style: projectVars(project.color), "data-project": project.id };
+}
+
+export const PROJECT_MORE = "Everything of this project carries its colour; green, amber and red always tell a "
+  + "state. The colour can be changed under Settings, Project colours.";
+
+/** The project's name, small, in its colour; without a project, that it is about all of them (D-452). */
+export function ProjectTag(props: { readonly project: { readonly id: string; readonly name: string;
+  readonly color: string } | null }) {
+  const { project } = props;
+  return h(Tooltip, {
+    short: project === null ? "About AFClaude as a whole, not one project."
+      : `Project ${project.name}, colour ${colorName(project.color)}.`,
+    verbose: project === null ? "Purple is the colour of the app itself and of what concerns every project."
+      : `Project ${project.name}, colour ${colorName(project.color)}. ${PROJECT_MORE}`,
+    children: h("span", themed("tag tag--project", project), project === null ? "All projects" : project.name),
   });
 }
 
@@ -60,6 +90,8 @@ export interface FieldProps {
   readonly label?: string;
   /** Shown beside the send button. */
   readonly hint?: ComponentChildren;
+  /** Explains the send button. */
+  readonly buttonTip?: { readonly short: string; readonly verbose: string };
   /** Explains the box itself, on hover, on keyboard focus, or with longer explanations on a first tap. */
   readonly tip?: { readonly short: string; readonly verbose: string };
 }
@@ -93,6 +125,12 @@ export function Field(props: FieldProps) {
       }
     },
   });
+  const button = h("button", { type: "submit", className: "button button--send", disabled: value.trim() === "" },
+    props.button);
+  const buttonTip = props.buttonTip ?? {
+    short: `${props.button} with what is in the box.`,
+    verbose: "Enter does the same on a keyboard; Shift and Enter make a new line. Greyed out while the box is empty.",
+  };
   return h("form", {
     className: "field",
     onSubmit: (event: Event) => {
@@ -103,6 +141,6 @@ export function Field(props: FieldProps) {
     props.tip === undefined ? box
       : h(Tooltip, { ...props.tip, control: true, className: "field-box", children: box }),
     props.hint ?? null,
-    h("button", { type: "submit", className: "button button--send", disabled: value.trim() === "" }, props.button),
+    h(Tooltip, { ...buttonTip, control: true, children: button }),
   ]);
 }

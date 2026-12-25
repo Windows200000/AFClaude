@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { h, render as preactRender } from "preact";
 import render from "preact-render-to-string";
-import { pickSide, setVerboseTooltips } from "../components/tooltip.ts";
+import { LONG_PRESS_MS, pickSide, setVerboseTooltips, Tooltip } from "../components/tooltip.ts";
 import { applyAction } from "../preview/previewActions.ts";
 import { PreviewApp, shellState } from "../preview/previewApp.ts";
 import type { StepUpView } from "../auth/stepup.ts";
@@ -138,7 +138,7 @@ test("no box sits inside another box, on any page or state", async () => {
     Array(3).fill("problem inside queued-list"));
   assert.deepEqual(await nested(parse('<div class="dialog"><div class="qr"></div></div>')).then((found) => found.length), 3);
   for (const scenario of SCENARIO_NAMES) {
-    for (const path of ["/", "/login", "/setup", "/account"]) {
+    for (const path of ["/", "/login", "/setup", "/account", "/settings"]) {
       assert.deepEqual(await nested(parse(page(scenario, path))), [], `${scenario} ${path}`);
     }
   }
@@ -264,7 +264,7 @@ test("messages kept for the next run wait in a closed list at the box, not among
   const data = sample("typical");
   const blocks = all(parse(page("typical"))).filter((element) => classes(element).includes("project"));
   const lines = blocks.map((block) => all(block).filter((element) => classes(element).includes("queued")));
-  assert.deepEqual(lines.map((found) => found.length), [1, 0, 1], "nothing waiting: no line");
+  assert.deepEqual(lines.map((found) => found.length), [1, 0, 1, 0], "nothing waiting: no line");
   assert.ok(!page("typical").includes("queued-list"), "closed at first");
   const waiting = data.projects[0]?.threads.filter(isQueued) ?? [];
   for (const thread of waiting) assert.ok(!page("typical").includes(thread.messages[0]?.text ?? "?"));
@@ -379,7 +379,13 @@ test("a message just sent shows a loading mark at the box, then \"Noted\" when i
   assert.ok(render(h(Home, { data: sorted, actions: NO_ACTIONS })).includes("9 waiting for the next run"));
 
   const { root, container } = fakeDom();
-  const state = () => root.all().find((node) => node.attrs.get("role") === "status");
+  // what the line says, its explanation (not drawn until asked for) left out
+  const state = () => {
+    const line = root.all().find((node) => node.attrs.get("role") === "status");
+    if (line === undefined) return undefined;
+    const tips = line.all().filter((node) => node.attrs.get("role") === "tooltip").map((node) => node.textContent);
+    return { textContent: tips.reduce((text, tip) => text.replace(tip, ""), line.textContent) };
+  };
   const draw = async (from: HomeData) => {
     preactRender(h(SendState, { threads: from.projects[0]?.threads ?? [] }), container);
     await new Promise((done) => setTimeout(done, 60));
@@ -526,7 +532,63 @@ test("every notice says which project it is about (D-452)", () => {
   assert.equal(notices.length, data.notices.length);
   const names = notices.map((notice) =>
     textOf(all(notice).find((element) => classes(element).includes("tag")) ?? notice));
-  assert.deepEqual(names, ["All projects", "Recipe box", "Garden planner"]);
+  assert.deepEqual(names, ["All projects", "Recipe box", "Trip planner", "Garden planner"]);
+});
+
+test("everything of a project carries its colour, what concerns all of them stays purple (D-457)", () => {
+  const data = sample("typical");
+  const colour = new Map(data.projects.map((project) => [project.id, project.color]));
+  assert.equal(new Set(colour.values()).size, data.projects.length, "each its own");
+  const elements = all(parse(page("typical")));
+  const marked = (name: string) => elements.filter((element) => classes(element).includes(name));
+  const of = (element: Element) => element.attributes["data-project"];
+  assert.deepEqual(marked("project").map(of), data.projects.map((project) => project.id));
+  assert.deepEqual(marked("notice").map(of), [undefined, "recipes", "trips", "garden"]);
+  assert.deepEqual(marked("question").map(of), data.questions.map((question) => question.project));
+  assert.deepEqual(marked("lineup-item").map(of), data.lineup.map((item) => item.project));
+  assert.deepEqual(marked("past-item").map(of), data.past.map((item) => item.project));
+  assert.deepEqual(marked("phases").map(of), [data.phases?.project]);
+  for (const element of elements.filter((found) => of(found) !== undefined)) {
+    assert.ok(classes(element).includes("themed"));
+    assert.ok(element.attributes["style"]?.includes(`--p:${colour.get(of(element) ?? "")};`), of(element));
+  }
+});
+
+test("a project's colour is changed under Settings and everything of it follows", () => {
+  const settings = page("typical", "/settings");
+  assert.ok(settings.includes("Change the colour of Garden planner"));
+  assert.ok(!settings.includes('class="swatches"'), "the picker opens on a press");
+  const changed = applyAction(sample("typical"), { kind: "color", project: "garden", color: "#9d3d74" });
+  const html = render(h(Home, { data: changed, actions: NO_ACTIONS }));
+  assert.ok(html.includes("--p:#9d3d74;") && !html.includes("--p:#14c7b4;"));
+});
+
+test("no explanation sits inside another one, and every one has a longer text (D-458)", () => {
+  for (const scenario of SCENARIO_NAMES) {
+    for (const path of ["/", "/settings"]) {
+      for (const element of all(parse(page(scenario, path))).filter((found) => classes(found).includes("tooltip"))) {
+        for (let at = element.parent; at !== null; at = at.parent) {
+          assert.ok(!classes(at).includes("tooltip"), `${scenario} ${path}: ${textOf(element)}`);
+        }
+      }
+    }
+  }
+});
+
+test("holding a button explains it and does not press it (D-458)", async (t) => {
+  const { root, container } = fakeDom();
+  let pressed = 0;
+  preactRender(h(Tooltip, { short: "Explains.", verbose: "At length.", control: true,
+    children: h("button", { onClick: () => { pressed += 1; } }, "Go") }), container);
+  const wrapper = root.all()[0] as FakeElement;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  wrapper.dispatch("pointerdown");
+  t.mock.timers.tick(LONG_PRESS_MS);
+  t.mock.timers.reset();
+  await settle();
+  assert.equal(wrapper.attrs.get("data-tooltip-open"), "true");
+  preactRender(null, container);
+  assert.equal(pressed, 0);
 });
 
 test("a phase tile opens only with parts, and counts them only while some are done (D-453)", () => {

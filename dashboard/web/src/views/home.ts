@@ -6,10 +6,11 @@ import { Tooltip } from "../components/tooltip.ts";
 import { Inbox, Notices } from "./inbox.ts";
 import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
 import { Overview } from "./overview.ts";
-import { Age, Field, Heading, WhenText, type Clock } from "./parts.ts";
+import { Age, Field, Heading, PROJECT_MORE, ProjectTag, themed, TimeAt, type Clock } from "./parts.ts";
 import { cacheMinutes, rereadLevel } from "./tiles.ts";
+import { colorName } from "../projectColor.ts";
 import { statusClass } from "../theme.ts";
-import type { HomeActions, HomeData, Project } from "./types.ts";
+import { projectOf, type HomeActions, type HomeData, type Project } from "./types.ts";
 
 /** Beside "Send" when the cache is cold, so an answer now would read the whole chat again (D-237); a
  * message that is only kept for later costs nothing extra. */
@@ -19,6 +20,8 @@ function RereadHint(props: { readonly data: HomeData }) {
   const cost = `${cache.rereadSession.toFixed(1)}%`;
   return h(Tooltip, {
     short: `If this needs an answer now, it costs about ${cost} of a session extra, once.`,
+    verbose: "The task-manager's chat is no longer cached, so it has to be read again before it can answer. "
+      + "A message kept for the next run costs nothing extra.",
     className: "input-cost",
     children: h("span", { className: statusClass(rereadLevel(cache.rereadSession)) }, `+${cost} if now`),
   });
@@ -33,12 +36,17 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
   const mine = project.canWrite ? project.threads.filter((thread) => !thread.needsYou) : [];
   const threads = mine.filter((thread) => !isQueued(thread) && settled(thread).length > 0);
   const queued = mine.filter(isQueued);
-  return h("article", { className: "project" }, [
+  return h("article", themed("project", project), [
     h("header", { className: "item-head" }, [
-      h("h3", null, project.name),
+      h("h3", null, h(Tooltip, {
+        short: `Project ${project.name}, colour ${colorName(project.color)}.`,
+        verbose: `Project ${project.name}, colour ${colorName(project.color)}. ${PROJECT_MORE}`,
+        children: project.name,
+      })),
       project.current
         ? h(Tooltip, {
           short: data.holding.kind === "now" ? "Being worked on right now." : "The project in turn.",
+          verbose: "AFClaude works on one project at a time, by your ranking. This is the one whose turn it is.",
           children: h("span", { className: "tag tag--current" }, "Current"),
         })
         : null,
@@ -92,14 +100,18 @@ function Past(props: { readonly data: HomeData }) {
   return h("details", { className: "past" }, [
     h("summary", null, h(Tooltip, {
       short: "Answered, confirmed and put away.",
+      verbose: "Settled questions and decisions and the conversations you dismissed. Press to open.",
       children: ["Past", h("span", { className: "count count--quiet" }, String(data.past.length))],
     })),
-    h("ul", null, data.past.map((item) => h("li", { key: item.id }, [
-      h("span", { className: "tag" }, item.project),
-      h("span", { className: "past-text" }, item.text),
-      h("span", { className: "past-outcome" }, item.outcome),
-      h(Age, { at: item.at, clock }),
-    ]))),
+    h("ul", null, data.past.map((item) => {
+      const project = projectOf(data, item.project);
+      return h("li", { key: item.id, ...themed("past-item", project) }, [
+        h(ProjectTag, { project }),
+        h("span", { className: "past-text" }, item.text),
+        h("span", { className: "past-outcome" }, item.outcome),
+        h(Age, { at: item.at, clock }),
+      ]);
+    })),
   ]);
 }
 
@@ -112,9 +124,18 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
   }
   if (data.load === "unreachable") {
     return h("div", { className: "home-state" }, h("div", { className: "problem", role: "alert" }, [
-      h("strong", null, "Can't reach AFClaude"),
+      h(Tooltip, {
+        short: "The page got no answer.",
+        verbose: "The server that AFClaude runs on did not answer. It may be restarting, or your connection is down.",
+        children: h("strong", null, "Can't reach AFClaude"),
+      }),
       h("p", null, "Nothing on this page could be loaded."),
-      h("button", { type: "button", className: "button", onClick: () => actions.reload() }, "Try again"),
+      h(Tooltip, {
+        short: "Load the page's data again.",
+        verbose: "Asks the server once more. Nothing else changes.",
+        control: true,
+        children: h("button", { type: "button", className: "button", onClick: () => actions.reload() }, "Try again"),
+      }),
     ]));
   }
   const clock = { now: data.now, timeZone: data.timeZone };
@@ -122,8 +143,12 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
     h("div", { className: "home-top" }, [
       ...data.problems.filter((problem) => problem.kind === "login").map((problem) =>
         h("div", { key: problem.kind, className: "problem", role: "alert" }, [
-          h("strong", null, "Claude is signed out"),
-          h("p", null, ["Nothing can run since ", h(WhenText, { at: problem.since, clock }),
+          h(Tooltip, {
+            short: "AFClaude can't use Claude right now.",
+            verbose: "The sign-in of the Claude app on the server ran out. Until it is renewed there, no work starts.",
+            children: h("strong", null, "Claude is signed out"),
+          }),
+          h("p", null, ["Nothing can run since ", h(TimeAt, { at: problem.since, clock }),
             ". To fix it, sign in to Claude again on the server: it can't be done from here or from your phone's "
             + "Claude app."]),
         ])),
@@ -131,8 +156,12 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
       data.paused === null || !data.paused.byError
         ? null
         : h("div", { className: "stopped" }, [
-          h("strong", null, data.paused.reason),
-          h("span", null, ["since ", h(WhenText, { at: data.paused.since, clock })]),
+          h(Tooltip, {
+            short: "AFClaude paused itself.",
+            verbose: "Something went wrong, so it starts nothing new until you resume it with the button at the top.",
+            children: h("strong", null, data.paused.reason),
+          }),
+          h("span", null, ["since ", h(TimeAt, { at: data.paused.since, clock })]),
         ]),
       h(Inbox, { data, actions }),
       h(Notices, { data, actions }),

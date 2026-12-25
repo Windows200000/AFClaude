@@ -12,6 +12,7 @@ export type PreviewAction =
   | { readonly kind: "dismissThread"; readonly project: string; readonly thread: string }
   | { readonly kind: "retry"; readonly project: string; readonly thread: string }
   | { readonly kind: "togglePause" }
+  | { readonly kind: "color"; readonly project: string; readonly color: string }
   /** The message sorting has decided (the preview does this by itself a moment after a send). */
   | { readonly kind: "sorted" };
 
@@ -34,12 +35,8 @@ function sorted(message: Message): Message {
   return message.text.endsWith("?") ? rest : { ...rest, noted: true };
 }
 
-function projectName(data: HomeData, id: string): string {
-  return data.projects.find((project) => project.id === id)?.name ?? id;
-}
-
 function toPast(data: HomeData, item: Omit<PastItem, "at" | "project">, project: string): readonly PastItem[] {
-  return [{ ...item, project: projectName(data, project), at: data.now }, ...data.past];
+  return [{ ...item, project, at: data.now }, ...data.past];
 }
 
 function inProject(data: HomeData, id: string, change: (project: Project) => Project): HomeData {
@@ -83,6 +80,8 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
         notices: data.notices.map((notice) => notice.id !== action.id ? notice
           : { ...notice, replies: [...notice.replies, mine(data, action.text)] }),
       };
+    case "color":
+      return inProject(data, action.project, (project) => ({ ...project, color: action.color }));
     case "send":
       return inProject(data, action.project, (project) => ({
         ...project,

@@ -5,7 +5,7 @@ import render from "preact-render-to-string";
 import { ROUTES, type NavigationEnv } from "./router.ts";
 import { BARE_PAGES, mayOpen, PLACEHOLDER_STATE, SETTINGS_PAGES, Shell, VIEW_LABELS } from "./shell.ts";
 import type { Role } from "./views/types.ts";
-import { isVerboseTooltips, setVerboseTooltips, Tooltip } from "./components/tooltip.ts";
+import { isVerboseTooltips, LONG_PRESS_MS, LongPress, setVerboseTooltips, Tooltip } from "./components/tooltip.ts";
 
 const APP_ROUTES = ROUTES.filter((route) => !BARE_PAGES.includes(route.name));
 
@@ -117,11 +117,11 @@ test("a known path renders its view placeholder", () => {
 });
 
 test("a tooltip's text belongs to what takes the focus: the button itself, or the wrapper", () => {
-  const button = render(h(Tooltip, { short: "Explains it.", control: true, children: h("button", null, "Go") }));
+  const button = render(h(Tooltip, { short: "Explains it.", verbose: "At length.", control: true, children: h("button", null, "Go") }));
   const id = /<span id="([^"]+)" class="tooltip-bubble"/.exec(button)?.[1];
   assert.ok(id !== undefined && button.includes(`<button aria-describedby="${id}">`), button);
   assert.equal(button.match(/aria-describedby/g)?.length, 1);
-  const text = render(h(Tooltip, { short: "Explains it.", children: "x" }));
+  const text = render(h(Tooltip, { short: "Explains it.", verbose: "At length.", children: "x" }));
   const own = /<span id="([^"]+)" class="tooltip-bubble"/.exec(text)?.[1];
   assert.ok(own !== undefined && /^<span[^>]*aria-describedby="([^"]+)"/.exec(text)?.[1] === own, text);
 });
@@ -139,9 +139,28 @@ test("the tooltip renders its short text by default and swaps to verbose when to
   setVerboseTooltips(false);   // leave global state as found for later tests in this process
 });
 
-test("a tooltip with no verbose text keeps the short one even when the toggle is on", () => {
-  setVerboseTooltips(true);
-  const html = render(h(Tooltip, { short: "only text", children: "x" }));
-  assert.ok(html.includes("only text"));
-  setVerboseTooltips(false);
+test("a finger held still opens a tooltip and takes its click; a moved one and a mouse don't (D-458)", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let opened = 0;
+  const press = new LongPress(() => { opened += 1; });
+  press.down(10, 10, "touch");
+  t.mock.timers.tick(LONG_PRESS_MS - 1);
+  assert.equal(opened, 0);
+  press.move(14, 12);
+  t.mock.timers.tick(1);
+  assert.equal(opened, 1);
+  press.end();
+  assert.equal(press.takeClick(), true);
+  assert.equal(press.takeClick(), false);
+  // a short tap, a scroll (moved or taken over by the browser) and a mouse
+  press.down(10, 10, "touch");
+  press.end();
+  press.down(10, 10, "touch");
+  press.move(10, 40);
+  press.down(10, 10, "pen");
+  press.reset();
+  press.down(10, 10, "mouse");
+  t.mock.timers.tick(LONG_PRESS_MS * 2);
+  assert.equal(opened, 1);
+  assert.equal(press.takeClick(), false);
 });

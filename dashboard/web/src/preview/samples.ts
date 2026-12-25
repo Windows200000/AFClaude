@@ -107,6 +107,14 @@ const TYPICAL: HomeData = {
       replies: [],
     },
     {
+      id: "n-train",
+      project: "trips",
+      title: "Train times can be added by hand",
+      text: "Looking them up automatically is not possible yet.",
+      at: ago(3 * DAYS),
+      replies: [],
+    },
+    {
       id: "n-frost",
       project: "garden",
       title: "Frost warnings are ready to try",
@@ -132,7 +140,7 @@ const TYPICAL: HomeData = {
     review: { at: "2027-04-02T10:00:00+02:00", label: "Next usage review" },
   },
   phases: {
-    project: "Garden planner",
+    project: "garden",
     steps: [
       { id: "s1", name: "Plant list", state: "done", etaMs: null,
         subtasks: [
@@ -173,15 +181,17 @@ const TYPICAL: HomeData = {
     ],
   },
   lineup: [
-    { project: "Garden planner", stage: "Printing", etaMs: 7 * DAY_MS },
-    { project: "Recipe box", stage: "Search", etaMs: 9 * DAY_MS },
-    { project: "Bike log", stage: "Old rides", etaMs: 16 * DAY_MS },
-    { project: "Recipe box", stage: "Shopping list", etaMs: null },
+    { project: "garden", stage: "Printing", etaMs: 7 * DAY_MS },
+    { project: "recipes", stage: "Search", etaMs: 9 * DAY_MS },
+    { project: "bikes", stage: "Old rides", etaMs: 16 * DAY_MS },
+    { project: "recipes", stage: "Shopping list", etaMs: null },
+    { project: "trips", stage: "Packing list", etaMs: null },
   ],
   projects: [
     {
       id: "garden",
       name: "Garden planner",
+      color: "#14c7b4",
       current: true,
       canWrite: true,
       threads: [
@@ -205,6 +215,7 @@ const TYPICAL: HomeData = {
     {
       id: "recipes",
       name: "Recipe box",
+      color: "#f0459b",
       current: false,
       canWrite: true,
       threads: [
@@ -232,6 +243,7 @@ const TYPICAL: HomeData = {
     {
       id: "bikes",
       name: "Bike log",
+      color: "#2f7cf6",
       current: false,
       canWrite: true,
       threads: [
@@ -249,12 +261,20 @@ const TYPICAL: HomeData = {
         },
       ],
     },
+    {
+      id: "trips",
+      name: "Trip planner",
+      color: "#d9bf94",
+      current: false,
+      canWrite: true,
+      threads: [],
+    },
   ],
   past: [
-    { id: "h1", project: "Garden planner", text: "Which unit for bed sizes?", outcome: "Answered: centimetres",
+    { id: "h1", project: "garden", text: "Which unit for bed sizes?", outcome: "Answered: centimetres",
       at: ago(3 * DAYS) },
-    { id: "h2", project: "Recipe box", text: "Is there a dark mode?", outcome: "Put away", at: ago(6 * DAYS) },
-    { id: "h3", project: "Garden planner", text: "Keep the last 5 versions of a plan", outcome: "Confirmed",
+    { id: "h2", project: "recipes", text: "Is there a dark mode?", outcome: "Put away", at: ago(6 * DAYS) },
+    { id: "h3", project: "garden", text: "Keep the last 5 versions of a plan", outcome: "Confirmed",
       at: ago(9 * DAYS) },
   ],
 };
@@ -333,11 +353,11 @@ const EDITOR: HomeData = {
   owner: null,
   notices: [],
   proposals: [],
-  past: TYPICAL.past.filter((item) => item.project !== "Bike log"),
+  past: TYPICAL.past.filter((item) => item.project !== "bikes" && item.project !== "trips"),
   // may write in one of the two, only read the other
-  projects: TYPICAL.projects.filter((project) => project.id !== "bikes")
+  projects: TYPICAL.projects.filter((project) => project.id !== "bikes" && project.id !== "trips")
     .map((project) => project.id === "garden" ? project : { ...project, canWrite: false, threads: [] }),
-  lineup: TYPICAL.lineup.filter((item) => item.project !== "Bike log"),
+  lineup: TYPICAL.lineup.filter((item) => item.project !== "bikes" && item.project !== "trips"),
   questions: TYPICAL.questions.filter((question) => question.project !== "bikes"),
 };
 

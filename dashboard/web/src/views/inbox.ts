@@ -4,21 +4,23 @@ import { h } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { Bubbles, ThreadCard } from "./messages.ts";
-import { Age, Field, Heading, type Clock } from "./parts.ts";
+import { Age, Field, Heading, ProjectTag, themed, type Clock } from "./parts.ts";
 import {
-  mayAnswer, repliesForYou, type HomeActions, type HomeData, type Notice, type Proposal, type Question,
+  mayAnswer, projectOf, repliesForYou, type HomeActions, type HomeData, type Notice, type Project,
+  type Proposal, type Question,
 } from "./types.ts";
 
-function QuestionCard(props: { readonly question: Question; readonly project: string; readonly clock: Clock;
+function QuestionCard(props: { readonly question: Question; readonly project: Project | null; readonly clock: Clock;
   readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { question, actions } = props;
   const [text, setText] = useState("");
-  return h("article", { className: "item question" }, [
+  return h("article", themed("item question", props.project), [
     h("header", { className: "item-head" }, [
-      h("span", { className: "tag" }, props.project),
+      h(ProjectTag, { project: props.project }),
       question.blocking
         ? h(Tooltip, {
           short: "A task is stopped until this is answered.",
+          verbose: "Work that needs this answer waits for it. Everything else in the project carries on.",
           children: h("span", { className: "tag tag--blocked" }, "Blocking"),
         })
         : null,
@@ -33,19 +35,26 @@ function QuestionCard(props: { readonly question: Question; readonly project: st
         const label = [h("span", { className: "option-key" }, option.key), h("span", null, option.text)];
         return !props.canAnswer
           ? h("div", { key: option.key, className: "option option--static" }, label)
-          : h("button", {
+          : h(Tooltip, {
             key: option.key,
-            type: "button",
-            className: text === value ? "option option--picked" : "option",
-            "aria-pressed": text === value ? "true" : "false",
-            onClick: () => setText(value),
-          }, label);
+            short: "Puts this answer in the box.",
+            verbose: "Nothing is sent yet: you can add to it in the box, then press Answer.",
+            control: true,
+            children: h("button", {
+              type: "button",
+              className: text === value ? "option option--picked" : "option",
+              "aria-pressed": text === value ? "true" : "false",
+              onClick: () => setText(value),
+            }, label),
+          });
       })),
     !props.canAnswer
       ? null
       : h(Field, {
         placeholder: "Your answer",
         button: "Answer",
+        buttonTip: { short: "Send your answer.", verbose: "It goes to the project's task-manager, and work that waited "
+          + "for it can go on. The question moves to Past." },
         value: text,
         onValue: setText,
         onSend: (answer) => actions.answer(question.id, answer),
@@ -53,12 +62,12 @@ function QuestionCard(props: { readonly question: Question; readonly project: st
   ]);
 }
 
-function ProposalCard(props: { readonly proposal: Proposal; readonly project: string; readonly clock: Clock;
+function ProposalCard(props: { readonly proposal: Proposal; readonly project: Project | null; readonly clock: Clock;
   readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { proposal, actions } = props;
-  return h("article", { className: "item proposal" }, [
+  return h("article", themed("item proposal", props.project), [
     h("header", { className: "item-head" }, [
-      h("span", { className: "tag" }, props.project),
+      h(ProjectTag, { project: props.project }),
       h(Tooltip, {
         short: "Claude wants to change something you decided.",
         verbose: "What you decided stays in force until you confirm the change here.",
@@ -69,18 +78,22 @@ function ProposalCard(props: { readonly proposal: Proposal; readonly project: st
     ]),
     h("p", { className: "item-text" }, proposal.text),
     !props.canAnswer ? null : h("div", { className: "actions" }, [
-      h("button", { type: "button", className: "button", onClick: () => actions.decide(proposal.id, true) }, "Confirm"),
-      h("button", {
-        type: "button",
-        className: "button button--quiet",
-        onClick: () => actions.decide(proposal.id, false),
-      }, "Keep as it is"),
+      h(Tooltip, {
+        short: "Make the change.",
+        verbose: "The new version replaces what you had decided, and work follows it from now on.",
+        control: true,
+        children: h("button", { type: "button", className: "button",
+          onClick: () => actions.decide(proposal.id, true) }, "Confirm"),
+      }),
+      h(Tooltip, {
+        short: "Say no to the change.",
+        verbose: "What you decided stays as it is. Claude carries on with it.",
+        control: true,
+        children: h("button", { type: "button", className: "button button--quiet",
+          onClick: () => actions.decide(proposal.id, false) }, "Keep as it is"),
+      }),
     ]),
   ]);
-}
-
-function projectName(data: HomeData, id: string): string {
-  return data.projects.find((project) => project.id === id)?.name ?? id;
 }
 
 export function Inbox(props: { readonly data: HomeData; readonly actions: HomeActions }) {
@@ -100,17 +113,21 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
     }),
     count === 0 ? h("p", { className: "empty" }, viewer ? "No open questions." : "Nothing needs you.") : null,
     ...data.questions.map((question) => h(QuestionCard, {
-      key: question.id, question, project: projectName(data, question.project), clock,
+      key: question.id, question, project: projectOf(data, question.project), clock,
       canAnswer: mayAnswer(data, question.project), actions,
     })),
     ...data.proposals.map((proposal) => h(ProposalCard, {
-      key: proposal.id, proposal, project: projectName(data, proposal.project), clock,
+      key: proposal.id, proposal, project: projectOf(data, proposal.project), clock,
       canAnswer: mayAnswer(data, proposal.project), actions,
     })),
     replies.length === 0
       ? null
       : h("div", { className: "replies" }, [
-        h("h3", null, "Replies waiting for you"),
+        h("h3", null, h(Tooltip, {
+          short: "Conversations where Claude asked you something back.",
+          verbose: "Answer in the box under each one, or dismiss it once nothing more is needed.",
+          children: "Replies waiting for you",
+        })),
         ...replies.map(({ project, thread }) => h(ThreadCard, {
           key: thread.id, project, thread, clock, actions, showProject: true,
         })),
@@ -118,17 +135,22 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
   ]);
 }
 
-function NoticeCard(props: { readonly notice: Notice; readonly project: string; readonly clock: Clock;
+function NoticeCard(props: { readonly notice: Notice; readonly project: Project | null; readonly clock: Clock;
   readonly actions: HomeActions }) {
   const { notice, actions } = props;
   const [replying, setReplying] = useState(false);
-  return h("article", { className: "item notice" }, [
+  return h("article", themed("item notice", props.project), [
     h("header", { className: "item-head" }, [
-      h("span", { className: "tag" }, props.project),
+      h(ProjectTag, { project: props.project }),
       h("span", { className: "spacer" }),
       h(Age, { at: notice.at, clock: props.clock }),
     ]),
-    h("strong", null, notice.title),
+    h(Tooltip, {
+      short: "A notice: nothing waits on it.",
+      verbose: "News about something that happened. Reply if you want something done, or dismiss it.",
+      className: "notice-title",
+      children: h("strong", null, notice.title),
+    }),
     h("p", { className: "item-text" }, notice.text),
     notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock }),
     replying
@@ -137,9 +159,19 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: string; 
     h("div", { className: "actions actions--quiet" }, [
       replying
         ? null
-        : h("button", { type: "button", className: "link-button", onClick: () => setReplying(true) }, "Reply"),
-      h("button", { type: "button", className: "link-button", onClick: () => actions.dismissNotice(notice.id) },
-        "Dismiss"),
+        : h(Tooltip, {
+          short: "Write back about this.",
+          verbose: "Opens a box under the notice. What you write goes to the task-manager.",
+          control: true,
+          children: h("button", { type: "button", className: "link-button", onClick: () => setReplying(true) }, "Reply"),
+        }),
+      h(Tooltip, {
+        short: "Put this notice away.",
+        verbose: "It leaves the list. Nothing else changes.",
+        control: true,
+        children: h("button", { type: "button", className: "link-button",
+          onClick: () => actions.dismissNotice(notice.id) }, "Dismiss"),
+      }),
     ]),
   ]);
 }
@@ -157,7 +189,7 @@ export function Notices(props: { readonly data: HomeData; readonly actions: Home
     }),
     ...data.notices.map((notice) => h(NoticeCard, {
       key: notice.id, notice, clock, actions,
-      project: notice.project === null ? "All projects" : projectName(data, notice.project),
+      project: projectOf(data, notice.project),
     })),
   ]);
 }

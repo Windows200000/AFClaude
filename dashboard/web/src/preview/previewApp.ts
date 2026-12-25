@@ -9,6 +9,7 @@ import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
 import { Shell, type ShellState } from "../shell.ts";
 import { TimeZonePopup } from "../views/auth.ts";
 import { Home } from "../views/home.ts";
+import { ProjectSettings } from "../views/projectSettings.ts";
 import { inboxCount, type HomeActions, type HomeData } from "../views/types.ts";
 import { applyAction, isSorting, type PreviewAction } from "./previewActions.ts";
 import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS, SignInDemo, type Answer }
@@ -20,6 +21,7 @@ const SCREENS = [
   { name: "login", label: "Sign in" },
   { name: "setup", label: "Set up" },
   { name: "account", label: "Account" },
+  { name: "settings", label: "Project colours" },
 ] as const;
 
 /** The states one screen can be shown in. */
@@ -177,6 +179,8 @@ export function PreviewApp(props: PreviewAppProps) {
       setup: h(SetupDemo, { key: setupAnswer, answer: setupAnswer, onDone: () => env.go(href("login")) }),
       account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
+      settings: h(ProjectSettings, { projects: data.projects,
+        onColor: (project, color) => change({ kind: "color", project, color }) }),
     }),
     askZone ? h(TimeZonePopup, {
       browser: browserZone(),

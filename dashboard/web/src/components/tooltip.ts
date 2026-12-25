@@ -1,4 +1,4 @@
-// Custom tooltip + the "?" verbose toggle (D-230, D-249, docs/phase6a_plan.md §3.8). Built with
+// Custom tooltip + the "?" verbose toggle (D-230, D-249, D-458, docs/phase6a_plan.md §3.8). Built with
 // Preact's `h()` directly (no JSX/.tsx): keeps the toolchain to tsc + esbuild, nothing else.
 import { cloneElement, h, isValidElement, type ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -64,9 +64,66 @@ function hasHover(): boolean {
     && window.matchMedia("(hover: hover)").matches;
 }
 
+export const LONG_PRESS_MS = 450;
+/** A finger that moved this far is scrolling, not holding. */
+const MOVE_PX = 10;
+
+/** A finger or pen held still (D-458): `onLong` after a moment. The click such a press may end in is not one. */
+export class LongPress {
+  private readonly onLong: () => void;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private fired = false;
+  private x = 0;
+  private y = 0;
+
+  constructor(onLong: () => void) {
+    this.onLong = onLong;
+  }
+
+  /** A press is being held, or was held long enough. */
+  get active(): boolean {
+    return this.timer !== null || this.fired;
+  }
+
+  down(x: number, y: number, pointer: string): void {
+    this.reset();
+    if (pointer === "mouse") return;
+    this.x = x;
+    this.y = y;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.fired = true;
+      this.onLong();
+    }, LONG_PRESS_MS);
+  }
+
+  move(x: number, y: number): void {
+    if (Math.hypot(x - this.x, y - this.y) > MOVE_PX) this.end();
+  }
+
+  /** Lifted, or the browser took the touch over to scroll. */
+  end(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  reset(): void {
+    this.end();
+    this.fired = false;
+  }
+
+  /** Whether the press before this click was a long one; asked once. */
+  takeClick(): boolean {
+    const long = this.fired;
+    this.fired = false;
+    return long;
+  }
+}
+
 export interface TooltipProps {
   readonly short: string;
-  readonly verbose?: string;
+  /** What the "?" switch shows instead. */
+  readonly verbose: string;
   readonly children: ComponentChildren;
   /** The child is a button or link: the wrapper takes no tab stop, and on a touch screen a tap
    * presses it at once (with the "?" switch on, the first tap explains and the second presses). */
@@ -148,7 +205,7 @@ function place(anchor: HTMLElement): void {
 }
 
 /**
- * Instant, custom hover/focus/tap tooltip (D-230): no show delay; the short fade/scale on the
+ * Instant, custom hover/focus/tap/long-press tooltip (D-230, D-458): no show delay; the short fade/scale on the
  * way in is CSS only (`prefers-reduced-motion` drops it there, not here, styles.css). The "?"
  * toggle (D-249) swaps in the longer text where one is given. A closed bubble is `display: none`,
  * so it never widens the page.
@@ -156,10 +213,12 @@ function place(anchor: HTMLElement): void {
 export function Tooltip(props: TooltipProps) {
   const [open, setOpen] = useState(false);
   const verbose = useVerboseTooltips();
-  const text = verbose && props.verbose !== undefined ? props.verbose : props.short;
+  const text = verbose ? props.verbose : props.short;
   const ref = useRef<HTMLSpanElement | null>(null);
   const control = props.control === true;
   const id = useId();
+  const [press] = useState(() => new LongPress(() => setOpen(true)));
+  useEffect(() => () => press.reset(), [press]);
   // a screen reader reads the text along with whatever takes the focus: the button, or the wrapper
   const children = control && isValidElement(props.children)
     ? cloneElement(props.children, { "aria-describedby": id })
@@ -204,10 +263,26 @@ export function Tooltip(props: TooltipProps) {
           && (hasHover() || event.target.tagName !== "TEXTAREA")) setOpen(true);
       },
       onFocusOut: () => setOpen(false),
+      onPointerDown: (event: PointerEvent) => {
+        // in a text box a held finger pastes and selects: that stays the browser's
+        if ((event.target as { localName?: string }).localName === "textarea") return;
+        press.down(event.clientX, event.clientY, event.pointerType);
+      },
+      onPointerMove: (event: PointerEvent) => press.move(event.clientX, event.clientY),
+      onPointerUp: () => press.end(),
+      onPointerCancel: () => press.reset(),
+      onKeyDownCapture: () => press.reset(),
+      // the browser's own menu for a held link or button would cover the explanation
+      onContextMenu: (event: Event) => {
+        if (press.active) event.preventDefault();
+      },
       // typing in an explained box: the explanation is out of the way
       onInputCapture: () => setOpen(false),
       onClickCapture: (event: MouseEvent) => {
-        if (hasHover()) {
+        if (press.takeClick()) {
+          event.preventDefault();
+          event.stopPropagation();
+        } else if (hasHover()) {
           if (control) setOpen(false);
         } else if (!control) {
           setOpen((value) => !value);

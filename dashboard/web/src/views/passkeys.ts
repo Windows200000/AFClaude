@@ -10,6 +10,8 @@ export function KindNote() {
   return h("p", { className: "kind-note" }, h(Tooltip, {
     short: "A passkey on a phone or in a password manager can be copied, so you still need a code with it. One on a "
       + "security key (a small key you plug in or hold to the phone) can't, and is usually enough on its own.",
+    verbose: "Your browser asks where to keep the passkey. A phone or password manager copies it to your other "
+      + "devices, so it is only one of two steps. A security key keeps it to itself.",
     children: "On a phone or a security key?",
   }));
 }

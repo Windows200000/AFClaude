@@ -5,7 +5,7 @@ import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatAge } from "../format.ts";
-import { Age, Field, WhenText, type Clock } from "./parts.ts";
+import { Age, Field, themed, ProjectTag, WhenText, type Clock } from "./parts.ts";
 import type { Message, Project, Thread } from "./types.ts";
 
 /** The index of the first message with no reply after it (= length when the last is a reply). */
@@ -17,8 +17,20 @@ export function firstUnanswered(messages: readonly Message[]): number {
 
 function MessageState(props: { readonly message: Message; readonly clock: Clock }) {
   const { message, clock } = props;
-  if (message.failed === true) return h("span", null, "Not sent");
-  if (message.sorting === true) return h("span", null, [h(Spinner, null), "Sending…"]);
+  if (message.failed === true) {
+    return h(Tooltip, {
+      short: "It did not arrive.",
+      verbose: "The message is still here. Press Try again to send it once more.",
+      children: h("span", null, "Not sent"),
+    });
+  }
+  if (message.sorting === true) {
+    return h(Tooltip, {
+      short: "On its way.",
+      verbose: "It is being looked at: answered right away, or kept for the next run.",
+      children: h("span", null, [h(Spinner, null), "Sending…"]),
+    });
+  }
   if (message.heldUntil !== undefined) {
     return h(Tooltip, {
       short: "It goes out then.",
@@ -53,7 +65,12 @@ export function Bubbles(props: { readonly messages: readonly Message[]; readonly
       h("span", { className: "bubble-meta" }, [
         open ? h(MessageState, { message, clock: props.clock }) : null,
         open && message.failed === true && props.onRetry !== undefined
-          ? h("button", { type: "button", className: "link-button", onClick: props.onRetry }, "Try again")
+          ? h(Tooltip, {
+            short: "Send it again.",
+            verbose: "Sends the same message once more.",
+            control: true,
+            children: h("button", { type: "button", className: "link-button", onClick: props.onRetry }, "Try again"),
+          })
           : null,
         h(Age, { at: message.at, clock: props.clock }),
       ]),
@@ -77,23 +94,31 @@ export function isQueued(thread: Thread): boolean {
 /** "Follow up" under a message that waits for its reply (D-377), as on today's page: a press opens its
  * field. What was typed is the caller's, so that closing a list loses nothing. */
 function FollowUp(props: { readonly about: string; readonly open: boolean; readonly text: string;
-  readonly onChange: (open: boolean, text: string) => void; readonly onSend: (text: string) => void }) {
+  readonly onChange: (open: boolean, text: string) => void; readonly onSend: (text: string) => void;
+  /** No explanation: in a list that scrolls, which would cut it off. */
+  readonly plain?: boolean }) {
   const root = useRef<HTMLDivElement | null>(null);
   const pressed = useRef(false);
   useLayoutEffect(() => {
     if (props.open && pressed.current) root.current?.querySelector("textarea")?.focus();
     pressed.current = false;
   }, [props.open]);
+  const button = h("button", {
+    type: "button",
+    className: "link-button",
+    "aria-expanded": props.open ? "true" : "false",
+    onClick: () => {
+      pressed.current = true;
+      props.onChange(!props.open, props.text);
+    },
+  }, "Follow up");
   return h("div", { ref: root, className: "follow-up" }, [
-    h("button", {
-      type: "button",
-      className: "link-button",
-      "aria-expanded": props.open ? "true" : "false",
-      onClick: () => {
-        pressed.current = true;
-        props.onChange(!props.open, props.text);
-      },
-    }, "Follow up"),
+    props.plain === true ? button : h(Tooltip, {
+      short: "Add to this message.",
+      verbose: "Opens a box to add something before the reply is here.",
+      control: true,
+      children: button,
+    }),
     props.open
       ? h(Field, {
         placeholder: "Follow up",
@@ -192,6 +217,7 @@ export function Queued(props: { readonly threads: readonly Thread[]; readonly cl
                 : formatAge(message.at, props.clock.now)),
             ])),
             h(FollowUp, {
+              plain: true,
               about: thread.messages[0]?.text ?? "",
               open: draft.open,
               text: draft.text,
@@ -236,7 +262,12 @@ export function SendState(props: { readonly threads: readonly Thread[] }) {
   let shown = null;
   if (sorting.length > 0) shown = [h(Spinner, null), "Sending…"];
   else if (noted > 0) shown = [h("span", { "aria-hidden": "true" }, "✓ "), "Noted"];
-  return h("p", { className: "send-state", role: "status" }, shown);
+  return h("p", { className: "send-state", role: "status" }, shown === null ? null : h(Tooltip, {
+    short: sorting.length > 0 ? "On its way." : "Kept for the next run.",
+    verbose: sorting.length > 0 ? "Your message is being looked at: answered now or kept for later."
+      : "No quick reply needed: it is picked up with the next piece of work on this project.",
+    children: shown,
+  }));
 }
 
 export interface ThreadActions {
@@ -259,15 +290,22 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
 
   // a thread nobody wrote in for a while folds to one line; one still waiting never does (D-324)
   if (thread.quiet && !waiting && !open) {
-    return h("button", { type: "button", className: "item thread thread--folded", onClick: () => setOpen(true) }, [
-      h("span", { className: "folded-text" }, thread.messages[0]?.text ?? ""),
-      h("span", { className: "folded-meta" }, last === undefined ? "" : `replied ${formatShort(last.at, clock)}`),
-    ]);
+    return h(Tooltip, {
+      short: "An older conversation. Press to open it.",
+      verbose: "Folded because nobody wrote in it for a while. Nothing in it is waiting.",
+      control: true,
+      className: "block",
+      children: h("button", { type: "button", className: "item thread thread--folded", onClick: () => setOpen(true) }, [
+        h("span", { className: "folded-text" }, thread.messages[0]?.text ?? ""),
+        h("span", { className: "folded-meta" }, last === undefined ? "" : `replied ${formatShort(last.at, clock)}`),
+      ]),
+    });
   }
-  return h("article", { className }, [
+  // in the inbox it stands on its own, so it carries its project's colour and line itself
+  return h("article", props.showProject === true ? themed(className, project) : { className }, [
     props.showProject === true || answered
       ? h("header", { className: "item-head" }, [
-        props.showProject === true ? h("span", { className: "tag" }, project.name) : null,
+        props.showProject === true ? h(ProjectTag, { project }) : null,
         h("span", { className: "spacer" }),
         answered
           ? h(Tooltip, {

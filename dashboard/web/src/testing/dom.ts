@@ -149,6 +149,8 @@ export class FakeElement extends FakeNode {
       return this.all().filter((node) => node.localName === "input" && node.type !== "checkbox"
         && node.attrs.get("readonly") === undefined && !(node as unknown as { readOnly?: boolean }).readOnly);
     }
+    // a tooltip's bubble, to place it: a real browser only (there is nothing to measure here)
+    if (selector === ":scope > .tooltip-bubble") return [];
     if (!/^[a-z0-9]+$/.test(selector)) throw new Error(`the test DOM doesn't know "${selector}"`);
     return this.all().filter((node) => node.localName === selector);
   }

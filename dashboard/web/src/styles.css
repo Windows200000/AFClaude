@@ -28,6 +28,9 @@
   --track: #4a4a5e;
   --radius: 8px;
   --tooltip-duration: 120ms;
+  /* written on the accent; a line or an edge in it. Both are the project's inside `.themed` */
+  --on-accent: #fff;
+  --edge: var(--accent);
 }
 
 /* light only when the reader switched (D-443): the system's setting is not asked */
@@ -51,6 +54,27 @@
   --border: #dadae6;
   --field-border: #84849a;
   --track: #b0b0c2;
+}
+
+/* ---- a project's colour (D-457) -------------------------------------------- */
+
+/* everything of one project: the accent is its colour, so buttons, links, fields, own messages and focus
+   rings inside follow. Status colours are their own variables and stay. --p, --p-on and the two pairs
+   come from projectColor.ts, which keeps text at 4.5:1 and lines at 3:1 whatever the colour. */
+.themed {
+  --p-ink: var(--p-ink-dark);
+  --p-mark: var(--p-mark-dark);
+  --p-soft: color-mix(in srgb, var(--p) 15%, transparent);
+  --accent: var(--p);
+  --accent-text: var(--p-ink);
+  --accent-soft: var(--p-soft);
+  --on-accent: var(--p-on);
+  --edge: var(--p-mark);
+}
+
+:root[data-theme="light"] .themed {
+  --p-ink: var(--p-ink-light);
+  --p-mark: var(--p-mark-light);
 }
 
 * {
@@ -104,7 +128,7 @@ sup {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--edge);
   outline-offset: 2px;
 }
 
@@ -167,7 +191,7 @@ sup {
   height: 28px;
   border-radius: 6px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 12px;
   font-weight: 800;
   letter-spacing: -0.02em;
@@ -237,7 +261,7 @@ sup {
   padding: 0 4px;
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 11px;
   font-weight: 700;
   line-height: 18px;
@@ -255,7 +279,7 @@ sup {
 .verbose-toggle--on {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .dot {
@@ -448,7 +472,7 @@ h3 {
   padding: 0 5px;
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 11px;
   letter-spacing: 0;
   line-height: 19px;
@@ -508,10 +532,10 @@ h3 {
 .button {
   min-height: 36px;
   padding: 0 0.9rem;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--edge);
   border-radius: var(--radius);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 650;
   font-size: 14px;
 }
@@ -573,8 +597,17 @@ h3 {
 }
 
 .field textarea:focus {
-  border-color: var(--accent);
+  border-color: var(--edge);
   outline: none;
+}
+
+.themed .field textarea {
+  border-color: color-mix(in srgb, var(--p-mark) 70%, var(--field-border));
+}
+
+.themed .field textarea:focus {
+  border-color: var(--p-mark);
+  box-shadow: 0 0 0 1px var(--p-mark);
 }
 
 .field .input-cost {
@@ -700,14 +733,17 @@ h3 {
 }
 
 /* What needs the reader, as on the temp dashboard (D-445): no cards and no dividers, only a line at
-   the left; each question's text field marks where it ends and the next one starts. */
+   the left; each question's text field marks where it ends and the next one starts. The line is the one
+   sign of whose it is everywhere: the project's colour, purple for what concerns all (D-457). */
+.notices .item,
 .inbox .item {
   margin-bottom: 1.1rem;
   padding: 0.1rem 0 0.1rem 0.75rem;
   border: 0;
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--edge);
 }
 
+.notices .item:last-child,
 .inbox .item:last-child {
   margin-bottom: 0;
 }
@@ -1014,7 +1050,22 @@ h3 {
 
 /* the one whose parts are shown below */
 .phase[aria-expanded="true"] {
-  box-shadow: 0 0 0 2px var(--accent);
+  box-shadow: 0 0 0 2px var(--edge);
+}
+
+.phases {
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--edge);
+}
+
+.phases h2,
+.phases .subtasks h3 {
+  color: var(--accent-text);
+}
+
+.subtasks li .tooltip {
+  align-items: center;
+  gap: 0.6rem;
 }
 
 .phase-number {
@@ -1080,12 +1131,9 @@ h3 {
   display: flex;
   align-items: center;
   gap: 0.7rem;
-  padding: 0.35rem 0;
-  border-top: 1px solid var(--border);
-}
-
-.lineup li:first-child {
-  border-top: 0;
+  margin-bottom: 0.45rem;
+  padding: 0.15rem 0 0.15rem 0.5rem;
+  border-left: 3px solid var(--edge);
 }
 
 .lineup-position {
@@ -1099,12 +1147,9 @@ h3 {
   display: flex;
   flex: 1;
   flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
   min-width: 0;
-}
-
-.lineup-project {
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .lineup-eta {
@@ -1119,8 +1164,28 @@ h3 {
   display: flex;
   flex-direction: column;
   gap: 0.7rem;
-  padding: 1rem 0 1.25rem;
-  border-top: 2px solid var(--border);
+  margin-bottom: 1.5rem;
+  padding: 0.15rem 0 0.15rem 0.75rem;
+  border-left: 3px solid var(--edge);
+}
+
+.project h3 {
+  color: var(--accent-text);
+}
+
+.themed .bubble--assistant {
+  border-left: 2px solid var(--edge);
+}
+
+.tag--project {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+/* a wrapper around something that takes its whole row */
+.tooltip.block {
+  display: flex;
+  flex-direction: column;
 }
 
 .project .item-head {
@@ -1249,8 +1314,9 @@ h3 {
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 0.15rem 0.6rem;
   align-items: baseline;
-  padding: 0.5rem 0;
-  border-bottom: 1px solid var(--border);
+  margin-top: 0.6rem;
+  padding: 0.15rem 0 0.15rem 0.5rem;
+  border-left: 3px solid var(--edge);
   font-size: 13.5px;
 }
 
@@ -1288,7 +1354,7 @@ h3 {
   margin-bottom: 6px;
   padding: 0.4rem 0.6rem;
   transform: translateX(calc(-50% + var(--tip-shift, 0px)));
-  border: 1px solid var(--accent);
+  border: 1px solid var(--edge);
   border-radius: 6px;
   background: var(--surface-2);
   color: var(--fg);
@@ -1315,6 +1381,16 @@ h3 {
   }
 }
 
+/* a held finger explains (D-458): it must not select the words or open the browser's own menu. Messages
+   are in no tooltip, so they can still be selected. */
+@media (pointer: coarse) {
+  .tooltip:not(.field-box) {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}
+
 /* wider than the others: a shorter bubble finds room more easily. 32px: a narrow window's scrollbar counts in
    100vw, and what sticks out of .shell is cut off */
 .tile > .tooltip-bubble {
@@ -1337,6 +1413,68 @@ h3 {
   .tooltip[data-tooltip-open="true"] > .tooltip-bubble {
     animation: none;
   }
+}
+
+/* ---- project settings ------------------------------------------------------ */
+
+.project-settings {
+  max-width: 640px;
+}
+
+.project-settings > h2 {
+  margin-bottom: 0.8rem;
+}
+
+.project-setting {
+  margin-bottom: 1.1rem;
+  padding: 0.1rem 0 0.1rem 0.75rem;
+  border-left: 3px solid var(--edge);
+}
+
+.project-setting h3 {
+  color: var(--accent-text);
+}
+
+.colour-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.colour-row .tooltip:first-child {
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.colour-label {
+  color: var(--muted);
+}
+
+.swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  padding: 0.5rem 0;
+}
+
+.swatch {
+  display: inline-block;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--p);
+}
+
+button.swatch {
+  width: 40px;
+  height: 40px;
+}
+
+.swatch[aria-pressed="true"] {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
 }
 
 /* ---- preview build only (D-211) ------------------------------------------- */
@@ -1692,6 +1830,11 @@ select {
 
   .link-button {
     min-width: 44px;
+  }
+
+  button.swatch {
+    width: 44px;
+    height: 44px;
   }
 
   summary {

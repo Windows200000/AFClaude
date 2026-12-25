@@ -65,6 +65,8 @@ export interface Thread {
 export interface Project {
   readonly id: string;
   readonly name: string;
+  /** "#rrggbb": how the project is recognised everywhere (D-457). */
+  readonly color: string;
   readonly current: boolean;
   readonly threads: readonly Thread[];
   /** The reader may send messages here. */
@@ -104,6 +106,7 @@ export interface Phase {
 }
 
 export interface LineupItem {
+  /** The project's id, as in every `project` here. */
   readonly project: string;
   readonly stage: string;
   readonly etaMs: number | null;
@@ -207,6 +210,11 @@ export interface HomeActions {
   dismissThread(projectId: string, threadId: string): void;
   retry(projectId: string, threadId: string): void;
   reload(): void;
+}
+
+/** The project of an id; null for what belongs to none. */
+export function projectOf(data: HomeData, id: string | null): Project | null {
+  return data.projects.find((project) => project.id === id) ?? null;
 }
 
 /** The reader may answer and decide in this project; what belongs to no project is the owner's. */

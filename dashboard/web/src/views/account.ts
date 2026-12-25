@@ -146,9 +146,12 @@ function Passkey(props: { readonly passkey: PasskeyView; readonly clock: Clock; 
   return h("li", null, [
     h("span", { className: "device-name" }, passkey.label),
     h("span", { className: "tag" }, h(Tooltip, { short: passkey.message,
+      verbose: `${passkey.message} This is what it was when it was added here.`,
       children: passkey.kind === "hardware" ? "Hardware" : "Synced" })),
     off ? h("span", { className: "tag tag-warn" }, h(Tooltip, {
-      short: passkey.disabled_why ?? "It can't be used to sign in.", children: "Switched off" })) : null,
+      short: passkey.disabled_why ?? "It can't be used to sign in.",
+      verbose: `${passkey.disabled_why ?? "It can't be used to sign in."} You can remove it here.`,
+      children: "Switched off" })) : null,
     pending ? h("span", { className: "tag tag-warn" }, "Not kept yet") : null,
     h("span", { className: "device-age" }, passkey.last_used_at === null
       ? ["added ", h(Age, { at: passkey.created_at, clock }), " ago"]

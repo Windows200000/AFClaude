@@ -76,6 +76,25 @@ const VIEW_TIPS: Readonly<Record<KnownView, string>> = {
   setup: "Set up",
 };
 
+/** What the "?" switch shows instead. */
+const VIEW_MORE: Readonly<Record<KnownView, string>> = {
+  inbox: "The start page: open questions first, then usage, plans, and a message box per project.",
+  stalled: "Chats that hit a usage limit and wait. They can be picked up again once there is usage.",
+  queue: "The projects ranked by you, each with its tasks. AFClaude works them from the top.",
+  window: "Set the hours of each day in which AFClaude may start work.",
+  status: "Shows whether the parts that start and watch the work are all running.",
+  driven: "A list of the Claude sessions AFClaude started, with what each was for.",
+  decisions: "Your decisions, kept in your own words. AFClaude follows them and asks before changing one.",
+  prompts: "The texts AFClaude sends to Claude when it starts work. You can change them.",
+  docs: "The notes of each project: what it aims for, how far it is, and what went wrong.",
+  settings: "Settings for the whole install and for each project, and who may get in.",
+  account: "Your password, passkeys, second step and the devices signed in.",
+  audit: "Every change made here, with who made it and when.",
+  host: "Disk, memory and services of the server, checked every hour.",
+  login: "Sign in to use the dashboard.",
+  setup: "The first steps after installing.",
+};
+
 /** The main menu, and the phone's tab bar. */
 const MAIN_PAGES = ["inbox", "queue", "stalled", "decisions", "docs", "settings"] as const;
 
@@ -170,10 +189,15 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
   readonly onTogglePause: (() => void) | undefined }) {
   const { state, nav } = props;
   return h("header", { className: "topbar" }, [
-    h("span", { className: "brand" }, [
-      h("span", { className: "brand-mark" }, "AF"),
-      h("span", { className: "brand-name" }, "AFClaude"),
-    ]),
+    h(Tooltip, {
+      short: "AFClaude: Claude works on your projects while you are away.",
+      verbose: "It starts Claude sessions on your projects when your usage allows it, and this page is where you "
+        + "watch and steer them.",
+      children: h("span", { className: "brand" }, [
+        h("span", { className: "brand-mark" }, "AF"),
+        h("span", { className: "brand-name" }, "AFClaude"),
+      ]),
+    }),
     state.ready || state.runner === "problem" ? h(Automation, { state, onTogglePause: props.onTogglePause }) : null,
     h("span", { className: "spacer" }),
     h(Tooltip, {
@@ -197,6 +221,7 @@ function ThemeSwitch() {
   const dark = theme === "dark";
   return h(Tooltip, {
     short: dark ? "Dark mode is on. Press for light." : "Light mode is on. Press for dark.",
+    verbose: "Switches the look of the dashboard. This browser remembers the choice.",
     control: true,
     className: "nav-item nav-item--theme",
     children: h("button", {
@@ -226,6 +251,7 @@ function Nav(props: { readonly nav: LinkContext }) {
   return h("nav", { className: "nav", "aria-label": "Pages" }, [...pages.map((name) => h(Tooltip, {
     key: name,
     short: VIEW_TIPS[name === "settings" ? settings : name],
+    verbose: VIEW_MORE[name === "settings" ? settings : name],
     control: true,
     className: "nav-item",
     children: h("a", {
@@ -244,6 +270,7 @@ function SettingsNav(props: { readonly nav: LinkContext }) {
   return h("nav", { className: "subnav", "aria-label": "Settings pages" }, pages.map((name) => h(Tooltip, {
     key: name,
     short: VIEW_TIPS[name],
+    verbose: VIEW_MORE[name],
     control: true,
     children: h("a", { className: "subnav-link", "aria-current": nav.view === name ? "page" : undefined,
       ...nav.link(name) }, name === "settings" ? "General" : VIEW_LABELS[name]),
@@ -251,13 +278,15 @@ function SettingsNav(props: { readonly nav: LinkContext }) {
 }
 
 function ViewOutlet(props: { readonly nav: LinkContext; readonly home: ComponentChildren;
-  readonly account: ComponentChildren }) {
+  readonly account: ComponentChildren; readonly settings: ComponentChildren }) {
   const { view } = props.nav;
-  if (view === "account" && props.account !== undefined) {
+  const page = view === "account" ? props.account
+    : view === "settings" && mayOpen(props.nav.role, view) ? props.settings : undefined;
+  if (page !== undefined) {
     return h("main", { className: "view", "data-view": view }, [
       h("h1", null, VIEW_LABELS.settings),
       h(SettingsNav, { nav: props.nav }),
-      props.account,
+      page,
     ]);
   }
   if (view === "inbox" && props.home !== undefined) {
@@ -285,6 +314,8 @@ export interface ShellProps {
   /** The Home view; without it Home is a placeholder too. */
   readonly home?: ComponentChildren;
   readonly account?: ComponentChildren;
+  /** Settings, General. */
+  readonly settings?: ComponentChildren;
   /** The pages shown without the app's frame: nobody is signed in on them. */
   readonly login?: ComponentChildren;
   readonly setup?: ComponentChildren;
@@ -321,12 +352,16 @@ export function Shell(props: ShellProps) {
   return h("div", { className: "shell" }, [
     state.backupFailing === null || state.role !== "owner" ? null
       : h("div", { className: "banner banner--backup", role: "alert" }, [
-        h("strong", null, "Backup is failing"),
+        h(Tooltip, {
+          short: "No new safety copy.",
+          verbose: "A copy of AFClaude's data is normally made every day. The server checks show why it stopped.",
+          children: h("strong", null, "Backup is failing"),
+        }),
         h("span", null, `No new safety copy for ${state.backupFailing}. Your data is only on this server until it works `
           + "again."),
       ]),
     h(TopBar, { state, nav, onTogglePause: props.onTogglePause }),
     h("div", { className: "frame" }, [h(Nav, { nav }),
-      h(ViewOutlet, { nav, home: props.home, account: props.account })]),
+      h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings })]),
   ]);
 }
