@@ -266,13 +266,13 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
   readonly account: ComponentChildren; readonly settings: ComponentChildren;
   readonly decisions: ComponentChildren; readonly notes: ComponentChildren;
   readonly projects: ComponentChildren; readonly hours: ComponentChildren; readonly stalled: ComponentChildren; readonly health: ComponentChildren;
-  readonly prompts: ComponentChildren }) {
+  readonly prompts: ComponentChildren; readonly driven: ComponentChildren }) {
   const { view } = props.nav;
   const page = view === "account" ? props.account
     : !mayOpen(props.nav.role, view) ? undefined
     : view === "settings" ? props.settings : view === "window" ? props.hours
     : view === "status" ? props.health
-    : view === "prompts" ? props.prompts : undefined;
+    : view === "prompts" ? props.prompts : view === "driven" ? props.driven : undefined;
   if (page !== undefined) {
     return h("main", { className: "view", "data-view": view }, [
       around(PAGE_HEAD, h("h1", null, VIEW_LABELS.settings)),
@@ -328,6 +328,7 @@ export interface ShellProps {
   readonly stalled?: ComponentChildren;
   readonly health?: ComponentChildren;
   readonly prompts?: ComponentChildren;
+  readonly driven?: ComponentChildren;
   /** The pages shown without the app's frame: nobody is signed in on them. */
   readonly login?: ComponentChildren;
   readonly setup?: ComponentChildren;
@@ -377,6 +378,6 @@ export function Shell(props: ShellProps) {
       h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings,
         decisions: props.decisions, notes: props.notes, projects: props.projects,
         hours: props.hours, stalled: props.stalled, health: props.health,
-        prompts: props.prompts })]),
+        prompts: props.prompts, driven: props.driven })]),
   ]);
 }

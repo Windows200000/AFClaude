@@ -39,6 +39,7 @@ import { HEALTH_STATES, HealthDemo, healthRole, type HealthState } from "./healt
 import { HOURS_STATES, HoursDemo, type HoursState } from "./hoursDemo.ts";
 import { STALLED_STATES, StalledDemo, type StalledState } from "./stalledDemo.ts";
 import { PROMPT_STATES, PromptsDemo, promptProjects, promptsRole, type PromptState } from "./promptsDemo.ts";
+import { SESSION_STATES, SessionsDemo, sessionsRole, type SessionDemoState } from "./sessionsDemo.ts";
 import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
 
 const SCREENS = [
@@ -252,6 +253,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [stalledState, setStalledState] = useState<StalledState>("normal");
   const [healthState, setHealthState] = useState<HealthState>("normal");
   const [promptState, setPromptState] = useState<PromptState>("changed");
+  const [sessionState, setSessionState] = useState<SessionDemoState>("normal");
   const [askZone, setAskZone] = useState(false);
   // "Play again": the screen starts over, with its paint
   const [round, setRound] = useState(0);
@@ -332,6 +334,8 @@ export function PreviewApp(props: PreviewAppProps) {
       onChange: (next) => setHealthState(HEALTH_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "prompts" ? { value: promptState, options: PROMPT_STATES,
       onChange: (next) => setPromptState(PROMPT_STATES.find((item) => item.id === next)?.id ?? "changed") }
+    : view === "driven" ? { value: sessionState, options: SESSION_STATES,
+      onChange: (next) => setSessionState(SESSION_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "stalled" ? { value: stalledState, options: STALLED_STATES,
       onChange: (next) => setStalledState(STALLED_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "queue" ? { value: projects.state, options: PROJECT_STATES,
@@ -372,6 +376,7 @@ export function PreviewApp(props: PreviewAppProps) {
       state: (view === "window" && hoursState === "guest") || (view === "stalled" && stalledState === "guest")
         ? { ...shellState(data), role: "viewer" }
         : view === "prompts" ? { ...shellState(data), role: promptsRole(promptState) }
+        : view === "driven" ? { ...shellState(data), role: sessionsRole(sessionState) }
         : view === "status" ? { ...shellState(data), role: healthRole(healthState),
           ...(healthState === "broken" ? { backupFailing: "1d" } : {}) }
         : shellState(data),
@@ -386,6 +391,8 @@ export function PreviewApp(props: PreviewAppProps) {
         paused: data.paused !== null }),
       prompts: h(PromptsDemo, { key: promptState, state: promptState, now: data.now,
         projects: promptProjects(seen.projects) }),
+      driven: h(SessionsDemo, { key: sessionState, state: sessionState, now: data.now, timeZone: data.timeZone,
+        projects: seen.projects }),
       health: h(HealthDemo, { key: healthState, state: healthState, now: data.now, timeZone: data.timeZone }),
       login: h(SignInDemo, { key: `${signInAnswer} ${round}`, answer: signInAnswer,
         onSignedIn: () => {
