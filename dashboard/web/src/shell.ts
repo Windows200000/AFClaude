@@ -58,7 +58,7 @@ export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
   chats: "Chats",
   decisions: "Decisions",
   settings: "Settings",
-  general: "General",
+  general: "Config",
   window: "Hours",
   colors: "Colours",
   people: "People",
@@ -77,7 +77,7 @@ const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   chats: "So nothing is left lying: chats stopped at a limit to go on with, and the ones Claude is in.",
   decisions: say`To see and change what holds: each ${kw("decision", "decision")}, in your own words.`,
   settings: "Makes it yours: every setting of the install, and who may get in.",
-  general: "So AFClaude works your way: every setting, for the whole install and each project.",
+  general: "So AFClaude works your way: how much it uses, when it works, your chats, sign-in and safety copies.",
   window: "Keeps your day yours: set the hours in which AFClaude may start work.",
   colors: "So you know things at a glance: the colour of every project and meaning, and whose eyes they are checked for.",
   people: "So the right ones get in: who may use AFClaude, and what each may do.",
@@ -101,7 +101,7 @@ export const SETTINGS_PAGES: readonly KnownView[] = [
 const TILES: readonly TileName[] = ["window", "colors", "host", "people", "account", "audit", "prompts", "general"];
 
 /** The pages about the whole install are the owner's: the hours, the budget and the server (D-149, D-298).
- * A manager also needs General, to let people into a project (D-192). The other pages show each reader their
+ * A manager also needs Config, to let people into a project (D-192). The other pages show each reader their
  * own projects. This only keeps the menu honest: what a page holds is decided by the server, per request
  * (dashboard/routes.py: every endpoint declares its role, the default is owner). */
 const RESTRICTED: Partial<Record<ViewName, readonly Role[]>> = {

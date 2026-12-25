@@ -9,7 +9,7 @@ import { SCENARIOS } from "../preview/samples.ts";
 import { FakeElement, settle } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
 
-const PATHS = ["/", "/account", "/settings", "/settings/general", "/decisions", "/docs", "/window", "/status", "/history",
+const PATHS = ["/", "/account", "/settings", "/settings/config", "/decisions", "/docs", "/window", "/status", "/history",
   "/chats", "/queue", "/queue/garden", "/queue/recipes", "/queue/self", "/queue/new", "/priority", "/people", "/prompts",
   "/host"];
 const nothing = (): void => {};

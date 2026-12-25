@@ -8,7 +8,7 @@ import { MAX_KEYWORDS_SHOWN, MAX_TEXT, mostShown, plain, refsOf, join, unmarked,
 import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
 import { found, GeneralSettings, shown, textsOf, type GeneralActions, type GeneralData } from "./general.ts";
-import { apply, differs, FAILED, GONE, grouped, onPage, resettable, toReset, UNADVISED, unadvised,
+import { apply, CATEGORIES, differs, FAILED, GONE, grouped, groupOf, onPage, resettable, toReset, UNADVISED, unadvised,
   type Held, type Setting } from "./generalModel.ts";
 import { SETTING_TEXTS } from "./generalTexts.ts";
 import { CONDITIONS, unmet, visible } from "./visibility.ts";
@@ -47,6 +47,18 @@ test("every setting with its place here is in exactly one group; the others are 
     assert.ok(!here.some((setting) => setting.key === key), key);
   }
   assert.ok(!settings.filter((setting) => setting.key === "pacing_min_gap").some((s) => found([s], "smallest").length));
+});
+
+test("every setting of the registry is in exactly one category, and no category names one that is not there", () => {
+  const listed = CATEGORIES.flatMap((category) => category.keys);
+  assert.equal(new Set(listed).size, listed.length, "a setting is listed twice");
+  const expected = REGISTRY.map((entry) => entry.key).filter((key) => !GONE.has(key));
+  const settings = generalSample("normal", false).filter((setting) => !GONE.has(setting.key));
+  assert.deepEqual(settings.filter((setting) => !listed.includes(setting.key) && groupOf(setting) !== "limits"), []);
+  assert.deepEqual(listed.filter((key) => !expected.includes(key)), []);
+  assert.deepEqual(grouped(settings).flatMap((group) => group.settings.map((setting) => setting.key)).sort(),
+    expected.sort());
+  assert.equal(grouped(settings).at(-1)!.id, "limits");
 });
 
 test("every condition names known settings, and each holds on one side and not on the other", () => {
@@ -94,9 +106,9 @@ test("the search finds a setting that is not shown, says why and leads to the ch
     input.dispatch("input");
     await settle();
   };
-  await type("simple rule stop");
-  assert.ok(view.text().includes("Only the simple rule uses it: choose “Simple rule”"));
-  assert.ok(view.root.all().some((node: FakeElement) => node.textContent === "Go to How the week is judged"));
+  await type("today's pace stop");
+  assert.ok(view.text().includes("Only used with today's pace: choose “Go by today's pace”"));
+  assert.ok(view.root.all().some((node: FakeElement) => node.textContent === "Go to How your weekly limit is judged"));
   await type("room kept");
   assert.ok(view.text().includes("Set on Hours."));
   assert.ok(view.text().includes("Open Hours"));
@@ -156,14 +168,14 @@ test("a reset of all reaches what has a default here, and one undo takes all of 
   assert.deepEqual(apply(reset, { kind: "undo" }).settings, start.settings);
 });
 
-test("every state draws, names no key, and puts no box in a box", () => {
+test("every state draws, names no key, and draws no card", () => {
   for (const { id } of GENERAL_STATES) {
     const html = page(data(id, { mayEdit: id !== "editor" && id !== "viewer" }));
     const words = html.replace(/<[^>]*>/g, " ");
     for (const { key } of REGISTRY) {
       if (key.includes("_")) assert.ok(!words.includes(key), `${id}: ${key}`);
     }
-    assert.ok(!/class="[^"]*card/.test(html), id);
+    assert.ok(!/class="[^"]*\b(card|block)/.test(html), id);
   }
 });
 
@@ -185,7 +197,7 @@ test("saved and undo stand at the setting; a reset warns first and lists what ch
   assert.ok(!row("pacing_idle_min").textContent.includes("Undo"));
   const press = (words: string) => view.root.all().find((node: FakeElement) => node.localName === "button"
     && node.textContent === words)!.dispatch("click");
-  press("Reset all");
+  press("All back to default");
   await settle();
   assert.equal(resets.length, 0);
   assert.ok(view.text().includes("Stop at this session use: now 92%, default 95%"));
@@ -194,12 +206,12 @@ test("saved and undo stand at the setting; a reset warns first and lists what ch
   assert.ok(!resets[0]!.includes("last_mile_hours"));
 });
 
-test("a tile opens its group in place, and nothing follows the tiles", async () => {
+test("a group's name opens it in place, and nothing follows the groups", async () => {
   const view = mount(element(data("normal")));
   const settle = () => new Promise((done) => setTimeout(done, 30));
   const panel = () => view.root.all().find((node: FakeElement) => node.getAttribute("data-group") !== null);
   assert.equal(panel(), undefined);
-  view.root.all().find((node: FakeElement) => node.getAttribute("aria-label") === "Sprints")!.dispatch("click");
+  view.root.all().find((node: FakeElement) => node.getAttribute("aria-label") === "Using up your week")!.dispatch("click");
   await settle();
   assert.equal(panel()!.getAttribute("data-group"), "sprint");
   assert.ok(panel()!.textContent.includes("When a sprint ends"));

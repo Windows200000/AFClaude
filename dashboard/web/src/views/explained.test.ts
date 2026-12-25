@@ -8,7 +8,7 @@ import { CHATS_STATES, chatsRole, chatsSample, viewerProjects } from "../preview
 import { ChatsPage } from "./chats.ts";
 import { HISTORY_STATES, historyRole, historySample } from "../preview/historyDemo.ts";
 import { HistoryPage } from "./history.ts";
-import { GENERAL_STATES, GeneralDemo } from "../preview/generalDemo.ts";
+import { GENERAL_STATES, GeneralDemo, generalSample } from "../preview/generalDemo.ts";
 import { HOURS_STATES, HoursDemo } from "../preview/hoursDemo.ts";
 import { decisionSample } from "../preview/recordSamples.ts";
 import { Decisions } from "./decisions.ts";
@@ -31,6 +31,8 @@ import { mount } from "../testing/mount.ts";
 import { bare, bubbleHeight, GLOSSARY, explained, join, kw, MAX_BUBBLE, MAX_KEYWORDS_SHOWN, MAX_TEXT, mostShown, plain, refsOf, unmarked,
   type KeywordId, type Text } from "../glossary.ts";
 import { SETTING_TEXTS } from "./generalTexts.ts";
+import { shown as shownValue, textsOf } from "./general.ts";
+import { GONE } from "./generalModel.ts";
 import { LENS_ROOM } from "../components/drop.ts";
 import { AREAS } from "../components/areas.ts";
 import { Account, AccountLoading, type AccountActions } from "./account.ts";
@@ -372,7 +374,13 @@ test("the preview's file test page", () => {
 
 test("every explanation shown is short, marks its technical words and shows few of them at once", () => {
   assert.ok(bubbles.length > 200, `the pages above gave ${bubbles.length} explanations`);
-  const shown = [...bubbles, ...AREAS.map(([where, text]: readonly [string, Text]) =>
+  // every setting's hint, as its row shows it, with each state's value and default (its category need not be open)
+  const rows = GENERAL_STATES.flatMap(({ id }) => generalSample(id, false).filter((setting) => !GONE.has(setting.key))
+    .map((setting): readonly [string, Text] => [`setting ${id} ${setting.key}`, join([textsOf(setting.key).about,
+      `Now: ${shownValue(setting)}.${setting.default === null || setting.default === "unset" ? ""
+        : ` Default: ${shownValue(setting, setting.default)}.`}`])]));
+  assert.equal(new Set(rows.map(([where]) => where.split(" ")[2])).size, Object.keys(SETTING_TEXTS).length);
+  const shown = [...bubbles, ...[...AREAS, ...rows].map(([where, text]: readonly [string, Text]) =>
     ({ where, words: plain(text), outside: bare(text), label: "", marks: [...refsOf(text)] }))];
   const wrong = new Map<string, string>();
   for (const { where, words, outside, label, marks } of shown) {

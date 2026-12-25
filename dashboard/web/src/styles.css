@@ -5766,6 +5766,7 @@ a.pp-tile {
 
 .general h2 {
   margin: 0;
+  color: var(--accent-text);
 }
 
 .general p {
@@ -5799,30 +5800,43 @@ a.pp-tile {
 .gs-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-/* one value, a tile of its own: tinted, stronger where it is yours, amber where not advised */
+/* one value: no box (D-577), a hair line to the next; a square marks what is yours, amber what is not advised */
 .gs-row {
   display: flex;
   flex-wrap: wrap;
   align-content: flex-start;
   align-items: center;
   gap: 0.35rem 0.8rem;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
 }
 
-.gs-row--changed {
-  background: color-mix(in srgb, var(--accent) 30%, var(--bg));
+.gs-row:last-child {
+  border-bottom: 0;
 }
 
-.gs-row--bad {
-  background: color-mix(in srgb, var(--status-warn) 26%, var(--bg));
+.gs-row--changed > .gs-name::before,
+.gs-row--bad > .gs-name::before {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  border-radius: 3px;
+  background: var(--accent);
+  content: "";
+}
+
+.gs-row--bad > .gs-name::before {
+  background: var(--status-warn);
+}
+
+.gs-row--bad > .gs-warn {
+  color: var(--status-warn);
 }
 
 /* the name and every sentence take a line; the control and its way back share one where there is room */
@@ -5957,27 +5971,68 @@ a.pp-tile {
   min-height: 36px;
 }
 
-/* the groups: tiles in the app's colour; the open one's settings stand under its row */
+/* the groups: their names over a line each, two abreast; the open one's settings stand under its row */
 .gs-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-auto-flow: row dense;
+  gap: 18px 16px;
+  margin-top: 0.5rem;
 }
 
-.blocks--pairs > .gs-door {
-  min-height: 92px;
+.gs-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  padding-bottom: 8px;
+  border-bottom: 4px solid var(--accent);
+}
+
+.gs-door {
+  min-height: 44px;
+  margin-left: -10px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 20px;
+  font-weight: 750;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  --flow-fill: var(--accent);
+  --flow-ink: var(--on-accent);
+}
+
+.gs-marks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 18px;
 }
 
 .gs-squares {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  min-height: 14px;
 }
 
 .gs-squares i {
   width: 14px;
   height: 14px;
   border-radius: 3px;
-  background: currentColor;
+  background: var(--accent);
+}
+
+.gs-bad {
+  color: var(--status-warn);
+  font-size: 13px;
+  font-weight: 700;
 }
 
 .gs-panel {
@@ -5986,6 +6041,8 @@ a.pp-tile {
   grid-column: 1 / -1;
   gap: 0.5rem;
   min-width: 0;
+  border-bottom: 2px solid var(--accent);
+  padding-bottom: 8px;
 }
 
 .gs-confirm {
@@ -6005,6 +6062,15 @@ a.pp-tile {
   .general .gs-list {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 2rem;
+  }
+
+  .gs-row:last-child {
+    border-bottom: 1px solid var(--border);
+  }
+
+  .gs-groups {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 

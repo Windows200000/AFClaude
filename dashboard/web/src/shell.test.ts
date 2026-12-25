@@ -71,7 +71,7 @@ test("a page behind the board marks Settings and itself, and has the way back", 
 
 test("nobody but an owner gets the pages about the whole install, in the menu, on the board or by address (D-298, D-299)", () => {
   const owners = ["/window", "/prompts", "/host"];
-  const noRoles = ["/settings/general", "/people"];
+  const noRoles = ["/settings/config", "/people"];
   for (const [role, hidden] of [
     ["manager", owners],
     ["editor", [...owners, ...noRoles]],
