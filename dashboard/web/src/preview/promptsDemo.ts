@@ -80,8 +80,10 @@ const VALUES: readonly Readonly<Record<string, string>>[] = [
   { goals_place: "the wiki page “Plan”", notes_place: "the wiki page “Log”" },
 ];
 
-export function promptProjects(projects: readonly { id: string; name: string; color: string }[]): PromptProject[] {
+export function promptProjects(projects: readonly { id: string; name: string; color: string;
+  highlighted?: boolean }[]): PromptProject[] {
   return projects.map((project, at) => ({ id: project.id, name: project.name, color: project.color,
+    highlighted: project.highlighted === true,
     values: VALUES[at % VALUES.length]! }));
 }
 

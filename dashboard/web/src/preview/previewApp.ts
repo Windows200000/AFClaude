@@ -273,6 +273,8 @@ export function PreviewApp(props: PreviewAppProps) {
     setPath(at);
   }));
   const projects = useProjectsPreview();
+  // what is highlighted on the Priority page: the one place every page of the preview reads it from (D-537)
+  const [marks, setMarks] = useState<ReadonlySet<string>>(() => new Set<string>());
   const [scenario, setScenario] = useState<Scenario>(props.scenario ?? "typical");
   const [data, setData] = useState<HomeData>(() => sample(props.scenario ?? "typical"));
   const [signInAnswer, setSignInAnswer] = useState<Answer>("works");
@@ -300,7 +302,8 @@ export function PreviewApp(props: PreviewAppProps) {
   const mode = useMode();
   const seenRoles = rolesSeen(colors);
   useRoleColors(seenRoles, mode);
-  const seen: HomeData = { ...data, projects: projectsSeen(colors, data.projects) };
+  const seen: HomeData = { ...data, projects: projectsSeen(colors, data.projects)
+    .map((project) => ({ ...project, highlighted: marks.has(project.id) })) };
   const newProject = (as: NewProjectAs): void => {
     // the case asked for is set up as it would really come about, so that the page behind agrees
     setViewAs(as === "own" ? "editor" : "owner");
@@ -474,7 +477,7 @@ export function PreviewApp(props: PreviewAppProps) {
         },
         actions: projects.actions,
       }),
-      priority: h(PriorityDemo, { key: priorityState, state: priorityState,
+      priority: h(PriorityDemo, { key: priorityState, state: priorityState, marked: marks, onMarks: setMarks,
         colors: (list) => projectsSeen(colors, list) as typeof list,
         link: (to) => linkTo(to === null ? href("queue") : `${href("queue")}/${to}`) }),
       settings: h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",

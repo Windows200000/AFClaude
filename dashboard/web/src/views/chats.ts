@@ -187,6 +187,7 @@ function Chat(props: { readonly session: Session; readonly open: boolean; readon
       rel: "noopener noreferrer" }, "Open in Claude ↗") });
   return h("div", { className: "ch-chat", "data-session": session.id }, h(Block, {
     project,
+    ...(project === null ? {} : { marked: project.highlighted === true }),
     name,
     tip: join([KIND_TIPS[session.kind], STATE_TIPS[session.state],
       direct ? "Press to open it in Claude, in a new tab." : "Press to see what it noted."]),

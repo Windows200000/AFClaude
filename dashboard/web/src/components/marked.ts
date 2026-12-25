@@ -14,6 +14,18 @@ export const MARKED_HOST = "marked-host";
 export type Edge = "top" | "right" | "bottom" | "left";
 const EVERY: readonly Edge[] = ["top", "right", "bottom", "left"];
 
+/** A small thing of a project's that only is there once (a tag, a chip): its class and its mark, both empty
+ * while the project is not highlighted. */
+export interface Lit {
+  readonly name: string;
+  readonly highlighted?: boolean;
+}
+
+export const litClass = (project: Lit | null): string => project?.highlighted === true ? ` ${MARKED_HOST}` : "";
+
+export const litMark = (project: Lit | null) => project?.highlighted === true
+  ? h(Splatter, { key: "mark", on: true, seed: project.name, small: true }) : null;
+
 /** The same numbers for the same seed: a thing looks the same every time it is drawn. */
 export function seeded(seed: string): () => number {
   let state = 2166136261;
@@ -67,7 +79,7 @@ export function Splatter(props: SplatterProps) {
     const flat = edge === "top" || edge === "bottom";
     const length = between(22, flat ? 40 : 60);
     const at = between(6, 94 - length);
-    const deep = between(3, flat ? 6 : 5);
+    const deep = between(3, flat ? 5 : 4);
     return h("svg", { key: `swell-${edge}`, className: `mk-swell mk-swell--${edge}`,
       viewBox: flat ? "0 0 100 10" : "0 0 10 100", preserveAspectRatio: "none", focusable: "false",
       style: flat ? { left: `${at}%`, width: `${length}%`, height: px(deep) }
@@ -78,10 +90,10 @@ export function Splatter(props: SplatterProps) {
   // runs of clearly different lengths, apart from each other; which lane has the long one differs
   const lanes = small ? [between(18, 70)] : [between(10, 22), between(40, 56), between(72, 86)];
   const from = between(0, lanes.length - 1);
-  const longs = small ? [between(12, 15)] : [between(20, 25), between(9, 12), between(14, 17)];
+  const longs = small ? [between(9, 12)] : [between(18, 22), between(8, 11), between(12, 15)];
   const runs = edges.includes("bottom") ? longs.slice(0, small ? 1 : between(2, 3)).map((long, index) => {
     const left = lanes[(from + index) % lanes.length]!;
-    const [d] = run(long, index === 0 ? between(6, 7) : between(4, 5));
+    const [d] = run(long, small ? 4 : index === 0 ? between(5, 6) : 4);
     return h("svg", { key: `run${index}`, className: "mk-run", width: "28", height: long, focusable: "false",
       style: { left: `calc(${left}% - 14px)` } }, h("path", { d }));
   }) : [];
@@ -92,18 +104,19 @@ export function Splatter(props: SplatterProps) {
   const splat = edges.includes("top") && !small
     ? h("svg", { className: `mk-splat mk-splat--${side}`, width: "44", height: "34", viewBox: "-22 -17 44 34",
       focusable: "false" }, [
-      h("circle", { cx: 0, cy: 0, r: between(9, 11) }),
-      h("ellipse", { cx: way * between(9, 12), cy: -between(1, 3), rx: between(7, 9), ry: between(5, 6) }),
-      h("circle", { cx: -way * between(3, 5), cy: between(7, 9), r: between(5, 7) }),
+      h("circle", { cx: 0, cy: 0, r: between(7, 9) }),
+      h("ellipse", { cx: way * between(7, 10), cy: -between(1, 2), rx: between(6, 7), ry: between(4, 5) }),
+      h("circle", { cx: -way * between(2, 4), cy: between(6, 7), r: between(4, 5) }),
     ]) : null;
-  const sizes = small ? [between(6, 7), between(3, 4)] : [between(9, 10), between(5, 6), 3];
+  const sizes = small ? [5, 3] : [between(8, 9), between(4, 5), 3];
+  // a small thing's drops stay at its side: above it stands other text
   const places = small
-    ? [{ [side]: px(-between(7, 9)), top: px(-between(5, 7)) },
-      { [side]: px(between(6, 14)), top: px(-between(7, 9)) }]
+    ? [{ [side]: px(-between(6, 8)), top: px(-between(1, 3)) },
+      { [side]: px(between(4, 10)), top: px(-4) }]
     : [{ [side]: px(between(32, 40)), top: px(-between(11, 13)) },
       { [side]: px(-between(10, 12)), top: px(between(24, 30)) },
       { [side]: px(between(54, 66)), top: px(-between(7, 9)) }];
-  const drops = edges.includes("top") ? places.slice(0, between(small ? 1 : 3, places.length)).map((at, index) =>
+  const drops = edges.includes("top") ? places.slice(0, between(small ? 1 : 2, places.length)).map((at, index) =>
     h("span", { key: `drop${index}`, className: "mk-drop",
       style: { ...at, width: px(sizes[index]!), height: px(sizes[index]!) } })) : [];
 

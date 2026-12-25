@@ -5,6 +5,7 @@ import { h, type ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
 import { Chosen, fileDrop, useAttach, type Source } from "../components/attach.ts";
 import { Tooltip } from "../components/tooltip.ts";
+import { litClass, litMark } from "../components/marked.ts";
 import { formatAge, formatFull, formatWhen } from "../format.ts";
 import { sending } from "../motion.ts";
 import { colorName, projectVars } from "../projectColor.ts";
@@ -56,9 +57,11 @@ export const PROJECT_MORE = "All that is its own carries that colour. Change it 
 
 /** The project's name, small, in its colour; without a project, that it is about all of them (D-452). */
 export function ProjectTag(props: { readonly project: { readonly id: string; readonly name: string;
-  readonly color: string } | null }) {
+  readonly color: string; readonly highlighted?: boolean } | null }) {
   const { project } = props;
-  if (project !== null) return h("span", themed("tag tag--project", project), project.name);
+  if (project !== null) {
+    return h("span", themed(`tag tag--project${litClass(project)}`, project), [project.name, litMark(project)]);
+  }
   return h(Tooltip, {
     text: "About AFClaude as a whole, not one project.",
     children: h("span", themed("tag tag--project", project), "All projects"),
