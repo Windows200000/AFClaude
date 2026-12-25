@@ -727,6 +727,58 @@ class Readers(StubKit):
         with self.assertRaisesRegex(txsource.TxError, "two Claude config dirs"):
             txsource.listing()
 
+    def test_a_scan_reads_one_copy_of_a_session_that_is_in_both_dirs(self):
+        """After a move the old copy of AFClaude's own session stays in ~/.claude: the copy in the dir the row names
+        decides, an unchanged pair is not read again, and the owner's own chat goes on being scanned."""
+        import stalled
+        from test_txsource import entry, notice
+        self.name_dir(self.cfg)
+        first = [entry("user", "hi", "2026-12-24T10:00:00Z"), notice("2026-12-24T10:05:00Z")]
+        with open(self.cfg_tx, "w") as fh:
+            fh.write("".join(json.dumps(e) + "\n" for e in first))
+        os.utime(self.cfg_tx, (5000, 5000))
+        old = self.tx(self.SESS + ".jsonl", first, mtime=9000)       # the old copy, even with the newer mtime
+        own = self.tx(self.SESS2 + ".jsonl", [entry("user", "mine", "2026-12-24T11:00:00Z")])
+        conn = store.connect()
+        self.addCleanup(conn.close)
+
+        def scan():
+            txsource.drop_listing()
+            self.calls.clear()
+            st = stalled.scan(conn, None, own_list=os.path.join(self.tmp, "own.txt"))
+            return st, sorted({(c[1], c[2]) for c in self.reads()})
+
+        def add(path, *entries):
+            with open(path, "a") as fh:
+                fh.write("".join(json.dumps(e) + "\n" for e in entries))
+        with conn:                                                   # the state the flip-flop left: the old copy's
+            store.upsert_session(conn, self.SESS, path=old, last_scanned_size=os.path.getsize(old),
+                                 last_scanned_offset=os.path.getsize(old))
+        live, chat = f"-w-x/{self.SESS}.jsonl", os.path.relpath(own, self.projects)
+        st, read = scan()
+        self.assertEqual((st["files"], st["rescanned"], st["new_hits"]), (3, 1, 1))
+        self.assertIn(("afclaude", live), read)
+        self.assertIn(("default", chat), read)
+        self.assertNotIn(os.path.relpath(old, self.projects), [r for _c, r in read])
+        self.assertEqual(store.get_session(conn, self.SESS)["stalled"], 1)
+        st, read = scan()
+        self.assertEqual((st["changed"], st["rescanned"], st["bytes"], read), (0, 0, 0, []))
+        add(self.cfg_tx, entry("assistant", "back", "2026-12-24T12:00:00Z"))
+        st, read = scan()
+        self.assertEqual((st["changed"], st["rescanned"], st["new_hits"], read), (1, 0, 0, [("afclaude", live)]))
+        self.assertEqual(store.get_session(conn, self.SESS)["stalled"], 0)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM limit_hits WHERE session_id=?", (self.SESS,)).fetchone()[0], 1)
+        add(own, notice("2026-12-24T12:05:00Z"))
+        st, read = scan()
+        self.assertEqual((st["changed"], read), (1, [("default", chat)]))
+        self.assertEqual(store.get_session(conn, self.SESS2)["stalled"], 1)
+
+    def test_a_copy_outside_the_rows_dir_counts_when_it_is_the_only_one(self):
+        self.name_dir(self.cfg)
+        os.unlink(self.cfg_tx)
+        old = self.tx(self.SESS + ".jsonl", [{"type": "user"}])
+        self.assertIn(old, txsource.scan_listing(self.projects, True))
+
     def test_the_session_registries_of_both_dirs_are_mirrored(self):
         self.name_dir(self.cfg)
         for d, pid in ((self.sessions, "111"), (self.cfg_sessions, "222")):
