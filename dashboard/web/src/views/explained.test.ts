@@ -175,3 +175,8 @@ test("a message's explanation says whose it is and where it stands", () => {
   assert.ok(!thread(you).verbose.includes("Dismiss"), "no such button before there is a reply");
   assert.ok(thread(you, { from: "assistant", text: "y", at }).verbose.includes("Dismiss moves this to Past."));
 });
+
+test("the preview's file test page", () => {
+  const env = { pathname: () => "/filetest", pushState: nothing, replaceState: nothing, onPopState: () => nothing };
+  check("file test", h(PreviewApp, { env }));
+});
