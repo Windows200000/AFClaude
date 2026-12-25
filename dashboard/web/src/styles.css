@@ -6008,6 +6008,10 @@ a.pp-tile {
   --flow-ink: var(--on-accent);
 }
 
+.gs-door[aria-expanded="true"] {
+  color: var(--flow-ink);
+}
+
 .gs-marks {
   display: flex;
   flex-wrap: wrap;
