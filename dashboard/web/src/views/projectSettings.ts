@@ -227,7 +227,8 @@ export function ProjectSettings(props: {
           own ? "new projects need your colour too, and clashes in yours are yours to settle."
             : "you choose every new project's colour a second time, and settle clashes in your own yourself.")]),
       h("p", { className: "cp-whose-text", "aria-live": "polite" },
-        h(Tooltip, { text: own || mayEdit ? whose : `${whose} "Only for me" gives you your own.`, children: whose }))),
+        own || mayEdit ? whose
+          : h(Tooltip, { text: `"Only for me" gives you your own.`, children: whose }))),
     ...group("Projects", projects),
     projects.length === 0 ? h("p", { className: "empty" }, "No projects yet.") : null,
     ...group("Meanings", roles),

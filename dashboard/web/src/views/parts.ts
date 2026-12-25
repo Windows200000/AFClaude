@@ -52,16 +52,16 @@ export function themed(className: string, project: { readonly id: string; readon
     : { className: `${className} themed`, style: projectVars(project.color), "data-project": project.id };
 }
 
-export const PROJECT_MORE = "All that is its own carries that colour. Change it under Settings, Project colours.";
+export const PROJECT_MORE = "All that is its own carries that colour.";
 
 /** The project's name, small, in its colour; without a project, that it is about all of them (D-452). */
 export function ProjectTag(props: { readonly project: { readonly id: string; readonly name: string;
   readonly color: string } | null }) {
   const { project } = props;
+  if (project !== null) return h("span", themed("tag tag--project", project), project.name);
   return h(Tooltip, {
-    text: project === null ? "About AFClaude as a whole, not one project, so it wears the app's own colour."
-      : `${project.name}, known by its colour, ${colorName(project.color)}. ${PROJECT_MORE}`,
-    children: h("span", themed("tag tag--project", project), project === null ? "All projects" : project.name),
+    text: "About AFClaude as a whole, not one project.",
+    children: h("span", themed("tag tag--project", project), "All projects"),
   });
 }
 

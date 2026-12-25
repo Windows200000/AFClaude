@@ -107,7 +107,7 @@ function Chat(props: { readonly chat: Stopped; readonly data: StalledData; reado
     note("p", say`Where it ran, how long ago it stopped, and what happens. It is continued right at the ${kw("reset", "reset")}, also outside your hours.`,
       { className: "st-meta" }, `${chat.folder} · stopped ${formatAge(chat.stoppedAt, data.now)} ago · ${
         fate(chat, held, data)}`),
-    why === null ? null : note("p", "Why it needs nothing from you.", { className: "st-fate" }, why),
+    why === null ? null : h("p", { className: "st-fate" }, why),
     chat.own || chat.remote ? null : h("div", { className: "st-answer" }, [
       h(Press, { label: "Continue", className: "chip flow st-go", on: held.verdict === "continue",
         name: `Continue: ${chat.title}`,
@@ -148,7 +148,7 @@ export function StalledPage(props: { readonly data: StalledData; readonly action
     data.paused ? note("p", "While AFClaude is paused it continues nothing. Your answers are kept.",
       { className: "st-warn", role: "status" }, "Paused: nothing is continued for now.") : null,
     data.problem === null ? null : h("div", { className: "st-warn", role: "alert" }, [
-      note("span", "Why your answer is not in force, and what to do.", {}, data.problem),
+      h("span", {}, data.problem),
       h(Press, { label: "Dismiss", className: "link-button", tip: "Puts this notice away.", onClick: actions.dismiss }),
     ]),
     listed.length === 0 ? note("p", "A chat shows up here when it stops because a limit was reached.",
@@ -169,14 +169,14 @@ export function StalledPage(props: { readonly data: StalledData; readonly action
       h("h2", null, note("span", "Answers that hold for every later stop, without asking you.", {},
         "Standing rules")),
       h("ul", { className: "st-list" }, data.rules.map((rule) => h("li", { key: rule.id, className: "st-rule" }, [
-        note("span", "What the rule answers, and for which chats.", {},
+        h("span", {},
           `${rule.decision === "continue" ? "Always continue" : "Always leave"} ${
             rule.scope === "project" ? `in ${rule.match}` : "one chat"}`),
         h(Press, { label: "Remove", className: "link-button", name: `Remove the rule for ${rule.match}`,
           tip: "From now on you are asked again.", onClick: () => actions.removeRule(rule.id) }),
       ]))),
       data.removed === null ? null : h("div", { className: "st-rule", role: "status" }, [
-        note("span", "What you just removed.", {}, `Removed the rule for ${data.removed.match}.`),
+        h("span", {}, `Removed the rule for ${data.removed.match}.`),
         h(Press, { label: "Undo", className: "link-button", tip: "Puts the rule back.", onClick: actions.restoreRule }),
       ]),
     ]),

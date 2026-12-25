@@ -41,14 +41,13 @@ function Glance(props: { readonly data: NotesData; readonly clock: Clock }) {
   const next = data.nextAt === null ? null : formatWhen(data.nextAt, data.now, data.timeZone);
   return h("div", { className: "glance" }, [
     run === null ? null : h("section", { className: "glance-part" }, [
-      h("h2", null, note("span", say`What the last ${kw("run", "run")} got done.`, {}, "Last run")),
+      h("h2", null, h("span", {}, "Last run")),
       note("p", `From ${formatFull(run.from, data.timeZone)} to ${formatFull(run.to, data.timeZone)}.`,
         { className: "glance-when" },
         `${dayName(run.from, data.now, data.timeZone)} ${clockTime(run.from, clock)} to ${clockTime(run.to, clock)}`),
       ...run.projects.map((item) => {
         const project = projectOf(data, item.project);
-        return note("div", `What was done for ${nameOf(project)}${item.stuck === null ? "." : ", and what stopped."}`,
-          themed("line", project), [
+        return h("div", themed("line", project), [
             h("h3", null, nameOf(project)),
             h("ul", null, item.done.map((what) => h("li", { key: what }, what))),
             item.stuck === null ? null : h("p", { className: "stuck" }, [
@@ -58,13 +57,13 @@ function Glance(props: { readonly data: NotesData; readonly clock: Clock }) {
       }),
     ]),
     data.next.length === 0 ? null : h("section", { className: "glance-part" }, [
-      h("h2", null, note("span", "What comes next, in this order.", {}, "Next")),
+      h("h2", null, h("span", {}, "Next")),
       note("p", "When work may start next, if you leave the usage unused until then.", { className: "glance-when" },
         next === null ? "Start not known" : `${next.day} from ${next.hour}:${next.minutes ?? "00"}`),
       h("ol", { className: "upcoming" }, data.next.map((item) => {
         const project = projectOf(data, item.project);
         return h("li", { key: `${item.project} ${item.what}`, ...themed("line", project) },
-          note("span", `Planned for ${nameOf(project)}.`, {}, [h("b", null, nameOf(project)), `: ${item.what}`]));
+          h("span", {}, [h("b", null, nameOf(project)), `: ${item.what}`]));
       })),
     ]),
   ]);
@@ -85,7 +84,7 @@ function Goals(props: { readonly data: NotesData; readonly shown: readonly Proje
     const count = (state: GoalState): number => goals.filter((goal) => goal.state === state).length;
     const sorted: readonly Goal[] = GOAL_ORDER.flatMap((state) => goals.filter((goal) => goal.state === state));
     return [h("section", { key: project.id, ...themed("goal-group", project) }, [
-      h("h3", null, note("span", `The goals of ${project.name}, shown in its colour, ${colorName(project.color)}.`, {},
+      h("h3", null, h("span", {},
         [project.name, h("small", null, `${count("done")} of ${goals.length} done`)])),
       h("ul", null, sorted.map((goal) => h("li", { key: goal.id, className: `goal goal--${goal.state}` },
         note("span", GOAL_TIPS[goal.state], { className: "goal-line" }, [
@@ -112,7 +111,7 @@ function ReportEntry(props: { readonly report: Report; readonly data: NotesData;
         h("span", { className: "dec-meta" }, [h("b", null, nameOf(project)), ` · ${formatAge(report.at, data.now)}`]),
       ]),
     }),
-    props.open ? note("div", "The report, as AFClaude wrote it.", { className: "article" },
+    props.open ? h("div", { className: "article" },
       report.blocks.map((block, index) => "heading" in block ? h("h3", { key: index }, block.heading)
         : "text" in block ? h("p", { key: index }, block.text)
           : h("ul", { key: index }, block.list.map((item) => h("li", { key: item }, item))))) : null,
@@ -158,7 +157,7 @@ export function Notes(props: { readonly data: NotesData }) {
       tab === "progress" ? h("div", null, [
         progress.length === 0 ? empty("No progress yet.") : null,
         ...days.map((group) => h("section", { key: group.day, className: "day" }, [
-          h("h2", { className: "quiet-head" }, note("span", "The day it was done.", {}, group.day)),
+          h("h2", { className: "quiet-head" }, h("span", {}, group.day)),
           h("ul", null, group.items.map((entry) => {
             const project = projectOf(data, entry.project);
             return h("li", { key: entry.id, ...themed("line", project) },

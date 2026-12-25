@@ -51,9 +51,8 @@ export function AuthCard(props: { readonly title: string; readonly stage?: 0 | 1
     ...(color === null ? { className: "auth" } : { className: "auth themed", style: projectVars(color) }) }, [
     note("p", say`Uses the usage you would leave unused: ${kw("afclaude", "AFClaude")} works on your projects while you are away. This is its dashboard.`,
       { className: "auth-brand" }, [h("span", { className: "brand-mark" }, h(AppIcon, {})), "AFClaude"]),
-    stage === undefined ? null : note("p", "How far you are: setting up has three steps.",
-      { className: "auth-step" }, [`Step ${stage + 1} of 3`, h(Trail, { stage })]),
-    around("What this screen is for. Fill in what it asks to go on.", h("h1", { tabIndex: -1 }, props.title)),
+    stage === undefined ? null : h("p", { className: "auth-step" }, [`Step ${stage + 1} of 3`, h(Trail, { stage })]),
+    h("h1", { tabIndex: -1 }, props.title),
     props.children,
   ]);
 }
@@ -338,7 +337,7 @@ export interface SetupProps {
 }
 
 const WHY_DEAD = "Why this link can't be used: a new one has to be made on the server.";
-const WHAT_NOW = "Where you stand and what to do next. Nothing changes until you do it.";
+const WHAT_NOW = "Nothing changes until you do it.";
 const TO_SIGN_IN = "Goes to the sign-in, to use what you just set up.";
 
 export function Setup(props: SetupProps) {
@@ -352,7 +351,7 @@ export function Setup(props: SetupProps) {
     case "checking": {
       const error = state.error ?? null;
       return h(AuthCard, { title: "Set up AFClaude", busy: props.busy, problem: error, children: error === null
-        ? note("p", "The setup link is being checked; this takes a moment.", { className: "empty", role: "status" },
+        ? h("p", { className: "empty", role: "status" },
           "Checking the link…")
         : h("div", { className: "form" }, [
           h(ErrorText, { of: error, text: failureText(error, "The link was refused.") }),
