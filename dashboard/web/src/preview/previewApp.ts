@@ -9,7 +9,7 @@ import { useMode } from "../colorPicker.ts";
 import { DEFAULT_PALETTE, projectsSeen, rolesSeen, statusColors, useRoleColors, withChecks,
   type Colors } from "../palette.ts";
 import { formatAge } from "../format.ts";
-import { chooseMotion, motionLevel, showSmear, showSplat, type MotionSetting } from "../motion.ts";
+import { showSmear, showSplat } from "../motion.ts";
 import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
 import { Shell, type ShellState } from "../shell.ts";
 import { Tooltip } from "../components/tooltip.ts";
@@ -17,9 +17,8 @@ import { note } from "../views/explain.ts";
 import { TimeZonePopup } from "../views/auth.ts";
 import { replay } from "../welcome/pool.ts";
 import { Home } from "../views/home.ts";
-import { MotionSettingChoice } from "../views/motionSetting.ts";
 import { NewProjectColor } from "../views/newProjectColor.ts";
-import { ProjectSettings } from "../views/projectSettings.ts";
+import { ColoursPage } from "../views/projectSettings.ts";
 import { NEW_PATH, Projects, type LinkProps } from "../views/projects.ts";
 import { mayCreate } from "../views/projectTypes.ts";
 import { PRIORITY_STATES, PriorityDemo, type PriorityState } from "./priorityDemo.ts";
@@ -271,7 +270,6 @@ export function PreviewApp(props: PreviewAppProps) {
   const [askZone, setAskZone] = useState(false);
   // "Play again": the screen starts over, with its paint
   const [round, setRound] = useState(0);
-  const [motion, setMotionChoice] = useState<MotionSetting>(motionLevel);
   const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
   const [viewAs, setViewAs] = useState<Role>("owner");
   const [generalState, setGeneralState] = useState<GeneralState>("normal");
@@ -454,16 +452,9 @@ export function PreviewApp(props: PreviewAppProps) {
       priority: h(PriorityDemo, { key: priorityState, state: priorityState,
         colors: (list) => projectsSeen(colors, list) as typeof list,
         link: (to) => linkTo(to === null ? href("queue") : `${href("queue")}/${to}`) }),
-      settings: h(Fragment, null, [
-        h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
+      settings: h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
           paused: data.paused !== null, hours: linkTo(href("window")) }),
-        h(MotionSettingChoice, { value: motion, onChange: (next) => {
-          // at once, before the redraw: the knob's own movement is already the chosen kind
-          chooseMotion(next);
-          setMotionChoice(next);
-        } }),
-      ]),
-      colors: h(ProjectSettings, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
+      colors: h(ColoursPage, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
         onColor: (project, color) => change({ kind: "color", project, color }) }),
     }),
     askedProject === undefined ? null : h(NewProjectColor, {

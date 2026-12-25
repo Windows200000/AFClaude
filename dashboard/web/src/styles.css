@@ -1613,6 +1613,16 @@ button {
   font-weight: 750;
 }
 
+.ms-default {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.75rem;
+  min-height: 44px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 /* three steps in one track, the knob a drop of paint under the chosen one; the further, the more colour */
 .ms {
   --knob: var(--neutral);
@@ -2595,7 +2605,7 @@ body:has(.welcome-pool) .preview-banner,
   min-height: 44px;
   border: 0;
   background: transparent;
-  color: var(--fg);
+  color: inherit;
   font: inherit;
   cursor: pointer;
 }
@@ -2617,14 +2627,16 @@ body:has(.welcome-pool) .preview-banner,
   color: var(--muted);
 }
 
+/* the words' colour is the chip's, not its buttons': only so it changes as the paint passes under them */
 .cp-project {
   --flow-fill: var(--p-fill);
+  --flow-ink: var(--p-on);
   --flow-border: 2px;
+  color: var(--fg);
 }
 
-.cp-project .cp-name[aria-pressed="true"],
 .cp-project--on .cp-eye {
-  color: var(--p-on);
+  color: inherit;
 }
 
 .cp-project .cp-eye:disabled {
@@ -2698,7 +2710,6 @@ body:has(.welcome-pool) .preview-banner,
 /* one that may only be read: its name and code, nothing to press */
 .cp-project .cp-name:disabled {
   padding-right: 0.75rem;
-  color: var(--fg);
   cursor: default;
 }
 
@@ -3087,15 +3098,8 @@ body:has(.welcome-pool) .preview-banner,
   cursor: pointer;
 }
 
-/* off, the contrast ones still stand as far from their button as they are about: as little as may be, or all */
-.cp-check--contrast[aria-pressed="false"] {
-  color: var(--muted);
-}
-
 /* white is kept apart from a light page */
-.cp-check--mono,
-.cp-check--contrast,
-.cp-check--high {
+.cp-check--mono {
   box-shadow: 0 0 0 1px var(--field-border);
 }
 
