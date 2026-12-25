@@ -298,7 +298,7 @@ function Tiles(props: { readonly data: ServerState }) {
 const MOVE_PARTS = ["What goes along", "Password", "Making the file", "On the new server"] as const;
 
 function marks(at: number): readonly Step[] {
-  return MOVE_PARTS.map((name, index) => ({ name, state: index < at ? "done" : index === at ? "half" : "open" }));
+  return MOVE_PARTS.map((name, index) => ({ name, state: index < at ? "done" : index === at ? "doing" : "open" }));
 }
 
 const HISTORY_CHOICES = [
