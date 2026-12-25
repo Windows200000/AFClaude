@@ -35,7 +35,8 @@ page for, never from the fields the server has.
   once (D-460). Nothing moves about while the hue slides, and the colour's code can be typed, the area following.
 - C9. A colour check's button shows what it checks (D-497, D-510): status and other project colours as they are,
   hard-edged; the colour blindness ones as a fade between the colours that get mixed up; "contrast", "high contrast" and
-  "no colour vision" by the contrast between the button and its own text. The text stands on the colours, never on a patch
+  "no colour vision" by the contrast between the button and its own text: Contrast in purple and black, High contrast in
+  the usual yellow and black (D-531). The text stands on the colours, never on a patch
   that covers them. Switched off, the colours stay (the owner: "probably"); on and off differ by more than colour (C5).
 - C10. Every colour can be changed, today's being the default. "Only for me" gives a reader their own colours: a
   button that fills (not a slider), with a warning that this needs more upkeep (D-472, D-495).
