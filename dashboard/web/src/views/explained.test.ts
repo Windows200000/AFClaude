@@ -11,6 +11,8 @@ import { SessionsPage } from "./sessions.ts";
 import { HISTORY_STATES, historyRole, historySample } from "../preview/historyDemo.ts";
 import { HistoryPage } from "./history.ts";
 import { PRIORITY_STATES, PriorityDemo, prioritySample } from "../preview/priorityDemo.ts";
+import { PEOPLE_STATES, peopleSample } from "../preview/peopleDemo.ts";
+import { PeoplePage, type PeopleActions } from "./people.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h, type VNode } from "preact";
@@ -166,6 +168,14 @@ test("the Priority page explains everything in each of its states, with rows ope
     const all = new Set(prioritySample(id).order.map((leaf) => leaf.id));
     check(`priority ${id}`, h(PriorityDemo, { state: id, colors: (projects) => projects,
       link: () => ({ href: "#/queue", onClick: nothing }), opened: { runs: all, phases: all } }));
+  }
+});
+
+test("the People page explains everything in each of its states", () => {
+  const { now, projects } = sample("typical");
+  for (const { id } of PEOPLE_STATES) {
+    check(`people ${id}`, h(PeoplePage, { data: peopleSample(id, now, projects), actions: actions<PeopleActions>(),
+      clock: { now, timeZone: "Europe/Berlin" } }));
   }
 });
 

@@ -35,7 +35,7 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
       : "What AFClaude wants to know. Those who run the project answer it.", { className: "item-text" }, question.text),
     question.options.length === 0
       ? null
-      : h("div", { className: "options" }, question.options.map((option) => {
+      : h("div", { className: "options", "data-one": true }, question.options.map((option) => {
         const value = `${option.key}) ${option.text}`;
         const label = [h("span", { className: "option-key" }, option.key), h("span", null, option.text)];
         return !props.canAnswer

@@ -6671,7 +6671,7 @@ def grant_sync_groups(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, groups: 
 
 # where a sign-in may return to: the web app's own pages (dashboard/web/src/router.ts) without /login and /setup
 OIDC_RETURN_TO = ("/", "/stalled", "/queue", "/window", "/status", "/driven", "/decisions", "/prompts", "/docs",
-                  "/settings", "/account", "/audit", "/host")
+                  "/settings", "/account", "/people", "/audit", "/host")
 OIDC_PURPOSES = ("login", "stepup")       # 'link' is not built
 OIDC_STEPUP_RETURN = "/auth/done"           # where a step-up at the provider returns to (phase 6b P7)
 OIDC_FLOW_TTL = timedelta(minutes=10)

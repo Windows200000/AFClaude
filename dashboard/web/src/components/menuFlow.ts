@@ -2,16 +2,16 @@
 // in the project's colour, the entries follow in a quick wave, and on closing all of it drains back into the
 // paperclip. The words are uncovered and moved, never stretched. The menu can be pressed from the first
 // frame on; all of it is there after about 150 ms.
-import { cornerFor, paintShape, type Corner } from "../flow.ts";
 import { motionLevel, MS, tipFlowOut } from "../motion.ts";
+import { cornerFor, empty, flowWay, full, liquid, shapes, type Corner } from "../ooze.ts";
 
 const EASE = "cubic-bezier(0.2, 0.8, 0.25, 1)";
 /** Between one entry of the wave and the next. */
 const STEP = 14;
 const ENTRY = 120;
 export const DRAIN_MS = 170;
-/** How much of the menu is left, step by step. */
-const DRAIN = [1, 0.85, 0.7, 0.55, 0.4, 0.3, 0.2, 0.1, 0];
+/** The menu's way out of the paperclip: quicker than a hint, it is there to be pressed. */
+const OOZE = 340;
 
 interface Box {
   readonly left: number;
@@ -42,7 +42,8 @@ export function flowOpen(menu: HTMLElement, clip: HTMLElement): void {
       { duration: ENTRY, easing: EASE });
     return;
   }
-  tipFlowOut(menu, from, colorOf(menu), null, () => null);
+  menu.style.setProperty("--tip", colorOf(menu));
+  tipFlowOut(menu, from, null, OOZE);
   clip.animate([{ scale: 1 }, { scale: 1.35, offset: 0.4 }, { scale: 0.92, offset: 0.75 }, { scale: 1 }],
     { duration: MS.soft, easing: EASE });
   const entries = [...menu.querySelectorAll<HTMLElement>("button")];
@@ -77,8 +78,11 @@ export function flowShut(menu: HTMLElement, home: HTMLElement, clip: HTMLElement
   }
   const box = ghost.getBoundingClientRect();
   const corner = cornerAt(box, clip.getBoundingClientRect());
-  ghost.animate(DRAIN.map((left) => ({ clipPath: paintShape({ w: box.width, h: box.height }, corner, left,
-    left * DRAIN_MS / 1000), ...(left > 0.35 ? {} : { backgroundColor: colorOf(ghost) }) })),
+  const drain = liquid({ w: box.width, h: box.height }, corner, Math.floor(performance.now()));
+  // back the way it came, into the paperclip's corner
+  const outlines = shapes(drain, flowWay(drain, full(drain), empty(drain), DRAIN_MS, 1));
+  ghost.animate(outlines.map((clipPath, at) => ({ clipPath,
+    ...(at < outlines.length * 0.6 ? {} : { backgroundColor: colorOf(ghost) }) })),
   { duration: DRAIN_MS, easing: "ease-in", fill: "forwards" });
   return gone;
 }

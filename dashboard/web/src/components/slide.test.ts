@@ -51,7 +51,7 @@ test("the old colour is all there at the start, the new one at the end, with emp
 
 test("a redraw of the page neither restarts nor cuts a movement; a change does move it", async () => {
   setMotion("vivid");
-  const view = mount(h(SlideTrack, { level: "ok", knob: "right", word: "On" }));
+  const view = mount(h(SlideTrack, { level: "dark", knob: "right" }));
   const made: { cancelled: boolean }[] = [];
   const animate = () => {
     const animation = { cancelled: false, playState: "running", currentTime: 100, cancel() { this.cancelled = true; } };
@@ -61,12 +61,12 @@ test("a redraw of the page neither restarts nor cuts a movement; a change does m
   const part = () => ({ animate, offsetWidth: 26, offsetLeft: 3 });
   const track = view.root.all().find((element) => element.className === "sw-track")!;
   Object.assign(track, { animate, clientWidth: 100, clientHeight: 32, querySelector: part });
-  await view.redraw(h(SlideTrack, { level: "warn", knob: "left", word: "Paused" }));
+  await view.redraw(h(SlideTrack, { level: "light", knob: "left" }));
   assert.equal(made.length, 4);
-  await view.redraw(h(SlideTrack, { level: "warn", knob: "left", word: "Paused" }));
+  await view.redraw(h(SlideTrack, { level: "light", knob: "left" }));
   assert.equal(made.length, 4);
   assert.ok(made.every((animation) => !animation.cancelled));
-  await view.redraw(h(SlideTrack, { level: "ok", knob: "right", word: "On" }));
+  await view.redraw(h(SlideTrack, { level: "dark", knob: "right" }));
   assert.equal(made.length, 8);
   assert.ok(made.slice(0, 4).every((animation) => animation.cancelled));
   setMotion(null);

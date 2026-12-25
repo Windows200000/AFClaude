@@ -52,11 +52,20 @@ screen can say what it is for.
   fades, still in the thing's colour), **off** (nothing moves) (D-471). Until chosen, reduced motion means off.
 - M3. The slider arrives in the manner of its target: vivid flows and at most splashes a little (D-493), minimal
   slides, off jumps. The arrival also differs by where the knob started.
-- M4. A button turning on or off fills and drains from a corner, in one movement, with an uneven liquid front
-  (D-467, D-492). No press first and fill later. Never a circle, ring or ripple.
-- M5. Draining is its own movement; a second press turns it round where it is. Text stays readable all the way.
+- M4. Paint creeps and oozes in one movement from the touch, in rounded tongues, always forward: in at the corner
+  nearest the finger, out at the far side (D-467, D-492, D-498). No rest or second push at the click, no single
+  wave, circle, ring or ripple. Where a choice moves between buttons it flows across: out of the old on the side
+  facing the new, into the new from the side facing the old, the leaving first. On / Paused is one button filled
+  in its state's colour, which the other colour oozes over: no slider, knob or dot (owner: "doesnt need the
+  actual aluder, just the colours").
+- M5. An interrupted or cancelled movement goes on from where the paint is. Text stays readable all the way.
 - M6. A movement starts where its cause is: a menu out of its button, a tooltip out of its element, a message out of
   its box. It goes back the same way.
+- M6a. A tooltip comes out thick and unhurried (D-501): a drop shows at once, creeps over and oozes out into the
+  bubble in 450 to 700 ms by size, slow at the end, the words readable by half the way; it goes back in 300 to 400 ms;
+  to a neighbour it flows over; a broken-off movement goes on from where the paint is. Only clip-path and opacity
+  move, one outline computed ahead (`components/liquid.ts`). A held finger's unrest does not move it; shaking
+  bursts it (T7).
 - M7. Movement never delays anything: the state counts at once, the page is changed first and then shown changing.
   A new menu can be pressed from its first frame.
 - M8. Nothing moves the layout under the reader: lines that fill in later have their room already. Nothing loops.
@@ -121,7 +130,9 @@ screen can say what it is for.
 | A button that stays filled | class `flow` plus `aria-pressed` or `data-on`, fill in `--flow-fill`; `flow.ts` watches |
 | Two colours as fill and border | class `flow flow--edged` with `--flow-fill` and `--flow-edge` (hard edges, C7) |
 | Press paint on any button | nothing: `flow.ts` (`installFlow`) washes every `button` and `summary` |
-| Sliding two-state switch | `SlideTrack` (`components/slideSwitch.ts`) inside the button that switches |
+| On / Paused | `StateButton` (`components/stateButton.ts`) |
+| A group of which one is chosen | `data-one` on it (or `role="radiogroup"`), so the paint flows across at once |
+| Sliding dark mode switch | `SlideTrack` (`components/slideSwitch.ts`) inside the button that switches |
 | How much may move | `motionLevel()` (`motion.ts`), CSS `:root[data-motion=...]`; test it before animating |
 | Splat, smear, colour change | `splat()`, `smear()`, `recolor()` in `motion.ts` |
 | A message leaving, a part closing | `sending()`, `leaving()` in `motion.ts`; redraws animate by themselves |
@@ -154,7 +165,7 @@ Sessions, Server, History, Sign in, Set up, every dialog and menu, the top bar a
 3. Do colour samples show real colours with hard edges (C7, C9)?
 4. Is there no box inside a box (S1)?
 5. Is every choice filled = on, border = off, in its own colour, with no checkbox left (S2, S3)?
-6. Does every button fill and drain from a corner in one movement, with no circle, ring or ripple (M4, M5)?
+6. Does every button fill and drain in one creeping movement, forward, a choice across to the next (M4, M5)?
 7. Do menus, tooltips and messages start where their cause is, without delaying the action (M6, M7)?
 8. Does nothing shift the layout (M8)? Is minimal plain, and off completely still (M2)?
 9. Is all text selectable by a plain hold, and does tap-then-hold open a tooltip without selecting (T1, T2)?
@@ -170,8 +181,8 @@ Sessions, Server, History, Sign in, Set up, every dialog and menu, the top bar a
 
 - Cards inside cards (D-442). A ripple behind the colour picker. Buttons that fill as a circle (D-467).
 - A button that looks pressed first and fills after (D-492). A big colourful splash for choosing vivid (D-493).
-- A coloured edge on AFClaude's replies (D-474). An indicator dot beside the On/Paused switch, which is one sliding
-  switch with its word, one tap (D-469).
+- A coloured edge on AFClaude's replies (D-474). A slider, knob or dot for On / Paused (D-469, replaced).
+- A fill in two steps, or a single wave as its front (D-498).
 - Short tooltips, or a switch between short and long (D-464).
 - A plain hold that opens a tooltip, or blocking selection to stop it (D-463).
 - A picker whose other colours and cut-out wander while the hue slides.

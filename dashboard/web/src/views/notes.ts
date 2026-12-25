@@ -140,7 +140,7 @@ export function Notes(props: { readonly data: NotesData }) {
     h(Glance, { data, clock }),
     nothing ? note("p", say`AFClaude writes here what it did, what the goals are and its reports, after its first ${kw("run", "run")}.`,
       { className: "empty" }, "Nothing written yet.") : h("section", { className: "library" }, [
-      h("div", { className: "chips", role: "group", "aria-label": "Projects" }, data.projects.map((project) =>
+      h("div", { className: "chips", role: "group", "data-one": true, "aria-label": "Projects" }, data.projects.map((project) =>
         h(Tooltip, { key: project.id, control: true,
           text: `Shows only ${project.name}. Press again for all projects.`,
           children: h("button", { type: "button", className: "chip flow themed", style: projectVars(project.color),
@@ -150,7 +150,7 @@ export function Notes(props: { readonly data: NotesData }) {
               setDrawn(PAGE);
             } }, project.name),
         }))),
-      h("div", { className: "tabs", role: "group", "aria-label": "What to read" }, TABS.map((item) => h(Tooltip, {
+      h("div", { className: "tabs", role: "group", "data-one": true, "aria-label": "What to read" }, TABS.map((item) => h(Tooltip, {
         key: item.id, text: item.tip, control: true,
         children: h("button", { type: "button", className: "tab flow", "aria-pressed": tab === item.id ? "true" : "false",
           onClick: () => setTab(item.id) }, item.label),

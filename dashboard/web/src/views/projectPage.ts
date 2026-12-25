@@ -4,7 +4,7 @@
 import { kw, say } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
 import { useId, useState } from "preact/hooks";
-import { SlideTrack } from "../components/slideSwitch.ts";
+import { StateButton } from "../components/stateButton.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatDuration } from "../format.ts";
 import { colorName } from "../projectColor.ts";
@@ -57,13 +57,10 @@ function PauseSwitch(props: PageProps) {
       : "On: AFClaude works on it when its turn comes. Press to pause only this project.",
     control: true,
     className: "automation",
-    children: h("button", {
-      type: "button",
-      className: `${project.paused ? "pill pill--paused" : "pill"} sw`,
-      "aria-label": `${project.paused ? "Resume" : "Pause"} ${project.name}`,
-      onClick: () => actions.setPaused(project.id, !project.paused),
-    }, h(SlideTrack, { level: project.paused ? "warn" : "ok", knob: project.paused ? "left" : "right",
-      word: project.paused ? "Paused" : "On", icon: project.paused ? "play" : "pause" })),
+    children: h(StateButton, { tone: project.paused ? "warn" : "ok", word: project.paused ? "Paused" : "On",
+      paused: project.paused, className: project.paused ? "pill pill--paused" : "pill",
+      label: `${project.paused ? "Resume" : "Pause"} ${project.name}`,
+      onClick: () => actions.setPaused(project.id, !project.paused) }),
   });
 }
 

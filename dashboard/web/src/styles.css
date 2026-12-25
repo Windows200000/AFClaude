@@ -1471,21 +1471,61 @@ button {
   content: none;
 }
 
-/* the liquid a tooltip comes out as (components/liquid.ts): over the window, out of anyone's way */
-.tip-pour {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  max-width: none;
-  max-height: none;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  overflow: visible;
+/* the liquid a tooltip comes out as (components/liquid.ts): the bubble is clipped to the paint's outline,
+   a sheet under its words reaches out to the element and one over them lets them come through (D-501) */
+.tooltip-bubble[data-pouring] {
+  opacity: 1 !important;
+  transition: none !important;
+}
+
+.tooltip-bubble[data-pouring]:not([data-float]) {
+  isolation: isolate;
+}
+
+.tooltip-bubble[data-pouring]::before {
+  opacity: 0;
+}
+
+.tooltip-bubble::before {
+  transition: opacity var(--m-soft) ease;
+}
+
+.tip-ooze,
+.tip-veil {
+  position: absolute;
   pointer-events: none;
+  background: color-mix(in srgb, var(--tip) 62%, var(--surface-2));
+}
+
+.tip-ooze {
+  z-index: -1;
+}
+
+.tip-veil {
+  inset: -2px;
+}
+
+/* the paperclip's menu comes out the same way: its neck reaches past its own edge */
+.attach-menu[data-pouring] {
+  overflow: visible;
+}
+
+.tooltip-bubble[data-gone] {
+  opacity: 0 !important;
+  transition: none !important;
+}
+
+/* the picture that goes back into its element, whatever its place in the page says */
+.tooltip-bubble[data-ghost] {
+  display: block;
   z-index: 90;
+  max-width: none;
+  opacity: 1;
+  pointer-events: none;
+}
+
+.tooltip-bubble[data-ghost]::before {
+  content: none;
 }
 
 /* ---- project settings ------------------------------------------------------ */
@@ -3029,36 +3069,68 @@ body:has(.welcome-pool) .preview-banner,
   margin-right: auto;
 }
 
-/* filled while on, only the border while off (the flow): --fill is flat blocks side by side, in the same
-   places in both. The label sits on a plate, so that no colour is changed for it to be read */
+/* filled while on (the flow), a weaker wash of the same colours while off: --fill, --off and --rim are set by
+   the button. Nothing lies between the words and the colours (D-510) */
 .cp-check {
   --flow-fill: var(--fill);
-  --flow-edge: var(--fill);
+  --flow-edge: var(--rim);
   --flow-border: 4px;
   min-width: 44px;
   min-height: 48px;
   padding: 7px 14px;
   border: 4px solid transparent;
   border-radius: var(--radius);
-  background: transparent;
+  background: var(--off);
+  color: var(--fg);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 
-/* white blocks are kept apart from a light page */
+/* off, the contrast ones still stand as far from their button as they are about: as little as may be, or all */
+.cp-check--contrast[aria-pressed="false"] {
+  color: var(--muted);
+}
+
+/* white is kept apart from a light page */
 .cp-check--mono,
 .cp-check--contrast,
 .cp-check--high {
   box-shadow: 0 0 0 1px var(--field-border);
 }
 
+/* the label is as large as the button, rim and all, so that its ink's blocks lie where the fill's do */
 .cp-check-label {
-  display: block;
-  padding: 0.1rem 0.45rem;
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--fg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: calc(-7px - var(--flow-border)) calc(-14px - var(--flow-border));
+  min-height: 48px;
+  padding: calc(7px + var(--flow-border)) calc(14px + var(--flow-border));
+  padding-left: calc(8px + var(--flow-border));
+}
+
+/* on and off are not told by colour alone: a tick while on, its room kept while off */
+.cp-check-label::before {
+  content: "\2713";
+  width: 1.15em;
+  margin-right: 0.15em;
+  visibility: hidden;
+}
+
+.cp-check[aria-pressed="true"] .cp-check-label::before {
+  visibility: visible;
+}
+
+.cp-check--mono .cp-check-label {
+  padding-right: calc(2.5rem + var(--flow-border));
+}
+
+.cp-check--inked[aria-pressed="true"] .cp-check-label {
+  background-image: var(--over);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
 .cp-example {
@@ -3545,15 +3617,22 @@ body:has(.welcome-pool) .preview-banner,
   border-radius: 12px;
 }
 
+/* at the top of the screen and in the browser's top layer, so nothing lies over it */
 .guide-caption {
-  max-width: min(260px, calc(100vw - 16px));
-  padding: 0.45rem 0.75rem;
+  inset: calc(env(safe-area-inset-top, 0px) + 8px) 0 auto;
+  width: fit-content;
+  max-width: min(300px, calc(100vw - 16px));
+  margin: 0 auto;
+  overflow: visible;
+  padding: 0.45rem 0.9rem;
   border: 2px solid var(--ring, var(--accent));
   border-radius: 14px;
   background: var(--bg);
   color: var(--fg);
-  font-size: 14px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
+  font-size: 15px;
   font-weight: 700;
+  text-align: center;
 }
 
 /* the gesture shown (guideShow.ts): points of no size on a layer over the window */
@@ -3576,58 +3655,64 @@ body:has(.welcome-pool) .preview-banner,
   inset: 0;
 }
 
-.guide-at,
-.guide-hand,
-.guide-arrow {
+.guide-at {
   top: 0;
   left: 0;
   width: 0;
   height: 0;
 }
 
-.guide-hand svg,
-.guide-arrow svg {
-  position: absolute;
-  overflow: visible;
-  filter: drop-shadow(0 4px 6px rgb(0 0 0 / 0.45));
-}
-
-.guide-hand path,
-.guide-arrow path {
-  fill: var(--fg);
-  stroke: var(--bg);
-  stroke-width: 3px;
-  stroke-linejoin: round;
-  paint-order: stroke;
-}
-
-.guide-hand .guide-nail {
-  fill: color-mix(in srgb, var(--paint) 45%, var(--fg));
-  stroke: none;
-}
-
-.guide-hand {
+/* the drop: a square with one corner drawn out, turned so that the point is up. Its rim in the text's colour
+   keeps it apart from a tile of the same paint */
+.guide-show .guide-body {
+  top: -19px;
+  left: -19px;
+  width: 38px;
+  height: 38px;
   z-index: 1;
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 0.45));
+}
+
+.guide-drop {
+  inset: 0;
+  box-sizing: border-box;
+  border: 2.5px solid var(--fg);
+  rotate: 45deg;
+  background: radial-gradient(circle at 36% 38%, color-mix(in srgb, var(--paint) 35%, #fff) 0 9%, var(--paint) 30%);
+}
+
+/* lies on the thing under a drop that does not touch it */
+.guide-shadow {
+  top: -7px;
+  left: -16px;
+  width: 32px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.7);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--fg) 30%, transparent);
+  filter: blur(1.5px);
 }
 
 .guide-spot,
-.guide-trail {
-  border-radius: 46% 54% 57% 43% / 55% 44% 56% 45%;
-}
-
-.guide-spot {
-  inset: -19px auto auto -19px;
+.guide-ripple {
+  top: -19px;
+  left: -19px;
+  box-sizing: border-box;
   width: 38px;
   height: 38px;
-  background: var(--paint);
+  border-radius: 46% 54% 57% 43% / 55% 44% 56% 45%;
   opacity: 0;
 }
 
-.guide-trail {
-  inset: -13px auto auto -13px;
-  width: 26px;
-  height: 26px;
-  background: var(--paint);
+.guide-spot {
+  border: 1.5px solid var(--fg);
+  background: color-mix(in srgb, var(--paint) 70%, transparent);
+}
+
+/* the ring of paint a tap pushes out */
+.guide-ripple {
+  border: 5px solid var(--paint);
+  box-shadow: 0 0 0 1.5px var(--fg);
 }
 
 .guide-ghost {
@@ -3836,8 +3921,7 @@ summary::before,
   white-space: pre-wrap;
 }
 
-/* ---- sliding switches (components/slideSwitch.ts): On / Paused and dark mode. The track is the state's colour;
-   data-from is the one it had, under the new one while that floods over it. */
+/* ---- the state mark, On / Paused (components/stateButton.ts), and the dark mode switch (slideSwitch.ts) */
 
 .pill {
   display: inline-flex;
@@ -3846,16 +3930,57 @@ summary::before,
   font-size: 13px;
 }
 
+/* 44px for a finger, of which the filled part is 32px: the see-through borders are pressed, not painted */
 button.pill {
-  min-height: 44px;
+  --tone: var(--status-ok);
+  --tone-ink: #0c140e;
+  --flow-fill: var(--tone);
+  justify-content: center;
+  gap: 0.4rem;
+  width: 100px;
+  height: 44px;
   padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
+  border: 0 solid transparent;
+  border-block-width: 6px;
+  border-radius: 16px / 22px;
+  background: var(--tone) padding-box;
+  color: var(--tone-ink);
+  line-height: 1;
+}
+
+:root[data-theme="light"] button.pill { --tone-ink: #fff; }
+button.pill[data-tone="warn"] { --tone: var(--status-warn); }
+button.pill[data-tone="error"] { --tone: var(--status-error); }
+
+/* the colours are flow.ts's to change, and it reads the other state's: nothing eases beside it */
+:root:not([data-motion="off"]) button.pill.toned {
+  transition: none;
 }
 
 button.pill::before {
-  content: none;
+  border-radius: 999px;
+}
+
+button.pill .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.toned-words {
+  display: grid;
+}
+
+.toned-word {
+  grid-area: 1 / 1;
+}
+
+/* the other words keep the room */
+.toned-word--room {
+  visibility: hidden;
+}
+
+.toned-word--room::after {
+  content: attr(data-word);
 }
 
 /* not to be pressed: an outline in the state's colour, no knob */
@@ -3889,20 +4014,11 @@ button.pill::before {
 
 /* the track and each of its faces take their colour from their own data-level */
 .sw-track, .sw-old, .sw-liquid {
-  --sw: var(--status-ok);
-  --sw-ink: #0c140e;
+  --sw: var(--accent);
   background: var(--sw);
-  color: var(--sw-ink);
 }
 
-:root[data-theme="light"] :is(.sw-track, .sw-old, .sw-liquid) {
-  --sw-ink: #fff;
-}
-
-:is(.sw-track, .sw-old, .sw-liquid)[data-level="warn"] { --sw: var(--status-warn); }
-:is(.sw-track, .sw-old, .sw-liquid)[data-level="error"] { --sw: var(--status-error); }
-:is(.sw-track, .sw-old, .sw-liquid)[data-level="dark"] { --sw: var(--accent); --sw-ink: #fff; }
-:is(.sw-track, .sw-old, .sw-liquid)[data-level="light"] { --sw: var(--neutral); --sw-ink: #16161f; }
+:is(.sw-track, .sw-old, .sw-liquid)[data-level="light"] { --sw: var(--neutral); }
 
 /* from the bottom: the empty glass, the colour draining, the one that is there. The first two only show while
    slide.ts moves them. */
@@ -3927,22 +4043,6 @@ button.pill::before {
   z-index: -1;
 }
 
-.sw-word {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 32px;
-  right: 6px;
-  display: grid;
-  place-items: center;
-  line-height: 1;
-}
-
-:is(.sw-old, .sw-liquid)[data-side="right"] .sw-word {
-  left: 6px;
-  right: 32px;
-}
-
 .sw-knob {
   position: absolute;
   top: 3px;
@@ -3959,11 +4059,6 @@ button.pill::before {
 
 .sw-track[data-side="right"] .sw-knob {
   translate: var(--sw-go) 0;
-}
-
-.sw-knob .icon {
-  width: 14px;
-  height: 14px;
 }
 
 /* the small one, in the menu */
@@ -6642,6 +6737,87 @@ a.pj-new {
 .sv-part .sv-fold > * + * {
   margin-top: 0.6rem;
 }
+
+/* ---- People (under Settings) -------------------------------------------- */
+.people { max-width: var(--column); }
+
+.pp-part + .pp-part { margin-top: 2rem; }
+
+.pp-list { list-style: none; margin: 0; padding: 0; }
+
+.pp-item { border-top: 1px solid var(--border); }
+
+.pp-item--wait { border-left: 3px solid var(--status-warn); padding-left: 0.6rem; }
+
+.pp-row, .pp-invite { display: flex; align-items: center; gap: 0.7rem; min-height: 56px; padding: 0.5rem 0; }
+
+.people summary { display: block; min-height: 44px; cursor: pointer; }
+
+.pp-item summary > .pp-row { display: flex; }
+
+.pp-main { display: flex; flex: 1; flex-direction: column; gap: 0.25rem; min-width: 0; overflow-wrap: anywhere; }
+
+.pp-invite > :first-child { flex: 1; min-width: 0; }
+
+.pp-name { font-weight: 600; }
+
+.pp-you { margin-left: 0.5rem; color: var(--accent); }
+
+.pp-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.6rem; color: var(--muted); }
+
+.pp-state { color: var(--status-warn); }
+
+.pp-owner { border: 1px solid var(--accent); color: var(--accent); }
+
+.pp-face { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 2.4rem;
+  height: 2.4rem; border: 2px solid var(--accent); border-radius: 50%; font-weight: 700; overflow: hidden; }
+
+.pp-face img { width: 100%; height: 100%; object-fit: cover; }
+
+.pp-face--computer { border-radius: 6px; font-family: monospace; }
+
+.pp-body { padding: 0 0 0.9rem; }
+
+.pp-body > * + * { margin-top: 0.8rem; }
+
+/* one project's part: its colour on the line at the left */
+.pp-project { border-left: 3px solid var(--accent); padding-left: 0.7rem; }
+
+.pp-project h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+
+.pp-project > * + * { margin-top: 0.4rem; }
+
+.pp-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+
+.people .pp-buttons button, .pp-invite button { min-height: 44px; }
+
+.people .pp-buttons [aria-disabled="true"].option { opacity: 0.6; }
+
+.pp-add { margin-top: 0.8rem; }
+
+.pp-ask, .pp-result, .pp-secret { border-left: 3px solid var(--accent); padding: 0.2rem 0 0.2rem 0.7rem; }
+
+.pp-ask > * + *, .pp-result > * + *, .pp-secret > * + * { margin-top: 0.5rem; }
+
+.people p { margin-bottom: 0; }
+
+.pp-muted, .pp-group { color: var(--muted); }
+
+.pp-strong { font-weight: 600; }
+
+.pp-warn { color: var(--status-warn); }
+
+.pp-bad { color: var(--status-error); }
+
+.pp-good { color: var(--status-ok); }
+
+.pp-link { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+
+.people .pp-input { min-height: 44px; max-width: 100%; box-sizing: border-box; padding: 0 0.65rem;
+  border: 1px solid var(--field-border); border-radius: var(--radius); background: var(--bg); color: var(--fg); font: inherit; }
+
+/* keeps the marker: it opens something that isn't a row of the list */
+.people .pp-fold > summary { display: list-item; padding-top: 0.6rem; }
 
 /* ---- marked (components/marked.ts, D-503) ------------------------------------ */
 
