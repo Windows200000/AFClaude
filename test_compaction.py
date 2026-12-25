@@ -1850,6 +1850,58 @@ class MidRunWithSubagents(Env):
                          ["a queued message", "a task notification", "a typed message", "a subagent's message"])
         self.assertEqual(ka.inputs_since(self.path, t0 + timedelta(seconds=8)), [])
 
+    def test_inputs_since_leaves_out_what_a_subagent_got(self):
+        """One queue serves the session and its subagents: the notice of a subagent's own background command is no
+        input of the session once its delivery to the subagent is proven; anything else in the queue is."""
+        t0 = datetime.now(UTC) - timedelta(minutes=5)
+        sub = os.path.join(self.path[:-len(".jsonl")], "subagents")
+        os.makedirs(sub, exist_ok=True)
+
+        def at(s):
+            return t0 + timedelta(seconds=s)
+
+        def notice(task):
+            return (f"<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>toolu_{task}</tool-use-id>\n"
+                    "<status>completed</status>\n</task-notification>")
+
+        def enqueue(s, text):
+            return entry("queue-operation", at(s), operation="enqueue", content=text)
+
+        def remove(s, text, uuid=None, reason="absorbed_mid_turn"):
+            return entry("queue-operation", at(s), operation="remove", content=text, reason=reason,
+                         **({"commandUuid": uuid, "deliveryId": "d-" + uuid} if uuid else {}))
+
+        def handed(s, text, uuid, side=False):
+            return entry("attachment", at(s), isSidechain=side,
+                         attachment={"type": "queued_command", "prompt": text, "source_uuid": uuid})
+
+        def seen(main, *agent):
+            self.write(main)
+            with open(os.path.join(sub, "agent-a1.jsonl"), "w") as fh:
+                fh.writelines(json.dumps(e) + "\n" for e in agent)
+            return [round((t - t0).total_seconds()) for t, _ in ka.inputs_since(self.path, t0)]
+
+        n, report = notice("b1"), "<agent-message from=\"a1\">done</agent-message>"
+        got = handed(-9, n, "u1", side=True)
+        # the subagent's: queued before the hand-off, taken after it; both after it; an idle subagent woken by it
+        self.assertEqual(seen([enqueue(-9, n), remove(5, n, "u1")], got), [])
+        self.assertEqual(seen([enqueue(3, n), remove(5, n, "u1")], got), [])
+        self.assertEqual(seen([enqueue(3, n), remove(5, n, reason="delivered_to_agent")]), [])
+        # no proof: still waiting, no trace of the delivery, no id, another delivery's id
+        self.assertEqual(seen([enqueue(3, n)], got), [3])
+        self.assertEqual(seen([enqueue(3, n), remove(5, n, "u1")]), [3, 5])
+        self.assertEqual(seen([enqueue(3, n), remove(5, n)], got), [3, 5])
+        self.assertEqual(seen([enqueue(3, n), remove(5, n, "u2")], got), [3, 5])
+        # the session's own, also when a fork's transcript holds a copy of the delivery
+        self.assertEqual(seen([enqueue(3, n), remove(5, n, "u1"), handed(3, n, "u1")], got), [3, 5])
+        # the same notice queued for both: the session's stays
+        self.assertEqual(seen([enqueue(3, n), enqueue(3, n), remove(4, n, "u2"), handed(3, n, "u2"),
+                               remove(5, n, "u1")], got), [3, 4])
+        self.assertEqual(seen([enqueue(3, n), enqueue(3, n), remove(5, n, "u1")], got), [3])
+        # a subagent's report and the owner's message (queued without its text) always count
+        for text, queued in ((report, report), ("owner: stop", None)):
+            self.assertEqual(seen([enqueue(3, queued), remove(5, text, "u1")], handed(3, text, "u1", side=True)), [3, 5])
+
 
 # ---------------------------------------------------------------- starts never compact (D-238)
 
