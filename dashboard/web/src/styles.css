@@ -2791,13 +2791,33 @@ select {
   opacity: 0.5;
 }
 
-.filetest-seen {
+.filetest-group {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 4px;
 }
 
-.filetest-seen > *,
+.filetest-group--direct {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.filetest-group--rest,
+.filetest-group--browser {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.filetest-group > p,
+.filetest-group > .explained {
+  grid-column: 1 / -1;
+  font-size: 13px;
+}
+
+.filetest-group .filetest-button {
+  padding: 4px 2px;
+  font-size: 13px;
+}
+
+.filetest-group > *,
 .filetest-item > .tooltip {
   display: grid;
 }
