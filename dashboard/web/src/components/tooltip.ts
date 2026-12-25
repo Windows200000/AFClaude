@@ -8,9 +8,9 @@ import { areaOf, NOTHING } from "./areas.ts";
 import { inputKind, watchInput } from "./input.ts";
 import { bridge, collapse, hasWords, keyWords, onTheWay, openWord, restOn, wordAt } from "./keywords.ts";
 import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, guideReading, guiding, startGuide } from "./guide.ts";
-import { endDrop, glassBox, glassOf, holdDrop, restDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
+import { endDrop, glassBox, holdDrop, restDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
 import { HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
-import { stopPour } from "./liquid.ts";
+import { type Box, flowBack, stopPour } from "./liquid.ts";
 import { LONG_PRESS_MS, LongPress, type ClosedBy, type OpenedBy, type Point, REST_MS, TipController,
   type TipHandle } from "./tipControl.ts";
 
@@ -175,6 +175,8 @@ function standing(page: Document, element: Element, text: Text, bare: boolean): 
 /** The one showing, and where the finger or pointer last was on the thing it explains. */
 let shownBubble: HTMLElement | null = null;
 let from: Point = { x: 0, y: 0 };
+/** The coloured part the one showing came out of, and goes back into. */
+let source: Box | null = null;
 
 /** What is under a sliding finger: a marked word opens, and the way to the bubble counts as the bubble. */
 function under(page: Document, x: number, y: number): unknown {
@@ -210,14 +212,17 @@ function leave(bubble: HTMLElement, why: ClosedBy): void {
   if (shownBubble === bubble) shownBubble = null;
   const box = bubble.getBoundingClientRect();
   const color = bubble.style.getPropertyValue("--tip");
-  const popped = why === "pop" || why === "burst";
-  if (popped) {
-    bubble.setAttribute("data-pop", "true");
-    tipPop(box, color, why === "burst", glassBox());
-  }
   // only one that makes way for another is travelled from
   trail = why === "moved" ? { box, color, time: Date.now() } : null;
-  stopPour();
+  // shaken, it bursts; let go of, it flows back into its element (D-501); making way, its paint goes on
+  if (why === "burst") {
+    stopPour();
+    bubble.setAttribute("data-pop", "true");
+    tipPop(box, color, true, glassBox());
+  } else if (why !== "moved") {
+    if (motionLevel() === "vivid" && source !== null) flowBack(bubble, source);
+    else stopPour();
+  }
   // the next one takes the drop and its glass over
   if (why !== "moved") endDrop();
 }
@@ -383,6 +388,8 @@ const bubbleOf = (anchor: HTMLElement): HTMLElement | null =>
 function dress(anchor: HTMLElement, bubble: HTMLElement, by: OpenedBy): void {
   if (typeof getComputedStyle !== "function" || typeof anchor.closest !== "function") return;
   const { color, from } = paintOf(anchor);
+  source = from;
+  bubble.removeAttribute("data-gone");
   const root = getComputedStyle(document.documentElement);
   bubble.style.setProperty("--tip", color);
   bubble.style.setProperty("--tip-ink", inkFor(color, root.getPropertyValue("--bg").trim(),
@@ -404,7 +411,7 @@ function dress(anchor: HTMLElement, bubble: HTMLElement, by: OpenedBy): void {
   if (last !== null) tipRecolor(bubble, color, last.color);
   // a held one is already where the finger has it
   if (!bubble.hasAttribute("data-held") && motionLevel() !== "off") swingDrop(bubble);
-  tipFlowOut(bubble, from, color, last, glassOf);
+  tipFlowOut(bubble, from, last);
 }
 
 export interface TooltipProps {

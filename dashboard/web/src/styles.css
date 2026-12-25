@@ -1471,21 +1471,61 @@ button {
   content: none;
 }
 
-/* the liquid a tooltip comes out as (components/liquid.ts): over the window, out of anyone's way */
-.tip-pour {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  max-width: none;
-  max-height: none;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  overflow: visible;
+/* the liquid a tooltip comes out as (components/liquid.ts): the bubble is clipped to the paint's outline,
+   a sheet under its words reaches out to the element and one over them lets them come through (D-501) */
+.tooltip-bubble[data-pouring] {
+  opacity: 1 !important;
+  transition: none !important;
+}
+
+.tooltip-bubble[data-pouring]:not([data-float]) {
+  isolation: isolate;
+}
+
+.tooltip-bubble[data-pouring]::before {
+  opacity: 0;
+}
+
+.tooltip-bubble::before {
+  transition: opacity var(--m-soft) ease;
+}
+
+.tip-ooze,
+.tip-veil {
+  position: absolute;
   pointer-events: none;
+  background: color-mix(in srgb, var(--tip) 62%, var(--surface-2));
+}
+
+.tip-ooze {
+  z-index: -1;
+}
+
+.tip-veil {
+  inset: -2px;
+}
+
+/* the paperclip's menu comes out the same way: its neck reaches past its own edge */
+.attach-menu[data-pouring] {
+  overflow: visible;
+}
+
+.tooltip-bubble[data-gone] {
+  opacity: 0 !important;
+  transition: none !important;
+}
+
+/* the picture that goes back into its element, whatever its place in the page says */
+.tooltip-bubble[data-ghost] {
+  display: block;
   z-index: 90;
+  max-width: none;
+  opacity: 1;
+  pointer-events: none;
+}
+
+.tooltip-bubble[data-ghost]::before {
+  content: none;
 }
 
 /* ---- project settings ------------------------------------------------------ */
