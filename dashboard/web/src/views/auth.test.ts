@@ -37,8 +37,10 @@ const ACTIONS: AccountActions = { changePassword: nothing, replaceApp: nothing, 
   signOut: nothing, endSession: nothing, endOtherSessions: nothing, forgetDevice: nothing, forgetAllDevices: nothing,
   addPasskey: nothing, reviewPasskey: nothing, keepPasskey: nothing, dropPasskey: nothing, renamePasskey: nothing,
   removePasskey: nothing, timeZone: nothing };
+/** The page with each of its tiles open in turn, joined. */
 const account = (more: Partial<AccountData> = {}): string =>
-  render(h(Account, { data: { ...sampleAccount("owner", NOW, "Europe/Berlin"), ...more }, actions: ACTIONS }));
+  (["password", "app", "codes", "passkeys", "devices"] as const).map((open) => render(h(Account,
+    { data: { ...sampleAccount("owner", NOW, "Europe/Berlin"), ...more }, actions: ACTIONS, open }))).join("");
 
 /** The attributes of every input, in document order. */
 const inputs = (html: string): Record<string, string>[] => [...html.matchAll(/<input([^>]*)>/g)].map((match) =>
@@ -149,7 +151,15 @@ test("account: every part, its failures, and the devices' buttons named", () => 
   const html = account();
   assert.deepEqual(fields(html), [["username", "text", "username"], ["current", "password", "current-password"],
     ["password", "password", "new-password"]]);
-  for (const text of ["Owner", "Sign out", "Replace", "9 left", "This browser", 'aria-label="Sign out Safari on iPhone"',
+  // closed tiles hold no field and no list: one form at a time
+  const shut = render(h(Account, { data: sampleAccount("owner", NOW, "Europe/Berlin"), actions: ACTIONS }));
+  assert.deepEqual(fields(shut), []);
+  assert.ok(!shut.includes("Safari on iPhone") && shut.includes("2 signed in"));
+  // a missing second step is the first tile, the whole row
+  const bare = render(h(Account, { data: { ...sampleAccount("owner", NOW, "Europe/Berlin"), appSince: null },
+    actions: ACTIONS }));
+  assert.ok(/account-tile--wide/.test(bare) && bare.indexOf("Second step") < bare.indexOf("Password"));
+  for (const text of ["Owner", "Sign out", "Replace", "9 codes left", "This browser", 'aria-label="Sign out Safari on iPhone"',
     'aria-label="Forget Chrome on Windows"', "added ", "Sign out all others", "Forget all", "Europe/Berlin"]) {
     assert.ok(html.includes(text), `missing: ${text}`);
   }

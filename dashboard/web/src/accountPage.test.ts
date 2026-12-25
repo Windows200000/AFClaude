@@ -353,8 +353,10 @@ test("in the app: without a password there is no form to change one", async () =
   server.signInElsewhere(server.user);
   server.hasPassword = false;
   const page = mount(h(App, { env: browser("/account").env, client: server.client() }));
-  await page.until(() => page.text().includes("Safari on iPhone"));
+  await page.until(() => page.text().includes("Recovery codes"));
+  assert.throws(() => page.block("Password"));
   assert.ok(!page.text().includes("Change password") && !page.text().includes("Current password"));
+  await page.press(page.block("Recovery codes"));
   page.button("Make new codes");
 });
 
@@ -363,9 +365,11 @@ test("leaving the page takes new codes and the new app's key out of the document
   server.signInElsewhere(server.user);
   const at = browser("/account");
   const page = mount(h(App, { env: at.env, client: server.client() }));
-  await page.until(() => page.text().includes("Safari on iPhone"));
+  await page.until(() => page.text().includes("Recovery codes"));
+  await page.press(page.block("Recovery codes"));
   await page.press(page.button("Make new codes"));
   await page.until(() => page.text().includes("NEW1-NEW1"));
+  await page.press(page.block("Second step"));
   await page.press(page.button("Replace"));
   await page.until(() => page.text().includes("NEWA PPKE"));
   // another tab signed another person in: the next call finds out
@@ -376,12 +380,15 @@ test("leaving the page takes new codes and the new app's key out of the document
   server.devices = [];
   const former = ["alex", "NEW1-NEW1", "NEWA PPKE", "Safari on iPhone", "Edge on Windows", "Chrome on Windows"];
   const left = (): string[] => former.filter((word) => page.text().includes(word));
+  await page.press(page.block("Devices"));
   await page.press(page.button("Sign out all others"));
   // everything goes at once: at the first look without the codes, nothing else of theirs is left
   await page.until(() => !page.text().includes("NEW1-NEW1"));
   assert.deepEqual(left(), []);
   // and nothing comes back with the other person's page
-  await page.until(() => page.text().includes("Opera on Android"));
+  await page.until(() => page.text().includes("Recovery codes"));
+  await page.press(page.block("Devices"));
+  assert.ok(page.text().includes("Opera on Android"));
   assert.deepEqual(left(), []);
 });
 
@@ -391,8 +398,10 @@ test("in the app: the account page loads, confirms it's you, and signs out to th
   server.fresh = false;
   const at = browser("/account");
   const page = mount(h(App, { env: at.env, client: server.client() }));
-  await page.until(() => page.text().includes("Safari on iPhone"));
-  assert.ok(page.text().includes("This browser") && page.text().includes("3 left"));
+  await page.until(() => page.text().includes("3 codes left"));
+  await page.press(page.block("Devices"));
+  assert.ok(page.text().includes("This browser") && page.text().includes("Safari on iPhone"));
+  await page.press(page.block("Recovery codes"));
   await page.press(page.button("Make new codes"));
   await page.until(() => page.text().includes("Confirm it"));
   // the dialog's own form: the page behind it asks for a current password too
@@ -408,8 +417,9 @@ test("in the app: the account page loads, confirms it's you, and signs out to th
   await page.until(() => page.button("Done").getAttribute("disabled") === null
     && !(page.button("Done") as unknown as { disabled: boolean }).disabled);
   await page.press(page.button("Done"));
-  await page.until(() => page.text().includes("10 left"));
+  await page.until(() => page.text().includes("10 codes left"));
   assert.ok(!page.text().includes("NEW1-NEW1"));
+  await page.press(page.block("Password"));
   // the password form is read again after the step-up: nothing kept a copy
   server.fresh = false;
   await page.send({ current: PASSWORD, password: NEW_PASSWORD });

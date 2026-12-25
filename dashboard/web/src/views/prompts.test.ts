@@ -61,8 +61,8 @@ test("as Claude gets it: the project's values, else the usual ones; an empty lin
 });
 
 test("the list marks only what differs; an opened text shows what was changed and the newer default", () => {
-  assert.ok(!drawn("normal").includes("pr-mark"));
-  assert.equal([...drawn("changed").matchAll(/class="pr-mark"/g)].length, 2);
+  assert.ok(!drawn("normal").includes("pr-count"));
+  assert.equal([...drawn("changed").matchAll(/class="pr-count"/g)].length, 2);
   const carry = drawn("changed", "continue");
   assert.ok(carry.includes("pr-line--added") && carry.includes("Back to default") && !carry.includes("pr-newer"));
   const save = drawn("changed", "session_end_save");
