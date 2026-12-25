@@ -272,13 +272,16 @@ Tuesday 16, 14³⁰
 
 **For:** finding one of the many settings.
 
-- **First:** a search, then "Changed by you" with each such setting and its control; then the groups as tiles with a filled
-  square per changed setting.
-- **Actions:** change a value; "Back to Automatic" beside a changed one. **Opens:** a group in place, its reset at the end;
-  "Reset all" is last on the page.
-- **Dropped:** "Most used" (now on Hours), default lines (tooltip), Animations (Colours), "AFClaude: On" (top bar).
+- **First:** a search, then "Changed by you" with each such setting and its control, "Reset all" beside its heading; then
+  the groups as tiles in the app's colour with a filled square per changed setting.
+- **Actions:** change a value; "Back to Automatic" (or to the default) beside a changed one. **Opens:** a group in place,
+  its reset at the end. Nothing follows the tiles (D-540).
+- **Search:** finds every setting, also one set on Hours or one that has no effect now: it says why and leads there.
+- **Dropped:** "Most used" (now on Hours), "Smallest budget worth starting" (D-541), default lines (tooltip), Animations
+  (Colours), "AFClaude: On" (top bar).
 - **Only what applies** (D-538, holds for the whole app): a setting that has no effect with what is chosen is not on the
-  page; choosing something else flows its settings in and the others out. Its value is kept.
+  page; choosing something else flows its settings in and the others out. Its value is kept. One table says which:
+  `views/visibility.ts`.
 - **Empty:** nothing changed: the groups come first. **Trouble:** a value not recommended is amber and says why (D-479).
 
 ## Notes: dissolved

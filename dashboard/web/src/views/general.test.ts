@@ -7,10 +7,11 @@ import { REGISTRY } from "../preview/settingsRegistry.ts";
 import { MAX_KEYWORDS_SHOWN, MAX_TEXT, mostShown, plain, refsOf, join, unmarked, bare } from "../glossary.ts";
 import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
-import { GeneralSettings, shown, textsOf, type GeneralActions, type GeneralData } from "./general.ts";
-import { apply, differs, FAILED, grouped, resettable, toReset, UNADVISED, unadvised,
+import { found, GeneralSettings, shown, textsOf, type GeneralActions, type GeneralData } from "./general.ts";
+import { apply, differs, FAILED, GONE, grouped, onPage, resettable, toReset, UNADVISED, unadvised,
   type Held, type Setting } from "./generalModel.ts";
 import { SETTING_TEXTS } from "./generalTexts.ts";
+import { CONDITIONS, unmet, visible } from "./visibility.ts";
 
 const nothing = (): void => {};
 const ACTIONS: GeneralActions = { set: nothing, reset: nothing, undo: nothing, dismiss: nothing };
@@ -24,24 +25,83 @@ const held = (state: GeneralState = "default"): Held =>
 const value = (of: Held, key: string): unknown => of.settings.find((setting) => setting.key === key)!.value;
 
 test("every setting has a plain name and a full explanation, and no other text is left over", () => {
-  assert.deepEqual(Object.keys(SETTING_TEXTS).sort(), REGISTRY.map((entry) => entry.key).sort());
-  for (const setting of generalSample("unadvised", false)) {
+  assert.deepEqual(Object.keys(SETTING_TEXTS).sort(),
+    REGISTRY.map((entry) => entry.key).filter((key) => !GONE.has(key)).sort());
+  for (const setting of generalSample("unadvised", false).filter((one) => !GONE.has(one.key))) {
     const meta = textsOf(setting.key);
     assert.ok(!meta.name.includes("_"), meta.name);
-    const tip = join([meta.about, `Now: ${shown(setting)}.`]);
+    const tip = join([meta.about, `Now: ${shown(setting)}. Default: ${shown(setting, setting.default)}.`]);
     assert.ok(plain(tip).length <= MAX_TEXT, `${setting.key}: ${plain(tip).length} characters`);
     assert.ok(mostShown(refsOf(tip)).count <= MAX_KEYWORDS_SHOWN, setting.key);
     assert.deepEqual(unmarked(bare(meta.about), refsOf(meta.about)), [], setting.key);
   }
 });
 
-test("the important settings stand apart; every other one is in exactly one group", () => {
-  const { important, groups } = grouped(generalSample("normal", false));
-  assert.deepEqual(important.map((setting) => setting.key),
-    ["window_days", "reserve_threshold", "last_mile_hours", "automation_paused"]);
-  const all = [...important, ...groups.flatMap((group) => group.settings)];
-  assert.equal(new Set(all.map((setting) => setting.key)).size, REGISTRY.length);
-  assert.equal(all.length, REGISTRY.length);
+test("every setting with its place here is in exactly one group; the others are set elsewhere or gone", () => {
+  const settings = generalSample("normal", false);
+  const here = onPage(settings);
+  const all = grouped(here).flatMap((group) => group.settings);
+  assert.equal(new Set(all.map((setting) => setting.key)).size, here.length);
+  assert.equal(all.length, here.length);
+  for (const key of ["pacing_min_gap", "reserve_threshold", "last_mile_hours", "window_days", "automation_paused"]) {
+    assert.ok(!here.some((setting) => setting.key === key), key);
+  }
+  assert.ok(!settings.filter((setting) => setting.key === "pacing_min_gap").some((s) => found([s], "smallest").length));
+});
+
+test("every condition names known settings, and each holds on one side and not on the other", () => {
+  const known = new Set(REGISTRY.map((entry) => entry.key));
+  const values = Object.fromEntries(REGISTRY.map((entry) => [entry.key, entry.default]));
+  for (const [key, needs] of Object.entries(CONDITIONS)) {
+    assert.ok(known.has(key), key);
+    for (const need of needs) {
+      assert.ok(known.has(need.to), `${key}: to ${need.to}`);
+      // every need met, then this one failed by every choice of it being the other way
+      const met = { ...values };
+      const failed: Record<string, unknown> = {};
+      for (const other of needs) {
+        const choice = other.oneOf[0]!;
+        met[choice.key] = "is" in choice ? choice.is : "other";
+      }
+      for (const choice of need.oneOf) {
+        assert.ok(known.has(choice.key), `${key}: ${choice.key}`);
+        failed[choice.key] = "is" in choice ? "other" : choice.not;
+      }
+      assert.equal(visible(key, met), true, key);
+      assert.equal(unmet(key, { ...met, ...failed }), need, key);
+      assert.equal(visible(key, { ...met, ...failed }), false, key);
+      assert.ok(need.why.endsWith("."), key);
+    }
+  }
+  assert.throws(() => visible("fillup_factor", {}), /fillup_enabled/);
+});
+
+test("a choice brings its settings and takes the others away, keeping their values", () => {
+  const keys = (of: Held) => onPage(of.settings).map((setting) => setting.key);
+  const start = apply(held(), { kind: "set", key: "pacing_session_cap", value: 70 });
+  assert.ok(keys(start).includes("pacing_session_cap") && !keys(start).includes("projection_threshold"));
+  const simple = apply(start, { kind: "set", key: "usage_model", value: "linear" });
+  assert.ok(!keys(simple).includes("pacing_session_cap") && keys(simple).includes("projection_threshold"));
+  assert.equal(value(simple, "pacing_session_cap"), 70);
+});
+
+test("the search finds a setting that is not shown, says why and leads to the choice", async () => {
+  const view = mount(element(data("default")));
+  const settle = () => new Promise((done) => setTimeout(done, 30));
+  const input = view.root.all().find((node: FakeElement) => node.getAttribute("aria-label") === "Search the settings")!;
+  const type = async (text: string) => {
+    (input as unknown as { value: string }).value = text;
+    input.dispatch("input");
+    await settle();
+  };
+  await type("simple rule stop");
+  assert.ok(view.text().includes("Only the simple rule uses it: choose “Simple rule”"));
+  assert.ok(view.root.all().some((node: FakeElement) => node.textContent === "Go to How the week is judged"));
+  await type("room kept");
+  assert.ok(view.text().includes("Set on Hours."));
+  assert.ok(view.text().includes("Open Hours"));
+  await type("smallest budget");
+  assert.ok(view.text().includes("No setting has these words."));
 });
 
 test("at the default nothing is changed or not advised; the normal sample has changes only", () => {
@@ -60,7 +120,7 @@ test("every rule names a setting; values that are not advised say why and are sa
   assert.match(unadvised("session_stop_pct", after.settings)[0]!, /session can fill up/);
   const disk = apply(held(), { kind: "set", key: "host_disk_warn_gb", value: 1 });
   assert.equal(unadvised("host_disk_warn_gb", disk.settings).length, 1);
-  assert.ok(page(data("unadvised")).includes("Not advised: "));
+  assert.ok(page(data("unadvised")).includes("not advised"));
 });
 
 test("a change can be undone; a value out of range or a silent server leaves all as it was", () => {
@@ -103,15 +163,15 @@ test("every state draws, names no key, and puts no box in a box", () => {
     for (const { key } of REGISTRY) {
       if (key.includes("_")) assert.ok(!words.includes(key), `${id}: ${key}`);
     }
-    assert.ok(!/class="[^"]*(card|panel|tile)/.test(html), id);
+    assert.ok(!/class="[^"]*card/.test(html), id);
   }
 });
 
 test("who may not change reads only", () => {
   const html = page(data("normal", { mayEdit: false }));
   assert.ok(html.includes("Only the owner can change them."));
-  assert.ok(!/<(input|select)\b/.test(html));
-  assert.ok(!html.includes("<button"), "nothing to press");
+  assert.ok(!/<(select|input(?![^>]*type="search"))\b/.test(html));
+  assert.ok(!/class="(chip|button|link-button)\b/.test(html), "nothing to change");
 });
 
 test("saved and undo stand at the setting; a reset warns first and lists what changes", async () => {
@@ -125,12 +185,24 @@ test("saved and undo stand at the setting; a reset warns first and lists what ch
   assert.ok(!row("pacing_idle_min").textContent.includes("Undo"));
   const press = (words: string) => view.root.all().find((node: FakeElement) => node.localName === "button"
     && node.textContent === words)!.dispatch("click");
-  press("Reset all settings");
+  press("Reset all");
   await settle();
   assert.equal(resets.length, 0);
   assert.ok(view.text().includes("Stop at this session use: now 92%, default 95%"));
   press("Reset");
-  assert.deepEqual(resets[0], toReset(settings).map((setting: Setting) => setting.key));
+  assert.deepEqual(resets[0], toReset(onPage(settings)).map((setting: Setting) => setting.key));
+  assert.ok(!resets[0]!.includes("last_mile_hours"));
+});
+
+test("a tile opens its group in place, and nothing follows the tiles", async () => {
+  const view = mount(element(data("normal")));
+  const settle = () => new Promise((done) => setTimeout(done, 30));
+  const panel = () => view.root.all().find((node: FakeElement) => node.getAttribute("data-group") !== null);
+  assert.equal(panel(), undefined);
+  view.root.all().find((node: FakeElement) => node.getAttribute("aria-label") === "Sprints")!.dispatch("click");
+  await settle();
+  assert.equal(panel()!.getAttribute("data-group"), "sprint");
+  assert.ok(panel()!.textContent.includes("When a sprint ends"));
 });
 
 test("a setting without a default still says saved and offers undo", () => {

@@ -39,8 +39,6 @@ export const SETTING_TEXTS: Readonly<Record<string, Meta>> = {
     about: "Makes the expected finish dates honest: only this much of AFClaude's work goes into planned steps, the rest into fixes and upkeep." },
   pacing_idle_min: { name: "Wait after you were active", unit: "min", step: 15,
     about: "So AFClaude does not get in your way: after your last activity it waits this long before it starts." },
-  pacing_min_gap: { name: "Smallest budget worth starting", unit: "%", step: 1,
-    about: say`Avoids pointless starts: nothing starts if what may be used is at most this much of your ${kw("week", "week")}.` },
   pacing_session_cap: { name: "No start above this session use", unit: "%", step: 5,
     about: say`So work does not start and stop at once: no night start while the current ${kw("session", "session")} is this full or more.` },
   pacing_last_mile_yield: { name: "Wait for you in the last hours too",

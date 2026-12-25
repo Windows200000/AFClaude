@@ -1,15 +1,18 @@
-// Settings, General (design F10): the few important settings at once, every other one folded into a group
-// with a plain name (D-075). Each explains itself, says when it differs from its default and goes back to it,
-// says why a value is not recommended (D-479), and a saved change or reset can be taken back.
+// Settings, General (16_pages.md "General"): a search, what you changed, then the groups as tiles that open
+// in place (D-540). Only settings that have an effect with what is chosen are on the page (D-538,
+// visibility.ts). Each explains itself and goes back to its default (D-075), says why a value is not
+// recommended (D-479), and a saved change or reset can be taken back.
 import { h, type ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
-import { join, type Text } from "../glossary.ts";
+import { join, plain, type Text } from "../glossary.ts";
 import { note } from "./explain.ts";
 import type { LinkProps } from "./projects.ts";
 import { LOG_NAMES, SETTING_TEXTS, type Meta } from "./generalTexts.ts";
-import { AUTO, differs, editable, ELSEWHERE, fixed, grouped, resettable, toReset, unadvised,
-  type Held, type Place, type Setting, type Value } from "./generalModel.ts";
+import { AUTO, differs, ELSEWHERE, fixed, GONE, grouped, GROUPS, groupOf, onPage, resettable, toReset, unadvised,
+  valuesOf, type Group, type Held, type Place, type Setting, type Value } from "./generalModel.ts";
+import { Block, Blocks, Chip } from "./shapes.ts";
+import { unmet } from "./visibility.ts";
 
 export interface GeneralData extends Held {
   /** Whether the reader may change anything (only the owner). */
@@ -229,16 +232,6 @@ function Status(props: { readonly at: Place; readonly data: GeneralData; readonl
 
 function Current(props: Shared & { readonly setting: Setting }) {
   const { setting, data, actions } = props;
-  if (ELSEWHERE[setting.key] !== undefined) {
-    return h("div", { className: "gs-fixed" }, [
-      h("span", {}, shown(setting)),
-      !data.mayEdit ? null : ELSEWHERE[setting.key] === "hours"
-        ? h(Tooltip, { text: "Opens the page where the hours and their zone are set.", control: true,
-          children: h("a", { className: "gs-link", ...props.hours }, "Change on Hours") })
-        : note("span", "The switch that pauses AFClaude is in the bar at the top, on every page.",
-          { className: "gs-muted" }, "Switched at the top of the screen"),
-    ]);
-  }
   if (!data.mayEdit || fixed(setting)) {
     return h("div", { className: "gs-fixed" }, note("span",
       fixed(setting) ? "It is not changed here." : "Only the owner can change it.",
@@ -247,31 +240,29 @@ function Current(props: Shared & { readonly setting: Setting }) {
   return h(Control, { setting, actions });
 }
 
+const hasDefault = (setting: Setting): boolean => setting.default !== null && setting.default !== "unset";
+
 function Row(props: Shared & { readonly setting: Setting }) {
   const { setting, data, actions } = props;
   const meta = textsOf(setting.key);
   const changed = differs(setting) && !fixed(setting);
-  const back = data.mayEdit && resettable(setting) && changed;
   const why = fixed(setting) ? [] : unadvised(setting.key, data.settings);
-  return h("li", { className: `gs-row${changed ? " gs-row--changed" : ""}`, "data-setting": setting.key }, [
-    note("h3", join([meta.about, `Now: ${shown(setting)}.`]), { className: "gs-name" }, meta.name),
+  const standard = hasDefault(setting) ? ` Default: ${shown(setting, setting.default)}.` : "";
+  return h("li", { className: ["gs-row", changed ? "gs-row--changed" : "", why.length > 0 ? "gs-row--bad" : ""]
+    .filter((name) => name !== "").join(" "), "data-setting": setting.key }, [
+    note("h3", join([meta.about, `Now: ${shown(setting)}.${standard}`]), { className: "gs-name" }, meta.name),
     h(Current, { ...props }),
     ...why.map((reason) => note("p", "Why this value is not recommended. It is saved all the same.",
       { key: reason, className: "gs-warn", role: "status" }, `Not advised: ${reason}`)),
-    fixed(setting) ? null
-      // the line is there without a default too: "Saved" and "Undo" stand in it
-      : h("div", { className: "gs-foot" }, [
-        // a refusal takes the default's place in the line, so that nothing below moves
-        data.problem?.at === setting.key || setting.default === null || setting.default === "unset" ? null : back ? [
-          note("span", "This differs from what AFClaude comes with.", { key: "mark", className: "gs-mark" },
-            "Changed"),
-          h(Press, { key: "back", label: `Back to ${shown(setting, setting.default)}`, className: "link-button",
-            name: `Back to default: ${meta.name}`, tip: "Sets it back to the default. You can undo that.",
-            onClick: () => actions.reset([setting.key], setting.key) }),
-        ] : note("span", "What AFClaude comes with.", { className: "gs-muted" },
-          changed ? `Changed. Default: ${shown(setting, setting.default)}` : `Default: ${shown(setting, setting.default)}`),
-        h(Status, { at: setting.key, data, actions }),
-      ]),
+    // its room is there before a change: nothing moves when "Saved" and "Undo" arrive
+    fixed(setting) ? null : h("div", { className: "gs-foot" }, [
+      // a refusal takes the way back's place in the line, so that nothing below moves
+      data.problem?.at !== setting.key && data.mayEdit && resettable(setting) && changed
+        ? h(Press, { key: "back", label: `Back to ${shown(setting, setting.default)}`, className: "link-button",
+          name: `Back to default: ${meta.name}`, tip: "Sets it back to the default. You can undo that.",
+          onClick: () => actions.reset([setting.key], setting.key) }) : null,
+      h(Status, { at: setting.key, data, actions }),
+    ]),
   ]);
 }
 
@@ -299,9 +290,8 @@ function Reset(props: { readonly at: Place; readonly label: string; readonly set
           onClick: () => setAsked(false) }),
       ]),
     ]) : h("div", { className: "gs-foot" }, [
-      h(Press, { label: props.label, className: "button button--quiet", disabled: changed.length === 0,
-        tip: changed.length === 0 ? "Everything here is at its default already."
-          : "Shows what would change, before anything does.", onClick: () => setAsked(true) }),
+      changed.length === 0 ? null : h(Press, { label: props.label, className: "link-button",
+        tip: "Shows what would change, before anything does.", onClick: () => setAsked(true) }),
       h(Status, { at: props.at, data: props.data, actions: props.actions }),
     ]),
   ]);
@@ -311,42 +301,116 @@ const rows = (props: Shared, settings: readonly Setting[], label: string) =>
   h("ul", { className: "gs-list", "aria-label": label },
     settings.map((setting) => h(Row, { key: setting.key, ...props, setting })));
 
-/** "2 changed, 1 not advised": seen without opening the group. */
-export function counts(settings: readonly Setting[], all: readonly Setting[]): string {
-  const changed = settings.filter((setting) => editable(setting) && differs(setting)).length;
-  const bad = settings.filter((setting) => !fixed(setting) && unadvised(setting.key, all).length > 0).length;
-  return [changed > 0 ? `${changed} changed` : null, bad > 0 ? `${bad} not advised` : null]
-    .filter((part) => part !== null).join(", ");
+/** What differs from the default, of these. */
+const changedOf = (settings: readonly Setting[]): readonly Setting[] =>
+  settings.filter((setting) => !fixed(setting) && differs(setting));
+
+/** A group as a tile: its name, a filled square per changed setting, and what is not advised. */
+function Door(props: { readonly group: Group; readonly all: readonly Setting[]; readonly open: string | null;
+  readonly onPress: () => void }) {
+  const { group, open } = props;
+  const changed = changedOf(group.settings).length;
+  const bad = group.settings.filter((setting) => !fixed(setting)
+    && unadvised(setting.key, props.all).length > 0).length;
+  const state = changed === 0 ? "Everything as AFClaude comes with it." : `${changed} changed.`;
+  return h(Block, { project: null, name: group.name, className: "gs-door",
+    tip: `Holds: ${group.settings.map((setting) => textsOf(setting.key).name).slice(0, 4).join(", ")}${
+      group.settings.length > 4 ? " and more" : ""}. ${state}`,
+    onOpen: props.onPress, open: open === group.id,
+    look: open === null || open === group.id ? "full" : "drained",
+    ...(bad === 0 ? {} : { status: h(Chip, { tone: "warn", children: `${bad} not advised` }) }),
+    line: h("span", { className: "gs-squares", role: "img", "aria-label": `${changed} changed` },
+      Array.from({ length: changed }, (_, at) => h("i", { key: at }))),
+  });
+}
+
+/** Where a setting that is not here is set, or why it has no effect now, and the way there. */
+function Away(props: Shared & { readonly setting: Setting; readonly onShow: (key: string) => void }) {
+  const { setting, data } = props;
+  const meta = textsOf(setting.key);
+  const need = unmet(setting.key, valuesOf(data.settings));
+  const to = need === null ? setting.key : need.to;
+  const place = ELSEWHERE[to];
+  const onHours = place === "hours" ? h(Tooltip, { text: "Opens the page it is set on.", control: true,
+    children: h("a", { className: "gs-link", ...props.hours }, "Open Hours") }) : null;
+  return h("li", { className: "gs-row gs-row--away", "data-setting": setting.key }, [
+    note("h3", meta.about, { className: "gs-name" }, meta.name),
+    need !== null ? h("p", { className: "gs-why" }, need.why)
+      : h("p", { className: "gs-why" }, place === "hours" ? `Set on Hours. Now: ${shown(setting)}.`
+        : `Switched at the top of the screen. Now: ${shown(setting)}.`),
+    onHours ?? (need === null || place === "pause" ? null
+      : h(Press, { label: `Go to ${textsOf(to).name}`, className: "chip flow", tip: "Shows it, to choose there.",
+        onClick: () => props.onShow(to) })),
+  ]);
+}
+
+/** The settings whose name, explanation or group holds every word typed. */
+export function found(settings: readonly Setting[], query: string): readonly Setting[] {
+  const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "");
+  if (words.length === 0) return [];
+  return settings.filter((setting) => {
+    if (GONE.has(setting.key)) return false;
+    const meta = textsOf(setting.key);
+    const group = GROUPS.find((one) => one.id === groupOf(setting))?.name ?? "";
+    const text = `${meta.name} ${plain(meta.about)} ${group}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
 }
 
 export function GeneralSettings(props: GeneralProps) {
   const { data, actions } = props;
-  const { important, groups } = grouped(data.settings);
-  return h("div", { className: "general" }, [
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const [goTo, setGoTo] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (goTo === null) return;
+    const row = root.current?.querySelector?.(`.gs-panel [data-setting="${goTo}"]`);
+    row?.scrollIntoView?.({ block: "center" });
+    setGoTo(null);
+  }, [goTo]);
+  const here = onPage(data.settings);
+  const hits = found(data.settings, query);
+  const show = (key: string): void => {
+    const setting = data.settings.find((one) => one.key === key)!;
+    setQuery("");
+    setOpen(groupOf(setting));
+    setGoTo(key);
+  };
+  // one just set back stays until the next change, so that its "Undo" has its place
+  const changed = here.filter((setting) => !fixed(setting) && (differs(setting) || data.done?.at === setting.key));
+  return h("div", { className: "general", ref: root }, [
     data.mayEdit ? null : note("p", "These settings steer AFClaude for everyone, so only the owner changes them.",
-      { className: "gs-warn", role: "status" }, "You can read these. Only the owner can change them."),
-    h("section", null, [
-      h("h2", null, h("span", {}, "Most used")),
-      rows(props, important, "Most used settings"),
-      h(Reset, { at: "group:important", label: "Reset these", settings: important, data, actions }),
-    ]),
-    h("section", null, [
-      h("h2", null, h("span", {},
-        "All other settings")),
-      ...groups.map((group) => {
-        const count = counts(group.settings, data.settings);
-        return h("details", { key: group.id, className: "gs-group", "data-group": group.id }, [
-          h("summary", null, [h("span", { key: "name" }, group.name),
-            count === "" ? null : h(Tooltip, { key: "count", text: "Set differently from what AFClaude comes with, or against its advice.",
-              children: h("span", { className: "gs-count" }, count) })]),
-          rows(props, group.settings, group.name),
-          group.settings.some(resettable)
-            ? h(Reset, { at: `group:${group.id}`, label: "Reset this group", settings: group.settings, data, actions })
-            : null,
-        ]);
-      }),
-    ]),
-    h("div", { className: "gs-all" },
-      h(Reset, { at: "all", label: "Reset all settings", settings: data.settings, data, actions })),
+      { key: "read", className: "gs-warn", role: "status" }, "You can read these. Only the owner can change them."),
+    h(Tooltip, { key: "search", control: true, className: "gs-search",
+      text: "Finds any setting by a word of its name or of what it is for, also one that is not shown now.",
+      children: h("input", { type: "search", "aria-label": "Search the settings", placeholder: "Search settings",
+        value: query, autocomplete: "off",
+        onInput: (event: Event) => setQuery((event.target as HTMLInputElement).value) }) }),
+    query.trim() !== "" ? h("section", { key: "found", "aria-label": "Found" }, hits.length === 0
+      ? h("p", { className: "empty" }, "No setting has these words.")
+      : h("ul", { className: "gs-list" }, hits.map((setting) => here.includes(setting)
+        ? h(Row, { key: setting.key, ...props, setting })
+        : h(Away, { key: setting.key, ...props, setting, onShow: show }))))
+      : [
+        changed.length === 0 && data.done?.at !== "all" ? null : h("section", { key: "changed" }, [
+          h("div", { key: "head", className: "gs-head" }, [
+            h("h2", null, "Changed by you"),
+            h(Reset, { at: "all", label: "Reset all", settings: here, data, actions }),
+          ]),
+          rows(props, changed, "Changed by you"),
+        ]),
+        h(Blocks, { key: "groups", kind: "pairs", choice: true, className: "gs-groups" },
+          grouped(here).flatMap((group) => [
+            h(Door, { key: group.id, group, all: data.settings, open,
+              onPress: () => setOpen(open === group.id ? null : group.id) }),
+            open !== group.id ? null : h("section", { key: `${group.id} panel`, className: "gs-panel",
+              "data-group": group.id, "aria-label": group.name }, [
+              rows(props, group.settings, group.name),
+              group.settings.some(resettable) ? h(Reset, { at: `group:${group.id}`, label: "Reset this group",
+                settings: group.settings, data, actions }) : null,
+            ]),
+          ])),
+      ],
   ]);
 }
