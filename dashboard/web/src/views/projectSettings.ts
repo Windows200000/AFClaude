@@ -164,7 +164,8 @@ export function ProjectSettings(props: {
       : ROLE_COLORS.find((role) => role.id === entry.id)!.about;
     const attributes = themed(entry.key, entry.color);
     const state = `${on ? " cp-project--on" : ""}${off ? " cp-project--hidden" : ""}`;
-    return h("span", { ...attributes, className: `${attributes.className} cp-project${state}` },
+    return h("span", { ...attributes, className: `${attributes.className} cp-project flow${state}`,
+      "data-on": on ? "true" : "false" },
       h(Tooltip, { control: true, short: !mayEdit ? short : on ? `${short} Being edited.`
           : `${short} Press to change it.`, verbose: `${short} ${entry.color}. ${more}`,
         children: h("button", {
@@ -225,7 +226,7 @@ export function ProjectSettings(props: {
         short: own ? "Go back to the shared colours." : "Change colours for yourself only.",
         verbose: "On: you start from the shared colours, and what you change only you see. A new project then asks "
           + "you for your colour. Off: you see the shared colours again, and yours are kept for next time.",
-        children: h("button", { type: "button", className: "cp-switch", role: "switch",
+        children: h("button", { type: "button", className: "cp-switch flow", role: "switch",
           "aria-checked": own ? "true" : "false", onClick: toggle },
         h("span", { className: "cp-knob", "aria-hidden": "true" }), "Only for me") }),
       h("p", { className: "cp-whose-text", "aria-live": "polite" },

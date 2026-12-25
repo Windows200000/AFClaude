@@ -517,19 +517,19 @@ function CheckButton(props: { readonly id: string; readonly label: string; reado
     children: h("button", {
       type: "button",
       name: props.id,
-      className: `cp-check cp-check--${props.id}`,
+      className: `cp-check cp-check--${props.id} flow flow--edged`,
       "aria-pressed": props.on ? "true" : "false",
       onClick: props.press,
       ...(props.colors === undefined ? {} : { style: props.colors }),
     }, props.label) });
 }
 
-/** The "others" button is split into the other projects' own colours. */
+/** The "others" button runs softly through the other projects' own colours. */
 function otherStripes(others: readonly NamedColor[]): Record<string, string> {
   const colors = (others.length === 0 ? ["#6e6e88"] : others.slice(0, 4).map((other) => other.color))
     .map(underWhite);
   const part = 100 / colors.length;
-  const stops = colors.map((color, at) => `${color} ${at * part}% ${(at + 1) * part}%`);
+  const stops = colors.map((color, at) => `${color} ${(at + 0.5) * part}%`);
   return { "--a": colors[0]!, "--b": colors.at(-1)!, "--fill": `linear-gradient(105deg, ${stops.join(", ")})` };
 }
 
