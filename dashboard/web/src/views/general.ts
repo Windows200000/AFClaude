@@ -1,0 +1,353 @@
+// Settings, General (design F10): the few important settings at once, every other one folded into a group
+// with a plain name (D-075). Each explains itself, says when it differs from its default and goes back to it,
+// says why a value is not recommended (D-479), and a saved change or reset can be taken back.
+import { h, type ComponentChildren } from "preact";
+import { useState } from "preact/hooks";
+import { Tooltip } from "../components/tooltip.ts";
+import { join, type Text } from "../glossary.ts";
+import { note } from "./explain.ts";
+import type { LinkProps } from "./projects.ts";
+import { LOG_NAMES, SETTING_TEXTS, type Meta } from "./generalTexts.ts";
+import { AUTO, differs, editable, ELSEWHERE, fixed, grouped, resettable, toReset, unadvised,
+  type Held, type Place, type Setting, type Value } from "./generalModel.ts";
+
+export interface GeneralData extends Held {
+  /** Whether the reader may change anything (only the owner). */
+  readonly mayEdit: boolean;
+}
+
+export interface GeneralActions {
+  set(key: string, value: Value): void;
+  reset(keys: readonly string[], at: Place): void;
+  undo(): void;
+  dismiss(): void;
+}
+
+export interface GeneralProps {
+  readonly data: GeneralData;
+  readonly actions: GeneralActions;
+  /** The Hours page. */
+  readonly hours: LinkProps;
+}
+
+export function textsOf(key: string): Meta {
+  const meta = SETTING_TEXTS[key];
+  if (meta === undefined) throw new Error(`no plain name for the setting ${key}`);
+  return meta;
+}
+
+const DAY_WORDS: Readonly<Record<string, string>> = {
+  mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun",
+};
+
+function hoursText(value: Value): string {
+  const days = Object.entries((value ?? {}) as Record<string, { start: string; n: number } | null>);
+  const one = (window: { start: string; n: number } | null): string => window === null ? "off"
+    : `${window.start} for ${window.n * 5} h`;
+  const words = new Set(days.map(([, window]) => one(window)));
+  if (words.size === 1) return words.has("off") ? "Every day off" : `Every day from ${[...words][0]}`;
+  const off = days.filter(([, window]) => window === null).map(([day]) => DAY_WORDS[day] ?? day);
+  return off.length === 0 ? "Different by day" : `Different by day, off on ${off.join(", ")}`;
+}
+
+/** A value in words, as the page shows it. */
+export function shown(setting: Setting, value: Value = setting.value): string {
+  const meta = textsOf(setting.key);
+  const unit = meta.unit === undefined ? "" : meta.unit === "%" || meta.unit === "×" ? meta.unit : ` ${meta.unit}`;
+  if (setting.key === "automation_paused") return value === true ? "Paused" : "On";
+  if (value === null || value === "") return "none";
+  switch (setting.type) {
+    case "bool": case "boolean": return value === true ? "On" : "Off";
+    case "secret": return value === true ? "Set" : "Not set";
+    case "enum": return meta.labels?.[String(value)] ?? String(value);
+    case "window_days": return hoursText(value);
+    case "auto|number": return value === AUTO ? "Automatic" : `${String(value)}${unit}`;
+    case "number": return `${String(value)}${unit}`;
+    case "address_ranges": return (value as string[]).join(", ") || "none";
+    case "group_map": return (value as { group: string; grant: string }[])
+      .map((item) => `${item.group}: ${item.grant}`).join(", ") || "none";
+    case "component_days": return Object.entries(value as Record<string, number>)
+      .map(([log, days]) => `${LOG_NAMES[log] ?? log} ${days} days`).join(", ") || "none";
+    case "login_rate": {
+      const rate = value as Record<string, number>;
+      return `${rate["account_failures"]} per account, ${rate["ip_failures"]} per address, in ${rate["window_min"]} min`;
+    }
+    default: return String(value);
+  }
+}
+
+function Press(props: { readonly label: ComponentChildren; readonly tip: Text; readonly on?: boolean;
+  readonly name?: string; readonly className?: string; readonly disabled?: boolean; readonly onClick: () => void }) {
+  return h(Tooltip, {
+    text: props.tip,
+    control: true,
+    children: h("button", {
+      type: "button",
+      className: props.className ?? "chip flow",
+      disabled: props.disabled === true,
+      ...(props.on === undefined ? {} : { "aria-pressed": props.on ? "true" : "false" }),
+      ...(props.name === undefined ? {} : { "aria-label": props.name }),
+      onClick: props.onClick,
+    }, props.label),
+  });
+}
+
+/** Keeps a number to the decimals its step has, so that 1.1 + 0.1 is 1.2. */
+const tidy = (value: number): number => Math.round(value * 100) / 100;
+
+function Stepper(props: { readonly name: string; readonly value: number; readonly min: number; readonly max: number;
+  readonly step: number; readonly unit: string | undefined; readonly onSet: (value: number) => void }) {
+  const { value, min, max, step } = props;
+  const to = (next: number): number => tidy(Math.min(max, Math.max(min, next)));
+  return h("span", { className: "gs-step" }, [
+    h(Press, { label: "−", className: "button button--quiet gs-by", name: `Less: ${props.name}`,
+      disabled: value <= min, tip: `Lowers it by ${step}, down to ${min} at the least.`,
+      onClick: () => props.onSet(to(value - step)) }),
+    h(Tooltip, { text: `Type a number from ${min} to ${max}. It is saved when you leave the field.`, control: true,
+      children: h("input", { type: "text", inputMode: "decimal", className: "gs-number", "aria-label": props.name,
+        value: String(value), size: Math.max(3, String(value).length),
+        onChange: (event: Event) => {
+          const input = event.target as HTMLInputElement;
+          const typed = input.value.trim().replace(",", ".");
+          input.value = String(value);
+          props.onSet(typed === "" ? Number.NaN : Number(typed));
+        } }) }),
+    props.unit === undefined ? null : note("span", "What the number counts.", { className: "gs-unit" }, props.unit),
+    h(Press, { label: "+", className: "button button--quiet gs-by", name: `More: ${props.name}`,
+      disabled: value >= max, tip: `Raises it by ${step}, up to ${max} at the most.`,
+      onClick: () => props.onSet(to(value + step)) }),
+  ]);
+}
+
+function TextBox(props: { readonly name: string; readonly value: string; readonly type?: string;
+  readonly tip: string; readonly onSet: (value: string) => void }) {
+  return h(Tooltip, { text: props.tip, control: true, children: h("input", { type: props.type ?? "text",
+    className: "gs-text", "aria-label": props.name, value: props.value,
+    onChange: (event: Event) => props.onSet((event.target as HTMLInputElement).value.trim()) }) });
+}
+
+const RATE_PARTS = [["account_failures", "per account"], ["ip_failures", "per address"], ["window_min", "minutes"]] as const;
+
+/** The control for one value, by its type. */
+function Control(props: { readonly setting: Setting; readonly actions: GeneralActions }) {
+  const { setting, actions } = props;
+  const meta = textsOf(setting.key);
+  const set = (value: Value): void => actions.set(setting.key, value);
+  const min = setting.min ?? 0;
+  const max = setting.max ?? 1_000_000;
+  const step = meta.step ?? 1;
+  const choices = (values: readonly string[]) => h("div", { className: "chips", role: "group",
+    "aria-label": meta.name }, values.map((choice) => {
+    const label = meta.labels?.[choice] ?? choice;
+    return h(Press, { key: choice, label, on: setting.value === choice, tip: `Chooses “${label}”.`,
+      onClick: () => set(choice) });
+  }));
+  switch (setting.type) {
+    case "bool":
+      return h(Press, { label: setting.value === true ? "On" : "Off", on: setting.value === true,
+        className: "chip flow gs-switch", name: meta.name,
+        tip: setting.value === true ? "Filled: it is on. Press to switch it off." : "It is off. Press to switch it on.",
+        onClick: () => set(setting.value !== true) });
+    case "enum": return choices(setting.choices ?? []);
+    case "number":
+      return h(Stepper, { name: meta.name, value: Number(setting.value), min, max, step, unit: meta.unit,
+        onSet: set });
+    case "auto|number": {
+      const own = setting.value !== AUTO;
+      return h("div", { className: "gs-auto" }, [
+        h("div", { className: "chips", role: "group", "aria-label": meta.name }, [
+          h(Press, { label: "Automatic", on: !own, tip: "AFClaude works the number out itself, from what it measures.",
+            onClick: () => set(AUTO) }),
+          h(Press, { label: "My number", on: own, tip: "You give the number, and it stays as you set it.",
+            onClick: () => { if (!own) set(setting.key === "reserve_threshold" ? 85 : 10); } }),
+        ]),
+        own ? h(Stepper, { name: meta.name, value: Number(setting.value), min, max, step, unit: meta.unit,
+          onSet: set }) : null,
+      ]);
+    }
+    case "login_rate": {
+      const rate = setting.value as Record<string, number>;
+      return h("div", { className: "gs-rows" }, RATE_PARTS.map(([part, words]) => h("div", { key: part,
+        className: "gs-line" }, h(Stepper, { name: `${meta.name} ${words}`, value: rate[part] ?? 0, min: 1,
+        max: 1000, step: 1, unit: words, onSet: (value) => set({ ...rate, [part]: value }) }))));
+    }
+    case "component_days": {
+      const logs = setting.value as Record<string, number>;
+      const free = Object.keys(LOG_NAMES).filter((log) => !(log in logs));
+      return h("div", { className: "gs-rows" }, [
+        ...Object.entries(logs).map(([log, days]) => h("div", { key: log, className: "gs-line" }, [
+          note("span", "Which part of AFClaude wrote these lines.", { className: "gs-log" }, LOG_NAMES[log] ?? log),
+          h(Stepper, { name: LOG_NAMES[log] ?? log, value: days, min: 1, max: 3650, step: 1, unit: "days",
+            onSet: (value) => set({ ...logs, [log]: value }) }),
+          h(Press, { label: "Remove", className: "link-button", name: `Remove ${LOG_NAMES[log] ?? log}`,
+            tip: "This log is then kept as long as the others.", onClick: () => {
+              const { [log]: _, ...rest } = logs;
+              set(rest);
+            } }),
+        ])),
+        free.length === 0 ? null : h(Tooltip, { text: "Gives one more log a time of its own.", control: true,
+          children: h("select", { className: "gs-text", "aria-label": "Add a log", value: "",
+            onChange: (event: Event) => {
+              const log = (event.target as HTMLSelectElement).value;
+              if (log !== "") set({ ...logs, [log]: 14 });
+            } }, [h("option", { key: "", value: "" }, "Add a log…"),
+            ...free.map((log) => h("option", { key: log, value: log }, LOG_NAMES[log]))]) }),
+      ]);
+    }
+    case "address_ranges":
+      return h(TextBox, { name: meta.name, value: (setting.value as string[]).join(", "),
+        tip: "Addresses or ranges, separated by commas. Empty: no server in front is trusted.",
+        onSet: (text) => set(text.split(",").map((part) => part.trim()).filter((part) => part !== "")) });
+    case "text":
+      return h(TextBox, { name: meta.name, value: String(setting.value),
+        ...(setting.key === "backup_time" ? { type: "time" } : {}),
+        tip: setting.key === "backup_time" ? "Sets the time, in hours and minutes." : "Saved when you leave the field.",
+        onSet: set });
+    default: throw new Error(`no control for the setting ${setting.key} of type ${setting.type}`);
+  }
+}
+
+interface Shared {
+  readonly data: GeneralData;
+  readonly actions: GeneralActions;
+  readonly hours: LinkProps;
+}
+
+/** What became of the last change made at `at`; its line has its room already. */
+function Status(props: { readonly at: Place; readonly data: GeneralData; readonly actions: GeneralActions }) {
+  const { at, data, actions } = props;
+  if (data.problem?.at === at) {
+    return h("span", { className: "gs-problem", role: "alert" }, [
+      note("span", "Why your change is not in force, and what to do.", {}, data.problem.text),
+      h(Press, { label: "Dismiss", className: "link-button", tip: "Puts this notice away.", onClick: actions.dismiss }),
+    ]);
+  }
+  if (data.done?.at !== at) return null;
+  return h("span", { className: "gs-done", role: "status" }, [
+    note("span", "Your change is in force now.", {}, data.done.what),
+    h(Press, { label: "Undo", className: "link-button", tip: "Takes it back: everything is as before.",
+      onClick: actions.undo }),
+  ]);
+}
+
+function Current(props: Shared & { readonly setting: Setting }) {
+  const { setting, data, actions } = props;
+  if (ELSEWHERE[setting.key] !== undefined) {
+    return h("div", { className: "gs-fixed" }, [
+      note("span", "How it stands now.", {}, shown(setting)),
+      !data.mayEdit ? null : ELSEWHERE[setting.key] === "hours"
+        ? h(Tooltip, { text: "Opens the page where the hours and their zone are set.", control: true,
+          children: h("a", { className: "gs-link", ...props.hours }, "Change on Hours") })
+        : note("span", "The switch that pauses AFClaude is in the bar at the top, on every page.",
+          { className: "gs-muted" }, "Switched at the top of the screen"),
+    ]);
+  }
+  if (!data.mayEdit || fixed(setting)) {
+    return h("div", { className: "gs-fixed" }, note("span",
+      fixed(setting) ? "How it stands. It is not changed here." : "How it stands. Only the owner can change it.",
+      {}, shown(setting)));
+  }
+  return h(Control, { setting, actions });
+}
+
+function Row(props: Shared & { readonly setting: Setting }) {
+  const { setting, data, actions } = props;
+  const meta = textsOf(setting.key);
+  const changed = differs(setting) && !fixed(setting);
+  const back = data.mayEdit && resettable(setting) && changed;
+  const why = fixed(setting) ? [] : unadvised(setting.key, data.settings);
+  return h("li", { className: `gs-row${changed ? " gs-row--changed" : ""}`, "data-setting": setting.key }, [
+    note("h3", join([meta.about, `Now: ${shown(setting)}.`]), { className: "gs-name" }, meta.name),
+    h(Current, { ...props }),
+    ...why.map((reason) => note("p", "Why this value is not recommended. It is saved all the same.",
+      { key: reason, className: "gs-warn", role: "status" }, `Not advised: ${reason}`)),
+    fixed(setting) || setting.default === null || setting.default === "unset" ? null
+      : h("div", { className: "gs-foot" }, [
+        back ? [
+          note("span", "This differs from what AFClaude comes with.", { key: "mark", className: "gs-mark" },
+            "Changed"),
+          h(Press, { key: "back", label: `Back to ${shown(setting, setting.default)}`, className: "link-button",
+            name: `Back to default: ${meta.name}`, tip: "Sets it back to the default. You can undo that.",
+            onClick: () => actions.reset([setting.key], setting.key) }),
+        ] : note("span", "What AFClaude comes with.", { className: "gs-muted" },
+          changed ? `Changed. Default: ${shown(setting, setting.default)}` : `Default: ${shown(setting, setting.default)}`),
+        h(Status, { at: setting.key, data, actions }),
+      ]),
+  ]);
+}
+
+/** Back to the defaults for several (D-075): first what would change, then it is done, and can be undone. */
+function Reset(props: { readonly at: Place; readonly label: string; readonly settings: readonly Setting[];
+  readonly data: GeneralData; readonly actions: GeneralActions }) {
+  const [asked, setAsked] = useState(false);
+  const changed = toReset(props.settings);
+  if (!props.data.mayEdit) return null;
+  return h("div", { className: "gs-reset" }, [
+    asked && changed.length > 0 ? h("div", { className: "gs-confirm", role: "group",
+      "aria-label": "Confirm the reset" }, [
+      note("p", "What the reset changes. It can be undone.", { className: "gs-warn" },
+        `This sets ${changed.length} setting${changed.length === 1 ? "" : "s"} back to the default:`),
+      h("ul", { className: "gs-changes" }, changed.map((setting) => h("li", { key: setting.key }, note("span",
+        textsOf(setting.key).about, {}, `${textsOf(setting.key).name}: now ${shown(setting)}, default ${
+          shown(setting, setting.default)}`)))),
+      h("div", { className: "actions" }, [
+        h(Press, { label: "Reset", className: "button", tip: "Sets all of these back. You can undo it.",
+          onClick: () => {
+            setAsked(false);
+            props.actions.reset(changed.map((setting) => setting.key), props.at);
+          } }),
+        h(Press, { label: "Cancel", className: "button button--quiet", tip: "Changes nothing.",
+          onClick: () => setAsked(false) }),
+      ]),
+    ]) : h("div", { className: "gs-foot" }, [
+      h(Press, { label: props.label, className: "button button--quiet", disabled: changed.length === 0,
+        tip: changed.length === 0 ? "Everything here is at its default already."
+          : "Shows what would change, before anything does.", onClick: () => setAsked(true) }),
+      h(Status, { at: props.at, data: props.data, actions: props.actions }),
+    ]),
+  ]);
+}
+
+const rows = (props: Shared, settings: readonly Setting[], label: string) =>
+  h("ul", { className: "gs-list", "aria-label": label },
+    settings.map((setting) => h(Row, { key: setting.key, ...props, setting })));
+
+/** "2 changed, 1 not advised": seen without opening the group. */
+export function counts(settings: readonly Setting[], all: readonly Setting[]): string {
+  const changed = settings.filter((setting) => editable(setting) && differs(setting)).length;
+  const bad = settings.filter((setting) => !fixed(setting) && unadvised(setting.key, all).length > 0).length;
+  return [changed > 0 ? `${changed} changed` : null, bad > 0 ? `${bad} not advised` : null]
+    .filter((part) => part !== null).join(", ");
+}
+
+export function GeneralSettings(props: GeneralProps) {
+  const { data, actions } = props;
+  const { important, groups } = grouped(data.settings);
+  return h("div", { className: "general" }, [
+    data.mayEdit ? null : note("p", "These settings steer AFClaude for everyone, so only the owner changes them.",
+      { className: "gs-warn", role: "status" }, "You can read these. Only the owner can change them."),
+    h("section", null, [
+      h("h2", null, note("span", "The settings that matter most often.", {}, "Most used")),
+      rows(props, important, "Most used settings"),
+      h(Reset, { at: "group:important", label: "Reset these", settings: important, data, actions }),
+    ]),
+    h("section", null, [
+      h("h2", null, note("span", "Everything else, sorted by what it is about. Open a group to see it.", {},
+        "All other settings")),
+      ...groups.map((group) => {
+        const count = counts(group.settings, data.settings);
+        return h("details", { key: group.id, className: "gs-group", "data-group": group.id }, [
+          h("summary", null, h(Tooltip, { text: "Press to show or hide these settings.",
+            children: [h("span", { key: "name" }, group.name),
+              count === "" ? null : h("span", { key: "count", className: "gs-count" }, count)] })),
+          rows(props, group.settings, group.name),
+          group.settings.some(resettable)
+            ? h(Reset, { at: `group:${group.id}`, label: "Reset this group", settings: group.settings, data, actions })
+            : null,
+        ]);
+      }),
+    ]),
+    h("div", { className: "gs-all" },
+      h(Reset, { at: "all", label: "Reset all settings", settings: data.settings, data, actions })),
+  ]);
+}
