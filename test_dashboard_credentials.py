@@ -148,7 +148,8 @@ class Secrets(Case):
         """By name, over all actions: a new one with such a param has to declare it or be named here."""
         harmless = {("install.moved", "sha256"), ("backup.record", "sha256"), ("backup.prune", "keep"),
                     ("decision.seed", "keep"), ("machine.seen", "token_id"), ("typed.record", "text_sha256"),
-                    ("auth.mds_store", "sha256")}       # the hash of a public list
+                    ("auth.mds_store", "sha256"),       # the hash of a public list
+                    ("notice.post", "replaces")}        # the id of the notice it replaces
         # the id and version of the password row a sign-in was checked against: numbers, no secret
         harmless |= {(a, p) for a in ("auth.session_login", "auth.remember_device")
                      for p in ("password_id", "password_version")}
