@@ -5008,6 +5008,7 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
                                            ("interpretation", interpretation), ("date", date),
                                            ("status", status))}
     t = store._text(title, "title", required=True)
+    decisions.check_title(t or "")
     if author == "owner" and not quotes:
         raise ValueError("an owner's decision needs the owner's exact words (words)")
     f["words"] = '" ... "'.join(quotes) if quotes else None     # rendered inside one pair of quotes
@@ -5158,6 +5159,8 @@ def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: An
             changes[k] = store.check_decision_slug(conn, v, cur["project_id"], cur["id"]) if v is not None else None
         else:
             changes[k] = store._text(v, k, required=k == "title")
+    if changes.get("title") not in (None, cur["title"]):
+        decisions.check_title(changes["title"])
     if _protected(cur) and ("words" in changes or "summary" in changes):
         raise ValueError(f"{cur['id']} is the owner's or confirmed by the owner: its words and summary are not "
                          "edited, by anyone (D-104, D-285). A rewording is the task-manager's proposal: add it as "

@@ -141,6 +141,8 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            proposal
     tasks.py decision resolve ID ID2 --keep ID|both [--words W]   settle an open conflict (D-588)
     tasks.py decision ask ID ID2 [--note T]   ask again about one the answer didn't settle
+    tasks.py decision area TOPIC...        their current decisions in full (words, keywords)
+    tasks.py decision long-titles          entries whose title is over the limit (reads only)
     tasks.py decision uncovered --since "YYYY-MM-DD [HH:MM]"   owner messages with parts no entry quotes
     tasks.py decision covered REF --in D-n | --nothing WHY [--part ID]   mark such a part (D-588)
     tasks.py decision link ID refines|requires|conflicts TO [--remove]   relate two decisions
@@ -192,6 +194,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import textwrap
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
@@ -200,6 +203,7 @@ from zoneinfo import ZoneInfo
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import store  # noqa: E402  (reads)
+import decisions  # noqa: E402  (pure: the entry text, the writing rules)
 import actions  # noqa: E402  (every write: validation, one transaction, audit row)
 import manager_launch  # noqa: E402  (D-260: the task-manager launch choices)
 import identity  # noqa: E402  (phase 5a A2: who is acting)
@@ -1030,6 +1034,17 @@ def repeat_add(argv, e):
     return shlex.join(["python3", "tasks.py", *argv, *extra]).replace("MAYBE_OR_FIRM", "--maybe|--firm")
 
 
+def repeat_title(argv):
+    """The refused `decision add` again with the title left to shorten."""
+    out = list(argv)
+    for i, a in enumerate(out):
+        if a == "--title":
+            out[i + 1] = "SHORTER TITLE"
+        elif a.startswith("--title="):
+            out[i] = "--title=SHORTER TITLE"
+    return shlex.join(["python3", "tasks.py", *out])
+
+
 def decision_write(conn, args):
     """decision add|edit|expire|delete|confirm|resolve|link|topics: one audited action each."""
     dc = args.decision_cmd
@@ -1124,6 +1139,25 @@ def run_decision(conn, args):
             return decision_write(conn, args)
         except decisions.Unjudged as e:
             raise ValueError(f"{e}\n\nRepeat with:\n{repeat_add(args.argv, e)}") from e
+        except decisions.TitleTooLong as e:
+            raise ValueError(f"{e}\n\nRepeat with:\n{repeat_title(args.argv)}") from e
+    if dc == "area":
+        entries = store.list_decision_entries(conn)
+        known = {t for d in entries for t in d["topics"]}
+        unknown = [t for t in args.topics if t not in known]
+        if unknown:
+            raise ValueError(f"no decision has the topic {', '.join(unknown)} (tasks.py decision topics lists them)")
+        entries = visible(conn, "decisions", entries, lambda d: d["project_id"], public_global=True)
+        text = decisions.area_text(entries, args.topics)
+        return dump({"text": text}) if args.json else print(text)
+    if dc == "long-titles":
+        rows = [d for d in store.list_decision_entries(conn, ("active", "partial", "proposed"))
+                if len(d["title"]) > decisions.TITLE_MAX]
+        if args.json:
+            return dump([{"id": d["id"], "length": len(d["title"]), "title": d["title"]} for d in rows])
+        for d in rows:
+            print(f"{d['id']} ({len(d['title'])}) {d['title']}")
+        return print(f"{len(rows)} title(s) over {decisions.TITLE_MAX} characters.")
     if dc == "uncovered":
         return run_uncovered(conn, args)
     if dc == "covered":
@@ -2078,8 +2112,11 @@ def parser():
     q.add_argument("id", nargs="?", help="D-NNN or M-NNN; without it the topics in use are listed")
     q.add_argument("op", nargs="?", choices=("add", "remove"))
     q.add_argument("topics", nargs="*", help="one or more topics")
-    q = dcs.add_parser("add", parents=[js], help="write a decision into the DB")
-    q.add_argument("--title", required=True)
+    q = dcs.add_parser("add", parents=[js], help="write a decision into the DB",
+                       formatter_class=argparse.RawDescriptionHelpFormatter,
+                       epilog=textwrap.fill(decisions.HOW_FULL, 100))
+    q.add_argument("--title", required=True, help="where it is relevant, never the rule; at most "
+                   f"{decisions.TITLE_MAX} characters")
     q.add_argument("--topic", action="append", required=True, help="a topic (repeat; at least one, D-284)")
     q.add_argument("--author", choices=store.DECISION_AUTHORS, required=True,
                    help="owner: the owner's words, active at once (not for an autonomous session); "
@@ -2119,6 +2156,10 @@ def parser():
     q.add_argument("id", metavar="ID")
     q.add_argument("other", metavar="ID2")
     q.add_argument("--note", help="what is still unclear, shown in the question")
+    q = dcs.add_parser("area", parents=[js], help="all current decisions of the topics, in full with words and "
+                       "keywords (load once at a session's start)")
+    q.add_argument("topics", nargs="+", metavar="TOPIC")
+    dcs.add_parser("long-titles", parents=[js], help="current entries whose title is too long (reads only)")
     q = dcs.add_parser("uncovered", parents=[js], help="owner messages with parts no entry quotes (Berlin time)")
     q.add_argument("--since", required=True, metavar="YYYY-MM-DD[ HH:MM]")
     q.add_argument("--until", metavar="YYYY-MM-DD[ HH:MM]")

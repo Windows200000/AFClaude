@@ -269,6 +269,28 @@ class Maybe(Env):
         self.assertIn("MAYBE", str(cm.exception))
 
 
+class Writing(Env):
+    LONG = "The export button is always green and never red, on the list page and on every other one, always"
+
+    def test_a_long_title_is_refused_and_never_cut(self):
+        with self.assertRaisesRegex(dec.TitleTooLong, "at most 80"):
+            self.add(self.LONG)
+        self.assertEqual(store.list_decision_entries(self.conn), [])
+        self.add()
+        with self.assertRaises(dec.TitleTooLong):
+            self.do("decision.edit", decision="D-001", title=self.LONG)
+
+    def test_an_area_is_printed_whole_with_keywords_and_marks(self):
+        self.add(maybe=True)
+        self.add("Night runs", "runs fill the night", topics=["runs"], keywords=["night"])
+        text = dec.area_text(store.list_decision_entries(self.conn), ["buttons"])
+        first = text.splitlines()[0]
+        self.assertRegex(first, r"Area buttons: 1 current decisions, \d+ characters")
+        for part in (OLD, "keywords: export", "maybe:"):
+            self.assertIn(part, text)
+        self.assertNotIn("Night runs", text)
+
+
 class Coverage(Env):
     MSG = "keep the titles short. and maybe\nshow the keywords too! ok. what time is it?"
 
@@ -328,13 +350,15 @@ class Visibility(Env):
         self.assertNotIn(OLD, str(cm.exception))
 
 
-class Cli(Env):
+class CliEnv(Env):
     def cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = tasks.main(["--db", self.db, "decision", *argv])
         return code, out.getvalue(), err.getvalue()
 
+
+class Cli(CliEnv):
     def test_refusal_gives_the_command_then_conflict_and_resolve(self):
         base = ["add", "--topic", "buttons", "--author", "owner", "--keyword", "export", "--title"]
         self.assertEqual(self.cli(*base, "Export button colour", "--words", OLD)[0], 0)
@@ -358,6 +382,25 @@ class Cli(Env):
         self.assertIn("[maybe]", self.cli("tldr")[1])
         code, out, _ = self.cli("resolve", "D-001", "D-002", "--keep", "D-002")
         self.assertEqual((code, self.get("D-001")), (0, None))
+
+
+class CliWriting(CliEnv):
+    def test_help_refusal_long_titles_and_area(self):
+        with mock.patch.dict(os.environ, {"COLUMNS": "200"}), contextlib.redirect_stdout(io.StringIO()) as out, \
+                self.assertRaises(SystemExit):
+            tasks.main(["decision", "add", "--help"])
+        self.assertIn("Writing a decision", out.getvalue())
+        code, _, err = self.cli("add", "--topic", "buttons", "--author", "owner", "--words", OLD, "--title",
+                                Writing.LONG)
+        self.assertEqual(code, 1)
+        for part in ("Writing a decision", "Repeat with:", "'SHORTER TITLE'", OLD):
+            self.assertIn(part, err)
+        self.add()
+        self.conn.execute("UPDATE decisions SET title = ?", (Writing.LONG,))
+        self.conn.commit()
+        self.assertIn(f"D-001 ({len(Writing.LONG)})", self.cli("long-titles")[1])
+        self.assertIn(OLD, self.cli("area", "buttons")[1])
+        self.assertEqual(self.cli("area", "nothing-such")[0], 1)
 
 
 class Workers(Env):
@@ -440,6 +483,9 @@ class Mcp(Env):
             self.add_answer(qid, "older")
             self.assertIn("OPEN CONFLICT", call("show", id="D-001")["title"])
             self.assertTrue(call("ask", id="D-001", other="D-002")["question_id"])
+            self.assertIn("(proposed): D-002", asyncio.run(ms.afclaude_decisions("area", topics=["buttons"])))
+            with self.assertRaisesRegex(ToolError, "at most 80"):
+                call("propose", **dict(kw, title=Writing.LONG))
             shown = call("show", id="D-001")
             self.assertIn("[maybe] [OPEN CONFLICT with D-002]", shown["title"])
             self.assertEqual(len(shown["marks"]), 2)

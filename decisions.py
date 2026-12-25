@@ -367,6 +367,48 @@ def question_text(d: dict[str, Any], replaced: list[dict[str, Any]]) -> tuple[st
     return title, "\n".join(lines)
 
 
+# ---------------------------------------------------------------- how a decision is written (D-604, D-607)
+# The one source: HOW_CORE into the MCP server's INSTRUCTIONS (printed at every start, also in sessions outside
+# AFClaude, D-068), HOW_FULL into afclaude_decisions' description, `decision add --help` and the refusals.
+TITLE_MAX = 80
+HOW_CORE = ("Decisions (in AFClaude work only, never record on your own elsewhere): record what the owner states "
+            "at once, in their exact, whole words; a brief title on where it is relevant, never the rule; search "
+            "words as keywords; a conflict is settled only by the owner. Full rules: afclaude_decisions, or "
+            "`tasks.py decision add --help`.")
+HOW_FULL = ("Writing a decision: record each thing the owner states at once, every part, in their exact, whole "
+            "words (a maybe stays a maybe). Title: a few words on where it is relevant (area, thing), never the "
+            f"rule, at most {TITLE_MAX} characters. Good: 'Export button colour'. Bad: 'The export button is "
+            "always green, never red'. Keywords: other words one would search for. Judge each close entry listed: "
+            "fits, refines, replaces:QUOTE, conflicts. Only the owner settles a conflict. Load your area once at "
+            "session start (area TOPIC).")
+
+
+class TitleTooLong(ValueError):
+    """A title over TITLE_MAX: nothing was saved, nothing typed is lost (never cut)."""
+
+
+def check_title(title: str) -> None:
+    if len(title) > TITLE_MAX:
+        raise TitleTooLong(f"NOT SAVED: the title has {len(title)} characters, at most {TITLE_MAX}. Repeat the same "
+                           f"call with a shorter title; nothing else changes and nothing is cut.\n{HOW_FULL}")
+
+
+def area_text(entries: list[dict[str, Any]], topics: list[str]) -> str:
+    """All current decisions of the topics in full (words and keywords), its length at the top (D-602).
+    `entries`: every entry the caller may see."""
+    of = [d for d in entries if set(d["topics"]) & set(topics)]
+    now = sorted((d for d in of if d["state"] in CURRENT), key=lambda d: d["id"])
+    blocks = ["\n".join([d["body"], f"- (keywords: {', '.join(d['effective_keywords'])})",
+                         *[f"- ({m})" for m in store.decision_marks(d)]]) for d in now]
+    text = "\n\n".join(blocks)
+    head = [f"Area {', '.join(topics)}: {len(now)} current decisions, {len(text)} characters (about "
+            f"{len(text) // 4} tokens). All of them follow."]
+    waiting = sorted(d["id"] for d in of if d["state"] == "proposed")
+    if waiting:
+        head.append(f"Not in force and not shown (proposed): {', '.join(waiting)}.")
+    return "\n".join(head) + "\n\n" + text
+
+
 # ---------------------------------------------------------------- judging a new entry (D-588, D-593)
 
 VERDICTS = ("fits", "refines", "replaces", "conflicts")
@@ -397,6 +439,7 @@ def unjudged_text(missing: list[dict[str, Any]], shown: list[str], problems: lis
             out += ["", d["body"]]
             out.append(f"- (state: {d['state']}; {'MAYBE' if d.get('firmness') == 'maybe' else 'firm'})")
             out += [f"- ({m})" for m in store.decision_marks(d)]
+    out += ["", HOW_FULL]
     return "\n".join(out)
 
 

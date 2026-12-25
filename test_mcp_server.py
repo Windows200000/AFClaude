@@ -895,6 +895,13 @@ class Stdio(unittest.TestCase):
         self.assertIn("ONLY when the user explicitly asks for AFClaude", self.instructions)
         self.assertIn("no approval step", self.instructions)
         self.assertLess(len(ms.USE_ONLY), 100)                      # the per-tool prefix stays short
+        # Claude Code cuts both at 2048 characters before client 2.1.295 (code.claude.com/docs/en/mcp)
+        self.assertLess(len(self.instructions), 2048)
+        for t in tools:
+            self.assertLess(len(t.description), 2048, t.name)
+        self.assertIn(ms.decisions.HOW_CORE, self.instructions)
+        self.assertLessEqual(len(ms.decisions.HOW_CORE), 400)
+        self.assertIn(ms.decisions.HOW_FULL, next(t for t in tools if t.name == "afclaude_decisions").description)
         for t in tools:
             self.assertTrue(t.description)
             self.assertTrue(t.description.startswith(ms.USE_ONLY), t.name)
@@ -914,8 +921,8 @@ class Stdio(unittest.TestCase):
         # afclaude_request's sprint kinds and mode (sprint mode S1: 20899, description kept short; the CLI has stop_pct and reason),
         # 21050 for the UI review rule in afclaude_ask (D-438: 21009), 21700 for afclaude_notice's dismiss and replaces
         # (D-564: its parameters, about 600 bytes), 23000 for afclaude_decisions' judging, maybe and resolve parameters
-        # (D-588: 22526)
-        self.assertLess(size, 23000, f"tool list is {size} bytes")
+        # (D-588: 22526), 24000 for resolve / ask / area and the writing rules in that description (D-607)
+        self.assertLess(size, 24000, f"tool list is {size} bytes")
         a = json.loads(added.content[0].text)
         self.assertFalse(added.is_error)
         self.assertEqual((a["project"], a["project_source"], a["title"]), ("StdioProj", "cwd", "via stdio"))

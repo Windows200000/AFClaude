@@ -46,6 +46,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import store  # noqa: E402  (reads)
 import actions  # noqa: E402  (every write)
+import decisions  # noqa: E402  (pure: the entry text, the writing rules)
 import delivery  # noqa: E402  (phase 5a A5: run summaries into the task-manager's context)
 import identity  # noqa: E402  (who is calling: machine user, task-manager or agent, phase 5a A2)
 import mcp_http  # noqa: E402  (the HTTP transport's token identity, phase 5b K5)
@@ -78,7 +79,7 @@ INSTRUCTIONS = (
     "(and their subagents, D-336) count as the owner. An agent's write beyond its own task, hand-off and alerts is stored as a proposal for "
     "its project's task-manager and answers {\"proposed\": true, \"proposal_id\": N, \"status\": \"proposed\", "
     "\"message\": \"proposed as P-N, waiting for the task-manager's review (nothing was changed): ...\"}: not an "
-    "error.")
+    "error. " + decisions.HOW_CORE)
 
 # The identity hook's stamp on the call being served (identity_hook.py adds `_afc` to the arguments of every
 # afclaude call; the SDK would drop the unknown argument before a tool runs, so call_tool takes it out first).
@@ -726,17 +727,15 @@ def decision_full(d: Mapping[str, Any]) -> dict[str, Any]:
                     "links": [store.link_text(x) + " " + x["title"] for x in d["links"]] or None, "entry": d["body"]})
 
 
-@tool("The owner's decisions (D-242). find (keywords/topics; all: also done, superseded, proposed): id, title, "
-      "topics only, NOT enough to act on: expand (full=true, or show) before acting. show (id D-NNN): the full "
-      "entry. propose (title, topics 1+, optional words/scope/interpretation/keywords/project/supersedes ids): your "
-      "own decision, active at once (D-322; if supersedes names an owner's entry it waits for the owner's confirmation); topics are few free keywords ('all' if general), reuse existing ones. "
-      "record (title, topics, words = the owner's verbatim quote(s) from one owner message of this session, inbox "
-      "or chat; ref only if several match; ref inbox:N may also name the owner's click on an answer button, "
-      "then words = that option's exact text): the owner's decision, active at once. Both list the close current "
-      "decisions when they aren't judged yet: repeat with judged={id: fits|refines|replaces[:quote]|conflicts}, or "
-      "none_touch=why plus shown=[ids]. resolve (id, other, keep = id or both, words = the owner's): settle an open "
-      "conflict.")
-async def afclaude_decisions(action: Literal["find", "show", "propose", "record", "resolve", "ask"],
+@tool("The owner's decisions (D-242). find (keywords/topics; all: also done, superseded, proposed): lines only, "
+      "NOT enough to act on: full=true or show (id) first. area (topics): their current entries in full. propose "
+      "(title, topics, words?, keywords?, project?, supersedes?): your own, active at once (waits for the owner if "
+      "supersedes names theirs). record (title, topics, words = the owner's quote(s) from one message of this "
+      "session; ref only if several match, or inbox:N of their answer click, words = the option's text): the "
+      "owner's. Close entries not judged are listed: repeat with judged={id: verdict}, or none_touch=why plus "
+      "shown=[ids]; maybe=true/false for hedged words. resolve (id, other, keep = id|both, words = the owner's), "
+      "ask (id, other, note): a conflict still open. " + decisions.HOW_FULL)
+async def afclaude_decisions(action: Literal["find", "show", "propose", "record", "resolve", "ask", "area"],
                              keywords: Optional[list[str]] = None,
                              id: Optional[str] = None, full: bool = False, all: bool = False,
                              title: Optional[str] = None, topics: Optional[list[str]] = None,
@@ -758,6 +757,15 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             if not id or not other:
                 raise ValueError("ask needs id and other")
             return out(act(conn, "decision.ask", decision=id, other=other, note=note))
+        if action == "area":
+            if not topics:
+                raise ValueError("area needs topics")
+            seen = visible(conn, "decisions", store.list_decision_entries(conn), lambda x: x.get("project_id"),
+                           public_global=True)
+            unknown = [t for t in topics if not any(t in d["topics"] for d in seen)]
+            if unknown:
+                raise ValueError(f"no decision has the topic {', '.join(unknown)}")
+            return decisions.area_text(seen, topics)
         if action == "propose":
             if not title:
                 raise ValueError("propose needs title")
