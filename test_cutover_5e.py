@@ -1151,6 +1151,8 @@ class ApplyTest(Base):
         self.assertEqual([k.split(":")[0] for k, _t, _x in posted], ["login", "ready"])
         self.assertIn(c.login_line(), posted[0][2])
         self.assertIn(cutover_5e.SETUP_REST, posted[1][2])
+        self.assertIn(cutover_5e.RESUME_NEW, posted[1][2])      # the page has no button for it
+        self.assertNotRegex(posted[1][2], r"(?i)\btap\b")
         for _k, title, text in posted:
             self.assertEqual(actions.notice_unreadable(title, text.replace(self.config_dir, "/srv/new/.claude-afclaude")), [])
         cmds = self.run.commands()
@@ -3005,7 +3007,7 @@ class DefaultsTest(Base):
     def test_a_runners_session_traces_count_as_use_only_its_upkeep_does_not(self):
         path, conn = self.real_db("t.db")
         for actor, action in (("runner:backup", "backup.record"), ("runner:deploy", "prompt.defaults_sync"), ("runner:retention", "log.prune"),
-                              ("runner:keepalive", "runner_state.save")):
+                              ("runner:keepalive", "runner_state.save"), (phone_push.ACTOR, "typed.record")):
             conn.execute("INSERT INTO audit_log(ts, actor, via, action) VALUES (?, ?, 'runner', ?)", (store.now_iso(), actor, action))
         conn.commit()
         self.assertEqual(cutover_5e.db_facts(path)["writes"], [])

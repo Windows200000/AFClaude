@@ -73,6 +73,7 @@ import deploy  # noqa: E402
 import export  # noqa: E402  (the selection summary's own check, so the driver and the move agree)
 import host  # noqa: E402  (the oldest kit the move runs with)
 import identity  # noqa: E402
+import phone_push  # noqa: E402  (whether a push went out; its own record is no use of the new install)
 import plans  # noqa: E402  (D-229: the Claude plan's names)
 import schedule  # noqa: E402
 import sync_venv  # noqa: E402  (the Python version the new venv needs)
@@ -521,7 +522,6 @@ class Cutover:
                 res = notify.push(text)  # type: ignore[no-untyped-call]  # notify.py is untyped legacy
         except Exception as e:  # noqa: BLE001 - noted loudly, the run goes on
             res = f"push failed: {type(e).__name__}: {e}"
-        import phone_push
         if phone_push.delivered(res):
             self.out(f"  {res}")
         else:                          # an answer that does not say "sent" is a push that did not reach the owner
@@ -1831,7 +1831,8 @@ class Cutover:
     def do_ready(self) -> None:
         self.tell_on_page(f"ready:{stamp(self.now())}", "AFClaude's new copy is ready: two steps for you",
                           f"AFClaude has moved to its new folders and is paused.\n\n1) In a terminal on the server, run this line and answer its few "
-                          f"questions (no session starts before that):\n\n{SETUP_REST}\n\n2) Tap resume on this page.")
+                          f"questions (no session starts before that):\n\n{SETUP_REST}\n\n2) Then start the work again with this line:\n\n"
+                          f"{RESUME_NEW}")
         self.push(f"AFClaude's new copy is ready and paused. 1) Finish its setup at a terminal: `{SETUP_REST}` (a few questions; without it "
                   f"no session starts). 2) Resume it: `{self.resume_line(self.new_checkout())}`. To get the old copy back instead, run "
                   f"`{self.cmd_line('rollback')}` at a terminal before both steps.")
@@ -2303,6 +2304,7 @@ PHASE_TEXT = {
 # the setup's steps after --stop-before services (login, trust, machine, time zone, finish) ask the owner; the launch gate refuses every session
 # until `finish` is recorded. In the runner container: the only one with the host bridge
 SETUP_REST = "docker exec -it afclaude-runner afclaude setup"
+RESUME_NEW = "afclaude tasks automation resume"      # the same by the new install's own command: a notice may not name a script (D-345)
 
 # what a PAUSED install's runners write on their own (seen in the live audit log); anything else a runner writes (`run.open` by the hook,
 # `inbox.deliver`, `typed.record`, `handoff.consume`, `session.cleared`, `job.started`) is a trace of a session and counts as use
@@ -2357,6 +2359,8 @@ def db_facts(db: str) -> dict[str, Any]:
                         resumed = resumed or flag is False
                         continue
                 if str(actor).startswith("runner:") and action in UPKEEP_ACTIONS:
+                    continue
+                if actor == phone_push.ACTOR and action == "typed.record":      # an alert's phone message (its own helper session)
                     continue
                 if actor == "runner:import" and action == "doc.sync":
                     doc_imports += 1
