@@ -246,7 +246,11 @@ export function shades(lch: Lch, mode: Mode): Shades {
   const start = adjustedL(lch.l, mode);
   const fill = reachable(start, lch.c, lch.h);
   const backs = BACKS[mode];
-  const reads = (rgb: Rgb): boolean => backs.every((back) => contrast(rgb, back) >= LINE_CONTRAST);
+  // judged as the screen gets it: rounding to 8 bits can take the last hundredth of the 3:1
+  const reads = (rgb: Rgb): boolean => {
+    const whole: Rgb = [LINEAR[toByte(rgb[0])]!, LINEAR[toByte(rgb[1])]!, LINEAR[toByte(rgb[2])]!];
+    return backs.every((back) => contrast(whole, back) >= LINE_CONTRAST);
+  };
   let line = fill;
   const way = mode === "dark" ? 1 : -1;
   // as far as it takes: whether that is still the picked colour is the contrast check's to say

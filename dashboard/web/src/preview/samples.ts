@@ -264,7 +264,7 @@ const TYPICAL: HomeData = {
     {
       id: "trips",
       name: "Trip planner",
-      color: "#8c8b25",
+      color: "#8a8b2d",
       current: false,
       canWrite: true,
       threads: [],
