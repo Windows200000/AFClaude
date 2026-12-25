@@ -4,5 +4,4 @@
 export const NOT_DONE: readonly string[] = [
   "History: its new design",
   "A project's chats: on the server itself or in an environment of their own",
-  "Decisions: only titles, and everything a decision carries when one is opened",
 ];
