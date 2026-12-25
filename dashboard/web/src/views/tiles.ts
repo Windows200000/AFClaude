@@ -148,8 +148,10 @@ function Usage(props: { readonly data: HomeData; readonly clock: Clock }) {
         forecast === null ? null : `AFClaude holds back above ${forecast.threshold}%.`,
         read,
       ),
-      more: "Shared by you and AFClaude. The expected value adds your usual use of the remaining days to what is used "
-        + "now. The limit keeps one full session spare.",
+      // the forecast is the owner's: anyone else reads only what the bar itself says
+      more: forecast === null ? "The week's limit is shared by the owner and AFClaude."
+        : "Shared by you and AFClaude. The expected value adds your usual use of the remaining days to what is used "
+          + "now. The limit keeps one full session spare.",
     }),
   ];
 }

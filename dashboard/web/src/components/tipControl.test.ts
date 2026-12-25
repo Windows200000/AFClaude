@@ -145,8 +145,7 @@ test("a held finger slides from one thing to the next, pops on letting go and pr
   s.make("a", { control: true });
   s.make("b", { content: true });
   s.under.set(1, "b").set(2, null);
-  s.controller.pointerDown(s.at("a", 10, 10));
-  s.tick(LONG_PRESS_MS);
+  s.tapHold("a", 10, 10);
   assert.equal(s.controller.owns, true, "the page does not scroll now");
   s.controller.pointerMove(s.at("a", 130, 10));
   s.controller.pointerMove(s.at("a", 230, 10));
@@ -171,7 +170,9 @@ test("a finger that moves before the long press scrolls as usual", (t) => {
   const s = setup(t);
   s.make("a", { control: true });
   s.controller.pointerDown(s.at("a", 10, 10));
-  s.tick(LONG_PRESS_MS / 2);
+  s.controller.pointerUp(s.at("a", 10, 10));
+  s.controller.pointerDown(s.at("a", 10, 10));
+  s.tick(STAY_MS / 2);
   s.controller.pointerMove(s.at("a", 10, 40));
   s.tick(LONG_PRESS_MS);
   assert.equal(s.controller.owns, false);
@@ -183,8 +184,7 @@ test("shaking pops it, under a finger and under a mouse, and it stays away for a
   const s = setup(t);
   s.make("a", { control: true });
   s.make("b", { control: true });
-  s.controller.pointerDown(s.at("a"));
-  s.tick(LONG_PRESS_MS);
+  s.tapHold("a");
   s.shake((x) => s.at("a", x));
   assert.deepEqual(s.log, ["show a touch", "hide a burst"]);
   s.controller.pointerUp(s.at("a"));
@@ -417,20 +417,27 @@ test("a finger's press runs a moment after lifting, once; coming back to hold dr
   assert.deepEqual([one.node.presses, two.node.presses], [2, 1], "two buttons, both");
   one.tap();
   s.tick(50);
-  one.tap();
+  s.controller.pointerDown(s.at(one.node));
+  s.controller.pointerUp(s.at(one.node));
   s.tick(PRESS_DELAY_MS);
   assert.equal(one.node.presses, 3, "a second short tap presses once");
 });
 
-test("a plain hold on a button explains it, with nothing to select and no menu", (t) => {
+test("a plain hold on a button or a box is the browser's: no tooltip, nothing kept from it", (t) => {
   const s = setup(t);
   const one = button(s, "one");
-  let stopped = false;
-  s.controller.pointerDown(s.at(one.node));
-  assert.equal(s.guarded(), true);
-  s.controller.contextMenu({ preventDefault: () => { stopped = true; }, stopPropagation: () => {} });
-  s.tick(LONG_PRESS_MS);
-  assert.deepEqual([stopped, s.log], [true, ["show one touch"]]);
+  const field = box(s);
+  for (const target of [one.node, field]) {
+    let stopped = false;
+    s.controller.pointerDown(s.at(target));
+    assert.equal(s.controller.again, false);
+    s.tick(LONG_PRESS_MS * 2);
+    s.controller.contextMenu({ preventDefault: () => { stopped = true; }, stopPropagation: () => {} });
+    s.controller.pointerCancel();
+    s.controller.touchCancel();
+    assert.deepEqual([s.log, stopped, s.guarded(), s.controller.owns, s.controller.hush], [[], false, false, false, false]);
+    s.tick(1000);
+  }
 });
 
 test("what is gone while held closes quietly", (t) => {
@@ -451,7 +458,7 @@ function box(s: ReturnType<typeof setup>) {
   return field;
 }
 
-test("a tap on a text box writes in it a moment later; a hold or tap-hold explains it without focusing", (t) => {
+test("a tap on a text box writes in it a moment later; tap-hold explains it without focusing", (t) => {
   const s = setup(t);
   const field = box(s);
   s.controller.pointerDown(s.at(field));
@@ -462,18 +469,20 @@ test("a tap on a text box writes in it a moment later; a hold or tap-hold explai
   assert.equal(field.focused, 1);
 
   s.tick(1000);
-  s.controller.pointerDown(s.at(field));
-  s.tick(LONG_PRESS_MS);
-  assert.deepEqual(s.log, ["show box touch"]);
-  s.controller.pointerUp(s.at(field));
-  assert.equal(s.controller.hush, true);
-  s.tick(1000);
   s.log.length = 0;
   s.tapHold(field);
   assert.deepEqual(s.log, ["show box touch"]);
   s.controller.pointerUp(s.at(field));
   s.tick(1000);
   assert.equal(field.focused, 1);
+
+  // two quick taps: written in at once
+  s.controller.pointerDown(s.at(field));
+  s.controller.pointerUp(s.at(field));
+  s.tick(50);
+  s.controller.pointerDown(s.at(field));
+  s.controller.pointerUp(s.at(field));
+  assert.equal(field.focused, 2);
 });
 
 test("a box being written in is left to the browser", (t) => {
@@ -487,12 +496,22 @@ test("a box being written in is left to the browser", (t) => {
   assert.deepEqual([s.log, stopped, s.guarded(), s.controller.hush], [[], false, false, false]);
 });
 
-test("Chromium's order: its long press cancels the pointer, the touch goes on, the tooltip stays", (t) => {
+test("Chromium's order for tap, then hold on a button: the tooltip stays, nothing is selected or pressed", (t) => {
   const s = setup(t);
   const one = button(s, "one");
   let stopped = 0;
   const event = { preventDefault: () => { stopped += 1; }, stopPropagation: () => {} };
+  // pointerdown, touchstart, pointerup, touchend, then the imitated mouse events and the click
+  one.tap();
+  s.controller.pointerOver(s.mouse(one.node));
+  s.controller.pointerDown(s.mouse(one.node));
+  s.controller.pointerUp(s.mouse(one.node));
+  s.tick(120);
   s.controller.pointerDown(s.at(one.node));
+  // the touchstart listener prevents it
+  assert.equal(s.controller.again, true);
+  s.tick(STAY_MS);
+  assert.deepEqual(s.log, ["show one touch"]);
   s.tick(200);
   s.controller.pointerCancel();
   s.tick(250);
@@ -501,6 +520,21 @@ test("Chromium's order: its long press cancels the pointer, the touch goes on, t
   assert.deepEqual([s.log, stopped, s.controller.owns], [["show one touch"], 1, true]);
   s.controller.touchCancel();
   assert.deepEqual(s.log, ["show one touch"], "no split second");
+  s.tick(1000);
+  assert.equal(one.node.presses, 0);
+});
+
+test("two quick taps press once, though the browser is kept from the second", (t) => {
+  const s = setup(t);
+  const one = button(s, "one");
+  one.tap();
+  s.tick(60);
+  s.controller.pointerDown(s.at(one.node));
+  s.tick(STAY_MS / 2);
+  s.controller.pointerUp(s.at(one.node));
+  assert.equal(one.node.presses, 1);
+  s.tick(PRESS_DELAY_MS * 2);
+  assert.equal(one.node.presses, 1);
 });
 
 test("tap-hold holds through the browser's imitated mouse events and a redraw of what was tapped", (t) => {

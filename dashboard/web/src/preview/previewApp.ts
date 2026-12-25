@@ -18,6 +18,7 @@ import { ProjectSettings } from "../views/projectSettings.ts";
 import { inboxCount, type HomeActions, type HomeData } from "../views/types.ts";
 import { toggleTouchLog } from "./touchLog.ts";
 import { FileTest } from "./fileTest.ts";
+import { NOT_DONE } from "./notDone.ts";
 import { applyAction, names, isSorting, type PreviewAction } from "./previewActions.ts";
 import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS, SignInDemo, type Answer }
   from "./previewAuth.ts";
@@ -68,7 +69,8 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
       href: props.linkTo(href(screen.name)),
     }, screen.label), screen.name)).concat(explained("Try the ways of choosing files.", "Only the preview has this page.",
       h("a", { className: "preview-link", href: props.linkTo(FILE_TEST) }, "File test"), "filetest"))),
-    h("button", { type: "button", className: "link-button", onClick: toggleTouchLog }, "Touch log"),
+    explained("Show what the phone sends for a touch.", "For finding a fault only a real phone has.",
+      h("button", { type: "button", className: "link-button", onClick: toggleTouchLog }, "Touch log"), "touchlog"),
     explained("Show this screen in another situation.", "A normal day, something wrong, a guest, and so on.",
       h("label", null, [
       "Show: ",
@@ -90,6 +92,12 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
         ? explained("Mark one step of the plan as done.", "To see what happens then.",
           h("button", { type: "button", className: "link-button", onClick: props.play.finishStep }, "Finish a step"))
         : null,
+    ]),
+    NOT_DONE.length === 0 ? null : h("details", { className: "preview-todo" }, [
+      h("summary", null, h(Tooltip, { ...tip("What this version doesn't have yet.",
+        "Something that is on this list is not a mistake. The list changes with every new version."),
+      children: `Not done yet (${NOT_DONE.length})` })),
+      h("ul", null, NOT_DONE.map((item) => h("li", { key: item }, item))),
     ]),
   ]);
 }

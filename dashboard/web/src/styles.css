@@ -1407,26 +1407,13 @@ h3 {
   }
 }
 
-/* A finger on a button explains by holding (D-458): nothing is selected, no menu comes. Anywhere else a plain
-   hold selects as usual and tap-then-hold explains; from that second touch on nothing can be selected. */
-@media (pointer: coarse) {
-  button,
-  a[href],
-  summary,
-  select,
-  label,
-  [role="button"],
-  [role="tab"],
-  [role="switch"],
-  .tip-button,
-  button *,
-  a[href] *,
-  summary *,
-  label * {
-    -webkit-user-select: none;
-    user-select: none;
-    -webkit-touch-callout: none;
-  }
+/* A plain long press is the phone's, on everything: all text can be selected, buttons' words too. Tap and
+   hold explains (D-458); from that second touch on nothing can be selected. */
+button,
+summary,
+[role="button"] {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 :root[data-taphold] *:not(textarea):not(input),
@@ -2817,13 +2804,33 @@ select {
   opacity: 0.5;
 }
 
-.filetest-seen {
+.filetest-group {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 4px;
 }
 
-.filetest-seen > *,
+.filetest-group--direct {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.filetest-group--rest,
+.filetest-group--browser {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.filetest-group > p,
+.filetest-group > .explained {
+  grid-column: 1 / -1;
+  font-size: 13px;
+}
+
+.filetest-group .filetest-button {
+  padding: 4px 2px;
+  font-size: 13px;
+}
+
+.filetest-group > *,
 .filetest-item > .tooltip {
   display: grid;
 }
@@ -2843,6 +2850,25 @@ select {
   background: transparent;
   padding: 8px;
 }
+
+/* the preview's list of what is missing */
+.preview-todo {
+  flex-basis: 100%;
+}
+
+.preview-todo summary {
+  min-height: 2.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.preview-todo ul {
+  margin: 0 auto 0.5rem;
+  padding-inline-start: 1.25rem;
+  max-width: 34rem;
+  text-align: start;
 
 /* ---- the guide behind "?" (guide.ts) ---------------------------------------- */
 

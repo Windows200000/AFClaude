@@ -1,17 +1,20 @@
 // Who is explained, and when: one set of listeners for the whole page (no handler per element) decides which
-// tooltip is open. A resting mouse; a finger that holds a button, or taps and then holds anything else (a plain
-// long press stays the browser's, for selecting); a slide to the next thing; a shake that puts the explanation
-// away (D-230, D-458). No DOM of its own: the page tells it what was hit.
+// tooltip is open. A resting mouse; a finger that taps and then holds; a slide to the next thing; a shake that
+// puts the explanation away (D-230, D-458). The phone's own long press stays the browser's, on everything:
+// only from the second touch of a tap-and-hold is anything kept from it. No DOM of its own: the page tells it
+// what was hit.
 import { Wobble } from "./drop.ts";
 
+/** A touch that lasts this long is the browser's long press, no tap. */
 export const LONG_PRESS_MS = 450;
 /** Tap, then hold: the finger comes down again this soon after the tap, this near it, and stays this long. */
 export const AGAIN_MS = 300;
-export const STAY_MS = 150;
+export const STAY_MS = 70;
 const AGAIN_PX = 30;
-/** A finger's press of a button runs this long after it lifts, unless it comes down there again to hold. */
+/** A finger's press of a button (or its focus of a box) runs this long after it lifts, unless it comes down
+ * there again to hold. */
 export const PRESS_DELAY_MS = 200;
-/** What is pressed: nothing on it is ever selected, and no menu of the browser's comes. */
+/** What is pressed: a finger's tap on it runs a moment later. */
 const CONTROLS = "button, a[href], summary, select, label, [role=button], [role=tab], [role=switch], "
   + "input[type=file], input[type=checkbox], input[type=radio], input[type=submit], input[type=button]";
 
@@ -171,9 +174,10 @@ export class TipController {
   private touching = false;
   /** The finger that just came down, while it could still be a tap, and the last tap. */
   private down: { readonly handle: TipHandle; readonly x: number; readonly y: number; readonly time: number } | null = null;
+  private target: unknown = null;
   private tap: { readonly handle: TipHandle; readonly x: number; readonly y: number; readonly time: number } | null = null;
   private guarded = false;
-  private again = false;
+  private second = false;
   private field: HTMLElement | null = null;
   /** A button's press, waiting out the time in which the finger may come back to hold. */
   private pending: { readonly handle: TipHandle; readonly timer: ReturnType<typeof setTimeout>; run(): void;
@@ -200,6 +204,11 @@ export class TipController {
   /** A held finger owns the page: it neither scrolls nor presses. */
   get owns(): boolean {
     return this.touching && this.press.held;
+  }
+
+  /** This touch follows a tap at the same place: it is this file's, not the browser's. */
+  get again(): boolean {
+    return this.second;
   }
 
   get hush(): boolean {
@@ -384,7 +393,7 @@ export class TipController {
     this.taken = false;
     this.free();
     this.down = null;
-    this.again = false;
+    this.second = false;
     this.hushed = false;
     this.touchedAt = this.page.now();
     const tap = this.tap;
@@ -400,28 +409,23 @@ export class TipController {
       this.close();
       return;
     }
-    const control = handle?.control === true || closest(target, CONTROLS) !== null;
-    // from the first touch on, so that no hold on a button selects its words or brings a menu
-    if (control || field !== null) this.protect();
     // by place and time alone: the first tap may have redrawn what is there
     const again = tap !== null && this.page.now() - tap.time <= AGAIN_MS && Math.hypot(x - tap.x, y - tap.y) <= AGAIN_PX;
     // the finger is back: the first tap was the start of a hold, or the second one presses
     if (again || this.pending?.handle === handle) this.settle(false);
     if (handle === null) return;
-    this.field = field;
+    this.field = field ?? closest(target, "select");
+    this.target = target;
     this.down = { handle, x, y, time: this.page.now() };
-    // a button and an empty-handed box hold nothing to select, so a plain hold explains them; on any other words
-    // a plain hold is the browser's
-    if (!control && field === null && !again) return;
-    if (again) {
-      this.again = true;
-      this.protect();
-      // what the tap put up gives way
-      this.close();
-    }
+    // a plain hold is the browser's, on everything: only the second touch is kept from it
+    if (!again) return;
+    this.second = true;
+    this.protect();
+    // what the tap put up gives way
+    this.close();
     this.pressed = handle;
     this.touching = true;
-    this.press.down(x, y, event.pointerType, again ? STAY_MS : LONG_PRESS_MS);
+    this.press.down(x, y, event.pointerType, STAY_MS);
   }
 
   pointerUp(event: PagePointer): void {
@@ -431,18 +435,25 @@ export class TipController {
     }
     const down = this.down;
     this.down = null;
-    if (down !== null && this.page.now() - down.time < LONG_PRESS_MS) {
-      this.tap = { ...down, time: this.page.now() };
-      if (this.field !== null && !this.press.held) this.enter(down.handle, this.field);
-    }
+    const tapped = down !== null && this.page.now() - down.time < LONG_PRESS_MS && !this.press.held;
+    if (tapped) this.tap = { ...down, time: this.page.now() };
     this.lift();
+    if (!tapped) return;
+    if (this.field !== null) this.enter(down.handle, this.field);
+    // the browser was kept from the second touch, so no click of its own comes: a second tap still presses
+    else if (this.second) (this.target as { click?: () => void } | null)?.click?.();
   }
 
-  /** A tap on a text box: written in only once it is clear that the finger does not come back to hold. */
+  /** A tap on a box or a list: entered only once it is clear that the finger does not come back to hold. */
   private enter(handle: TipHandle, field: HTMLElement): void {
-    if (this.page.focusesItself === true) return;
+    const list = field.localName === "select";
+    if (list ? !("showPicker" in field) : this.page.focusesItself === true && !this.second) return;
     this.hushed = true;
     const run = (): void => {
+      if (list) {
+        (field as HTMLSelectElement).showPicker();
+        return;
+      }
       field.focus();
       const box = field as HTMLTextAreaElement;
       // not every kind of box has a caret to place
@@ -450,7 +461,7 @@ export class TipController {
     };
     this.settle(true);
     this.pending = { handle, run, drop: () => {}, timer: setTimeout(() => this.settle(true), PRESS_DELAY_MS) };
-    if (this.again) this.settle(true);
+    if (this.second) this.settle(true);
   }
 
   /** The finger is gone: what it held up goes with it. Also asked at the touch's end, which comes where the
@@ -520,25 +531,24 @@ export class TipController {
     } else if (!handle.control) {
       if (this.open === handle) this.close();
       else this.show(handle, "tap", this.at);
-    } else {
-      this.close();
-      const element = closest(event.target, CONTROLS);
-      // the mouse, the keyboard and a screen reader press at once; so does a second tap
-      if (event.pointerType !== "touch" || this.again || element === null || element.localName === "select") return;
-      stop();
-      this.settle(true);
-      element.setAttribute("data-pressing", "true");
-      const run = (): void => {
-        element.removeAttribute("data-pressing");
-        this.replaying = true;
-        try {
-          element.click();
-        } finally {
-          this.replaying = false;
-        }
-      };
-      this.pending = { handle, run, drop: () => element.removeAttribute("data-pressing"), timer: setTimeout(() => this.settle(true), PRESS_DELAY_MS) };
-    }
+    } else this.close();
+    const element = closest(event.target, CONTROLS);
+    // the mouse, the keyboard and a screen reader press at once; so does a second tap
+    if (event.pointerType !== "touch" || this.second || element === null || element.localName === "select") return;
+    stop();
+    this.settle(true);
+    element.setAttribute("data-pressing", "true");
+    const run = (): void => {
+      element.removeAttribute("data-pressing");
+      this.replaying = true;
+      try {
+        element.click();
+      } finally {
+        this.replaying = false;
+      }
+    };
+    this.pending = { handle, run, drop: () => element.removeAttribute("data-pressing"),
+      timer: setTimeout(() => this.settle(true), PRESS_DELAY_MS) };
   }
 
   focusIn(target: unknown, visible: boolean, hover: boolean): void {
@@ -551,7 +561,8 @@ export class TipController {
       return;
     }
     // keyboard focus only. A tapped text box counts as ":focus-visible" too, so there the tap decides.
-    if (visible && (hover || tag !== "TEXTAREA")) this.show(handle, "keys", null);
+    // a box focused just after a touch was tapped, not walked to
+    if (visible && this.page.now() - this.touchedAt >= IMITATED_MS && (hover || tag !== "TEXTAREA")) this.show(handle, "keys", null);
   }
 
   focusOut(target: unknown): void {
@@ -568,7 +579,7 @@ export class TipController {
     if (this.open?.contains(target) === true) this.close();
   }
 
-  /** The browser's own menu and link preview stay away from a finger on a button, and from a tap and hold. */
+  /** The browser's own menu, selecting and link preview stay away from a tap and hold, and only from that. */
   contextMenu(event: Stoppable): void {
     if (this.guarded) event.preventDefault();
   }

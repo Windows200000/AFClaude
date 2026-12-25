@@ -46,9 +46,8 @@ export function VerboseToggle() {
     Tooltip,
     {
       control: true,
-      short: verbose ? "Longer explanations are on." : "Longer explanations are off.",
-      verbose: "On: every explanation says more about how things work, and a short guide shows how to hold, slide "
-        + "and shake. On a phone, the first tap on a button then explains it and the second one presses it.",
+      short: "Shows how to get an explanation of anything here.",
+      verbose: "A short guide: open an explanation, move on to the next one, pop it. Press again to end it.",
       children: h(
         "button",
         {
@@ -221,6 +220,10 @@ function controllerOf(page: Document): TipController {
     const touch = event.touches?.[0];
     if (touch !== undefined) controller.touchMove(touch.clientX, touch.clientY);
   });
+  // not passive: from the second touch of a tap and hold on, the browser neither selects nor shows its menu
+  listen("touchstart", (event) => {
+    if (controller.again && event.cancelable) event.preventDefault();
+  }, false);
   // not passive: a held finger that slides on must neither scroll the page nor end in a press
   for (const type of ["touchmove", "touchend"]) {
     listen(type, (event) => {
@@ -229,6 +232,7 @@ function controllerOf(page: Document): TipController {
     }, false);
   }
   // the "?" itself is pressed at once, so that a second press ends its guide
+  // a press always presses: explanations come by holding, never instead of the button's own action
   listen<PointerEvent>("click", (event) => controller.click(event, hasHover()), false);
   listen("focusin", (event) => controller.focusIn(event.target,
     (event.target as Element | null)?.matches?.(":focus-visible") === true, hasHover()));
@@ -468,6 +472,13 @@ function placeFloat(anchor: HTMLElement, bubble: HTMLElement, at: { readonly x: 
     `${Math.round(Math.max(EDGE, Math.min(middle - size.width / 2, width - EDGE - size.width)))}px`);
 }
 
+/** Always the full explanation (the owner, 25.12.): both texts, unless the longer one already says the short one.
+ * The two become one text in the next step. */
+function fullText(short: ComponentChildren, verbose: ComponentChildren): ComponentChildren {
+  if (typeof short !== "string" || typeof verbose !== "string") return short === verbose ? verbose : [short, " ", verbose];
+  return verbose.includes(short) ? verbose : `${short} ${verbose}`;
+}
+
 /**
  * Instant, custom hover/focus/tap/long-press tooltip (D-230, D-458). This component is the element and its
  * text; when it opens and closes is tipControl.ts, its colour tipColor.ts, its movement motion.ts. The "?"
@@ -477,7 +488,7 @@ function placeFloat(anchor: HTMLElement, bubble: HTMLElement, at: { readonly x: 
 export function Tooltip(props: TooltipProps) {
   const [open, setOpen] = useState(false);
   const verbose = useVerboseTooltips();
-  const text = verbose ? props.verbose : props.short;
+  const text = fullText(props.short, props.verbose);
   const ref = useRef<HTMLElement | null>(null);
   const control = props.control === true;
   const content = props.content === true;
