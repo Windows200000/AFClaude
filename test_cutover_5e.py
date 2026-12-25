@@ -33,6 +33,7 @@ import cutover_5e  # noqa: E402
 import host  # noqa: E402
 import store  # noqa: E402
 import deploy  # noqa: E402
+import phone_push  # noqa: E402
 from cutover_5e import Cutover, CutoverError, RunLock, is_read_only  # noqa: E402
 import move  # noqa: E402
 
@@ -372,7 +373,7 @@ class Base(unittest.TestCase):
             self.slept.append(sec)
             t[0] += sec
             self.on_sleep()
-        kw.setdefault("push", lambda text: self.pushes.append(text) or "ok")
+        kw.setdefault("push", lambda text: self.pushes.append(text) or phone_push.SENT)
         kw.setdefault("old_checkout", self.old)
         kw.setdefault("environ", {})
         c = C(run or self.run, apply=apply, mode=mode, new_root=self.new_root, new_data=self.new_data, rundir=self.rundir,
@@ -1127,6 +1128,42 @@ class ApplyTest(Base):
         self.assertEqual(c.go(foreground=True), 0)
         self.assertTrue(c.notes)
         self.assertIn("push failed", self.text())
+        self.assertIn("did NOT get this message", self.text())
+
+    def test_an_answer_that_does_not_say_sent_is_a_failed_push(self):
+        """24.12.: "Mobile push not sent (Remote Control inactive)" counted as sent and the owner heard nothing for five hours."""
+        for answer in ("Terminal notification sent. Mobile push not sent (Remote Control inactive).", "ok", None):
+            with self.subTest(answer):
+                c = self.make(apply=True, push=lambda text: answer)
+                c.push("sign in")
+                self.assertIn("sign in", c.notes[-1])
+                self.assertIn("did NOT get this message", c.notes[-1])
+
+    def test_the_steps_for_the_owner_are_on_the_new_dashboard_page(self):
+        import actions
+        self.write_answers(credentials="none")
+        self.on_sleep = lambda: self.sign_in(self.config_dir, "OWNER") if self.slept.count(cutover_5e.LOGIN_POLL) == 2 else None
+        posted = []
+        c = self.make(apply=True)
+        real = c.tell_on_page
+        c.tell_on_page = lambda key, title, text: (posted.append((key, title, text)), real(key, title, text))
+        self.assertEqual(c.go(foreground=True), 0, self.text())
+        self.assertEqual([k.split(":")[0] for k, _t, _x in posted], ["login", "ready"])
+        self.assertIn(c.login_line(), posted[0][2])
+        self.assertIn(cutover_5e.SETUP_REST, posted[1][2])
+        self.assertIn(cutover_5e.RESUME_NEW, posted[1][2])      # the page has no button for it
+        self.assertNotRegex(posted[1][2], r"(?i)\btap\b")
+        for _k, title, text in posted:
+            self.assertEqual(actions.notice_unreadable(title, text.replace(self.config_dir, "/srv/new/.claude-afclaude")), [])
+        cmds = self.run.commands()
+        self.assertEqual(sum("tasks.py notice post --cutover" in x for x in cmds), 2, cmds)
+        self.assertEqual(sum("export_quickview.py" in x for x in cmds), 2)
+
+    def test_a_page_that_can_not_be_written_is_said_and_does_not_stop(self):
+        c = self.make(apply=True)
+        c.new_db_facts = lambda: None
+        c.tell_on_page("login:x", "Sign in", "text")
+        self.assertIn("does NOT show", c.notes[-1])
 
     def test_the_continue_line_is_a_start_insert_per_task_manager_not_a_hand_off(self):
         self.new_facts = {"task_managers": ["sid-1", "sid-2"], "paused": True, "writes": []}
@@ -1229,6 +1266,9 @@ class LoginTest(Base):
         self.assertEqual(c.go(foreground=True), 0)
         self.assertFalse(any("claude auth login" in p for p in self.pushes))
         self.assertFalse(any("Practice run" in p for p in self.pushes))
+        # the ready push names the command that works, never a button (the quickview has none)
+        self.assertIn(f"`python3 {os.path.join(self.new_root, 'AFClaude', 'tasks.py')} automation resume`", self.pushes[-1])
+        self.assertNotRegex(self.text() + "".join(self.pushes), r"(?i)\btap\b")
 
     def calls(self):
         return [(a, kw) for a, kw in self.run.calls if a[:2] == ["claude", "-p"]]
@@ -1775,7 +1815,7 @@ class UsedByTheDriverTest(Base):
         super().on_oneoff(argv)
         if "afclaude.py" in argv and "setup" in argv:
             self.make_new_db()
-        if "tasks.py" in argv and "append" in argv:            # the failure alert, by the real tasks.py on the new database
+        if "tasks.py" in argv and ("append" in argv or "notice" in argv):            # the failure alert and notice, by the real tasks.py on the new database
             r = self.tasks(argv[argv.index("tasks.py") + 1:])
             self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -1801,6 +1841,7 @@ class UsedByTheDriverTest(Base):
     def test_a_failed_validation_can_be_rolled_back(self):
         self.go_failing_at("validate --part a")
         self.assertEqual(self.audit("doc.append"), ["runner:cutover"])
+        self.assertEqual(self.audit("notice.post_once"), ["runner:cutover"])               # the owner's notice is no use of the new install
         self.assertEqual(self.make().rollback(), 0, self.text())
 
     def test_after_the_services_start_a_rollback_works_and_an_owner_write_stops_it(self):
@@ -1968,6 +2009,27 @@ class UsedByTheDriverTest(Base):
             self.assertIn(f"-u {var} ", argv[-1])
         self.assertTrue(argv[-1].startswith("env -u "), argv[-1])
         self.assertEqual(kw["env"]["PATH"], "/usr/bin")
+
+    @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
+    def test_the_driver_does_not_ask_its_own_private_tmux_server_for_the_sessions(self):
+        """24.12.: the driver's $TMUX pointed at its private server, so the live task-manager counted as gone. A real server: what the
+        driver's command starts must not see its $TMUX."""
+        c = self.make(apply=True)
+        self.assertEqual(c.go(foreground=False), 0, self.text())
+        start = next(a for a, _ in self.run.calls if "new-session" in a)[-1]
+        prefix = shlex.split(start)[:shlex.split(start).index(sys.executable)]
+        d = tempfile.mkdtemp(prefix="afc-tm-", dir="/tmp")          # a socket path has at most about 100 characters
+        self.addCleanup(shutil.rmtree, d, True)
+        sock, out = os.path.join(d, "s"), os.path.join(d, "out")
+        self.addCleanup(subprocess.run, ["tmux", "-S", sock, "kill-server"], capture_output=True)
+        probe = 'printf "%s" "[$TMUX$TMUX_PANE]" > ' + out + ".part && mv " + out + ".part " + out
+        subprocess.run(["tmux", "-S", sock, "new-session", "-d", shlex.join([*prefix, "sh", "-c", probe])], check=True, timeout=30)
+        for _ in range(100):
+            if os.path.exists(out):
+                break
+            time.sleep(0.1)
+        with open(out) as fh:
+            self.assertEqual(fh.read(), "[]")
 
     def rollback_after_a_session_started_the_driver(self, fails):
         """The driver runs with the task-manager's session variables and fails at the command `fails` picks; then the real rollback()."""
@@ -2288,6 +2350,8 @@ class RollbackTest(Base):
         self.assertTrue(os.path.isdir(self.new_root))                       # the new folders stay for a look
         self.assertFalse([x for x in cmds if "automation resume" in x])    # automation stays paused
         self.assertIn("paused", self.pushes[-1])
+        self.assertIn(f"`python3 {os.path.join(self.old, 'tasks.py')} automation resume`", self.pushes[-1])
+        self.assertNotRegex(self.pushes[-1], r"(?i)\btap\b")
 
     def test_a_failed_rollback_is_an_alert_with_the_way_on(self):
         self.run.fail = lambda cmd: 1 if "unfence" in cmd else 0
@@ -2943,7 +3007,7 @@ class DefaultsTest(Base):
     def test_a_runners_session_traces_count_as_use_only_its_upkeep_does_not(self):
         path, conn = self.real_db("t.db")
         for actor, action in (("runner:backup", "backup.record"), ("runner:deploy", "prompt.defaults_sync"), ("runner:retention", "log.prune"),
-                              ("runner:keepalive", "runner_state.save")):
+                              ("runner:keepalive", "runner_state.save"), (phone_push.ACTOR, "typed.record")):
             conn.execute("INSERT INTO audit_log(ts, actor, via, action) VALUES (?, ?, 'runner', ?)", (store.now_iso(), actor, action))
         conn.commit()
         self.assertEqual(cutover_5e.db_facts(path)["writes"], [])

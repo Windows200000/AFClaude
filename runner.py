@@ -317,6 +317,9 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("inbox", 5, poll=30 * SEC, what="inbox: triage, then deliver \"now\" messages (inbox_worker.process)"),
     Job("inbox_verify", 0.5, poll=5 * SEC,
         what="inbox: resume pending post-send verifications (inbox_worker.verify_tick)"),
+    # an alert's phone message, one try per run (about 1.5 min); runs while paused (most alerts come with a pause) and
+    # never pauses anything itself; a rerun is safe (each try is counted before it starts)
+    Job("phone_push", 12, poll=30 * SEC, pause_on_failure=False, what="phone messages of alerts (phone_push.tick)"),
     # phase 3b S5: run-now (D-153). Runs while paused (D-282); it types into or starts a session, so a
     # drain holds it and a restart during one fails it (D-257); one run per open request, at once
     Job("request", 90, requests=True, on_interrupt="fail", session=True,
@@ -351,10 +354,16 @@ def _mds_refresh_pending(conn: Any, now: datetime) -> bool:
     return state is not None and state["checked_at"] <= store.iso_ms(now - timedelta(hours=24))
 
 
+def _phone_push_pending(conn: Any, now: datetime) -> bool:
+    import phone_push
+    return phone_push.pending(conn, now)
+
+
 # S7: a job that only ticks while POLL_PENDING[name](conn, now) says there is work (Job.poll); no
 # due time while there is none (_plan_poll), only a wake.
 POLL_PENDING: dict[str, Callable[[Any, datetime], bool]] = {"inbox": _inbox_pending, "inbox_verify": _inbox_verify_pending,
-                                                            "mds_refresh": _mds_refresh_pending}
+                                                            "mds_refresh": _mds_refresh_pending,
+                                                            "phone_push": _phone_push_pending}
 # S7: a long-lived child the runner keeps alive (not a tick: no run row, no outer timeout) -> its
 # argv. The inbox API (web.py serve) only serves HTTP, stores the message and wakes this runner (§3.7); the
 # `inbox` / `inbox_verify` jobs above do the triage, delivery and verification. In the services layout (phase 5b
@@ -378,7 +387,7 @@ LATE_STOP_GRACE = 8.0
 RUNNER_OWNS: frozenset[str] = frozenset({"stall_scan", "prune_runs", "status_snapshot", "sampler", "dispatcher",
                                          "quickview", "docs_import", "prune_logs", "usage_review", "at", "window_start",
                                          "proposal_alert", "host_check", "backup", "wal_check", "refusals_import",
-                                         "inbox", "inbox_verify", "request", "mds_refresh"}
+                                         "inbox", "inbox_verify", "request", "mds_refresh", "phone_push"}
                                         | WATCHER_PASSES)
 
 
@@ -1686,7 +1695,9 @@ def serve(owns: Optional[frozenset[str]] = None) -> int:
         before = {sig: signal.signal(sig, lambda signum, _frame: early.append(signum))
                   for sig in (signal.SIGTERM, signal.SIGINT)}
         try:
-            runner.boot()
+            import phone_push
+            with phone_push.runner_boot():     # an alert of the boot is queued: a push takes longer than the start may
+                runner.boot()
             return asyncio.run(runner.serve(early=early))
         finally:
             for sig, handler in before.items():

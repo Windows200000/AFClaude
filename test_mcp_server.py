@@ -866,7 +866,7 @@ class Stdio(unittest.TestCase):
         never have unittest loaded, or the guard would stop it in production."""
         code = ("import sys, asyncio, mcp_server, owner_words, keepalive\n"
                 "asyncio.run(mcp_server.server.list_tools())\n"
-                "owner_words._transcript_path('x')\n"
+                "import store; c = store.connect(); owner_words._transcript_path(c, 'x')\n"
                 "print('unittest' in sys.modules)")
         env = dict(self.params.env, PYTHONPATH=HERE)
         out = subprocess.run([sys.executable, "-c", code], env=env, cwd=self.work, capture_output=True,

@@ -3,6 +3,7 @@
 Real-host tests only READ files under ~/.claude/projects."""
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -279,6 +280,19 @@ class Incremental(Base):
             if want:
                 self.assertEqual(s["stall_reset_at"], store.iso(want["reset_from_text"]))
         self.assertEqual(len(store.session_history(self.conn, SID)), 2)
+
+
+class Copies(Base):
+    def test_two_copies_of_a_session_are_not_read_again_on_every_pass(self):
+        self.write([U1, A1])
+        os.makedirs(os.path.join(self.proj, "-moved"))
+        other = self.path(proj="-moved")
+        shutil.copy(self.path(), other)
+        os.utime(self.path(), (5000, 5000))
+        self.scan()
+        self.assertEqual(self.sess()["path"], other)                 # the copy written last
+        st = self.scan()
+        self.assertEqual((st["files"], st["changed"], st["rescanned"]), (1, 0, 0))
 
 
 class ShortTransactions(Base):

@@ -125,7 +125,7 @@ class Switch(StubKit):
             self.assertEqual(ka.transcript_path(SID), path)
             self.assertEqual(len(list(ka.iter_entries(path))), 1)
             self.assertEqual(ka.file_mtime(path), os.path.getmtime(path))
-            self.assertEqual(ka.sessions_dir(), ka.SESSIONS_DIR)
+            self.assertEqual(ka.registry_files(), [])
             self.assertEqual(ka.subagent_files(path), [])
         self.assertEqual(self.calls, [])
 
@@ -232,20 +232,20 @@ class Sessions(StubKit):
         self.reg(4242, SID, name="x")
         with open(os.path.join(self.sessions, "7.json"), "w") as fh:
             fh.write("{ half written")
-        d = ka.sessions_dir()
+        d = txsource.sessions_dir()
         self.assertEqual(sorted(os.listdir(d)), ["4242.json"])                 # the unreadable one is skipped
         self.assertEqual(ka.session_entry(4242)["sessionId"], SID)
         self.assertEqual(ka.session_entry(1), {})
         self.reg(4243, SID2)
         os.unlink(os.path.join(self.sessions, "4242.json"))
         with mock.patch.object(txsource, "SESSIONS_TTL", 0):
-            self.assertEqual(sorted(os.listdir(ka.sessions_dir())), ["4243.json"])
+            self.assertEqual(sorted(os.listdir(txsource.sessions_dir())), ["4243.json"])
         self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
 
     def test_the_mirror_is_reused_inside_the_ttl(self):
         self.reg(1, SID)
-        ka.sessions_dir()
-        ka.sessions_dir()
+        txsource.sessions_dir()
+        txsource.sessions_dir()
         self.assertEqual(len([c for c in self.calls if c[0] == "sessions"]), 1)
 
 
@@ -363,7 +363,7 @@ class Failures(StubKit):
             with self.assertRaises(txsource.TxError):
                 ka.transcript_path(SID)
             with self.assertRaises(txsource.TxError):
-                ka.sessions_dir()
+                txsource.sessions_dir()
             with self.assertRaises(txsource.TxError):
                 stalled.scan(None, None)
 
@@ -474,6 +474,47 @@ class Hardening(StubKit):
         with self.assertRaises(txsource.TxError):                       # a path that is neither: never read
             ka.refresh(os.path.join(self.tmp, "elsewhere", PROJ, f"{SID}.jsonl"))
         conn.close()
+
+    def test_fork_families_asks_the_host_once_for_unchanged_and_gone_files(self):
+        import dispatcher
+        same = entry("user", "start", "2026-11-01T10:00:00Z")
+        a = self.tx(f"{SID}.jsonl", [same])
+        self.tx(f"{SID2}.jsonl", [same])
+        db = os.path.join(self.tmp, "fork.db")
+        conn = store.connect(db, create=True)
+        self.addCleanup(conn.close)
+        stalled.scan(conn, None, own_list=os.path.join(self.tmp, "own.txt"))
+        with conn:
+            for i in range(5):                      # sessions whose transcript the host has cleaned up
+                store.upsert_session(conn, f"{i}{SID[1:]}", path=os.path.join(self.projects, PROJ, f"{i}{SID[1:]}.jsonl"))
+        want = {SID: sorted([SID, SID2]), SID2: sorted([SID, SID2])}
+        self.assertEqual(dispatcher.fork_families(conn), want)
+        with mock.patch.object(txsource, "LIST_TTL", 60.0):
+            txsource.drop_listing()
+            self.calls.clear()
+            self.assertEqual(dispatcher.fork_families(conn), want)
+        self.assertEqual([c[0] for c in self.calls], ["transcripts"])
+        with open(a, "a") as fh:
+            fh.write("{}\n")
+        txsource.drop_listing()
+        with open(ka.refresh_listed(a)) as fh:                         # a grown file is brought up to date
+            self.assertEqual(fh.read().count("\n"), 2)
+        with self.assertRaises(txsource.TxError):
+            ka.refresh_listed(os.path.join(self.tmp, "elsewhere", f"{SID}.jsonl"))
+        self.broken = lambda argv: subprocess.CompletedProcess(argv, 255, "", "ssh: No such file or directory")
+        txsource.drop_listing()
+        with self.assertRaises(txsource.TxError):                       # a bridge failure is never "gone"
+            dispatcher.fork_families(conn)
+
+    def test_the_worker_files_of_a_cleared_chain_need_no_read_of_the_old_transcript(self):
+        self.tx(f"{SID}.jsonl", [entry("user", "new", "2026-11-01T10:00:00Z")])
+        self.tx(f"{SID2}.jsonl", [entry("user", "old", "2026-11-01T09:00:00Z")])
+        self.tx("agent-b.jsonl", [entry("user", "sub", "2026-11-01T10:01:00Z")], mtime=6000, sub=f"{SID2}/subagents")
+        p = ka.transcript_path(SID)
+        self.calls.clear()
+        (f,) = ka.chain_subagent_files(p, [SID, SID2, "33333333-3333-4333-8333-333333333333"])
+        self.assertEqual((os.path.basename(f), os.path.getmtime(f)), ("agent-b.jsonl", 6000.0))
+        self.assertEqual(self.reads(), [])
 
     def test_inbox_seen_reads_a_stored_host_form_path_through_the_bridge(self):
         """An inbox verify entry stored before the switch names the host's path (K7: the mounts are gone, nothing
